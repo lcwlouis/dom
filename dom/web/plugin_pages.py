@@ -25,6 +25,7 @@ Every answer is bare: a 404 or 403 says nothing about why.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -56,8 +57,11 @@ FRAME_SECONDS = 60
 SESSION_SECONDS = 3600
 CALLS_PER_MINUTE = 30  # per viewer, across their sessions
 CHAT_CALLS_PER_MINUTE = 120
-OPENS_PER_SHARE = 20  # a minute
-OPENS_PER_MINUTE = 60  # every share together: what a signed-in stranger can make Dom ask Telegram
+PAGE_CALLS_PER_MINUTE = 240  # every page together, so pages can't keep Dom's own plugin calls busy
+OPENS_PER_SHARE = 20  # a minute, counted only for viewers who passed every check
+USER_OPENS_PER_MINUTE = 10  # per signed-in Telegram user, whatever they open
+MEMBER_CHECKS_PER_MINUTE = 60  # every chat together: what signed-in users can make Dom ask Telegram
+SESSIONS_PER_VIEWER = 3  # open pages per viewer of a plugin; the oldest closes
 LIVE_SHARES_PER_CHAT = 5
 SHARE_DAYS = 7
 INIT_DATA_SECONDS = 600  # how old a Telegram sign-in may be
@@ -116,7 +120,9 @@ class Pages:
         self.sessions: dict[str, Session] = {}
         self.windows: dict[tuple, deque] = {}  # rate limits: the times of the last minute's hits
         self.members: dict[tuple[int, int], float] = {}  # (chat, user): until when Telegram's "member" holds
+        self.seen: dict[str, float] = {}  # sign-ins already used, by hash: each open needs a fresh one from Telegram
         self._viewer_key: bytes | None = None
+        self._key_lock = asyncio.Lock()
 
     @property
     def origin(self) -> str | None:
@@ -125,7 +131,8 @@ class Pages:
     def _prune(self) -> None:
         now = self.clock()
         for table, expiry in ((self.tickets, lambda item: item.expires), (self.frames, lambda item: item[1]),
-                              (self.sessions, lambda item: item.expires), (self.members, lambda item: item)):
+                              (self.sessions, lambda item: item.expires), (self.members, lambda item: item),
+                              (self.seen, lambda item: item)):
             for key in [key for key, item in table.items() if expiry(item) <= now]:
                 del table[key]
             while len(table) > MAX_PENDING:
@@ -152,12 +159,13 @@ class Pages:
     async def viewer_id(self, plugin: str, chat_id: int, user_id: int) -> str:
         """The page's id for a viewer: the same in one plugin and chat, unlinkable across them, never their Telegram
         id. Keyed by a secret of Dom's own, kept in kv."""
-        if self._viewer_key is None:
-            key = await self.app.store.kv_get(VIEWER_KEY)
-            if not key:
-                key = secrets.token_hex(32)
-                await self.app.store.kv_set(VIEWER_KEY, key)
-            self._viewer_key = bytes.fromhex(key)
+        async with self._key_lock:  # one key, even when the first two opens come at once
+            if self._viewer_key is None:
+                key = await self.app.store.kv_get(VIEWER_KEY)
+                if not key:
+                    key = secrets.token_hex(32)
+                    await self.app.store.kv_set(VIEWER_KEY, key)
+                self._viewer_key = bytes.fromhex(key)
         return hmac.new(self._viewer_key, f"{plugin}\n{chat_id}\n{user_id}".encode(), hashlib.sha256).hexdigest()[:32]
 
     async def _approved(self, name: str, digest: str | None = None) -> Plugin | None:
@@ -195,8 +203,12 @@ class Pages:
             return None
         session = found.session
         plugin = await self._approved(session.plugin, session.digest)
-        if plugin is None or (session.share is not None and not await self._live_share(session.share)):
+        if plugin is None or await self._still_allowed(session) is not True:
             return None
+        mine = [token for token, other in self.sessions.items()
+                if (other.plugin, other.viewer["id"]) == (session.plugin, session.viewer["id"])]
+        for token in mine[:max(0, len(mine) - SESSIONS_PER_VIEWER + 1)]:  # oldest first: a viewer can't crowd others out
+            del self.sessions[token]
         session.expires = self.clock() + SESSION_SECONDS
         token, frame = secrets.token_urlsafe(32), secrets.token_urlsafe(24)
         self.sessions[token] = session
@@ -212,7 +224,7 @@ class Pages:
         if session is None:
             return None
         plugin = await self._approved(session.plugin, session.digest)
-        if plugin is None:
+        if plugin is None or await self._still_allowed(session) is not True:
             return None
         try:
             return pages.frame_document(plugin), session
@@ -221,9 +233,9 @@ class Pages:
 
     # ---- shares: a page in a chat, opened as a Telegram Mini App --------------------------------------------------
 
-    async def share(self, name: str, chat_id: int, scope: str, posted_by: str) -> str:
-        """A new share of an approved plugin's page into an approved chat; its Mini App link. ValueError says why
-        there is none."""
+    async def share(self, name: str, chat_id: int, scope: str, posted_by: str) -> tuple[str, str, bool]:
+        """Share an approved plugin's page into an approved chat: (its Mini App link, the share id, whether the share is
+        new rather than the plugin's live one there, given another week). ValueError says why there is none."""
         if self.origin is None:
             raise ValueError("Plugin pages are off. Set [plugins.pages] enabled and origin first.")
         if not self.mini_app:
@@ -236,13 +248,14 @@ class Pages:
         if (await self.app.store.get_chat_auth_status(str(chat_id)))["authorization_status"] != "approved":
             raise ValueError("Pages can only be shared into a chat you approved.")
         now = datetime.now(timezone.utc)
-        share = secrets.token_urlsafe(16)
-        if not await self.app.store.create_plugin_share(
-            share, name, chat_id, scope, posted_by, now.isoformat(), (now + timedelta(days=SHARE_DAYS)).isoformat(),
-            live_limit=LIVE_SHARES_PER_CHAT,
-        ):
+        share = await self.app.store.create_plugin_share(
+            secrets.token_urlsafe(16), name, chat_id, scope, posted_by, now.isoformat(),
+            (now + timedelta(days=SHARE_DAYS)).isoformat(), live_limit=LIVE_SHARES_PER_CHAT,
+        )
+        if share is None:
             raise ValueError(f"This chat already has {LIVE_SHARES_PER_CHAT} live shared pages. Stop one first.")
-        return f"{self.mini_app}?startapp={share}"
+        share_id, new = share
+        return f"{self.mini_app}?startapp={share_id}", share_id, new
 
     async def stop_share(self, share: str) -> bool:
         stopped = await self.app.store.stop_plugin_share(share)
@@ -284,14 +297,17 @@ class Pages:
             return None
         return {**fields, "user_id": user["id"]}
 
-    async def _in_chat(self, share: dict, user: int) -> bool:
-        chat, owner = int(share["chat_id"]), self.app.owner_id
-        if share["scope"] == "owner_dm":
+    async def _in_chat(self, chat: int, scope: str, user: int) -> bool | None:
+        """Whether the user is in the chat now; None when Telegram may not be asked again this minute."""
+        owner = self.app.owner_id
+        if scope == "owner_dm":
             return owner is not None and user == owner == chat
-        if share["scope"] == "friend_dm":
+        if scope == "friend_dm":
             return user == chat
         if self.members.get((chat, user), 0) > self.clock():
             return True
+        if self._over(("member checks",), MEMBER_CHECKS_PER_MINUTE):
+            return None
         try:
             member = await self.app.bot.get_chat_member(chat_id=chat, user_id=user)
         except Exception as error:  # Telegram can't say: not a member, for now
@@ -304,28 +320,48 @@ class Pages:
             return True
         return False
 
+    async def _chat_approved(self, chat: int) -> bool:
+        return (await self.app.store.get_chat_auth_status(str(chat)))["authorization_status"] == "approved"
+
+    async def _still_allowed(self, session: Session) -> bool | None:
+        """A shared page's session holds while its share is live, its chat approved and its viewer in the chat (asked
+        of Telegram again once the 10 minutes are up). None when Telegram may not be asked this minute."""
+        if session.share is None:
+            return True
+        if await self._live_share(session.share) is None or not await self._chat_approved(session.chat_id):
+            return False
+        return await self._in_chat(session.chat_id, session.scope, session.sender_id)
+
     async def open_share(self, init_data: object) -> tuple[int, str | None]:
-        """(200, a ticket) for a viewer allowed to open the share their Mini App sign-in names; (403 or 429, None)."""
+        """(200, a ticket) for a viewer allowed to open the share their Mini App sign-in names; (403 or 429, None).
+        Only HMAC work happens before the sign-in passes, and every later limit is counted per signed-in user or only
+        for viewers who passed, so nobody can use up the opens of a chat they aren't in."""
         self._prune()
         if self.origin is None or not self.mini_app:
             return 403, None
-        fields = self._signed_in(init_data)  # only HMAC work until it passes: unsigned junk counts against nothing
-        share_id = (fields or {}).get("start_param", "")
-        if fields is None or not SHARE_ID.fullmatch(share_id) or not fields.get("chat_instance"):
+        fields = self._signed_in(init_data)
+        if fields is None or fields["hash"] in self.seen:
             return 403, None
-        if self._over(("opens",), OPENS_PER_MINUTE):
+        self.seen[fields["hash"]] = self.clock() + INIT_DATA_SECONDS + INIT_DATA_FUTURE
+        user, share_id = fields["user_id"], fields.get("start_param", "")
+        if self._over(("user opens", user), USER_OPENS_PER_MINUTE):
             return 429, None
+        if not SHARE_ID.fullmatch(share_id) or not fields.get("chat_instance"):
+            return 403, None
         share = await self._live_share(share_id)
         if share is None:
             return 403, None
+        plugin = await self._approved(share["plugin"])
+        chat, scope = int(share["chat_id"]), share["scope"]
+        if (plugin is None or scope not in plugin.manifest.page.scopes or fields.get("chat_type") not in CHAT_TYPES[scope]
+                or not await self._chat_approved(chat)):
+            return 403, None
+        member = await self._in_chat(chat, scope, user)
+        if member is not True:
+            return (429 if member is None else 403), None
         if self._over(("share opens", share_id), OPENS_PER_SHARE):
             return 429, None
-        plugin = await self._approved(share["plugin"])
-        user, chat, scope = fields["user_id"], int(share["chat_id"]), share["scope"]
-        if (plugin is None or scope not in plugin.manifest.page.scopes or fields.get("chat_type") not in CHAT_TYPES[scope]
-                or (await self.app.store.get_chat_auth_status(share["chat_id"]))["authorization_status"] != "approved"
-                or not await self._in_chat(share, user)
-                or not await self.app.store.pin_share_chat_instance(share_id, fields["chat_instance"])):
+        if not await self.app.store.pin_share_chat_instance(share_id, fields["chat_instance"]):
             return 403, None
         owner = user == self.app.owner_id
         viewer = {"scope": scope, "owner": owner, "id": await self.viewer_id(plugin.manifest.name, chat, user)}
@@ -338,10 +374,14 @@ class Pages:
         if session is None:
             return 404, {"ok": False, "error": "This page has expired. Open it again."}
         if (self._over(("viewer calls", session.plugin, session.viewer["id"]), CALLS_PER_MINUTE)
-                or self._over(("chat calls", session.chat_id), CHAT_CALLS_PER_MINUTE)):
+                or self._over(("chat calls", session.chat_id), CHAT_CALLS_PER_MINUTE)
+                or self._over(("page calls",), PAGE_CALLS_PER_MINUTE)):
             return 429, {"ok": False, "error": "Too many calls. Wait a minute."}
         plugin = await self._approved(session.plugin, session.digest)
-        if plugin is None or (session.share is not None and await self._live_share(session.share) is None):
+        allowed = await self._still_allowed(session) if plugin is not None else False
+        if allowed is None:
+            return 429, {"ok": False, "error": "Too many calls. Wait a minute."}
+        if not allowed:
             self.sessions.pop(token, None)
             return 404, {"ok": False, "error": "This page was stopped or changed. Open it again."}
         tool = pages.callable_tools(plugin, session.scope).get(tool_name) if isinstance(tool_name, str) else None
@@ -489,8 +529,6 @@ def problem(config) -> str | None:
 @asynccontextmanager
 async def serving_pages(dom):
     """Serve plugin pages while Dom runs, when `[plugins.pages]` allows it. Sets `dom.pages` (None when off)."""
-    import asyncio
-
     dom.pages = None
     why = problem(dom.config)
     if why is not None:

@@ -130,15 +130,24 @@ async def _share_page(args: dict, ctx: TurnCtx) -> str:
     if not isinstance(name, str):
         return "error: plugin must be a plugin's name"
     try:
-        link = await pages.share(name, ctx.chat_id, ctx.scope, "owner" if ctx.sender_id == app.owner_id else "dom")
+        link, share, new = await pages.share(name, ctx.chat_id, ctx.scope,
+                                             "owner" if ctx.sender_id == app.owner_id else "dom")
     except ValueError as error:
         return f"error: Not shared: {error}"
-    plugin = next(plugin for plugin in await app.plugins.approved() if plugin.manifest.name == name)
-    title = notice.shorten(plugin.manifest.page.title, 40)
-    await notice.send_notice(
-        app, ctx.chat_id, title, ["Opens in Telegram for anyone in this chat. It works for 7 days."],
-        buttons=[InlineKeyboardButton(text=f"Open {title}", url=link)],
-    )
+    plugin = next((plugin for plugin in await app.plugins.approved() if plugin.manifest.name == name), None)
+    try:
+        if plugin is None or plugin.manifest.page is None:
+            raise ValueError("the plugin was turned off meanwhile")
+        title = notice.shorten(plugin.manifest.page.title, 40)
+        await notice.send_notice(
+            app, ctx.chat_id, title, ["Opens in Telegram for anyone in this chat. It works for 7 days."],
+            buttons=[InlineKeyboardButton(text=f"Open {title}", url=link)],
+        )
+    except Exception as error:  # no button went out: no share is left behind without one
+        log.warning("could not post a plugin page button: %s", type(error).__name__)
+        if new:  # a share that was already live keeps its earlier button
+            await pages.stop_share(share)
+        return "error: Not shared: the button could not be posted."
     return f"Shared: a button that opens {title} is in the chat now. Don't post the link yourself."
 
 

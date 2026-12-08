@@ -6037,21 +6037,27 @@ class Store:
     async def create_plugin_share(
         self, share_id: str, plugin: str, chat_id: int | str, scope: str, posted_by: str, at: str, expires_at: str,
         *, live_limit: int,
-    ) -> bool:
-        """A new share, unless the chat already has `live_limit` live ones (unrevoked and unexpired)."""
-        def create() -> bool:
+    ) -> tuple[str, bool] | None:
+        """The id of the plugin's live share in this chat, its expiry moved to `expires_at`, or else of a new one, and
+        whether it is new; None when the chat already has `live_limit` live shares (unrevoked and unexpired)."""
+        def create() -> tuple[str, bool] | None:
             with self._tx() as conn:
-                live = conn.execute(
-                    "SELECT COUNT(*) FROM plugin_shares WHERE chat_id = ? AND revoked_at IS NULL "
-                    "AND julianday(expires_at) > julianday(?)", (str(chat_id), at),
-                ).fetchone()[0]
-                if live >= live_limit:
-                    return False
+                live = "chat_id = ? AND revoked_at IS NULL AND julianday(expires_at) > julianday(?)"
+                found = conn.execute(
+                    f"SELECT id FROM plugin_shares WHERE {live} AND plugin = ? AND scope = ? "
+                    "ORDER BY created_at DESC LIMIT 1", (str(chat_id), at, plugin, scope),
+                ).fetchone()
+                if found is not None:  # shared again: the same button, for another week
+                    conn.execute("UPDATE plugin_shares SET expires_at = ? WHERE id = ?", (expires_at, found[0]))
+                    return found[0], False
+                if conn.execute(f"SELECT COUNT(*) FROM plugin_shares WHERE {live}", (str(chat_id), at)).fetchone()[0] \
+                        >= live_limit:
+                    return None
                 conn.execute(
                     "INSERT INTO plugin_shares (id, plugin, chat_id, scope, posted_by, created_at, expires_at) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?)", (share_id, plugin, str(chat_id), scope, posted_by, at, expires_at),
                 )
-                return True
+                return share_id, True
 
         return await self._run(create)
 

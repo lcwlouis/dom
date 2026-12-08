@@ -2,6 +2,7 @@
 
 import hashlib
 import hmac
+import itertools
 import json
 import re
 from types import SimpleNamespace
@@ -21,6 +22,7 @@ GROUP = -100777
 FRIEND = 4242
 STRANGER = 999
 NOW = 1_800_000_000
+FRESH = itertools.count()  # each sign-in differs, as each Telegram open does
 
 
 def sharing(app, **settings):
@@ -42,7 +44,7 @@ def sharing(app, **settings):
 def init_data(share: str | None, user: int, *, chat_instance="ci-1", chat_type="supergroup", auth_date=NOW,
               token=TOKEN, extra=None) -> str:
     fields = {"user": json.dumps({"id": user, "first_name": "A"}), "auth_date": str(auth_date),
-              "chat_instance": chat_instance, "chat_type": chat_type, **(extra or {})}
+              "chat_instance": chat_instance, "chat_type": chat_type, "query_id": f"q{next(FRESH)}", **(extra or {})}
     if share is not None:
         fields["start_param"] = share
     check = "\n".join(f"{key}={value}" for key, value in sorted(fields.items()))
@@ -58,9 +60,9 @@ def state_for(app, now=None):
 
 async def shared(app, state, chat_id=GROUP, scope="group"):
     await app.store.set_chat_auth_status(str(chat_id), "approved", title="Board games")
-    url = await state.share("tally", chat_id, scope, "owner")
-    assert url.startswith(f"{MINI_APP}?startapp=")
-    return url.split("startapp=")[1]
+    url, share, _ = await state.share("tally", chat_id, scope, "owner")
+    assert url == f"{MINI_APP}?startapp={share}"
+    return share
 
 
 def open_(http, data, **headers):
@@ -206,27 +208,123 @@ async def test_viewer_ids_differ_by_chat_and_plugin_and_never_show_the_telegram_
     assert await app.store.kv_get(plugin_pages.VIEWER_KEY)
 
 
-async def test_every_limit_answers_429(make_app, monkeypatch):
+async def test_calls_are_held_per_viewer_across_their_sessions(make_app, monkeypatch):
     app = make_app()
     sharing(app)
+    await approved(app, monkeypatch)
+    state, _ = state_for(app)
+    share = await shared(app, state)
+    async with client(state) as http:
+        sessions = [(await opened_share(http, init_data(share, FRIEND)))[1] for _ in range(2)]
+        for index in range(plugin_pages.CALLS_PER_MINUTE):
+            assert (await call(http, sessions[index % 2], {"tool": "count"})).status_code == 200
+        assert (await call(http, sessions[0], {"tool": "count"})).status_code == 429
+
+
+async def test_opens_are_held_per_user_and_per_share(make_app, monkeypatch):
+    app = make_app()
+    members, _ = sharing(app)
     await approved(app, monkeypatch)
     state, clock = state_for(app)
     share = await shared(app, state)
     async with client(state) as http:
-        sessions = [(await opened_share(http, init_data(share, FRIEND)))[1]]
-        for _ in range(plugin_pages.OPENS_PER_SHARE - 1):
+        for _ in range(plugin_pages.USER_OPENS_PER_MINUTE):
             assert (await open_(http, init_data(share, FRIEND))).status_code == 200
         assert (await open_(http, init_data(share, FRIEND))).status_code == 429
         clock[0] += 61
-        # Calls are counted per viewer, across their sessions.
-        sessions.append((await opened_share(http, init_data(share, FRIEND, auth_date=NOW + 61)))[1])
-        for index in range(plugin_pages.CALLS_PER_MINUTE):
-            assert (await call(http, sessions[index % 2], {"tool": "count"})).status_code == 200
-        assert (await call(http, sessions[0], {"tool": "count"})).status_code == 429
-    for _ in range(plugin_pages.LIVE_SHARES_PER_CHAT - 1):
-        await state.share("tally", GROUP, "group", "owner")
-    with pytest.raises(ValueError, match="live"):
-        await state.share("tally", GROUP, "group", "owner")
+        others = list(range(8000, 8000 + plugin_pages.OPENS_PER_SHARE))
+        members[GROUP].update(others)
+        for user in others:
+            assert (await open_(http, init_data(share, user, auth_date=NOW + 61))).status_code == 200
+        assert (await open_(http, init_data(share, FRIEND, auth_date=NOW + 61))).status_code == 429
+
+
+async def test_strangers_cannot_use_up_anyones_opens(make_app, monkeypatch):
+    app = make_app()
+    sharing(app)
+    await approved(app, monkeypatch)
+    state, _ = state_for(app)
+    share = await shared(app, state)
+    async with client(state) as http:
+        replayed = init_data("B" * 22, STRANGER)
+        answers = [(await open_(http, replayed)).status_code for _ in range(70)]
+        assert answers == [403] * 70  # a sign-in is used once at most, so its replays count against nothing
+        answers = [(await open_(http, init_data(share, STRANGER))).status_code for _ in range(30)]
+        left = plugin_pages.USER_OPENS_PER_MINUTE - 1  # the first replayed sign-in counted once
+        assert set(answers[:left]) == {403} and set(answers[left:]) == {429}
+        await opened_share(http, init_data(share, FRIEND))
+
+
+async def test_telegram_is_asked_about_members_at_most_sixty_times_a_minute(make_app, monkeypatch):
+    app = make_app()
+    _, asked = sharing(app)
+    await approved(app, monkeypatch)
+    state, _ = state_for(app)
+    share = await shared(app, state)
+    async with client(state) as http:
+        for user in range(9000, 9000 + plugin_pages.MEMBER_CHECKS_PER_MINUTE):
+            assert (await open_(http, init_data(share, user))).status_code == 403
+        assert (await open_(http, init_data(share, FRIEND))).status_code == 429
+    assert len(asked) == plugin_pages.MEMBER_CHECKS_PER_MINUTE
+
+
+async def test_a_sign_in_opens_once(make_app, monkeypatch):
+    app = make_app()
+    sharing(app)
+    await approved(app, monkeypatch)
+    state, _ = state_for(app)
+    share = await shared(app, state)
+    data = init_data(share, FRIEND)
+    async with client(state) as http:
+        assert (await open_(http, data)).status_code == 200
+        assert (await open_(http, data)).status_code == 403
+
+
+async def test_an_open_page_closes_when_its_chat_is_blocked_or_its_viewer_leaves(make_app, monkeypatch):
+    app = make_app()
+    members, _ = sharing(app)
+    await approved(app, monkeypatch)
+    state, clock = state_for(app)
+    share = await shared(app, state)
+    async with client(state) as http:
+        _, config = await opened_share(http, init_data(share, FRIEND))
+        await app.store.set_chat_auth_status(str(GROUP), "blocked")
+        assert (await call(http, config, {"tool": "count"})).status_code == 404
+        await app.store.set_chat_auth_status(str(GROUP), "approved")
+        _, config = await opened_share(http, init_data(share, FRIEND))
+        members[GROUP].discard(FRIEND)
+        assert (await call(http, config, {"tool": "count"})).status_code == 200  # Telegram's yes holds 10 minutes
+        clock[0] += plugin_pages.MEMBER_SECONDS + 1
+        assert (await call(http, config, {"tool": "count"})).status_code == 404
+
+
+async def test_a_viewer_keeps_at_most_three_pages_open(make_app, monkeypatch):
+    app = make_app()
+    sharing(app)
+    await approved(app, monkeypatch)
+    state, _ = state_for(app)
+    share = await shared(app, state)
+    async with client(state) as http:
+        configs = [(await opened_share(http, init_data(share, FRIEND)))[1] for _ in range(4)]
+        assert (await call(http, configs[0], {"tool": "count"})).status_code == 404
+        assert (await call(http, configs[-1], {"tool": "count"})).status_code == 200
+
+
+async def test_sharing_again_gives_the_same_button_another_week_and_a_chat_holds_five(make_app, monkeypatch):
+    app = make_app()
+    sharing(app)
+    await approved(app, monkeypatch)
+    state, _ = state_for(app)
+    share = await shared(app, state)
+    before = (await app.store.plugin_share(share))["expires_at"]
+    _, again, new = await state.share("tally", GROUP, "group", "dom")
+    assert (again, new) == (share, False) and (await app.store.plugin_share(share))["expires_at"] >= before
+    at, until = "2026-12-08T00:00:00+00:00", "2026-12-15T00:00:00+00:00"
+    for index in range(plugin_pages.LIVE_SHARES_PER_CHAT - 1):
+        assert await app.store.create_plugin_share(f"s{index}", f"p{index}", GROUP, "group", "dom", at, until,
+                                                   live_limit=plugin_pages.LIVE_SHARES_PER_CHAT)
+    assert await app.store.create_plugin_share("s9", "p9", GROUP, "group", "dom", at, until,
+                                               live_limit=plugin_pages.LIVE_SHARES_PER_CHAT) is None
 
 
 async def test_a_chat_is_held_to_its_own_call_limit(make_app, monkeypatch):
@@ -256,12 +354,15 @@ async def test_stopping_a_share_or_retiring_the_plugin_closes_it(make_app, monke
     row, _ = await approved(app, monkeypatch)
     state, _ = state_for(app)
     share = await shared(app, state)
-    other = await shared(app, state)
     async with client(state) as http:
         _, config = await opened_share(http, init_data(share, FRIEND))
+        ticket = (await open_(http, init_data(share, FRIEND))).json()["ticket"]
         assert await state.stop_share(share) is True
         assert (await call(http, config, {"tool": "count"})).status_code == 404
+        assert (await http.get(f"/o/{ticket}")).status_code == 404
         assert (await open_(http, init_data(share, FRIEND))).status_code == 403
+        other = await shared(app, state)  # sharing again after a stop makes a new share
+        assert other != share
         _, config = await opened_share(http, init_data(other, FRIEND))
         assert await app.plugins.decide("tally", row["hash"], "disable") == "Disabled"
         assert (await call(http, config, {"tool": "count"})).status_code == 404
@@ -352,3 +453,27 @@ async def test_deleting_the_plugin_stops_its_shares(make_app, monkeypatch):
     share = await shared(app, state)
     assert await app.store.delete_plugin("tally", row["hash"], "Deleted plugin tally", "2026-12-08T00:00:00+00:00") == "deleted"
     assert (await app.store.plugin_share(share))["revoked_at"] is not None
+
+
+async def test_a_button_that_could_not_be_posted_leaves_no_new_share(make_app, monkeypatch):
+    from dom import notice
+    from dom.plugins.tools import SHARE_PAGE_TOOL
+    from dom.tools import TurnCtx
+
+    app = make_app()
+    sharing(app)
+    await approved(app, monkeypatch)
+    app.pages, _ = state_for(app)
+    await app.store.set_chat_auth_status(str(GROUP), "approved", title="Board games")
+    ctx = TurnCtx(scope="group", chat_id=GROUP, sender_id=FRIEND, home=app.home, store=app.store,
+                  owner_id=app.owner_id, app=app)
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("Telegram is down")
+
+    monkeypatch.setattr(notice, "send_notice", broken)
+    assert (await SHARE_PAGE_TOOL.handler({"plugin": "tally"}, ctx)).startswith("error:")
+    assert await app.store.live_plugin_shares("2000-01-01T00:00:00+00:00") == []
+    live = await shared(app, app.pages)
+    assert (await SHARE_PAGE_TOOL.handler({"plugin": "tally"}, ctx)).startswith("error:")
+    assert (await app.store.plugin_share(live))["revoked_at"] is None  # a share that was live keeps its button
