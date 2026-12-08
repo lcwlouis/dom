@@ -47,8 +47,6 @@ MAX_TRACE_BYTES = 8_000_000  # one trace, compressed; past it long strings are c
 CUT_CHARS = 65_536  # a string kept in full is at most this long once a trace is over MAX_TRACE_BYTES
 MEDIA_MIN_CHARS = 4096  # a base64 string this long or longer is media, kept as a placeholder
 MIN_SECRET_CHARS = 8  # shorter secret values are redacted only as a whole token, never inside a word
-EXPORT_LIMIT = 500  # parts in one range export
-EXPORT_MAX_BYTES = 64_000_000  # serialised bytes in one range export; past it the export stops and says so
 SUMMARY_LIMIT = 200
 FILE_MODE = 0o600
 REDACTED = "[redacted]"
@@ -551,39 +549,6 @@ class TraceStore:
             (*args, SUMMARY_LIMIT),
         ).fetchall())
         return [dict(row) for row in rows]
-
-    async def export_json(
-        self, chat_id: str | None, start: datetime | None, end: datetime | None, extra: dict,
-        limit: int = EXPORT_LIMIT, max_bytes: int = EXPORT_MAX_BYTES,
-    ) -> bytes:
-        """The parts in a range, oldest first, as JSON built in a worker thread: at most `limit` parts and `max_bytes`
-        of them, with `truncated` when more matched."""
-        clauses, params = [], []
-        if chat_id:
-            clauses.append("chat_id = ?")
-            params.append(chat_id)
-        if start is not None:
-            clauses.append("at >= ?")
-            params.append(start.astimezone(timezone.utc).isoformat())
-        if end is not None:
-            clauses.append("at < ?")
-            params.append(end.astimezone(timezone.utc).isoformat())
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-
-        def read() -> bytes:
-            parts, total, truncated = [], 0, False
-            for index, row in enumerate(self._conn.execute(
-                f"SELECT body FROM traces {where} ORDER BY at, id LIMIT ?", (*params, limit + 1),
-            )):
-                part = zlib.decompress(row["body"])
-                if index >= limit or total + len(part) > max_bytes:
-                    truncated = True
-                    break
-                parts.append(part)
-                total += len(part)
-            return _join(parts, {**extra, "truncated": truncated})
-
-        return await self._run(read)
 
 
 def _join(parts: list[bytes], head: dict) -> bytes:
