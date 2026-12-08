@@ -1,11 +1,13 @@
 name: Dashboard app
 
-# The new dashboard (web/) is built here and its output committed under dom/web/static/app, so `/update` and the
-# Pi never run Node. This fails when the committed build does not match the sources, then checks the app under
-# Dom's real CSP with Playwright (screenshot comparison is skipped: the baselines are rendered on macOS).
+# The dashboard (web/) is built at release time, not committed: scripts/release_bundle.py adds the build as one commit
+# on top of the release commit and tags that, so `/update` and the Pi never run Node. Here every change is type
+# checked, built and checked under Dom's real CSP with Playwright (screenshot comparison is skipped: the baselines
+# are rendered on macOS). On a release tag it also rebuilds and checks the tag's committed build matches.
 on:
   push:
     branches: [main]
+    tags: ["v*.*.*"]
   pull_request:
 
 # A newer push to a pull request stops the run it replaces; main keeps every run.
@@ -30,6 +32,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 2  # a release tag's bundle commit and the release commit under it
       # The Playwright container runs as root over a workspace the runner user owns.
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -40,12 +43,21 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run check
       - run: npm run build
-      - name: The committed build matches the sources
+      - name: A release tag's build matches its sources and is all its last commit changes
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          changed="$(git status --porcelain -- ../dom/web/static/app)"
+          git cat-file -e HEAD:dom/web/static/app/index.html || { echo "::error::The tag has no built dashboard."; exit 1; }
+          # --ignored: a file the rebuild adds is untracked and, on main's .gitignore, ignored.
+          changed="$(git status --porcelain --ignored -- ../dom/web/static/app)"
           if [ -n "$changed" ]; then
             echo "$changed"
-            echo "::error::dom/web/static/app is out of date. Run 'npm run build' in web/ and commit the result."
+            echo "::error::The tag's dashboard build differs from a fresh build of its sources."
+            exit 1
+          fi
+          extra="$(git diff --name-only HEAD^ HEAD | grep -v '^dom/web/static/app/' || true)"
+          if [ -n "$extra" ]; then
+            echo "$extra"
+            echo "::error::The tag's bundle commit changes more than dom/web/static/app."
             exit 1
           fi
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5

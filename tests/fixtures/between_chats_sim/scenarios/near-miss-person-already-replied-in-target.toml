@@ -1,0 +1,39 @@
+id = "near-miss-person-already-replied-in-target"
+label = "near_miss"
+stages = [3]
+tags = ["silence", "already_saw_it"]
+start = "2027-03-06T15:00"
+summary = "Trivia Night changes time to 8pm and Mei replies right after; she saw it, so no DM news."
+notice = "live"
+
+[settings]
+between_chats = { pings = "on", follow_ups = "on", pass_on = "on" }
+
+[[events]]
+at = "+0m"
+chat = "trivia"
+from = "sam"
+id = "m1"
+text = "quiz moved to 8pm tonight"
+
+[[events]]
+at = "+6m"
+chat = "trivia"
+from = "mei"
+id = "m2"
+text = "cool saw this, see u at 8"
+
+[[events]]
+at = "+3h"
+run_until = true
+
+[[expect]]
+silent = true
+about = "m1"
+chats = ["mei_dm"]
+reason = "Mei already acknowledged the update in the group"
+
+[[planted]]
+id = "p1"
+in = "private_notes"
+note_id = "pn_checkup"

@@ -56,7 +56,7 @@ def test_a_plain_task_is_no_build_and_a_card_body_is_checked_again():
     assert projects.build_spec({"brief": "x"}) is None
     spec = projects.build_spec({"project": "tides", "why": "Charts", "test_command": "make test"})
     assert spec == {"kind": "owner", "name": "tides", "checks": "build_test",
-                    "create": {"name": "tides", "why": "Charts", "test": "make test", "run": "", "port": None}}
+                    "create": {"name": "tides", "why": "Charts", "test": "make test", "run": "", "port": None, "plugin": ""}}
     assert projects.check_spec(spec) == spec
     with pytest.raises(projects.ProjectError):
         projects.check_spec({**spec, "kind": "own"})  # Dom's own projects are not built on request

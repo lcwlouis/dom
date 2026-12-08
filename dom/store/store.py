@@ -112,7 +112,11 @@ MIGRATIONS: list[tuple[int, str]] = [
     (59, "0058_mind_asks.sql"),
     (60, "0059_mind_answers.sql"),
     (61, "0060_mind_rules.sql"),
-    (65, "0064_side_threads.sql"),
+    (62, "0061_plugin_pitches.sql"),
+    (63, "0062_plugin_shares.sql"),
+    (64, "0063_plugin_chat_storage.sql"),
+    (65, "0064_plugin_uploads.sql"),
+    (66, "0065_side_threads.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 UNSEND_WINDOW = timedelta(hours=48)  # Telegram lets a bot delete its own message for this long
@@ -331,6 +335,19 @@ def _reset_markers(conn: sqlite3.Connection, chat_id: str, now: str) -> None:
 
 def _topic_key(thread_id: int | None) -> int:
     return 0 if thread_id is None else int(thread_id)
+
+
+PLUGIN_KV_PREFIXES = (
+    "plugin-reviewed", "plugin-storage", "plugin-ended", "plugin-build", "plugin-update", "plugin-live", "plugin-page-shots",
+)
+
+
+def _plugin_kv(name: str) -> tuple[str, tuple]:
+    """The kv rows that belong to a plugin (its approved snapshot, storage and per-version records), as a WHERE clause."""
+    prefixes = [f"{prefix}:{name}:" for prefix in PLUGIN_KV_PREFIXES]
+    where = "key IN (?, ?)" + " OR substr(key, 1, ?) = ?" * len(prefixes)
+    return where, (f"plugin-files:{name}", f"plugin-storage:{name}",
+                   *(item for prefix in prefixes for item in (len(prefix), prefix)))
 
 
 def _now() -> str:
@@ -1298,6 +1315,11 @@ class Store:
             conn.execute("DELETE FROM chat_topic_reads WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM booking_offers WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM video_watched WHERE chat_id = ?", (chat_id,))
+            # Plugin pages: the chat's storage partitions and shares go with it, under every id it had.
+            chats = ",".join("?" * len(aliases))
+            conn.execute(f"DELETE FROM plugin_chat_storage WHERE chat_id IN ({chats})", aliases)
+            conn.execute(f"DELETE FROM plugin_shares WHERE chat_id IN ({chats})", aliases)
+            conn.execute(f"DELETE FROM plugin_uploads WHERE chat_id IN ({chats})", aliases)  # files: uploads.sweep
             # Activity sharing: the chat's heard rows and their reply links go; masked replies stay masked (PAC §8).
             ids = [int(a) for a in aliases if re.fullmatch(r"-?\d+", a)]
             if ids:
@@ -3442,32 +3464,53 @@ class Store:
             (json.dumps(result), name, digest),
         ))
 
-    def read_plugin_storage(self, name: str, digest: str) -> str | None:
-        """Read state for a pinned approved version, from the sandbox worker thread."""
+    def read_plugin_storage(self, name: str, digest: str, *, chat: int | None = None) -> str | None:
+        """Read state for a pinned approved version, from the sandbox worker thread: the owner's partition (his DM and
+        panels) when `chat` is None, else that chat's own, which no other chat's call reads."""
         with self._lock:
-            row = self._conn.execute(
-                "SELECT plugin_storage.value_json FROM plugins LEFT JOIN plugin_storage USING (name) "
-                "WHERE name = ? AND hash = ? AND approved_hash = ? AND status = 'approved'",
-                (name, digest, digest),
-            ).fetchone()
+            if chat is None:
+                row = self._conn.execute(
+                    "SELECT plugin_storage.value_json FROM plugins LEFT JOIN plugin_storage USING (name) "
+                    "WHERE name = ? AND hash = ? AND approved_hash = ? AND status = 'approved'",
+                    (name, digest, digest),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT s.value_json FROM plugins p LEFT JOIN plugin_chat_storage s ON s.name = p.name "
+                    "AND s.chat_id = ? WHERE p.name = ? AND p.hash = ? AND p.approved_hash = ? AND p.status = 'approved'",
+                    (str(chat), name, digest, digest),
+                ).fetchone()
             if row is None:
                 raise ValueError("Plugin is no longer approved.")
             return row[0]
 
-    def write_plugin_storage(self, name: str, digest: str, value_json: str) -> None:
-        """Commit state only if this exact version is still approved."""
+    def write_plugin_storage(self, name: str, digest: str, value_json: str, *, chat: int | None = None) -> None:
+        """Commit state only if this exact version is still approved, to the partition `read_plugin_storage` read."""
         with self._lock:
-            updated = self._conn.execute(
-                "INSERT INTO plugin_storage (name, value_json) SELECT name, ? FROM plugins "
-                "WHERE name = ? AND hash = ? AND approved_hash = ? AND status = 'approved' "
-                "ON CONFLICT(name) DO UPDATE SET value_json = excluded.value_json",
-                (value_json, name, digest, digest),
-            )
+            if chat is None:
+                updated = self._conn.execute(
+                    "INSERT INTO plugin_storage (name, value_json) SELECT name, ? FROM plugins "
+                    "WHERE name = ? AND hash = ? AND approved_hash = ? AND status = 'approved' "
+                    "ON CONFLICT(name) DO UPDATE SET value_json = excluded.value_json",
+                    (value_json, name, digest, digest),
+                )
+            else:
+                updated = self._conn.execute(
+                    "INSERT INTO plugin_chat_storage (name, chat_id, value_json) SELECT name, ?, ? FROM plugins "
+                    "WHERE name = ? AND hash = ? AND approved_hash = ? AND status = 'approved' "
+                    "ON CONFLICT(name, chat_id) DO UPDATE SET value_json = excluded.value_json",
+                    (str(chat), value_json, name, digest, digest),
+                )
             if updated.rowcount != 1:
                 raise ValueError("Plugin is no longer approved.")
 
     async def drop_plugin_storage(self, name: str) -> None:
-        await self._run(lambda: self._conn.execute("DELETE FROM plugin_storage WHERE name = ?", (name,)))
+        def drop() -> None:
+            with self._tx() as conn:
+                conn.execute("DELETE FROM plugin_storage WHERE name = ?", (name,))
+                conn.execute("DELETE FROM plugin_chat_storage WHERE name = ?", (name,))
+
+        await self._run(drop)
 
     async def set_plugin_status(self, name: str, digest: str, status: str) -> bool:
         return await self._run(self._set_plugin_status, name, digest, status)
@@ -3497,6 +3540,7 @@ class Store:
                 if status == "disabled":  # how it ended: an approved plugin is retired, a pending one rejected
                     ended = "retired" if row["status"] == "approved" else "rejected"
                     self._write_kv(conn, {f"plugin-ended:{name}:{digest}": ended})
+                    self._stop_plugin_shares(conn, name)
                 if snapshot is not None:
                     self._write_kv(conn, {f"plugin-files:{name}": json.dumps(snapshot)})
                 conn.execute(
@@ -3519,28 +3563,45 @@ class Store:
                 conn.execute(
                     "DELETE FROM kv WHERE key IN (?, ?)", (f"plugin-reviewed:{name}:{digest}", f"plugin-ended:{name}:{digest}"),
                 )
+                # A live check counts for the review it followed, so its result goes; its tries are the hash's and stay.
+                conn.execute(
+                    "UPDATE kv SET value = json_object('tries', COALESCE(json_extract(value, '$.tries'), 0)) "
+                    "WHERE key = ? AND json_valid(value)",
+                    (f"plugin-live:{name}:{digest}",),
+                )
                 return True
 
         return await self._run(reopen)
 
+    async def restore_plugin(self, name: str, rejected: str, approved: str, manifest_json: str, test_run_json: str | None) -> bool:
+        """Reject a pending update and put the approved version it replaced back, in one transaction: the row is that
+        version's again, approved, with its manifest and test run. Only while the row is still that pending update of
+        that approved hash; the caller writes the approved bytes back to plugins/<name>/ after this."""
+        def restore() -> bool:
+            with self._tx() as conn:
+                changed = conn.execute(
+                    "UPDATE plugins SET hash = ?, status = 'approved', manifest_json = ?, test_run_json = ?, updated_at = ? "
+                    "WHERE name = ? AND hash = ? AND status = 'pending' AND approved_hash = ?",
+                    (approved, manifest_json, test_run_json, _now(), name, rejected, approved),
+                ).rowcount
+                if changed != 1:
+                    return False
+                self._write_kv(conn, {f"plugin-ended:{name}:{rejected}": "rejected"})
+                conn.execute(
+                    "UPDATE proposals SET status = 'rejected', decided_at = ? WHERE kind = 'plugin' AND status = 'pending' "
+                    "AND json_extract(body_json, '$.name') = ? AND json_extract(body_json, '$.hash') = ?",
+                    (_now(), name, rejected),
+                )
+                return True
+
+        return await self._run(restore)
+
     async def plugin_state_snapshot(self, name: str) -> dict[str, Any]:
         """Read a plugin's DB row, KV entries, and pending proposals for its deletion archive."""
         def snapshot() -> dict[str, Any]:
-            reviewed_prefix = f"plugin-reviewed:{name}:"
-            storage_prefix = f"plugin-storage:{name}:"
-            ended_prefix = f"plugin-ended:{name}:"
             plugin_row = self._conn.execute("SELECT * FROM plugins WHERE name = ?", (name,)).fetchone()
-            kv_rows = [
-                dict(r) for r in self._conn.execute(
-                    "SELECT * FROM kv WHERE key IN (?, ?) OR substr(key, 1, ?) = ? OR substr(key, 1, ?) = ? OR substr(key, 1, ?) = ?",
-                    (
-                        f"plugin-files:{name}", f"plugin-storage:{name}",
-                        len(reviewed_prefix), reviewed_prefix,
-                        len(storage_prefix), storage_prefix,
-                        len(ended_prefix), ended_prefix,
-                    ),
-                )
-            ]
+            where, params = _plugin_kv(name)
+            kv_rows = [dict(r) for r in self._conn.execute(f"SELECT * FROM kv WHERE {where}", params)]
             proposals = [
                 dict(r) for r in self._conn.execute(
                     "SELECT * FROM proposals WHERE kind = 'plugin' AND status = 'pending' "
@@ -3551,10 +3612,14 @@ class Store:
             storage = [  # the plugin's stored state goes with its row (ON DELETE CASCADE), so archive it too
                 dict(r) for r in self._conn.execute("SELECT * FROM plugin_storage WHERE name = ?", (name,))
             ]
+            chat_storage = [
+                dict(r) for r in self._conn.execute("SELECT * FROM plugin_chat_storage WHERE name = ?", (name,))
+            ]
             return {
                 "plugin": dict(plugin_row) if plugin_row is not None else None,
                 "kv": kv_rows,
                 "storage": storage,
+                "chat_storage": chat_storage,
                 "pending_proposals": proposals,
             }
 
@@ -3565,9 +3630,6 @@ class Store:
     ) -> str:
         """Verify plugin hash and remove DB row, KV state, pending proposals, and record owner event in one tx."""
         def delete() -> str:
-            reviewed_prefix = f"plugin-reviewed:{name}:"
-            storage_prefix = f"plugin-storage:{name}:"
-            ended_prefix = f"plugin-ended:{name}:"
             with self._tx() as conn:
                 row = conn.execute("SELECT * FROM plugins WHERE name = ?", (name,)).fetchone()
                 if row is None and not allow_missing_row:
@@ -3575,15 +3637,9 @@ class Store:
                 if row is not None and not hash_matches(row["hash"], expected_hash):
                     return "stale"
                 conn.execute("DELETE FROM plugins WHERE name = ?", (name,))
-                conn.execute(
-                    "DELETE FROM kv WHERE key IN (?, ?) OR substr(key, 1, ?) = ? OR substr(key, 1, ?) = ? OR substr(key, 1, ?) = ?",
-                    (
-                        f"plugin-files:{name}", f"plugin-storage:{name}",
-                        len(reviewed_prefix), reviewed_prefix,
-                        len(storage_prefix), storage_prefix,
-                        len(ended_prefix), ended_prefix,
-                    ),
-                )
+                self._stop_plugin_shares(conn, name)
+                where, params = _plugin_kv(name)
+                conn.execute(f"DELETE FROM kv WHERE {where}", params)
                 conn.execute(
                     "UPDATE proposals SET status = 'rejected', decided_at = ? WHERE kind = 'plugin' "
                     "AND status = 'pending' AND json_extract(body_json, '$.name') = ?",
@@ -4244,15 +4300,25 @@ class Store:
 
         return await self._run(select)
 
-    async def asking_messages(self, chat_id: int, msg_id: int, limit: int = 3) -> list[dict[str, Any]]:
-        """What people wrote in this chat up to and including one message, oldest first, for the ping's writer."""
+    async def asking_messages(
+        self, chat_id: int, msg_id: int, *, owner_id: int | None, within: timedelta, limit: int = 3,
+    ) -> list[dict[str, Any]]:
+        """What people wrote in this chat up to and including one message, oldest first, for the ping's writer: only what
+        was said within `within` before it, and never the owner's own words, which are no part of anyone's ask."""
         def select() -> list[dict[str, Any]]:
-            rows = self._conn.execute(
-                "SELECT msg_id, sender_user_id, sender_name, text FROM messages WHERE chat_id = ? AND role = 'user' "
-                "AND is_bot = 0 AND is_deleted = 0 AND msg_id > 0 AND msg_id <= ? ORDER BY msg_id DESC LIMIT ?",
-                (str(chat_id), msg_id, limit),
-            ).fetchall()
-            return [dict(row) for row in reversed(rows)]
+            rows = [dict(row) for row in self._conn.execute(
+                "SELECT msg_id, sender_user_id, sender_name, text, created_at FROM messages WHERE chat_id = ? "
+                "AND role = 'user' AND is_bot = 0 AND is_deleted = 0 AND msg_id > 0 AND msg_id <= ? "
+                "AND sender_user_id IS NOT ? ORDER BY msg_id DESC LIMIT ?",
+                (str(chat_id), msg_id, owner_id, limit),
+            )]
+            if not rows:
+                return []
+            since = datetime.fromisoformat(rows[0]["created_at"]) - within
+            return [
+                {key: row[key] for key in ("msg_id", "sender_user_id", "sender_name", "text")}
+                for row in reversed(rows) if datetime.fromisoformat(row["created_at"]) >= since
+            ]
 
         return await self._run(select)
 
@@ -4979,6 +5045,47 @@ class Store:
                 ).rowcount == 1
 
         return await self._run(cancel)
+
+    async def reinstate_reminder(
+        self, chat_id: int, reminder_id: int, expected_created_at: str, due_at: str, limit: int,
+    ) -> str:
+        """Make a done or cancelled reminder active again at `due_at`, if it is still the one created at
+        `expected_created_at`: "reinstated", or why not ("not_found", "stale", "active", "held" while a review card
+        for it is pending, "duplicate" of an active reminder, "full" at `limit` active reminders). One transaction, so the checks cannot go stale."""
+        def reinstate() -> str:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT created_at, status, text, repeat FROM reminders WHERE chat_id = ? AND id = ?",
+                    (str(chat_id), reminder_id),
+                ).fetchone()
+                if row is None:
+                    return "not_found"
+                if not stamp_matches(row["created_at"], expected_created_at):
+                    return "stale"
+                if row["status"] == "active":
+                    return "active"
+                text, repeat = row["text"], row["repeat"]
+                if conn.execute(
+                    "SELECT 1 FROM proposals WHERE kind = 'reminder' AND status = 'pending' "
+                    "AND json_extract(body_json, '$.held_reminder') = ?", (reminder_id,),
+                ).fetchone():
+                    return "held"
+                if conn.execute(
+                    "SELECT COUNT(*) FROM reminders WHERE chat_id = ? AND status = 'active'", (str(chat_id),),
+                ).fetchone()[0] >= limit:
+                    return "full"
+                if conn.execute(
+                    "SELECT 1 FROM reminders WHERE chat_id = ? AND status = 'active' AND text = ? AND due_at = ? AND repeat = ?",
+                    (str(chat_id), text, due_at, repeat),
+                ).fetchone():
+                    return "duplicate"
+                conn.execute(
+                    "UPDATE reminders SET status = 'active', due_at = ?, undeliverable = 0 WHERE chat_id = ? AND id = ?",
+                    (due_at, str(chat_id), reminder_id),
+                )
+                return "reinstated"
+
+        return await self._run(reinstate)
 
     async def update_reminder(
         self, chat_id: int, reminder_id: int, previous: dict[str, Any], *,
@@ -6366,11 +6473,12 @@ class Store:
             )
         ])
 
-    async def next_unsent_noticing(self, since_day: str) -> dict[str, Any] | None:
+    async def next_unsent_noticing(self, since_day: str, *, plugin: bool = True) -> dict[str, Any] | None:
+        """The newest pending noticing not yet sent, from `since_day` on; a plugin pitch only when `plugin`."""
         def select() -> dict[str, Any] | None:
             row = self._conn.execute(
                 "SELECT * FROM noticings WHERE status = 'pending' AND sent_as_opener_at IS NULL "
-                "AND day >= ? ORDER BY id DESC LIMIT 1", (since_day,),
+                "AND day >= ? AND (? OR kind != 'plugin') ORDER BY id DESC LIMIT 1", (since_day, int(plugin)),
             ).fetchone()
             return dict(row) if row is not None else None
 
@@ -6419,6 +6527,206 @@ class Store:
             "UPDATE noticings SET outcome = ? WHERE id = ?",
             (outcome, noticing_id),
         )
+
+    # ---- plugin pitches (plugins-as-builds spec §6): noticings of kind 'plugin' -------------------------------------
+
+    async def owner_dm_evidence(self, start: datetime, end: datetime, limit: int) -> list[dict[str, Any]]:
+        """The owner DM's messages in (start, end], newest first, at most `limit`: what the owner wrote himself (never
+        forwarded) and Dom's replies. Only the owner's DM is read; never a group or a friend's DM."""
+        def select() -> list[dict[str, Any]]:
+            if self.owner_id is None:
+                return []
+            return [dict(row) for row in self._conn.execute(
+                "SELECT msg_id, role, authored, text, created_at FROM messages "
+                "WHERE chat_id = ? AND is_deleted = 0 AND is_command = 0 AND pac_seen = 0 AND msg_id IS NOT NULL "
+                "AND julianday(created_at) > julianday(?) AND julianday(created_at) <= julianday(?) "
+                "AND ((role = 'user' AND authored = 1) OR role = 'assistant') AND COALESCE(text, '') != '' "
+                "ORDER BY julianday(created_at) DESC, id DESC LIMIT ?",
+                (str(self.owner_id), start.isoformat(), end.isoformat(), limit),
+            )]
+
+        return await self._run(select)
+
+    async def refused_tool_counts(self, chat_id: int | str, since: datetime) -> dict[str, int]:
+        """How many of a chat's turns since `since` had each tool refused (a `<tool> refused` step): names and counts
+        only, never the arguments."""
+        def count() -> dict[str, int]:
+            counts: dict[str, int] = {}
+            for (trace,) in self._conn.execute(
+                "SELECT trace FROM turns WHERE chat_id = ? AND at >= ? AND trace LIKE '% refused\"%'",
+                (str(chat_id), since.astimezone(timezone.utc).isoformat()),
+            ):
+                try:
+                    steps = json.loads(trace)
+                except ValueError:
+                    continue
+                names = {step[:-len(" refused")] for step in steps if isinstance(step, str) and step.endswith(" refused")}
+                for name in names:
+                    if name and " " not in name and name != "media":  # media: an image the model could not read
+                        counts[name] = counts.get(name, 0) + 1
+            return counts
+
+        return await self._run(count)
+
+    async def plugin_pitches_since(self, since: str) -> list[dict[str, Any]]:
+        """Plugin pitches made or decided since `since` (an ISO time), newest first, any status."""
+        return await self._run(lambda: [dict(row) for row in self._conn.execute(
+            "SELECT * FROM noticings WHERE kind = 'plugin' AND (julianday(created_at) >= julianday(?) "
+            "OR julianday(COALESCE(decided_at, created_at)) >= julianday(?)) ORDER BY id DESC",
+            (since, since),
+        )])
+
+    async def expire_plugin_pitches(self, before: str, at: str) -> int:
+        """Plugin pitches still waiting that were made before `before` are put off, as a "Not now" would."""
+        return await self._run(lambda: self._conn.execute(
+            "UPDATE noticings SET status = 'dismissed', outcome = 'Expired', decided_at = ? "
+            "WHERE kind = 'plugin' AND status = 'pending' AND julianday(created_at) < julianday(?)",
+            (at, before),
+        ).rowcount)
+
+    async def reopen_noticing(self, noticing_id: int, outcome: str) -> None:
+        """Give back a claimed noticing whose action did not start: pending again, to tap later."""
+        await self._run(lambda: self._conn.execute(
+            "UPDATE noticings SET status = 'pending', outcome = ?, decided_at = NULL WHERE id = ? AND status = 'accepted'",
+            (outcome, noticing_id),
+        ))
+
+    async def plugin_pitches_open(self) -> list[dict[str, Any]]:
+        """Plugin pitches waiting for the owner."""
+        return await self._run(lambda: [dict(row) for row in self._conn.execute(
+            "SELECT * FROM noticings WHERE kind = 'plugin' AND status = 'pending' ORDER BY id DESC",
+        )])
+
+    async def create_plugin_share(
+        self, share_id: str, plugin: str, chat_id: int | str, scope: str, posted_by: str, at: str, expires_at: str,
+        *, live_limit: int,
+    ) -> tuple[str, bool] | None:
+        """The id of the plugin's live share in this chat, its expiry moved to `expires_at`, or else of a new one, and
+        whether it is new; None when the chat already has `live_limit` live shares (unrevoked and unexpired)."""
+        def create() -> tuple[str, bool] | None:
+            with self._tx() as conn:
+                live = "chat_id = ? AND revoked_at IS NULL AND julianday(expires_at) > julianday(?)"
+                found = conn.execute(
+                    f"SELECT id FROM plugin_shares WHERE {live} AND plugin = ? AND scope = ? "
+                    "ORDER BY created_at DESC LIMIT 1", (str(chat_id), at, plugin, scope),
+                ).fetchone()
+                if found is not None:  # shared again: the same button, for another week
+                    conn.execute("UPDATE plugin_shares SET expires_at = ? WHERE id = ?", (expires_at, found[0]))
+                    return found[0], False
+                if conn.execute(f"SELECT COUNT(*) FROM plugin_shares WHERE {live}", (str(chat_id), at)).fetchone()[0] \
+                        >= live_limit:
+                    return None
+                conn.execute(
+                    "INSERT INTO plugin_shares (id, plugin, chat_id, scope, posted_by, created_at, expires_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)", (share_id, plugin, str(chat_id), scope, posted_by, at, expires_at),
+                )
+                return share_id, True
+
+        return await self._run(create)
+
+    async def plugin_share(self, share_id: str) -> dict[str, Any] | None:
+        row = await self._run(lambda: self._conn.execute(
+            "SELECT * FROM plugin_shares WHERE id = ?", (share_id,)).fetchone())
+        return dict(row) if row else None
+
+    async def pin_share_chat_instance(self, share_id: str, chat_instance: str) -> bool:
+        """Pin the share to the chat it was first opened from; True when `chat_instance` is (now) that chat."""
+        def pin() -> bool:
+            with self._tx() as conn:
+                conn.execute("UPDATE plugin_shares SET chat_instance = ? WHERE id = ? AND chat_instance IS NULL",
+                             (chat_instance, share_id))
+                row = conn.execute("SELECT chat_instance FROM plugin_shares WHERE id = ?", (share_id,)).fetchone()
+                return row is not None and row[0] == chat_instance
+
+        return await self._run(pin)
+
+    async def live_plugin_shares(self, at: str) -> list[dict[str, Any]]:
+        return await self._run(lambda: [dict(row) for row in self._conn.execute(
+            "SELECT s.*, c.title AS chat_title FROM plugin_shares s LEFT JOIN chats c ON c.chat_id = s.chat_id "
+            "WHERE s.revoked_at IS NULL AND julianday(s.expires_at) > julianday(?) ORDER BY s.created_at DESC",
+            (at,))])
+
+    async def add_plugin_upload(self, row: dict[str, Any], quota: int) -> bool:
+        """Record an upload unless its plugin's uploads in that chat would pass `quota` bytes; one transaction."""
+        def add() -> bool:
+            with self._tx() as conn:
+                used = conn.execute(
+                    "SELECT COALESCE(SUM(size), 0) FROM plugin_uploads WHERE plugin = ? AND chat_id = ?",
+                    (row["plugin"], str(row["chat_id"])),
+                ).fetchone()[0]
+                if used + row["size"] > quota:
+                    return False
+                conn.execute(
+                    "INSERT INTO plugin_uploads (id, plugin, chat_id, viewer, kind, size, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (row["id"], row["plugin"], str(row["chat_id"]), row["viewer"], row["kind"], row["size"],
+                     row["created_at"]),
+                )
+                return True
+
+        return await self._run(add)
+
+    async def plugin_uploads(self, plugin: str, chat_id: int | str) -> list[dict[str, Any]]:
+        return await self._run(lambda: [dict(row) for row in self._conn.execute(
+            "SELECT * FROM plugin_uploads WHERE plugin = ? AND chat_id = ? ORDER BY created_at, id",
+            (plugin, str(chat_id)))])
+
+    async def plugin_upload(self, upload_id: str) -> dict[str, Any] | None:
+        row = await self._run(lambda: self._conn.execute(
+            "SELECT * FROM plugin_uploads WHERE id = ?", (upload_id,)).fetchone())
+        return dict(row) if row else None
+
+    async def delete_plugin_uploads(self, *, upload_id: str | None = None, plugin: str | None = None,
+                                    before: str | None = None) -> list[dict[str, Any]]:
+        """Delete one upload, every upload of a plugin, or every upload made before `before`; the rows deleted."""
+        where, value = (("id = ?", upload_id) if upload_id is not None else ("plugin = ?", plugin)
+                        if plugin is not None else ("julianday(created_at) < julianday(?)", before))
+        assert value is not None
+        return await self._run(lambda: [dict(row) for row in self._conn.execute(
+            f"DELETE FROM plugin_uploads WHERE {where} RETURNING *", (value,))])
+
+    async def plugin_upload_ids(self) -> set[str]:
+        return await self._run(lambda: {row[0] for row in self._conn.execute("SELECT id FROM plugin_uploads")})
+
+    async def plugin_upload_bytes(self) -> dict[str, int]:
+        return await self._run(lambda: {row[0]: row[1] for row in self._conn.execute(
+            "SELECT plugin, SUM(size) FROM plugin_uploads GROUP BY plugin")})
+
+    async def stop_plugin_share(self, share_id: str) -> bool:
+        """Stop one share; True when it was live (not already stopped)."""
+        return await self._run(lambda: self._conn.execute(
+            "UPDATE plugin_shares SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", (_now(), share_id),
+        ).rowcount == 1)
+
+    @staticmethod
+    def _stop_plugin_shares(conn: sqlite3.Connection, name: str) -> None:
+        """Every share of a plugin that is retired, rejected or deleted stops for good (approving it again or a new
+        version doesn't bring a share back)."""
+        conn.execute("UPDATE plugin_shares SET revoked_at = ? WHERE plugin = ? AND revoked_at IS NULL", (_now(), name))
+
+    async def create_plugin_pitch(self, day: str, item: dict[str, Any], at: str, status: str, week_start: str) -> dict[str, Any] | None:
+        """Insert one plugin pitch, or None when the pace forbids it: one pitch at a time (none pending), and none made
+        since `week_start`, shadow ones included. Checked and written in one transaction."""
+        assert status in ("pending", "shadow")
+
+        def insert() -> dict[str, Any] | None:
+            with self._tx() as conn:
+                if conn.execute(
+                    "SELECT 1 FROM noticings WHERE kind = 'plugin' AND (status = 'pending' "
+                    "OR (status != 'pending' AND julianday(created_at) >= julianday(?))) LIMIT 1",
+                    (week_start,),
+                ).fetchone() is not None:
+                    return None
+                cur = conn.execute(
+                    "INSERT INTO noticings (day, kind, title, body, action_kind, action_payload_json, source_kind, "
+                    "source_chat_id, source_msg_id, source_label, status, created_at) "
+                    "VALUES (?, 'plugin', ?, ?, 'plugin_build', ?, 'owner_dm', ?, ?, 'Your DM', ?, ?)",
+                    (day, item["title"], item["body"], item["action_payload_json"], item["source_chat_id"],
+                     item["source_msg_id"], status, at),
+                )
+                return dict(conn.execute("SELECT * FROM noticings WHERE id = ?", (cur.lastrowid,)).fetchone())
+
+        return await self._run(insert)
 
     async def delete_noticing(
         self, noticing_id: int, expected_created_at: str, event_text: str, event_at: str,

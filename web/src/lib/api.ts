@@ -603,6 +603,8 @@ export type Reminder = {
   undeliverable: boolean;
   text: string;
   created_at: string;
+  /** A done or cancelled one-off whose time has passed: it comes back only with a new time. */
+  needs_time: boolean;
 };
 /** `linked`: the public id of the row a ?task=, ?own=, ?id= or ?proposal= link named (even by its old number), when it exists. */
 export type RemindersData = { linked?: string | null; reminders: Reminder[] };
@@ -893,9 +895,16 @@ export type WaitingData = {
 };
 
 /** GET /api/system/* and the plugin writes (dom/web/api_system.py). */
-export type PluginRow = { name: string; status: string; ended: "rejected" | "retired" | null; hash: string; available: boolean; network: boolean; storage: boolean; test_run: Trial | null };
+export type PluginRow = {
+  name: string; status: string; ended: "rejected" | "retired" | null; hash: string; available: boolean; network: boolean; storage: boolean; test_run: Trial | null;
+  page: boolean; // it has a page offered in the owner's DM
+  uploads: number; // bytes of viewers' uploads to its page, in every chat
+};
+export type PluginShare = { id: string; plugin: string; chat: string; scope: string; expires_at: string };
 export type PluginsData = {
   plugins: PluginRow[];
+  pages_on: boolean; // plugin pages are served ([plugins.pages])
+  shares: PluginShare[]; // pages shared into chats that still open
   panels: { plugin: string; id: string; title: string }[];
   notices: { network: string; storage: string };
 };
@@ -914,6 +923,22 @@ export type PluginReview = {
   panels: { id: string; title: string }[];
   documents: { path: string; removed: boolean; text: string; changes: string[] }[];
   notices: { network: string; storage: string };
+  /** The build that made this version (dom/web/api_system.py _build), or null for a plugin that was not built. */
+  build: PluginBuild | null;
+  update_note: string | null; // set for an update: the approved version it replaces is off while it waits
+  /** A network plugin's live checks (dom/web/api_system.py _live): Approve waits for one that passed. Null offline. */
+  live: { tries: number; left: number; passed: boolean; result: Trial | null } | null;
+  /** The page it declares (spec §7), with the widths Dom's page check took screenshots at. Null without one. */
+  page: PluginPage | null;
+};
+export type PluginPage = { title: string; scopes: string[]; send: boolean; uploads: boolean; shots: number[] };
+export type PluginBuild = {
+  task: string;
+  project: string;
+  commit: string;
+  lines: string[];
+  files_path: string | null;
+  tests: { path: string; text: string }[];
 };
 export type PanelResult = {
   plugin: string;
@@ -1471,3 +1496,69 @@ export type CarriedData = {
   mode: PacMode;
   tz: string;
 };
+
+/** The setup wizard's steps (dom/onboarding/web.py). A secret field is write-only: nothing here carries its value. */
+export type WizardField = {
+  name: string;
+  label: string;
+  kind: "text" | "secret" | "choice" | "bool" | "number" | "time_range";
+  default: string | null;
+  choices: { value: string; label: string }[];
+  help: string;
+  required: boolean;
+  /** The saved value can't be shown, so leaving this empty keeps it. */
+  keeps_current: boolean;
+};
+export type WizardStep = {
+  id: string;
+  module: string;
+  title: string;
+  tier: "required" | "recommended" | "optional";
+  /** False where the step can't run here (the bot token): `command` is what to run on the machine Dom runs on. */
+  available: boolean;
+  command: string;
+  configured: boolean;
+  detail: string;
+  secrets_set: string[];
+  fields: WizardField[];
+  notices: { id: string; text: string }[];
+};
+export type WizardTest = {
+  status: "ok" | "warn" | "fail";
+  detail: string;
+  checked: boolean;
+  confirmation: string;
+  bot: string;
+  notices: { id: string; text: string }[];
+};
+export type WizardApply = {
+  ok: boolean;
+  changed: boolean;
+  detail: string;
+  needs_confirmation?: boolean;
+  test: WizardTest;
+  /** Dashboard only: the change is saved and takes effect at the next start. */
+  restart_needed?: boolean;
+};
+/** Where the owner stands once Dom has started (or is about to): the bot's name and the line to send it. */
+export type ClaimState = { bot: string; claimed: boolean; claim_line: string; phase?: "setup" | "start" };
+
+/** GET /api/setup: the checklist, one row per part of Dom (dom/onboarding/status.py). */
+export type SetupRow = {
+  id: string;
+  title: string;
+  tier: "required" | "recommended" | "optional";
+  status: "done" | "attention" | "not_set_up" | "unavailable";
+  detail: string;
+  /** The wizard's address, or "" where the browser can't set this up: run `command` on the host instead. */
+  set_up: string;
+  command: string;
+  card_href: string;
+  docs: string;
+  can_test: boolean;
+};
+export type SetupData = { rows: SetupRow[]; required_failing: number };
+export type SetupCheck = { status: "ok" | "warn" | "fail"; name: string; id: string; detail: string };
+
+/** GET /api/setup/jobs: whether scheduled jobs are on, and the starting points to file as a card. */
+export type JobStarters = { enabled: boolean; templates: { id: string; title: string; schedule: string }[] };

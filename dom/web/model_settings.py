@@ -37,6 +37,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from dom.config import config_write_lock
 from dom.config import (
     ACP_NO_TOOLS_OFF,
     DEEPSEEK_EFFORT_ERROR,
@@ -677,9 +678,11 @@ def _write(current: Snapshot, saved: Snapshot) -> None:
     """Replace config.toml with a validated snapshot, keeping the first original and the last version beside it."""
     home = current.config.home
     path = home / "config.toml"
-    if saved.text != current.text:
+    with config_write_lock(home):
         if path.read_bytes() != current.text.encode("utf-8"):
             raise HTTPException(409, "Configuration changed. Reload settings and try again.")
+        if saved.text == current.text:
+            return
         if not (home / "config.toml.orig").exists():  # the file as it was before the first save from here
             _replace_file(home / "config.toml.orig", current.text, mode=0o600, durable=False)
         _replace_file(home / "config.toml.bak", current.text, mode=0o600, durable=False)
@@ -1031,6 +1034,9 @@ PERMISSIONS = (
     Permission("jobs", ("jobs", "enabled"), "Scheduled jobs",
                "Run owner-approved scheduled jobs in your DM. Each job can search fixed queries and send one screened "
                "text message; it cannot run tools or message other chats."),
+    Permission("plugin_pitches", ("plugins", "pitches"), "Pitch plugins",
+               "At most once a week, Dom may offer in your DM to build a plugin for something you keep asking him for "
+               "that he can't do. He builds nothing until you tap Build it, and the plugin still waits for your review."),
     Permission("openers_groups", ("openers", "groups"), "Start conversations in groups",
                "Dom may message first in approved groups after three quiet hours."),
     Permission("openers_friends", ("openers", "friends"), "Start conversations in friends’ DMs",
@@ -1074,7 +1080,7 @@ STUDIO_NEEDS = {
     "profile_photo_follows_preset": "Set up the local studio first: the profile photo uses its portraits.",
 }
 PermissionId = Literal[
-    "memory_self_edit", "cross_chat_auto_send", "openers", "assistant", "jobs", "openers_groups", "openers_friends", "ephemeral_replies", "bot_media",
+    "memory_self_edit", "cross_chat_auto_send", "openers", "assistant", "jobs", "plugin_pitches", "openers_groups", "openers_friends", "ephemeral_replies", "bot_media",
     "workspace_share", "leak_check", "studio_voice", "studio_video", "studio_images", "studio_special", "studio_profile",
     "acp_codex", "acp_claude", "acp_antigravity",
 ]

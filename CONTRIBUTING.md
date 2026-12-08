@@ -16,14 +16,22 @@ uv run python scripts/check_docs_links.py
 PYTHONPATH=. uv run python scripts/check_public.py
 ```
 
+`main` does not carry the built dashboard; release tags do. Build it once per checkout (and again after changing
+`web/`) with the Node version in `web/.nvmrc`, or `/app` shows only "Dashboard not built" and the tests that read
+the build are skipped. A worktree that runs a test bot needs the same line before it starts.
+
+```sh
+(cd web && npm ci --ignore-scripts --no-audit --no-fund && npm run build)
+```
+
 The public-data scan reads tracked files. Stage new files before running it. Keep your Dom home, credentials,
 message logs and backups outside the checkout. Use the fictional dashboard preview for screenshots.
 
 ## Change the dashboard
 
 Follow the [dashboard development guide](web/README.md) to install the pinned Node version, build the app and run
-type and Playwright screen checks. Rebuild the committed `dom/web/static/app/` bundle when changing dashboard
-source. Refresh any changed visual baselines and inspect them on both phone and desktop.
+type and Playwright screen checks. The build in `dom/web/static/app/` is ignored: never commit it, since the release
+adds it to the tag. Refresh any changed visual baselines and inspect them on both phone and desktop.
 
 Before you push a change under `dom/web/` or `web/`, run the same checks the
 [Dashboard app workflow](.github/workflows/dashboard-app.yml) runs, from `web/`, and fix what they report. Pushing
@@ -33,7 +41,6 @@ first and letting CI find it sends the owner a failure email for each run.
 npm ci --ignore-scripts --no-audit --no-fund
 npm run check
 npm run build
-git status --porcelain -- ../dom/web/static/app   # after you commit the rebuilt bundle with the sources: nothing
 CI=true npx playwright test --ignore-snapshots
 ```
 
@@ -61,25 +68,40 @@ uv run python scripts/config_reference.py > docs/reference/configuration.md
 
 ## Cut a release
 
-Deploy from tags, not from branch heads. A tag is the version Dom reports about
-himself, and it names the release folder. Do this on the development machine, from
-a clean `main` that has passed CI. It needs Git 2.32 or later and the
-[GitHub CLI](https://cli.github.com/).
+Deploy from tags, not from branch heads. A tag is the version Dom reports about himself, and it names the release
+folder. A release tag is the release commit on `main` plus one commit that adds the built dashboard
+(`dom/web/static/app/`): `/update` unpacks the tag with `git archive` and never runs Node, and `dom deploy` refuses a
+tag without the build. That commit is only ever reachable from its tag; it never merges into `main`. It needs Git
+2.32 or later, the [GitHub CLI](https://cli.github.com/) and the Node version in `web/.nvmrc`.
 
-1. Bump `version` in `pyproject.toml` to the new `X.Y.Z` and commit it.
-2. Join the pending `changelog.d/` fragments into a `## [X.Y.Z] - date` section at the top of
-   `CHANGELOG.md`. It deletes the fragments it used, so read the section, tidy it if needed, and commit
-   the result together with the deletions.
+1. On a release branch from `main`, bump the version to `X.Y.Z` in `pyproject.toml`, `studio/pyproject.toml` and
+   `VERSION` in `studio/studio_service/http.py`, and run `uv lock` in the root and in `studio/`.
+2. Join the pending `changelog.d/` fragments into a `## [X.Y.Z] - date` section at the top of `CHANGELOG.md`. It
+   deletes the fragments it used, so read the section, tidy it if needed, and commit the result together with the
+   deletions.
 
    ```sh
    uv run python scripts/changelog.py release X.Y.Z
    ```
 
-3. Tag the commit and publish the release, using the changelog section as notes.
+3. Open the release pull request, let CI pass and merge it into `main`.
+4. On that merge commit, in a clean checkout, add the dashboard build and tag it. The script checks the checkout,
+   the version, the changelog section and the Node version, runs `npm ci` and `npm run build` in `web/`, commits the
+   build on top of `HEAD` without moving any branch, and tags that commit `vX.Y.Z`. It pushes nothing.
 
    ```sh
-   git tag vX.Y.Z
-   git push origin main vX.Y.Z
+   git switch main && git pull --ff-only
+   nvm use "$(cat web/.nvmrc)"  # or any way to put that Node version first on PATH
+   uv run python scripts/release_bundle.py X.Y.Z
+   git show --stat vX.Y.Z     # one commit on top of main, changing only dom/web/static/app/
+   ```
+
+5. Push the tag only (never `main` with it), wait for the tag's
+   [Dashboard app](.github/workflows/dashboard-app.yml) run, which rebuilds the dashboard and checks it matches the
+   tag's build, then publish the release with the changelog section as notes.
+
+   ```sh
+   git push origin vX.Y.Z
    awk '/^## \[X.Y.Z\]/{f=1;next} /^## \[/{f=0} f' CHANGELOG.md > release-notes.md
    gh release create vX.Y.Z --verify-tag --title vX.Y.Z --notes-file release-notes.md
    rm release-notes.md

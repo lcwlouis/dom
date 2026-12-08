@@ -715,6 +715,9 @@ def test_migration_versions_are_contiguous_and_each_file_sets_its_version():
 
     versions = [version for version, _ in MIGRATIONS]
     skipped = {18}  # 0017 never shipped (v0.7.x history); no other version may be missing
+    # 59-61 are cross-chat's 0058-0060, which merge before the plugin stack (62 on). Once they are merged in they are
+    # in MIGRATIONS, this test fails, and the line goes: no gap can outlive that merge.
+    skipped |= {59, 60, 61}
     expected = [version for version in range(versions[0], versions[-1] + 1) if version not in skipped]
     assert versions == expected, sorted(set(expected) ^ set(versions))
     for version, name in MIGRATIONS:

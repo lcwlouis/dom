@@ -363,25 +363,3 @@ async def export_turn(request: Request, turn_id: int) -> Response:
     if data is None:
         raise HTTPException(404, "No trace for that turn.")
     return _json(data, f"dom-trace-turn-{turn_id}.json")
-
-
-def _when(value: str, name: str) -> datetime | None:
-    if not value:
-        return None
-    try:
-        stamp = datetime.fromisoformat(value)
-    except ValueError:
-        raise HTTPException(400, f"`{name}` must be an ISO date or time.") from None
-    return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
-
-
-@router.get("/api/traces/export")
-async def export_range(
-    request: Request, chat: str = Query("", max_length=32), start: str = Query("", alias="from", max_length=40),
-    end: str = Query("", alias="to", max_length=40),
-) -> Response:
-    store = _traces(request)
-    data = await store.export_json(
-        chat or None, _when(start, "from"), _when(end, "to"), {"chat": chat or None, "from": start or None, "to": end or None},
-    )
-    return _json(data, f"dom-traces-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}.json")

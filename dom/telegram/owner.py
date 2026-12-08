@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import hmac
 import json
 import logging
@@ -69,6 +70,7 @@ OWNER_COMMANDS = [
     BotCommand(command="pending", description="Chats waiting for your approval"),
     BotCommand(command="chats", description="Every group and DM Dom knows about"),
     BotCommand(command="studio", description="Check media generation status"),
+    BotCommand(command="setup", description="What is set up and what isn't"),
     BotCommand(command="preset", description="Change Dom's persona in a chat"),
     BotCommand(command="fresh", description="Start this chat's window from now (/fresh undo to put it back)"),
     BotCommand(command="proposals", description="Review pending or delete settled proposals"),
@@ -1203,6 +1205,31 @@ async def import_memory(
             response = memory_import.summary(service, parsed)
             event = response
     return response, event, code
+
+
+SETUP_GLYPHS = {"done": "✓", "attention": "!", "not_set_up": "·", "unavailable": "–"}
+
+
+async def show_setup(app: App, args: list[str]) -> None:
+    """The setup checklist as a card that closes itself. It takes no arguments and never a secret: anything that looks
+    like a key or token is refused, not echoed."""
+    from dom.notice import dashboard_url
+    from dom.onboarding import status as setup_status, web as steps_web
+
+    if args:  # /setup takes nothing: whatever follows might be a key, so it is refused unread and never echoed
+        await _send(app, "Never paste keys here. Add them with Settings → Setup in the dashboard, or on the machine Dom runs on: dom setup <home>.")
+        return
+    ctx = steps_web.context(app.config.home, "web", lambda _home: os.getpid())
+    data = await asyncio.to_thread(setup_status.rows, ctx)
+    lines = []
+    for tier in ("required", "recommended", "optional"):
+        group = [item for item in data["rows"] if item["tier"] == tier]
+        if group:
+            lines.append(tier.capitalize())
+            lines.extend(f"{SETUP_GLYPHS.get(item['status'], '·')} {item['title']}: {item['detail']}".rstrip(": ") for item in group)
+    link = dashboard_url(app.config.web.public_url, "/app/system/setup")
+    lines.append(f"Change any of it in the dashboard: {link}" if link else "Change any of it on the machine Dom runs on: dom setup <home> <module>.")
+    await _send(app, "\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=[[CLOSE_BUTTON]]))
 
 
 async def show_t3(app: App) -> None:

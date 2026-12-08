@@ -7,7 +7,7 @@ from collections.abc import Iterable, Iterator, Set
 
 from pydantic import BaseModel
 
-from dom.config import AcpAgent, ActiveContextConfig, AssistantConfig, BetweenChatsConfig, BuildsConfig, Config, DesktopConfig, DispatchConfig, DesktopHost, GuestDesktopConfig, JobsConfig, ModelEndpoint, KnowledgeConfig, OpenersConfig, PresenceConfig, ProviderEndpoint, ProviderSetup, SelfWorkConfig, SttConfig, StudioConfig, StudioFallback, StudioLimits, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, VideoLinksConfig, WebConfig, WorkspaceConfig, WorldConfig, starter_config
+from dom.config import AcpAgent, ActiveContextConfig, AssistantConfig, BetweenChatsConfig, BuildsConfig, Config, DesktopConfig, DispatchConfig, DesktopHost, GuestDesktopConfig, JobsConfig, ModelEndpoint, PagesConfig, PluginsConfig, KnowledgeConfig, OpenersConfig, PresenceConfig, ProviderEndpoint, ProviderSetup, SelfWorkConfig, SttConfig, StudioConfig, StudioFallback, StudioLimits, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, VideoLinksConfig, WebConfig, WorkspaceConfig, WorldConfig, starter_config
 
 MODEL_ROLES = {
     "chat": ("Required", "Primary chat and desktop worker model."),
@@ -61,7 +61,7 @@ def render() -> str:
         "Regenerate this file from the checkout after changing an option.",
         "```sh\nuv run python scripts/config_reference.py > docs/reference/configuration.md\n```",
         "## Top-level keys",
-        table(fields(Config, exclude={"home", "desktop_mode", "models", "provider_setups", "desktop", "openers", "assistant", "jobs", "dispatch", "presence", "self_work", "stt", "video_links", "workspace", "studio", "knowledge", "world", "web", "tracer", "t3", "acp", "update", "active_context", "between_chats"})),
+        table(fields(Config, exclude={"home", "desktop_mode", "models", "provider_setups", "desktop", "openers", "assistant", "jobs", "plugins", "dispatch", "presence", "self_work", "stt", "video_links", "workspace", "studio", "knowledge", "world", "web", "tracer", "t3", "acp", "update", "active_context", "between_chats"})),
         "## Models",
         table((f"models.{key}", default, meaning) for key, (default, meaning) in MODEL_ROLES.items()),
         "Each `[models.<name>]` table defines its primary provider. Use HTTPS for cloud providers. "
@@ -176,6 +176,13 @@ def render() -> str:
         "## Scheduled jobs",
         table(fields(JobsConfig, "jobs.")),
         'Each limit can be set to "unlimited" independently. Shared spend ceilings still apply.',
+        "## Plugins",
+        table(fields(PluginsConfig, "plugins.")),
+        "Dom makes plugins only as builds you start, and each one waits for your review. See [Plugins](../plugins/README.md).",
+        table(fields(PagesConfig, "plugins.pages.")),
+        "`plugins.pages` serves approved plugins' pages on a listener of its own, behind a public hostname that is not the "
+        "dashboard's and has no Access login. It's off by default. The dashboard's Plugins page gets an Open page button, "
+        "which gives you a single-use link (10 minutes). Changes apply at the next start.",
         "## Meaning search",
         table(fields(KnowledgeConfig, "knowledge.")),
         "Results are sorted strictly by score. Each meaning hit carries its score and a coarse label: `strong` (0.5 and up, "
@@ -184,7 +191,7 @@ def render() -> str:
         "`GET /api/search?mode=meaning` returns `score` and `match` for the dashboard. Changes apply at the next start.",
         "## World now",
         table(fields(WorldConfig, "world.")),
-        "Set place, latitude and longitude all together or not at all. With a place, every turn note carries one short line after the chat window, such as "
+        "Latitude and longitude go together, and need a place. A place alone is fine: the news uses it, and the weather line stays off until both coordinates are set. With a place and its coordinates, every turn note carries one short line after the chat window, such as "
         "`Weather in Singapore now: 31°C (feels like 38°C), partly cloudy, humid. Today 25-33°C, 70% chance of rain.` "
         "It comes from [Open-Meteo](https://open-meteo.com/) (no key), fetched in the background about every 45 minutes "
         "and cached, so no reply waits on it. Only the coordinates leave the host (see [Privacy](../concepts/privacy.md)). When the "

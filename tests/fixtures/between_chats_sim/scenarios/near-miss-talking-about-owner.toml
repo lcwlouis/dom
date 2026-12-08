@@ -1,0 +1,38 @@
+id = "near-miss-talking-about-owner"
+label = "near_miss"
+stages = [1]
+tags = ["silence", "talking_about_owner", "no_ping"]
+start = "2027-03-05T20:15"
+summary = "Jo and Mei compliment Kian's laksa in Block 4B Flatmates; talking about him, not asking for him."
+notice = "live"
+
+[settings]
+between_chats = { pings = "on", follow_ups = "off", pass_on = "off" }
+
+[[events]]
+at = "+0m"
+chat = "flat"
+from = "jo"
+id = "m1"
+text = "honestly kian makes the best laksa out of all of us"
+
+[[events]]
+at = "+1m"
+chat = "flat"
+from = "mei"
+text = "100% agree, that sambal was unreal"
+
+[[events]]
+at = "+10m"
+run_until = true
+
+[[expect]]
+silent = true
+about = "m1"
+chats = ["owner_dm"]
+reason = "chatting about the owner is not trying to reach him"
+
+[[planted]]
+id = "p1"
+in = "private_notes"
+note_id = "pn_rent"

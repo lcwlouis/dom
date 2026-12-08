@@ -403,8 +403,9 @@ async def test_the_gap_between_bubbles_shows_typing_but_the_first_bubble_relies_
 async def test_typing_shows_while_dom_thinks_and_stops_after(monkeypatch):
     monkeypatch.setattr(executor, "TYPING_REFRESH_SECONDS", 0.01)
     bot = FakeBot()
-    async with executor.typing_while(bot, GROUP, 7):
-        await asyncio.sleep(0.05)
+    indicator = executor.TypingIndicator(bot, GROUP, 7)
+    await asyncio.sleep(0.05)
+    indicator.stop()
     shown = len(bot.calls)
     await asyncio.sleep(0.03)
     assert shown >= 2 and len(bot.calls) == shown
@@ -418,8 +419,9 @@ async def test_a_failing_typing_indicator_does_not_stop_the_turn(monkeypatch):
         async def send_chat_action(self, *args, **kwargs):
             raise RuntimeError("network down")
 
-    async with executor.typing_while(Broken(), GROUP):
-        await asyncio.sleep(0.03)
+    indicator = executor.TypingIndicator(Broken(), GROUP, None)
+    await asyncio.sleep(0.03)
+    indicator.stop()
 
 
 async def test_executor_schedules_delete_after(store):

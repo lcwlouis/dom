@@ -77,6 +77,8 @@ class Receipt:
 
 def receipt(function: dict, result: str) -> Receipt:
     name = function["name"]
+    if name == "draft_plugin":  # it starts a build (plugins-as-builds spec §3): held, queued and refused as one
+        name = "start_desktop_task"
     try:
         supplied = json.loads(function.get("arguments") or "{}")
     except (ValueError, TypeError):
@@ -374,13 +376,20 @@ _NOTE_DENIAL = re.compile(
 )
 
 
+def note_request(text: str) -> str | None:
+    """"keep" or "remove" when the owner's message is an explicit request to note or forget something."""
+    if _MEMORY_REQUEST.match(text):
+        return "remove" if _NOTE_REMOVAL.match(text) else "keep"
+    return None
+
+
 def memory_request(ctx) -> str | None:
     """The owner DM's background memory pass can act on an explicit note request."""
     if ctx.scope != "owner_dm" or ctx.chat_id != ctx.owner_id or ctx.sender_id not in (None, ctx.owner_id):
         return None
     for text in reversed(ctx.owner_texts or ()):
-        if _MEMORY_REQUEST.match(text):
-            return "remove" if _NOTE_REMOVAL.match(text) else "keep"
+        if kind := note_request(text):
+            return kind
     return None
 
 
@@ -860,9 +869,13 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> li
         _, receipts = _build_receipts(ctx, ledger)
         if receipts:
             item = next((row for row in receipts if projects.named(draft, row.get("project"))), receipts[0])
+            plugin = ""
+            if item.get("plugin") not in (None, "none"):
+                state = "live" if item.get("live") else "not live until you approve it"
+                plugin = f", plugin check {item.get('plugin')}, {state}"
             return [Bubble(text=(
                 f"going by what my own checks found on {item.get('project')}: built {'yes' if item.get('built') else 'no'}, "
-                f"tests {item.get('tests')}, runs {item.get('runs')}."
+                f"tests {item.get('tests')}, runs {item.get('runs')}{plugin}."
             ))]
         return [Bubble(text="i can only go by what my own checks found, and they don't say that.")]
     if "desktop status" in reasons:
