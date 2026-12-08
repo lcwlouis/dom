@@ -81,6 +81,34 @@ async def test_a_chat_with_no_name_is_never_listed_by_its_id(chats, browser):
     assert str(abs(NAMELESS)) not in shown and str(FRIEND) not in shown and str(OWNER) not in shown
 
 
+async def test_no_toast_names_a_nameless_chat_by_its_id_or_by_a_member(chats, browser):
+    app = chats
+    await app.store.set_chat_auth_status(NAMELESS, "approved", title=None)
+    await _record(app, NAMELESS, "hello", 1, sender="Robin")
+    async with browser(app) as client:
+        base = str(client.base_url).rstrip("/")
+        for path, body in (
+            ("/api/talk/note", {"chat_id": NAMELESS, "text": "be kind"}),
+            ("/api/chats/action", {"chat_id": NAMELESS, "action": "wake"}),
+            ("/api/chats/action", {"chat_id": NAMELESS, "action": "sleep"}),
+            ("/api/chats/traits/reset", {"chat_id": NAMELESS}),
+            ("/api/chats/fresh", {"chat_id": NAMELESS}),
+            ("/api/chats/action", {"chat_id": NAMELESS, "action": "leave"}),
+        ):
+            response = await client.post(path, json=body, headers={**SAME_SITE, "Origin": base})
+            assert response.status_code == 200, (path, response.text)
+            message = response.json()["message"]
+            assert "a group with no name" in message, message
+            assert str(abs(NAMELESS)) not in message and "Robin" not in message, message
+
+
+async def test_a_nameless_group_is_never_called_after_a_member_in_another_chat(chats):
+    app = chats
+    await app.store.set_chat_auth_status(NAMELESS, "approved", title=None)
+    await _record(app, NAMELESS, "hello", 1, sender="Robin")
+    assert await app.dispatch.cross_chat.resolve_chat(NAMELESS) == (NAMELESS, "a group with no name")
+
+
 async def test_the_list_counts_chats_dom_cant_reach_and_hidden_ones(chats, browser):
     app = chats
     for chat_id in (-5005, -5006):

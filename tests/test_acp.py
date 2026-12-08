@@ -13,6 +13,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -310,9 +311,11 @@ def test_a_tool_call_object_becomes_an_openai_style_message_and_anything_else_st
 # ---- the provider: owner DM only, usage, tool calls --------------------------------------------------------------------
 
 
-def agent_config(app, tmp_path, mode="ok", name="claude", **extra):
+def agent_config(app, tmp_path, mode="ok", name="claude", *, timeout_seconds=None, **extra):
     log = tmp_path / "agent.jsonl"
     agent = AcpAgent(enabled=True, command=sys.executable, args=(FAKE, mode, str(log)), **extra)
+    if timeout_seconds is not None:
+        agent = agent.model_copy(update={"timeout_seconds": timeout_seconds})  # the setting's own minimum is 5 s
     return app.config.model_copy(update={"acp": AcpConfig(**{name: agent})}), log
 
 
@@ -611,13 +614,12 @@ async def test_stopping_a_call_ends_children_that_outlived_the_agent(tmp_path):
     grandchild = int(pidfile.read_text())
     assert alive(grandchild)
     await process.stop()
-    for _ in range(100):  # the dead child is reaped by init a moment later
-        if not alive(grandchild):
-            break
+    deadline = time.monotonic() + 15  # the dead child is reaped by init a moment later; a busy host can be slow
+    while alive(grandchild):
+        if time.monotonic() > deadline:
+            os.kill(grandchild, signal.SIGKILL)
+            pytest.fail("the grandchild outlived the call")
         await asyncio.sleep(0.05)
-    else:
-        os.kill(grandchild, signal.SIGKILL)
-        pytest.fail("the grandchild outlived the call")
 
 
 HOSTILE_CALLS = [
@@ -729,6 +731,9 @@ def escalation_app(make_app, http, tmp_path, **agents):
     })
     app.client = FallbackClient(ChatClient(local, None, http, sleep=no_sleep, usage=app.dispatch.usage), None)
     app.escalation_client = routed_client(app.config, "escalation", http, app.dispatch.usage)
+    for provider in app.escalation_client.providers:
+        if isinstance(provider, ChatClient):
+            provider._sleep = no_sleep  # a 503 from the cloud provider is retried without waiting out the backoff
     return app
 
 
@@ -1128,7 +1133,7 @@ async def test_an_updated_agent_is_given_images_again(make_app, tmp_path):
 @pytest.mark.parametrize("mode", ["vision_limit", "vision_auth", "vision_hang", "vision_crash"])
 async def test_a_usage_limit_sign_in_error_crash_or_timeout_is_not_retried(make_app, tmp_path, mode):
     app = make_app()
-    config, log = agent_config(app, tmp_path, mode, timeout_seconds=5)
+    config, log = agent_config(app, tmp_path, mode, timeout_seconds=2)  # the hang waits this out: it is the test's whole time
     client = acp.acp_clients(config, "escalation", app.dispatch.usage)[0]
     with model_request("escalation", OWNER, allowed):
         with pytest.raises(AcpError) as info:

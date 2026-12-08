@@ -1,0 +1,1 @@
+- **Two memory-doctor tests no longer depend on the day they run.** They compared a note's real file date with a test clock fixed in November, so they started failing once the gap shrank by a day. The note's file date now follows the test clock. Dom himself is unchanged.
