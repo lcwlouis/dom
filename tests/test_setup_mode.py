@@ -174,9 +174,21 @@ async def test_login_sets_a_strict_cookie_and_the_code_works_once(home):
         cookie = response.headers["set-cookie"]
         assert COOKIE in cookie and "HttpOnly" in cookie and "SameSite=strict" in cookie and "Secure" not in cookie
         assert (await client.get("/api/onboarding/steps", headers=FETCH)).status_code == 200
-        assert (await client.post("/api/login", json={"code": code}, headers={"Origin": ORIGIN})).status_code == 403  # spent
+        again = await client.post("/api/login", json={"code": code}, headers={"Origin": ORIGIN})
+        assert again.status_code == 200 and again.json() == {"next": "/app/onboarding"}  # opened twice while signed in
+        assert "set-cookie" not in again.headers
         assert (await client.post("/api/logout", json={}, headers=JSON_HEADERS)).status_code == 204
+        assert (await client.post("/api/login", json={"code": code}, headers={"Origin": ORIGIN})).status_code == 403  # spent
         assert (await client.get("/api/onboarding/steps", headers=FETCH)).status_code == 401
+
+
+async def test_a_signed_in_browser_does_not_spend_a_fresh_code(home):
+    app, _, _ = make_setup(home)
+    async with client_for(app) as client:
+        await sign_in(client, home)
+        fresh = mint_code(home)
+        assert (await client.post("/api/login", json={"code": fresh}, headers={"Origin": ORIGIN})).status_code == 200
+        assert redeem_code(home, fresh) is True
 
 
 async def test_a_huge_login_body_is_refused_unread_and_a_cookie_belongs_to_its_port(home):

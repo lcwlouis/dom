@@ -58,6 +58,11 @@ def login_router(home: Path, sessions: Callable[[], Sessions | None], next_page:
             return refused
         if "Origin" not in request.headers or not same_origin(request, "session"):
             return refused
+        current = request.cookies.get(cookie_name(request))
+        if current and await store.valid(current):
+            # Already signed in here (a second open of the link, or a browser that loads it twice): go on, and leave
+            # any code unspent.
+            return JSONResponse({"next": next_page})
         body = await read_body(request, MAX_BODY)
         try:
             code = json.loads(body).get("code") if body is not None else None
