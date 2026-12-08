@@ -8,6 +8,7 @@ import FolderOpen from "@lucide/svelte/icons/folder-open";
 import Gauge from "@lucide/svelte/icons/gauge";
 import Globe from "@lucide/svelte/icons/globe";
 import History from "@lucide/svelte/icons/history";
+import Inbox from "@lucide/svelte/icons/inbox";
 import House from "@lucide/svelte/icons/house";
 import Images from "@lucide/svelte/icons/images";
 import KeyRound from "@lucide/svelte/icons/key-round";
@@ -74,7 +75,9 @@ export const destinations: Destination[] = [
     tabs: [
       { id: "notes", label: "Memory", href: "/app/memory", icon: NotebookText, blurb: "What Dom remembers, his soul file and memory imports." },
       { id: "review", label: "Review", href: "/app/memory/review", icon: ClipboardCheck, blurb: "What waits for your yes or no in Dom's memory: edits, imports and facts he's unsure of, and the health of his notes.", badge: () => shell.review },
-      { id: "world", label: "World", href: "/app/memory/world", icon: Globe, blurb: "Dom's own life: where he lives and works, his routine and the places he goes." },
+      { id: "inbox", label: "Inbox", href: "/app/memory/inbox", icon: Inbox, blurb: "What Dom couldn't place on his own: facts he isn't sure of, changes to facts you confirmed, and what he'd like to move out of mind.", shown: () => shell.layered, badge: () => shell.inbox },
+      { id: "dom-life", label: "Dom's life", href: "/app/memory/dom", icon: Globe, blurb: "Where he lives and works, his interests, his journal, and how he feels about people. Never facts about you or anyone else.", shown: () => shell.layered },
+      { id: "world", label: "World", href: "/app/memory/world", icon: Globe, blurb: "Dom's own life: where he lives and works, his routine and the places he goes.", shown: () => !shell.layered },
       { id: "briefs", label: "Briefs", href: "/app/work/briefs", icon: FileText, blurb: "The briefs Dom wrote for you." },
       { id: "files", label: "Files", href: "/app/work/files", icon: FolderOpen, blurb: "The workspace Dom and his desktop share, and the files Dom may read. Browse, preview, upload and download." },
       { id: "library", label: "Media", href: "/app/work/library", icon: Images, blurb: "What Dom made and kept: photos, voice and video notes, his own files and exports." },

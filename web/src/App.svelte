@@ -21,6 +21,7 @@
   import Activities from "./routes/Activities.svelte";
   import Carried from "./routes/Carried.svelte";
   import World from "./routes/World.svelte";
+  import LayeredMemory from "./routes/LayeredMemory.svelte";
   import OwnWork from "./routes/OwnWork.svelte";
   import Reminders from "./routes/Reminders.svelte";
   import Jobs from "./routes/Jobs.svelte";
@@ -59,6 +60,10 @@
   $effect(() => {
     const target = forwarded(route.path, route.search);
     if (target) navigate(target, { replace: true });
+  });
+  // With layered memory on, World lives inside Dom's own life (M5): its old address forwards there.
+  $effect(() => {
+    if (shell.layered && route.path === "/app/memory/world") navigate("/app/memory/dom" + route.search, { replace: true });
   });
 
   // The menu's waiting dot, the status pill and the Orbit's pose: fresh on every page change, and every ten seconds
@@ -136,6 +141,8 @@
           <Activities destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "carried"}
           <Carried destination={where.destination} tab={where.tab} />
+        {:else if where.tab?.id === "inbox" || where.tab?.id === "dom-life" || (where.tab?.id === "notes" && shell.layered)}
+          <LayeredMemory destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "world"}
           <World destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "notes" || where.tab?.id === "review"}

@@ -1,0 +1,5 @@
+- **Layered memory, part 6: the dashboard.** With layered memory on, the Memory page shows the layers instead of the note files.
+  - **Memory** shows *Always in mind* with its budget meter, every page, and *Recent changes*, each with its own **Undo**.
+  - **Clicking a fact** opens it. You can reword it, confirm it, mark it *No longer true*, move it, choose who can see it and whether Dom may move it, read its history, or **Forget** it. Forget asks first, and it removes the fact's words from the change log too.
+  - **Inbox** collects what Dom couldn't place on his own. You answer each card in place.
+  - **Dom's life** replaces the World tab, and old World links lead there. It shows his feelings about people (kept on his page only), his interests (Remove only), his world and his journal, with **Copy to my page** for a journal line about you.

@@ -10,7 +10,7 @@ export type ShellStatus = {
   tone: "live" | "waiting" | "idle" | "rest";
   href: string;
 };
-export type ShellData = { waiting: number; version: string; status: ShellStatus | null };
+export type ShellData = { waiting: number; version: string; status: ShellStatus | null; memory_layered?: boolean };
 
 export type Upcoming = {
   at: string; when: string; kind: "reminder" | "calendar" | "checkin" | "sending"; text: string;
