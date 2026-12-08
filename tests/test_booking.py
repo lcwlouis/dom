@@ -17,6 +17,7 @@ from dom.booking import (
     BOOKING_CALENDAR, FRIEND_BOOKED, FRIEND_DECLINED, NO_WINDOWS, UNAVAILABLE, Booking, Rules, _booking, find_slots,
     in_window, offered, parse_rules,
 )
+from dom.desktop.permissions import ACTION_META
 from dom.models import StoredMessage
 from dom.tools import enabled_tools
 
@@ -1020,11 +1021,38 @@ async def test_a_contacts_address_always_needs_the_owners_card_even_when_booking
     assert sent(app, FRIEND) == [FRIEND_BOOKED.format(when=stamps(text)[0])]
 
 
-async def test_a_friends_own_address_still_books_without_a_card_when_booking_is_allowed(setup):
+async def test_a_friends_own_address_always_asks_even_when_booking_is_allowed(setup):
     app, fake, client = await invite_setup(setup, [contact("Sam Lee", "other@example.org")], policy="allow")
     text, result = await offer_and_pick(app, email="sam.work@example.org")
+    assert "Asked the owner" in result
+    shown = (await card(app))[2]
+    assert "Invite: sam.work@example.org" in shown and "from your contacts" not in shown
+    assert not inserts(fake) and not sent(app, FRIEND) and not getattr(fake, "searches", [])
+    assert (await app.store.get_booking_offer(offer_id(text)))["state"] == "awaiting"
+    await tap(app, "once")
+    post = inserts(fake)[-1]
+    assert json.loads(post.content)["attendees"] == [{"email": "sam.work@example.org"}] and post.url.params["sendUpdates"] == "all"
+    assert sent(app, FRIEND) == [FRIEND_BOOKED.format(when=stamps(text)[0])]
+
+
+async def test_a_booking_with_an_email_still_books_without_a_card_when_invites_are_off(setup):
+    app, fake, client = await make(setup)
+    await app.desktop_permissions.set_policy("booking_confirm", "allow")
+    text, result = await offer_and_pick(app, email="sam.work@example.org")
     assert not app.bot.of("send", OWNER) and FRIEND_BOOKED.format(when=stamps(text)[0]) in result
-    assert json.loads(inserts(fake)[-1].content)["attendees"] == [{"email": "sam.work@example.org"}]
+    post = inserts(fake)[-1]
+    assert "attendees" not in json.loads(post.content) and post.url.params["sendUpdates"] == "none"
+
+
+async def test_never_still_declines_a_booking_with_a_guest_email(setup):
+    app, fake, client = await invite_setup(setup, [], policy="never")
+    text, result = await offer_and_pick(app, email="sam.work@example.org")
+    assert FRIEND_DECLINED in result and not app.bot.of("send", OWNER) and not inserts(fake)
+    assert (await app.store.get_booking_offer(offer_id(text)))["state"] == "declined"
+
+
+def test_booking_confirm_access_description_says_invites_always_ask():
+    assert "A booking that invites a guest always asks." in ACTION_META["booking_confirm"]["description"]
 
 
 async def test_allowed_booking_with_no_contact_found_books_after_the_reply_and_tells_the_friend(setup):
