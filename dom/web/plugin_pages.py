@@ -280,6 +280,9 @@ def problem(config) -> str | None:
         return "plugins.pages.origin must be a hostname of its own, not the dashboard's"
     if config.web.enabled and config.web.port == settings.port:  # whatever the binds: they can overlap
         return "plugins.pages.port must differ from the dashboard's"
+    if not dashboard:
+        log.warning("Plugin pages: web.public_url isn't set, so Dom can't check that plugins.pages.origin is a hostname "
+                    "of its own. Make sure it isn't the dashboard's.")
     return None
 
 

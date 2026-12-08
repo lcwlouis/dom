@@ -195,6 +195,14 @@ def test_the_listener_starts_only_on_a_hostname_of_its_own(make_app, settings, w
     assert why in plugin_pages.problem(app.config)
 
 
+def test_an_unknown_dashboard_hostname_is_warned_about(make_app, caplog):
+    app = with_pages(make_app())
+    app.config = app.config.model_copy(update={"web": app.config.web.model_copy(update={"public_url": ""})})
+    with caplog.at_level("WARNING", logger="dom.web.plugin_pages"):
+        assert plugin_pages.problem(app.config) is None
+    assert "can't check that plugins.pages.origin" in caplog.text
+
+
 @pytest.mark.parametrize("origin", ["http://apps.example.com", "https://apps.example.com/path", "apps.example.com"])
 def test_the_origin_must_be_bare_https(origin):
     with pytest.raises(ValueError):
