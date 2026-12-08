@@ -95,7 +95,7 @@ async def test_no_old_route_still_serves_html(web):
     templates = {path.name for path in (Path(dom.web.__file__).parent / "templates").iterdir()}
     assert templates == {"desktop_viewer.html", "google_picker.html"}
     statics = {path.name for path in (Path(dom.web.__file__).parent / "static").iterdir()} - {"app"}  # app: the ignored build
-    assert statics == {"desktop-viewer.css", "desktop-viewer.js", "fonts", "google-picker.css", "google-picker.js", "novnc"}
+    assert statics == {"desktop-viewer.css", "desktop-viewer.js", "fonts", "google-picker.css", "google-picker.js", "login", "novnc"}
 
 
 async def test_the_plugin_review_link_dom_sends_opens_the_app_page(make_app, browser):

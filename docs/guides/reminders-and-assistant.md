@@ -36,6 +36,23 @@ saved before the check existed. An imported card that reads this way shows the s
 Dom is refused if he tries to save such text himself. The check is a fixed rule with no model, so it can miss unusual
 wording or hold a note you meant literally.
 
+## Scheduled jobs
+
+A scheduled job is a small piece of work Dom does on a schedule and sends to your DM, such as the weekday headlines at
+08:00. Jobs are off until you turn them on, each job needs your approval after a preview, and Today → Jobs lists them.
+[Configuration](../reference/configuration.md#scheduled-jobs) has the keys.
+
+### Set it up
+
+**Settings → Setup → Scheduled jobs**, or `dom setup <home> jobs`, does two things. It checks what jobs need, which is
+Jev answering and a web search route that returns results; set up Models and Search first if one is missing. Then it
+turns jobs on with their budgets: the daily budget (previews count toward it) and the per-run budget, each an amount in
+USD or `unlimited`. The terminal never writes a job into your database. In the dashboard, three starting points
+(weekday headlines, a currency rate that only speaks when it moves more than 1%, and a stretch nudge) can be added as
+cards in **Waiting for you**, where you preview and approve them. Dom waits until he's awake for a job set in his sleep
+hours. Nothing is needed outside Dom. If a job pauses or its budget is 0, `dom doctor` says so:
+[jobs.prereq](troubleshooting.md#jobs.prereq) and [jobs.budget](troubleshooting.md#jobs.budget).
+
 ## Skills, reminders and history cleanup
 
 Approved skills live under `<home>/skills/<name>/SKILL.md`. On the dashboard's

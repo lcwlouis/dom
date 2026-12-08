@@ -403,7 +403,7 @@ def test_doctor_stops_after_one_line_when_home_is_missing(tmp_path, capsys):
     missing = tmp_path / "missing"
     assert main(["doctor", str(missing), "--online"]) == 1
     assert capsys.readouterr().out.splitlines() == [
-        "fail home: Instance home does not exist or is not a directory.",
+        "fail home: Instance home does not exist or is not a directory. → docs/guides/troubleshooting.md#home",
     ]
     assert not missing.exists()
 
@@ -544,6 +544,72 @@ def test_doctor_lists_chats_that_may_have_switched_bots(home, capsys):
     assert main(["doctor", str(home)]) == 0  # a warning, not a failure
     out = capsys.readouterr().out
     assert "warn bot change: Chat 222 may have switched Telegram bots" in out
+
+
+def test_collect_exposes_stable_ids_and_limits_modules(tmp_path):
+    from dom import doctor
+    from dom.home import init_home
+
+    home = tmp_path / "home"
+    init_home(home)
+    checks = doctor.collect(home)
+    assert len({check.id for check in checks}) == len(checks)
+    assert [(check.id, check.module) for check in doctor.collect(home, modules={"owner", "basics"})] == [
+        ("owner", "owner"), ("timezone", "basics"),
+    ]
+
+
+def test_format_check_links_documented_problems_and_ids_stay_unique(home, monkeypatch):
+    ok_check = doctor.Check("ok", "owner", "owner", "owner", "Claimed.")
+    assert doctor.format_check(ok_check) == "ok owner: Claimed."
+    spend_warn = doctor.Check("warn", "OpenRouter spend (OPENROUTER_API_KEY)", "openrouter.spend.openrouter_api_key", "models", "No spend.")
+    assert doctor.format_check(spend_warn) == (
+        "warn OpenRouter spend (OPENROUTER_API_KEY): No spend. → docs/guides/troubleshooting.md#openrouter.spend"
+    )
+    unknown = doctor.Check("warn", "x", "something.new", "home", "Odd.")
+    assert doctor.format_check(unknown) == "warn x: Odd."  # no section, so no link
+    assert doctor.anchor_for("models.embedding") == "models" and doctor.anchor_for("models.chat") == "models.chat"
+
+    # Repeated custom roles and colliding/secret-shaped OpenRouter variable names produce unique, secret-free check IDs.
+    secret_role = "sk-or-v1-" + "aa11" * 8
+    (home / "config.toml").write_text(
+        (home / "config.toml").read_text()
+        + '\n[models."custom-one"]\nbase_url = "https://openrouter.ai/api/v1"\nmodel = "m1"\napi_key_env = "OPENROUTER_API_KEY"\n'
+        + '\n[models."custom-two"]\nbase_url = "https://openrouter.ai/api/v1"\nmodel = "m2"\napi_key_env = "OPENROUTER_API_KEY"\n'
+        + f'\n[models."{secret_role}"]\nbase_url = "https://openrouter.ai/api/v1"\nmodel = "m3"\napi_key_env = "OPENROUTER_API_KEY"\n'
+        + '\n[models."!!!"]\nbase_url = "https://openrouter.ai/api/v1"\nmodel = "m4"\napi_key_env = "OPENROUTER_API_KEY"\n'
+    )
+    called: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        called.append(request.url.host)
+        if request.url.host == "api.telegram.org":
+            ok = request.url.path.endswith("/getMe")
+            return httpx.Response(200, json={"ok": True, "result": {"is_bot": True} if ok else []})
+        if request.url.path.endswith("/decisions"):
+            return httpx.Response(200, json={"answers": {"check": {"type": "choice", "choice": "yes"}}})
+        if request.url.path.endswith("/key"):
+            return httpx.Response(200, json={"data": {"limit_remaining": 1.5}})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "OK"}}]})
+
+    mock_http(monkeypatch, handler)
+    online_search = doctor.collect(home, online=True, modules={"search"})
+    assert [check.id for check in online_search] == ["models.search"]
+    assert "api.telegram.org" not in called
+
+    all_online = doctor.collect(home, online=True)
+    ids = [check.id for check in all_online]
+    assert len(ids) == len(set(ids))
+    assert "models.custom-one" in ids and "models.custom-two" in ids
+    assert "models.custom" in ids and "models.custom.2" in ids
+    assert all(secret_role not in check_id for check_id in ids)
+
+    # _unique_ids also deduplicates repeated invalid/case-colliding OpenRouter spend check IDs.
+    deduped = doctor._unique_ids([
+        doctor.Check("ok", "OpenRouter spend (key)", "openrouter.spend.key", "models", "ok"),
+        doctor.Check("ok", "OpenRouter spend (key)", "openrouter.spend.key", "models", "ok"),
+    ])
+    assert [c.id for c in deduped] == ["openrouter.spend.key", "openrouter.spend.key.2"]
 
 
 @pytest.fixture

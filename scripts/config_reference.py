@@ -184,7 +184,7 @@ def render() -> str:
         "`GET /api/search?mode=meaning` returns `score` and `match` for the dashboard. Changes apply at the next start.",
         "## World now",
         table(fields(WorldConfig, "world.")),
-        "Set place, latitude and longitude all together or not at all. With a place, every turn note carries one short line after the chat window, such as "
+        "Latitude and longitude go together, and need a place. A place alone is fine: the news uses it, and the weather line stays off until both coordinates are set. With a place and its coordinates, every turn note carries one short line after the chat window, such as "
         "`Weather in Singapore now: 31°C (feels like 38°C), partly cloudy, humid. Today 25-33°C, 70% chance of rain.` "
         "It comes from [Open-Meteo](https://open-meteo.com/) (no key), fetched in the background about every 45 minutes "
         "and cached, so no reply waits on it. Only the coordinates leave the host (see [Privacy](../concepts/privacy.md)). When the "

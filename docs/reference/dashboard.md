@@ -1,7 +1,7 @@
 # Dashboard reference
 
 Use the dashboard to talk to Dom, see what needs a decision and manage the home. Follow the
-[dashboard guide](../guides/dashboard.md) to enable it.
+[dashboard guide](../guides/dashboard.md) to enable it, and see [Your first day](../getting-started/first-day.md#see-what-is-set-up) for **Settings → Setup**.
 
 The dashboard opens on **Chat**. The sidebar on a desktop, and the menu on a phone, have four destinations. Each one
 has its pages as tabs under its header.
@@ -11,7 +11,7 @@ has its pages as tabs under its header.
 | **Chat** | **Talk**, **All chats** | Talk is every chat Dom is in, one at a time: your DM first, the same private conversation you have with Dom in Telegram, with turn details available. Each chat's settings are in its info. All chats lists every chat with its last line, the vibe everywhere, chats Dom can't reach and sticker sets. |
 | **Today** | **Today**, **Tasks**, **Reminders**, **Jobs**, **Own work** | Presence, today's vibe, goals and recent activity, then what Dom is doing for you: desktop tasks, reminders, scheduled jobs, his own work and skills. |
 | **Library** | **Memory**, **Review**, **World**, **Briefs**, **Files**, **Media** | Notes and persona, edits and imports to review, Dom's routines and places, the briefs he wrote, the shared workspace and the projects he builds (read-only, with their recent commits and checks), and saved media and exports. |
-| **Settings** | **Settings**, **Access**, **Plugins**, **Spend**, **Usage**, **Activities**, **Carried history**, **Context**, **Turn log** | Models, providers, permissions and services; saved logins and approvals history; plugins and spend; what other chats may know about you, where enabled; and the turn log. |
+| **Settings** | **Settings**, **Setup**, **Access**, **Plugins**, **Spend**, **Usage**, **Activities**, **Carried history**, **Context**, **Turn log** | Models, providers, permissions and services; the setup checklist, with the wizard for each part; saved logins and approvals history; plugins and spend; what other chats may know about you, where enabled; and the turn log. |
 | **Waiting for you** | | Pending decisions across chats, memory and tasks, at the foot of the sidebar and the top of the phone menu. |
 
 Dom's status is on every page. A pill under his name in the sidebar says what he is doing in his own words: typing
