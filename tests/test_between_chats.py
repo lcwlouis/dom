@@ -1,6 +1,7 @@
 """Between chats, stage 1: pings to the owner that Dom remembers (cross-chat initiative §5.1, PR 1a onwards)."""
 
 import sqlite3
+from datetime import timedelta
 
 import pytest
 from aiogram.types import MessageEntity, User
@@ -254,3 +255,191 @@ async def test_asks_expire_after_a_day(make_app):
     app.dispatch.now.advance(minutes=1)
     await mention(app, 6)  # a new day, a new ask
     assert len(items(app)) == 2 and len(app.bot.of("send", OWNER)) == 2
+
+
+# ---- 1b: noticing without a mention -------------------------------------------------------------------------------
+
+
+class Jev:
+    """Answers every question it is asked; `for_owner` as told, or raises `failure`."""
+
+    def __init__(self, for_owner=None, confidence=0.9, failure=None):
+        self.for_owner, self.confidence, self.failure = for_owner, confidence, failure
+        self.calls = []
+
+    async def decide(self, state, questions):
+        self.calls.append((state, questions))
+        if self.failure is not None:
+            raise self.failure
+        answers = {
+            "action": {"type": "choice", "choice": "ignore", "confidence": 1},
+            "emoji": {"type": "choice", "choice": "👍"},
+            "done": {"type": "choice", "choice": "yes", "confidence": 1},
+            "kapoh": {"type": "score", "score": 0},
+        }
+        if self.for_owner is not None:
+            answers["for_owner"] = {"type": "choice", "choice": self.for_owner, "confidence": self.confidence}
+        return {name: answers.get(name) for name in questions}
+
+
+async def with_jev(app, jev, *, online=(GROUP,)):
+    from dom.dispatch import Dispatcher
+
+    clock = app.dispatch.now
+    await app.dispatch.close()
+    app.dispatch = Dispatcher(app, app.dispatch.presence, jev, app.sleep, clock)
+    for chat in online:
+        await app.dispatch.presence.go_online(chat, parse_habits(""))
+    return jev
+
+
+async def say(app, text, *, msg_id, chat=GROUP, sender=FRIEND, reply_to=None):
+    message = tg(
+        chat_id=chat, sender=sender, msg_id=msg_id, text=text, chat_type="supergroup" if chat < 0 else "private",
+        reply_to=reply_to,
+    ).model_copy(update={"date": app.dispatch.now()})
+    await handle_message(app, message)
+    await drain_dispatch(app.dispatch)
+    await process_ready(app)
+
+
+def owner_message(app, msg_id=2):
+    from aiogram.types import User
+
+    return tg(sender=OWNER, msg_id=msg_id, text="I'll bring the quiz sheets", chat_type="supergroup").model_copy(update={
+        "from_user": User(id=OWNER, is_bot=False, first_name="Captain", username="captain"),
+        "date": app.dispatch.now() - timedelta(hours=1),
+    })
+
+
+async def test_someone_asking_for_the_owner_without_a_mention_pings_him(make_app):
+    app = make_app()
+    await setup(app)
+    jev = await with_jev(app, Jev("asking", 0.9))
+    await say(app, "anyone know if he's coming tonight?", msg_id=5)
+    [alert] = await app.store.cross_chat_items()
+    assert alert["kind"] == "alert" and alert["status"] == "sent" and alert["reason"] == "asking"
+    [item] = items(app)
+    assert (item["why"], item["state"], item["shadow"]) == ("Jev: asking (0.90)", "waiting", 0)
+    question = jev.calls[0][1]["for_owner"]
+    assert "Captain, @captain" in question["instructions"] and set(question["criteria"]) == {"no", "asking", "urgent"}
+    assert 'owner="true"' not in jev.calls[0][0]  # nothing of his in this window
+
+
+async def test_talking_about_the_owner_or_an_unsure_answer_pings_nobody(make_app):
+    app = make_app()
+    await setup(app)
+    jev = await with_jev(app, Jev("no", 0.95))
+    await say(app, "he said the funniest thing yesterday", msg_id=5)
+    jev.for_owner, jev.confidence = "asking", 0.6  # under the bar: no confident yes means no ping
+    await say(app, "wonder what he's up to", msg_id=6)
+    assert await app.store.cross_chat_items() == []
+    assert items(app) == [] and app.bot.of("send", OWNER) == []
+
+
+async def test_a_bare_reply_to_the_owner_pings_unless_jev_is_sure_nobody_asks(make_app):
+    from dom.jev import JevUnavailable
+
+    app = make_app()
+    await setup(app)
+    jev = await with_jev(app, Jev("no", 0.9))
+    await handle_message(app, owner_message(app))
+    await say(app, "haha yes", msg_id=5, reply_to=owner_message(app))
+    assert await app.store.cross_chat_items() == []  # replying to him in his own conversation is not asking for him
+    app.dispatch.now.advance(hours=2)
+    jev.failure = JevUnavailable("down")
+    await say(app, "ok sounds good", msg_id=6, reply_to=owner_message(app))
+    [alert] = await app.store.cross_chat_items()  # Jev down: the code path alerts, as today
+    assert alert["status"] == "sent" and items(app)[0]["why"] == "replied to the owner; Jev gave no answer"
+
+
+async def test_a_reply_no_arrival_judges_alerts_at_once(make_app):
+    """A late, out-of-order reply starts no arrival (Dom has seen newer messages), so nothing would act on Jev's answer:
+    `alert` must not leave it waiting."""
+    app = make_app()
+    await setup(app)
+    jev = await with_jev(app, Jev("no", 0.99))
+    await handle_message(app, owner_message(app))
+    await say(app, "unrelated", msg_id=9)
+    jev.calls.clear()
+    await say(app, "ok sounds good", msg_id=6, reply_to=owner_message(app))
+    [alert] = await app.store.cross_chat_items()
+    assert alert["status"] == "sent" and jev.calls == []
+
+
+async def test_a_ping_jev_noticed_in_a_group_names_nobody(make_app):
+    """Jev judges the group's newest messages together: the last sender is not necessarily the one asking."""
+    app = make_app()
+    await setup(app)
+    await with_jev(app, Jev("asking", 0.9))
+    await say(app, "no idea", msg_id=5)
+    [sent] = app.bot.of("send", OWNER)
+    assert sent[2].startswith('👋 Someone is asking for you in "The Group"')
+    [item] = items(app)
+    assert item["said_by"] is None
+    assert "Someone asked for the owner" in await app.dispatch.mind.block_for(GROUP, "group", app.dispatch.now())
+
+
+async def test_the_spend_cap_keeps_the_code_path(make_app, monkeypatch):
+    app = make_app()
+    await setup(app)
+    jev = await with_jev(app, Jev("asking", 0.99))
+
+    async def capped(*_):
+        return False
+
+    monkeypatch.setattr(app.dispatch, "model_allowed", capped)
+    await say(app, "is he coming?", msg_id=5)  # no mention: nothing without Jev
+    await mention(app, 7)  # a handle mention always alerts
+    assert jev.calls == []
+    [alert] = await app.store.cross_chat_items()
+    assert items(app)[0]["source_msg_id"] == 7
+
+
+async def test_shadow_logs_what_jev_noticed_and_keeps_todays_alerts(make_app):
+    app = make_app()
+    await setup(app, "shadow")
+    jev = await with_jev(app, Jev("asking", 0.9))
+    await say(app, "anyone know if he's coming tonight?", msg_id=5)
+    assert await app.store.cross_chat_items() == [] and app.bot.of("send", OWNER) == []
+    [item] = items(app)
+    assert (item["shadow"], item["why"], item["state"]) == (1, "Jev: asking (0.90)", "open")
+    jev.for_owner = "no"
+    await handle_message(app, owner_message(app))
+    await say(app, "haha yes", msg_id=6, reply_to=owner_message(app))
+    [alert] = await app.store.cross_chat_items()  # today's reply alert still goes
+    assert alert["status"] == "sent"
+    assert items(app)[1]["why"] == "replied to the owner; Jev: no (0.90): would not have pinged"
+
+
+async def test_while_asleep_only_a_message_naming_the_owner_is_judged(make_app):
+    app = make_app()
+    await setup(app)
+    jev = await with_jev(app, Jev("urgent", 0.95), online=())
+    app.dispatch.now.advance(hours=12, minutes=1)  # inside the default sleep hours
+    await say(app, "the car broke down, someone call", msg_id=5)
+    assert jev.calls == []  # names nobody: no call while asleep
+    await say(app, "Captain please call me, the car broke down", msg_id=6)
+    [(_, questions)] = jev.calls
+    assert list(questions) == ["for_owner"]
+    [alert] = await app.store.cross_chat_items()
+    assert alert["reason"] == "urgent" and alert["status"] == "sent"
+
+
+async def test_a_friend_asking_in_their_dm_pings_from_there(make_app):
+    app = make_app()
+    await setup(app)
+    await with_jev(app, Jev("asking", 0.85), online=(FRIEND,))
+    await say(app, "is your owner around this weekend?", msg_id=5, chat=FRIEND)
+    [alert] = await app.store.cross_chat_items()
+    assert alert["text"] == "👋 Fran is asking for you, in a DM with me" and alert["status"] == "sent"
+    [item] = items(app)
+    assert item["source_scope"] == "friend_dm"
+
+
+async def test_pings_off_never_ask_jev(make_app):
+    app = make_app()
+    await setup(app, "off")
+    jev = await with_jev(app, Jev("asking", 0.99))
+    await say(app, "anyone know if he's coming tonight?", msg_id=5)
+    assert all("for_owner" not in questions for _, questions in jev.calls) and items(app) == []

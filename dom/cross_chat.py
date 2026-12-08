@@ -27,6 +27,7 @@ RELAY_SETTING = "Send messages to other chats without a card"
 
 if TYPE_CHECKING:
     from dom.dispatch import Dispatcher
+    from dom.triage import Triage
     from dom.models import IncomingMessage
 
 log = logging.getLogger(__name__)
@@ -96,23 +97,66 @@ class CrossChat:
         return local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc).isoformat()
 
     async def alert(self, msg: IncomingMessage) -> None:
+        """Today's alert for a group message that names the owner or replies to him. With pings on and Jev at hand, a
+        bare reply waits for Jev's `for_owner` answer (`noticed`), since replying to him is not always asking for him."""
         if not msg.mentions_owner or msg.is_bot or msg.chat_type == "private" or msg.sender_id == self.app.owner_id:
             return  # the owner naming himself is no call for his attention
-        name = " ".join(msg.sender_name.split())[:128] or "Someone"
-        title = " ".join(msg.chat_title.split())[:128] or "a group"
-        text = f'👋 {name} is asking for you in "{title}"'
-        if msg.message_url:
+        if msg.replies_to_owner and self.app.config.between_chats.pings == "on" and self.dispatch.judging(msg):
+            return
+        await self._ping(msg, "group", "replied to the owner" if msg.replies_to_owner else "mentioned the owner")
+
+    async def noticed(self, msg: IncomingMessage, verdict: Triage | None) -> None:
+        """Act on Jev's `for_owner` answer about an arrival (None when it was not asked or could not be had). Taken only
+        when confident: someone asking for the owner gets him pinged, even without a mention; a bare reply to the owner
+        pings unless Jev confidently says nobody is asking. With pings off this does nothing; in shadow it only logs."""
+        mode = self.app.config.between_chats.pings
+        owner = self.app.owner_id
+        if mode == "off" or owner is None or msg.is_bot or msg.sender_id == owner or msg.chat_id == owner:
+            return
+        scope = "group" if msg.chat_type != "private" else "friend_dm"
+        call = verdict.owner_call if verdict is not None else None
+        judged = (
+            f"Jev: {verdict.for_owner} ({verdict.for_owner_confidence:.2f})"
+            if verdict is not None and verdict.for_owner is not None and verdict.for_owner_confidence is not None
+            else "Jev gave no answer"
+        )
+        deferred = msg.replies_to_owner and mode == "on"  # only an arrival calls this, so `alert` left it here
+        if msg.mentions_owner and not deferred:  # pinged on arrival: Jev's answer only goes in the log
+            if verdict is not None:
+                verdict_note = judged + (": would not have pinged" if msg.replies_to_owner and call == "no" else "")
+                await self.store.note_ask_for_message(msg.chat_id, msg.msg_id, self.now(), verdict_note)
+            return
+        if deferred and call != "no":
+            await self._ping(msg, scope, f"replied to the owner; {judged}", level=call or "")
+        elif call in ("asking", "urgent"):
+            # Jev judged the group's newest messages, not one sender: the ping names nobody it cannot be sure of.
+            await self._ping(msg, scope, judged, level=call, deliver=mode == "on", named=scope != "group")
+
+    async def _ping(
+        self, msg: IncomingMessage, scope: str, why: str, *, level: str = "", deliver: bool = True, named: bool = True,
+    ) -> None:
+        """Tell the owner someone wants him, and note the ask. `deliver` False (a ping only shadow knows of) notes it
+        alone. In shadow the alert itself goes as it always did. `named` False says "Someone" and ties the ask to the
+        chat, not to the sender of the newest message."""
+        name = (" ".join(msg.sender_name.split())[:128] if named else "") or "Someone"
+        title = " ".join(msg.chat_title.split())[:128] or ("a DM with me" if scope == "friend_dm" else "a group")
+        text = f'👋 {name} is asking for you in "{title}"' if scope == "group" else f"👋 {name} is asking for you, in a DM with me"
+        if msg.message_url and scope == "group":
             text += f" · {msg.message_url}"
         at = self.now()
         mode = self.app.config.between_chats.pings
         ask, again = await self.dispatch.mind.ask_fields(
-            msg.chat_id, "group", title, msg_id=msg.msg_id, said_by=msg.sender_id, gist=CODE_ASK,
-            why="mentioned the owner", at=at, mode=mode,
+            msg.chat_id, scope, title, msg_id=msg.msg_id, said_by=msg.sender_id if named else None, gist=CODE_ASK, why=why,
+            at=at, mode=mode,
         )
         if again and mode == "on":
             return  # Dom already told him: the chat's own note says so, and its turn can say it
+        if not deliver:
+            if ask is not None:
+                await self.store.add_mind_ask(msg.chat_id, at, ask)
+            return
         if await self.store.add_owner_delivery(
-            "alert", msg.chat_id, text, "", at, sender=msg.sender_id, msg_id=msg.msg_id, ask=ask,
+            "alert", msg.chat_id, text, level, at, sender=msg.sender_id, msg_id=msg.msg_id, ask=ask,
         ):
             self._wake.set()
 
