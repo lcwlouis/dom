@@ -25,7 +25,9 @@ from pathlib import Path
 # The step names Dom writes into a turn's trace for an extra call, and how this report calls them.
 EXTRA_CALLS = {
     "salvaged": "salvaged by Jev",
-    "Malformed reply put back": "malformed answer asked for again",
+    "malformed": "malformed answer, asked again",
+    "fallback": "fallback model asked",
+    "Malformed reply put back": "malformed answer put back (a required tool still undone)",
     "Style put back": "style put back",
     "Style rewording dropped: promise": "style rewording dropped",
     "Required tool put back": "required tool put back",
@@ -39,6 +41,10 @@ TIMING = re.compile(r"^([a-z_]+)@(\d+)$")
 MISS_BELOW = 0.2  # a chat call served under this share from the provider's cache is a miss
 LONG_GAP_MS = 60_000
 MODEL_SET_WAIT_MS = 1000  # under this much left after the recorded waits, no typing pause was added
+# Timings that are not waits before the first bubble: the typing pause is what is left, and the rest come after it.
+NOT_BEFORE_THE_BUBBLE = ("away_wait", "typing", "send", "after_reply")
+MAX_DAYS = 36_500
+SAFE_NAME = re.compile(r"^[A-Za-z0-9][\w.:@+/-]{0,79}$")
 
 
 def open_readonly(path: Path) -> sqlite3.Connection:
@@ -50,6 +56,11 @@ def open_readonly(path: Path) -> sqlite3.Connection:
 
 def columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def safe(name: object) -> str:
+    """A model or kind name as it is printed: only a plain identifier, never free text."""
+    return name if isinstance(name, str) and SAFE_NAME.match(name) else "other"
 
 
 def seconds(ms: float) -> str:
@@ -73,6 +84,7 @@ class Turn:
     """One turn row, reduced to numbers: no text of any kind is kept."""
 
     def __init__(self, row: dict):
+        self.chat = row.get("chat_id")  # to compare calls within one chat; never printed
         self.duration_ms = row.get("duration_ms") or 0
         self.first_bubble_ms = row.get("first_bubble_ms")
         self.steps: set[str] = set()
@@ -84,7 +96,9 @@ class Turn:
                 self.timings[match[1]] += int(match[2])
             else:
                 self.steps.add(item)
-        self.calls = [call for call in _json_list(row.get("model_calls")) if isinstance(call, dict) and not call.get("after")]
+        calls = [call for call in _json_list(row.get("model_calls")) if isinstance(call, dict) and not call.get("after")]
+        self.calls = [call for call in calls if call.get("status") in (200, None)]
+        self.failed = len(calls) - len(self.calls)  # a call that got no answer (a 429, a timeout): not a call of the turn
         self.replied = self.first_bubble_ms is not None
 
     def kind_calls(self, *kinds: str) -> list[dict]:
@@ -141,10 +155,9 @@ def _turns(conn: sqlite3.Connection, since: str, all_chats: bool, missing: list[
     if not present:
         missing.append("the turns table is missing (the database is older than the turn log)")
         return []
-    wanted = [name for name in ("duration_ms", "trace", "model_calls", "first_bubble_ms") if name in present]
+    wanted = [name for name in ("chat_id", "duration_ms", "trace", "model_calls", "first_bubble_ms") if name in present]
     query = f"SELECT {', '.join(wanted)} FROM turns WHERE at >= ?" + ("" if all_chats else " AND scope = 'owner_dm'") + " ORDER BY at, id"
-    rows = conn.execute(query, (since,)).fetchall()
-    return [Turn(dict(row)) for row in rows]
+    return [Turn(dict(row)) for row in conn.execute(query, (since,))]
 
 
 def _cost(conn: sqlite3.Connection, since: str, missing: list[str]) -> list[str]:
@@ -159,7 +172,7 @@ def _cost(conn: sqlite3.Connection, since: str, missing: list[str]) -> list[str]
     lines = ["", "Cost by kind (every chat)", f"  {'kind':<14}{'calls':>7}{'input tokens':>15}{'cost':>11}{'share':>7}"]
     for row in rows:
         share = f"{row['cost'] / total:.0%}" if total else "-"
-        lines.append(f"  {row['kind']:<14}{row['calls']:>7}{row['tokens']:>15,}{'$' + format(row['cost'], '.4f'):>11}{share:>7}")
+        lines.append(f"  {safe(row['kind']):<14}{row['calls']:>7}{row['tokens']:>15,}{'$' + format(row['cost'], '.4f'):>11}{share:>7}")
     lines.append(f"  {'total':<14}{sum(row['calls'] for row in rows):>7}{'':>15}{'$' + format(total, '.4f'):>11}")
     return lines
 
@@ -173,11 +186,13 @@ def _calls_per_turn(replied: list[Turn]) -> list[str]:
         f"{plural(size, 'call')}: {plural(count, 'turn')}" for size, count in sorted(Counter(min(c, 4) for c in chat).items())
     ).replace("4 calls", "4 or more calls")
     lines.append(f"  chat calls per turn: {sum(chat) / len(replied):.1f} ({spread_text})")
+    if failed := sum(turn.failed for turn in replied):
+        lines.append(f"  {plural(failed, 'model call')} got no answer (a refusal or a timeout) and are left out of every number here")
     jev = [len(turn.kind_calls(*JEV_KINDS)) for turn in replied]
     lines.append(f"  Jev calls per turn: {sum(jev) / len(replied):.1f}")
     others = Counter(call.get("kind") for turn in replied for call in turn.calls if call.get("kind") not in ("chat", *JEV_KINDS))
     for kind, count in sorted(others.items(), key=lambda item: str(item[0])):
-        lines.append(f"  {kind} calls per turn: {count / len(replied):.1f}")
+        lines.append(f"  {safe(kind)} calls per turn: {count / len(replied):.1f}")
     return lines
 
 
@@ -220,7 +235,7 @@ def _speed(calls: list[tuple[Turn, int, dict]]) -> list[str]:
         durations = [d for call in items if (d := _number(call, "duration_ms"))]
         outputs = [o for call in items if (o := _number(call, "output_tokens"))]
         rates = [o / (d / 1000) for call in items if (d := _number(call, "duration_ms")) and (o := _number(call, "output_tokens"))]
-        text = f"  {model}: {plural(len(items), 'call')}"
+        text = f"  {safe(model)}: {plural(len(items), 'call')}"
         if durations:
             text += f", median {seconds(statistics.median(durations))}"
         if outputs:
@@ -235,10 +250,10 @@ def _miss_causes(calls: list[tuple[Turn, int, dict]], misses: list[tuple[Turn, i
     if not misses:
         return []
     previous: dict[int, dict | None] = {}
-    last = None
-    for _, _, call in calls:
-        previous[id(call)] = last
-        last = call
+    last_in_chat: dict[object, dict] = {}
+    for turn, _, call in calls:  # the call before, in the same chat
+        previous[id(call)] = last_in_chat.get(turn.chat)
+        last_in_chat[turn.chat] = call
     causes: Counter[str] = Counter()
     for _, index, call in misses:
         before = previous[id(call)]
@@ -254,6 +269,8 @@ def _miss_causes(calls: list[tuple[Turn, int, dict]], misses: list[tuple[Turn, i
             causes["text before the chat window changed"] += 1
         elif (_number(call, "gap_ms") or 0) > LONG_GAP_MS:
             causes["over a minute since the last call"] += 1
+        elif index == 0 and _number(call, "gap_ms") is None:
+            causes["first call of a turn, the gap since the last call was not recorded"] += 1
         else:
             causes["same prefix, under a minute (" + ("a later call in the turn" if index else "first call of a turn") + ")"] += 1
     return ["", f"Cache misses by what changed since the call before ({len(misses)})", *(f"  {cause}: {count}" for cause, count in causes.most_common())]
@@ -271,9 +288,11 @@ def _time(replied: list[Turn]) -> list[str]:
     if debounce:
         lines.append(f"  debounce: median {seconds(statistics.median(debounce))}")
     waited = sum(
-        1 for t in replied if t.first_bubble_ms - sum(ms for name, ms in t.timings.items() if name != "away_wait") < MODEL_SET_WAIT_MS
+        1 for t in replied
+        if t.first_bubble_ms - sum(ms for name, ms in t.timings.items() if name not in NOT_BEFORE_THE_BUBBLE) < MODEL_SET_WAIT_MS
     )
     lines.append(f"  no typing pause was added (the model set the wait): {waited} of {len(replied)}")
+    lines.append("  (first bubble counts from the message's arrival, whole turn from when Dom started on it, model time adds every model call of the turn)")
     return lines
 
 
@@ -309,7 +328,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         conn = open_readonly(path)
         try:
-            report = build_report(conn, days=max(1, args.days), now=datetime.now(timezone.utc), all_chats=args.all_chats)
+            report = build_report(conn, days=min(max(1, args.days), MAX_DAYS), now=datetime.now(timezone.utc), all_chats=args.all_chats)
         finally:
             conn.close()
     except sqlite3.DatabaseError as error:
