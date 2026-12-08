@@ -30,7 +30,7 @@ from dom.models import Scope
 from dom.notice import shorten
 from dom.presence import Habits, Presence
 from dom.scheduled import JobSpec, job_validation_message, schedule_label
-from dom.search import SearchClient, SearchRouter
+from dom.search import NoResults, SearchClient, SearchRouter
 from dom.skills import BODY_LIMIT, NAME_LIMIT, skills_list, view_text
 from dom.store import Store
 from dom.telegram.executor import FloodBudget, FloodBudgetExhausted, retry_telegram
@@ -687,6 +687,8 @@ def _web_search_tool(client: SearchClient | SearchRouter) -> Tool:
             return "search failed: request timed out"
         except httpx.HTTPStatusError as exc:
             return f"search failed: HTTP {exc.response.status_code}"
+        except NoResults:
+            return "search failed: no results came back, and no other search provider answered"
         except Exception as exc:
             return f"search failed: {type(exc).__name__}"
 
