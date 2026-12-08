@@ -694,6 +694,10 @@ async def seed_system(app: handlers.App) -> None:
             "why, shadow, created_at, updated_at, expires_at) VALUES ('ask', ?, 'group', 'Weekend crew', 1, ?, ?, ?, ?, ?, ?, ?, ?)",
             (CREW, said_by, gist, state, why, shadow, at, at, (now + timedelta(hours=20)).isoformat()),
         )
+    # A rule the owner gave in words: no pings about the crew's polls.
+    await store.add_mind_rule(
+        now, scope="chat", chat_id=CREW, kind="ask", effect="never", description="polls are never for me",
+    )
     old = await app.proposals.create("soul_edit", "Mention tea", {"old": "Dom likes quiet evenings.", "new": "Dom likes quiet evenings and tea."}, "reflection", notify=False)
     await app.proposals.decide(old, False)
 

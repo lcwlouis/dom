@@ -1306,6 +1306,44 @@ async def _message_chat(args: dict, ctx: TurnCtx) -> str:
     )
 
 
+async def _between_chats(args: dict, ctx: TurnCtx) -> str:
+    if ctx.app is None or not ctx.is_owner_dm() or ctx.sender_id != ctx.owner_id:
+        return "Only the owner can change what you carry between chats."
+    if ctx.tainted and args.get("action") in ("add", "remove"):  # outside content may have asked for this
+        return (
+            "error: Not changed: you read outside content in this turn, so only the owner changes these rules. Tell "
+            "him he can say it again in a new message, or change them on the Between chats page."
+        )
+    return await ctx.app.dispatch.cross_chat.rule(args)
+
+
+BETWEEN_CHATS = Tool(
+    name="between_chats",
+    description=(
+        "Save, list or remove the owner's rules about what you carry between his chats: pinging him in this DM when "
+        "someone elsewhere asks for him, and passing his answers back. Save one whenever he tells you to stop, or that "
+        "something is fine (\"stop pinging me from the book club\", \"don't ping me about memes\"), before you say you "
+        "will. Without a description a rule is a switch kept exactly; with one (\"memes\") it is a lesson you weigh."
+    ),
+    schema={
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["add", "list", "remove"]},
+            "effect": {"type": "string", "enum": ["never", "ask", "free"], "description": "add: never, ask him first, or fine"},
+            "about": {"type": "string", "enum": ["pings", "everything"], "description": "add: what it covers (default pings)"},
+            "chat": {"type": "string", "description": "add: the one chat it is about, by title or ID"},
+            "person": {"type": "string", "description": "add: the one person it is about, by name or handle"},
+            "description": {"type": "string", "maxLength": 300, "description": "add: what kind of thing, in his words"},
+            "id": {"type": "integer", "description": "remove: the rule's number"},
+        },
+        "required": ["action"],
+        "additionalProperties": False,
+    },
+    scopes={"owner_dm"},
+    handler=_between_chats,
+)
+
+
 async def _tell_owner(args: dict, ctx: TurnCtx) -> str:
     if ctx.app is None or ctx.scope not in ("group", "friend_dm") or ctx.chat_id == ctx.owner_id:
         return "This is only for contacting the owner from another conversation."
@@ -1483,6 +1521,8 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
         owner_only.extend((PROPOSE_MEMORY_EDIT_TOOL, MEMORY_CHECKUP_TOOL))
     if app.config.jobs.enabled:
         owner_only.extend((PROPOSE_JOB_TOOL, JOBS_TOOL))
+    if app.config.between_chats.pings != "off":  # a setting too: rules matter only while pings are watched
+        owner_only.append(BETWEEN_CHATS)
     if app.config.studio.event_day_max_multiplier > 1 and any(
         getattr(app.config.studio, switch) for switch in ("voice", "video_notes", "images", "special")
     ):

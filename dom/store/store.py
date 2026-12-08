@@ -111,6 +111,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (58, "0057_mind.sql"),
     (59, "0058_mind_asks.sql"),
     (60, "0059_mind_answers.sql"),
+    (61, "0060_mind_rules.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 UNSEND_WINDOW = timedelta(hours=48)  # Telegram lets a bot delete its own message for this long
@@ -3965,17 +3966,25 @@ class Store:
 
         return await self._run(select)
 
-    async def cross_chat_items(self, *, work: bool = False) -> list[dict[str, Any]]:
+    async def cross_chat_item(self, item_id: int) -> dict[str, Any] | None:
+        """One row of the queue, as `cross_chat_items` gives it, however old."""
+        rows = await self.cross_chat_items(item_id=item_id)
+        return rows[0] if rows else None
+
+    async def cross_chat_items(self, *, work: bool = False, item_id: int | None = None) -> list[dict[str, Any]]:
         def select() -> list[dict[str, Any]]:
             predicate = "WHERE c.status IN ('awaiting_approval', 'queued', 'sending')" if work else ""
             order = "ORDER BY c.created_at, c.id" if work else "ORDER BY c.created_at DESC, c.id DESC LIMIT 20"
+            params: tuple = ()
+            if item_id is not None:
+                predicate, order, params = "WHERE c.id = ?", "", (item_id,)
             return [dict(row) for row in self._conn.execute(
                 "SELECT c.*, p.status AS approval_status, p.created_at AS card_created_at, p.body_json AS proposal_body_json, "
                 "(SELECT title FROM chats WHERE chat_id = CAST(c.target_chat_id AS TEXT)) AS target_title, "
                 "(SELECT shadow FROM mind WHERE id = c.mind_id) AS mind_shadow, "
                 "(SELECT state FROM mind WHERE id = c.mind_id) AS mind_state, "
                 "(SELECT expires_at FROM mind WHERE id = c.mind_id) AS mind_expires_at "
-                f"FROM cross_chat c LEFT JOIN proposals p ON c.proposal_id = p.id {predicate} {order}",
+                f"FROM cross_chat c LEFT JOIN proposals p ON c.proposal_id = p.id {predicate} {order}", params,
             )]
 
         return await self._run(select)
@@ -4332,6 +4341,13 @@ class Store:
 
         return await self._run(note)
 
+    async def drop_mind(self, item_id: int, at: datetime, reason: str) -> None:
+        await self._run(
+            self._conn.execute,
+            "UPDATE mind SET state = 'dropped', drop_reason = ?, updated_at = ? WHERE id = ? AND state IN ('open', 'acting')",
+            (reason, _iso(at), item_id),
+        )
+
     async def note_mind(self, item_id: int, at: datetime, why: str) -> None:
         """Add one step to an item's `why`, for the log."""
         await self._run(
@@ -4388,6 +4404,86 @@ class Store:
                 {"now": _iso(now)},
             ).fetchall()
             return [dict(row) for row in rows]
+
+        return await self._run(select)
+
+    async def add_mind_rule(
+        self, at: datetime, *, scope: str, effect: str, kind: str | None = None, chat_id: int | None = None,
+        person_id: int | None = None, target_chat_id: int | None = None, description: str = "", source: str = "words",
+    ) -> int:
+        """Save what the owner told Dom about carrying things between chats (dom.mind). Returns the rule's id; the same
+        rule already in force (a second tap, the owner saying it twice) is not saved again and its id is returned."""
+        description = " ".join(description.split())[:300]
+
+        def insert() -> int:
+            with self._tx() as conn:
+                same = conn.execute(
+                    "SELECT id FROM mind_rules WHERE revoked_at IS NULL AND kind IS ? AND scope = ? AND chat_id IS ? "
+                    "AND person_id IS ? AND target_chat_id IS ? AND effect = ? AND description = ?",
+                    (kind, scope, chat_id, person_id, target_chat_id, effect, description),
+                ).fetchone()
+                if same is not None:
+                    return same[0]
+                return conn.execute(
+                    "INSERT INTO mind_rules (kind, scope, chat_id, person_id, target_chat_id, effect, description, source, "
+                    "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                    (kind, scope, chat_id, person_id, target_chat_id, effect, description, source, _iso(at)),
+                ).fetchone()[0]
+
+        return await self._run(insert)
+
+    async def mind_rules(self, *, revoked: bool = False) -> list[dict[str, Any]]:
+        """The rules in force, newest first, with their chats' titles; with `revoked`, the revoked ones too."""
+        def select() -> list[dict[str, Any]]:
+            where = "" if revoked else "WHERE r.revoked_at IS NULL"
+            return [dict(row) for row in self._conn.execute(
+                "SELECT r.*, (SELECT title FROM chats WHERE chat_id = CAST(r.chat_id AS TEXT)) AS chat_title, "
+                "(SELECT title FROM chats WHERE chat_id = CAST(r.target_chat_id AS TEXT)) AS target_title "
+                f"FROM mind_rules r {where} ORDER BY r.id DESC",
+            )]
+
+        return await self._run(select)
+
+    async def revoke_mind_rule(self, rule_id: int, at: datetime) -> bool:
+        def revoke() -> bool:
+            with self._tx() as conn:
+                return conn.execute(
+                    "UPDATE mind_rules SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", (_iso(at), rule_id),
+                ).rowcount == 1
+
+        return await self._run(revoke)
+
+    async def may_pass_on(self, chat_id: int) -> bool:
+        """The chat's own switch: may what is said there be carried elsewhere in Dom's words."""
+        def select() -> bool:
+            row = self._conn.execute("SELECT may_pass_on FROM chats WHERE chat_id = ?", (str(chat_id),)).fetchone()
+            return row is None or bool(row[0])
+
+        return await self._run(select)
+
+    async def set_may_pass_on(self, chat_id: int, on: bool) -> bool:
+        def update() -> bool:
+            with self._tx() as conn:
+                return conn.execute(
+                    "UPDATE chats SET may_pass_on = ? WHERE chat_id = ?", (int(on), str(chat_id)),
+                ).rowcount == 1
+
+        return await self._run(update)
+
+    async def find_people(self, query: str) -> list[tuple[int, str]]:
+        """People whose name, display name or handle is exactly `query` (case aside): (user ID, name)."""
+        wanted = " ".join(query.split()).casefold().removeprefix("@")
+
+        def select() -> list[tuple[int, str]]:
+            found = []
+            for user_id, preferred, display, handle in self._conn.execute(
+                "SELECT telegram_user_id, preferred_name, display_name, current_handle FROM people_identities "
+                "WHERE telegram_user_id IS NOT NULL",
+            ):
+                names = [preferred or "", display or "", (handle or "").lstrip("@")]
+                if wanted and any(" ".join(name.split()).casefold() == wanted for name in names if name):
+                    found.append((int(user_id), preferred or display or f"@{(handle or '').lstrip('@')}"))
+            return found
 
         return await self._run(select)
 

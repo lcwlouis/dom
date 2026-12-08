@@ -206,11 +206,11 @@ async def test_an_ask_without_a_source_message_is_not_noted(tmp_path):
 
     store = Store(tmp_path, owner_id=OWNER)
     try:
-        fields, again = await Mind(store).ask_fields(
+        fields, again, rule = await Mind(store).ask_fields(
             GROUP, "group", "G", msg_id=None, said_by=FRIEND, gist=CODE_ASK, why="w", at=Clock()(), mode="on",
         )
-        assert (fields, again) == (None, False)
-        fields, _ = await Mind(store).ask_fields(
+        assert (fields, again, rule) == (None, False, None)
+        fields, _, _ = await Mind(store).ask_fields(
             OWNER, "owner_dm", "", msg_id=1, said_by=OWNER, gist=CODE_ASK, why="w", at=Clock()(), mode="on",
         )
         assert fields is None
@@ -830,6 +830,238 @@ async def test_a_cancelled_answer_may_be_tried_again(make_app):
     assert "sent yet" in await draft(app, chat=str(GROUP), text="he says yes, at 8", ask=ask)
 
 
+# ---- 1e: the owner's rules -----------------------------------------------------------------------------------------
+
+
+async def rule(app, **args):
+    return await call_tool(app, "owner_dm", OWNER, "between_chats", **args)
+
+
+def rules(app):
+    return [dict(row) for row in app.store._conn.execute("SELECT * FROM mind_rules ORDER BY id")]
+
+
+async def test_a_never_rule_stops_pings_from_that_chat_and_tell_owner(make_app):
+    app = make_app()
+    await setup(app)
+    saved = await rule(app, action="add", effect="never", chat="The Group")
+    assert saved == 'Saved rule #1: pings and answers, "The Group": never'
+    await mention(app, 5)
+    assert app.bot.of("send", OWNER) == []
+    [item] = items(app)
+    assert item["state"] == "dropped" and "not pinged: the owner's rule #1" in item["why"]
+    told = await call_tool(app, "group", GROUP, "tell_owner", text="Fran wants him", reason="She asked")
+    assert told.startswith("error:") and "asked not to be told" in told
+    assert app.bot.of("send", OWNER) == []
+
+    assert (await rule(app, action="list")).startswith('#1: pings and answers, "The Group": never')
+    assert await rule(app, action="remove", id="#1") == "Removed rule #1."
+    assert (await rule(app, action="remove", id="1")).startswith("error:")
+    app.dispatch.now.advance(hours=1)
+    await mention(app, 7)
+    assert len(app.bot.of("send", OWNER)) == 1  # pinged again once the rule is gone
+
+
+async def test_in_shadow_a_never_rule_is_only_logged(make_app):
+    app = make_app()
+    await setup(app, "shadow")
+    await rule(app, action="add", effect="never", chat="The Group")
+    await mention(app, 5)
+    assert len(app.bot.of("send", OWNER)) == 1  # today's alert, as before
+    [item] = items(app)
+    assert item["shadow"] == 1 and "would not have pinged: the owner's rule #1" in item["why"]
+
+
+async def test_a_rule_names_one_chat_or_one_person(make_app):
+    app = make_app()
+    await setup(app)
+    await app.store.resolve_person(FRIEND, "@fran", "Fran")
+    both = await rule(app, action="add", effect="never", chat="The Group", person="Fran")
+    assert both.startswith("error:") and "not both" in both
+    assert (await rule(app, action="add", effect="sometimes")).startswith("error:")
+    assert (await rule(app, action="add", effect="never", person="Nobody Known")).startswith("error:")
+    assert (await rule(app, action="add", effect="never", person="Fran")).startswith("Saved rule #1: pings and answers, Fran")
+    await mention(app, 5)  # Fran asks: the rule about her holds in any chat
+    assert app.bot.of("send", OWNER) == []
+    await mention(app, 6, sender=FRIEND + 1)  # someone else in the same chat still pings
+    assert len(app.bot.of("send", OWNER)) == 1
+    assert [r["scope"] for r in rules(app)] == ["person"] and rules(app)[0]["source"] == "words"
+
+
+async def test_the_rules_tool_is_offered_only_with_pings_on_or_in_shadow(make_app):
+    from dom.tools import enabled_tools
+
+    app = make_app()
+    for mode, offered in (("off", False), ("shadow", True), ("on", True)):
+        set_pings(app, mode)
+        names = {tool.name for tool in await enabled_tools(app, "owner_dm")}
+        assert ("between_chats" in names) is offered, mode
+    assert "between_chats" not in {tool.name for tool in await enabled_tools(app, "group")}
+
+
+async def test_what_the_owner_taught_in_words_reaches_jevs_question(make_app):
+    app = make_app()
+    await setup(app)
+    await rule(app, action="add", effect="never", chat="The Group", description="memes and polls are never for me")
+    jev = await with_jev(app, Jev("no", 0.95))
+    await say(app, "anyone up for a poll on dinner?", msg_id=5)
+    instructions = jev.calls[0][1]["for_owner"]["instructions"]
+    assert 'The owner told Dom: "memes and polls are never for me"' in instructions
+    await approve_chat(app, GROUP - 1, "Book Club")
+    await app.dispatch.presence.go_online(GROUP - 1, parse_habits(""))
+    await say(app, "anyone know if he's free?", msg_id=6, chat=GROUP - 1)  # another chat is not taught it
+    assert len(jev.calls) == 2
+    assert "memes and polls" not in jev.calls[-1][1]["for_owner"]["instructions"]
+    # A lesson is Jev's to weigh, not a switch: a confident ask still pings.
+    jev.for_owner = "asking"
+    await approve_chat(app, GROUP, "The Group")
+    await say(app, "is he coming tonight?", msg_id=7)
+    assert len(app.bot.of("send", OWNER)) == 1
+
+
+async def test_a_chat_that_may_not_be_passed_on_gets_the_fixed_line(make_app):
+    app = make_app(contents=[VOICE])
+    await setup(app)
+    await app.store.set_may_pass_on(GROUP, False)
+    await mention(app, 5)
+    [sent] = app.bot.of("send", OWNER)
+    assert sent[2].startswith('👋 Fran is asking for you in "The Group"')
+    assert app.script.requests == []  # never put in Dom's words
+
+
+def requested(text):
+    from dom.actions import requested_actions
+
+    return [action.kind for action in requested_actions(text)]
+
+
+@pytest.mark.parametrize("text", [
+    "stop pinging me from the book club", "don't ping me about memes", "never pass work stuff to the family group",
+    "it's fine to tell Mei things from trivia", "no more alerting me for that chat",
+])
+def test_a_rule_request_needs_a_saved_rule_before_got_it(text):
+    from dom.actions import Actions, requested_actions
+
+    assert "rule" in requested(text)
+    unbacked = tuple(action for action in requested_actions(text) if action.kind == "rule")
+    assert Actions(bubbles=[{"text": "Got it."}]).completion_claim(unbacked) == "Got it."
+    assert Actions(bubbles=[{"text": "Got it, which chat?"}]).completion_claim(unbacked) is None
+
+
+@pytest.mark.parametrize("text", ["they keep pinging me", "did you pass it on?", "stop it", "ping me at 5"])
+def test_talk_about_pings_is_no_rule_request(text):
+    assert "rule" not in requested(text)
+
+
+async def test_saving_a_rule_backs_the_claim_and_a_refused_one_does_not(make_app):
+    from dom.actions import requested_actions
+    from dom.turn_ledger import TurnLedger
+
+    app = make_app()
+    await setup(app)
+    [action] = [a for a in requested_actions("stop pinging me from the group") if a.kind == "rule"]
+    ledger = TurnLedger()
+    call = {"name": "between_chats", "arguments": json.dumps({"action": "add", "effect": "never", "chat": "The Group"})}
+    ledger.record(call, "error: Say never, ask or free.", ("between_chats", "add", 0))
+    assert not ledger.backs(action)
+    ledger.record(call, await rule(app, action="add", effect="never", chat="The Group"), ("between_chats", "add", 1))
+    assert ledger.backs(action)
+
+
+async def test_dont_do_that_on_a_preview_stops_it_and_this_chat_asks_first_next_time(make_app):
+    app = make_app()
+    await setup(app)
+    app.dispatch.jev = AnswerJev()
+    await pinged(app)
+    ask = ask_id(app, GROUP)
+    await draft(app, chat=str(GROUP), text="he says yes", ask=ask)
+    await process_ready(app)
+    [answer] = [row for row in await app.store.cross_chat_items() if row["kind"] == "message"]
+    [preview] = previews(app)
+    assert buttons(preview[3]["reply_markup"]) == [
+        [("Cancel", f"undo:cancel:{answer['id']}"), ("Don't do that", f"undo:dont:{answer['id']}")],
+    ]
+
+    assert await tap(app, f"undo:dont:{answer['id']}") == "Stopped. What should I stop doing?"
+    assert [row["status"] for row in await app.store.cross_chat_items() if row["kind"] == "message"] == ["dropped"]
+    assert buttons(app.bot.of("markup", OWNER)[-1][3]) == [
+        [("This chat", f"undo:dont:{answer['id']}:chat"), ("This person", f"undo:dont:{answer['id']}:person")],
+        [("Things like this", f"undo:dont:{answer['id']}:like"), ("Never mind", f"undo:dont:{answer['id']}:none")],
+    ]
+    assert (await tap(app, f"undo:dont:{answer['id']}:chat")).startswith("Got it: I'll ask you first next time (rule #1)")
+    [saved] = rules(app)
+    assert (saved["scope"], saved["chat_id"], saved["effect"], saved["source"]) == ("chat", GROUP, "ask", "button")
+    app.dispatch.now.advance(seconds=DELAY * 2)
+    await process_ready(app)
+    assert app.bot.of("send", GROUP) == []  # the stopped answer never went
+
+    card = await draft(app, chat=str(GROUP), text="he says yes, at 8", ask=ask)
+    assert card == "Waiting for the owner's OK on a card; it goes out once approved."
+    await process_ready(app)
+    [pending] = await app.proposals.pending()
+    assert json.loads(pending["body_json"])["mind_id"] == ask
+
+
+async def test_dont_do_that_things_like_this_teaches_a_lesson_and_never_mind_saves_nothing(make_app):
+    app = make_app()
+    await setup(app)
+    app.dispatch.jev = AnswerJev()
+    await pinged(app)
+    await draft(app, chat=str(GROUP), text="he says yes", ask=ask_id(app, GROUP))
+    await process_ready(app)
+    [answer] = [row for row in await app.store.cross_chat_items() if row["kind"] == "message"]
+    await tap(app, f"undo:dont:{answer['id']}")
+    assert await tap(app, f"undo:dont:{answer['id']}:none") == "Nothing saved."
+    assert rules(app) == []
+    await tap(app, f"undo:dont:{answer['id']}:like")
+    [lesson] = rules(app)
+    assert lesson["scope"] == "all" and lesson["description"].startswith("things like: ")
+
+
+async def test_a_never_rule_refuses_to_pass_an_answer_on(make_app):
+    app = make_app()
+    await setup(app)
+    app.dispatch.jev = AnswerJev()
+    await pinged(app)
+    await rule(app, action="add", effect="never", chat="The Group")
+    refused = await draft(app, chat=str(GROUP), text="he says yes", ask=ask_id(app, GROUP))
+    assert refused.startswith("error:") and "never to pass his answers on" in refused
+
+
+async def test_the_log_lists_rules_and_the_owner_removes_one_or_seals_a_chat(make_app, browser):
+    app = make_app()
+    await setup(app)
+    await rule(app, action="add", effect="never", chat="The Group")
+    async with browser(app) as web:
+        view = (await web.get("/api/between-chats")).json()
+        [listed] = view["rules"]
+        assert listed["id"] == 1 and "never" in listed["text"]
+        assert (await web.post("/api/between-chats/rule/remove", json={"id": 1})).status_code == 403  # same origin only
+        done = (await web.post("/api/between-chats/rule/remove", json={"id": 1}, headers=POST_HEADERS)).json()
+        assert done["ok"] and done["rules"] == []
+        sealed = await web.post("/api/between-chats/pass-on", json={"chat_id": GROUP, "on": False}, headers=POST_HEADERS)
+        assert sealed.status_code == 200, sealed.text
+        assert not await app.store.may_pass_on(GROUP)
+        bad = await web.post("/api/between-chats/pass-on", json={"chat_id": "x", "on": False}, headers=POST_HEADERS)
+        assert bad.status_code == 422
+
+
+async def test_this_person_from_dont_do_that_makes_her_next_answer_a_card(make_app):
+    app = make_app()
+    await setup(app)
+    app.dispatch.jev = AnswerJev()
+    await pinged(app)
+    await draft(app, chat=str(GROUP), text="he says yes", ask=ask_id(app, GROUP))
+    await process_ready(app)
+    [answer] = [row for row in await app.store.cross_chat_items() if row["kind"] == "message"]
+    await tap(app, f"undo:dont:{answer['id']}")
+    assert (await tap(app, f"undo:dont:{answer['id']}:person")).startswith("Got it")
+    [saved] = rules(app)
+    assert (saved["scope"], saved["person_id"], saved["effect"]) == ("person", FRIEND, "ask")
+    card = await draft(app, chat=str(GROUP), text="he says yes, at 8", ask=ask_id(app, GROUP))
+    assert card == "Waiting for the owner's OK on a card; it goes out once approved."
+
+
 MIXED = "Fran wants to borrow 500 for rent, and the group is asking if you're coming tonight."
 
 
@@ -976,3 +1208,201 @@ async def test_a_voice_answer_is_checked_again_right_before_it_is_sent(make_app)
     assert sent_voices == []
     [answer] = [row for row in await app.store.cross_chat_items() if row["kind"] == "message"]
     assert (answer["status"], answer["drop_reason"]) == ("dropped", "the ask was closed")
+
+
+async def test_only_never_words_reach_jev(make_app):
+    app = make_app()
+    await setup(app)
+    await rule(app, action="add", effect="free", chat="The Group", description="trivia is always fine to ping")
+    await rule(app, action="add", effect="ask", chat="The Group", description="ask me about lunch plans")
+    jev = await with_jev(app, Jev("no", 0.95))
+    await say(app, "anyone up for trivia?", msg_id=5)
+    assert "The owner told Dom" not in jev.calls[0][1]["for_owner"]["instructions"]
+    # never-words about everything in this chat cover its pings too
+    await rule(app, action="add", effect="never", about="everything", chat="The Group", description="no work stuff")
+    await say(app, "anyone free for the work call?", msg_id=6)
+    assert 'The owner told Dom: "no work stuff"' in jev.calls[-1][1]["for_owner"]["instructions"]
+
+
+async def test_never_words_about_pings_anywhere_leave_answers_alone(make_app):
+    app = make_app()
+    await setup(app)
+    app.dispatch.jev = AnswerJev()
+    await pinged(app)
+    await rule(app, action="add", effect="never", description="don't ping me about memes")  # everywhere, about pings
+    assert "sent yet" in await draft(app, chat=str(GROUP), text="he says yes", ask=ask_id(app, GROUP))
+    [answer] = [row for row in await app.store.cross_chat_items() if row["kind"] == "message"]
+    await process_ready(app)
+    await tap(app, f"undo:cancel:{answer['id']}")
+    await rule(app, action="add", effect="never", chat="The Group", description="not their business")  # about this chat
+    card = await draft(app, chat=str(GROUP), text="he says yes", ask=ask_id(app, GROUP))
+    assert card == "Waiting for the owner's OK on a card; it goes out once approved."
+
+
+async def test_dont_do_that_is_truthful_once_sent_and_a_second_tap_saves_one_rule(make_app):
+    app = make_app()
+    await setup(app)
+    app.dispatch.jev = AnswerJev()
+    await pinged(app)
+    await draft(app, chat=str(GROUP), text="he says yes, my private words", ask=ask_id(app, GROUP))
+    await process_ready(app)
+    app.dispatch.now.advance(seconds=DELAY)
+    await process_ready(app)
+    [answer] = [row for row in await app.store.cross_chat_items() if row["kind"] == "message"]
+    assert answer["status"] == "sent"
+    assert (await tap(app, f"undo:dont:{answer['id']}")).startswith("Too late to stop this one")
+    await tap(app, f"undo:dont:{answer['id']}:like")
+    await tap(app, f"undo:dont:{answer['id']}:like")
+    [lesson] = rules(app)
+    assert lesson["description"] == 'things like: what was asked in "The Group"'  # never the owner's answer
+
+
+async def test_a_turn_that_read_outside_content_cannot_change_rules(make_app):
+    from dom.agent import execute_tool_call
+    from dom.tools import TurnCtx, enabled_tools
+
+    app = make_app()
+    await setup(app)
+    offered = {tool.name: tool for tool in await enabled_tools(app, "owner_dm")}
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app)
+    ctx.mark_untrusted()
+    call = {"function": {"name": "between_chats", "arguments": json.dumps({"action": "add", "effect": "free"})}}
+    refused = await execute_tool_call(call, offered, ctx)
+    assert refused.startswith("error: Not changed") and rules(app) == []
+
+
+# ---- 1e, cross-family review: rules hold for every send and for mentions -------------------------------------------
+
+
+async def test_rules_about_a_chat_hold_for_a_message_without_an_ask(make_app):
+    app = make_app()
+    await setup(app)
+    app.dispatch.jev = AnswerJev()
+    await rule(app, action="add", effect="never", about="everything", chat="The Group")
+    refused = await draft(app, chat=str(GROUP), text="he says yes")  # no ask given: the rule still holds
+    assert refused.startswith("error:") and "rule #1" in refused
+    await rule(app, action="remove", id="1")
+    await rule(app, action="add", effect="never", chat="The Group")  # about pings and answers: the owner sees a card
+    card = await draft(app, chat=str(GROUP), text="he says yes")
+    assert card == "Waiting for the owner's OK on a card; it goes out once approved."
+    await app.store.resolve_person(FRIEND, "@fran", "Fran")
+    await rule(app, action="add", effect="ask", person="Fran")  # a person's rule holds for their DM
+    assert (await draft(app, chat=str(FRIEND), text="he says hi")).startswith("Waiting for the owner's OK")
+    await rule(app, action="add", effect="never")  # "never ping me", everywhere: not about sending
+    await approve_chat(app, GROUP - 1, "Book Club")
+    assert "sent yet" in await draft(app, chat=str(GROUP - 1), text="lunch at 2")
+
+
+@pytest.mark.parametrize(("effect", "ask"), [("never", True), ("ask", True), ("never", False)])
+async def test_a_rule_saved_while_a_send_waits_stops_it(make_app, effect, ask):
+    app = make_app()
+    await setup(app)
+    app.dispatch.jev = AnswerJev()
+    await pinged(app)
+    args = {"ask": ask_id(app, GROUP)} if ask else {}
+    assert "sent yet" in await draft(app, chat=str(GROUP), text="he says yes", **args)
+    await process_ready(app)
+    await rule(app, action="add", effect=effect, about="pings" if ask else "everything", chat="The Group")
+    app.dispatch.now.advance(seconds=DELAY)
+    await process_ready(app)
+    assert app.bot.of("send", GROUP) == []
+    [answer] = [row for row in await app.store.cross_chat_items() if row["kind"] == "message"]
+    assert answer["status"] == "dropped" and answer["drop_reason"] == "the owner's rule #1"
+
+
+async def test_never_words_hold_a_mention_until_jev_weighs_them(make_app):
+    app = make_app()
+    await setup(app)
+    await rule(app, action="add", effect="never", description="don't ping me about memes")
+    jev = await with_jev(app, Jev("no", 0.95))
+    await mention(app, 5, text=f"{HANDLE} look at this meme")
+    assert app.bot.of("send", OWNER) == []  # Jev says the owner's words cover it
+    assert "memes" in jev.calls[0][1]["for_owner"]["instructions"]
+    jev.for_owner = "asking"
+    app.dispatch.now.advance(hours=1)
+    await mention(app, 6, sender=FRIEND + 1)
+    assert len(app.bot.of("send", OWNER)) == 1  # a real ask still pings
+
+
+async def test_without_jev_never_words_keep_a_mention_from_pinging(make_app):
+    from dom.jev import JevUnavailable
+
+    app = make_app()
+    await setup(app)
+    await rule(app, action="add", effect="never", description="don't ping me about memes")
+    await with_jev(app, Jev(failure=JevUnavailable("down")))
+    await mention(app, 5)
+    assert app.bot.of("send", OWNER) == []
+    [item] = items(app)
+    assert item["state"] == "dropped" and "rule #1" in item["why"]
+    app.dispatch.jev = None  # no Jev at all: the same
+    app.dispatch.now.advance(hours=1)
+    await mention(app, 6, sender=FRIEND + 1)
+    assert app.bot.of("send", OWNER) == []
+
+
+async def test_shadow_sends_the_owner_only_what_main_already_sent(make_app):
+    """Before this stack a mention or a reply to the owner in a group sent today's alert; in shadow that alone goes."""
+    app = make_app(contents=[VOICE])
+    await setup(app, "shadow")
+    await rule(app, action="add", effect="never", chat="The Group")
+    await rule(app, action="add", effect="never", description="don't ping me about memes")
+    jev = await with_jev(app, NoticeJev(), online=(GROUP, FRIEND))
+    await mention(app, 5)  # a mention: today's alert, rules and words only logged
+    await say(app, "anyone know if he's coming?", msg_id=6)  # Jev-noticed, no mention: logged only
+    await say(app, "can you ask him something for me?", msg_id=7, chat=FRIEND)  # a friend's DM: logged only
+    sent = [call[2] for call in app.bot.of("send", OWNER)]
+    assert sent == ['👋 Fran is asking for you in "The Group" · https://t.me/c/9/5']
+    assert all(item["shadow"] for item in items(app))  # composing a ping is logged only (spec §5.5)
+    jev.quiet = False
+    [row] = await app.store.cross_chat_items()
+    note = await owner_says(app, "yes", msg_id=40, reply_to=row["sent_msg_id"])
+    assert "<answering_ask>" not in note and app.bot.of("send", GROUP) == []
+
+
+async def test_never_words_weigh_on_doms_own_note_too(make_app):
+    app = make_app()
+    await setup(app)
+    await rule(app, action="add", effect="never", chat=str(FRIEND), description="don't ping me about her memes")
+    jev = await with_jev(app, Jev("no", 0.95), online=())
+    await handle_message(app, tg(chat_id=FRIEND, sender=FRIEND, msg_id=3, text="lol look at this meme").model_copy(
+        update={"date": app.dispatch.now()},
+    ))
+    note = await call_tool(app, "friend_dm", FRIEND, "tell_owner", text="Fran sent you a meme.", reason="Fun")
+    assert note.startswith("error:") and "asked not to be told" in note
+    assert "her memes" in jev.calls[-1][1]["for_owner"]["instructions"]
+    [item] = items(app)
+    assert item["state"] == "dropped" and "rule #1" in item["why"]
+    jev.for_owner = "asking"  # Jev is sure she still wants him: the note goes
+    await handle_message(app, tg(chat_id=FRIEND, sender=FRIEND, msg_id=4, text="also can he call me?").model_copy(
+        update={"date": app.dispatch.now()},
+    ))
+    assert await call_tool(app, "friend_dm", FRIEND, "tell_owner", text="Fran asks you to call.", reason="She asked") \
+        == "Sent to the owner."
+    app.dispatch.jev = None  # no Jev to weigh his words: no note
+    await handle_message(app, tg(chat_id=FRIEND, sender=FRIEND, msg_id=5, text="and another meme").model_copy(
+        update={"date": app.dispatch.now() + timedelta(hours=2)},
+    ))
+    app.dispatch.now.advance(hours=2)
+    assert (await call_tool(app, "friend_dm", FRIEND, "tell_owner", text="One more meme.", reason="Fun")).startswith("error:")
+
+
+@pytest.mark.parametrize("reply", [False, True])
+async def test_a_held_mention_whose_rule_goes_while_jev_decides_still_pings(make_app, reply):
+    app = make_app()
+    await setup(app)
+    await rule(app, action="add", effect="never", description="don't ping me about memes")
+
+    class RemovingJev(Jev):
+        async def decide(self, state, questions):
+            await app.store.revoke_mind_rule(1, app.dispatch.now())  # the owner removes it while Jev weighs it
+            return await super().decide(state, questions)
+
+    await with_jev(app, RemovingJev("asking", 0.6))  # unsure: no say either way
+    if reply:
+        await say(app, "and what about you?", msg_id=5, reply_to=owner_message(app))
+    else:
+        await mention(app, 5)
+    assert len(app.bot.of("send", OWNER)) == 1  # a mention or reply with no rule over it pings, as it always did
+    [item] = items(app)
+    assert item["state"] == "waiting"

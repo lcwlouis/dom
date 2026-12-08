@@ -106,14 +106,20 @@ class Triage:
         return self.for_owner if _confident(self.for_owner_confidence, FOR_OWNER_MIN) else None
 
 
-def for_owner_question(owner: str) -> dict:
+def for_owner_question(owner: str, lessons: Sequence[str] = ()) -> dict:
     """The `for_owner` question, naming the owner as the chat knows him (his names and handle). His own messages in
-    the window carry owner="true"."""
+    the window carry owner="true". `lessons` are what the owner told Dom about pings from here, in his words: one
+    that covers the newest messages makes it `no`."""
+    taught = "".join(
+        f" The owner told Dom: \"{' '.join(lesson.split())[:300]}\". If that covers what is asked, answer no."
+        for lesson in lessons[:5]
+    )
     return {
         "type": "choice",
         "instructions": (
             f"Dom's owner goes by {owner}. Is anyone in the newest messages trying to reach the owner, or waiting on an "
             "answer only he can give? Talking about him, or replying to him in a conversation he is in, is not that."
+            + taught
         ),
         "criteria": _FOR_OWNER_CRITERIA,
     }
@@ -157,6 +163,7 @@ async def triage_online(
     skills: Sequence[tuple[str, str]] = (),
     min_confidence: float = DEFAULT_ACTION_CONFIDENCE,
     owner: str | None = None,
+    lessons: Sequence[str] = (),
 ) -> Triage:
     """`skills` are (name, description) of the approved skills. When there are any, the same call also picks the one
     that fits, or none: no extra Jev call, and the choice is only ever a name from that list. With `owner` (his names,
@@ -191,7 +198,7 @@ async def triage_online(
             "criteria": {**offered, NO_SKILL: "No procedure is needed; Dom can just answer."},
         }
     if owner:
-        questions["for_owner"] = for_owner_question(owner)
+        questions["for_owner"] = for_owner_question(owner, lessons)
     answers = await jev.decide(chat_state(card, window_xml), questions)
     for_owner, for_owner_confidence = _for_owner(answers)
     skill_answer = answers.get("skill") or {}
@@ -216,7 +223,9 @@ async def triage_online(
     )
 
 
-async def triage_offline(jev: JevClient, card: str, window_xml: str, *, owner: str | None = None) -> Triage:
+async def triage_offline(
+    jev: JevClient, card: str, window_xml: str, *, owner: str | None = None, lessons: Sequence[str] = (),
+) -> Triage:
     questions: dict[str, dict] = {
         "kapoh": {
             "type": "score",
@@ -225,7 +234,7 @@ async def triage_offline(jev: JevClient, card: str, window_xml: str, *, owner: s
         },
     }
     if owner:
-        questions["for_owner"] = for_owner_question(owner)
+        questions["for_owner"] = for_owner_question(owner, lessons)
     answers = await jev.decide(chat_state(card, window_xml), questions)
     score = (answers.get("kapoh") or {}).get("score")
     for_owner, for_owner_confidence = _for_owner(answers)
@@ -235,9 +244,11 @@ async def triage_offline(jev: JevClient, card: str, window_xml: str, *, owner: s
     )
 
 
-async def triage_for_owner(jev: JevClient, card: str, window_xml: str, owner: str) -> Triage:
+async def triage_for_owner(
+    jev: JevClient, card: str, window_xml: str, owner: str, lessons: Sequence[str] = (),
+) -> Triage:
     """`for_owner` alone: while Dom is asleep in a chat no other triage runs, so this small call asks only that."""
-    answers = await jev.decide(chat_state(card, window_xml), {"for_owner": for_owner_question(owner)})
+    answers = await jev.decide(chat_state(card, window_xml), {"for_owner": for_owner_question(owner, lessons)})
     for_owner, for_owner_confidence = _for_owner(answers)
     return Triage(None, None, None, False, for_owner=for_owner, for_owner_confidence=for_owner_confidence)
 

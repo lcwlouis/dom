@@ -285,6 +285,7 @@ export type Permissions = {
   profile_photo_every_days: ProfileInterval;
   reply_controls: ReplyControls;
   jobs_limits: JobsLimits;
+  between_chats_pings: "off" | "shadow" | "on";
 };
 
 /** GET/POST /api/studio/limits (dom/web/studio_settings.py): `[studio.limits]` and what is left in the owner's DM. */
@@ -615,6 +616,8 @@ export type BetweenItem = {
   who: string;
   source: string;
   source_scope: "group" | "friend_dm";
+  chat_id: number;
+  pass_on: boolean;
   source_msg_id: number | null;
   target: string;
   why: string;
@@ -635,7 +638,8 @@ export type BetweenItem = {
     may_unsend: boolean;
   }[];
 };
-export type BetweenChatsData = { pings: "off" | "shadow" | "on"; items: BetweenItem[] };
+export type BetweenRule = { id: number; text: string; source: "words" | "button" | "dashboard"; at: string };
+export type BetweenChatsData = { pings: "off" | "shadow" | "on"; rules: BetweenRule[]; items: BetweenItem[] };
 export type JobRunState =
   | "generating"
   | "deferred"
