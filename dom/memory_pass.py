@@ -26,7 +26,7 @@ from dom.capabilities import NO_CAPABILITY_NOTES, states_own_capability
 from dom.home import PrivateAccessError, limit_for
 from dom.models import Scope, StoredMessage
 from dom.notice import send_notice, shorten
-from dom.turn_ledger import UNSUPPORTED_NAG
+from dom.turn_ledger import UNSUPPORTED_NAG, note_request
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
 if TYPE_CHECKING:
@@ -191,10 +191,14 @@ _NOT_ASKED = re.compile(
     r"别|勿|不要|不能)$", re.I,
 )
 _SENTENCE_END = re.compile(r"[.!?\n。！？]")
+_AND = re.compile(r"(?<![a-z])and(?![a-z])|&|、|和|以及|还有", re.I)
+# A request about a reminder, an alarm or a timer is about live state, never the notes: it unlocks no removal.
+_LIVE_STATE = re.compile(r"(?<![a-z])(?:remind(?:er)?s?|alarms?|timers?)(?![a-z])|提醒|闹钟|鬧鐘", re.I)
 # Words of a request to forget that don't name what is to be forgotten.
 _REQUEST_WORDS = notes.topic_words(
-    "forget remove delete erase drop take me can could would will want need what said told mentioned saved something "
-    "anything everything all one info information detail fact line entry stuff earlier last bit part whole list"
+    "forget remove delete erase drop don't dont take me can could would will want need what said told mentioned saved something "
+    "anything everything all one info information detail fact line entry stuff earlier last bit part whole list "
+    "那条 这条 那个 这个 那些 这些"
 )
 _SPOKEN = ("voice", "audio")
 
@@ -222,7 +226,8 @@ def _said(message: StoredMessage) -> list[str]:
 
 def _forget_requests(messages: list[StoredMessage], owner_id: int) -> list[frozenset[str]]:
     """One entry for each request to forget in the owner's own messages: the words naming what it is about, none when
-    it only points ("forget that")."""
+    it only points ("forget that"). A request whose own sentence names a reminder, an alarm or a timer ("the water
+    reminder, delete it") is about that, not a note, and is left out."""
     found = []
     for message in _own_messages(messages, owner_id):
         names = notes.topic_words(message.sender_name)
@@ -231,9 +236,15 @@ def _forget_requests(messages: list[StoredMessage], owner_id: int) -> list[froze
                 if (match["verb"] or match["chinese"]) and _NOT_ASKED.search(text[:match.start()]):
                     continue
                 end = _SENTENCE_END.search(text, match.end())
-                sentence = text[match.start():end.start() if end else len(text)]
-                sentence = re.sub(_CHINESE_FORGET, " ", sentence)  # or its characters pair up with the next ones
-                found.append(notes.topic_words(sentence) - _REQUEST_WORDS - names)
+                end = end.start() if end else len(text)
+                sentence = re.sub(_CHINESE_FORGET, " ", text[match.start():end])  # or its characters pair with the next
+                start = max((found.end() for found in _SENTENCE_END.finditer(text, 0, match.start())), default=0)
+                if _LIVE_STATE.search(text[start:end]):
+                    continue
+                # Each thing it names ("my locker and my job") is a request of its own; "high school" is one thing.
+                things = [frozenset(notes.shared_words(words, words))  # Chinese or Japanese grammar names nothing
+                          for part in _AND.split(sentence) if (words := notes.topic_words(part) - _REQUEST_WORDS - names)]
+                found.extend([thing for thing in things if thing] or [frozenset()])
     return found
 
 
@@ -246,18 +257,24 @@ class _RemovalCheck:
     of what it says, the owner asked to forget it, it has expired, it is only a heading, or another line says all of
     it."""
 
-    def __init__(self, messages: list[StoredMessage], owner_id: int, lines: list[str], removals: int, today: date):
+    def __init__(self, messages: list[StoredMessage], owner_id: int, lines: list[str], removed: list[str], today: date):
         own = _own_messages(messages, owner_id)
         self.names = notes.topic_words(" ".join(m.sender_name for m in own))
         self.topics = notes.topic_words(" ".join(text for m in own for text in _said(m))) - self.names
         self.requests = _forget_requests(messages, owner_id)
         held = [notes.topic_words(line) for line in lines]
-        # A request covers the lines that use its words. Which lines it means can't be told in code when no note uses
-        # them ("forget that", or other words for the same thing), or when the reply removes only one line: then the
-        # model's choice stands, so what the owner asked for is never refused.
-        self.any_line = bool(self.requests) and (removals == 1 or any(
-            not any(notes.shared_words(words, request) for words in held) for request in self.requests
-        ))
+        # A request covers the lines that use its words. Which lines it means can't be told in code when it only points
+        # ("forget that"), when the reply removes only one line, or when no note uses its words (other words for the
+        # same thing: "forget my job"): then the model's choice stands, so what the owner asked for is never refused.
+        # Each such request, or thing named that no note mentions, vouches for one line, never for more.
+        unnamed = sum(not any(notes.shared_words(words, request) for words in held) for request in self.requests)
+        named = [request for request in self.requests if request]
+        uncovered = sum(
+            not any(notes.shared_words(notes.topic_words(line), request) for line in lines if old in line
+                    for request in named)
+            for old in removed
+        )
+        self.any_line = bool(self.requests) and (len(removed) == 1 or 0 < uncovered <= unnamed)
         self.today = today
         self.kept: tuple[str, ...] = ()  # the lines of the last remove it refused
 
@@ -312,6 +329,22 @@ _CHANGE_REQUEST = re.compile(
 )
 
 
+# The model sometimes saves one of two "note that" requests in a batch and drops the other; named, it records both.
+NOTE_REQUESTS = (
+    "The owner explicitly asked Dom to note something in messages {ids}. Record each one in NOTES.md (add or replace), "
+    "unless the notes already say it."
+)
+
+
+def _note_requests(messages: list[StoredMessage], owner_id: int) -> list[str]:
+    """The NOTE_REQUESTS line for the owner's explicit requests to note something; none when there are none."""
+    ids = [
+        str(m.msg_id) for m in _own_messages(messages, owner_id)
+        if m.msg_id is not None and any(note_request(text) == "keep" for text in _said(m))
+    ]
+    return [NOTE_REQUESTS.format(ids=", ".join(ids))] if ids else []
+
+
 def asks_for_a_change(messages: list[StoredMessage], owner_id: int) -> bool:
     """Whether the owner's own messages in the batch ask for a plan to change."""
     return any(
@@ -361,6 +394,7 @@ class MemoryPass:
                 {"role": "user", "content": "\n\n".join([
                     *self._files(home, offered, scope, chat_id), store.format_chat_window_xml(str(chat_id), batch, ZoneInfo(app.config.timezone)),
                     FORMAT_NOTE + (" " + DATED_QUESTION_FORMAT if held else ""), self._core_note(),
+                    *(_note_requests(messages, chat_id) if scope == "owner_dm" else ()),
                 ])},
             ]
         reply = await self._ask(chat_id, request)
@@ -372,7 +406,7 @@ class MemoryPass:
         if parsed is None:
             self._discarded(chat_id, reply, "first")
         else:
-            applied, refused, kept = await self._apply(home, scope, chat_id, offered, parsed, status, messages, held)
+            applied, refused, kept, _ = await self._apply(home, scope, chat_id, offered, parsed, status, messages, held)
         if refused:
             follow_up = [
                 *request, {"role": "assistant", "content": reply},
@@ -393,10 +427,17 @@ class MemoryPass:
                 if (again := _parse(second)) is None:
                     self._discarded(chat_id, second, "consolidation")
                 else:
-                    done, _, _ = await self._apply(
-                        home, scope, chat_id, offered, again, status, messages, held, consolidation=True,
+                    # A tidy-up is one change: a merge is several ops, so one refused op keeps all of them out, or the
+                    # removals that went with a refused merge would lose what it was to keep.
+                    staged = home.staged()
+                    done, _, _, whole = await self._apply(
+                        staged, scope, chat_id, offered, again, status, messages, held, consolidation=True,
                     )
-                    applied.extend(done)
+                    if whole and staged.commit_staged():
+                        applied.extend(done)
+                    elif done:
+                        turn_log.event("memory_consolidation_dropped", ops=len(again))
+                        log.warning("memory pass in chat %s dropped a tidy-up that was not written whole", chat_id)
         await store.advance_memory_cursor(chat_id, max(m.msg_id for m in messages if m.msg_id is not None))
         # The graph refresh and embeddings run beside this pass, never inside it: a first-time backlog can take long,
         # and a provider outage or database error only pauses the index.
@@ -514,24 +555,27 @@ class MemoryPass:
     async def _apply(
         self, home, scope: Scope, chat_id: int, offered: dict[str, str], ops: list,
         status: frozenset[str] | None, messages: list[StoredMessage], held: bool = False, *, consolidation: bool = False,
-    ) -> tuple[list[_Applied], list[_Refused], list[tuple[str, str]]]:
-        """Apply each op; returns the written changes, the ones refused for size, and each (note name, line) the
-        removal check kept. With `held`, a dated plan is never replaced or removed: a question op asks the owner
-        instead."""
+    ) -> tuple[list[_Applied], list[_Refused], list[tuple[str, str]], bool]:
+        """Apply each op; returns the written changes, the ones refused for size, each (note name, line) the removal
+        check kept, and whether no add or replace was refused. With `held`, a dated plan is never replaced or removed:
+        a question op asks the owner instead."""
         applied, refused, kept = [], [], []
+        whole = True
         forget = scope == "owner_dm" and _asks_forget(messages, chat_id) and not consolidation
         # The first pass records what the owner said, so a line of his notes only goes if that touches it. Making room is
         # the tidy-up's job, which runs only after a write was refused for size and leaves recent lines alone.
         check = None
         if scope == "owner_dm" and not consolidation:
             lines = [line for rel in offered.values() for line in self._read(home, rel).split("\n")]
-            removals = sum(isinstance(op, dict) and op.get("op") == "remove" for op in ops)
-            check = _RemovalCheck(messages, chat_id, lines, removals, self._today())
+            # Each line a remove would take, not each op: one `old` may span several lines.
+            removed = [part for op in ops if isinstance(op, dict) and op.get("op") == "remove"
+                       and isinstance(op.get("old"), str) for part in op["old"].split("\n") if part.strip()]
+            check = _RemovalCheck(messages, chat_id, lines, removed, self._today())
         queue = deque((op, False) for op in ops)
         while queue:
             op, again = queue.popleft()
             if isinstance(op, dict) and op.get("op") == "question":
-                if held:
+                if held and not consolidation:  # a tidy-up may yet be dropped: only the first reply asks
                     await self._question(home, chat_id, offered, op, messages)
                 continue
             if status is not None and isinstance(op, dict):
@@ -539,6 +583,7 @@ class MemoryPass:
                 if isinstance(op, str):
                     turn_log.event("memory_op", op=None, result=op)
                     log.warning("memory op skipped in chat %s: %s", chat_id, op)
+                    whole = False
                     continue
             if check is not None:
                 check.kept = ()
@@ -555,9 +600,12 @@ class MemoryPass:
             )
             if receipt is not None:
                 applied.append(receipt)
+            # A refused add or replace leaves a merge half done; a refused remove, pin or unpin only keeps a line as it was.
+            if problem is not None and not (isinstance(op, dict) and op.get("op") in ("remove", "pin", "unpin")):
+                whole = False
             if problem:
                 log.warning("memory op skipped in chat %s: %s", chat_id, problem)
-        return applied, refused, kept
+        return applied, refused, kept, whole
 
     async def _question(
         self, home, chat_id: int, offered: dict[str, str], op: dict, messages: list[StoredMessage],
