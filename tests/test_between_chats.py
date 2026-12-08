@@ -505,6 +505,27 @@ async def test_the_ping_writer_sees_only_the_asking_chat(make_app):
     assert app.bot.of("send", OWNER)[-1][2] == VOICE
 
 
+async def test_the_ping_writer_sees_the_ask_not_the_owners_own_words_or_old_talk(make_app):
+    """Dev check 0.10: the ping's writer read the owner's own group messages from the day before as part of the ask, and
+    did not know the handle it named was his, so the ping told him he wanted to chat and that someone else was sought."""
+    from dom.models import StoredMessage
+
+    app = make_app(contents=[VOICE])
+    await setup(app)
+    day_ago = (app.dispatch.now() - timedelta(days=1)).isoformat()
+    for msg_id, sender, name, text in ((2, OWNER, "Captain", "why so quiet, let's chat"), (3, FRIEND, "Fran", "old news")):
+        await app.store.record_new_message(StoredMessage(
+            chat_id=str(GROUP), msg_id=msg_id, sender_user_id=sender, sender_name=name, role="user", is_bot=False,
+            visibility_scope=app.store.visibility_for(GROUP), text=text, created_at=day_ago,
+        ))
+    await mention(app, 5)
+    [request] = [r for r in app.script.requests if r["messages"][-1]["content"].startswith("<asks>")]
+    data = request["messages"][-1]["content"]
+    assert "are you coming tonight?" in data
+    assert "let's chat" not in data and "old news" not in data
+    assert "Captain (@captain)" in request["messages"][0]["content"]
+
+
 async def test_a_ping_that_cannot_be_written_goes_as_the_fixed_line(make_app, monkeypatch):
     app = make_app(contents=["<b>see https://example.com</b>"])  # not one plain text: refused
     await setup(app)
