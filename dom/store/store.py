@@ -108,6 +108,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (55, "0054_desktop_outcome.sql"),
     (56, "0055_scheduled_jobs.sql"),
     (57, "0056_builds.sql"),
+    (58, "0057_mind.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
@@ -339,6 +340,10 @@ def _plugin_kv(name: str) -> tuple[str, tuple]:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _iso(at: datetime) -> str:
+    return at.astimezone(timezone.utc).isoformat()
 
 
 def _is_blank(sql: str) -> bool:
@@ -736,6 +741,13 @@ class Store:
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.execute("PRAGMA busy_timeout=5000")
+        # An older build (a rollback) knows nothing of `mind`, so it can forget a chat and leave that chat's items here:
+        # drop them before anything reads the list.
+        if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mind'").fetchone():
+            self._conn.execute(
+                "DELETE FROM mind WHERE NOT EXISTS "
+                "(SELECT 1 FROM chats c WHERE c.chat_id = CAST(mind.source_chat_id AS TEXT))"
+            )
         if owner_id is not None:
             self._conn.execute(
                 "UPDATE chats SET authorization_status = 'approved' "
@@ -985,6 +997,8 @@ class Store:
                 (now, old_id),
             )
             self._rekey_cross_chat(conn, int(old_id), int(new_id), effective_title)
+            conn.execute("UPDATE mind SET source_chat_id = ? WHERE source_chat_id = ?", (int(new_id), int(old_id)))
+            conn.execute("UPDATE mind SET target_chat_id = ? WHERE target_chat_id = ?", (int(new_id), int(old_id)))
             for table in ("video_fetches", "video_watched"):  # today's limit and what was watched follow the group
                 conn.execute(f"UPDATE OR REPLACE {table} SET chat_id = ? WHERE chat_id = ?", (new_id, old_id))
             # Seed the new supergroup history with one event line noting the upgrade.
@@ -1298,6 +1312,9 @@ class Store:
                     ids,
                 )
                 conn.execute(f"DELETE FROM pac_heard WHERE chat_id IN ({marks})", ids)
+                conn.execute(  # what Dom noted about the chat, or meant to carry into it, goes with it
+                    f"DELETE FROM mind WHERE source_chat_id IN ({marks}) OR target_chat_id IN ({marks})", (*ids, *ids),
+                )
                 conn.execute(f"DELETE FROM pac_views WHERE chat_id IN ({marks})", ids)
                 conn.execute(f"DELETE FROM pac_evidence WHERE chat_id IN ({marks})", ids)
                 conn.execute(f"DELETE FROM pac_card_state WHERE chat_id IN ({marks})", ids)
@@ -4037,6 +4054,40 @@ class Store:
 
         await self._run(prune)
 
+    # ---- what Dom has going on across his chats (dom.mind) -------------------
+
+    async def add_mind_item(
+        self, kind: str, source_chat_id: int, source_scope: str, gist: str, at: datetime, expires_at: datetime,
+        *, source_title: str = "", source_msg_id: int | None = None,
+    ) -> int:
+        def insert() -> int:
+            with self._tx() as conn:
+                return conn.execute(
+                    "INSERT INTO mind (kind, source_chat_id, source_scope, source_title, source_msg_id, gist, "
+                    "created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                    (kind, source_chat_id, source_scope, source_title, source_msg_id, gist,
+                     _iso(at), _iso(at), _iso(expires_at)),
+                ).fetchone()[0]
+
+        return await self._run(insert)
+
+    async def live_mind_items(self, now: datetime) -> list[dict[str, Any]]:
+        """Unfinished, unexpired items, newest first, with only the newest `happening` line of each chat."""
+        def select() -> list[dict[str, Any]]:
+            rows = self._conn.execute(
+                "SELECT * FROM mind m WHERE state NOT IN ('done', 'dropped') AND expires_at > :now AND "
+                "(kind != 'happening' OR id = (SELECT MAX(id) FROM mind n WHERE n.kind = 'happening' "
+                "AND n.source_chat_id = m.source_chat_id AND n.state NOT IN ('done', 'dropped') "
+                "AND n.expires_at > :now)) ORDER BY id DESC",
+                {"now": _iso(now)},
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+        return await self._run(select)
+
+    async def prune_mind(self, before: datetime) -> None:
+        await self._run(self._conn.execute, "DELETE FROM mind WHERE created_at < ?", (_iso(before),))
+
     async def create_proposal(
         self, kind: str, title: str, body: dict, source: str, at: str, *, since: str | None = None,
     ) -> int | None:
@@ -4516,6 +4567,47 @@ class Store:
                 ).rowcount == 1
 
         return await self._run(cancel)
+
+    async def reinstate_reminder(
+        self, chat_id: int, reminder_id: int, expected_created_at: str, due_at: str, limit: int,
+    ) -> str:
+        """Make a done or cancelled reminder active again at `due_at`, if it is still the one created at
+        `expected_created_at`: "reinstated", or why not ("not_found", "stale", "active", "held" while a review card
+        for it is pending, "duplicate" of an active reminder, "full" at `limit` active reminders). One transaction, so the checks cannot go stale."""
+        def reinstate() -> str:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT created_at, status, text, repeat FROM reminders WHERE chat_id = ? AND id = ?",
+                    (str(chat_id), reminder_id),
+                ).fetchone()
+                if row is None:
+                    return "not_found"
+                if not stamp_matches(row["created_at"], expected_created_at):
+                    return "stale"
+                if row["status"] == "active":
+                    return "active"
+                text, repeat = row["text"], row["repeat"]
+                if conn.execute(
+                    "SELECT 1 FROM proposals WHERE kind = 'reminder' AND status = 'pending' "
+                    "AND json_extract(body_json, '$.held_reminder') = ?", (reminder_id,),
+                ).fetchone():
+                    return "held"
+                if conn.execute(
+                    "SELECT COUNT(*) FROM reminders WHERE chat_id = ? AND status = 'active'", (str(chat_id),),
+                ).fetchone()[0] >= limit:
+                    return "full"
+                if conn.execute(
+                    "SELECT 1 FROM reminders WHERE chat_id = ? AND status = 'active' AND text = ? AND due_at = ? AND repeat = ?",
+                    (str(chat_id), text, due_at, repeat),
+                ).fetchone():
+                    return "duplicate"
+                conn.execute(
+                    "UPDATE reminders SET status = 'active', due_at = ?, undeliverable = 0 WHERE chat_id = ? AND id = ?",
+                    (due_at, str(chat_id), reminder_id),
+                )
+                return "reinstated"
+
+        return await self._run(reinstate)
 
     async def update_reminder(
         self, chat_id: int, reminder_id: int, previous: dict[str, Any], *,

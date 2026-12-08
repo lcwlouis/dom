@@ -1,0 +1,1 @@
+- **A report of what your turns cost and where their time goes.** `uv run python scripts/turn_report.py ~/dom` prints cost by kind, calls per turn, cache use, time before the first bubble, model speed, extra calls and cache misses. It is read-only and prints no message text.
