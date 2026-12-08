@@ -1336,7 +1336,8 @@ class MemoryImport:
                         continue
                     line = facts.line(rel, bullet, entry)
                     new.append(line)
-                    rows.append((raw, line))
+                    # As the note will hold it, so its size is checked on exactly what is saved.
+                    rows.append((raw if notes.is_bullet(raw) else f"- {bullet}", line))
                 else:
                     rows.append((raw, None))
             if condensed:
