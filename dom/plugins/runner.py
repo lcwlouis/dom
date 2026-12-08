@@ -476,6 +476,24 @@ class PluginRunner:
         finally:
             _PROCESS.release()
 
+    def page_call(self, snapshot: Plugin, tool: str, args: dict) -> str:
+        """One of a staged plugin's tools, called by its page during the page check: offline, with disposable empty
+        storage (what it saves is dropped), as a trial is."""
+        if not self.self_test():
+            raise PluginsUnavailable("Plugins are unavailable because the sandbox could not be verified.")
+        if not _PROCESS.acquire(blocking=False):
+            raise PluginBusy("plugin busy, try again")
+        try:
+            request = {"tool": tool, "args": args}
+            if snapshot.manifest.storage:
+                return self._invoke(snapshot, {**request, "storage": None}, False, structured=False,
+                                    save_storage=lambda value: None)
+            return self._invoke(snapshot, request, False, structured=False)
+        except OSError:
+            raise PluginError("Could not start the plugin.") from None
+        finally:
+            _PROCESS.release()
+
     def _invoke(
         self, snapshot: Plugin, request: dict, network: bool, *, structured: bool,
         save_storage: Callable[[str], None] | None = None,

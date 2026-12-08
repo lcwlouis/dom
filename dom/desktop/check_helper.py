@@ -27,6 +27,7 @@ import hashlib
 import io
 import json
 import os
+import queue
 import re
 import shutil
 import stat
@@ -375,7 +376,348 @@ def probe(req):
     return {"status": status, "png": base64.b64encode(shot).decode()}
 
 
-ACTIONS = {"inspect": inspect, "test": start_command, "serve": start_command, "probe": probe}
+# ---- page ------------------------------------------------------------------------------------------------------------
+
+PAGE_REQUEST_BYTES = 4_000_000  # the shell, the frame (256 KB of page at most, inlined) and axe-core
+PAGE_WIDTHS = ((390, 844), (1280, 800))
+PAGE_LOAD_SECONDS = 20
+PAGE_SETTLE_SECONDS = 1.0  # quiet time after the load before the page is looked at
+PAGE_QUIET_LIMIT = 8.0  # the longest wait for quiet
+PAGE_CALLS = 40  # calls a page may make in one check
+CALL_BODY_BYTES = 8192
+CDP_SECONDS = 30
+IMPACTS = ("minor", "moderate", "serious", "critical")
+RULE = re.compile(r"[a-z0-9-]{1,64}")
+AXE_RUN = ("axe.run(document, {resultTypes: ['violations']}).then(r => r.violations.map("
+           "v => ({id: v.id, impact: v.impact, nodes: v.nodes.length})))")
+
+
+class Calls:
+    """The page's calls, relayed to Dom over this container's stdout and stdin, one at a time: Dom runs the plugin's
+    tool in its plugin sandbox and writes the answer back. No plugin code runs in this container."""
+
+    def __init__(self):
+        import threading
+
+        self.lock = threading.Lock()
+        self.count = 0
+        self.last = time.monotonic()
+        self.busy = 0
+
+    def ask(self, tool, args):
+        with self.lock:
+            self.busy += 1
+            try:
+                if self.count >= PAGE_CALLS:
+                    return {"ok": False, "error": "Too many calls."}
+                self.count += 1
+                sys.stdout.write(json.dumps({"call": {"id": self.count, "tool": tool, "args": args}}) + "\n")
+                sys.stdout.flush()
+                line = sys.stdin.buffer.readline(CALL_BODY_BYTES * 4)
+                try:
+                    answer = json.loads(line)
+                except ValueError:
+                    raise Failed("checks") from None
+                if not isinstance(answer, dict) or answer.get("id") != self.count:
+                    raise Failed("checks")
+                if answer.get("ok") is True and isinstance(answer.get("result"), str):
+                    return {"ok": True, "result": answer["result"]}
+                return {"ok": False, "error": str(answer.get("error") or "The call failed.")[:300]}
+            finally:
+                self.busy -= 1
+                self.last = time.monotonic()
+
+
+def serve_page(spec, calls):
+    """The shell at /, the frame at /f and the calls at /api/call, on loopback. Anything else is a stray request."""
+    import http.server
+    import threading
+
+    strays = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            return None
+
+        def send(self, status, body, kind, policy=None):
+            data = body.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-DNS-Prefetch-Control", "off")
+            if policy:
+                self.send_header("Content-Security-Policy", policy)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            if self.path == "/":
+                self.send(200, spec["shell"], "text/html; charset=utf-8", spec["shell_csp"])
+            elif self.path == "/f":
+                self.send(200, spec["frame"], "text/html; charset=utf-8", spec["frame_csp"])
+            else:
+                strays.append(1)
+                self.send(404, "", "text/plain")
+
+        def do_POST(self):
+            size = int(self.headers.get("Content-Length") or 0)
+            if self.path != "/api/call" or not 0 < size <= CALL_BODY_BYTES:
+                strays.append(1)
+                self.send(404, "", "text/plain")
+                return
+            try:
+                body = json.loads(self.rfile.read(size))
+                tool, args = body["tool"], body.get("args", {})
+                if not isinstance(tool, str) or not isinstance(args, dict):
+                    raise ValueError
+            except (ValueError, KeyError, TypeError):
+                self.send(200, json.dumps({"ok": False, "error": "A call needs a tool name and an object of args."}),
+                          "application/json")
+                return
+            self.send(200, json.dumps(calls.ask(tool, args)), "application/json")
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, strays
+
+
+class CDP:
+    """Chromium's DevTools protocol over --remote-debugging-pipe (fds 3 and 4, NUL-delimited JSON)."""
+
+    def __init__(self, command, env, cwd):
+        import fcntl
+        import threading
+
+        to_browser, from_us = os.pipe()
+        to_us, from_browser = os.pipe()
+        high = [fcntl.fcntl(fd, fcntl.F_DUPFD, 10) for fd in (to_browser, from_browser)]
+        for fd in (to_browser, from_browser):
+            os.close(fd)
+
+        def child():
+            os.dup2(high[0], 3)
+            os.dup2(high[1], 4)
+
+        self.process = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL, pass_fds=(3, 4), preexec_fn=child,
+                                        start_new_session=True)
+        for fd in high:
+            os.close(fd)
+        self.out = os.fdopen(from_us, "wb")
+        self.lock = threading.Lock()
+        self.next = 0
+        self.answers = {}
+        self.events = queue.Queue()
+        self.ready = threading.Condition()
+        threading.Thread(target=self.read, args=(os.fdopen(to_us, "rb"),), daemon=True).start()
+
+    def read(self, pipe):
+        buffer = b""
+        while chunk := pipe.read1(1 << 16):
+            buffer += chunk
+            while b"\0" in buffer:
+                raw, buffer = buffer.split(b"\0", 1)
+                try:
+                    message = json.loads(raw)
+                except ValueError:
+                    continue
+                if "id" in message:
+                    with self.ready:
+                        self.answers[message["id"]] = message
+                        self.ready.notify_all()
+                else:
+                    self.events.put(message)
+        with self.ready:
+            self.answers[None] = {}
+            self.ready.notify_all()
+
+    def send(self, method, params=None, session=None):
+        with self.lock:
+            self.next += 1
+            ident = self.next
+            message = {"id": ident, "method": method, "params": params or {}}
+            if session:
+                message["sessionId"] = session
+            self.out.write(json.dumps(message).encode() + b"\0")
+            self.out.flush()
+        return ident
+
+    def call(self, method, params=None, session=None, seconds=CDP_SECONDS):
+        ident = self.send(method, params, session)
+        end = time.monotonic() + seconds
+        with self.ready:
+            while ident not in self.answers:
+                if None in self.answers or not self.ready.wait(max(0.0, end - time.monotonic())):
+                    raise Failed("checks")
+            answer = self.answers.pop(ident)
+        if "error" in answer:
+            raise RuntimeError(f"{method}: {str(answer['error'])[:200]}")
+        return answer.get("result") or {}
+
+    def close(self):
+        try:
+            self.process.kill()
+        except OSError:
+            pass
+        self.process.wait()
+
+
+class Width:
+    """What one look at the page found, counted from the browser's own events: never the page's words."""
+
+    def __init__(self, origin):
+        self.origin = origin
+        self.sessions = set()
+        self.frames = {}  # an out-of-process frame's id: its session
+        self.loaded = False
+        self.errors = self.csp = self.requests = 0
+
+    def allowed(self, url):
+        return url.split(":", 1)[0] in ("data", "blob", "about") or url in (
+            f"{self.origin}/", f"{self.origin}/f", f"{self.origin}/api/call")
+
+    def event(self, cdp, message):
+        method, params, session = message.get("method"), message.get("params") or {}, message.get("sessionId")
+        if method == "Target.attachedToTarget" and session in self.sessions:
+            child = params.get("sessionId")
+            self.sessions.add(child)
+            info = params.get("targetInfo") or {}
+            if info.get("type") == "iframe":
+                self.frames[info.get("targetId")] = child
+            for domain in ("Runtime.enable", "Log.enable", "Network.enable", "Page.enable", "Audits.enable"):
+                cdp.send(domain, session=child)
+            cdp.send("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True},
+                     session=child)
+            cdp.send("Runtime.runIfWaitingForDebugger", session=child)
+            return
+        if session not in self.sessions:
+            return
+        if method == "Page.loadEventFired":
+            self.loaded = True
+        elif method == "Runtime.exceptionThrown":
+            self.errors += 1
+        elif method == "Runtime.consoleAPICalled" and params.get("type") in ("error", "assert"):
+            self.errors += 1
+        elif method == "Log.entryAdded":
+            entry = params.get("entry") or {}
+            if entry.get("level") == "error":
+                if entry.get("source") in ("security", "violation") or "Content Security Policy" in str(entry.get("text")):
+                    self.csp += 1
+                elif entry.get("source") == "network":
+                    self.requests += 1
+                else:
+                    self.errors += 1
+        elif method == "Audits.issueAdded":
+            if (params.get("issue") or {}).get("code") == "ContentSecurityPolicyIssue":
+                self.csp += 1
+        elif method == "Network.requestWillBeSent":
+            if not self.allowed(str((params.get("request") or {}).get("url"))):
+                self.requests += 1
+
+
+def look(cdp, origin, width, height, axe, calls):
+    """Open the shell at one width, let it settle, run axe-core on the frame in a world of its own (the page's scripts
+    can't reach or change it) and take a screenshot."""
+    found = Width(origin)
+    target = cdp.call("Target.createTarget", {"url": "about:blank"})["targetId"]
+    try:
+        session = cdp.call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
+        found.sessions.add(session)
+        for domain in ("Page.enable", "Runtime.enable", "Log.enable", "Network.enable", "Audits.enable"):
+            cdp.call(domain, session=session)
+        cdp.call("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True},
+                 session=session)
+        cdp.call("Emulation.setDeviceMetricsOverride", {"width": width, "height": height, "deviceScaleFactor": 1,
+                                                        "mobile": width < 600}, session=session)
+        cdp.send("Page.navigate", {"url": f"{origin}/"}, session=session)  # the frame waits on us: no blocking
+        end = time.monotonic() + PAGE_LOAD_SECONDS
+        loaded_at = None
+        while time.monotonic() < end:
+            try:
+                found.event(cdp, cdp.events.get(timeout=0.1))
+            except queue.Empty:
+                pass
+            now = time.monotonic()
+            if found.loaded and loaded_at is None:
+                loaded_at = now
+            if loaded_at is not None and (now - loaded_at > PAGE_QUIET_LIMIT or (
+                    not calls.busy and now - max(loaded_at, calls.last) >= PAGE_SETTLE_SECONDS)):
+                break
+        result = {"width": width, "loaded": found.loaded, "axe": None, "png": None}
+        if found.loaded:
+            children = cdp.call("Page.getFrameTree", session=session)["frameTree"].get("childFrames") or []
+            frame, where = None, session
+            if found.frames:  # the frame runs in a process of its own (sandboxed frames do): its target is its frame
+                frame, where = next(iter(found.frames.items()))
+            elif children:
+                frame = children[0]["frame"]["id"]
+            if frame is not None:
+                world = cdp.call("Page.createIsolatedWorld", {"frameId": frame, "worldName": "dom-check"},
+                                 session=where)["executionContextId"]
+                cdp.call("Runtime.evaluate", {"expression": axe, "contextId": world}, session=where)
+                checked = cdp.call("Runtime.evaluate", {"expression": AXE_RUN, "contextId": world, "awaitPromise": True,
+                                                        "returnByValue": True}, session=where, seconds=60)
+                value = (checked.get("result") or {}).get("value")
+                if isinstance(value, list):
+                    result["axe"] = [
+                        {"id": item["id"], "impact": item["impact"], "nodes": int(item["nodes"])}
+                        for item in value
+                        if isinstance(item, dict) and RULE.fullmatch(str(item.get("id")))
+                        and item.get("impact") in IMPACTS and type(item.get("nodes")) is int
+                    ][:50]
+            shot = cdp.call("Page.captureScreenshot", {"format": "png"}, session=session)
+            data = base64.b64decode(shot.get("data") or "")
+            if data.startswith(b"\x89PNG\r\n\x1a\n") and len(data) <= SHOT_BYTES:
+                result["png"] = base64.b64encode(data).decode()
+        while True:  # what happened up to now
+            try:
+                found.event(cdp, cdp.events.get_nowait())
+            except queue.Empty:
+                break
+        result.update(errors=found.errors, csp=found.csp, requests=found.requests)
+        return result
+    finally:
+        try:
+            cdp.call("Target.closeTarget", {"targetId": target})
+        except Exception:
+            pass
+
+
+def page(req):
+    """The page check: Dom's shell and the plugin's frame, served on loopback in this container (no network), looked
+    at in a headless browser with its own sandbox on, at a phone's and a desktop's width. The page's calls go to Dom
+    (Calls). Prints the call lines, a line per width (counts, axe-core's findings by rule, the screenshot), then a
+    last line of totals."""
+    work = req["work"]
+    os.makedirs(work, 0o700, exist_ok=True)
+    line = sys.stdin.buffer.readline(PAGE_REQUEST_BYTES)
+    spec = json.loads(line)
+    calls = Calls()
+    server, strays = serve_page(spec, calls)
+    origin = f"http://127.0.0.1:{server.server_address[1]}"
+    browser = req.get("browser") or "/usr/local/bin/chromium"
+    home = make_home(os.path.join(work, "browser"))
+    command = [browser, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
+               "--disable-dev-shm-usage", "--disable-extensions", "--disable-background-networking", "--disable-sync",
+               "--hide-scrollbars", "--mute-audio", "--deny-permission-prompts", "--no-proxy-server", "--remote-debugging-pipe",
+               f"--user-data-dir={os.path.join(work, 'profile')}", "about:blank"]
+    cdp = CDP(command, command_env(home), work)
+    try:
+        for width, height in PAGE_WIDTHS:  # a line each: a screenshot is up to SHOT_BYTES
+            result = look(cdp, origin, width, height, spec["axe"], calls)
+            with calls.lock:
+                sys.stdout.write(json.dumps({"look": result}) + "\n")
+                sys.stdout.flush()
+    finally:
+        cdp.close()
+        server.shutdown()
+    return {"done": True, "calls": calls.count, "strays": len(strays)}
+
+
+ACTIONS = {"inspect": inspect, "test": start_command, "serve": start_command, "probe": probe, "page": page}
 
 
 def main(req):

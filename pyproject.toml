@@ -44,6 +44,7 @@ dom = [
     "desktop/gateway/*",
     "desktop/browser-policy.json",
     "desktop/README.md",
+    "plugins/vendor/*",
     "store/migrations/*.sql",
     "packs/*.md",
     "starter_home/*",

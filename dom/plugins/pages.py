@@ -1,0 +1,236 @@
+"""Plugin pages (plugins-as-builds spec §7): the page a plugin declares, as the document its sandboxed frame shows.
+
+A page is up to 5 files under page/ (manifest.PAGE_TYPES), reviewed and hashed with the plugin's code. Dom shows it
+in a frame that has no network, no storage, no popups and no navigation:
+
+- The frame is an `<iframe sandbox="allow-scripts">` without `allow-same-origin`, so its origin is opaque.
+- Its document is served with FRAME_CSP as a header (and the same policy as a `<meta>`), and with the CSP `sandbox`
+  directive, so even loaded on its own it is sandboxed. The spec's `srcdoc` is not used: a srcdoc (or data: or blob:)
+  document inherits the policy of the page that made it, whose `script-src` rightly has no 'unsafe-inline', so the
+  page's own scripts could not run there.
+- The page's own CSS, JS and SVG files are inlined by name. Nothing else is loaded: any other reference stays as it
+  is and FRAME_CSP blocks it (the page check fails on that).
+- Its only way out is `postMessage` to the shell, through BRIDGE: `dom.call(tool, args)` and its size.
+
+`frame_document` builds that document from the plugin's approved bytes. The page check (dom.desktop.checks) and the
+apps origin (dom.web.plugin_pages) both serve exactly this.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import html as markup
+import json
+import re
+
+from importlib.resources import files
+
+from dom.plugins.manifest import PAGE_DIR, Plugin
+
+AXE_VERSION = "4.14.1"
+AXE_SHA256 = "29348999450cdf2849a8e70b7912fc2da85a849da39c0d0d5394f51d4a9ed95c"
+
+FRAME_CSP = (
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; "
+    "font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; "
+    "frame-src 'none'; worker-src 'none'; manifest-src 'none'"
+)
+SANDBOX = "allow-scripts"  # never allow-same-origin, allow-popups, allow-forms, allow-top-navigation or allow-modals
+
+# What the page's scripts get: `dom.call`, `dom.viewer` and the `dom:ready` event. Messages go only to the parent (the
+# shell), and only messages from the parent are read. The shell checks each message's source in turn.
+BRIDGE = """(() => {
+  "use strict";
+  const parent = window.parent, pending = new Map();
+  let next = 0, lastHeight = 0, viewer = null;
+  const post = (message) => parent.postMessage({ dom: 1, ...message }, "*");
+  const dom = {
+    get viewer() { return viewer; },
+    call(tool, args) {
+      return new Promise((resolve, reject) => {
+        const id = ++next;
+        pending.set(id, { resolve, reject });
+        post({ kind: "call", id, tool: String(tool), args: args === undefined ? {} : args });
+      });
+    },
+  };
+  Object.defineProperty(window, "dom", { value: Object.freeze(dom), writable: false, configurable: false });
+  for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel", "RTCRtpSender"]) {
+    try { Object.defineProperty(window, name, { value: undefined, writable: false, configurable: false }); } catch {}
+  }
+  window.addEventListener("message", (event) => {
+    if (event.source !== parent) return;
+    const message = event.data;
+    if (!message || message.dom !== 1) return;
+    if (message.kind === "hello") {
+      if (viewer !== null) return;
+      const said = message.viewer || {};
+      viewer = Object.freeze({ scope: String(said.scope), owner: said.owner === true, id: String(said.id) });
+      window.dispatchEvent(new CustomEvent("dom:ready", { detail: viewer }));
+      return;
+    }
+    const waiting = pending.get(message.id);
+    if (!waiting) return;
+    pending.delete(message.id);
+    if (message.ok) waiting.resolve(message.result);
+    else waiting.reject(new Error(String(message.error || "The call failed.")));
+  });
+  const size = () => {
+    const height = Math.ceil(document.documentElement.scrollHeight);
+    if (height !== lastHeight) { lastHeight = height; post({ kind: "resize", height }); }
+  };
+  new ResizeObserver(size).observe(document.documentElement);
+  window.addEventListener("load", size);
+})();"""
+
+_LINK = re.compile(r"""<link\b[^>]*?\bhref\s*=\s*["']([^"'<>]+)["'][^>]*>""", re.IGNORECASE)
+_SCRIPT = re.compile(r"""<script\b([^>]*?)\bsrc\s*=\s*["']([^"'<>]+)["']([^>]*)>\s*</script\s*>""", re.IGNORECASE)
+_SVG_REF = re.compile(r"""(\b(?:src|href)\s*=\s*["'])([a-z0-9][a-z0-9_-]{0,31}\.svg)(["'])""", re.IGNORECASE)
+_STYLESHEET = re.compile(r"""\brel\s*=\s*["']?stylesheet\b""", re.IGNORECASE)
+_HEAD = re.compile(r"<head\b[^>]*>", re.IGNORECASE)
+_HTML = re.compile(r"<html\b[^>]*>", re.IGNORECASE)
+_CLOSES = {".js": re.compile(r"</script", re.IGNORECASE), ".css": re.compile(r"</style", re.IGNORECASE)}
+# A peer connection is the one way out of the frame its policy can't close (CSP has no directive for it in Chrome);
+# the bridge takes it from the frame's window, and a page that names it is refused outright.
+_PEER = re.compile(r"RTC(?:PeerConnection|DataChannel|RtpSender|IceTransport)|webkitRTC", re.IGNORECASE)
+
+
+def _own(plugin: Plugin, reference: str, suffix: str) -> str | None:
+    """The text of one of the page's own files named by `reference` (just its name, as in the same folder)."""
+    path = PAGE_DIR + reference.removeprefix("./")
+    data = plugin.files.get(path)
+    if data is None or not path.endswith(suffix) or "/" in path[len(PAGE_DIR):]:
+        return None
+    return data.decode("utf-8")
+
+
+def check_inlinable(plugin: Plugin) -> None:
+    """A page's JS may not close its script tag, nor its CSS its style tag, once inlined, and no page file may name a
+    peer connection. ValueError otherwise."""
+    for path, data in plugin.files.items():
+        if not path.startswith(PAGE_DIR):
+            continue
+        text = data.decode("utf-8")
+        if _PEER.search(text):
+            raise ValueError(f"{path} must not use peer connections (WebRTC).")
+        for suffix, closing in _CLOSES.items():
+            if path.endswith(suffix) and closing.search(text):
+                raise ValueError(f"{path} must not contain {'</script' if suffix == '.js' else '</style'}.")
+
+
+def frame_document(plugin: Plugin) -> str:
+    """The frame's document: the entry page with its own CSS, JS and SVG files inlined, the policy as a `<meta>`, and
+    BRIDGE first. Raises ValueError for a plugin without a page or a page that can't be inlined."""
+    page = plugin.manifest.page
+    if page is None:
+        raise ValueError("This plugin has no page.")
+    check_inlinable(plugin)
+    html = plugin.files[page.entry].decode("utf-8")
+
+    def stylesheet(match: re.Match) -> str:
+        if not _STYLESHEET.search(match.group(0)):
+            return match.group(0)
+        css = _own(plugin, match.group(1), ".css")
+        return match.group(0) if css is None else f"<style>\n{css}\n</style>"
+
+    def script(match: re.Match) -> str:
+        js = _own(plugin, match.group(2), ".js")
+        if js is None:
+            return match.group(0)
+        attributes = f"{match.group(1)} {match.group(3)}".strip()
+        attributes = re.sub(r"\b(?:defer|async)\b", "", attributes).strip()  # inline scripts run in order anyway
+        return f"<script{' ' + attributes if attributes else ''}>\n{js}\n</script>"
+
+    def svg(match: re.Match) -> str:
+        image = _own(plugin, match.group(2), ".svg")
+        if image is None:
+            return match.group(0)
+        encoded = base64.b64encode(image.encode("utf-8")).decode("ascii")
+        return f"{match.group(1)}data:image/svg+xml;base64,{encoded}{match.group(3)}"
+
+    html = _SVG_REF.sub(svg, _SCRIPT.sub(script, _LINK.sub(stylesheet, html)))
+    head = (f'<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="{FRAME_CSP}">'
+            '<meta http-equiv="x-dns-prefetch-control" content="off">'
+            f'<meta name="viewport" content="width=device-width, initial-scale=1"><script>{BRIDGE}</script>')
+    if match := _HEAD.search(html):
+        return html[:match.end()] + head + html[match.end():]
+    if match := _HTML.search(html):
+        return html[:match.end()] + f"<head>{head}</head>" + html[match.end():]
+    return f"<!doctype html><html><head>{head}</head><body>{html}</body></html>"
+
+
+def shots_key(name: str, digest: str) -> str:
+    """Where a built version's page-check screenshots are kept (JSON: width → base64 PNG), for its review page."""
+    return f"plugin-page-shots:{name}:{digest}"
+
+
+def callable_tools(plugin: Plugin, scope: str) -> dict[str, object]:
+    """The plugin's own tools a page opened in a chat of `scope` may call: those whose scopes include it."""
+    return {tool.name: tool for tool in plugin.manifest.tools if scope in tool.scopes}
+
+
+# The shell: Dom's own page around the frame. It sizes the frame, says who is viewing once it loads, and relays the
+# frame's calls to `call` (a same-origin POST, no cookies), answering each by its id. Its one script is allowed by its
+# hash; its config is JSON in a non-script block. `frame-src` keeps the frame on Dom's frame URL: a page that tries to
+# navigate its own frame elsewhere (to carry data out in the URL) is blocked.
+SHELL_SCRIPT = """(() => {
+  "use strict";
+  const config = JSON.parse(document.getElementById("dom-config").textContent);
+  const frame = document.getElementById("dom-page");
+  const reply = (message) => frame.contentWindow.postMessage({ dom: 1, ...message }, "*");
+  frame.addEventListener("load", () => reply({ kind: "hello", viewer: config.viewer }));
+  window.addEventListener("message", async (event) => {
+    if (event.source !== frame.contentWindow) return;
+    const message = event.data;
+    if (!message || message.dom !== 1) return;
+    if (message.kind === "resize") {
+      const height = Math.max(120, Math.min(20000, Math.round(Number(message.height) || 0)));
+      frame.style.height = height + "px";
+      return;
+    }
+    if (message.kind !== "call" || !Number.isSafeInteger(message.id)) return;
+    let answer = { ok: false, error: "The call failed." };
+    try {
+      const response = await fetch(config.call, {
+        method: "POST", credentials: "omit", cache: "no-store",
+        headers: { "content-type": "application/json", ...(config.headers || {}) },
+        body: JSON.stringify({ tool: String(message.tool), args: message.args }),
+      });
+      const body = await response.json();
+      answer = body && body.ok === true ? { ok: true, result: String(body.result) }
+        : { ok: false, error: String((body && body.error) || "The call failed.") };
+    } catch (error) {}
+    reply({ id: message.id, ...answer });
+  });
+})();"""
+SHELL_SCRIPT_HASH = "sha256-" + base64.b64encode(hashlib.sha256(SHELL_SCRIPT.encode()).digest()).decode()
+
+
+def shell_csp(frame_src: str, ancestors: str = "'none'") -> str:
+    """The shell's policy: its own script by hash, calls to its own origin only, the frame only from `frame_src`."""
+    return (f"default-src 'none'; script-src '{SHELL_SCRIPT_HASH}'; style-src 'unsafe-inline'; img-src data:; "
+            f"connect-src 'self'; frame-src {frame_src}; form-action 'none'; base-uri 'none'; "
+            f"frame-ancestors {ancestors}")
+
+
+def shell_document(title: str, frame_url: str, config: dict) -> str:
+    """The shell around a page's frame. `config`: {"call": URL, "viewer": {...}, "headers": {...}} for SHELL_SCRIPT."""
+    data = json.dumps(config, separators=(",", ":")).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    name = markup.escape(title)
+    return (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,">'
+        f"<title>{name}</title><style>html,body{{margin:0;padding:0;background:#fff}}"
+        "iframe{border:0;width:100%;display:block;height:100vh}</style></head><body>"
+        f'<iframe id="dom-page" title="{name}" sandbox="{SANDBOX}" src="{markup.escape(frame_url)}"></iframe>'
+        f'<script type="application/json" id="dom-config">{data}</script><script>{SHELL_SCRIPT}</script></body></html>'
+    )
+
+
+def axe_source() -> str:
+    """The vendored axe-core the page check runs (dom/plugins/vendor), refused unless its bytes are the pinned ones."""
+    data = files("dom.plugins").joinpath("vendor", "axe.min.js").read_bytes()
+    if hashlib.sha256(data).hexdigest() != AXE_SHA256:
+        raise ValueError("The vendored axe-core is not the pinned one.")
+    return data.decode("utf-8")

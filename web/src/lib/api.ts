@@ -886,7 +886,10 @@ export type PluginReview = {
   update_note: string | null; // set for an update: the approved version it replaces is off while it waits
   /** A network plugin's live checks (dom/web/api_system.py _live): Approve waits for one that passed. Null offline. */
   live: { tries: number; left: number; passed: boolean; result: Trial | null } | null;
+  /** The page it declares (spec §7), with the widths Dom's page check took screenshots at. Null without one. */
+  page: PluginPage | null;
 };
+export type PluginPage = { title: string; scopes: string[]; send: boolean; uploads: boolean; shots: number[] };
 export type PluginBuild = {
   task: string;
   project: string;

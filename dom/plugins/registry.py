@@ -48,7 +48,7 @@ def update_note(approved: str) -> str:
 
 def _surfaces(manifest: Manifest) -> tuple:
     """What a plugin offers and where: anything here changing is shown to the owner as a surface change."""
-    return manifest.tools, manifest.commands, manifest.panels, manifest.network, manifest.storage
+    return manifest.tools, manifest.commands, manifest.panels, manifest.network, manifest.storage, manifest.page
 
 
 class PluginRegistry:

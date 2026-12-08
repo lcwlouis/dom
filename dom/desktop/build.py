@@ -60,7 +60,7 @@ BUILD_NOTE = (
 PLUGIN_NOTE = (
     "\nThis build makes the plugin {plugin}, for the owner to review and approve. The layout: plugin/plugin.toml (its "
     "name must be {plugin}) and plugin/main.py, plus at most 8 more .py files in plugin/: exactly the files that "
-    "ship, at most 10 files and 64 KB, and no _dom of their own. tests/test_*.py: standard-library unittest tests, "
+    "ship, at most 10 files and 64 KB besides a page (up to 5 files in plugin/page/), and no _dom of their own. tests/test_*.py: standard-library unittest tests, "
     "never shipped; run them with run_tests. A test never imports main.py: it does `import domtest` and calls "
     "domtest.call(kind, name, args), with kind tool, command, panel or self_test, which runs plugin/main.py with one "
     "request the way Dom's sandbox does and returns the result or raises domtest.PluginError (call_storage(kind, name, "
@@ -417,6 +417,13 @@ async def verify(
         if build.manifest.plugin:
             build.checked = await asyncio.to_thread(built.check, plugins, archive, build.manifest.plugin)
             receipt["plugin"] = build.checked.found
+            plugin = build.checked.plugin
+            if plugin is not None and plugin.manifest.page is not None and build.checked.found["error"] is None:
+                page, build.checked.shots = await checks.run_page(runner, plugin, user,
+                                                                  built.page_caller(plugins, plugin))
+                build.checked.found["page"] = page
+                if page["error"] is not None:
+                    build.checked.found["error"] = "page"
         if build.manifest.run and build.manifest.port:
             run, shot = await checks.run_app(runner, archive, build.manifest.run, build.manifest.port,
                                              build.serve_seconds, user)

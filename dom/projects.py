@@ -39,6 +39,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 from dom.plugins.manifest import read_plugin, validate_name
+from dom.plugins.pages import AXE_VERSION
 from dom.workspace import Tree, WorkspaceError
 
 log = logging.getLogger(__name__)
@@ -1180,7 +1181,9 @@ PLUGIN_ERRORS = {
     "trial": "its trial failed",
     "unavailable": "the plugin sandbox is not available on this computer, so the trial did not run",
     "busy": "the plugin sandbox stayed busy, so the trial did not run",
+    "page": "its page check failed",
 }
+PAGE_SCOPES = {"owner_dm": "your DM", "friend_dm": "friends' DMs", "group": "groups"}
 RUNNER_WORDS = {"Bubblewrap": "in Bubblewrap", "container": "in the container runner"}
 
 
@@ -1218,7 +1221,50 @@ def plugin_lines(found: object, *, names: bool = True) -> list[str]:
     lines = [line, f"Plugin offers: {'; '.join(offers) or 'nothing'} ({access})."]
     if surfaces.get("network"):  # a build has no internet: the live check after review is the first real call
         lines.append("Network: not tried; offline tests only.")
+    lines.extend(page_lines(surfaces.get("page"), found.get("page"), names=names))
     return lines
+
+
+def page_lines(page: object, checked: object, *, names: bool = True) -> list[str]:
+    """A plugin page's scope and its page check (dom.desktop.checks.run_page), in Dom's words: counts and axe-core's
+    rule ids, never the page's own text. Without `names`, not its title or the rule ids."""
+    if not isinstance(page, dict):
+        return []
+    where = ", ".join(PAGE_SCOPES[scope] for scope in page.get("scopes") or [] if scope in PAGE_SCOPES) or "nowhere"
+    title = f' "{page["title"]}"' if names and isinstance(page.get("title"), str) else ""
+    extra = "".join(f", {word}" for key, word in (("send", "posts into its chat"), ("uploads", "takes uploads"))
+                    if page.get(key) is True)
+    lines = [f"Page{title}: shown in {where}{extra}."]
+    if not isinstance(checked, dict):
+        return lines
+    if checked.get("error") == "unsafe":
+        return [*lines, "Page check: not run; a page file closes its own tag or uses peer connections."]
+    widths = [item for item in checked.get("widths") or [] if isinstance(item, dict)]
+    problems = []
+    for item in widths:
+        found = []
+        if not item.get("loaded"):
+            found.append("did not load")
+        for key, word in (("errors", "console error"), ("csp", "blocked load"), ("requests", "outside request")):
+            if count := item.get(key) or 0:
+                found.append(f"{count} {word}{'s' if count != 1 else ''}")
+        axe = item.get("axe")
+        if not isinstance(axe, list):
+            found.append("axe-core did not run")
+        else:
+            serious = [rule for rule in axe if rule.get("impact") in ("serious", "critical")]
+            if serious:
+                ids = f" ({', '.join(str(rule.get('id')) for rule in serious[:6])})" if names else ""
+                found.append(f"axe-core found {len(serious)} serious problem{'s' if len(serious) != 1 else ''}{ids}")
+        if found:
+            problems.append(f"at {item.get('width')} px: {'; '.join(found)}")
+    if checked.get("strays"):
+        problems.append(f"{checked['strays']} stray request{'s' if checked['strays'] != 1 else ''}")
+    if checked.get("error") is None and not problems:
+        calls = checked.get("calls") or 0
+        return [*lines, f"Page check passed at 390 and 1280 px: no console errors, no blocked or outside requests, "
+                        f"axe-core {AXE_VERSION} found nothing serious ({calls} call{'s' if calls != 1 else ''})."]
+    return [*lines, f"Page check failed {'; '.join(problems) or 'to finish'}."]
 
 
 SAMPLE_FAILURES = {

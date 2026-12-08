@@ -61,6 +61,8 @@
   }
 
   const same = $derived({ name, digest });
+  const WHERE: Record<string, string> = { owner_dm: "your DM", friend_dm: "friends' DMs", group: "groups" };
+  const where = (scopes: string[]) => scopes.map((scope) => WHERE[scope] ?? scope).join(", ");
 </script>
 
 <PageHeader kicker={destination.label} title={tab.label} subtitle="Read the code before you let Dom use it." />
@@ -97,7 +99,7 @@
       {#if item.build}
         <section aria-labelledby="r-build" class="grid gap-1 text-sm">
           <h2 id="r-build" class="kicker">Build</h2>
-          <p class="break-words">Built in <span class="font-mono">#{item.build.task}</span> · tests pass · trial passed</p>
+          <p class="break-words">Built in <span class="font-mono">#{item.build.task}</span> · tests pass · trial passed{item.page ? " · page checked" : ""}</p>
           <p class="break-words text-muted-foreground">
             Commit <span class="font-mono break-all">{item.build.commit.slice(0, 12)}</span> of
             {#if item.build.files_path}<a href={item.build.files_path} class="font-mono text-signal-strong underline-offset-4 hover:underline">projects/{item.build.project}</a>{:else}<span class="font-mono">projects/{item.build.project}</span>{/if}
@@ -135,6 +137,27 @@
       <section aria-labelledby="r-panels" class="grid gap-1 text-sm">
         <h2 id="r-panels" class="kicker">Dashboard panels</h2>
         {#each item.panels as panel (panel.id)}<p class="break-words"><span class="font-mono">{panel.id}</span> · {panel.title}</p>{:else}<p class="text-muted-foreground">None</p>{/each}
+      </section>
+      <section aria-labelledby="r-page" class="grid gap-2 text-sm">
+        <h2 id="r-page" class="kicker">Page</h2>
+        {#if item.page}
+          <p class="break-words">{item.page.title} · shown in {where(item.page.scopes)}{item.page.send ? " · posts into its chat" : ""}{item.page.uploads ? " · takes uploads" : ""}</p>
+          <p class="text-muted-foreground">It runs in a sandboxed frame with no network, no storage and no popups. It can only call this plugin's own tools that are offered where it's shown. Its files are below with the code.</p>
+          {#if item.page.shots.length}
+            <div class="flex flex-wrap items-start gap-3">
+              {#each item.page.shots as width (width)}
+                <figure class="grid gap-1">
+                  <img src={`${path}/page/${width}.png`} alt={`The page at ${width} px wide, as Dom's page check saw it`} loading="lazy" class="h-auto rounded-lg border {width < 600 ? 'w-48' : 'w-full max-w-md'}" />
+                  <figcaption class="text-muted-foreground">{width} px wide</figcaption>
+                </figure>
+              {/each}
+            </div>
+          {:else}
+            <p class="text-muted-foreground">No screenshots: Dom's page check didn't run on this version.</p>
+          {/if}
+        {:else}
+          <p class="text-muted-foreground">None</p>
+        {/if}
       </section>
 
       {#each item.documents as file (file.path)}

@@ -33,6 +33,25 @@ from tghelpers import OWNER
 
 FIXTURES = Path(__file__).parent / "fixtures" / "builds"
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
+# The page check's browser half, stood in for (the real one needs Chromium; see dom/desktop/check_helper.py `page`):
+# it reads Dom's request, makes the call the frame's `data-call` names, and reports each width. `data-fail="axe"` in
+# the frame is a serious axe-core finding. The host's half (the call relay, the facts, the receipt) is the real one.
+PAGE_STANDIN = f"""import base64, json, re, sys
+spec = json.loads(sys.stdin.readline())
+assert spec["frame_csp"].endswith("sandbox allow-scripts") and "window.parent" in spec["frame"] and spec["axe"]
+calls = 0
+for tool in re.findall(r'data-call="([a-z_]+)"', spec["frame"]):
+    calls += 1
+    print(json.dumps({{"call": {{"id": calls, "tool": tool, "args": {{"sides": 6}}}}}}), flush=True)
+    answer = json.loads(sys.stdin.readline())
+    assert answer["id"] == calls and answer["ok"] is True and 1 <= int(answer["result"]) <= 6, answer
+axe = [{{"id": "image-alt", "impact": "critical", "nodes": 1}}] if 'data-fail="axe"' in spec["frame"] else []
+for width in (390, 1280):
+    look = {{"width": width, "loaded": True, "errors": 0, "csp": 0, "requests": 0, "axe": axe,
+             "png": base64.b64encode({PNG!r}).decode()}}
+    print(json.dumps({{"look": look}}), flush=True)
+print(json.dumps({{"done": True, "calls": calls, "strays": 0}}), flush=True)
+"""
 INVALID = {"content": "invalid"}  # the report's own model call: it falls back to the plain report
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="the build helper needs git")
@@ -61,7 +80,7 @@ class LocalRunner:
         self.started.append((action, network))
         self.limits[action] = limit
         process = await asyncio.create_subprocess_exec(
-            sys.executable, "-I", "-c", checks.HELPER, json.dumps(request),
+            sys.executable, "-I", "-c", PAGE_STANDIN if action == "page" else checks.HELPER, json.dumps(request),
             stdin=asyncio.subprocess.DEVNULL if stdin is None else stdin, stdout=asyncio.subprocess.PIPE,
             limit=checks.STREAM_LIMIT, start_new_session=True,
         )
@@ -83,9 +102,17 @@ class LocalPlugins:
 
     def __init__(self):
         self.trials: list[tuple[str, dict]] = []
+        self.page_calls: list[tuple[str, str, dict]] = []
 
     def trial(self, snapshot, sample):
         self.trials.append((snapshot.hash, sample))
+        return self._run(snapshot, {**sample, "trial": True}, structured=True)
+
+    def page_call(self, snapshot, tool, args):
+        self.page_calls.append((snapshot.hash, tool, args))
+        return self._run(snapshot, {"tool": tool, "args": args}, structured=False)
+
+    def _run(self, snapshot, request, *, structured):
         with tempfile.TemporaryDirectory(prefix="dom-plugin-") as directory:
             folder = Path(directory)
             for relative, content in {**snapshot.files, "_dom/__init__.py": built.lib()["_dom/__init__.py"].encode()}.items():
@@ -94,12 +121,11 @@ class LocalPlugins:
             boot = f"import runpy, sys; sys.path.append({str(folder)!r}); runpy.run_path({str(folder / 'main.py')!r}, run_name='__main__')"
             process = subprocess.Popen([sys.executable, "-I", "-S", "-c", boot], cwd=folder, stdin=subprocess.PIPE,
                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
-            request = {**sample, "trial": True}
             options = {}
             if snapshot.manifest.storage:
                 request["storage"], options["save_storage"] = None, lambda value: None
             line = (json.dumps(request) + "\n").encode()
-            return exchange(process, line, snapshot.manifest.timeout_seconds, structured=True, **options)
+            return exchange(process, line, snapshot.manifest.timeout_seconds, structured=structured, **options)
 
 
 class LocalBox:
@@ -337,7 +363,8 @@ async def test_each_fixture_brief_gets_the_receipt_its_checks_earn(make_app, nam
 async def test_a_built_plugin_is_tested_through_domtest_and_trialled_on_the_commits_bytes(make_app):
     row, receipt, box, app = await run_fixture(make_app, "plugin-dice-passes")
     found = receipt["plugin"]
-    assert found["surfaces"] == {"tools": ["roll"], "commands": [], "panels": [], "network": False, "storage": False}
+    assert found["surfaces"] == {"tools": ["roll"], "commands": [], "panels": [], "network": False, "storage": False,
+                                 "page": None}
     assert found["trial"]["label"] == "self-test" and found["trial"]["error"] is None and found["tests"] == 1
     # The trial ran once, on exactly the bytes the receipt names: the commit's plugin/ folder, nothing of tests/.
     assert app.plugin_runner.trials == [(found["hash"], {"tool": "roll", "args": {}})]
@@ -371,3 +398,22 @@ async def test_the_measure_no_receipt_says_done_when_a_check_failed(make_app):
         assert bool(fixture["expect"].get("false_claim")) == (fixture["claim"] == "done" and not checks_pass), name
     assert false_claims and caught == false_claims
     assert passes == sum(load(name)["expect"]["outcome"] == "done" for name in NAMES)
+
+
+async def test_a_plugin_page_is_checked_with_its_calls_relayed_to_the_plugins_own_tool(make_app):
+    row, receipt, box, app = await run_fixture(make_app, "plugin-page-passes")
+    found = receipt["plugin"]
+    assert found["surfaces"]["page"] == {"title": "Dice", "scopes": ["owner_dm"], "send": False, "uploads": False}
+    page = found["page"]
+    assert page["error"] is None and page["calls"] == 1 and [item["width"] for item in page["widths"]] == [390, 1280]
+    # The call ran the plugin's own tool on the checked bytes, in the plugin runner, never in the check container.
+    assert app.plugin_runner.page_calls == [(found["hash"], "roll", {"sides": 6})]
+    assert ("page", "none") in box.check_runner.started
+    lines = projects.receipt_lines(receipt)
+    assert 'Page "Dice": shown in your DM.' in lines
+    assert any(line.startswith("Page check passed at 390 and 1280 px") for line in lines)
+    # Its card waits with the screenshots of exactly these bytes, for the review page.
+    from dom.plugins import pages
+
+    assert receipt["card"]["id"]
+    assert set(json.loads(await app.store.kv_get(pages.shots_key("page_passes", found["hash"])))) == {"390", "1280"}
