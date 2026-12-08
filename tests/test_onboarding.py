@@ -1318,9 +1318,9 @@ def test_a_stopped_first_run_resumes_at_the_question_it_stopped_on(fresh):
     assert "Chat model: already set" in out and "Telegram bot: already set" in out
 
 
-def test_enter_at_change_which_goes_on_to_starting_dom(fresh):
+def test_enter_at_change_which_goes_on_with_the_claim(fresh):
     first = ["OpenRouter", "", "UTC", "", "", "", "Dom", "1.0", "0", "off"]
     setup_run(fresh, answers=first + ["n"], pasted=[BOT_TOKEN, OR_KEY])
-    code, out, prompts = setup_run(fresh, answers=["y", "", "n"], pasted=[])
+    code, out, prompts = setup_run(fresh, answers=["y", ""], pasted=[])  # offline: it goes on to the claim line
     assert code == 0, out
-    assert prompts[-1].startswith("Run Dom in this terminal?") and len(prompts) == 3
+    assert [p[:13] for p in prompts] == ["Change anythi", "Change which?"] and "/claim" in out

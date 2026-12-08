@@ -327,7 +327,7 @@ Results are sorted strictly by score. Each meaning hit carries its score and a c
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `world.place` | `""` | The owner's place, as Dom should name it in the weather line of the prompt (for example `Singapore`). Empty, the default, turns the line off. |
-| `world.latitude` | Unset | Latitude of the place, in degrees. |
+| `world.latitude` | Unset | Latitude of the place, in degrees. Without it and the longitude the weather line stays off. |
 | `world.longitude` | Unset | Longitude of the place, in degrees. |
 | `world.country` | `""` | Two-letter ISO country code (for example `SG`) for the public holidays in Dom's turn note. Independent of the place. Empty, the default, turns the holidays off. |
 | `world.news` | `true` | Each evening, before the sleep window, Dom searches the web for the top news and the events in the next few days where the owner is (the `place`, or else the `country`), keeps a few headlines as `memory/NEWS.md`, and the turn note carries one or two of them for 36 hours. It needs a place or country, the triage model and a web search route that returns result lists, and its calls count toward the search spending limit. Off when no search route is set up. |
