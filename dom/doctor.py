@@ -7,7 +7,6 @@ import ipaddress
 import json
 import logging
 import math
-import os
 import re
 import shutil
 import sqlite3
@@ -25,7 +24,7 @@ import httpx
 from pydantic import BaseModel
 
 from dom.backup import ARCHIVE_NAME
-from dom.config import Config, DesktopConfig, ProviderEndpoint, validate_config
+from dom.config import Config, DesktopConfig, ProviderEndpoint, WebConfig, validate_config
 from dom import service, video_links, workspace
 from dom.desktop.sandbox import desktop_profile_path, valid_remote_url
 from dom.embedding import EmbeddingProvider
@@ -33,6 +32,7 @@ from dom.home import LIMITS, MAX_SOUL, Home
 from dom.jev import JevClient, JevUnavailable
 from dom.adapters import adapter_for
 from dom.llm import MissingProviderKey
+from dom.plugins.container_runner import ContainerRunner, choose as choose_runner
 from dom.plugins.runner import PluginRunner
 from dom.search import SearchClient, search_provider_available, search_provider_kind
 from dom.selfwork import GUARD_KEY
@@ -52,8 +52,25 @@ class Check:
     detail: str
 
 
-def bwrap_available(runner: PluginRunner) -> bool:
-    return sys.platform == "linux" and runner.bwrap.is_file() and os.access(runner.bwrap, os.X_OK)
+def _plugin_runner(runner: PluginRunner) -> list[Check]:
+    """Which runner plugins use here (container_runner.choose), and whether its isolation self-test passes."""
+    if reason := runner.unavailable():
+        return [Check("warn", "plugin runner", f"{reason} Install bubblewrap on Linux, or Docker, to enable plugins."),
+                Check("warn", "plugin sandbox", "Install a plugin runner before the isolation self-test.")]
+    if isinstance(runner, ContainerRunner):
+        found = Check("ok", "plugin runner", "Containers: no Bubblewrap here, so each plugin call runs in a fresh, "
+                      "locked-down Docker container from a pinned image.")
+    else:
+        found = Check("ok", "plugin runner", "Bubblewrap.")
+    if not runner.self_test():
+        return [found, Check("warn", "plugin sandbox", f"Isolation self-test failed ({runner.kind}): {runner.last_failure}")]
+    checks = [found, Check("ok", "plugin sandbox", f"Isolation self-test passed ({runner.kind}).")]
+    if isinstance(runner, ContainerRunner):  # Bubblewrap's self-test already covers the network
+        if reason := runner.network_ready():
+            checks.append(Check("warn", "network plugins", f"Off: {reason}. Offline plugins still work."))
+        else:
+            checks.append(Check("ok", "network plugins", "The plugin network reaches the internet but not the LAN."))
+    return checks
 
 
 def _soul(home: Home) -> Check:
@@ -573,16 +590,10 @@ def run(home: Path, *, online: bool = False) -> int:
         checks.append(_video_links(config))
     if (oom_policy := _oom_policy()) is not None:
         checks.append(oom_policy)
-    runner = PluginRunner(home=home)
-    if bwrap_available(runner):
-        checks.append(Check("ok", "bwrap", "Bubblewrap is available."))
-        checks.append(
-            Check("ok", "plugin sandbox", "Isolation self-test passed.") if runner.self_test()
-            else Check("warn", "plugin sandbox", "Isolation self-test failed. Check bubblewrap and Linux namespace support.")
-        )
-    else:
-        checks.append(Check("warn", "bwrap", "Install bubblewrap on Linux to enable plugins."))
-        checks.append(Check("warn", "plugin sandbox", "Install bubblewrap before running the isolation self-test."))
+    checks.extend(_plugin_runner(choose_runner(
+        home, None, config.desktop if config is not None else DesktopConfig(),
+        config.web.port if config is not None else WebConfig().port,
+    )))
     if online and config is not None and not misplaced_key:
         try:
             checks.extend(asyncio.run(_online(config)))
