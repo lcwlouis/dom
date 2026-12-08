@@ -447,10 +447,11 @@ Layered memory replaces the capped note files with facts in the database. Each f
 
 - **Writing.** With layered memory on, the memory pass after a chat proposes facts, and code checks each one before it is filed, as one change you can undo:
   - A fact someone *said* must come from a message a person wrote in that chat, never from Dom's own reply. One that doesn't waits in the Inbox.
-  - From your DM, Dom can file onto any page: yours, a person's, or a place, project or goal.
-  - A change to a fact you confirmed is never made from another chat. Instead it becomes a question in the Inbox.
+  - From your DM, Dom can file onto any page: yours, a person's, or a place, project or goal. A person's page is one Dom already has, or someone who wrote in the chat.
+  - A change to a fact needs a message a person wrote in that chat. A change to a fact you confirmed, or to a dated plan, is made only from your own words in your DM (for a plan, only when you ask for it). Anywhere else it becomes one question in the Inbox.
+  - An update keeps the fact's lock, dates and kind, and never lets more chats see it than before.
   - The note files are no longer written.
-- **Imports.** Approved imported facts are filed on your page, *Only your DM*. A fact that looks like a password or key is held back, and its Inbox card doesn't repeat it.
+- **Imports.** Approved imported facts are filed on your page, *Only your DM*. A fact that looks like a password, PIN, code or key is held back, and its words are kept nowhere: not in its Inbox card, and not in the import queue's records.
 
 **Moving over.** `dom memory migrate <home> --dry-run` prints how many lines would go where, with counts only.
 

@@ -9,9 +9,14 @@ What the model may do, and what code enforces whatever it says:
   the model can never widen it.
 - A fact someone **said** rests on a message a person wrote in this window (`db.human_message`): never Dom's own
   reply, a bot's, or nothing. One that doesn't is parked in the Inbox as Not filed.
-- **update** or mark **outdated** only a fact this chat was shown (so only one it may see). A fact the owner confirmed
-  is changed only from his own words in his DM; anywhere else the change becomes a Disputed card in the Inbox, and the
-  fact stays as it is. **dispute** always asks him.
+- A **person** page is one the model was told about (`people`): someone who wrote in this window, the page of a fact
+  it was shown, or, in the owner's DM, a person Dom already has a page for. Never the owner (his page is "owner").
+- **update** or mark **outdated** only a fact this chat was shown (so only one it may see), and only on a message a
+  person wrote here. A fact the owner confirmed, or a dated plan, is changed only from his own words in his DM (a plan
+  only when he asks for the change, `asks_for_a_change`); anywhere else the change becomes a Disputed card in the
+  Inbox, one per fact, and the fact stays as it is. **dispute** always asks him. An update keeps the fact's lock, dates
+  and kind, and never lets more chats see it than before.
+- One op can never cost the rest: each runs in its own savepoint, and at most MAX_OPS run per pass.
 - PAC §11: a window holding a reply Dom composed under the owner's status may only add to this chat's own page, and
   never a line repeating the status (`MemoryPass._status_guard`).
 - Lines about what Dom himself can do, and nag-until-done requests, are never saved.
@@ -75,10 +80,13 @@ _SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 CONTEXT_LIMIT = 80
 NOTE_LINE = 160
+MAX_OPS = 40
+PEOPLE_LIMIT = 60
 
 
-def page_ref(about: Any, scope: str, chat_id: int | str) -> tuple[str, str] | None:
-    """The page (kind, key) `about` names, when this chat may file onto it; None otherwise."""
+def page_ref(about: Any, scope: str, chat_id: int | str, people: frozenset[str]) -> tuple[str, str] | None:
+    """The page (kind, key) `about` names, when this chat may file onto it; None otherwise. A person page must be one
+    of `people`, the ids the model was told about (never the owner's)."""
     if not isinstance(about, str):
         return None
     kind, _, key = about.strip().partition(":")
@@ -88,7 +96,7 @@ def page_ref(about: Any, scope: str, chat_id: int | str) -> tuple[str, str] | No
         return ("owner", "owner") if not group else None
     if kind == "group" and not key:
         return ("group", chat) if group else None
-    if kind == "person" and key.isdigit():
+    if kind == "person" and key.isascii() and key.isdecimal() and len(key) <= 18 and key in people:
         return ("person", key)
     if kind in ("place", "project", "goal") and _SLUG.fullmatch(key):
         return (kind, key)
@@ -102,14 +110,38 @@ def _own_page(scope: str, chat_id: int | str) -> tuple[str, str]:
     return ("owner", "owner") if scope == "owner_dm" else ("person", chat)
 
 
-def pages_note(scope: str, chat_id: int | str) -> str:
+def pages_note(scope: str, chat_id: int | str, people: dict[str, str]) -> str:
     if scope == "owner_dm":
-        where = '"owner" (the owner), "person:<numeric id>", "place:<slug>", "project:<slug>", "goal:<slug>"'
+        where = '"owner" (the owner), "person:<id>" from the list below, "place:<slug>", "project:<slug>", "goal:<slug>"'
     elif vis.is_group_chat(str(chat_id)):
-        where = '"group" (this group), "person:<numeric id>" of someone who wrote here, "place:<slug>", "project:<slug>", "goal:<slug>"'
+        where = '"group" (this group), "person:<id>" from the list below, "place:<slug>", "project:<slug>", "goal:<slug>"'
     else:
         where = f'"person:{chat_id}" (this friend), "owner", "place:<slug>", "project:<slug>", "goal:<slug>"'
-    return f"Pages you may write to (`about`): {where}. A slug is short, lowercase, with dashes."
+    listed = "\n".join(f"person:{key} = {label}" for key, label in people.items()) or "(nobody yet)"
+    return (f"Pages you may write to (`about`): {where}. A slug is short, lowercase, with dashes.\n"
+            f"<people>\n{listed}\n</people>")
+
+
+def people(
+    conn: sqlite3.Connection, owner_id: int, scope: str, senders: dict[int, str], shown: list[dict[str, Any]],
+) -> dict[str, str]:
+    """Person page id -> name, for every person page the model may write to: the people who wrote in this window, the
+    pages of the facts it was shown, and in the owner's DM the people Dom already has a page for. Never the owner."""
+    found: dict[str, str] = {}
+    for user_id, name in senders.items():
+        if user_id != owner_id:
+            entity = db.find_entity(conn, "person", str(user_id))
+            found[str(user_id)] = (entity["label"] if entity else "") or name or "someone"
+    for fact in shown:
+        if fact["entity_kind"] == "person" and (entity := db.entity_row(conn, fact["about_entity_id"])) is not None:
+            found.setdefault(str(entity["entity_key"]), entity["label"])
+    if scope == "owner_dm":
+        for key, label in conn.execute(
+            "SELECT entity_key, label FROM memory_entities WHERE kind = 'person' AND merged_into_id IS NULL "
+            "ORDER BY updated_at DESC, id DESC LIMIT ?", (PEOPLE_LIMIT,),
+        ):
+            found.setdefault(str(key), label)
+    return {key: label for key, label in found.items() if key != str(owner_id) and key.isdecimal()}
 
 
 # ---- what the model is shown --------------------------------------------------------------------------------
@@ -165,6 +197,8 @@ class Window:
     messages: dict[int, tuple[int, int | None]]
     shown: frozenset[int]
     status: frozenset[str] | None
+    people: frozenset[str] = frozenset()  # person page ids the model was told about
+    owner_asks_change: bool = False  # the owner's own words in his DM ask for a plan to change
 
 
 def apply(
@@ -173,11 +207,19 @@ def apply(
     """Every op, checked, in one `memory_pass` unit inside the caller's transaction."""
     out = Outcome()
     unit = engine.open_unit(conn, "memory_pass", "Noted from a chat", chat_id=str(chat_id))
-    for op in ops:
+    for op in ops[:MAX_OPS]:
+        seq = unit.seq
+        conn.execute("SAVEPOINT memory_op")
         try:
             why = _one(conn, unit, owner_id, scope, chat_id, op, window, out)
         except engine.Refused as refused:
             why = f"refused ({refused.args[0] if refused.args else 'refused'})"
+        except (ValueError, OverflowError, sqlite3.Error) as error:
+            why = f"failed ({type(error).__name__})"
+        if why:
+            conn.execute("ROLLBACK TO memory_op")
+            unit.seq = seq
+        conn.execute("RELEASE memory_op")
         if why:
             out.refused.append(why)
     out.unit_id = unit.id
@@ -213,25 +255,27 @@ def _one(
         return "no such current fact"
     if window.status is not None and _page_key(conn, fact["about_entity_id"]) != _own_page(scope, chat_id):
         return "a statused window may only change this chat's own page"
+    if op["op"] != "dispute" and (row is None or sender is None):
+        return "a change needs a message a person wrote here"
     owners_word = scope == "owner_dm" and sender == owner_id
     if op["op"] == "dispute" or (fact["confirmed_by_owner"] and not owners_word):
-        unit.inbox_create(
-            "disputed", (text or "No longer true")[:1000],
-            "Someone said something different about a fact you confirmed" if op["op"] != "dispute"
-            else "A message seems to contradict this",
-            target_fact_id=fact_id, candidate_entity_id=fact["about_entity_id"],
-            payload=json.dumps({"op": op["op"], "message_id": row, "chat_id": str(chat_id)}),
-        )
-        out.told.append(f"Asked you about: {fact['text']}")
-        return ""
+        why = ("Someone said something different about a fact you confirmed" if op["op"] != "dispute"
+               else "A message seems to contradict this")
+        return _ask(conn, unit, fact, text, why, op["op"], row, chat_id, out)
+    if fact["valid_until"] and not (owners_word and window.owner_asks_change):
+        return _ask(conn, unit, fact, text, "A message seems to change a dated plan", op["op"], row, chat_id, out)
     if op["op"] == "outdated":
         unit.retire(fact_id, reason="No longer true, from a chat")
         out.told.append(f"No longer true: {fact['text']}")
         return ""
+    here = vis.ceiling({"source_kind": "chat", "source_chat_id": str(chat_id)}, str(owner_id))
+    override = fact["visibility_override"] and vis.narrowest(fact["visibility_override"], here)
     new_id = unit.add(
-        fact["about_entity_id"], text, voice="said" if row is not None else "inferred", source_kind="chat",
-        source_chat_id=str(chat_id), said_by=_speaker(conn, owner_id, sender) if row is not None else None,
-        message_ids=[row] if row is not None else [], kind=fact["kind"], layer=fact["layer"],
+        fact["about_entity_id"], text, voice="said", source_kind="chat", source_chat_id=str(chat_id),
+        said_by=_speaker(conn, owner_id, sender), message_ids=[row], kind=fact["kind"], layer=fact["layer"],
+        policy=fact["demote_policy"], override=override if override and override != here else None,
+        confirmed=owners_word and bool(fact["confirmed_by_owner"]), valid_until=_until(op) or fact["valid_until"],
+        event_date=fact["event_date"], dedupe=_may_corroborate(conn, owner_id, fact["about_entity_id"], text, here),
         reason="Updated from a chat",
     )
     if new_id != fact_id:
@@ -240,11 +284,54 @@ def _one(
     return ""
 
 
+def _ask(
+    conn: sqlite3.Connection, unit: engine.Unit, fact: dict[str, Any], text: str | None, why: str, op: str,
+    row: int | None, chat_id: int | str, out: Outcome,
+) -> str:
+    """A Disputed card for the owner, unless one is already open for this fact."""
+    if conn.execute(
+        "SELECT 1 FROM memory_inbox WHERE kind = 'disputed' AND target_fact_id = ? AND state IN ('needs_owner', 'waiting')",
+        (fact["id"],),
+    ).fetchone():
+        return "already asked about this fact"
+    unit.inbox_create(
+        "disputed", (text or "No longer true")[:1000], why, target_fact_id=fact["id"],
+        candidate_entity_id=fact["about_entity_id"],
+        payload=json.dumps({"op": op, "message_id": row, "chat_id": str(chat_id)}),
+    )
+    out.told.append(f"Asked you about: {fact['text']}")
+    return ""
+
+
+def _until(op: dict[str, Any]) -> str | None:
+    until = op.get("until")
+    if not isinstance(until, str) or not _DAY.fullmatch(until):
+        return None
+    try:
+        date.fromisoformat(until)
+    except ValueError:
+        return None
+    return until
+
+
+def _may_corroborate(conn: sqlite3.Connection, owner_id: int, entity_id: int, text: str, here: str) -> bool:
+    """Whether a fact already on the page word for word may take this one as a new source: only when it is seen
+    everywhere this one would be. Else this chat's fact is its own row, so it never hides behind a narrower twin."""
+    twin = conn.execute(
+        "SELECT id FROM memory_facts WHERE about_entity_id = ? AND content_hash = ? AND status IN ('current', 'disputed') "
+        "ORDER BY id LIMIT 1", (entity_id, db.content_hash(engine._text(text))),
+    ).fetchone()
+    if twin is None:
+        return True
+    rows = db.facts(conn, ids=[twin[0]], layers=db.LAYERS, statuses=db.STATUSES)
+    return bool(rows) and vis.narrowest(db.audience(rows[0], str(owner_id)), here) == here
+
+
 def _add(
     conn: sqlite3.Connection, unit: engine.Unit, owner_id: int, scope: str, chat_id: int | str, op: dict[str, Any],
     text: str, row: int | None, sender: int | None, window: Window, out: Outcome,
 ) -> str:
-    ref = page_ref(op.get("about"), scope, chat_id)
+    ref = page_ref(op.get("about"), scope, chat_id, window.people)
     if ref is None:
         return "a page this chat may not write to"
     if window.status is not None and ref != _own_page(scope, chat_id):
@@ -252,27 +339,25 @@ def _add(
     entity = _page(conn, owner_id, *ref)
     voice = op.get("voice") if op.get("voice") in ("said", "inferred") else "said"
     kind = op.get("kind") if op.get("kind") in db.FACT_KINDS else "fact"
-    until = op.get("until") if isinstance(op.get("until"), str) and _DAY.fullmatch(op["until"]) else None
-    if until is not None:
-        try:
-            date.fromisoformat(until)
-        except ValueError:
-            until = None
+    until = _until(op)
+
     def unfiled() -> str:
         unit.inbox_create("unfiled", text[:1000], "Dom couldn't tell who said this, so he didn't file it",
                           candidate_entity_id=entity, payload=json.dumps({"chat_id": str(chat_id)}))
-        return "said, with no message a person wrote"
+        out.refused.append("said, with no message a person wrote: parked in the Inbox")
+        return ""  # the card stays: only a returned reason rolls the op back
 
     if voice == "said" and (row is None or sender is None):
         return unfiled()
     layer = "hot" if ref == ("owner", "owner") and scope == "owner_dm" else "warm"
+    here = vis.ceiling({"source_kind": "chat", "source_chat_id": str(chat_id)}, str(owner_id))
     try:
         unit.add(
             entity, text, voice=voice, source_kind="chat", source_chat_id=str(chat_id),
             said_by=_speaker(conn, owner_id, sender) if voice == "said" else None,
             message_ids=[row] if row is not None and sender is not None else [],
             kind="plan" if until and kind == "fact" else kind, valid_until=until, layer=layer,
-            reason="Noted from a chat",
+            dedupe=_may_corroborate(conn, owner_id, entity, text, here), reason="Noted from a chat",
         )
     except engine.Refused as refused:
         if voice == "said" and refused.args and refused.args[0] in ("not_a_human_message", "said_needs_message"):
@@ -320,6 +405,8 @@ def _parse(reply: str | None) -> list[Any] | None:
 async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
     """`MemoryPass.run` in layered mode. The same contract: False when there was nothing to do, True when the model
     was asked; a model failure raises and leaves the cursor."""
+    from dom.memory_pass import asks_for_a_change
+
     app, store = memory_pass.app, memory_pass.app.store
     owner_id = int(app.config.owner_id)  # type: ignore[arg-type]
     async with app.locks[chat_id]:
@@ -335,11 +422,14 @@ async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
         shown = await store.pac_read(
             context, owner_id, scope, chat_id, participants, [m.text for m in messages if m.role == "user"],
         )
+        senders = {m.sender_user_id: m.sender_name or m.sender_handle for m in messages
+                   if m.role == "user" and not m.is_bot and m.sender_user_id}
+        known = await store.pac_read(people, owner_id, scope, senders, shown)
         request = [
             {"role": "system", "content": SYSTEM_PROMPT + (" " + GROUP_RULES if scope == "group" else "")
              + (" " + STATUS_RULE if status is not None else "")},
             {"role": "user", "content": "\n\n".join([
-                context_text(shown), pages_note(scope, chat_id),
+                context_text(shown), pages_note(scope, chat_id, known),
                 store.format_chat_window_xml(str(chat_id), batch, ZoneInfo(app.config.timezone)), FORMAT_NOTE,
             ])},
         ]
@@ -349,7 +439,8 @@ async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
     window = Window(
         {m.msg_id: (m.id, m.sender_user_id if m.role == "user" and not m.is_bot else None)
          for m in messages if m.msg_id is not None and m.id is not None},
-        frozenset(f["id"] for f in shown), status,
+        frozenset(f["id"] for f in shown), status, frozenset(known),
+        scope == "owner_dm" and asks_for_a_change(messages, owner_id),
     )
     ops = _parse(reply)
     outcome = Outcome()

@@ -283,6 +283,13 @@ def _states_own_capability(bullet: str) -> bool:
     return states_own_capability(bullet, first_person=False)
 
 
+def _looks_secret(text: str) -> bool:
+    """Whether an imported line looks like a password or key (`dom.memory.screen`): never queued, never kept."""
+    from dom.memory import screen
+
+    return screen.looks_secret(text)
+
+
 def _line_key(line: str) -> str:
     """A note line as the duplicate check compares it: its text without the bullet mark and metadata, never cut."""
     bullet = _fact(line)
@@ -871,6 +878,10 @@ class MemoryImport:
         return ready
 
     async def ready(self) -> list[dict[str, Any]]:
+        from dom.memory import service as memory_service
+
+        if await memory_service.ready(self.app):  # layered memory files every staged fact at once: none waits on a note
+            return await self.staged()
         return self._ready(await self.staged(), self.app.home.scoped(allow_private=True))
 
     async def waiting(self) -> dict[str, Any]:
@@ -1680,7 +1691,7 @@ async def requeue_import(store, home, owner_id: int | None, timezone: str, *, ap
             kind = "staged"
         elif key in done:
             kind = "done"
-        elif _states_own_capability(fact["text"]):
+        elif _states_own_capability(fact["text"]) or _looks_secret(fact["text"]):
             kind = "left_out"
         else:
             score = fact_match.best(fact["text"], lines)

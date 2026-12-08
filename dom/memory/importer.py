@@ -3,7 +3,8 @@
 
 A fact that looks like a password or key is never written: its Inbox card says so without its words. A line about
 what Dom himself can do is never a fact either; it gets a refused card too. The queue (`import:staged`) is emptied in
-the same transaction, and each filed fact is recorded as done, so `dom memory requeue-import` never queues it again.
+the same transaction, and each filed fact is recorded as done, so `dom memory requeue-import` never queues it again
+(that command leaves out a secret on its own, since its words are never stored as done).
 """
 
 from __future__ import annotations
@@ -35,7 +36,8 @@ def file_items(
     for item in items:
         text, source = item["text"], str(item.get("source") or "import:other")
         why = ""
-        if screen.looks_secret(text, config):
+        secret = screen.looks_secret(text, config)
+        if secret:
             why, shown = "It looks like a password or key, so Dom didn't keep it", screen.HELD_BACK
         elif states_own_capability(text):
             why, shown = "It is about what Dom can do, which his code states fresh every turn", text
@@ -50,7 +52,8 @@ def file_items(
             unit.inbox_create("import_fact", shown[:1000], why, state="refused", import_batch_id=source,
                               candidate_entity_id=page)
             refused += 1
-        done.add(_key(text))
+        if not secret:  # a secret's words are kept nowhere, not even as done: requeue leaves it out by itself
+            done.add(_key(text))
     for key, value in ((staged_key, _dump_staged([])), (done_key, json.dumps(sorted(done)))):
         conn.execute(
             "INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET "
