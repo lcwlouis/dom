@@ -78,10 +78,13 @@ def _units(conn: sqlite3.Connection, limit: int = 30) -> list[dict[str, Any]]:
             "at": row[4], "undone": row[5] is not None, "events": row[7],
             "can_undo": row[5] is None and row[1] not in ("undo",) and engine.undoable(conn, row[0]),
             "changes": [
-                {"id": e[0], "op": e[1], "summary": e[2], "reason": e[3], "fact_id": e[4], "undone": e[5] is not None}
+                {"id": e[0], "op": e[1], "summary": e[2], "reason": e[3], "fact_id": e[4], "undone": e[5] is not None,
+                 "page": ("You" if e[6] == "owner" else e[7]) if e[6] else None}  # whose page: a summary names no one
                 for e in conn.execute(
-                    "SELECT id, op, summary, reason, fact_id, undone_by_unit_id FROM memory_events WHERE unit_id = ? "
-                    "ORDER BY seq LIMIT 50", (row[0],),
+                    "SELECT e.id, e.op, e.summary, e.reason, e.fact_id, e.undone_by_unit_id, p.kind, p.label "
+                    "FROM memory_events e LEFT JOIN memory_facts f ON f.id = e.fact_id "
+                    "LEFT JOIN memory_entities p ON p.id = COALESCE(f.about_entity_id, e.entity_id) "
+                    "WHERE e.unit_id = ? ORDER BY e.seq LIMIT 50", (row[0],),
                 )
             ],
         })

@@ -7,7 +7,7 @@
   import { toast } from "$lib/toast.svelte";
   import FactRow from "./FactRow.svelte";
 
-  // One page (spec §9.2): its facts by layer, what's no longer true and replaced wording, the facts linked from other pages,
+  // One page (spec §9.2): its facts by layer, what's in the past and replaced wording, the facts linked from other pages,
   // and who can see its facts by default.
   let { data, onopen, onchanged }: { data: PageView; onopen: (fact: Fact) => void; onchanged: () => void } = $props();
   const LAYERS: Layer[] = ["hot", "warm", "cold"];
@@ -55,7 +55,7 @@
   {#if data.past.length}
     <Card.Root>
       <!-- Past holds facts you marked no longer true as well as plans whose date went by, so not "Past plans". -->
-      <Card.Header><Card.Title class="text-base">No longer true</Card.Title></Card.Header>
+      <Card.Header><Card.Title class="text-base">In the past</Card.Title></Card.Header>
       <Card.Content><ul class="-mx-3 grid gap-0.5">{#each data.past as fact (fact.id)}<FactRow {fact} {onopen} />{/each}</ul></Card.Content>
     </Card.Root>
   {/if}

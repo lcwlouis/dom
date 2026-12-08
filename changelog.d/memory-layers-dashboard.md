@@ -7,4 +7,4 @@
   - **Search** finds layered memory: a page by its name and a fact by its words, and a fact opens in its drawer.
   - *Always in mind* shows its first five until you ask for all, so the pages stay near the top. Pages are listed by name.
   - A fact's *Who can see it* always shows what is saved, a group's name included. Facts moved from the old notes say *From your old notes* instead of a file path.
-  - Undoing a change of several facts asks first and says how many. An Inbox card Dom couldn't place picks no page for you.
+  - Undoing a change of several facts asks first and says how many, and each change in *Recent changes* says whose page it was on. An Inbox card Dom couldn't place picks no page for you. A page's past facts sit under *In the past*.

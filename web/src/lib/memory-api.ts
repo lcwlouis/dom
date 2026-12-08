@@ -13,7 +13,9 @@ export type Fact = {
   valid_until: string | null; said_by: string | null; source_kind: string; created_at: string; last_used_at: string | null;
 };
 
-export type Change = { id: number; op: string; summary: string; reason: string; fact_id: number | null; undone: boolean };
+export type Change = {
+  id: number; op: string; summary: string; reason: string; fact_id: number | null; undone: boolean; page: string | null;
+};
 export type Unit = {
   id: number; actor: string; who: string; label: string; reason: string; at: string; undone: boolean; events: number;
   can_undo: boolean; changes: Change[];

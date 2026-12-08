@@ -1082,7 +1082,7 @@ async def seed_layered(app: handlers.App) -> None:
             "sister": unit.add(me, "Has a sister called Noor in Lisbon", voice="said", source_kind="owner"),
             "night": unit.add(alex, "Works the night shift at the station", voice="said", source_kind="owner", layer="hot",
                               confirmed=True),
-            "cat": unit.add(alex, "Has a grey cat called Pixel", voice="said", source_kind="owner"),
+            "cat": unit.add(alex, "Has a grey cat called Pixel", voice="said", source_kind="owner", layer="hot"),
             "trip": unit.add(crew, "Plans a trip to the coast on 2026-12-12", voice="said", source_kind="owner", kind="plan",
                              override=f"chat:{CREW}", valid_until="2026-12-12"),
             "old": unit.add(alex, "Lived by the old harbour", voice="said", source_kind="owner", layer="cold", status="past"),

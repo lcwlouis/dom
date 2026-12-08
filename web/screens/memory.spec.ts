@@ -135,6 +135,16 @@ test.describe("layered memory", () => {
     await expect(card.getByRole("button", { name: "File it" })).toBeEnabled();
   });
 
+  test("an overnight move says whose page it was on, with Keep in mind beside it", async ({ page }) => {
+    await page.goto("/app/memory");
+    const night = page.getByRole("region", { name: "Recent changes" }).getByRole("listitem")
+      .filter({ hasText: "Overnight: kept Always in mind short" }).first();
+    await night.locator("summary").click();
+    const move = night.getByRole("listitem").filter({ hasText: "Has a grey cat called Pixel" });
+    await expect(move).toContainText("Alex's page · Not mentioned in six weeks");
+    await expect(move.getByRole("button", { name: "Keep in mind" })).toBeVisible();
+  });
+
   test("undoing a change of several facts asks first, and Keep them changes nothing", async ({ page }) => {
     await page.goto("/app/memory");
     const recent = page.getByRole("region", { name: "Recent changes" });

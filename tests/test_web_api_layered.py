@@ -252,3 +252,12 @@ async def test_the_search_box_finds_pages_and_facts(make_app, browser):
         assert [h["text"] for h in next(g for g in oslo if g["kind"] == "memory")["hits"]][:1] == ["Moving to Oslo"]
     async with browser(make_app()) as client:  # layered memory off: no such hits, no error
         assert (await client.get("/api/search", params={"q": "oslo"})).status_code == 200
+
+
+async def test_recent_changes_say_whose_page(make_app, browser):
+    app = await layered(make_app)
+    seed(app)
+    async with browser(app) as client:
+        changes = next(u for u in (await client.get(P)).json()["recent"] if u["label"] == "seed")["changes"]
+    assert {c["summary"]: c["page"] for c in changes}["Added: Moving to Oslo"] == "Fran"
+    assert {c["summary"]: c["page"] for c in changes}["Added: Allergic to peanuts"] == "You"

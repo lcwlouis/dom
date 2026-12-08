@@ -65,7 +65,9 @@
                 <li class="flex items-start gap-2 text-sm">
                   <span class="min-w-0 flex-1">
                     <span class={change.undone ? "line-through opacity-60" : ""}>{change.summary}</span>
-                    {#if change.reason}<span class="block text-meta text-muted-foreground">{change.reason}</span>{/if}
+                    {#if change.page || change.reason}
+                      <span class="block text-meta text-muted-foreground">{[change.page && (change.page === "You" ? "Your page" : `${change.page}'s page`), change.reason].filter(Boolean).join(" · ")}</span>
+                    {/if}
                   </span>
                   {#if unit.actor === "auto_demote" && change.op === "demote" && !change.undone}
                     <Button size="sm" variant="ghost" disabled={busy} onclick={() => run(() => memory.keep(change.id), "Kept in mind. Dom will ask before moving it again.")}>
