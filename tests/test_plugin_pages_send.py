@@ -284,3 +284,95 @@ async def test_files_are_checked_one_at_a_time_and_held_notices_are_few(make_app
         assert (await send(http, config, png())).status_code == 503
     told = [text for _, _, text, _ in app.bot.of("send", app.owner_id) if "Held back" in text]
     assert len(told) == plugin_pages.HELD_NOTICES_PER_HOUR and sent == []
+
+
+def bomb_pdf(pages=4, calls=50) -> bytes:
+    """A small PDF whose text extraction runs for minutes: one large compressed form XObject drawn many times."""
+    import zlib
+
+    form = zlib.compress(b"BT /F1 1 Tf (a) Tj ET\n" * 40_000)
+    content = b"/X0 Do\n" * calls
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>",
+               b"<< /Type /Pages /Kids [%s] /Count %d >>" % (b" ".join(b"%d 0 R" % (6 + n) for n in range(pages)), pages),
+               b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream",
+               b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+               b"<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /Font << /F1 4 0 R >> >> "
+               b"/Filter /FlateDecode /Length %d >>\nstream\n" % len(form) + form + b"\nendstream"]
+    objects += [b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 3 0 R "
+                b"/Resources << /XObject << /X0 5 0 R >> >> >>"] * pages
+    out, offsets = io.BytesIO(), []
+    out.write(b"%PDF-1.4\n")
+    for number, body in enumerate(objects, 1):
+        offsets.append(out.tell())
+        out.write(b"%d 0 obj\n" % number + body + b"\nendobj\n")
+    start = out.tell()
+    out.write(b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1))
+    for offset in offsets:
+        out.write(b"%010d 00000 n \n" % offset)
+    out.write(b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, start))
+    return out.getvalue()
+
+
+def test_a_pdf_is_read_in_a_child_with_a_time_limit_and_an_upload_skips_its_text(monkeypatch):
+    """Text extraction can be made to run for hours by a few KB (a form XObject drawn thousands of times): it runs in
+    a child process that is killed at PDF_SECONDS, never in Dom's own, and an upload, whose text is never used, skips
+    it."""
+    import time
+
+    from dom.plugins import page_media
+
+    data = bomb_pdf()
+    assert len(data) < 10_000
+    monkeypatch.setattr(page_media, "PDF_SECONDS", 2)
+    began = time.monotonic()
+    with pytest.raises(ValueError, match="too long"):
+        page_media.prepare_send(data, "menu.pdf")
+    assert time.monotonic() - began < 10
+    began = time.monotonic()
+    clean, text = page_media.clean_pdf(data, text=False)
+    assert clean.startswith(b"%PDF-") and text == "" and time.monotonic() - began < 10
+
+
+def test_annotations_and_what_they_point_to_are_gone_from_the_rebuilt_pdf():
+    from pypdf import PdfWriter
+    from pypdf.generic import (ArrayObject, DecodedStreamObject, DictionaryObject, NameObject, NumberObject,
+                               TextStringObject)
+
+    from dom.plugins import page_media
+
+    writer = PdfWriter()
+    writer.add_blank_page(200, 200)
+    embedded = DecodedStreamObject()
+    embedded.set_data(b"EMBEDDED-SECRET-PAYLOAD")
+    embedded[NameObject("/Type")] = NameObject("/EmbeddedFile")
+    spec = DictionaryObject({NameObject("/Type"): NameObject("/Filespec"), NameObject("/F"): TextStringObject("a.txt"),
+                             NameObject("/EF"): DictionaryObject({NameObject("/F"): writer._add_object(embedded)})})
+    action = DictionaryObject({NameObject("/S"): NameObject("/JavaScript"), NameObject("/JS"): TextStringObject("JSMARKER")})
+    note = DictionaryObject({
+        NameObject("/Type"): NameObject("/Annot"), NameObject("/Subtype"): NameObject("/FileAttachment"),
+        NameObject("/Rect"): ArrayObject([NumberObject(0)] * 4), NameObject("/FS"): writer._add_object(spec),
+        NameObject("/A"): writer._add_object(action),
+    })
+    writer.pages[0][NameObject("/Annots")] = ArrayObject([writer._add_object(note)])
+    out = io.BytesIO()
+    writer.write(out)
+    assert b"EMBEDDED-SECRET-PAYLOAD" in out.getvalue()
+    for clean in (page_media.prepare_send(out.getvalue(), "a.pdf").data, page_media.clean_pdf(out.getvalue(), text=False)[0]):
+        for leftover in (b"EMBEDDED-SECRET-PAYLOAD", b"JSMARKER", b"/FileAttachment", b"/Filespec", b"/Annots"):
+            assert leftover not in clean, leftover
+
+
+def test_an_image_pillow_cant_read_says_so_plainly(monkeypatch):
+    from PIL import Image
+
+    from dom.plugins import page_media
+
+    def broken(*args, **kwargs):
+        raise struct_error("unpack requires a buffer of 4 bytes")
+
+    import struct
+    struct_error = struct.error
+    data = png()
+    monkeypatch.setattr(Image.Image, "load", broken)
+    with pytest.raises(ValueError, match="^The image couldn't be read.$"):
+        page_media.clean_image(data, "png")

@@ -8,4 +8,6 @@
   (no metadata, attachments, forms, links or scripts), and CSV formula cells become plain text. It's held back, and
   you're told, when the caption or any of the file's text matches a private note, or the chat's leak check flags it or
   can't answer. The caption makes no links or mentions, and your activity log says who posted. At most 3 posts per
-  viewer in 10 minutes and 10 per chat an hour. Forgetting a chat forgets its plugin storage and shares.
+  viewer in 10 minutes and 10 per chat an hour. Forgetting a chat forgets its plugin storage and shares. A PDF is read in a child process that is killed after 20 seconds, since a few KB
+  can keep pypdf busy for hours, and its annotations are stripped before the rebuild, so nothing they pointed to
+  (attachments, scripts) is carried into the new file.
