@@ -50,4 +50,4 @@ BEGIN
     UPDATE noticings SET public_id = 'n' || substr(lower(hex(randomblob(8))), 1, 15) WHERE id = NEW.id;
 END;
 
-PRAGMA user_version = 62;
+PRAGMA user_version = 58;

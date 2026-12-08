@@ -153,6 +153,11 @@ def _one_line_group_ok(text: str, group_texts: list[str], leaked_handles: set[st
         return False
     if "\n" in text or "\r" in text:
         return False
+    return group_safe(text, group_texts, leaked_handles)
+
+
+def group_safe(text: str, group_texts: list[str], leaked_handles: set[str]) -> bool:
+    """No chat tag, raw tag, group line said verbatim or group-only handle in `text`."""
     if notes.chat_tagged(text) or _RAW_TAG_RE.search(text):
         return False
     if contains_group_verbatim(text, group_texts):
@@ -466,7 +471,7 @@ class Noticings:
         )
         group_texts.extend(group_note_lines)
 
-        if not (owner_msgs or group_msgs or active_goals or recent_self or notes_text or evidence):
+        if not (owner_msgs or group_msgs or active_goals or recent_self or notes_text):
             await app.store.kv_set_many({
                 NOTICINGS_DAY_KEY: day.isoformat(),
                 NOTICINGS_LAST_END_KEY: end_utc.isoformat(),
@@ -565,7 +570,10 @@ class Noticings:
             day.isoformat(), valid_items, end_utc.isoformat(), daily_cap=MAX_PER_NIGHT,
         )
         try:
-            await plugin_pitches.consider(app, data.get("plugin_gap"), evidence, day.isoformat(), end_utc)
+            await plugin_pitches.consider(
+                app, data.get("plugin_gap"), evidence, day.isoformat(), end_utc,
+                safe=lambda text: group_safe(text, group_texts, leaked_handles),
+            )
         except Exception:  # a pitch is optional: it never costs the night's noticings
             log.exception("could not consider a plugin pitch")
         await app.store.kv_set_many({

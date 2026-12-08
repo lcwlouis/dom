@@ -152,7 +152,7 @@ async def test_declined_or_existing_plugins_stop_a_pitch_before_jev(make_app):
     assert jev.calls == [] and len(await rows(app)) == 1
 
     # A different name goes to Jev, with the declined pitch in its state.
-    await app.store.kv_set_many({"job:reflection:noticings:last": ""})
+    await app.store.kv_set_many({"job:reflection:noticings:last": "", "noticings:last_end": ""})  # another night
     await run_night(app, {"plugin_gap": gap([201, 301], name="bus_stops")}, jev)
     [(state, _)] = jev.calls
     assert '<pitch said="Not that">Bus times</pitch>' in state
@@ -213,25 +213,27 @@ async def test_refused_tool_counts_carry_names_only(make_app):
 async def test_the_migration_keeps_noticings_and_their_public_ids(tmp_path):
     import sqlite3
 
-    from dom.store.store import MIGRATIONS, MIGRATIONS_DIR
+    from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, migrate_database
 
     db = tmp_path / "dom.db"
     conn = sqlite3.connect(db, isolation_level=None)
     for version, name in MIGRATIONS:
-        if version >= 62:
+        if version >= 58:
             break
         conn.executescript((MIGRATIONS_DIR / name).read_text())
     conn.execute("INSERT INTO noticings (day, kind, title, body, source_kind, created_at) VALUES "
                  "('d', 'idea', 't', 'b', 'memory', 'x'), ('d', 'help', 't2', 'b2', 'memory', 'x')")
     before = conn.execute("SELECT id, public_id FROM noticings ORDER BY id").fetchall()
     conn.execute("DELETE FROM noticings WHERE id = 2")
-    conn.executescript((MIGRATIONS_DIR / "0061_plugin_pitches.sql").read_text())
+    conn.close()
+    assert migrate_database(db) == 58  # the real path: its statement splitter, one transaction
+    conn = sqlite3.connect(db, isolation_level=None)
     assert conn.execute("SELECT id, public_id FROM noticings ORDER BY id").fetchall() == before[:1]
     conn.execute("INSERT INTO noticings (day, kind, title, body, source_kind, status, action_kind, created_at) "
                  "VALUES ('d', 'plugin', 't', 'b', 'owner_dm', 'shadow', 'plugin_build', 'x')")
     new_id, new_public = conn.execute("SELECT id, public_id FROM noticings WHERE kind = 'plugin'").fetchone()
     assert new_id == 3 and new_public.startswith("n")  # the deleted id is not given again
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 62
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 58
     conn.close()
 
 
@@ -247,4 +249,17 @@ def test_gap_check_needs_a_valid_name_and_text():
     assert plugin_pitches.check_gap(gap([1, 2], name="Bus Times"), evidence, tz) is None
     assert plugin_pitches.check_gap({**gap([1, 2]), "pitch": ""}, evidence, tz) is None
     assert plugin_pitches.check_gap({**gap([1, 2]), "msg_ids": ["1", 2]}, evidence, tz) is None
+    assert plugin_pitches.check_gap({**gap([1, 2]), "msg_ids": [[1], {"a": 1}, 1, 2]}, evidence, tz) is not None
+    assert plugin_pitches.check_gap(gap([1, 2]), evidence, tz, safe=lambda text: "twice" not in text) is None
+
+
+async def test_a_pitch_that_echoes_a_group_line_is_never_made(make_app):
+    app = make_app()
+    await app.store.set_chat_auth_status(GROUP, "approved", title="Crew")
+    await two_days(app)
+    await add_msg(app, GROUP, "Priya says the 12 is always late on Fridays", 401, delta=timedelta(hours=1))
+    jev = PitchJev()
+    echoed = {**gap([201, 301]), "pitch": "Priya says the 12 is always late on Fridays. Want a bus times plugin?"}
+    await run_night(app, {"plugin_gap": echoed}, jev)
+    assert jev.calls == [] and await rows(app) == []
 

@@ -108,8 +108,8 @@ MIGRATIONS: list[tuple[int, str]] = [
     (55, "0054_desktop_outcome.sql"),
     (56, "0055_scheduled_jobs.sql"),
     (57, "0056_builds.sql"),
-    # 58 to 61 are taken by migrations in open PRs (0057_mind on main, the cross-chat stack's 0058 to 0060).
-    (62, "0061_plugin_pitches.sql"),
+    # 58 is also 0057_mind on main: whichever merges second renumbers its file (the contiguity test enforces it).
+    (58, "0057_plugin_pitches.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
@@ -5993,7 +5993,7 @@ class Store:
                     continue
                 names = {step[:-len(" refused")] for step in steps if isinstance(step, str) and step.endswith(" refused")}
                 for name in names:
-                    if name and " " not in name:
+                    if name and " " not in name and name != "media":  # media: an image the model could not read
                         counts[name] = counts.get(name, 0) + 1
             return counts
 
