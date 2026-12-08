@@ -155,6 +155,21 @@ def test_web_dev_token_reuses_auth_and_does_not_print_token(home, capsys):
     assert "fail web:" in out and "32 characters" in out and token not in out
 
 
+def test_an_unbuilt_dashboard_is_a_warning_with_the_build_step(home, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(doctor.dashboard, "APP_INDEX", tmp_path / "missing" / "index.html")
+    main(["doctor", str(home)])
+    assert "dashboard:" not in capsys.readouterr().out  # the dashboard is off
+    change_config(home, "[web]\nenabled = false", "[web]\nenabled = true")
+    main(["doctor", str(home)])
+    out = capsys.readouterr().out
+    assert "warn dashboard:" in out and "npm run build" in out
+    built = tmp_path / "index.html"
+    built.write_text("<!doctype html>")
+    monkeypatch.setattr(doctor.dashboard, "APP_INDEX", built)
+    main(["doctor", str(home)])
+    assert "ok dashboard:" in capsys.readouterr().out
+
+
 def test_local_desktop_and_optional_plugin_warnings(home, monkeypatch, capsys):
     change_config(home, 'mode = "off"', 'mode = "local"')
     change_config(home, "lan_probes = []", 'lan_probes = ["192.0.2.1:443"]')
