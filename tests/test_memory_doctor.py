@@ -3,6 +3,7 @@ of the owner in the DM; incremental, capped and outage-safe Jev use; and the aud
 
 import asyncio
 import json
+import os
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -70,6 +71,13 @@ def doctor_app(make_app, jev=None, *, self_edit=True):
     app.dispatch.now.at = NOW
     app.dispatch.jev = jev
     return app
+
+
+def put_dated(home, rel, text):
+    """`put`, with the note's modification time on the test clock: the doctor dates a line from the file's real mtime,
+    so a note written "today" has to agree with `NOW` or its age drifts with the day the suite runs."""
+    put(home, rel, text)
+    os.utime(home.root / rel, (NOW.timestamp(), NOW.timestamp()))
 
 
 def private(app):
@@ -656,7 +664,7 @@ async def test_next_week_counts_only_once_the_line_is_old(make_app):
     line = "Moving desks next week"
     jev = DoctorJev(expired={line})
     app = doctor_app(make_app, jev)
-    put(app.home, "private/NOTES.md", f"- {line}\n")
+    put_dated(app.home, "private/NOTES.md", f"- {line}\n")
     await app.memory_doctor.run()
     assert await doctor_rows(app) == []  # written today, as far as anyone knows
     app.dispatch.now.at = NOW + timedelta(days=30)
@@ -972,7 +980,7 @@ async def test_the_out_of_date_question_shows_each_lines_age(make_app):
     line = "Moving desks next week"
     jev = DoctorJev()
     app = doctor_app(make_app, jev)
-    put(app.home, "private/NOTES.md", f"- {line}\n")
+    put_dated(app.home, "private/NOTES.md", f"- {line}\n")
     await app.memory_doctor.run()
     app.dispatch.now.at = NOW + timedelta(days=30)
     await app.memory_doctor.run()
