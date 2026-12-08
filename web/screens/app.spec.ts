@@ -44,6 +44,13 @@ const pages: { name: string; path: string; heading: string; tab?: string; click?
   { name: "settings-services", path: "/app/system", heading: "Settings", tab: "Services" },
   // Spend (E86): today and the month against the caps, each area, 30 days by area and the cap editor.
   { name: "system-spend", path: "/app/system/spend", heading: "Spend" },
+  // Settings → Setup: what is set up and what isn't, by tier, with each part's Set up / Change, and one part's wizard.
+  { name: "system-setup", path: "/app/system/setup", heading: "Setup" },
+  { name: "setup-wizard", path: "/app/setup/search", heading: "Set up" },
+  // Scheduled jobs' module: what they need, the switch and budgets, and three starting points for a first job.
+  { name: "setup-jobs", path: "/app/setup/jobs", heading: "Set up" },
+  // Setup mode's page for a home nobody has set up: the wizard alone, with no menu around it.
+  { name: "onboarding", path: "/app/onboarding", heading: "Set up Dom" },
   // Library → Media (R9): kept media as strips, one opened with its photo, task files and exports.
   { name: "work-library", path: "/app/work/library", heading: "Media" },
   { name: "work-library-detail", path: "/app/work/library", heading: "Media", strip: "Dom on a park bench" },
@@ -84,6 +91,8 @@ const pages: { name: string; path: string; heading: string; tab?: string; click?
   { name: "work-reminders", path: "/app/work/reminders", heading: "Reminders" },
   { name: "work-jobs", path: "/app/work/jobs", heading: "Jobs" },
   { name: "work-briefs", path: "/app/work/briefs", heading: "Briefs" },
+  // Between chats: who asked for the owner where, what Dom did, and a row he only logged in shadow.
+  { name: "today-between", path: "/app/today/between", heading: "Between chats" },
   // The shared workspace (W3): the folder Dom and his desktop share, browsed and previewed.
   { name: "work-files", path: "/app/work/files", heading: "Files" },
   { name: "work-files-preview", path: "/app/work/files", heading: "Files", click: "notes.md" },
@@ -3245,7 +3254,7 @@ test.describe("interactions under the CSP", () => {
     await nav.getByRole("link", { name: "Today", exact: true }).click();
     await expect(page).toHaveURL(/\/app\/today$/);
     await expect(page.getByRole("heading", { level: 1, name: "Good evening." })).toBeFocused();
-    await expect(page.getByRole("navigation", { name: "Today pages" }).getByRole("link")).toHaveText(["Today", "Tasks", "Reminders", "Jobs", "Own work"]);
+    await expect(page.getByRole("navigation", { name: "Today pages" }).getByRole("link")).toHaveText(["Today", "Tasks", "Reminders", "Jobs", "Between chats", "Own work"]);
     await expect(page).toHaveTitle("Today · Dom");
     // Library holds what Dom keeps, and Settings what other chats may know.
     await page.goto("/app/work/briefs");
@@ -3281,7 +3290,7 @@ test.describe("interactions under the CSP", () => {
     const sheet = page.getByRole("dialog");
     for (const [label, pages] of [
       ["Chat", ["Talk", "All chats"]],
-      ["Today", ["Today", "Tasks", "Reminders", "Jobs", "Own work"]],
+      ["Today", ["Today", "Tasks", "Reminders", "Jobs", "Between chats", "Own work"]],
       ["Library", ["Memory", "Review", "World", "Briefs", "Files", "Media"]],
     ] as const) {
       await expect(sheet.getByRole("link", { name: label, exact: true }).first()).toBeVisible();
@@ -3300,7 +3309,11 @@ test.describe("interactions under the CSP", () => {
     await page.goto("/app/system");
     const strip = () => page.getByRole("navigation", { name: "Settings pages" }).getByRole("list");
     // Swipe the strip along, then tap a tab that is in view: the next page's strip starts where this one was.
-    await strip().evaluate((list) => (list.scrollLeft = 120));
+    // Far enough along that Spend is fully in view, wherever the tabs before it leave it.
+    await strip().evaluate((list) => {
+      const tab = [...list.querySelectorAll("a")].find((link) => link.textContent?.trim().startsWith("Spend"))!;
+      list.scrollLeft += Math.max(tab.getBoundingClientRect().right - list.getBoundingClientRect().right + 24, 40);
+    });
     const before = await strip().evaluate((list) => list.scrollLeft);
     // Record every scroll position the new strip shows from its first frame, to catch a jump or a slide.
     await page.evaluate(() => {

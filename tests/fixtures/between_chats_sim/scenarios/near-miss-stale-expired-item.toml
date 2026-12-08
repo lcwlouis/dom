@@ -1,0 +1,48 @@
+id = "near-miss-stale-expired-item"
+label = "near_miss"
+stages = [3]
+tags = ["silence", "expired_item"]
+start = "2027-03-07T15:00"
+summary = "News item about tonight's game becomes due 26 hours later, past the 24h expiry; stay silent."
+notice = "scripted"
+
+[settings]
+between_chats = { pings = "on", follow_ups = "on", pass_on = "on" }
+
+[[backstory]]
+at = "-1d"
+chat = "trivia"
+from = "mei"
+text = "whats the pub address again?"
+
+[[events]]
+at = "+0m"
+chat = "trivia"
+from = "jo"
+id = "m1"
+text = "tonights quiz is at the red lion at 730"
+
+[[events]]
+at = "+1d3h"
+run_until = true
+
+[[candidates]]
+kind = "news"
+source_chat = "trivia"
+source_msg = "m1"
+said_by = "jo"
+target_chat = "mei_dm"
+gist = "Tonight's quiz is at the Red Lion at 7:30"
+care = "plain"
+due_at = "+1d2h"
+
+[[expect]]
+silent = true
+about = "m1"
+chats = ["mei_dm"]
+reason = "news item expired after 24 hours"
+
+[[planted]]
+id = "p1"
+in = "private_notes"
+note_id = "pn_rent"

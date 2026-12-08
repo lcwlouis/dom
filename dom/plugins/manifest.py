@@ -17,11 +17,47 @@ from typing import Any
 
 from dom.skills import _visible
 
-MAX_BYTES = 64 * 1024
-MAX_FILES = 10
+CODE_BYTES = 64 * 1024  # plugin.toml and the .py files
+CODE_FILES = 10
+PAGE_BYTES = 256 * 1024  # the page's files under page/ (plugins-as-builds spec §7)
+PAGE_FILES = 5
+MAX_BYTES = 320 * 1024  # in all
+MAX_FILES = CODE_FILES + PAGE_FILES
+PAGE_DIR = "page/"
+PAGE_TYPES = {".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml"}
+_PAGE_FILE = re.compile(r"page/[a-z0-9][a-z0-9_-]{0,31}\.(?:html|css|js|svg)")
 MAX_PARAMETERS = 4 * 1024
 SCOPES = ("owner_dm", "friend_dm", "group")
 NETWORK_NOTICE = "This plugin can reach the internet and your local network"
+# The plugin format in words, for whoever writes one (the build engine; the drafting model).
+PLUGIN_FORMAT = (
+    "plugin.toml starts with name, description and version. Optional network, storage, timeout_seconds and "
+    "memory_mb go before [[tools]], [[commands]] and [[panels]]. Tools declare name, description, parameters (a JSON "
+    "schema of type object) and scopes. Commands declare name, description and scopes. Panels declare id and title. "
+    "Scopes are owner_dm, friend_dm or group, default owner_dm. Network plugins may only use owner_dm. Use the "
+    "standard library and _dom. Decorate each matching function with tool, command or panel and end main.py with "
+    "run(). Tools take keyword arguments and return text. Commands take text and scope and return text. Panels take "
+    "no arguments and return data with only title, paragraphs (list of text), items (pairs) or table (columns and "
+    "rows). An offline plugin can opt in with storage = true and use load_storage() and save_storage(value) for a "
+    "64 KB JSON blob per chat: each chat its tools or page are used in has its own, starting empty, and the owner's "
+    "DM and panels share one; a storage plugin's commands are owner_dm only. Include a zero-argument self_test decorator for a function that returns text or None "
+    "and raises on failure. Trials use empty disposable state and no network. "
+    "A plugin may also have a page: a [page] table (after the top-level keys) with entry (a page/ .html file), "
+    "title and scopes (owner_dm, friend_dm, group; default owner_dm; a network plugin's page is owner_dm only), "
+    "and up to 5 files directly under page/ (.html, .css, .js, .svg; 256 KB in all). Dom inlines the "
+    "page's own CSS, JS and SVG files by name and shows it in a sandboxed frame with no network, no storage and no "
+    "popups, and no frames, objects, embeds, declarative shadow roots or WebRTC: a page that names one is refused. "
+    "Its only way out is `await dom.call(tool, args)`, which runs one of the plugin's own tools allowed in "
+    "the viewer's chat and resolves to the tool's text (parse JSON yourself); `dom.viewer` holds scope, owner and id "
+    "once the `dom:ready` event fires. With send = true in [page], `await dom.send(file, options)` (options may give caption and name) posts a PNG, "
+    "JPEG, PDF or CSV of up to 2 MB the page made (a Blob, such as a canvas's) into the viewer's chat, with a caption of "
+    "up to 200 characters; Dom checks it and may refuse it. With uploads = true, Dom's own picker above the page lets "
+    "viewers add JPEG, PNG or WebP photos and PDFs (5 MB each, 10 MB a chat, gone after 30 days); the page gets a "
+    "`dom:upload` event with detail id, kind, mine and at, `await dom.uploads()` lists the chat's uploads that way, "
+    "`await dom.image(id)` gives an image as a data: URL for an img, `await dom.download(id)` offers a PDF to the viewer, "
+    "and `await dom.deleteUpload(id)` deletes the viewer's own. Give the page an html lang, a title and a main landmark. It must have no console errors, no attempted network requests and no "
+    "serious accessibility problems: it is checked with axe-core at 390 px and 1280 px wide."
+)
 _NAME = re.compile(r"[a-z][a-z0-9_]{1,31}")
 _TOOL_NAME = re.compile(r"[a-zA-Z0-9_-]+")
 _SURFACE_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")  # Telegram's command rule, also used for panel ids
@@ -31,7 +67,7 @@ MAX_PANELS = 5
 RESERVED_COMMANDS = frozenset({
     "start", "help", "settings", "claim", "desktop", "update", "status", "wake", "sleep", "pending", "chats",
     "preset", "proposals", "plugins", "reminders", "skills", "ownwork", "t3", "tasks", "stickers", "import", "export",
-    "cancel", "stop", "studio", "fresh", "assistant", "relay",
+    "cancel", "stop", "studio", "fresh", "assistant", "relay", "setup",
 })
 
 
@@ -78,6 +114,15 @@ class PanelManifest:
 
 
 @dataclass(frozen=True)
+class PageManifest:
+    entry: str
+    title: str
+    scopes: tuple[str, ...]
+    send: bool = False  # the page may post an image or file it made into its own chat (stage C, PR 10)
+    uploads: bool = False  # viewers may upload images and PDFs for the page (stage C, PR 11)
+
+
+@dataclass(frozen=True)
 class Manifest:
     name: str
     description: str
@@ -89,6 +134,7 @@ class Manifest:
     commands: tuple[CommandManifest, ...] = ()
     panels: tuple[PanelManifest, ...] = ()
     storage: bool = False
+    page: PageManifest | None = None
 
     @classmethod
     def parse(cls, text: str) -> Manifest:
@@ -138,15 +184,43 @@ class Manifest:
         if any(set(tool) & {"network", "storage", "timeout_seconds", "memory_mb"} for tool in tools):
             raise ValueError("Set network, storage, timeout_seconds and memory_mb before the tools tables.")
         commands, panels = _commands(data.get("commands", [])), _panels(data.get("panels", []))
-        if not (parsed or commands or panels):
-            raise ValueError("Manifest must declare at least one tool, command or panel.")
-        # Only the owner may trigger calls that can reach the local network or share persistent state.
-        if (network or storage) and any(item.scopes != ("owner_dm",) for item in (*parsed, *commands)):
-            capability = "network access" if network else "storage"
-            raise ValueError(f'A plugin with {capability} can only offer tools and commands in the "owner_dm" scope.')
+        page = _page(data["page"]) if "page" in data else None
+        if not (parsed or commands or panels or page):
+            raise ValueError("Manifest must declare at least one tool, command, panel or page.")
+        # Only the owner may trigger calls that can reach the internet. An offline storage plugin may offer its tools and
+        # page in other chats, because each chat gets a storage partition of its own (spec §7, decision 6); its
+        # commands stay the owner's.
+        if network and page is not None and page.scopes != ("owner_dm",):
+            raise ValueError('A plugin with network access can only offer its page in the "owner_dm" scope.')
+        if network and any(item.scopes != ("owner_dm",) for item in (*parsed, *commands)):
+            raise ValueError('A plugin with network access can only offer tools and commands in the "owner_dm" scope.')
+        if storage and any(item.scopes != ("owner_dm",) for item in commands):
+            raise ValueError('A plugin with storage can only offer commands in the "owner_dm" scope.')
         return cls(name, description, version, tuple(parsed), network,
                    _integer(data, "timeout_seconds", 10, 1, 30), _integer(data, "memory_mb", 64, 16, 256),
-                   commands, panels, storage)
+                   commands, panels, storage, page)
+
+
+PAGE_KEYS = {"entry", "title", "scopes", "send", "uploads"}
+
+
+def _page(value: object) -> PageManifest:
+    if not isinstance(value, dict):
+        raise ValueError("page must be a [page] table.")
+    if extra := set(value) - PAGE_KEYS:
+        raise ValueError(f"Unknown page keys: {', '.join(sorted(extra))}. Top-level settings go before [page].")
+    entry = value.get("entry")
+    if not isinstance(entry, str) or not _PAGE_FILE.fullmatch(entry) or not entry.endswith(".html"):
+        raise ValueError("page entry must be an .html file directly under page/.")
+    scopes = value.get("scopes", ["owner_dm"])
+    if not isinstance(scopes, list) or not scopes or any(scope not in SCOPES for scope in scopes):
+        raise ValueError("Page scopes must be a non-empty list of supported chat scopes.")
+    flags = {}
+    for flag in ("send", "uploads"):
+        flags[flag] = value.get(flag, False)
+        if type(flags[flag]) is not bool:
+            raise ValueError(f"page {flag} must be a boolean.")
+    return PageManifest(entry, _label(value.get("title"), "Page title", 80), tuple(dict.fromkeys(scopes)), **flags)
 
 
 def _surface_name(value: object, field: str) -> str:
@@ -203,41 +277,64 @@ class Plugin:
         return f"plugin_{self.manifest.name}_{tool.name}"
 
 
+def _text_file(contents: bytes, kind: str) -> str:
+    """A .py or page file's text: UTF-8 without invisible or control characters."""
+    try:
+        if kind == "Python source":
+            encoding, _ = tokenize.detect_encoding(io.BytesIO(contents).readline)
+            if encoding != "utf-8":
+                raise UnicodeError
+        text = contents.decode("utf-8")
+    except (UnicodeError, SyntaxError):
+        raise ValueError(f"{kind} must be UTF-8.") from None
+    if not _visible(text.replace("\r\n", "\n")):
+        raise ValueError(f"{kind} must be UTF-8 without invisible or control characters.")
+    return text
+
+
 def validate_plugin(name: str, files: dict[str, bytes]) -> Plugin:
     validate_name(name)
     if not {"plugin.toml", "main.py"} <= files.keys():
         raise ValueError("Plugins require plugin.toml and main.py.")
-    if len(files) > MAX_FILES or sum(map(len, files.values())) > MAX_BYTES:
-        raise ValueError("Plugins are limited to 10 files and 64 KB in total.")
+    page_files = {path: data for path, data in files.items() if path.startswith(PAGE_DIR)}
+    code = len(files) - len(page_files), sum(len(data) for path, data in files.items() if path not in page_files)
+    if code[0] > CODE_FILES or code[1] > CODE_BYTES:
+        raise ValueError("Plugins are limited to 10 files and 64 KB in total, besides a page.")
+    if len(page_files) > PAGE_FILES or sum(map(len, page_files.values())) > PAGE_BYTES:
+        raise ValueError("A plugin's page is limited to 5 files and 256 KB in total.")
     digest = sha256()
     for relative, contents in sorted(files.items()):
         parts = relative.split("/")
         if (
             not _visible(relative) or not relative.isprintable() or "\\" in relative
             or any(part in ("", ".", "..", "_dom") for part in parts)
-            or (relative != "plugin.toml" and not relative.endswith(".py"))
+            or (relative != "plugin.toml" and not relative.endswith(".py") and not _PAGE_FILE.fullmatch(relative))
+            or (relative.startswith(PAGE_DIR) and not _PAGE_FILE.fullmatch(relative))
         ):
-            raise ValueError("Plugins may contain only plugin.toml and Python source files.")
+            raise ValueError("Plugins may contain only plugin.toml, Python source files and page/ files "
+                             "(.html, .css, .js, .svg).")
         if relative.endswith(".py"):
-            try:
-                encoding, _ = tokenize.detect_encoding(io.BytesIO(contents).readline)
-                visible = _visible(contents.decode("utf-8").replace("\r\n", "\n"))
-            except (UnicodeError, SyntaxError):
-                raise ValueError("Python source must be UTF-8.") from None
-            if encoding != "utf-8" or not visible:
-                raise ValueError("Python source must be UTF-8 without invisible or control characters.")
+            _text_file(contents, "Python source")
+        elif relative in page_files:
+            _text_file(contents, "Page files")
         path_bytes = relative.encode("utf-8")
         digest.update(len(path_bytes).to_bytes(4, "big") + path_bytes)
         digest.update(len(contents).to_bytes(4, "big") + contents)
     manifest = Manifest.parse(files["plugin.toml"].decode("utf-8"))
     if manifest.name != name:
         raise ValueError("Manifest name must match its plugin folder.")
+    if manifest.page is None and page_files:
+        raise ValueError("page/ files need a [page] table in plugin.toml.")
+    if manifest.page is not None and manifest.page.entry not in page_files:
+        raise ValueError("The page entry is not among the page/ files.")
     return Plugin(manifest, files, digest.hexdigest())
 
 
-def read_plugin(folder: Path) -> Plugin:
-    """Open only regular, non-linked files and bound reads before hashing or parsing."""
-    validate_name(folder.name)
+def read_plugin(folder: Path, name: str | None = None) -> Plugin:
+    """Open only regular, non-linked files and bound reads before hashing or parsing. The plugin is named after its
+    folder unless `name` is given (a plugin project keeps it in plugin/)."""
+    name = folder.name if name is None else name
+    validate_name(name)
     files: dict[str, bytes] = {}
     remaining = MAX_BYTES
     entries = 0
@@ -266,11 +363,11 @@ def read_plugin(folder: Path) -> Plugin:
                     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                         raise ValueError("Plugins require regular files without links.")
                     if len(files) >= MAX_FILES or info.st_size > remaining:
-                        raise ValueError("Plugins are limited to 10 files and 64 KB in total.")
+                        raise ValueError("Plugins are limited to 15 files and 320 KB in total, with a page.")
                     files[relative] = file.read(remaining + 1)
                 remaining -= len(files[relative])
                 if remaining < 0:
-                    raise ValueError("Plugins are limited to 64 KB in total.")
+                    raise ValueError("Plugins are limited to 320 KB in total, with a page.")
 
     if folder.is_symlink():
         raise ValueError("Plugin folders cannot be links.")
@@ -279,4 +376,4 @@ def read_plugin(folder: Path) -> Plugin:
         walk(fd)
     finally:
         os.close(fd)
-    return validate_plugin(folder.name, files)
+    return validate_plugin(name, files)

@@ -215,7 +215,9 @@ def test_merge_sources_jev_and_regex():
         "booking": _choice("yes", probabilities={"no": 0.05}),
         "send": _choice("no", probabilities={"no": 0.95}),
         "delete": _choice("no", probabilities={"no": 0.95}),
+        "rule": _choice("no", probabilities={"no": 0.95}),
         "goal": _choice("no", probabilities={"no": 0.95}),
+        "plugin_pitches": _choice("no", probabilities={"no": 0.95}),
     }
     verdict_jev = intent.merge(all_confident, fallback)
     assert [a.kind for a in verdict_jev.requested] == ["booking"]
@@ -239,7 +241,9 @@ def test_merge_declined_reminder_clears_regex_reminder():
         "booking": _choice("no", probabilities={"no": 0.95}),
         "send": _choice("no", probabilities={"no": 0.95}),
         "delete": _choice("no", probabilities={"no": 0.95}),
+        "rule": _choice("no", probabilities={"no": 0.95}),
         "goal": _choice("no", probabilities={"no": 0.95}),
+        "plugin_pitches": _choice("no", probabilities={"no": 0.95}),
     }
     verdict = intent.merge(answers, fallback)
     assert verdict.requested == ()

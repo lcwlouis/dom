@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import re
 from datetime import time, timedelta
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ from dom.memory_doctor import SOURCE, STATE_KEY
 from dom.models import StoredMessage
 from dom.presence import read_habits
 from dom.store import store as storage
+from dom.web import api
 from dom.web.api import APP_INDEX, activity
 
 from tghelpers import FRIEND, GROUP, OWNER
@@ -192,16 +194,37 @@ async def test_a_scheduled_job_names_itself_only_while_it_runs(make_app):
     assert seen == ["Morning fares"] and app.scheduled.current is None
 
 
+# The build is not in git (release tags carry it); CI builds web/ first, so there a missing build fails these.
+needs_build = pytest.mark.skipif(
+    not APP_INDEX.is_file() and not os.environ.get("CI"), reason="run `npm ci && npm run build` in web/ first",
+)
+
+
 @pytest.mark.parametrize("path", ["/app", "/app/", "/app/work/reminders", "/app/gallery"])
-async def test_every_app_path_serves_the_built_page_under_the_csp(make_app, browser, path):
+async def test_every_app_path_serves_the_built_page_under_the_csp(make_app, browser, path, tmp_path, monkeypatch):
+    page = tmp_path / "index.html"
+    page.write_text('<!doctype html><script type="module" src="/static/app/assets/index.js"></script>')
+    monkeypatch.setattr(api, "APP_INDEX", page)
     async with browser(make_app()) as client:
         response = await client.get(path)
     assert response.status_code == 200
     assert response.headers["Content-Type"].startswith("text/html")
     assert response.headers["Content-Security-Policy"].startswith("default-src 'self'")
-    assert response.text == APP_INDEX.read_text()
+    assert response.text == page.read_text()
 
 
+async def test_a_checkout_without_the_build_says_how_to_build_it(make_app, browser, tmp_path, monkeypatch):
+    monkeypatch.setattr(api, "APP_INDEX", tmp_path / "missing" / "index.html")
+    async with browser(make_app()) as client:
+        response = await client.get("/app/work")
+    assert response.status_code == 503
+    assert response.headers["Content-Type"].startswith("text/html")
+    assert response.headers["Content-Security-Policy"].startswith("default-src 'self'")
+    assert "Dashboard not built" in response.text and "npm run build" in response.text and "web/" in response.text
+    assert "<script" not in response.text and "<style" not in response.text and " style=" not in response.text
+
+
+@needs_build
 def test_built_page_has_no_inline_script_style_or_external_host():
     page = APP_INDEX.read_text()
     assert "<style" not in page and " style=" not in page
@@ -210,6 +233,7 @@ def test_built_page_has_no_inline_script_style_or_external_host():
     assert not re.search(r'(?:src|href)="(?:https?:)?//', page)
 
 
+@needs_build
 def test_built_app_files_name_no_external_host():
     assets = APP_INDEX.parent / "assets"
     for path in assets.iterdir():
@@ -228,7 +252,10 @@ def test_a_recent_reply_is_a_one_line_preview():
     assert len(long) == 120 and long.endswith("…")
 
 
-async def test_a_missing_file_under_app_is_a_404_not_the_page(make_app, browser):
+async def test_a_missing_file_under_app_is_a_404_not_the_page(make_app, browser, tmp_path, monkeypatch):
+    page = tmp_path / "index.html"
+    page.write_text("<!doctype html>")
+    monkeypatch.setattr(api, "APP_INDEX", page)
     async with browser(make_app()) as client:
         missing = await client.get("/app/assets/missing.js")
         head = await client.head("/app/gallery")

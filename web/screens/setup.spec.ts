@@ -1,0 +1,94 @@
+import { expect, test } from "@playwright/test";
+
+// The setup wizard against the preview Dom, with the server's answers to the wizard's writes canned: nothing here
+// saves a key anywhere. What matters is what the page does with a secret it is given.
+test.use({ viewport: { width: 1280, height: 900 }, colorScheme: "dark" });
+
+const FAKE_KEY = "sk-or-v1-" + "ab12".repeat(8);
+
+test("a typed key goes to the server once, in a hidden box, and never comes back to the page", async ({ page }) => {
+  const sent: string[] = [];
+  await page.route("**/api/onboarding/apply", async (route) => {
+    sent.push(route.request().postData() ?? "");
+    await route.fulfill({
+      json: { ok: true, changed: true, detail: "Saved the key.", restart_needed: true, test: { status: "ok", detail: "The key works.", checked: true, confirmation: "", bot: "", notices: [] } },
+    });
+  });
+  await page.goto("/app/setup/models");
+  await expect(page.getByRole("heading", { level: 1, name: "Set up" })).toBeVisible();
+  const key = page.getByLabel(/key/i).first();
+  await expect(key).toHaveAttribute("type", "password");
+  await key.fill(FAKE_KEY);
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("Saved the key.")).toBeVisible();
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toContain(FAKE_KEY);
+  await expect(key).toHaveValue("");
+  expect(await page.content()).not.toContain(FAKE_KEY);
+});
+
+test("a step the server refuses shows why, beside the form", async ({ page }) => {
+  await page.route("**/api/onboarding/apply", async (route) => {
+    await route.fulfill({ json: { ok: false, changed: false, detail: "That key was refused.", test: { status: "fail", detail: "That key was refused.", checked: true, confirmation: "", bot: "", notices: [] } } });
+  });
+  await page.goto("/app/setup/models");
+  await page.getByLabel(/key/i).first().fill(FAKE_KEY);
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("alert").getByText("That key was refused.")).toBeVisible();
+});
+
+test("the checklist groups the parts by how much they matter and never shows a key", async ({ page }) => {
+  await page.goto("/app/system/setup");
+  await expect(page.getByRole("heading", { level: 1, name: "Setup" })).toBeVisible();
+  for (const name of ["Required", "Recommended", "Optional"]) await expect(page.getByRole("heading", { level: 2, name })).toBeVisible();
+  await expect(page.getByText("Telegram", { exact: true }).first()).toBeVisible();
+  expect(await page.content()).not.toMatch(/sk-or-v1-[A-Za-z0-9]{16}/);
+});
+
+test("setup mode's page walks the steps, then Start shows the claim line", async ({ page }) => {
+  // A required step with nothing saved has no Next: it is saved first (the server's answer canned).
+  await page.route("**/api/onboarding/apply", async (route) => {
+    await route.fulfill({ json: { ok: true, changed: true, detail: "", test: { status: "ok", detail: "", checked: true, confirmation: "", bot: "", notices: [] } } });
+  });
+  await page.route("**/api/onboarding/start", async (route) => {
+    await route.fulfill({ status: 202, json: { handover: "local", bot: "demo_dom_bot", claimed: false, claim_line: "/claim abcdEFGH1234" } });
+  });
+  await page.goto("/app/onboarding");
+  await expect(page.getByRole("heading", { level: 1, name: "Set up Dom" })).toBeVisible();
+  // No menu around it: setup mode has nothing else to show.
+  await expect(page.getByRole("navigation", { name: /main|primary/i })).toHaveCount(0);
+  for (let step = 0; step < 12 && !(await page.getByRole("button", { name: "Start Dom" }).isVisible()); step++) {
+    const advance = page.getByRole("button", { name: /^(Next|Skip for now|Review and start)$/ });
+    if (!(await advance.count())) await page.getByRole("button", { name: "Save", exact: true }).click();
+    await advance.first().click();
+  }
+  await page.getByRole("button", { name: "Start Dom" }).click();
+  await expect(page.getByText("Dom is starting")).toBeVisible();
+  await expect(page.getByText("/claim abcdEFGH1234")).toBeVisible();
+  await expect(page.getByText("demo_dom_bot")).toBeVisible();
+});
+
+test("a starting job is filed as a card and says where to approve it", async ({ page }) => {
+  const filed: string[] = [];
+  await page.route("**/api/setup/jobs", async (route) => {
+    await route.fulfill({
+      json: {
+        enabled: true,
+        templates: [
+          { id: "headlines", title: "Weekday headlines at 08:00", schedule: "Weekdays 08:00" },
+          { id: "stretch", title: "A stretch nudge", schedule: "Weekdays 15:00" },
+        ],
+      },
+    });
+  });
+  await page.route("**/api/setup/jobs/draft", async (route) => {
+    filed.push(route.request().postData() ?? "");
+    await route.fulfill({ json: { id: "p1", title: "Weekday headlines", href: "/app/waiting" } });
+  });
+  await page.goto("/app/setup/jobs");
+  const first = page.getByRole("listitem").filter({ hasText: "Weekday headlines at 08:00" });
+  await first.getByRole("button", { name: "Add as a card" }).click();
+  await expect(first.getByText("Waiting for you")).toBeVisible();
+  await expect(first.getByRole("link", { name: "Review it" })).toHaveAttribute("href", "/app/waiting");
+  expect(filed).toEqual([JSON.stringify({ template: "headlines" })]);
+});

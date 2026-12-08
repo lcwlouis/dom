@@ -223,7 +223,9 @@ def _proposal_label(kind: str, source: str) -> str:
         return "Desktop task, asked for after Dom read outside content"
     if kind == "lan_address":
         return "LAN address change"
-    return "Plugin draft" if kind == "plugin" else kind.replace("_", " ").capitalize()
+    if kind == "plugin":
+        return "Plugin made by a build" if source == "build" else "Plugin draft"
+    return kind.replace("_", " ").capitalize()
 
 
 async def _proposals(app: App, kind: str = "", source: str = "", linked: int | None = None) -> dict:

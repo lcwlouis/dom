@@ -163,11 +163,27 @@ def start(req):
     return {"base": head.stdout.strip()}
 
 
+def write_lib(lib, folder):
+    """Dom's files for a plugin project's tests (`_dom` and `domtest`), in the test's own fresh home, outside the
+    project, so they are never committed or shipped."""
+    for relative, text in sorted(lib.items()):
+        parts = relative.split("/")
+        if any(part in ("", ".", "..") for part in parts):
+            raise ValueError("a lib path must stay in its folder")
+        os.makedirs(os.path.join(folder, *parts[:-1]), 0o755, exist_ok=True)
+        with open(os.path.join(folder, *parts), "x", encoding="utf-8") as handle:
+            handle.write(text)
+
+
 def run_tests(req):
     began = time.monotonic()
     home = fresh_home()
     try:
-        process = subprocess.Popen(["sh", "-c", req["command"]], cwd=req["root"], env=command_env(home),
+        extra = {}
+        if req.get("lib"):
+            write_lib(req["lib"], os.path.join(home, "dom-lib"))
+            extra["PYTHONPATH"] = os.path.join(home, "dom-lib")
+        process = subprocess.Popen(["sh", "-c", req["command"]], cwd=req["root"], env=command_env(home, extra),
                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    start_new_session=True)
         try:

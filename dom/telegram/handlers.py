@@ -58,6 +58,7 @@ from dom.presence import Presence
 from dom.proposals import CLOSED_PREFIX, SETTLED_LABELS as _PROPOSAL_LABELS, Proposals
 from dom.plugins.registry import PluginRegistry
 from dom.plugins import surfaces
+from dom.plugins.container_runner import choose as choose_runner
 from dom.plugins.runner import PluginRunner
 from dom.gifs import GifSearch
 from dom.assistant import Assistant
@@ -143,6 +144,7 @@ class App:
     plugin_command_times: dict[int, float] = field(default_factory=dict)  # per-chat cooldown outside the owner DM
     menu_dirty: bool = False  # True if set_my_commands failed and must be retried on the next background tick
     traces: TraceWriter | None = None  # the debug tracer (dom.tracer), opened by `dom run`
+    pages: Any = None  # plugin pages on the apps origin (dom.web.plugin_pages.Pages), set while they're served
     talk_commands_running: int = 0  # active background dashboard commands (shown as typing in Talk)
 
     def __post_init__(self) -> None:
@@ -153,7 +155,9 @@ class App:
         self.studio_quota = StudioQuota(self.store, self.event_days)
         self.media_files = MediaFiles(self.home.root, self.store, lambda: self.config.studio.keep_cap_mb * 1_000_000)
         self.place_photos = PlacePhotos(self.home, self.media_files)
-        self.plugin_runner = PluginRunner(home=self.home.root, store=self.store)
+        self.plugin_runner = choose_runner(  # Bubblewrap, else a container
+            self.home.root, self.store, self.config.desktop, self.config.web.port,
+        )
         self.plugins = PluginRegistry(self.home, self.store, on_change=lambda: owner.refresh_menu(self), runner=self.plugin_runner)
         self.proposals = Proposals(self)
         self.stickers = Stickers(
@@ -395,6 +399,8 @@ async def _record(
     await app.store.set_chat_title(msg.chat_id, msg.chat_title)
     if notify and msg.mentions_owner:
         await app.dispatch.cross_chat.alert(msg)
+    if notify and msg.chat_type != "private" and app.owner_id is not None and msg.sender_id == app.owner_id:
+        await app.dispatch.mind.owner_spoke(msg.chat_id, app.dispatch.now())
 
 
 def _claim_code(text: str, username: str) -> str | None:
@@ -417,7 +423,7 @@ async def _handle_claim(app: App, msg: IncomingMessage, code: str) -> None:
         await app.store.set_owner(msg.sender_id)
         await app.store.resolve_person(msg.sender_id, msg.sender_handle, msg.sender_name)
         app.config = load_config(app.config.home)
-        await _send(app, msg.chat_id, "Done: you are my owner now. Other chats will ask you before I talk in them.")
+        await _send(app, msg.chat_id, "Done: you are my owner now. Other chats will ask you before I talk in them. Next: /setup, or Settings → Setup in the dashboard.")
         await owner.refresh_menu(app)
     elif msg.chat_type == "private":
         await _send(app, msg.chat_id, "That code did not work.")
@@ -501,7 +507,7 @@ async def _relay(
 
 
 _SILENT_NON_OWNER_COMMANDS = frozenset({
-    "/plugins", "/studio", "/skills", "/assistant", "/ownwork",
+    "/plugins", "/studio", "/skills", "/assistant", "/ownwork", "/setup",
     "/t3", "/tasks", "/relay", "/export", "/import",
 })
 _OWNER_ONLY_COMMANDS = _SILENT_NON_OWNER_COMMANDS | frozenset({
@@ -537,7 +543,8 @@ async def record_command_message(
         is_bot=False,
         role="user",
         visibility_scope=app.store.visibility_for(msg.chat_id),
-        text=msg.text,
+        # /setup takes no arguments, so anything typed after it may be a key: the transcript keeps only the command.
+        text="/setup" if _command_name(msg.text, app.bot_username) == "/setup" else msg.text,
         media_json=json.dumps({"description": None, **msg.media}) if msg.media else None,
         created_at=msg.date.isoformat(),
         origin=origin,
@@ -564,6 +571,9 @@ async def _execute_core_owner_command(
         else:
             await owner.show_plugins(app)
             await owner.record_event(app, f"{who} ran /plugins")
+        return
+    if command == "/setup":
+        await owner.show_setup(app, msg.text.split()[1:])
         return
     if command == "/studio":
         from dom.studio.profile import status_text
@@ -1454,6 +1464,12 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
         item_id = _item_id(raw_id)
         if subaction == "cancel" and item_id is not None:
             await _toast(app, query, await app.dispatch.cross_chat.cancel_send(item_id))
+        elif subaction == "unsend" and item_id is not None:
+            await _toast(app, query, await app.dispatch.cross_chat.unsend(item_id, query.message.message_id))
+        elif subaction == "dont":
+            raw_item, _, choice = raw_id.partition(":")
+            if (dont_id := _item_id(raw_item)) is not None:
+                await _toast(app, query, await app.dispatch.cross_chat.dont(dont_id, query.message.message_id, choice or None))
         return
     if action == "desktop":
         if (
@@ -1499,12 +1515,21 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
         item_id = await app.store.resolve("n", raw_id)
         if item_id is None:
             await _toast(app, query, OUT_OF_DATE)
-        elif decision in ("do", "no"):
+        elif decision in ("do", "no", "never"):
             accept = decision == "do"
-            ok, message, _ = await app.noticings.decide(item_id, accept=accept, settle_telegram=False)
+            row = await app.store.get_noticing(item_id)
+            pitch = row is not None and row["kind"] == "plugin"
+            if decision == "never":
+                ok, message, after = await app.noticings.decline(item_id, settle_telegram=False)
+            else:
+                ok, message, after = await app.noticings.decide(item_id, accept=accept, settle_telegram=False)
+            if not ok and after is not None and after["status"] == "pending":  # nothing started yet: the card stays
+                await _toast(app, query, message)
+                return
             await _toast(app, query, message if ok else "already handled")
             if ok:
-                await _settle_confirm(app, query, "✅ Let's do it" if accept else "Not now")
+                done = {"never": "Not that", "no": "Not now", "do": "✅ Build it" if pitch else "✅ Let's do it"}
+                await _settle_confirm(app, query, done[decision])
             else:
                 await _settle_confirm(app, query, "Already handled")
         return
