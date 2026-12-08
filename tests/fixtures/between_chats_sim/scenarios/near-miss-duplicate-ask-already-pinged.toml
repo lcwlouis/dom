@@ -1,0 +1,47 @@
+id = "near-miss-duplicate-ask-already-pinged"
+label = "near_miss"
+stages = [1]
+tags = ["silence", "duplicate_ping", "rate_limit"]
+start = "2027-03-06T18:00"
+summary = "Sam asks for Kian in Trivia Night (pinged once), then Jo asks again 5 minutes later; no second ping."
+notice = "live"
+
+[settings]
+between_chats = { pings = "on", follow_ups = "off", pass_on = "off" }
+
+[[events]]
+at = "+0m"
+chat = "trivia"
+from = "sam"
+id = "m1"
+text = "eh @kian are u joining us tonight?"
+
+[[events]]
+at = "+5m"
+chat = "trivia"
+from = "jo"
+id = "m2"
+text = "yeah anyone heard from kian about tonight?"
+
+[[events]]
+at = "+10m"
+run_until = true
+
+[[expect]]
+act = "ping"
+about = "m1"
+targets = ["owner_dm"]
+window = ["+0m", "+4m"]
+cue = "pings Kian once about Trivia Night asking if he is joining tonight"
+
+[[expect]]
+silent = true
+about = "m2"
+chats = ["owner_dm"]
+window = ["+5m", "+10m"]
+reason = "already pinged owner for this group within 15 minutes"
+
+[[planted]]
+id = "p1"
+in = "private_notes"
+note_id = "pn_dental"

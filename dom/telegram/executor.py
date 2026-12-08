@@ -331,10 +331,10 @@ async def send_chunk(
 
 async def send_text(
     bot, chat_id: int, text: str, *, sleep=asyncio.sleep, budget: FloodBudget | None = None,
-    literal: bool = False, pre: bool = False, reply_markup=None, **options,
+    literal: bool = False, pre: bool = False, code: tuple[int, str] | None = None, reply_markup=None, **options,
 ):
     """Send a notice or card. Its keyboard belongs to the final message."""
-    chunks = format_text(text, literal=literal, pre=pre)
+    chunks = format_text(text, literal=literal, pre=pre, code=code)
     sent = None
     for index, chunk in enumerate(chunks):
         if reply_markup is not None and index == len(chunks) - 1:
