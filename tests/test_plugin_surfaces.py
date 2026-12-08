@@ -465,9 +465,10 @@ def test_protocol_accepts_objects_only_for_panels():
 def test_run_wraps_tool_calls_as_requests(monkeypatch, tmp_path):
     seen = []
     plugin_runner = runner.PluginRunner(home=tmp_path)
-    monkeypatch.setattr(plugin_runner, "run_request", lambda folder, request, manifest, *, approved_hash: seen.append(request) or "ok")
+    monkeypatch.setattr(plugin_runner, "run_request", lambda folder, request, manifest, *, approved_hash, chat: seen.append((request, chat)) or "ok")
     assert plugin_runner.run(tmp_path, "length", {"a": 1}, None, approved_hash="h") == "ok"
-    assert seen == [{"tool": "length", "args": {"a": 1}}]
+    assert plugin_runner.run(tmp_path, "length", {}, None, approved_hash="h", chat=-5) == "ok"
+    assert seen == [({"tool": "length", "args": {"a": 1}}, None), ({"tool": "length", "args": {}}, -5)]
 
 
 def sdk_exchange(monkeypatch, request):

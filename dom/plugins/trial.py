@@ -10,7 +10,8 @@ from dom.plugins.runner import PluginBusy, PluginRunner, PluginsUnavailable
 from dom.plugins.surfaces import validate_panel
 from dom.skills import _visible
 
-STORAGE_NOTICE = "Storage enabled. This plugin has one 64 KB JSON blob for its owner-only calls."
+STORAGE_NOTICE = ("Storage enabled. This plugin keeps a 64 KB JSON blob per chat: one for your DM and panels, and "
+                  "one for each chat it is used in, which only that chat's calls see.")
 _LINK_PUNCTUATION = str.maketrans({  # look-alikes, so Telegram makes no links, mentions, hashtags, cashtags or commands
     ".": "·", "。": "·", "．": "·", "｡": "·", ":": "∶", "@": "＠", "/": "∕", "#": "＃", "$": "＄",
 })

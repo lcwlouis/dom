@@ -38,21 +38,33 @@ FRAME_CSP = (
 )
 SANDBOX = "allow-scripts"  # never allow-same-origin, allow-popups, allow-forms, allow-top-navigation or allow-modals
 
-# What the page's scripts get: `dom.call`, `dom.viewer` and the `dom:ready` event. Messages go only to the parent (the
-# shell), and only messages from the parent are read. The shell checks each message's source in turn.
+# What the page's scripts get: `dom.call`, `dom.send` (a page with `send = true`), `dom.viewer` and the `dom:ready`
+# event. Messages go only to the parent (the shell), and only messages from the parent are read. The shell checks each
+# message's source in turn.
 BRIDGE = """(() => {
   "use strict";
   const parent = window.parent, pending = new Map();
   let next = 0, lastHeight = 0, viewer = null;
   const post = (message) => parent.postMessage({ dom: 1, ...message }, "*");
+  const ask = (message) => new Promise((resolve, reject) => {
+    const id = ++next;
+    pending.set(id, { resolve, reject });
+    post({ ...message, id });
+  });
   const dom = {
     get viewer() { return viewer; },
     call(tool, args) {
-      return new Promise((resolve, reject) => {
-        const id = ++next;
-        pending.set(id, { resolve, reject });
-        post({ kind: "call", id, tool: String(tool), args: args === undefined ? {} : args });
-      });
+      return ask({ kind: "call", tool: String(tool), args: args === undefined ? {} : args });
+    },
+    async send(file, options) {
+      const said = options || {};
+      let data;
+      if (file instanceof Blob) data = await file.arrayBuffer();
+      else if (file instanceof ArrayBuffer) data = file.slice(0);
+      else if (ArrayBuffer.isView(file)) data = file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength);
+      else if (typeof file === "string") data = new TextEncoder().encode(file).buffer;
+      else throw new TypeError("dom.send takes a Blob, an ArrayBuffer, a typed array or text.");
+      return ask({ kind: "send", data, caption: String(said.caption || ""), name: String(said.name || "") });
     },
   };
   Object.defineProperty(window, "dom", { value: Object.freeze(dom), writable: false, configurable: false });
@@ -176,6 +188,27 @@ SHELL_SCRIPT = """(() => {
   const config = JSON.parse(document.getElementById("dom-config").textContent);
   const frame = document.getElementById("dom-page");
   const reply = (message) => frame.contentWindow.postMessage({ dom: 1, ...message }, "*");
+  const send = async (message) => {  // into the page's own chat: the request names no chat
+    if (!config.send) return { ok: false, error: "This page can't post into the chat." };
+    if (!(message.data instanceof ArrayBuffer) || message.data.byteLength > 2 * 1024 * 1024) {
+      return { ok: false, error: "Files can be at most 2 MB." };
+    }
+    const bytes = new Uint8Array(message.data);
+    let binary = "";
+    for (let at = 0; at < bytes.length; at += 32768) binary += String.fromCharCode.apply(null, bytes.subarray(at, at + 32768));
+    try {
+      const response = await fetch(config.send, {
+        method: "POST", credentials: "omit", cache: "no-store",
+        headers: { "content-type": "application/json", ...(config.headers || {}) },
+        body: JSON.stringify({ data: btoa(binary), caption: String(message.caption), name: String(message.name) }),
+      });
+      const body = await response.json();
+      return body && body.ok === true ? { ok: true, result: "posted" }
+        : { ok: false, error: String((body && body.error) || "Not posted.") };
+    } catch (error) {
+      return { ok: false, error: "Not posted." };
+    }
+  };
   frame.addEventListener("load", () => reply({ kind: "hello", viewer: config.viewer }));
   window.addEventListener("message", async (event) => {
     if (event.source !== frame.contentWindow) return;
@@ -186,7 +219,12 @@ SHELL_SCRIPT = """(() => {
       frame.style.height = height + "px";
       return;
     }
-    if (message.kind !== "call" || !Number.isSafeInteger(message.id)) return;
+    if (!Number.isSafeInteger(message.id)) return;
+    if (message.kind === "send") {
+      reply({ id: message.id, ...(await send(message)) });
+      return;
+    }
+    if (message.kind !== "call") return;
     let answer = { ok: false, error: "The call failed." };
     for (const wait of [0, 400, 1000, 2500]) {  // a busy plugin (one process at a time) is tried again
       if (wait) await new Promise((done) => setTimeout(done, wait));

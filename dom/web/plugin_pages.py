@@ -19,6 +19,9 @@ with the dashboard. Off unless `[plugins.pages]` is enabled with an `origin`.
 - `POST /api/call`: one of the plugin's own tools offered in the session's chat scope, by the same path Dom's own calls
   take (dom.plugins.tools.run_tool: scope, 4 KB of args, private notes, the leak check, the approved hash). The
   session is the `X-Dom-Session` header, never a cookie. 30 calls a minute per viewer and 120 per chat.
+- `POST /api/send`: a page with `send = true` posts a PNG, JPEG, PDF or CSV it made into the session's own chat (the
+  request has no target), checked by content, images re-encoded, and held back on a private note or the chat's leak
+  check. 3 per viewer in 10 minutes, 10 per chat an hour.
 
 Every answer is bare: a 404 or 403 says nothing about why.
 """
@@ -26,6 +29,8 @@ Every answer is bare: a 404 or 403 says nothing about why.
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import hashlib
 import hmac
 import json
@@ -45,10 +50,12 @@ from aiogram.utils.web_app import check_webapp_signature
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
-from dom.plugins import pages
+from dom import guard
+from dom.plugins import page_media, pages
 from dom.plugins.manifest import Plugin
 from dom.plugins.tools import run_tool
 from dom.tools import TurnCtx
+from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
 log = logging.getLogger(__name__)
 
@@ -62,6 +69,13 @@ OPENS_PER_SHARE = 20  # a minute, counted only for viewers who passed every chec
 USER_OPENS_PER_MINUTE = 10  # per signed-in Telegram user, whatever they open
 MEMBER_CHECKS_PER_MINUTE = 60  # every chat together: what signed-in users can make Dom ask Telegram
 SESSIONS_PER_VIEWER = 3  # open pages per viewer of a plugin; the oldest closes
+SEND_BYTES = 2 * 1024 * 1024
+SEND_BODY_BYTES = SEND_BYTES * 4 // 3 + 4096  # base64, and the caption and name
+CAPTION_CHARS = 200
+SENDS_PER_VIEWER = 3
+SEND_VIEWER_SECONDS = 600
+SENDS_PER_CHAT = 10
+SEND_CHAT_SECONDS = 3600
 LIVE_SHARES_PER_CHAT = 5
 SHARE_DAYS = 7
 INIT_DATA_SECONDS = 600  # how old a Telegram sign-in may be
@@ -137,20 +151,20 @@ class Pages:
                 del table[key]
             while len(table) > MAX_PENDING:
                 del table[next(iter(table))]
-        for key in [key for key, hits in self.windows.items() if not hits or hits[-1] <= now - 60]:
+        for key in [key for key, hits in self.windows.items() if not hits or hits[-1] <= now - SEND_CHAT_SECONDS]:
             del self.windows[key]
         while len(self.windows) > 4 * MAX_PENDING:
             del self.windows[next(iter(self.windows))]
 
-    def _over(self, key: tuple, limit: int) -> bool:
-        """Count a hit against `key`; True (and not counted) when it already had `limit` in the last minute."""
+    def _over(self, key: tuple, limit: int, seconds: int = 60) -> bool:
+        """Count a hit against `key`; True (and not counted) when it already had `limit` in the last `seconds`."""
         now = self.clock()
         hits = self.windows.setdefault(key, deque())
-        while hits and hits[0] <= now - 60:
+        while hits and hits[0] <= now - seconds:
             hits.popleft()
         if len(hits) >= limit:
-            if len(hits) == limit:  # said once a minute, not on every refused call
-                log.warning("plugin pages: %s reached its limit of %s a minute", key[0], limit)
+            if len(hits) == limit:  # said once a window, not on every refused call
+                log.warning("plugin pages: %s reached its limit of %s in %s s", key[0], limit, seconds)
                 hits.append(now)
             return True
         hits.append(now)
@@ -214,6 +228,8 @@ class Pages:
         self.sessions[token] = session
         self.frames[frame] = (token, self.clock() + FRAME_SECONDS)
         config = {"call": "/api/call", "viewer": session.viewer, "headers": {"X-Dom-Session": token}}
+        if plugin.manifest.page.send:
+            config["send"] = "/api/send"
         return pages.shell_document(plugin.manifest.page.title, f"/f/{frame}", config), session
 
     async def frame(self, token: str) -> tuple[str, Session] | None:
@@ -368,6 +384,98 @@ class Pages:
         return 200, self._ticket(Session(plugin.manifest.name, plugin.hash, scope, chat, user, viewer, 0,
                                          share=share_id, telegram=True))
 
+    async def send(self, token: str, data: object, caption: object, name: object) -> tuple[int, dict]:
+        """Post an image or file a `send = true` page made into the session's own chat, never another: the request
+        names no chat. Checked by content, images re-encoded, the caption and the file's text held back when they
+        match a private note or the chat's leak check says so (spec §7)."""
+        self._prune()
+        session = self.sessions.get(token)
+        if session is None:
+            return 404, {"ok": False, "error": "This page has expired. Open it again."}
+        plugin = await self._approved(session.plugin, session.digest)
+        if plugin is None or not plugin.manifest.page.send:
+            return 403, {"ok": False, "error": "This page can't post into the chat."}
+        allowed = await self._still_allowed(session)
+        if not allowed:
+            if allowed is False:
+                self.sessions.pop(token, None)
+            return (404, {"ok": False, "error": "This page was stopped or changed. Open it again."}) if allowed is False \
+                else (429, {"ok": False, "error": "Too many tries. Wait a minute."})
+        if not isinstance(data, str) or not isinstance(caption, str) or not isinstance(name, str) or len(name) > 100:
+            return 400, {"ok": False, "error": "Send a file and, if you like, a caption."}
+        caption = " ".join(caption.split())
+        if len(caption) > CAPTION_CHARS:
+            return 400, {"ok": False, "error": f"A caption can be at most {CAPTION_CHARS} characters."}
+        try:
+            raw = base64.b64decode(data, validate=True)
+        except (binascii.Error, ValueError):
+            return 400, {"ok": False, "error": "The file didn't arrive whole."}
+        if len(raw) > SEND_BYTES:
+            return 413, {"ok": False, "error": "Files can be at most 2 MB."}
+        if (self._over(("viewer sends", session.plugin, session.viewer["id"]), SENDS_PER_VIEWER, SEND_VIEWER_SECONDS)
+                or self._over(("chat sends", session.chat_id), SENDS_PER_CHAT, SEND_CHAT_SECONDS)):
+            return 429, {"ok": False, "error": "Too many posts from this page just now. Try again later."}
+        try:
+            media = await asyncio.to_thread(page_media.prepare_send, raw, name)
+        except ValueError as error:
+            return 415, {"ok": False, "error": str(error)}
+        title = plugin.manifest.page.title
+        if await self._held(session, title, caption, media.text):
+            return 200, {"ok": False, "error": "Not posted: it looked like it held private information."}
+        return await self._post(session, title, caption, media)
+
+    async def _held(self, session: Session, title: str, caption: str, text: str) -> bool:
+        """Whether a send must not go out: never in the owner's own DM; elsewhere, a private note in the caption or the
+        file's text, or a leak score at the cutoff, or no score at all (this path fails closed)."""
+        if session.scope == "owner_dm":
+            return False
+        app, texts = self.app, [item for item in (caption, text) if item]
+        if not texts:
+            return False
+        try:
+            await asyncio.to_thread(guard.check_local_private_text, app.config, app.home, texts)
+        except ValueError:
+            held = True
+        else:
+            held = False
+            if app.jev is not None and app.config.leak_cutoff is not None:
+                dispatch = getattr(app, "dispatch", None)
+
+                async def allowed() -> bool:
+                    return dispatch is None or await dispatch.model_allowed(session.chat_id)
+
+                try:
+                    with model_request("guard", session.chat_id, allowed):
+                        await check_model_allowed()
+                        score = await guard.chat_leak_score(app, app.jev, session.chat_id, "\n".join(texts))
+                except ModelCallSkipped:
+                    score = None
+                except Exception as error:  # an unanswered check holds it, as a missing score does
+                    log.warning("plugin pages: the leak check failed: %s", type(error).__name__)
+                    score = None
+                held = score is None or score >= app.config.leak_cutoff
+        if held:
+            chat = (await app.store.get_chat_auth_status(str(session.chat_id)))["title"] or str(session.chat_id)
+            await guard.notify_held(app, f"Held back a file the {title} page tried to post in {chat}\n\n{caption}")
+        return held
+
+    async def _post(self, session: Session, title: str, caption: str, media) -> tuple[int, dict]:
+        from aiogram.types import BufferedInputFile
+
+        from dom.telegram.executor import FloodBudget, retry_telegram
+
+        app = self.app
+        text = f"{caption}\nFrom the {title} page" if caption else f"From the {title} page"  # the viewer isn't named
+        upload = BufferedInputFile(media.data, filename=media.filename)
+        method = app.bot.send_photo if media.kind in page_media.IMAGES else app.bot.send_document
+        try:
+            await retry_telegram(lambda: method(session.chat_id, upload, caption=text), sleep=app.sleep,
+                                 budget=FloodBudget())
+        except Exception as error:
+            log.warning("plugin pages: a page's post to chat %s failed: %s", session.chat_id, type(error).__name__)
+            return 502, {"ok": False, "error": "Not posted: Telegram didn't take it. Try again later."}
+        return 200, {"ok": True}
+
     async def call(self, token: str, tool_name: object, args: object) -> tuple[int, dict]:
         self._prune()
         session = self.sessions.get(token)
@@ -457,16 +565,16 @@ def create_pages_app(pages_state: Pages) -> FastAPI:
         return Response(pages.mini_app_document(), media_type="text/html; charset=utf-8",
                         headers={"Content-Security-Policy": pages.mini_app_csp()})
 
-    async def json_body(request: Request) -> dict | Response:
+    async def json_body(request: Request, limit: int = CALL_BODY_BYTES) -> dict | Response:
         if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
             return _bare(415)
         if urlsplit(request.headers.get("origin") or "").geturl() != pages_state.origin:
             return _bare(403)  # Dom's own pages' fetches say their origin; anything else isn't them
         size = request.headers.get("content-length")
-        if size is None or not size.isdigit() or not 0 < int(size) <= CALL_BODY_BYTES:
+        if size is None or not size.isdigit() or not 0 < int(size) <= limit:
             return _bare(413)
         body = await request.body()
-        if len(body) > CALL_BODY_BYTES:
+        if len(body) > limit:
             return _bare(413)
         try:
             data = json.loads(body)
@@ -481,6 +589,17 @@ def create_pages_app(pages_state: Pages) -> FastAPI:
             return data
         status, ticket = await pages_state.open_share(data.get("init_data"))
         return JSONResponse({"ticket": ticket}) if ticket else _bare(status)
+
+    @web.post("/api/send")
+    async def send(request: Request) -> Response:
+        data = await json_body(request, SEND_BODY_BYTES)
+        if isinstance(data, Response):
+            return data
+        if not set(data) <= {"data", "caption", "name"}:  # no target: a page posts only into its own chat
+            return _bare(400)
+        status, answer = await pages_state.send(request.headers.get("x-dom-session") or "", data.get("data"),
+                                                data.get("caption", ""), data.get("name", ""))
+        return JSONResponse(answer, status_code=status)
 
     @web.post("/api/call")
     async def call(request: Request) -> Response:

@@ -417,11 +417,15 @@ class PluginRunner:
         })
         return read_plugin(folder), (payload + "\n").encode()
 
-    def run(self, plugin_dir: Path, tool: str, args: dict, manifest: Manifest, *, approved_hash: str) -> str:
-        return self.run_request(plugin_dir, {"tool": tool, "args": args}, manifest, approved_hash=approved_hash)
+    def run(self, plugin_dir: Path, tool: str, args: dict, manifest: Manifest, *, approved_hash: str,
+            chat: int | None = None) -> str:
+        return self.run_request(plugin_dir, {"tool": tool, "args": args}, manifest, approved_hash=approved_hash,
+                                chat=chat)
 
-    def run_request(self, plugin_dir: Path, request: dict, manifest: Manifest, *, approved_hash: str) -> str | dict:
-        """Send one request: {"tool", "args"}, {"command", "args", "scope"} or {"panel"}. Panels return an object."""
+    def run_request(self, plugin_dir: Path, request: dict, manifest: Manifest, *, approved_hash: str,
+                    chat: int | None = None) -> str | dict:
+        """Send one request: {"tool", "args"}, {"command", "args", "scope"} or {"panel"}. Panels return an object.
+        A storage plugin gets the storage of `chat`, or the owner's (his DM and panels) when it is None."""
         if not self.self_test():
             raise PluginsUnavailable("Plugins are unavailable because the sandbox could not be verified.")
         if not _PROCESS.acquire(blocking=False):
@@ -440,10 +444,10 @@ class PluginRunner:
                     name = snapshot.manifest.name
 
                     def save(value: str) -> None:
-                        store.write_plugin_storage(name, approved_hash, value)
+                        store.write_plugin_storage(name, approved_hash, value, chat=chat)
 
                     try:
-                        value = store.read_plugin_storage(name, approved_hash)
+                        value = store.read_plugin_storage(name, approved_hash, chat=chat)
                         return self._invoke(
                             snapshot, {**request, "storage": json.loads(value) if value is not None else None},
                             False, structured="panel" in request, save_storage=save,

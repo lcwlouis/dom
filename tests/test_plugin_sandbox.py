@@ -383,9 +383,9 @@ async def test_storage_round_trip_is_per_plugin_and_trials_discard_writes(tmp_pa
             await store.set_plugin_status(item.manifest.name, item.hash, "approved")
             assert store.read_plugin_storage(item.manifest.name, item.hash) is None
 
-        def call(item, **args):
+        def call(item, chat=None, **args):
             directory = folder.with_name(item.manifest.name)
-            return instance.run(directory, "length", args, item.manifest, approved_hash=item.hash)
+            return instance.run(directory, "length", args, item.manifest, approved_hash=item.hash, chat=chat)
 
         assert call(first) == "1"
         assert call(first) == "2"
@@ -398,8 +398,12 @@ async def test_storage_round_trip_is_per_plugin_and_trials_discard_writes(tmp_pa
         with pytest.raises(PluginError, match="100 nested"):
             call(first, action="deep")
         assert call(first) == "3"
+        # Another chat has a partition of its own (spec §7, decision 6): it starts empty and never sees the owner's.
+        assert (call(first, chat=-100), call(first, chat=-100), call(first, chat=-200)) == ("1", "2", "1")
+        assert call(first) == "4"
         await store.drop_plugin_storage("convert")
         assert call(first) == "1"
+        assert call(first, chat=-100) == "1"
         assert call(second) == "2"
     finally:
         store.close()

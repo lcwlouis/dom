@@ -47,7 +47,7 @@ def with_pages(app, **settings):
 async def approved(app, monkeypatch, manifest=MANIFEST, files=FILES):
     ran = []
 
-    def run(folder, tool, args, manifest, *, approved_hash):
+    def run(folder, tool, args, manifest, *, approved_hash, chat=None):
         ran.append((tool, args, approved_hash))
         return f"counted {len(ran)}"
 
