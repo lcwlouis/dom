@@ -8,7 +8,7 @@
   import { Button, buttonVariants } from "$lib/components/ui/button";
   import { Label } from "$lib/components/ui/label";
   import * as Sheet from "$lib/components/ui/sheet";
-  import { LAYER_LABELS, memory, when, type FactDetail, type Layer } from "$lib/memory-api";
+  import { LAYER_LABELS, memory, when, type FactDetail } from "$lib/memory-api";
   import { toast } from "$lib/toast.svelte";
 
   // A fact's drawer (spec §9.3): its words (an edit is yours, so it counts as confirmed), where it sits, who can see it,
@@ -25,6 +25,8 @@
 
   $effect(() => {
     open = factId !== null;
+    forgetting = false;
+    excludeMessages = false; // a choice made for one fact never carries over to the next
     if (factId !== null) void load(factId);
   });
   $effect(() => {
@@ -42,23 +44,32 @@
     }
   }
 
-  async function act(action: string, value: string | number | null = null, done = "Saved.") {
-    if (!detail || busy) return;
+  async function act(action: string, value: string | number | null = null, done = "Saved."): Promise<boolean> {
+    if (!detail || busy) return false;
     busy = true;
     try {
       await memory.act(detail.fact.id, action, value);
       toast.show("ok", done);
       onchanged();
       await load(detail.fact.id);
+      return true;
     } catch {
-      // `send` said why
+      return false; // `send` said why
     } finally {
       busy = false;
     }
   }
 
+  // A select's change: if Dom refuses it, the select goes back to what is really saved.
+  function choose(event: Event, action: string, saved: string | number, done: string, numeric = false) {
+    const select = event.currentTarget as HTMLSelectElement;
+    void act(action, numeric ? Number(select.value) : select.value, done).then((ok) => {
+      if (!ok) select.value = String(saved);
+    });
+  }
+
   async function forget() {
-    if (!detail) return;
+    if (!detail || busy) return;
     busy = true;
     try {
       await memory.forget(detail.fact.id, excludeMessages);
@@ -106,13 +117,13 @@
         <section class="grid gap-3 sm:grid-cols-2">
           <div class="grid gap-1.5">
             <Label for="fact-layer">Where it sits</Label>
-            <NativeSelect id="fact-layer" value={fact.layer} disabled={busy} onchange={(e) => act("layer", (e.currentTarget as HTMLSelectElement).value as Layer, "Moved.")}>
+            <NativeSelect id="fact-layer" value={fact.layer} disabled={busy} onchange={(e) => choose(e, "layer", fact.layer, "Moved.")}>
               {#each Object.entries(LAYER_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}
             </NativeSelect>
           </div>
           <div class="grid gap-1.5">
             <Label for="fact-audience">Who can see it</Label>
-            <NativeSelect id="fact-audience" value={fact.audience} disabled={busy} onchange={(e) => act("visibility", (e.currentTarget as HTMLSelectElement).value, "Changed who can see it.")}>
+            <NativeSelect id="fact-audience" value={fact.audience} disabled={busy} onchange={(e) => choose(e, "visibility", fact.audience, "Changed who can see it.")}>
               {#each detail.audiences as option (option.value)}
                 <option value={option.value}>{option.label}{option.wider ? " (wider than where it was said)" : ""}</option>
               {/each}
@@ -120,7 +131,7 @@
           </div>
           <div class="grid gap-1.5">
             <Label for="fact-policy">Dom may move it</Label>
-            <NativeSelect id="fact-policy" value={fact.policy} disabled={busy} onchange={(e) => act("policy", (e.currentTarget as HTMLSelectElement).value, "Saved.")}>
+            <NativeSelect id="fact-policy" value={fact.policy} disabled={busy} onchange={(e) => choose(e, "policy", fact.policy, "Saved.")}>
               <option value="auto">On his own</option>
               <option value="ask">Only after asking you</option>
               <option value="locked">Never</option>
@@ -128,7 +139,7 @@
           </div>
           <div class="grid gap-1.5">
             <Label for="fact-page">Page</Label>
-            <NativeSelect id="fact-page" value={fact.page_id} disabled={busy} onchange={(e) => act("move", Number((e.currentTarget as HTMLSelectElement).value), "Moved to that page.")}>
+            <NativeSelect id="fact-page" value={fact.page_id} disabled={busy} onchange={(e) => choose(e, "move", fact.page_id, "Moved to that page.", true)}>
               {#each detail.pages as option (option.id)}<option value={option.id}>{option.label}</option>{/each}
             </NativeSelect>
           </div>
@@ -189,7 +200,7 @@
               {/if}
               <AlertDialog.Footer>
                 <AlertDialog.Cancel>Keep it</AlertDialog.Cancel>
-                <AlertDialog.Action class={buttonVariants({ variant: "destructive" })} onclick={forget}>Forget</AlertDialog.Action>
+                <AlertDialog.Action class={buttonVariants({ variant: "destructive" })} disabled={busy} onclick={forget}>Forget</AlertDialog.Action>
               </AlertDialog.Footer>
             </AlertDialog.Content>
           </AlertDialog.Root>

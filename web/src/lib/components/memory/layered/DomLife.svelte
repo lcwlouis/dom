@@ -61,7 +61,7 @@
     <Card.Content>
       {#if data.interests.length}
         <ul class="grid gap-1">
-          {#each data.interests as line (line)}
+          {#each data.interests as line, i (i)}
             <li class="flex items-center gap-2 rounded-lg px-2 py-1 hover:bg-raised">
               <span class="min-w-0 flex-1 text-sm">{line.replace(/^-\s*/, "")}</span>
               <IconButton label={`Remove ${line.replace(/^-\s*/, "")}`} icon={Trash} disabled={busy} onclick={() => act("remove_interest", { text: line }, "Removed.")} />
@@ -87,7 +87,8 @@
               {#each lines(entry) as line, j (j)}
                 <li class="flex items-start gap-2 text-sm">
                   <span class="min-w-0 flex-1">{line.replace(/^-\s*/, "")}</span>
-                  <Button size="xs" variant="ghost" disabled={busy} onclick={() => act("copy", { text: line.replace(/^-\s*/, "") }, "Copied to your page.")}>
+                  <Button size="xs" variant="ghost" disabled={busy} aria-label={`Copy to my page: ${line.replace(/^-\s*/, "")}`}
+                    onclick={() => act("copy", { text: line.replace(/^-\s*/, "") }, "Copied to your page.")}>
                     <Copy aria-hidden="true" />Copy to my page
                   </Button>
                 </li>

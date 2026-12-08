@@ -3,7 +3,7 @@ change a unit Recent changes can undo, Forget gone everywhere, widening screened
 Dom's feelings only on his own page."""
 
 import pytest
-from tghelpers import FRIEND, OWNER
+from tghelpers import FRIEND, GROUP, OWNER
 from test_web_auth import ORIGIN
 
 from dom.memory import db, engine, service
@@ -151,3 +151,67 @@ async def test_doms_own_life_feelings_interests_and_copy_to_my_page(make_app, br
     assert (app.home.root / "memory/INTERESTS.md").read_text() == "# Interests\n- Bouldering\n"
     fact = next(f for f in db.facts(app.store._conn, layers=db.LAYERS) if f["text"] == "Owner started pottery")
     assert fact["entity_kind"] == "owner" and db.audience(fact, str(OWNER)) == "owner_dm"
+
+
+def seed_group(app, text):
+    """A fact Dom picked up in a group, on Fran's page and on a topic page."""
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "memory_pass", "seed", chat_id=str(GROUP))
+        fran = db.person_entity(conn, OWNER, FRIEND, "Fran")
+        topic = db.ensure_entity(conn, "topic", "boat", "The boat", str(OWNER), source_chat_id=str(GROUP))
+        said = unit.add(fran, text, voice="inferred", source_kind="chat", source_chat_id=str(GROUP))
+        plain = unit.add(topic, "Moored at the north pier", voice="inferred", source_kind="chat", source_chat_id=str(GROUP))
+    return fran, topic, said, plain
+
+
+async def test_every_way_of_widening_passes_the_secret_screen(make_app, browser):
+    """A page set to Anywhere, a fact moved onto such a page, and a widened fact reworded into a secret are all
+    widenings: each is refused for anything shaped like a secret, and nothing changes."""
+    app = await layered(make_app)
+    fran, topic, secret, plain = seed_group(app, "Fran's door code is 4821")
+    async with browser(app) as client:
+        page = await client.post(f"{P}/page", json={"id": fran, "default_visibility": "any"}, headers=JSON)
+        assert page.status_code == 422 and "password or key" in page.json()["detail"]
+        assert (await client.post(f"{P}/page", json={"id": topic, "default_visibility": "any"}, headers=JSON)).status_code == 200
+        moved = await client.post(f"{P}/fact", json={"id": secret, "action": "move", "value": topic}, headers=JSON)
+        assert moved.status_code == 422
+        reworded = await client.post(f"{P}/fact", json={"id": plain, "action": "correct", "value": "The gate PIN is 4821"},
+                                     headers=JSON)
+        assert reworded.status_code == 422
+    conn = app.store._conn
+    assert db.entity_row(conn, fran)["default_visibility"] == "source_chat"
+    assert db.fact_row(conn, secret)["about_entity_id"] == fran
+    assert db.fact_row(conn, plain)["text"] == "Moored at the north pier"
+
+
+async def test_a_topic_pages_anywhere_says_what_it_does(make_app, browser):
+    app = await layered(make_app)
+    _, topic, _, _ = seed_group(app, "Likes sailing")
+    async with browser(app) as client:
+        defaults = (await client.get(f"{P}/page", params={"id": topic})).json()["page"]["defaults"]
+    label = next(d["label"] for d in defaults if d["value"] == "any")
+    assert "at most" not in label and "every chat" in label.lower()
+
+
+@pytest.mark.parametrize("value", ["abc", None, 10**30])
+async def test_a_bad_page_id_is_a_422_not_a_crash(make_app, browser, value):
+    app = await layered(make_app)
+    ids = seed(app)
+    async with browser(app) as client:
+        r = await client.post(f"{P}/fact", json={"id": ids["oslo"], "action": "move", "value": value}, headers=JSON)
+    assert r.status_code == 422
+
+
+async def test_an_undo_cant_be_undone_and_keep_is_only_for_overnight_moves(make_app, browser):
+    app = await layered(make_app)
+    ids = seed(app)
+    async with browser(app) as client:
+        unit = (await client.post(f"{P}/fact", json={"id": ids["oslo"], "action": "layer", "value": "cold"},
+                                  headers=JSON)).json()["unit"]
+        undo = (await client.post(f"{P}/undo", json={"unit": unit}, headers=JSON)).json()["unit"]
+        assert (await client.post(f"{P}/undo", json={"unit": undo}, headers=JSON)).status_code == 422
+        with app.store._tx() as conn:
+            mine = engine.open_unit(conn, "owner", "moved down by hand")
+            mine.set_layer(ids["peanuts"], "warm", reason="you moved it")
+            event = conn.execute("SELECT id FROM memory_events WHERE unit_id = ? AND op = 'demote'", (mine.id,)).fetchone()[0]
+        assert (await client.post(f"{P}/keep", json={"event": event}, headers=JSON)).status_code == 422

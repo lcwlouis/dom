@@ -61,9 +61,13 @@
     const target = forwarded(route.path, route.search);
     if (target) navigate(target, { replace: true });
   });
-  // With layered memory on, World lives inside Dom's own life (M5): its old address forwards there.
+  // With layered memory on, World lives inside Dom's own life (M5): its old address forwards there. With it off, the
+  // Inbox's and Dom's life's addresses forward to the Memory page, which shows the notes.
   $effect(() => {
     if (shell.layered && route.path === "/app/memory/world") navigate("/app/memory/dom" + route.search, { replace: true });
+    if (shell.known && !shell.layered && (route.path === "/app/memory/inbox" || route.path === "/app/memory/dom")) {
+      navigate("/app/memory", { replace: true });
+    }
   });
 
   // The menu's waiting dot, the status pill and the Orbit's pose: fresh on every page change, and every ten seconds

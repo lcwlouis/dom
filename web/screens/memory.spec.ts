@@ -85,6 +85,7 @@ test.describe("layered memory", () => {
   test("World's old address opens Dom's own life, and the old Memory files stay one click away", async ({ page }) => {
     await page.goto("/app/memory/world");
     await expect(page).toHaveURL(/\/app\/memory\/dom$/);
+    await expect(page.getByRole("link", { name: "Talk to Dom about his world" })).toHaveAttribute("href", "/app/memory?talk=world&from=world");
     await page.goto("/app/memory");
     await page.getByRole("link", { name: "Soul file and imports" }).click();
     await expect(page).toHaveURL(/files=1/);

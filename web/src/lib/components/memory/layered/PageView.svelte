@@ -12,13 +12,13 @@
   let { data, onopen, onchanged }: { data: PageView; onopen: (fact: Fact) => void; onchanged: () => void } = $props();
   const LAYERS: Layer[] = ["hot", "warm", "cold"];
 
-  async function setDefault(value: string) {
+  async function setDefault(select: HTMLSelectElement) {
     try {
-      await memory.pageDefault(data.page.id, value);
+      await memory.pageDefault(data.page.id, select.value);
       toast.show("ok", "Saved.");
       onchanged();
     } catch {
-      // `send` said why
+      select.value = data.page.default_visibility; // refused (`send` said why): show what is really saved
     }
   }
 </script>
@@ -32,7 +32,7 @@
     {#if data.page.defaults.length > 1}
       <div class="grid gap-1">
         <Label for="page-default">Who can see its facts</Label>
-        <NativeSelect id="page-default" size="sm" value={data.page.default_visibility} onchange={(e) => setDefault((e.currentTarget as HTMLSelectElement).value)}>
+        <NativeSelect id="page-default" size="sm" value={data.page.default_visibility} onchange={(e) => setDefault(e.currentTarget as HTMLSelectElement)}>
           {#each data.page.defaults as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
         </NativeSelect>
       </div>

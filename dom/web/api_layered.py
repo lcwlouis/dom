@@ -81,8 +81,7 @@ async def _ready(request: Request):
 
 
 def _refused(error: engine.Refused) -> HTTPException:
-    code = error.args[0] if error.args else "refused"
-    return HTTPException(422, REFUSALS.get(code, f"Dom couldn't do that ({code})."))
+    return HTTPException(422, REFUSALS.get(error.code, f"Dom couldn't do that ({error.code})."))
 
 
 async def _call(app, fn, *args, write: bool = False):
@@ -129,7 +128,10 @@ async def act(request: Request) -> dict:
 async def set_page(request: Request) -> dict:
     app = await _ready(request)
     body = await _input(request, PageDefault, 1024)
-    return {"unit": await _call(app, dashboard.set_page_default, body.id, body.default_visibility, write=True)}
+    unit = await _call(app, dashboard.set_page_default, _owner(app), body.id, body.default_visibility, app.config,
+                       write=True)
+    await owner.record_event(app, "Changed who can see a memory page in the dashboard")
+    return {"unit": unit}
 
 
 @router.post(PREFIX + "/forget")
@@ -148,7 +150,8 @@ async def forget(request: Request) -> dict:
 async def undo(request: Request) -> dict:
     app = await _ready(request)
     body = await _input(request, Undo, 1024)
-    unit = await _call(app, lambda conn: engine.undo_unit(conn, body.unit, partial=body.partial), write=True)
+    unit = await _call(app, dashboard.undo, body.unit, body.partial, write=True)
+    await owner.record_event(app, "Undid a memory change in the dashboard")
     return {"unit": unit, "message": "Undone."}
 
 
@@ -157,7 +160,9 @@ async def keep(request: Request) -> dict:
     """Keep in mind: undo one overnight move; Dom asks before moving that fact again (M3)."""
     app = await _ready(request)
     body = await _input(request, Keep, 1024)
-    return {"unit": await _call(app, engine.undo_demotion, body.event, write=True), "message": "Kept in mind."}
+    unit = await _call(app, dashboard.keep_in_mind, body.event, write=True)
+    await owner.record_event(app, "Kept a memory fact in mind in the dashboard")
+    return {"unit": unit, "message": "Kept in mind."}
 
 
 @router.get(PREFIX + "/inbox")
@@ -171,6 +176,7 @@ async def answer(request: Request) -> dict:
     app = await _ready(request)
     body = await _input(request, InboxAnswer, 1024)
     unit = await _call(app, dashboard.resolve, _owner(app), body.id, body.action, body.page, app.dispatch.now(), write=True)
+    await owner.record_event(app, "Answered a memory Inbox card in the dashboard")
     return {"unit": unit}
 
 
@@ -200,26 +206,31 @@ async def dom_action(request: Request) -> dict[str, Any]:
     body = await _input(request, DomAction, 4096)
     if body.action == "remove_reflection" and body.id is not None:
         await _call(app, dashboard.remove_reflection, body.id, write=True)
+        await owner.record_event(app, "Removed one of Dom's feelings in the dashboard")
         return {"message": "Removed."}
     if body.action == "remove_interest" and body.text:
         def remove() -> bool:
             from dom.fsutil import write_atomic
+            from dom.home import _MEMORY_WRITE_LOCK  # the lock Dom's own memory writes hold: his write can't be lost
 
             path = app.home.root / INTERESTS
-            if not path.is_file() or path.is_symlink():
-                return False
-            lines = path.read_text(encoding="utf-8").split("\n")
-            if body.text not in lines:
-                return False
-            lines.remove(body.text)
-            write_atomic(path, "\n".join(lines).encode("utf-8"), mode=0o644)
+            with _MEMORY_WRITE_LOCK:
+                if not path.is_file() or path.is_symlink():
+                    return False
+                lines = path.read_text(encoding="utf-8").split("\n")
+                if body.text not in lines:
+                    return False
+                lines.remove(body.text)
+                write_atomic(path, "\n".join(lines).encode("utf-8"))  # 0o600, like every home file
             return True
 
         if not await asyncio.to_thread(remove):
             raise HTTPException(409, "That interest is no longer there.")
+        await owner.record_event(app, "Removed one of Dom's interests in the dashboard")
         return {"message": "Removed."}
     if body.action == "copy" and body.text and body.text.strip():
         unit = await _call(app, dashboard.copy_to_owner, _owner(app), body.text.strip(), app.config, write=True)
+        await owner.record_event(app, "Copied a line from Dom's journal to your memory page")
         return {"unit": unit, "message": "Copied to your page."}
     raise HTTPException(422, "Nothing to do.")
 

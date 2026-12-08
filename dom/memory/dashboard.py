@@ -100,7 +100,7 @@ def overview(conn: sqlite3.Connection, owner_id: int, budget: int) -> dict[str, 
     ):
         pages.append({"id": row[0], "kind": row[1], "label": "You" if row[1] == "owner" else row[2],
                       "default_visibility": row[3], "facts": row[4] or 0, "always_in_mind": row[5] or 0})
-    inbox = conn.execute("SELECT COUNT(*) FROM memory_inbox WHERE state = 'needs_owner'").fetchone()[0]
+    inbox = conn.execute("SELECT COUNT(*) FROM memory_inbox WHERE state IN ('needs_owner', 'waiting')").fetchone()[0]
     return {
         "budget": budget, "used": sum(tokens(f["text"]) for f in hot), "always_in_mind": _facts(conn, owner_id, hot),
         "pages": pages, "inbox": inbox, "recent": _units(conn),
@@ -141,7 +141,7 @@ def _defaults(kind: str) -> tuple[str, ...]:
 def db_label(value: str, kind: str) -> str:
     return {
         "owner_dm": "Only your DM", "source_chat": "Where it was said", "this_group": "This group",
-        "any": "Anywhere (still only where it was said, at most)" if kind != "person" else "Anywhere this person is",
+        "any": "Every chat, for facts said in a group" if kind != "person" else "Anywhere this person is",
     }.get(value, value)
 
 
@@ -209,26 +209,41 @@ def act(conn: sqlite3.Connection, owner_id: int, fact_id: int, action: str, valu
         if value == "hot" and fact["demote_policy"] == "auto":
             unit.set_policy(fact_id, "ask", reason="You put it in mind; Dom asks before moving it")
     elif action == "visibility":
-        audience = None if value in (None, "") else str(value)
-        if audience is not None and vis.wider(vis.ceiling(fact, str(owner_id)), audience):
-            if screen.looks_secret(fact["text"], config):
-                raise engine.Refused("looks_secret")
-        unit.set_visibility(fact_id, audience, reason="You changed who can see it")
+        unit.set_visibility(fact_id, None if value in (None, "") else str(value), reason="You changed who can see it")
     elif action == "confirm":
         unit.confirm(fact_id, reason="You confirmed it")
     elif action == "policy":
         unit.set_policy(fact_id, str(value), reason="You changed how Dom may move it")
     elif action == "move":
-        unit.move_entity(fact_id, int(value), reason="You moved it to another page")
+        unit.move_entity(fact_id, _page_id(value), reason="You moved it to another page")
     elif action == "retire":
         unit.retire(fact_id, reason="You said it's no longer true")
     elif action == "restore":
         unit.resolve_dispute(fact_id, "current", reason="You brought it back")
+    if action in ("visibility", "move", "correct"):  # what changes who sees a fact, or what it says
+        _screen_widened(conn, owner_id, db.facts(conn, ids=[fact_id], layers=db.LAYERS, statuses=db.STATUSES), config)
     engine.drop_if_empty(unit)
     return unit.id
 
 
-def set_page_default(conn: sqlite3.Connection, entity_id: int, value: str) -> int:
+def _page_id(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 < value < 2**63:
+        raise engine.Refused("no_such_page")
+    return value
+
+
+def _screen_widened(conn: sqlite3.Connection, owner_id: int, facts: list[dict[str, Any]], config: Any) -> None:
+    """Refuse (rolling the whole change back) if any of `facts` now reaches past where it was said and looks like a
+    password, PIN, code or key. Every widening goes through here: a fact's own setting, a page's default, a move onto
+    a wider page, and a reworded fact that is already wider."""
+    for fact in facts:
+        if vis.wider(vis.ceiling(fact, str(owner_id)), db.audience(fact, str(owner_id))) \
+                and screen.looks_secret(fact["text"], config):
+            raise engine.Refused("looks_secret")
+
+
+def set_page_default(conn: sqlite3.Connection, owner_id: int, entity_id: int, value: str, config: Any = None) -> int:
+    """The page's default: who can see each of its facts that has no setting of its own, the ones there now too."""
     entity = db.entity_row(conn, entity_id)
     if entity is None:
         raise engine.Refused("no_such_page")
@@ -236,8 +251,27 @@ def set_page_default(conn: sqlite3.Connection, entity_id: int, value: str) -> in
         raise engine.Refused("bad_visibility")
     unit = engine.open_unit(conn, "owner", "Changed who can see a page")
     unit.set_default_visibility(entity_id, value, reason="You changed the page's default")
+    _screen_widened(conn, owner_id, db.facts(conn, entity_ids=[entity_id], layers=db.LAYERS, statuses=db.STATUSES),
+                    config)
     engine.drop_if_empty(unit)
     return unit.id
+
+
+def undo(conn: sqlite3.Connection, unit_id: int, partial: bool = False) -> int:
+    """Undo one change unit. An undo itself is not undone again (Recent changes offers no Undo for it either)."""
+    row = conn.execute("SELECT actor FROM memory_change_units WHERE id = ?", (unit_id,)).fetchone()
+    if row is not None and row[0] == "undo":
+        raise engine.Refused("nothing_to_undo")
+    return engine.undo_unit(conn, unit_id, partial=partial)
+
+
+def keep_in_mind(conn: sqlite3.Connection, event_id: int) -> int:
+    """Keep in mind is for Dom's own overnight moves; a move you made is undone from Recent changes."""
+    row = conn.execute("SELECT u.actor FROM memory_events e JOIN memory_change_units u ON u.id = e.unit_id "
+                       "WHERE e.id = ?", (event_id,)).fetchone()
+    if row is None or row[0] != "auto_demote":
+        raise engine.Refused("not_a_demotion")
+    return engine.undo_demotion(conn, event_id)
 
 
 # ---- the Inbox --------------------------------------------------------------------------------------------------

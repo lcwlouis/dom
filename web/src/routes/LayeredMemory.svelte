@@ -91,7 +91,10 @@
     <div class="grid gap-10">
       <DomLifeView data={life} onchanged={load} />
       <section aria-labelledby="dom-world">
-        <h2 id="dom-world" class="mb-4 text-xl font-semibold">His world</h2>
+        <div class="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+          <h2 id="dom-world" class="text-xl font-semibold">His world</h2>
+          <a href="/app/memory?talk=world&from=world" class="text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline">Talk to Dom about his world</a>
+        </div>
         <World {destination} {tab} embedded />
       </section>
     </div>
