@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -38,6 +39,7 @@ MAX_REASON = 300
 AUTO_SEND_MAX_LEAK = 0.5  # a Jev leak score under this is "nothing private": a message may skip its card
 OWNER_BUSY_RETRY = timedelta(seconds=2)  # how soon the worker tries again to show a preview while the owner's turn runs
 UNDO_BUTTON = "undo:cancel:{}"  # callback data of the Cancel button on a pending send's preview
+UNSEND_BUTTON = "undo:unsend:{}"  # and of the Unsend button it becomes once the send went out
 PREVIEW_OUTCOMES = {"sent": "✅ Sent", "awaiting_approval": "Waiting for your OK", "dropped": "Not sent"}
 RELAY_USAGE = (
     "Say /relay <group> <text>, for example /relay Book club lunch is at 2. /relay is for groups only: Dom drafts "
@@ -205,7 +207,7 @@ class CrossChat:
     async def message_chat(
         self, source: int, chat: object, text: object, reason: object, *,
         voice: bool = False, video_note: bool = False, scene: str = "", undo: bool = False, held: bool = False,
-        owner_texts: tuple[str, ...] | None = None, sent_as_asked: set[int] | None = None,
+        owner_texts: tuple[str, ...] | None = None, sent_as_asked: set[int] | None = None, ask: object = None,
     ) -> str:
         """File a message Dom drafted for another chat. It waits for the owner's Approve on a card, unless `undo` (a
         draft made while answering the owner in his DM) and `cross_chat_auto_send` let it go out by itself after the
@@ -213,7 +215,8 @@ class CrossChat:
         content, which may have asked for this message) means the card, whatever `undo` says, with one exception: the
         owner's own messages in this turn (`owner_texts`, given only for a turn answering them in their DM) asked for a
         send to this very chat (dom.asked_send). Then it goes the way an unheld draft would, undo window and checks
-        included, once per chat per turn (`sent_as_asked`, shared by the turn's compositions)."""
+        included, once per chat per turn (`sent_as_asked`, shared by the turn's compositions). `ask` (the id of an ask
+        the owner's message answers, dom.answers) links it to that ask, which closes once it is sent."""
         if source != self.app.owner_id:
             raise ValueError("Only the owner can publish messages to other chats.")
         if voice and video_note:
@@ -223,6 +226,7 @@ class CrossChat:
         if video_note and len(text) > 200:
             raise ValueError("Write a video note script of up to 200 characters.")
         target, title = await self.resolve_chat(chat)
+        mind_id = await self._answer_for(ask, target) if ask is not None else None
         config = self.app.config
         asked = None
         if (
@@ -231,10 +235,14 @@ class CrossChat:
         ):
             asked = await asked_send.owner_asked(self.dispatch, source, target, owner_texts)
         may_send = undo and config.cross_chat_auto_send and (not held or asked is not None)
+        if mind_id is not None and (await self.store.ping_shared(mind_id) or await self._source_digest(mind_id) is None):
+            # His ping told him of other chats' asks too, or Dom has no copy of the message it answers to check again
+            # at the send: he sees exactly what goes, on a card.
+            may_send = False
         undo_seconds = config.cross_chat_undo_seconds if may_send else None
         if await self._file(
             source, target, title, text, reason, scene=clean_scene, voice=voice, video_note=video_note,
-            undo_seconds=undo_seconds, held=held, asked=asked,
+            undo_seconds=undo_seconds, held=held, asked=asked, mind_id=mind_id,
         ):
             if asked is not None:
                 sent_as_asked.add(target)
@@ -244,10 +252,43 @@ class CrossChat:
             )
         return HELD_RESULT if held else "Waiting for the owner's OK on a card; it goes out once approved."
 
+    async def _source_digest(self, mind_id: int) -> str | None:
+        """A digest of the message an ask rests on, as it reads now (None when Dom has no copy of it)."""
+        item = await self.store.mind_item(mind_id)
+        message = await self.store.get_message(item["source_chat_id"], item["source_msg_id"]) if item else None
+        return hashlib.sha256(message.text.encode()).hexdigest() if message is not None else None
+
+    async def _answer_still_due(self, mind_id: int, body: dict) -> None:
+        """At the send, an answer's ask must still wait on the owner: not closed (he answered there himself), not
+        expired, and the message it rests on neither deleted nor changed since the answer was drafted."""
+        item = await self.store.mind_item(mind_id)
+        if item is None or item["state"] not in ("open", "acting", "waiting"):
+            raise DeliveryRefused("the ask was closed")
+        if datetime.fromisoformat(item["expires_at"]) <= self.now():
+            raise DeliveryRefused("the ask expired")
+        if "source_digest" in body and await self._source_digest(mind_id) != body["source_digest"]:
+            raise DeliveryRefused("the message it answers was changed or deleted")
+
+    async def _answer_for(self, ask: object, target: int) -> int:
+        """The ask a message passes the owner's answer to: one he was told about, still open, from the chat it goes to."""
+        number = str(ask).strip().removeprefix("#")
+        if type(ask) is bool or not number.isdigit():
+            raise ValueError("Give the ask's number.")
+        item = await self.store.mind_item(int(number))
+        if item is None or item["kind"] != "ask" or item["shadow"]:
+            raise ValueError("There is no such ask. Send it without one.")
+        if item["source_chat_id"] != target:
+            raise ValueError(f'That ask came from "{item["source_title"]}"; its answer goes there.')
+        if item["state"] == "done":
+            raise ValueError("That ask is closed already: the owner answered there, or you passed his answer on.")
+        if item["state"] == "dropped" or datetime.fromisoformat(item["expires_at"]) <= self.now():
+            raise ValueError("That ask has expired. Send it without one if the owner still wants it sent.")
+        return item["id"]
+
     async def _file(
         self, source: int, target: int, title: str, text: str, reason: str, *,
         scene: str = "", voice: bool = False, video_note: bool = False, relay: bool = False, undo_seconds: int | None = None,
-        held: bool = False, asked: asked_send.Asked | None = None,
+        held: bool = False, asked: asked_send.Asked | None = None, mind_id: int | None = None,
     ) -> bool:
         """Run the private-text and leak checks and file the message. `relay` (the owner's own /relay) sends it at once
         without a card and `undo_seconds` sends it by itself after that long unless the owner cancels; both need a
@@ -277,6 +318,8 @@ class CrossChat:
         }
         if score is None and (target < 0 or auto):
             body["leak_unavailable"] = True  # a score was wanted and could not be had (not "a private chat is never scored")
+        if mind_id is not None and (digest := await self._source_digest(mind_id)) is not None:
+            body["source_digest"] = digest  # the send checks the message it answers is still there, unchanged
         if held:
             body["outside_content"] = True  # the card says why it asks
             if asked is not None and not cleared:
@@ -292,6 +335,7 @@ class CrossChat:
             body["asked_by_owner"] = {"name": asked.name, "probability": round(asked.probability, 3)}
         await self.store.create_cross_chat_card(
             body, at.isoformat(), self.day_start(at), auto_approved=relay or undo is not None, undo_seconds=undo,
+            mind_id=mind_id,
         )
         self._wake.set()
         return undo is not None
@@ -604,7 +648,10 @@ class CrossChat:
         """Turn the Cancel button of every preview whose send is over into its outcome, so none is tapped too late."""
         for row in await self.store.finished_cross_chat_previews():
             label = "Cancelled" if row["drop_reason"] == "cancelled" else PREVIEW_OUTCOMES.get(row["status"], "Handled")
-            markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label, callback_data="noop")]])
+            buttons = [InlineKeyboardButton(text=label, callback_data="noop")]
+            if row["status"] == "sent" and row["sent_msg_id"] is not None:
+                buttons.append(InlineKeyboardButton(text="Unsend", callback_data=UNSEND_BUTTON.format(row["id"])))
+            markup = InlineKeyboardMarkup(inline_keyboard=[buttons])
             try:
                 await executor.retry_telegram(
                     lambda mid=row["preview_msg_id"]: self.app.bot.edit_message_reply_markup(
@@ -629,6 +676,48 @@ class CrossChat:
             "sending": "Too late: it is going out now.",
             "card": "It was not sent by itself; it waits for your OK on a card.",
         }.get(outcome, "Already handled.")
+
+    async def unsend(self, item_id: int, preview_msg_id: int | None = None) -> str:
+        """The owner's Unsend on a message Dom sent to another chat (Telegram or dashboard): delete it there, once, while
+        Telegram still allows it (48 hours), and hide it from Dom's own window. Answers in words."""
+        at = self.now()
+        outcome, row = await self.store.claim_unsend(item_id, at)
+        if row is None:
+            return {
+                "unsent before": "Already unsent.",
+                "too old": "Too late: Telegram only lets me delete a message for 48 hours.",
+                "not sent": "It wasn't sent, so there's nothing to unsend.",
+            }.get(outcome, "Already handled.")
+        target, message_id = row["target_chat_id"], row["sent_msg_id"]
+        deleted = False
+        try:
+            await executor.retry_telegram(
+                lambda: self.app.bot.delete_message(chat_id=target, message_id=message_id), sleep=self.app.sleep,
+            )
+            deleted = True
+        except TelegramBadRequest as error:
+            deleted = "not found" in str(error).lower()  # someone already deleted it
+            if not deleted:
+                log.info("could not unsend cross-chat message %s: %s", item_id, error)
+        except Exception:
+            log.exception("could not unsend cross-chat message %s", item_id)
+        await self.store.finish_unsend(item_id, self.now(), deleted=deleted)
+        if not deleted:
+            return "Telegram wouldn't let me delete it."
+        await self.store.record_message_delete(str(target), [message_id])
+        if preview_msg_id is not None:
+            markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Unsent", callback_data="noop")]])
+            try:
+                await executor.retry_telegram(
+                    lambda: self.app.bot.edit_message_reply_markup(
+                        chat_id=self.app.owner_id, message_id=preview_msg_id, reply_markup=markup,
+                    ),
+                    sleep=self.app.sleep,
+                )
+            except TelegramAPIError:
+                log.info("could not mark the preview of cross-chat message %s unsent", item_id)
+        title = row["target_title"] or "the chat"
+        return f'Unsent. It is gone from "{title}", though people may have read it.'
 
     async def _send_card(self, item_id: int) -> None:
         async with self.dispatch.chat_slot(self.app.owner_id):
@@ -667,6 +756,8 @@ class CrossChat:
                         raise DeliveryRefused("expired")
                     if not await self.store.is_chat_approved(target):
                         raise DeliveryRefused("chat gone")
+                    if row["kind"] == "message" and row.get("mind_id") is not None:
+                        await self._answer_still_due(row["mind_id"], body)
 
                 try:
                     silent = row["kind"] != "message" and self.dispatch.presence._sleep_end(at, self.dispatch._habits()) is not None
@@ -684,8 +775,15 @@ class CrossChat:
                         async def on_media_sent(msg_id: int) -> None:
                             sent.append(msg_id)
 
-                        async def still_wanted() -> bool:
-                            return not self.expired(row) and await self.store.is_chat_approved(target)
+                        refused: list[str] = []
+
+                        async def still_wanted() -> bool:  # asked at every check up to the send, retries included
+                            try:
+                                await authorize_message()
+                            except DeliveryRefused as error:
+                                refused.append(str(error))
+                                return False
+                            return True
 
                         if body.get("video_note"):
                             actions = Actions(
@@ -698,6 +796,8 @@ class CrossChat:
                             self.app, target, scope, None, None,
                             actions, on_media_sent, still_wanted=still_wanted,
                         )
+                        if not sent and refused:
+                            raise DeliveryRefused(refused[-1])
                     else:
                         sent = await executor.perform(
                             self.app.bot, self.store, target, None, Actions(bubbles=[Bubble(text=row["text"])]),
@@ -713,7 +813,7 @@ class CrossChat:
                     await self.store.change_cross_chat(
                         item_id, "sending", "dropped", self.now().isoformat(), reason=str(error),
                     )
-                    settle = str(error) == "expired"
+                    settle = str(error) == "expired" or row.get("mind_id") is not None
                 except Exception as error:
                     gone = isinstance(error, TelegramForbiddenError) or (
                         isinstance(error, TelegramBadRequest) and CHAT_GONE.search(str(error)) is not None

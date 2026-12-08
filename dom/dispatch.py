@@ -23,7 +23,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, Teleg
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from pydantic import ValidationError
 
-from dom import asked_send, guard, intent, news, notice, preferred_name, projects, salvage, turn_log, workspace
+from dom import answers, asked_send, guard, intent, news, notice, preferred_name, projects, salvage, turn_log, workspace
 from dom.secrets import redact_secrets
 from dom import window as chat_window
 from dom.actions import MAX_BUBBLES, SEEN, Actions, Bubble, SendFile, asks_for_media
@@ -2939,6 +2939,15 @@ class Dispatcher:
                 note += f"\n{elsewhere}"
             if across := await self.mind.block_for(chat_id, scope, self.now()):
                 note += f"\n{across}"
+            if scope == "owner_dm" and answers_unread:
+                own = [item for item in unread if item.authored]
+                try:
+                    if asks := await answers.answered(
+                        self, [item.text for item in own], [item.msg_id for item in own], self.now(),
+                    ):
+                        note += f"\n{answers.note(asks)}"
+                except Exception:
+                    log.exception("could not check whether the owner answered an ask")
         attachments, media_notes = [], {}
         if not scheduled_job:
             try:

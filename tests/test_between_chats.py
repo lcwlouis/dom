@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import types
 from datetime import timedelta
 
 import pytest
@@ -630,3 +631,348 @@ async def test_shadow_writes_the_ping_it_would_have_sent_and_sends_todays_line(m
     assert sent[2].startswith('👋 Fran is asking for you in "The Group"')
     [item] = items(app)
     assert item["why"] == f'mentioned the owner; would have said: "{VOICE}"'
+
+
+# ---- 1d: the answer goes back ------------------------------------------------------------------------------------
+
+from test_cross_chat_undo import DELAY, client, draft, previews, tap, use_jev  # noqa: E402,F401
+from test_owner_controls import buttons  # noqa: E402
+from test_web_auth import POST_HEADERS  # noqa: E402
+
+
+class AnswerJev:
+    """Clears every leak check; answers the owner-answer question with `choice`."""
+
+    def __init__(self, choice=None, confidence=0.9):
+        self.choice, self.confidence, self.calls = choice, confidence, []
+
+    async def decide(self, state, questions):
+        self.calls.append((state, questions))
+        answers = {"leak": {"type": "score", "score": 0.05}}
+        if self.choice is not None:
+            answers["answers"] = {"type": "choice", "choice": self.choice, "confidence": self.confidence}
+        return {name: answers.get(name) for name in questions}
+
+
+async def pinged(app, chat=GROUP, sender=FRIEND, msg_id=5):
+    """Someone in a group asks for the owner and the ping reaches him (as its fixed line: no voice is scripted)."""
+    await approve_chat(app, chat, "The Group" if chat == GROUP else "Book Club")
+    await mention(app, msg_id, chat=chat, sender=sender)
+    await flush(app)
+    rows = [row for row in await app.store.cross_chat_items() if row["kind"] == "alert" and row["source_chat_id"] == chat]
+    assert rows[0]["status"] == "sent"
+    return rows[0]
+
+
+async def owner_says(app, text, msg_id, reply_to=None):
+    await app.store.set_chat_auth_status(OWNER, "approved")
+    await app.dispatch.presence.go_online(OWNER, parse_habits(""))
+    reply = tg(chat_id=OWNER, sender=OWNER, msg_id=reply_to, text="the ping", chat_type="private") if reply_to else None
+    message = tg(chat_id=OWNER, sender=OWNER, msg_id=msg_id, text=text, chat_type="private", reply_to=reply)
+    await handle_message(app, message.model_copy(update={
+        "date": app.dispatch.now(), "from_user": User(id=OWNER, is_bot=False, first_name="Captain", username="captain"),
+    }))
+    await drain_dispatch(app.dispatch)
+    return json.dumps(turn_requests(app)[-1]["messages"])
+
+
+def ask_id(app, chat):
+    return [item["id"] for item in items(app) if item["source_chat_id"] == chat][-1]
+
+
+async def test_a_reply_to_the_ping_answers_that_ask_and_its_answer_closes_it(make_app):
+    app = make_app()
+    await setup(app)
+    app.dispatch.jev = AnswerJev()
+    first = await pinged(app)
+    app.dispatch.now.advance(minutes=5)
+    second = await pinged(app, chat=GROUP - 1, sender=FRIEND + 1)
+    assert first["sent_msg_id"] != second["sent_msg_id"]
+    book_club = ask_id(app, GROUP - 1)
+
+    note = await owner_says(app, "yes, 8ish", msg_id=40, reply_to=second["sent_msg_id"])
+    assert "<answering_ask>" in note and f"#{book_club}:" in note and f"#{ask_id(app, GROUP)}:" not in note.split("<answering_ask>")[1]
+
+    wrong = await draft(app, chat=str(GROUP), text="he says yes, around 8", ask=book_club)
+    assert wrong.startswith("error:") and "That ask came from" in wrong
+    sent = await draft(app, chat=str(GROUP - 1), text="he says yes, around 8", ask=book_club)
+    assert "sent yet" in sent
+    again = await draft(app, chat=str(GROUP - 1), text="yes 8", ask=book_club)
+    assert again.startswith("error:") and "already passed" in again
+    await process_ready(app)
+    app.dispatch.now.advance(seconds=DELAY)
+    await process_ready(app)
+    assert [call[2] for call in app.bot.of("send", GROUP - 1)] == ["he says yes, around 8"]
+
+    item = [item for item in items(app) if item["id"] == book_club][0]
+    assert item["state"] == "done" and "passed on the owner's answer" in item["why"]
+    block = await app.dispatch.mind.block_for(GROUP - 1, "group", app.dispatch.now())
+    assert "asked for the owner. You passed his answer on." in block
+    closed = await draft(app, chat=str(GROUP - 1), text="see you", ask=book_club)
+    assert closed.startswith("error:") and "closed already" in closed
+
+
+async def test_an_unrelated_owner_message_names_no_ask(make_app):
+    app = make_app()
+    await setup(app)
+    jev = app.dispatch.jev = AnswerJev("none", 0.95)
+    await pinged(app)
+    note = await owner_says(app, "what's the weather tomorrow?", msg_id=40)
+    assert "<answering_ask>" not in note
+    [(state, questions)] = [call for call in jev.calls if "answers" in call[1]]
+    assert "weather tomorrow" in state and "<asks>" in state
+    assert app.bot.of("send", GROUP) == []  # nothing goes back by itself
+    jev.choice, jev.confidence = str(ask_id(app, GROUP)), 0.6  # an unsure yes is no
+    assert "<answering_ask>" not in await owner_says(app, "maybe", msg_id=41)
+    jev.choice, jev.confidence = [ask_id(app, GROUP)], 0.99  # a malformed answer is no answer
+    assert "<answering_ask>" not in await owner_says(app, "sure", msg_id=42)
+
+
+async def test_jev_finds_the_answer_without_a_reply(make_app):
+    app = make_app()
+    await setup(app)
+    await pinged(app)
+    jev = app.dispatch.jev = AnswerJev()
+    jev.choice = str(ask_id(app, GROUP))
+    note = await owner_says(app, "tell them I'll be there at 8", msg_id=40)
+    assert f"#{ask_id(app, GROUP)}:" in note and "<answering_ask>" in note
+    state = [call for call in jev.calls if "answers" in call[1]][0][0]
+    assert "tell them I'll be there at 8" in state and "is asking for you" in state  # the owner's words and the ping
+
+
+async def test_in_shadow_an_answer_is_only_logged(make_app):
+    app = make_app()
+    await setup(app, "shadow")
+    await pinged(app)
+    [ping] = app.bot.of("send", OWNER)
+    [row] = await app.store.cross_chat_items()
+    note = await owner_says(app, "yes", msg_id=40, reply_to=row["sent_msg_id"])
+    assert "<answering_ask>" not in note
+    assert items(app)[0]["why"].endswith("the owner replied to the ping: would have passed it on")
+    refused = await draft(app, chat="The Group", text="yes", ask=items(app)[0]["id"])
+    assert refused.startswith("error:") and "no such ask" in refused
+
+
+async def test_unsend_deletes_the_message_once_and_hides_it(make_app, client):
+    app = make_app()
+    await approve_chat(app, GROUP, "Book club")
+    use_jev(app, client, 0.1)
+    await draft(app)
+    await process_ready(app)
+    app.dispatch.now.advance(seconds=DELAY)
+    await process_ready(app)
+    [(_, _, text, _)] = app.bot.of("send", GROUP)
+    [item] = await app.store.cross_chat_items()
+    [(_, _, _, markup)] = app.bot.of("markup", OWNER)
+    assert buttons(markup) == [[("✅ Sent", "noop"), ("Unsend", f"undo:unsend:{item['id']}")]]
+
+    assert (await tap(app, f"undo:unsend:{item['id']}")).startswith('Unsent. It is gone from "Book club"')
+    assert app.bot.of("delete", GROUP) == [("delete", GROUP, item["sent_msg_id"])]
+    assert all(m.text != text for m in await app.store.get_recent_chat_window(GROUP, 10))  # gone from his window too
+    assert buttons(app.bot.of("markup", OWNER)[-1][3]) == [[("Unsent", "noop")]]
+    assert any("Unsent the message to" in m.text for m in await app.store.get_recent_chat_window(OWNER, 10))
+    assert await tap(app, f"undo:unsend:{item['id']}") == "Already unsent."
+    assert len(app.bot.of("delete")) == 1
+
+
+async def test_unsend_is_refused_after_48_hours_and_when_telegram_says_no(make_app, client):
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import DeleteMessage
+
+    app = make_app()
+    await approve_chat(app, GROUP, "Book club")
+    use_jev(app, client, 0.1)
+    await draft(app)
+    await process_ready(app)
+    app.dispatch.now.advance(seconds=DELAY)
+    await process_ready(app)
+    [item] = await app.store.cross_chat_items()
+    app.bot.delete_error = TelegramBadRequest(
+        method=DeleteMessage(chat_id=GROUP, message_id=1), message="Bad Request: message can't be deleted",
+    )
+    assert await app.dispatch.cross_chat.unsend(item["id"]) == "Telegram wouldn't let me delete it."
+    app.bot.delete_error = None
+    app.dispatch.now.advance(hours=48)
+    assert (await app.dispatch.cross_chat.unsend(item["id"])).startswith("Too late")
+    assert len(app.bot.of("delete")) == 1
+
+
+async def test_the_log_offers_unsend_for_a_passed_on_answer(make_app, browser):
+    app = make_app()
+    await setup(app)
+    app.dispatch.jev = AnswerJev()
+    await pinged(app)
+    await draft(app, chat="The Group", text="he says yes", ask=ask_id(app, GROUP))
+    await process_ready(app)
+    app.dispatch.now.advance(seconds=DELAY)
+    await process_ready(app)
+    async with browser(app) as web:
+        [row] = (await web.get("/api/between-chats")).json()["items"]
+        assert row["state_label"] == "Passed your answer on"
+        [answer] = [d for d in row["deliveries"] if d["kind"] == "message"]
+        assert answer["may_unsend"] and answer["to"] == "The Group"
+        done = (await web.post("/api/between-chats/unsend", json={"id": answer["id"]}, headers=POST_HEADERS)).json()
+    assert done["ok"] and done["items"][0]["state_label"] == "Your answer was unsent"
+    assert "passed his answer on" not in await app.dispatch.mind.block_for(GROUP, "group", app.dispatch.now())
+
+
+async def test_a_cancelled_answer_may_be_tried_again(make_app):
+    app = make_app()
+    await setup(app)
+    app.dispatch.jev = AnswerJev()
+    await pinged(app)
+    ask = ask_id(app, GROUP)
+    await draft(app, chat=str(GROUP), text="he says yes", ask=ask)
+    await process_ready(app)
+    [answer] = [row for row in await app.store.cross_chat_items() if row["kind"] == "message"]
+    assert await tap(app, f"undo:cancel:{answer['id']}") == "Cancelled. Nothing was sent."
+    assert items(app)[0]["state"] == "waiting"  # a send that did not go leaves the ask waiting
+    assert "sent yet" in await draft(app, chat=str(GROUP), text="he says yes, at 8", ask=ask)
+
+
+MIXED = "Fran wants to borrow 500 for rent, and the group is asking if you're coming tonight."
+
+
+class NoticeJev(Jev):
+    """Jev that notices asks (`for_owner`) and answers the owner-answer question with `choice`."""
+
+    def __init__(self, choice=None):
+        super().__init__("asking", 0.9)
+        self.choice, self.quiet = choice, True
+
+    async def decide(self, state, questions):
+        answers = await super().decide(state, questions)
+        if not self.quiet:  # past the asks: the owner's own turn runs
+            answers["action"] = None
+        if "answers" in questions:
+            answers["answers"] = None if self.choice is None else {"type": "choice", "choice": self.choice, "confidence": 0.9}
+        if "leak" in questions:
+            answers["leak"] = {"type": "score", "score": 0.05}
+        return answers
+
+
+async def mixed_ping(app, jev):
+    """A friend's DM ask and a group mention, gathered into one ping in Dom's words."""
+    await setup(app)
+    await with_jev(app, jev, online=(GROUP, FRIEND))
+    await handle_message(app, tg(chat_id=FRIEND, sender=FRIEND, msg_id=3, text="can he lend me 500 for rent?").model_copy(
+        update={"date": app.dispatch.now()},
+    ))
+    await drain_dispatch(app.dispatch)
+    message = tg(chat_id=GROUP, sender=FRIEND + 1, msg_id=5, text=f"{HANDLE} are you coming tonight?", chat_type="supergroup",
+                 entities=[MessageEntity(type="mention", offset=0, length=len(HANDLE))])
+    await handle_message(app, message.model_copy(update={"date": app.dispatch.now()}))
+    await drain_dispatch(app.dispatch)
+    await process_ready(app)
+    app.dispatch.now.advance(seconds=pings.GATHER.total_seconds())
+    await process_ready(app)
+    [ping] = app.bot.of("send", OWNER)
+    assert ping[2] == MIXED
+    rows = await app.store.cross_chat_items()
+    assert len({row["sent_msg_id"] for row in rows}) == 1
+    jev.quiet = False
+    return rows[0]["sent_msg_id"]
+
+
+async def test_a_reply_to_a_ping_about_two_chats_answers_one_and_each_ask_keeps_its_own_words(make_app):
+    app = make_app(contents=[MIXED])
+    jev = NoticeJev()
+    sent_msg_id = await mixed_ping(app, jev)
+    group_ask, friend_ask = ask_id(app, GROUP), ask_id(app, FRIEND)
+    jev.choice = str(group_ask)
+    note = await owner_says(app, "yes, around 8", msg_id=40, reply_to=sent_msg_id)
+    answering = note.split("<answering_ask>")[1].split("</answering_ask>")[0]
+    assert f"#{group_ask}:" in answering and f"#{friend_ask}:" not in answering
+    assert "borrow" not in answering and "rent" not in answering  # the other chat's ask stays out of this one
+    [(state, questions)] = [call for call in jev.calls if "answers" in call[1]]
+    assert MIXED not in state and set(questions["answers"]["criteria"]) == {"none", str(group_ask), str(friend_ask)}
+    assert "for rent" not in note and "borrow" not in note  # the turn that may answer the group never reads the friend's ask
+
+    jev.choice = "none"  # Jev can't tell which ask the reply answers: none
+    assert "<answering_ask>" not in await owner_says(app, "sure", msg_id=41, reply_to=sent_msg_id)
+
+
+async def test_an_answer_to_a_ping_shared_with_another_chat_waits_for_a_card(make_app):
+    app = make_app(contents=[MIXED])
+    jev = NoticeJev()
+    await mixed_ping(app, jev)
+    card = await draft(app, chat=str(GROUP), text="he says yes, around 8", ask=ask_id(app, GROUP))
+    assert card == "Waiting for the owner's OK on a card; it goes out once approved."
+    await process_ready(app)
+    [shown] = [call for call in app.bot.of("send", OWNER) if "he says yes" in call[2]]
+    assert "for rent" not in shown[2] and "borrow" not in shown[2]
+
+
+@pytest.mark.parametrize("change", ["owner_spoke", "deleted", "edited"])
+async def test_a_queued_answer_is_dropped_when_its_ask_changes_before_it_goes(make_app, change):
+    app = make_app()
+    await setup(app)
+    app.dispatch.jev = AnswerJev()
+    await pinged(app)
+    await draft(app, chat=str(GROUP), text="he says yes", ask=ask_id(app, GROUP))
+    await process_ready(app)
+    if change == "owner_spoke":
+        await app.dispatch.mind.owner_spoke(GROUP, app.dispatch.now())
+    elif change == "deleted":
+        await app.store.record_message_delete(str(GROUP), [5])
+    else:
+        await app.store.record_message_edit(str(GROUP), 5, f"{HANDLE} never mind, sorted")
+    app.dispatch.now.advance(seconds=DELAY)
+    await process_ready(app)
+    assert app.bot.of("send", GROUP) == []
+    [answer] = [row for row in await app.store.cross_chat_items() if row["kind"] == "message"]
+    assert answer["status"] == "dropped"
+
+
+async def test_an_answer_to_a_message_dom_has_no_copy_of_waits_for_a_card(make_app):
+    app = make_app()
+    await setup(app)
+    app.dispatch.jev = AnswerJev()
+    await pinged(app)
+    await app.store.record_message_delete(str(GROUP), [5])  # gone before the answer is drafted: nothing to check it by
+    card = await draft(app, chat=str(GROUP), text="he says yes", ask=ask_id(app, GROUP))
+    assert card == "Waiting for the owner's OK on a card; it goes out once approved."
+
+
+async def test_a_voice_answer_is_checked_again_right_before_it_is_sent(make_app):
+    app = make_app()
+    await setup(app)
+    app.dispatch.jev = AnswerJev()
+    await pinged(app)
+    app.config = app.config.model_copy(update={
+        "studio": app.config.studio.model_copy(update={"enabled": True, "voice": True, "base_url": "http://127.0.0.1:8080"}),
+    })
+    sent_voices = []
+
+    class FakeStudio:
+        ready = True
+
+        async def probe_early(self):
+            pass
+
+        def model_for(self, worker):
+            return "fake-tts"
+
+        async def voice(self, text):  # while it is being made, the owner answers in the group himself
+            await app.dispatch.mind.owner_spoke(GROUP, app.dispatch.now())
+            return b"OggS-fake-voice-bytes"
+
+    async def fake_send_voice(chat_id, voice, **kwargs):
+        sent_voices.append(chat_id)
+        return types.SimpleNamespace(message_id=777)
+
+    async def fake_chat_action(chat_id, action, **kwargs):
+        return True
+
+    app.studio, app.bot.send_voice, app.bot.send_chat_action = FakeStudio(), fake_send_voice, fake_chat_action
+    await draft(app, chat=str(GROUP), text="he says yes", ask=ask_id(app, GROUP), voice=True)
+    await process_ready(app)
+    app.dispatch.now.advance(seconds=DELAY)
+    await process_ready(app)
+    [pending] = await app.proposals.pending() or [None]
+    if pending is not None:  # a voice answer may need its card: approve it
+        await app.proposals.decide(pending["id"], True)
+        await process_ready(app)
+    assert sent_voices == []
+    [answer] = [row for row in await app.store.cross_chat_items() if row["kind"] == "message"]
+    assert (answer["status"], answer["drop_reason"]) == ("dropped", "the ask was closed")

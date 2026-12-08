@@ -624,7 +624,16 @@ export type BetweenItem = {
   shadow: boolean;
   at: string;
   updated_at: string;
-  deliveries: { kind: string; status: string; drop_reason: string | null; at: string }[];
+  deliveries: {
+    id: number;
+    kind: string;
+    status: string;
+    drop_reason: string | null;
+    at: string;
+    to: string;
+    unsent_at: string | null;
+    may_unsend: boolean;
+  }[];
 };
 export type BetweenChatsData = { pings: "off" | "shadow" | "on"; items: BetweenItem[] };
 export type JobRunState =

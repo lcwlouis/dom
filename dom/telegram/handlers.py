@@ -1459,6 +1459,8 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
         item_id = _item_id(raw_id)
         if subaction == "cancel" and item_id is not None:
             await _toast(app, query, await app.dispatch.cross_chat.cancel_send(item_id))
+        elif subaction == "unsend" and item_id is not None:
+            await _toast(app, query, await app.dispatch.cross_chat.unsend(item_id, query.message.message_id))
         return
     if action == "desktop":
         if (
