@@ -26,6 +26,7 @@ dom-wa = "dom.whatsapp.cli:main"
 
 [dependency-groups]
 dev = [
+    "anthropic>=2.18.0",
     "pytest",
     "pytest-asyncio",
 ]
