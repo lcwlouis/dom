@@ -243,8 +243,8 @@ def style_request(notes: list[str]) -> str:
     The rewording keeps what the first answer said: tools are withheld, so a promise it added would be dropped, and the
     paid rewording with it."""
     return (
-        " ".join(n[0].upper() + n[1:] for n in notes) + " Keep everything your first answer said and change only its "
-        "length or wording; add nothing about what you did or will do. Do not call tools. Answer again with ONLY the "
+        " ".join(n[0].upper() + n[1:] for n in notes) + " Keep what your first answer said, its facts and its point, "
+        "and change only its length or wording; add no new claim about what you did or will do. Do not call tools. Answer again with ONLY the "
         "JSON object described in the instructions, and nothing else."
     )
 

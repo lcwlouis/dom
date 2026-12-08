@@ -6,7 +6,11 @@ from dom.agent import run_turn, style_request
 from dom.style import REPEAT_REQUEST
 from test_agent import LONG, SHORT, Script, ctx_for, env, make_client, reply, turn_style  # noqa: F401  (env is a fixture)
 
-KEEP = "Keep everything your first answer said and change only its length or wording; add nothing about what you did or will do."
+KEEP = (
+    "Keep what your first answer said, its facts and its point, and change only its length or wording; "
+    "add no new claim about what you did or will do."
+)
+TAIL = "Do not call tools. Answer again with ONLY the JSON object described in the instructions, and nothing else."
 LENGTH_NOTE = "messages here run about 6 words; yours is 40. Say it in about that, one message, unless they asked for the detail."
 
 
@@ -19,8 +23,12 @@ def test_the_request_says_to_keep_what_was_said_and_add_no_promise():
         assert text.endswith("Answer again with ONLY the JSON object described in the instructions, and nothing else.")
 
 
-def test_the_request_still_never_names_the_worn_bit():
-    assert "hands" not in style_request([REPEAT_REQUEST]) and "bit" in style_request([REPEAT_REQUEST])
+def test_the_request_is_the_notes_the_sentence_and_the_fixed_tail_and_nothing_else():
+    # The worn bit is never named: the request is built from the notes alone.
+    assert style_request([REPEAT_REQUEST]) == f"{REPEAT_REQUEST[0].upper() + REPEAT_REQUEST[1:]} {KEEP} {TAIL}"
+    assert style_request([LENGTH_NOTE, REPEAT_REQUEST]) == (
+        f"{LENGTH_NOTE[0].upper() + LENGTH_NOTE[1:]} {REPEAT_REQUEST[0].upper() + REPEAT_REQUEST[1:]} {KEEP} {TAIL}"
+    )
 
 
 async def test_the_rewording_round_sends_the_sentence(env):

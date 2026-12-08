@@ -1,1 +1,1 @@
-- **Rewordings keep what was said.** When Dom is asked to shorten a long reply or say a worn bit a new way, he is now told to keep everything the first answer said and add no new promise, so fewer paid rewordings get thrown away.
+- **Rewordings keep what was said.** When Dom is asked to shorten a long reply or say a worn bit a new way, he is now told to keep its facts and its point and add no new claim about what he did or will do, so fewer paid rewordings get thrown away.
