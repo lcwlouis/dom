@@ -8,7 +8,7 @@ import pytest
 
 from dom.attention import FACT_INSTRUCTION, Attention, filter_fact
 from dom.dispatch import Dispatcher
-from dom.mind import HAPPENING_LIFETIME, OWNER_LINES, Mind, may_hear
+from dom.mind import CHAT_LINES, HAPPENING_LIFETIME, OWNER_LINES, Mind, may_hear
 from dom.presence import parse_habits
 from dom.store import Store
 from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, migrate_database
@@ -62,13 +62,13 @@ async def test_elsewhere_rides_on_the_final_reply_and_leaves_the_cache_prefix_st
 
 
 async def test_no_item_reaches_a_chat_that_may_not_hear_it(tmp_path):
-    """The audience property (§2.3, §4.1): over random items of every kind and source, a chat's block holds exactly
-    the newest items that chat may hear, and nothing from the owner's DM or another chat ever reaches a group or a
-    friend's DM."""
+    """The audience property (§2.3, §4.1): over random items of every kind, source and shadow flag, a chat's block holds
+    exactly the newest items that chat may hear. Nothing from the owner's DM or another chat ever reaches a group or a
+    friend's DM, which hears only its own asks, and no turn ever sees an item noted in shadow."""
     rng = random.Random(57)
     store, clock = Store(tmp_path, owner_id=OWNER), Clock()
     mind = Mind(store)
-    seen = 0
+    seen = {"owner_dm": 0, "group": 0, "friend_dm": 0}
     try:
         for index in range(300):
             chat = rng.choice(list(SCOPES))
@@ -81,7 +81,9 @@ async def test_no_item_reaches_a_chat_that_may_not_hear_it(tmp_path):
                 item_id = await store.add_mind_item(
                     kind, chat, SCOPES[chat], f"gist {index}", clock(), clock() + timedelta(hours=rng.randrange(1, 30)),
                 )
-                store._conn.execute("UPDATE mind SET state = ? WHERE id = ?", (state, item_id))
+                store._conn.execute(
+                    "UPDATE mind SET state = ?, shadow = ? WHERE id = ?", (state, int(rng.random() < 0.2), item_id),
+                )
             clock.advance(minutes=rng.randrange(0, 90))
             if index % 10:
                 continue
@@ -91,15 +93,18 @@ async def test_no_item_reaches_a_chat_that_may_not_hear_it(tmp_path):
                 block = await mind.block_for(reader, scope, clock())
                 shown = re.findall(r"gist \d+", block)
                 assert all(may_hear(dict(gists[gist]), reader, scope) for gist in shown)
-                assert shown == [item["gist"] for item in live if may_hear(item, reader, scope)][:OWNER_LINES]
-                if scope != "owner_dm":
-                    assert block == ""
-                seen += len(shown)
+                lines = OWNER_LINES if scope == "owner_dm" else CHAT_LINES
+                assert shown == [item["gist"] for item in live if may_hear(item, reader, scope)][:lines]
                 for gist in shown:
                     row = gists[gist]
-                    assert row["source_scope"] != "owner_dm" and row["source_chat_id"] != reader
+                    assert not row["shadow"] and row["source_scope"] != "owner_dm"
                     assert row["state"] not in ("done", "dropped") and row["expires_at"] > clock().isoformat()
-        assert seen > 50  # the owner's DM did see plenty
+                    if scope == "owner_dm":
+                        assert row["source_chat_id"] != reader
+                    else:  # a group or a friend's DM hears only the asks that began there
+                        assert row["kind"] == "ask" and row["source_chat_id"] == reader
+                seen[scope] += len(shown)
+        assert seen["owner_dm"] > 50 and seen["group"] > 5 and seen["friend_dm"] > 5  # each kind of chat heard some
     finally:
         store.close()
 
@@ -190,7 +195,7 @@ def test_migration_from_57_adds_the_list_and_keeps_rows(tmp_path):
             "VALUES ('alert', ?, ?, 'hi', 'r', 'sent', 't', 't')", (GROUP, OWNER),
         )
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 57
-    assert migrate_database(db) == 58
+    assert migrate_database(db) >= 58
     with sqlite3.connect(db) as conn:
         conn.execute("PRAGMA foreign_keys=ON")
         assert conn.execute("SELECT text FROM cross_chat").fetchall() == [("hi",)]

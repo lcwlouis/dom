@@ -856,6 +856,10 @@ class Proposals:
             keyboard = self._held_keyboard(row["public_id"])
         elif kind == "job":
             keyboard = self._job_keyboard(json.loads(row["body_json"]), row["public_id"])
+        elif kind == "cross_chat" and (body := json.loads(row["body_json"])).get("mind_id") is not None:
+            from dom.cross_chat import DONT_BUTTON  # something Dom carries between chats: the owner can teach him
+
+            keyboard.append([InlineKeyboardButton(text="Don't do that", callback_data=DONT_BUTTON.format(body["item_id"]))])
         if kind == "plugin":  # its link goes first: a plugin is approved only after its review there
             if link is not None:
                 keyboard.insert(0, [link])

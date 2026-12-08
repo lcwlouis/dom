@@ -398,6 +398,8 @@ async def _record(
     await app.store.set_chat_title(msg.chat_id, msg.chat_title)
     if notify and msg.mentions_owner:
         await app.dispatch.cross_chat.alert(msg)
+    if notify and msg.chat_type != "private" and app.owner_id is not None and msg.sender_id == app.owner_id:
+        await app.dispatch.mind.owner_spoke(msg.chat_id, app.dispatch.now())
 
 
 def _claim_code(text: str, username: str) -> str | None:
@@ -1457,6 +1459,12 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
         item_id = _item_id(raw_id)
         if subaction == "cancel" and item_id is not None:
             await _toast(app, query, await app.dispatch.cross_chat.cancel_send(item_id))
+        elif subaction == "unsend" and item_id is not None:
+            await _toast(app, query, await app.dispatch.cross_chat.unsend(item_id, query.message.message_id))
+        elif subaction == "dont":
+            raw_item, _, choice = raw_id.partition(":")
+            if (dont_id := _item_id(raw_item)) is not None:
+                await _toast(app, query, await app.dispatch.cross_chat.dont(dont_id, query.message.message_id, choice or None))
         return
     if action == "desktop":
         if (
