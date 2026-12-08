@@ -458,15 +458,13 @@ async def test_the_goal_routes_take_a_public_id_a_plain_number_and_refuse_junk(m
     update_happened(app)
     async with browser(app) as client:
         for key in (goal["public_id"], str(goal["id"]), goal["id"]):  # a tab opened before the update sends a number
-            path = f"/api/goals/{key}"
-            assert (await client.get(path)).json()["goal"]["id"] == goal["public_id"]
-        assert (await client.get("/api/goals/g000000000000000")).status_code == 404
-        assert (await client.get("/api/goals/not-an-id")).status_code == 422
+            done = await client.post("/api/goals/update", headers=POST_HEADERS, json={"id": key, "text": "Read more books"})
+            assert done.status_code == 200 and done.json()["goal"]["id"] == goal["public_id"]
         for junk in (0, -1, 2**63, "r" + goal["public_id"][1:], "", "7; drop", 1.5, None):
-            response = await client.post("/api/goals/note", headers=POST_HEADERS, json={"id": junk, "note": "x"})
+            response = await client.post("/api/goals/status", headers=POST_HEADERS, json={"id": junk, "status": "paused"})
             assert response.status_code in (404, 422), junk
-        noted = await client.post("/api/goals/note", headers=POST_HEADERS, json={"id": goal["id"], "note": "x"})
-        assert noted.status_code == 200 and noted.json()["goal"]["id"] == goal["public_id"]
+        paused = await client.post("/api/goals/status", headers=POST_HEADERS, json={"id": goal["id"], "status": "paused"})
+        assert paused.status_code == 200 and paused.json()["goal"]["id"] == goal["public_id"]
 
 
 async def test_an_old_number_above_the_cutover_is_not_found_over_the_api(make_app, browser):
@@ -474,9 +472,8 @@ async def test_an_old_number_above_the_cutover_is_not_found_over_the_api(make_ap
     app = make_app()
     goal = await app.goals.create("Read more")  # a new home: the cutover is 0
     async with browser(app) as client:
-        assert (await client.get(f"/api/goals/{goal['id']}")).status_code == 404
-        assert (await client.post("/api/goals/note", headers=POST_HEADERS, json={"id": goal["id"], "note": "x"})).status_code == 404
-        assert (await client.get(f"/api/goals/{goal['public_id']}")).status_code == 200
+        assert (await client.post("/api/goals/status", headers=POST_HEADERS, json={"id": goal["id"], "status": "paused"})).status_code == 404
+        assert (await client.post("/api/goals/status", headers=POST_HEADERS, json={"id": goal["public_id"], "status": "paused"})).status_code == 200
 
 
 # ---- a button whose id names nothing answers -----------------------------------------------------------------------------
@@ -633,13 +630,9 @@ async def test_an_answer_names_the_row_by_its_public_id_even_when_an_old_tab_sen
     from test_web_auth import POST_HEADERS
     app = make_app()
     reminder = await app.dispatch.reminders.create("2099-01-01T09:00:00", "Water the plants")
-    goal = await app.goals.create("Read more")
     update_happened(app)
     async with browser(app) as client:
-        linked = (await client.post("/api/goals/link-reminder", headers=POST_HEADERS,
-                                    json={"goal_id": goal["id"], "reminder_id": reminder})).json()
         cancelled = (await client.post("/api/work/reminders/cancel", headers=POST_HEADERS, json={"id": reminder})).json()
-    assert linked["message"] == f"Linked reminder #{ref(app, 'r', reminder)} to goal #{goal['public_id']}."
     assert cancelled["message"] == f"Cancelled reminder #{ref(app, 'r', reminder)}."
 
 

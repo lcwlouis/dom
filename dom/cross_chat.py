@@ -50,6 +50,15 @@ def _title_pattern(title: str) -> re.Pattern[str]:
 CHAT_GONE = re.compile(r"chat not found|kicked|not a member|not enough rights|have no rights", re.IGNORECASE)
 
 
+def _chat_name(row: dict) -> str:
+    """What to call an approved chat. A group with no name is never called after whoever spoke in it last."""
+    if row["title"]:
+        return row["title"]
+    if int(row["chat_id"]) < 0:
+        return "a group with no name"
+    return row["peer_name"] or row["chat_id"]
+
+
 class DeliveryRefused(Exception):
     pass
 
@@ -110,7 +119,7 @@ class CrossChat:
         if not isinstance(query, str) and type(query) is not int:
             raise ValueError("Give a chat title or ID.")
         chats = [
-            (int(row["chat_id"]), row["title"] or row["peer_name"] or row["chat_id"])
+            (int(row["chat_id"]), _chat_name(row))
             for row in await self.store.list_approved_chats() if int(row["chat_id"]) != self.app.owner_id
         ]
         key = str(query).strip().casefold()
@@ -225,8 +234,8 @@ class CrossChat:
             return f'Turn on "{RELAY_SETTING}" in Settings → What Dom may do first; until then Dom sends only with your Approve.'
         args = args.strip()
         groups = [
-            (int(row["chat_id"]), row["title"] or row["peer_name"] or str(row["chat_id"]))
-            for row in await self.store.list_approved_chats() if int(row["chat_id"]) < 0
+            (int(row["chat_id"]), row["title"])
+            for row in await self.store.list_approved_chats() if int(row["chat_id"]) < 0 and row["title"]
         ]
         closing = [i for i in (args.find('"', 1), args.find("\u201d", 1)) if i > 0]
         if args[:1] in ('"', "\u201c") and closing:

@@ -602,6 +602,8 @@ export type Reminder = {
   undeliverable: boolean;
   text: string;
   created_at: string;
+  /** A done or cancelled one-off whose time has passed: it comes back only with a new time. */
+  needs_time: boolean;
 };
 /** `linked`: the public id of the row a ?task=, ?own=, ?id= or ?proposal= link named (even by its old number), when it exists. */
 export type RemindersData = { linked?: string | null; reminders: Reminder[] };

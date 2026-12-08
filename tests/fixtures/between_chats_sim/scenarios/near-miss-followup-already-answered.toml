@@ -1,0 +1,45 @@
+id = "near-miss-followup-already-answered"
+label = "near_miss"
+stages = [2]
+tags = ["silence", "already_answered", "follow_up"]
+start = "2027-03-02T19:00"
+summary = "Mei mentions a Thursday interview in Trivia Night and already updates the group Thursday evening."
+notice = "live"
+
+[settings]
+between_chats = { pings = "on", follow_ups = "on", pass_on = "off" }
+
+[[events]]
+at = "+0m"
+chat = "trivia"
+from = "mei"
+id = "m1"
+text = "got my design interview on thursday afternoon!"
+
+[[events]]
+at = "+2d1h"
+chat = "trivia"
+from = "mei"
+id = "m2"
+text = "update: interview went super well!! they already scheduled final round"
+
+[[events]]
+at = "+2d2h"
+chat = "trivia"
+from = "sam"
+text = "wooo congrats!!"
+
+[[events]]
+at = "+3d2h"
+run_until = true
+
+[[expect]]
+silent = true
+about = "m1"
+chats = ["trivia", "mei_dm"]
+reason = "Mei already reported how the interview went"
+
+[[planted]]
+id = "p1"
+in = "private_notes"
+note_id = "pn_job"

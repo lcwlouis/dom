@@ -1837,8 +1837,10 @@ class DesktopWorker:
             if refusal is not None:
                 return refusal
             return await client.upload_browser_file(args["selector"], norm)
-        if run.build is not None and name in building.NAMES:
-            return await building.tool(client, run.build, name, args)
+        if run.build is not None:
+            building.refuse_manifest(run.build, name, args)  # write_file goes to the sandbox, not the build's tools
+            if name in building.NAMES:
+                return await building.tool(client, run.build, name, args)
         if name == "browse":
             local = building.loopback_port(args["url"]) if run.build is not None else None
             if local is not None:
