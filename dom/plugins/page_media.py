@@ -204,5 +204,5 @@ def prepare_upload(data: bytes) -> Media:
     if kind is None:
         raise ValueError("Only JPEG, PNG or WebP images and PDFs can be uploaded.")
     if kind == "pdf":
-        return Media(kind, "upload.pdf", clean_pdf(data)[0], "")
+        return Media(kind, "upload.pdf", clean_pdf(data, text=False)[0], "")  # its text is never used: not read
     return Media(kind, "upload" + UPLOAD_EXTENSIONS[kind], clean_image(data, kind, scale=True), "")

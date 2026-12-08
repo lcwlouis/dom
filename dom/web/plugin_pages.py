@@ -575,6 +575,12 @@ class Pages:
         too_big = (413, {"ok": False, "error": f"Files can be at most {uploads.FILE_BYTES // (1024 * 1024)} MB."})
         if not raw or len(raw) > uploads.FILE_BYTES:
             return too_big
+        full = (413, {"ok": False, "error": f"This chat's uploads are full ({uploads.CHAT_BYTES // (1024 * 1024)} MB). "
+                                            "Delete some first."})
+        await uploads.expire(self.app)
+        held = await self.app.store.plugin_uploads(session.plugin, session.chat_id)
+        if sum(row["size"] for row in held) + len(raw) > uploads.CHAT_BYTES:  # before any decoding; save checks again
+            return full
         if self._over(("viewer uploads", session.plugin, session.viewer["id"]), UPLOADS_PER_VIEWER, 3600):
             return 429, {"ok": False, "error": "That's a lot of uploads. Try again in an hour."}
         try:
@@ -585,11 +591,13 @@ class Pages:
             return 503, {"ok": False, "busy": True, "error": "Dom is busy checking other files. Try again soon."}
         if len(media.data) > uploads.FILE_BYTES:  # a rebuilt file can come out larger
             return too_big
-        await uploads.expire(self.app)
-        row = await uploads.save(self.app, session.plugin, session.chat_id, session.viewer["id"], media.kind, media.data)
+        try:
+            row = await uploads.save(self.app, session.plugin, session.chat_id, session.viewer["id"], media.kind,
+                                     media.data)
+        except LookupError:
+            return 404, {"ok": False, "error": "This page was stopped or changed. Open it again."}
         if row is None:
-            full = uploads.CHAT_BYTES // (1024 * 1024)
-            return 413, {"ok": False, "error": f"This chat's uploads are full ({full} MB). Delete some first."}
+            return full
         return 200, {"ok": True, "upload": self._item(row, session)}
 
     async def list_uploads(self, token: str) -> tuple[int, dict]:
@@ -798,7 +806,9 @@ def create_pages_app(pages_state: Pages) -> FastAPI:
         if data is None:
             return _bare(404)
         return Response(data, media_type="application/pdf", headers={
-            "Content-Disposition": 'attachment; filename="upload.pdf"', "Content-Security-Policy": DOWNLOAD_CSP})
+            "Content-Disposition": 'attachment; filename="upload.pdf"', "Content-Security-Policy": DOWNLOAD_CSP,
+            # Telegram's own downloader may fetch it from its web client's origin; the link is secret and single-use.
+            "Cross-Origin-Resource-Policy": "cross-origin"})
 
     @web.post("/api/call")
     async def call(request: Request) -> Response:

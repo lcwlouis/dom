@@ -15,6 +15,8 @@ import logging
 import os
 import secrets
 import shutil
+import sqlite3
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -52,8 +54,11 @@ async def save(app, plugin: str, chat_id: int, viewer: str, kind: str, data: byt
     """Keep an upload's (already checked) bytes; its row, or None when the chat's CHAT_BYTES would be passed."""
     row = {"id": secrets.token_urlsafe(16), "plugin": plugin, "chat_id": str(chat_id), "viewer": viewer, "kind": kind,
            "size": len(data), "created_at": datetime.now(timezone.utc).isoformat()}
-    if not await app.store.add_plugin_upload(row, CHAT_BYTES):
-        return None
+    try:
+        if not await app.store.add_plugin_upload(row, CHAT_BYTES):
+            return None
+    except sqlite3.IntegrityError:  # the plugin was deleted meanwhile
+        raise LookupError("plugin gone") from None
     try:
         await asyncio.to_thread(_write, _path(app.home.root, row), data)
     except OSError:
@@ -94,20 +99,25 @@ def wipe_folder(root: Path, plugin: str) -> None:
     shutil.rmtree(root / FOLDER / plugin, ignore_errors=True)
 
 
-def _orphans(root: Path, kept: set[str]) -> None:
+ORPHAN_SECONDS = 600  # a file this new may be an upload whose row the sweep's list was read too early to see
+
+
+def _orphans(root: Path, kept: set[str], before: float) -> None:
     folder = root / FOLDER
     if not folder.is_dir():
         return
     for path in folder.rglob("*"):
-        if path.is_file() and not path.name.startswith(".") and path.name.split(".", 1)[0] not in kept:  # not staging
+        if (path.is_file() and not path.name.startswith(".")  # not a file being written
+                and path.name.split(".", 1)[0] not in kept and path.stat().st_mtime < before):
             path.unlink(missing_ok=True)
 
 
 async def sweep(app) -> None:
     """Expire old uploads, and delete any file with no row (its plugin deleted, its chat forgotten)."""
     await expire(app)
+    before = time.time() - ORPHAN_SECONDS
     kept = await app.store.plugin_upload_ids()
-    await asyncio.to_thread(_orphans, app.home.root, kept)
+    await asyncio.to_thread(_orphans, app.home.root, kept, before)
 
 
 SWEEP_SECONDS = 3600

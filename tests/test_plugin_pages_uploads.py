@@ -3,6 +3,8 @@
 import base64
 import io
 import json
+import os
+import time
 import tarfile
 from datetime import datetime, timedelta, timezone
 
@@ -206,5 +208,30 @@ async def test_forgetting_a_chat_takes_its_uploads_and_the_sweep_removes_files_w
     stray = app.home.root / uploads.FOLDER / "tally" / "5" / "stray.png"
     stray.parent.mkdir(parents=True)
     stray.write_bytes(b"x")
+    old = time.time() - uploads.ORPHAN_SECONDS - 60
+    for path in (app.home.root / uploads.FOLDER).rglob("*.png"):
+        os.utime(path, (old, old))
+    fresh = stray.with_name("fresh.png")  # may be an upload whose row the sweep's list was read too early to see
+    fresh.write_bytes(b"x")
     await uploads.sweep(app)
-    assert [path.name for path in (app.home.root / uploads.FOLDER).rglob("*.png")] == [kept["id"] + ".png"]
+    assert sorted(path.name for path in (app.home.root / uploads.FOLDER).rglob("*.png")) == sorted(
+        [kept["id"] + ".png", "fresh.png"])
+
+
+async def test_a_full_chat_refuses_before_decoding_and_a_pdf_upload_skips_its_text(make_app, monkeypatch):
+    from test_plugin_pages_send import bomb_pdf
+
+    from dom.plugins import page_media
+
+    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch)
+    decoded = []
+    real = page_media.prepare_upload
+    monkeypatch.setattr(page_media, "prepare_upload", lambda data: decoded.append(1) or real(data))
+    async with client(state) as http:
+        _, config = await opened_share(http, init_data(group, FRIEND))
+        began = time.monotonic()
+        assert (await upload(http, config, bomb_pdf())).status_code == 200  # text extraction would take minutes
+        assert time.monotonic() - began < 15
+        monkeypatch.setattr(uploads, "CHAT_BYTES", 10)
+        assert (await upload(http, config, png())).status_code == 413
+    assert len(decoded) == 1
