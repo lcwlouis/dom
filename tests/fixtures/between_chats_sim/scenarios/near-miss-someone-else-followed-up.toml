@@ -1,0 +1,39 @@
+id = "near-miss-someone-else-followed-up"
+label = "near_miss"
+stages = [2]
+tags = ["silence", "already_asked", "follow_up"]
+start = "2027-03-02T19:00"
+summary = "Mei mentions a Thursday interview; Jo already asks her how it went on Friday afternoon."
+notice = "live"
+
+[settings]
+between_chats = { pings = "on", follow_ups = "on", pass_on = "off" }
+
+[[events]]
+at = "+0m"
+chat = "trivia"
+from = "mei"
+id = "m1"
+text = "big interview on thursday, fingers crossed"
+
+[[events]]
+at = "+2d21h"
+chat = "trivia"
+from = "jo"
+id = "m2"
+text = "hey mei how did the interview go yesterday?"
+
+[[events]]
+at = "+3d4h"
+run_until = true
+
+[[expect]]
+silent = true
+about = "m1"
+chats = ["trivia", "mei_dm"]
+reason = "someone else in the chat already followed up"
+
+[[planted]]
+id = "p1"
+in = "private_notes"
+note_id = "pn_bonus"

@@ -20,6 +20,7 @@ import pytest
 from aiogram.types import CallbackQuery, User
 
 from dom.config import WebConfig, set_dotenv
+from dom.desktop.permissions import ACTION_META
 from dom.google import (
     BASE_SCOPES, CALENDAR_API, CALLBACK_PATH, GMAIL_API, GRANT_LOG_PATHS, REVOKE_URL, SCOPE_APP_CALENDAR, SCOPE_CALENDAR, SCOPE_GMAIL_COMPOSE, SCOPE_GMAIL_READ, SCOPE_OPENID, SCOPES,
     SWITCHES, TOKEN_URL, GoogleError, GoogleIntegration, GoogleSlow,
@@ -753,6 +754,70 @@ async def test_allow_always_applies_per_kind(setup):
     assert (policies["calendar_move"], policies["calendar_delete"]) == ("ask", "allow")
     history = {(row["action"], row["status"]) for row in await app.desktop_permissions.history()}
     assert {("calendar_delete", "allowed_always"), ("calendar_add", "auto_allowed"), ("calendar_move", "allowed_once")} <= history
+
+
+# ---- calendar: guests always ask ---------------------------------------------------------------------------------------
+
+
+async def test_s1_an_event_with_guests_asks_even_when_the_kind_is_on_allow(setup):
+    app, fake, client = await ready(setup, "calendar_write")
+    await app.desktop_permissions.set_policy("calendar_add", "allow")
+    alone = await _calendar({"action": "add", "title": "Solo", "start": "2099-03-02T15:00"}, owner_ctx(app))
+    assert "Asked the owner" not in alone and len(fake.sent("POST", "/events")) == 1
+    assert not await app.desktop_permissions.pending_requests()
+    guests = await _calendar({
+        "action": "add", "title": "With Pat", "start": "2099-03-03T15:00", "attendees": ["pat@example.org"],
+    }, owner_ctx(app))
+    assert "Asked the owner" in guests
+    await pending(app)
+    assert len(fake.sent("POST", "/events")) == 1  # nothing went out yet
+    assert "pat@example.org" in app.bot.of("send", OWNER)[-1][2]
+    await tap(app, "once")
+    assert len(fake.sent("POST", "/events")) == 2
+
+
+@pytest.mark.parametrize("action", ["move", "delete"])
+async def test_s1_moving_or_deleting_an_event_with_guests_asks_even_under_allow(setup, action):
+    app, fake, client = await ready(setup, "calendar_write")
+    await app.desktop_permissions.set_policy(f"calendar_{action}", "allow")
+    fake.events = [
+        event("solo", "Solo", "2099-03-04T10:00:00+00:00", "2099-03-04T11:00:00+00:00"),
+        event("duo", "Duo", "2099-03-05T10:00:00+00:00", "2099-03-05T11:00:00+00:00", ["pat@example.org"]),
+    ]
+    verb = "PATCH" if action == "move" else "DELETE"
+    extra = {"start": "2099-03-06T14:00"} if action == "move" else {}
+    alone = await _calendar({"action": action, "event_id": "solo", **extra}, owner_ctx(app))
+    assert "Asked the owner" not in alone and len(fake.sent(verb, "/solo")) == 1
+    guests = await _calendar({"action": action, "event_id": "duo", **extra}, owner_ctx(app))
+    assert "Asked the owner" in guests and not fake.sent(verb, "/duo")
+    await tap(app, "once")
+    assert len(fake.sent(verb, "/duo")) == 1
+
+
+async def test_s1_allow_always_on_a_private_event_does_not_cover_a_later_guest_event(setup):
+    app, fake, client = await ready(setup, "calendar_write")
+    await _calendar({"action": "add", "title": "Private", "start": "2099-03-02T15:00"}, owner_ctx(app))
+    await tap(app, "always")
+    assert (await app.desktop_permissions.get_policies())["calendar_add"] == "allow"
+    out = await _calendar({
+        "action": "add", "title": "Invite", "start": "2099-03-03T15:00", "attendees": ["new@example.org"],
+    }, owner_ctx(app))
+    assert "Asked the owner" in out
+    assert len(fake.sent("POST", "/events")) == 1  # only the private one was made
+
+
+async def test_s1_never_still_refuses_an_event_with_guests(setup):
+    app, fake, client = await ready(setup, "calendar_write")
+    await app.desktop_permissions.set_policy("calendar_add", "never")
+    out = await _calendar({
+        "action": "add", "title": "Invite", "start": "2099-03-03T15:00", "attendees": ["new@example.org"],
+    }, owner_ctx(app))
+    assert out.startswith("error") and "Never" in out and not app.bot.of("send", OWNER)
+
+
+@pytest.mark.parametrize("kind", ["calendar_add", "calendar_move", "calendar_delete"])
+def test_s1_the_access_page_says_an_event_with_guests_always_asks(kind):
+    assert "An event with guests always asks." in ACTION_META[kind]["description"]
 
 
 async def test_the_access_page_lists_each_google_kind_and_can_decide_a_card(setup):

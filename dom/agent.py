@@ -239,10 +239,13 @@ def media_promise_request(unkept: set[str], media_offered: frozenset[str]) -> st
 
 
 def style_request(notes: list[str]) -> str:
-    """What the model is told when its reply runs long or reuses a worn bit. A bit is never named: naming it primes it."""
+    """What the model is told when its reply runs long or reuses a worn bit. A bit is never named: naming it primes it.
+    The rewording keeps what the first answer said: tools are withheld, so a promise it added would be dropped, and the
+    paid rewording with it."""
     return (
-        " ".join(n[0].upper() + n[1:] for n in notes) + " Do not call tools. Answer again with ONLY the JSON object "
-        "described in the instructions, and nothing else."
+        " ".join(n[0].upper() + n[1:] for n in notes) + " Keep what your first answer said, its facts and its point, "
+        "and change only its length or wording; add no new claim about what you did or will do. Do not call tools. Answer again with ONLY the "
+        "JSON object described in the instructions, and nothing else."
     )
 
 

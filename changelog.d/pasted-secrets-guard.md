@@ -1,0 +1,1 @@
+- **Pasted keys and tokens, groundwork.** A new module can mask a key, token or auth header pasted into any chat before it is stored, and in your DM delete the message and offer the secure entry card instead. It is not switched on yet: nothing changes until its hook lands in a later release.

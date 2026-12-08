@@ -303,7 +303,7 @@ async def test_a_fact_whose_replan_is_full_too_waits_for_room(make_app):
     }
 
 
-async def test_the_upgrade_retries_only_facts_held_for_room_and_never_rejudges_a_disputed_one(make_app):
+async def test_the_upgrade_retries_held_and_stuck_facts_and_never_rejudges_a_disputed_one(make_app):
     # Review of PR #164: a lower-case reversal reads to the word check like its line, and Jev may say yes. The owner
     # decides a disputed fact; the upgrade only gives the facts held for room a fresh try.
     app = make_app()
@@ -328,14 +328,16 @@ async def test_the_upgrade_retries_only_facts_held_for_room_and_never_rejudges_a
 
     assert jev.calls == []  # nothing judged again: no paid call
     prompt = app.script.requests[0]["messages"][1]["content"]
-    assert "Swims on Fridays" in prompt and "Plays chess" not in prompt  # the stuck fact keeps waiting for Try again
+    assert "Swims on Fridays" in prompt
+    # The stuck fact gets its fresh try too, told why the last one failed.
+    assert "Plays chess (last try: the organizer did not place it)" in prompt
     staged = {item["text"]: item for item in await app.memory_import.staged()}
     assert set(staged) == {owes[0], WALKS, "Plays chess"}
     assert staged[owes[0]]["disputed"] == f"- {owes[1]}" and "disputed" in staged[WALKS]  # still the owner's
-    assert staged["Plays chess"]["attempts"] == 3
+    assert staged["Plays chess"]["attempts"] == 1  # counted afresh from this try
     assert await app.store.kv_get(REJUDGE_KEY) == REJUDGE_VERSION
     (notice,) = organized_notices(app)
-    assert "After the update, Dom looked at the waiting facts again: 1 fact held for room got a fresh try." in notice
+    assert "After the update, Dom looked at the waiting facts again: 2 waiting facts got a fresh try." in notice
 
     # Once per upgrade.
     items = await app.memory_import.staged()
