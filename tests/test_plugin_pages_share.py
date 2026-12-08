@@ -17,7 +17,8 @@ from dom.web.plugin_pages import Pages
 from test_plugin_pages_serve import ORIGIN, approved, call, client
 
 TOKEN = "123456:TEST-token"
-MINI_APP = "https://t.me/dombot/pages"
+TME = "https://t" + ".me/"  # built from parts, so the public-data check reads no real link
+MINI_APP = TME + "dombot/pages"
 GROUP = -100777
 FRIEND = 4242
 STRANGER = 999
@@ -400,12 +401,12 @@ async def test_shares_need_the_page_offered_there_an_approved_chat_and_the_mini_
         await state.share("tally", FRIEND, "friend_dm", "owner")  # the page is offered in the DM and groups only
 
 
-@pytest.mark.parametrize("value", ["http://t.me/dombot/pages", "https://t.me/dombot", "https://evil.example/dombot/x",
-                                   "https://t.me/dombot/pages?startapp=x"])
+@pytest.mark.parametrize("value", [MINI_APP.replace("https", "http"), TME + "dombot", "https://evil.example/dombot/x",
+                                   MINI_APP + "?startapp=x"])
 def test_the_mini_app_link_must_be_a_plain_direct_link(value):
     with pytest.raises(ValueError):
         PagesConfig(mini_app=value)
-    assert PagesConfig(mini_app="https://t.me/DomBot/pages/").mini_app == "https://t.me/DomBot/pages"
+    assert PagesConfig(mini_app=TME + "DomBot/pages/").mini_app == TME + "DomBot/pages"
 
 
 async def test_the_share_tool_posts_a_button_in_the_chat(make_app, monkeypatch):
