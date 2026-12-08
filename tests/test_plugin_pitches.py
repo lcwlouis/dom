@@ -235,12 +235,12 @@ async def test_refused_tool_counts_carry_names_only(make_app):
 async def test_the_migration_keeps_noticings_and_their_public_ids(tmp_path):
     import sqlite3
 
-    from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, migrate_database
+    from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, TARGET_VERSION, migrate_database
 
     db = tmp_path / "dom.db"
     conn = sqlite3.connect(db, isolation_level=None)
     for version, name in MIGRATIONS:
-        if version >= 58:
+        if name == "0061_plugin_pitches.sql":
             break
         conn.executescript((MIGRATIONS_DIR / name).read_text())
     conn.execute("INSERT INTO noticings (day, kind, title, body, source_kind, created_at) VALUES "
@@ -248,14 +248,39 @@ async def test_the_migration_keeps_noticings_and_their_public_ids(tmp_path):
     before = conn.execute("SELECT id, public_id FROM noticings ORDER BY id").fetchall()
     conn.execute("DELETE FROM noticings WHERE id = 2")
     conn.close()
-    assert migrate_database(db) == 58  # the real path: its statement splitter, one transaction
+    assert migrate_database(db) == TARGET_VERSION  # the real path: its statement splitter, one transaction
     conn = sqlite3.connect(db, isolation_level=None)
     assert conn.execute("SELECT id, public_id FROM noticings ORDER BY id").fetchall() == before[:1]
     conn.execute("INSERT INTO noticings (day, kind, title, body, source_kind, status, action_kind, created_at) "
                  "VALUES ('d', 'plugin', 't', 'b', 'owner_dm', 'shadow', 'plugin_build', 'x')")
     new_id, new_public = conn.execute("SELECT id, public_id FROM noticings WHERE kind = 'plugin'").fetchone()
     assert new_id == 3 and new_public.startswith("n")  # the deleted id is not given again
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 58
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == TARGET_VERSION
+    conn.close()
+
+
+async def test_a_database_already_at_61_takes_the_plugin_migrations(tmp_path):
+    """Main's 0057_mind and cross-chat's three migrations (versions 58-61) merge before this stack. A database they
+    already brought to 61 takes the plugin migrations next, from 62."""
+    import sqlite3
+
+    from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, TARGET_VERSION, migrate_database
+
+    db = tmp_path / "dom.db"
+    conn = sqlite3.connect(db, isolation_level=None)
+    for version, name in MIGRATIONS:
+        if version > 57:
+            break
+        conn.executescript((MIGRATIONS_DIR / name).read_text())
+    conn.execute("CREATE TABLE mind_stand_in (id INTEGER PRIMARY KEY)")  # what 58-61 made, untouched by ours
+    conn.execute("PRAGMA user_version = 61")
+    conn.close()
+    assert [version for version, _ in MIGRATIONS if version > 57][0] == 62
+    assert migrate_database(db) == TARGET_VERSION
+    conn = sqlite3.connect(db, isolation_level=None)
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert {"mind_stand_in", "noticings"} <= tables
+    assert "public_id" in {row[1] for row in conn.execute("PRAGMA table_info(noticings)")}
     conn.close()
 
 
