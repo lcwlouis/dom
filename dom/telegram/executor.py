@@ -275,24 +275,6 @@ class TypingIndicator:
         return self._previous
 
 
-@asynccontextmanager
-async def typing_while(
-    bot,
-    chat_id: int,
-    thread_id: int | None = None,
-    *,
-    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-):
-    """Show "typing" while Dom is still working out his reply (the model calls), so a slow answer does not look
-    like a crash. The indicator is cosmetic: a flooded or failed send stops refreshing, and it lapses by itself a few
-    seconds after the block ends if Dom decides to say nothing."""
-    indicator = TypingIndicator(bot, chat_id, thread_id, sleep=sleep)
-    try:
-        yield indicator
-    finally:
-        indicator.stop()
-
-
 def _earlier_bot(message_id: int | None, what: str, chat_id: int) -> bool:
     """Messages from an earlier bot have negative ids (the store sets them aside when a bot changes); the new bot
     can't reply to, react to, edit or delete them, so those calls are skipped rather than sent."""

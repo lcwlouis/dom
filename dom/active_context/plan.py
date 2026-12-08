@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, tzinfo
 
 from dom.active_context import db
 from dom.active_context.picker import CONFIDENT, accepts, choice, confidence, confident
-from dom.active_context.seeds import BUSY, COVER_FAMILIES, MAX_LIFETIME_MINUTES
+from dom.active_context.seeds import COVER_FAMILIES, MAX_LIFETIME_MINUTES
 
 DIRECTIVE_KINDS = ("media", "pace", "tone")
 DIRECTIVE_VALUES = {"media": ("less", "off"), "pace": ("quiet",), "tone": ("low_key",)}
@@ -352,10 +352,6 @@ def _audience_words(conn: sqlite3.Connection, audience: str) -> str:
     chat = audience.partition(":")[2]
     row = conn.execute("SELECT title FROM chats WHERE chat_id = ?", (chat,)).fetchone()
     return (row["title"] if row and row["title"] else "That chat")
-
-
-def family_from_stage1(name: str) -> str:
-    return BUSY if not name else name
 
 
 __all__ = ["ReadPlan", "Applied", "apply_read", "plan_typed", "plan_corrections", "plan_cover", "step",
