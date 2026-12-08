@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from functools import partial
 import sqlite3
 from typing import TYPE_CHECKING, Any
 
@@ -59,8 +60,14 @@ async def start(app: App) -> None:
                 log.info("moved %d note line(s) written since the move to layered memory", caught)
         except Exception:
             log.exception("could not move the notes written since the move; they stay in the notes")
-    if await ready(app) and getattr(app, "knowledge", None) is not None:
-        app.knowledge.layered_owner = owner_id  # search indexes the facts, not the old note files
+    if await ready(app):
+        if getattr(app, "knowledge", None) is not None:
+            app.knowledge.layered_owner = owner_id  # search indexes the facts, not the old note files
+        from dom import reflection
+        from dom.memory import demotion
+
+        # Overnight, in the reflection window: dated plans age out and Always in mind is kept near its budget.
+        app.dispatch.jobs.register("layered-memory", reflection.due, partial(demotion.run, app))
     if result:
         log.info(
             "moved the notes to layered memory: %s facts, %s not filed, %s lost; backup in %s and %s",
