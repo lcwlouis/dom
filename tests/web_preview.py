@@ -682,6 +682,22 @@ async def seed_system(app: handlers.App) -> None:
         {"text": "Heads up: the train on Saturday leaves at 9 am.", "reason": "The owner asked Dom to share the plan.", "leak_score": 0},
         "chat", now.isoformat(),
     )
+    # Between chats: Sam asked for the owner in the crew's chat and Dom told him; Alex's ask was only logged, in shadow.
+    await store.resolve_person(SAM, "@sam_example", "Sam")
+    for said_by, gist, minutes, state, shadow, why in (
+        (SAM, "Sam wants to know if you're still coming on Saturday.", 25, "waiting", 0, "Dom told the owner"),
+        (ALEX, "asked for the owner", 190, "done", 1, "mentioned the owner; the owner wrote in the chat himself"),
+    ):
+        at = (now - timedelta(minutes=minutes)).isoformat()
+        store._conn.execute(
+            "INSERT INTO mind (kind, source_chat_id, source_scope, source_title, source_msg_id, said_by, gist, state, "
+            "why, shadow, created_at, updated_at, expires_at) VALUES ('ask', ?, 'group', 'Weekend crew', 1, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (CREW, said_by, gist, state, why, shadow, at, at, (now + timedelta(hours=20)).isoformat()),
+        )
+    # A rule the owner gave in words: no pings about the crew's polls.
+    await store.add_mind_rule(
+        now, scope="chat", chat_id=CREW, kind="ask", effect="never", description="polls are never for me",
+    )
     old = await app.proposals.create("soul_edit", "Mention tea", {"old": "Dom likes quiet evenings.", "new": "Dom likes quiet evenings and tea."}, "reflection", notify=False)
     await app.proposals.decide(old, False)
 
