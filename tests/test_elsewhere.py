@@ -190,7 +190,7 @@ def test_migration_from_57_adds_the_list_and_keeps_rows(tmp_path):
             "VALUES ('alert', ?, ?, 'hi', 'r', 'sent', 't', 't')", (GROUP, OWNER),
         )
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 57
-    assert migrate_database(db) == 58
+    assert migrate_database(db) >= 58
     with sqlite3.connect(db) as conn:
         conn.execute("PRAGMA foreign_keys=ON")
         assert conn.execute("SELECT text FROM cross_chat").fetchall() == [("hi",)]

@@ -109,6 +109,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (56, "0055_scheduled_jobs.sql"),
     (57, "0056_builds.sql"),
     (58, "0057_mind.sql"),
+    (67, "0066_memory.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
