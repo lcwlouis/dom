@@ -12,7 +12,7 @@ from dom import guard, projects
 from dom.guard import check_local_private_text, check_url_private_text
 from dom.models import Scope
 from dom.plugins.manifest import Plugin, ToolManifest
-from dom.plugins.runner import MAX_OUTPUT, PluginError
+from dom.plugins.runner import MAX_OUTPUT, PluginBusy, PluginError
 from dom.tools import Tool, TurnCtx, _start_desktop_task
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
@@ -151,37 +151,53 @@ async def _held_by_leak_check(app: App, ctx: TurnCtx, plugin: Plugin, args: dict
     return True
 
 
+async def run_tool(app: App, plugin: Plugin, tool: ToolManifest, args: dict, ctx: TurnCtx) -> tuple[str, str]:
+    """One call of an approved plugin's tool, with every check a call gets: scope, size, private notes, the leak
+    check, and exactly the approved bytes. ("ok", the plugin's text), ("plugin", the error it raised) or ("dom", why
+    Dom refused or could not run it). Used by Dom's turns (`_tool`) and by plugin pages (dom.web.plugin_pages)."""
+    if ctx.scope not in tool.scopes:
+        return "dom", "tool not available here"
+    if not isinstance(args, dict):
+        return "dom", "plugin arguments must be a JSON object"
+    try:
+        encoded = json.dumps(args, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError, RecursionError):
+        return "dom", "plugin arguments must be JSON"
+    if len(encoded.encode("utf-8")) > MAX_ARGUMENT_BYTES:
+        return "dom", "plugin arguments are limited to 4 KB"
+    try:
+        check_local_private_text(app.config, app.home, _argument_texts(args))
+        try:
+            if await _held_by_leak_check(app, ctx, plugin, args):
+                return "dom", "arguments held back because they looked like private information"
+        except ModelCallSkipped:
+            return "dom", "plugin call skipped"
+        # The registry lock covers only the approval check. The runner pins the hash again and refuses
+        # to queue behind another plugin, so a slow plugin never stalls approvals or scans.
+        with app.plugin_runner.active(plugin.manifest.name):
+            folder = await app.plugins.approved_folder(plugin)
+            if folder is None:
+                return "dom", "plugin changed or is no longer approved"
+            result = await asyncio.to_thread(
+                app.plugin_runner.run, folder, tool.name, args, plugin.manifest, approved_hash=plugin.hash,
+            )
+    except PluginBusy as error:
+        return "busy", str(error)
+    except PluginError as error:
+        return "plugin", str(error)
+    except (OSError, ValueError, RuntimeError):
+        return "dom", "plugin could not run with these arguments"
+    return "ok", result
+
+
 def _tool(app: App, plugin: Plugin, tool: ToolManifest) -> Tool:
     async def call(args: dict, ctx: TurnCtx) -> str:
-        if ctx.scope not in tool.scopes:
-            return "error: tool not available here"
-        try:
-            encoded = json.dumps(args, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-        except (TypeError, ValueError, RecursionError):
-            return "error: plugin arguments must be JSON"
-        if len(encoded.encode("utf-8")) > MAX_ARGUMENT_BYTES:
-            return "error: plugin arguments are limited to 4 KB"
-        try:
-            check_local_private_text(app.config, app.home, _argument_texts(args))
-            try:
-                if await _held_by_leak_check(app, ctx, plugin, args):
-                    return "error: arguments held back because they looked like private information"
-            except ModelCallSkipped:
-                return "error: plugin call skipped"
-            # The registry lock covers only the approval check. The runner pins the hash again and refuses
-            # to queue behind another plugin, so a slow plugin never stalls approvals or scans.
-            with app.plugin_runner.active(plugin.manifest.name):
-                folder = await app.plugins.approved_folder(plugin)
-                if folder is None:
-                    return "error: plugin changed or is no longer approved"
-                result = await asyncio.to_thread(
-                    app.plugin_runner.run, folder, tool.name, args, plugin.manifest, approved_hash=plugin.hash,
-                )
-        except PluginError as error:
-            return untrusted(f"error: {error}", limit=WRAPPED_OUTPUT_LIMIT)
-        except (OSError, ValueError, RuntimeError):
-            return "error: plugin could not run with these arguments"
-        return untrusted(result, limit=WRAPPED_OUTPUT_LIMIT)
+        kind, text = await run_tool(app, plugin, tool, args, ctx)
+        if kind == "ok":
+            return untrusted(text, limit=WRAPPED_OUTPUT_LIMIT)
+        if kind in ("plugin", "busy"):  # the plugin's own words (busy: as PluginError said it before)
+            return untrusted(f"error: {text}", limit=WRAPPED_OUTPUT_LIMIT)
+        return f"error: {text}"
 
     return Tool(plugin.tool_name(tool), tool.description, tool.parameters, call, set(tool.scopes), live=True)
 

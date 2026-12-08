@@ -320,8 +320,18 @@ Each limit can be set to "unlimited" independently. Shared spend ceilings still 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `plugins.pitches` | `true` | Let Dom offer, at most once a week in your DM, to build a plugin for something you keep asking him for that he can't do. He never builds one until you tap Build it. |
+| `plugins.pages` | A table, below | Plugin pages on an apps origin of their own (below). |
 
 Dom makes plugins only as builds you start, and each one waits for your review. See [Plugins](../plugins/README.md).
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `plugins.pages.enabled` | `false` | Serve approved plugins' pages on a listener of their own. Needs `origin`. |
+| `plugins.pages.bind` | `"127.0.0.1"` | Address of the pages listener. Put it behind its own public hostname. |
+| `plugins.pages.port` | `8081` | TCP port of the pages listener (not the dashboard's). |
+| `plugins.pages.origin` | `""` | Public HTTPS origin the pages listener is reached at, such as `https://apps.example.com`: a hostname of its own, never the dashboard's, and with no Cloudflare Access login in front of it. |
+
+`plugins.pages` serves approved plugins' pages on a listener of its own, behind a public hostname that is not the dashboard's and has no Access login. It's off by default. The dashboard's Plugins page gets an Open page button, which gives you a single-use link (10 minutes). Changes apply at the next start.
 
 ## Meaning search
 

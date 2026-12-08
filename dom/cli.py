@@ -54,6 +54,7 @@ from dom.traits import seed_starter_presets
 from dom.usage import UsageRecorder
 from dom.web.app import serving
 from dom.web import setup_mode
+from dom.web.plugin_pages import serving_pages
 from dom.web.auth import Auth
 from dom.web.login import mint_code
 
@@ -352,7 +353,7 @@ async def run(home: Path, *, carried_session: str | None = None) -> bool:
                     "No owner yet: send /claim <code> to @%s (the code is in %s).", me.username, home / ".claim"
                 )
             # aiogram stops on SIGINT/SIGTERM; it waits a bounded time for running handlers.
-            async with serving(app, auth, carried_session=carried_session):
+            async with serving(app, auth, carried_session=carried_session), serving_pages(app):
                 try:
                     await app.media_files.reconcile()  # before anything new is saved
                 except Exception:

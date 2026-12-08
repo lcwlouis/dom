@@ -37,6 +37,7 @@ PREFIX = "/api/system"
 JSON_POSTS = {
     f"{PREFIX}/plugins/reviewed", f"{PREFIX}/plugins/decide", f"{PREFIX}/plugins/review-again", f"{PREFIX}/plugins/delete",
     f"{PREFIX}/plugins/panel", f"{PREFIX}/plugins/live", f"{PREFIX}/plugins/fix", f"{PREFIX}/restart",
+    f"{PREFIX}/plugins/page-link",
 }
 log = logging.getLogger("dom.web")
 BOOT_ID = uuid.uuid4().hex  # new in every process, so the page can tell a restarted Dom from the one it asked
@@ -95,7 +96,9 @@ async def _plugins(app) -> dict:
         "plugins": [{
             "name": row["name"], "status": row["status"], "ended": row["ended"], "hash": row["hash"], "available": row["available"],
             "network": row["network"], "storage": row["storage"], "test_run": _trial(row["test_run"]),
+            "page": isinstance(row.get("page"), dict) and "owner_dm" in (row["page"].get("scopes") or []),
         } for row in await app.plugins.listing()],
+        "pages_on": app.pages is not None,
         "panels": [{"plugin": name, "id": panel.id, "title": panel.title} for name, panel in await _plugin_panels(app)],
         "notices": {"network": NETWORK_NOTICE, "storage": STORAGE_NOTICE},
     }
@@ -207,6 +210,23 @@ async def plugin_decide(request: Request) -> dict:
     if message not in ("Approved", "Rejected", "Disabled", "already handled"):
         raise HTTPException(409, message)
     return {"ok": message != "already handled", "message": message, **await _plugins(app)}
+
+
+class PageLink(Strict):
+    name: str = Field(max_length=64)
+
+
+@router.post(PREFIX + "/plugins/page-link")
+async def plugin_page_link(request: Request) -> dict:
+    """A single-use link (10 minutes) that opens an approved plugin's page for the owner on the apps origin."""
+    app = owner_app(request)
+    update = await _input(request, PageLink)
+    if app.pages is None:
+        raise HTTPException(409, "Plugin pages are off. Set [plugins.pages] enabled and origin first.")
+    try:
+        return {"url": await app.pages.owner_link(_name(update.name))}
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from None
 
 
 @router.post(PREFIX + "/plugins/live")
