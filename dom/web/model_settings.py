@@ -78,7 +78,7 @@ from dom.embedding import EmbeddingProvider
 from dom.jev import DEFAULT_BASE_URL as DECISIONS_BASE_URL, JevClient, JevUnavailable
 from dom.llm import ChatClient, FallbackClient, MissingProviderKey, ProviderBudgetError, openrouter_host
 from dom.provider_budget import budget_line
-from dom.search import PROVIDER_INFO, SearchClient, search_provider_kind
+from dom.search import PROVIDER_INFO, NoResults, SearchClient, SearchOutcome, search_provider_kind
 from dom.secret_patterns import API_KEY, BEARER_TOKEN, TELEGRAM_BOT_TOKEN
 from dom.usage import ModelCallSkipped, is_local_url, model_request, on_own_network, provider_address, unroutable_address
 from dom.studio.policy import switch_servable
@@ -1474,7 +1474,10 @@ async def _probe_search(
         client = SearchClient(validated, key, http, usage=app.dispatch.usage)
         async with asyncio.timeout(TEST_TIMEOUT):
             with model_request("search", None, allowed):
-                outcome = await client.search_with_meta("test", fallback=fallback, timeout=TEST_TIMEOUT)
+                try:
+                    outcome = await client.search_with_meta("test", fallback=fallback, timeout=TEST_TIMEOUT)
+                except NoResults:  # reachable and speaking JSON, which is what this tests: flaky engines never block a save
+                    outcome = SearchOutcome("", client.provider, client.label, client.address, result_count=0)
         detail = (
             f"Answered by {outcome.label} ({outcome.result_count} results)"
             if outcome.result_count is not None

@@ -1,6 +1,6 @@
 [project]
 name = "dom"
-version = "0.9.19"
+version = "0.9.20"
 description = "Dom: a Telegram bot account that acts like a friend, and a personal assistant to its owner."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -14,7 +14,6 @@ dependencies = [
     "pydantic>=2.11",
     "PyJWT[crypto]",
     "pypdf>=7.2.0",
-    "python-multipart>=0.0.34",
     "sqlite-vec>=0.1.9,<0.2",
     "tomlkit>=0.13",
     "uvicorn>=0.30",

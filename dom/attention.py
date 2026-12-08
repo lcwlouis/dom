@@ -4,19 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
-from xml.sax.saxutils import escape
 
 from dom.models import Scope
 
 Tier = Literal["next", "later"]
 AGE_PENALTY = timedelta(seconds=60)
 CONSECUTIVE_CAP = 2
-FACT_LIFETIME = timedelta(minutes=30)
 RECENT_CONVERSATION = timedelta(minutes=10)
 FACT_INSTRUCTION = (
     'Also add "elsewhere": one short line of plain facts about what you did here, for your own memory. '
@@ -24,7 +21,6 @@ FACT_INSTRUCTION = (
 )
 _QUOTED = re.compile(r"""["“]([^"”]+)["”]|(?<!\w)'([^']+)'(?!\w)|‘([^’]+)’|«([^»]+)»|`([^`]+)`""")
 _WORDS = re.compile(r"[^\W_]+(?:['’][^\W_]+)*")
-_QUOTES = {'"': "&quot;"}
 
 
 def _words(text: str) -> list[str]:
@@ -43,15 +39,6 @@ def filter_fact(line: str, messages: list[str]) -> str:
     if runs and any(runs & _runs(_words(text)) for text in messages):
         return ""
     return line[:120]
-
-
-@dataclass(frozen=True)
-class Fact:
-    chat_id: int
-    scope: Scope
-    title: str
-    text: str
-    at: datetime
 
 
 LaneName = Literal["main", "fast"]
@@ -139,7 +126,7 @@ class Lane:
 
 
 class Attention:
-    """The lanes plus what they share: the call history behind the cache metrics and the facts about other chats.
+    """The lanes plus what they share: the call history behind the cache metrics and the last conversation.
 
     The fast lane (`fast_lane`) is the owner DM's own token, so its turns never wait for a turn in another chat. Nothing
     but the owner DM ever uses it, so one chat's turns still run one at a time, in order, through the turn slots.
@@ -151,7 +138,6 @@ class Attention:
         self._prompt_tokens = 0
         self._last_call: dict[int, tuple[datetime, int]] = {}
         self._last_conversation: tuple[int, datetime] | None = None
-        self._facts: deque[Fact] = deque(maxlen=3)
 
     def lane_for(self, scope: Scope) -> Lane:
         return self.fast if self.fast_lane and scope == "owner_dm" else self.main
@@ -172,22 +158,14 @@ class Attention:
         self._prompt_tokens += tokens
         self._last_call[chat_id] = at, self._prompt_tokens
 
-    def finish_conversation(
-        self, chat_id: int, scope: Scope, at: datetime, *, title: str = "", fact: str = "",
-    ) -> None:
+    def finish_conversation(self, chat_id: int, at: datetime) -> None:
         self._last_conversation = chat_id, at
-        if scope != "owner_dm" and fact:
-            self._facts.append(Fact(chat_id, scope, " ".join(title.split())[:80] or scope, fact, at))
 
     def elsewhere(self, chat_id: int, scope: Scope, now: datetime) -> str:
-        if scope != "owner_dm":
-            if self._last_conversation is not None:
-                previous, at = self._last_conversation
-                if previous != chat_id and now - at < RECENT_CONVERSATION:
-                    return "you were just in another conversation"
-            return ""
-        return "\n".join(
-            f'- {int((now - fact.at).total_seconds() // 60)} min ago in "{escape(fact.title, _QUOTES)}" '
-            f'({fact.scope}): {escape(fact.text)}'
-            for fact in reversed(self._facts) if fact.chat_id != chat_id and now - fact.at < FACT_LIFETIME
-        )
+        """The content-free line a group or friend's DM gets when Dom has just come from another chat. What he did
+        there is in `dom.mind`, which only the owner's DM may read."""
+        if scope != "owner_dm" and self._last_conversation is not None:
+            previous, at = self._last_conversation
+            if previous != chat_id and now - at < RECENT_CONVERSATION:
+                return "you were just in another conversation"
+        return ""
