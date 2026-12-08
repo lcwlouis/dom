@@ -279,7 +279,7 @@ async def test_a_database_already_at_61_takes_the_plugin_migrations(tmp_path):
     assert migrate_database(db) == TARGET_VERSION
     conn = sqlite3.connect(db, isolation_level=None)
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-    assert {"mind_stand_in", "noticings"} <= tables
+    assert {"mind_stand_in", "noticings", "plugin_shares"} <= tables
     assert "public_id" in {row[1] for row in conn.execute("PRAGMA table_info(noticings)")}
     conn.close()
 

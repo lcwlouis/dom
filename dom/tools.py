@@ -1500,7 +1500,7 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
     from dom.memory_checkup import MEMORY_CHECKUP_TOOL
     from dom.memory_edit import PROPOSE_MEMORY_EDIT_TOOL
     from dom.preferred_name import SET_PREFERRED_NAME_TOOL
-    from dom.plugins.tools import DRAFT_PLUGIN_TOOL, PLUGIN_PITCHES_TOOL, offered
+    from dom.plugins.tools import DRAFT_PLUGIN_TOOL, PLUGIN_PITCHES_TOOL, SHARE_PAGE_TOOL, offered
 
     shared: list[Tool] = [tool for tool in _shared_core_tools(app.search_client) if scope in tool.scopes]
     if app.config.video_links.enabled:  # a setting, so the tool list stays cache-stable
@@ -1509,6 +1509,8 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
         shared.append(SWITCH_VIBE_TOOL)
     plugin_tools = sorted(await offered(app, scope), key=lambda tool: tool.name)
     shared.extend(tool for tool in plugin_tools if not _is_owner_only(tool))
+    if (pages := getattr(app, "pages", None)) is not None and pages.mini_app:  # set at start, so cache-stable
+        shared.append(SHARE_PAGE_TOOL)
     if scope != "owner_dm":
         guest = [REQUEST_GUEST_DESKTOP] if await app.guest_desktop.offered() else []
         return [*shared, *await booking.offered(app, scope), *files_tools.offered(app, scope), TELL_OWNER, *guest]

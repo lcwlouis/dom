@@ -17,6 +17,7 @@ import logging
 import os
 import signal
 import uuid
+from datetime import datetime, timezone
 from typing import Literal
 from urllib.parse import quote
 
@@ -37,7 +38,7 @@ PREFIX = "/api/system"
 JSON_POSTS = {
     f"{PREFIX}/plugins/reviewed", f"{PREFIX}/plugins/decide", f"{PREFIX}/plugins/review-again", f"{PREFIX}/plugins/delete",
     f"{PREFIX}/plugins/panel", f"{PREFIX}/plugins/live", f"{PREFIX}/plugins/fix", f"{PREFIX}/restart",
-    f"{PREFIX}/plugins/page-link",
+    f"{PREFIX}/plugins/page-link", f"{PREFIX}/plugins/stop-share",
 }
 log = logging.getLogger("dom.web")
 BOOT_ID = uuid.uuid4().hex  # new in every process, so the page can tell a restarted Dom from the one it asked
@@ -99,6 +100,10 @@ async def _plugins(app) -> dict:
             "page": isinstance(row.get("page"), dict) and "owner_dm" in (row["page"].get("scopes") or []),
         } for row in await app.plugins.listing()],
         "pages_on": app.pages is not None,
+        "shares": [{
+            "id": row["id"], "plugin": row["plugin"], "scope": row["scope"], "expires_at": row["expires_at"],
+            "chat": "Your DM" if row["scope"] == "owner_dm" else (row["chat_title"] or f"Chat {row['chat_id']}"),
+        } for row in await app.store.live_plugin_shares(datetime.now(timezone.utc).isoformat())],
         "panels": [{"plugin": name, "id": panel.id, "title": panel.title} for name, panel in await _plugin_panels(app)],
         "notices": {"network": NETWORK_NOTICE, "storage": STORAGE_NOTICE},
     }
@@ -227,6 +232,22 @@ async def plugin_page_link(request: Request) -> dict:
         return {"url": await app.pages.owner_link(_name(update.name))}
     except ValueError as error:
         raise HTTPException(409, str(error)) from None
+
+
+class StopShare(Strict):
+    id: str = Field(max_length=64)
+
+
+@router.post(PREFIX + "/plugins/stop-share")
+async def plugin_stop_share(request: Request) -> dict:
+    """Stop a page shared into a chat: its button opens nothing from now on, and open sessions end."""
+    app = owner_app(request)
+    update = await _input(request, StopShare)
+    share = await app.store.plugin_share(update.id)
+    stopped = await (app.pages.stop_share(update.id) if app.pages is not None else app.store.stop_plugin_share(update.id))
+    if stopped and share is not None:
+        await app.store.record_owner_event(f"Stopped sharing plugin {share['plugin']}'s page")
+    return await _plugins(app)
 
 
 @router.post(PREFIX + "/plugins/live")

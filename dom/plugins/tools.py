@@ -116,6 +116,54 @@ PLUGIN_PITCHES_TOOL = Tool(
 )
 
 
+async def _share_page(args: dict, ctx: TurnCtx) -> str:
+    """Post a button that opens an approved plugin's page, as a Telegram Mini App, in this chat (spec §7)."""
+    from aiogram.types import InlineKeyboardButton
+
+    from dom import notice
+
+    app = ctx.app
+    pages = getattr(app, "pages", None)
+    if app is None or pages is None or not pages.mini_app:
+        return "error: Not shared: plugin pages can't be shared here. Tell the owner."
+    name = args.get("plugin")
+    if not isinstance(name, str):
+        return "error: plugin must be a plugin's name"
+    try:
+        link, share, new = await pages.share(name, ctx.chat_id, ctx.scope,
+                                             "owner" if ctx.sender_id == app.owner_id else "dom")
+    except ValueError as error:
+        return f"error: Not shared: {error}"
+    plugin = next((plugin for plugin in await app.plugins.approved() if plugin.manifest.name == name), None)
+    try:
+        if plugin is None or plugin.manifest.page is None:
+            raise ValueError("the plugin was turned off meanwhile")
+        title = notice.shorten(plugin.manifest.page.title, 40)
+        await notice.send_notice(
+            app, ctx.chat_id, title, ["Opens in Telegram for anyone in this chat. It works for 7 days."],
+            buttons=[InlineKeyboardButton(text=f"Open {title}", url=link)],
+        )
+    except Exception as error:  # no button went out: no share is left behind without one
+        log.warning("could not post a plugin page button: %s", type(error).__name__)
+        if new:  # a share that was already live keeps its earlier button
+            await pages.stop_share(share)
+        return "error: Not shared: the button could not be posted."
+    return f"Shared: a button that opens {title} is in the chat now. Don't post the link yourself."
+
+
+SHARE_PAGE_TOOL = Tool(
+    name="share_plugin_page",
+    description=(
+        "Post a button in this chat that opens an approved plugin's page (its own small app) inside Telegram, for "
+        "anyone in the chat. Use it when someone asks to use or see a plugin's page here. The page shows only in chats "
+        "its plugin offers it in. Say it's shared only after this returns Shared."
+    ),
+    schema={"type": "object", "properties": {"plugin": {"type": "string", "maxLength": 64}}, "required": ["plugin"]},
+    handler=_share_page,
+    scopes={"owner_dm", "friend_dm", "group"},
+)
+
+
 def _argument_texts(value: object) -> list[str]:
     if isinstance(value, str):
         return [value]

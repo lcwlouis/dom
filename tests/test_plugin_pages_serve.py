@@ -91,7 +91,9 @@ async def test_the_owner_opens_a_page_once_and_its_calls_take_the_tool_path(make
         shell, config, frame = await opened(state, http)
         assert shell.headers["content-security-policy"] == pages.shell_csp(f"{ORIGIN}/f/")
         assert "set-cookie" not in shell.headers and shell.headers["referrer-policy"] == "no-referrer"
-        assert config["viewer"] == {"scope": "owner_dm", "owner": True, "id": "owner"}
+        assert config["viewer"] == {"scope": "owner_dm", "owner": True, "id": await state.viewer_id(
+            "tally", app.owner_id, app.owner_id)}
+        assert re.fullmatch(r"[0-9a-f]{32}", config["viewer"]["id"])
         assert (await http.get(link.removeprefix(ORIGIN))).status_code == 404  # the ticket was single-use
 
         document = await http.get(frame)
