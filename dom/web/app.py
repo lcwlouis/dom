@@ -15,6 +15,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
+from dom.web import APP_INDEX, NOT_BUILT
 from dom.web.api import GUARDED_GETS as HOME_GETS, router as api_router
 from dom.web.api_access import JSON_POSTS as ACCESS_POSTS, router as access_router
 from dom.web.api_chats import GUARDED_GETS as CHAT_GETS, JSON_POSTS as CHAT_POSTS, STICKER_PREVIEWS, STICKER_SETS, router as chats_router
@@ -196,6 +197,8 @@ async def serving(dom: App, auth: Auth | None):
     settings = dom.config.web
     if not settings.bind.strip():
         raise ValueError("web.bind must name a listening address.")
+    if not APP_INDEX.is_file():
+        log.warning("%s Until then /app shows only that.", NOT_BUILT)
     server = DashboardServer(uvicorn.Config(
         create_app(dom, auth), host=settings.bind, port=settings.port,
         proxy_headers=False, access_log=False, timeout_graceful_shutdown=10,

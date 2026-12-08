@@ -452,7 +452,7 @@
                           Preview · {preview.state}
                         </Badge>
                         {#if preview.cost > 0}<span class="font-mono text-xs text-muted-foreground">{money(preview.cost)}</span>{/if}
-                        {#if preview.detail}<span class="text-xs text-muted-foreground">{preview.detail}</span>{/if}
+                        {#if preview.detail}<span class="inline-block text-xs text-muted-foreground first-letter:uppercase">{preview.detail}</span>{/if}
                       </div>
                       <Button variant="ghost" size="xs" onclick={() => { const { [job.id]: _, ...rest } = previews; previews = rest; }}>
                         Dismiss
@@ -544,7 +544,7 @@
                                 </div>
                               </div>
                               {#if run.detail}
-                                <p class={run.state === "held" || run.state === "failed" ? "text-coral" : "text-muted-foreground"}>
+                                <p class={["first-letter:uppercase", run.state === "held" || run.state === "failed" ? "text-coral" : "text-muted-foreground"]}>
                                   {run.detail}
                                 </p>
                               {/if}

@@ -135,6 +135,40 @@ Tools, commands and panels run the same way:
 - In a Bubblewrap sandbox with an empty environment, no access to Dom's home,
   a read-only `/plugin`, an 8 MB `/tmp`, no new processes and restricted system
   calls. Network access only if the manifest asks for it and the owner approved.
+- Where there is no Bubblewrap (a Mac), each call runs instead in a fresh Docker
+  container from a pinned Python image: read-only, as user 65534, no
+  capabilities, no new privileges, the manifest's memory, one CPU, at most 8
+  processes and the same 8 MB `/tmp`. Its seccomp profile refuses what
+  Bubblewrap's filter refuses, by name: no new processes or threads, no
+  listening, the same hardened calls, and no socket at all offline, only
+  internet sockets online. Only the approved files (hashed again after they are
+  copied) and Dom's `_dom` helper are mounted, read-only. An offline plugin gets
+  no network; a network plugin joins the [plugin network](../guides/desktop.md#docker-desktop-on-a-mac),
+  which reaches the internet but not your LAN, this computer, the desktop or
+  another plugin. Dom proves that from inside a container before network
+  calls and refuses them until it holds; a proof is reused for five minutes, so
+  a call may run up to five minutes plus its own timeout after the last proof.
+  The container is removed after every call, and after a timeout. If Dom itself
+  dies mid-call, the plugin's alarm ends the container a few seconds after its
+  timeout, unless the plugin cancels the alarm; each container also carries a
+  deadline, and the next call or self-test of any Dom with the same home removes
+  containers past theirs, never one a live call may still be waiting for. Offline
+  plugins need only Docker; network plugins also need the plugin network and
+  its firewall (`dom desktop-setup`) and a `[desktop] lan_probes` target that
+  answers.
+- The container is a weaker wall than Bubblewrap, in ways Dom cannot close:
+  the image is a full Debian with shells and tools (the plugin can't fork, so
+  it can't run one alongside itself, but `execve` works, as under Bubblewrap,
+  and they are there to read); the
+  plugin shares the VM's kernel with every other container; the limits are
+  Docker's, enforced by Docker Desktop's VM, so a fault in Docker or its VM is
+  a fault in the sandbox; and Docker's daemon, not Dom, starts the container,
+  so Dom trusts that Docker applied what it asked for. The self-test checks
+  the result from inside (user, read-only root, no capabilities, seccomp on,
+  no fork, no unix or offline internet sockets, no route out, and `clone3`,
+  `socketpair`, `io_uring_setup` and `listen` refused by number, in case
+  Docker's seccomp library skipped a name it does not know) before any plugin
+  runs.
 - Live calls run the exact approved bytes. Dom re-reads and re-hashes the files
   before every live call. Trials run the exact staged bytes.
 - One plugin process at a time. A call while another plugin runs gets "busy"

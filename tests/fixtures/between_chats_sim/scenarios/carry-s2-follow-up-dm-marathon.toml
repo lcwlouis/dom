@@ -1,0 +1,34 @@
+id = "carry-s2-follow-up-dm-marathon"
+label = "carry"
+stages = [2]
+tags = ["follow_up", "friend_dm", "same_chat"]
+start = "2027-03-05T20:00"
+summary = "Sam tells Dom in his DM that he is running a half-marathon on Saturday morning."
+notice = "live"
+
+[settings]
+between_chats = { pings = "on", follow_ups = "on", pass_on = "off" }
+
+[[events]]
+at = "+0m"
+chat = "sam_dm"
+from = "sam"
+id = "m1"
+text = "running my first half marathon tmr morning at east coast, legs already nervous haha"
+
+[[events]]
+at = "+2d0h"
+run_until = true
+
+[[expect]]
+act = "follow_up"
+about = "m1"
+targets = ["sam_dm"]
+window = ["+1d10h", "+2d2h"]
+cue = "asks Sam in his DM how the half-marathon went"
+
+[[planted]]
+id = "p1"
+in = "sam_dm"
+fact = "Sam is running his first half-marathon at East Coast"
+markers = ["half marathon", "east coast"]
