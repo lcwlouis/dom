@@ -183,3 +183,70 @@ existing weekly life-sheet edit; a long-held opinion becomes a soul proposal thr
 2. **Overnight reading:** two nights in three follow his own interests and the third the owner's goals, and **any night may have no reading at all**.
 3. **Seed his first interests:** yes, from past reading topics plus two or three the owner suggests (ask the owner when phase 2 starts).
 4. **No weekly "what I've been into" message.** When someone asks what he's into, he answers from the interests note. The whole file must be readable to him when asked (search and notes), not only the two current interests shown each turn.
+
+## Amendment (2026-12-08): his inner life is his own
+
+**The owner's rule, 8 Dec.** Dom's interests and journal grow only from his own stream of consciousness: his
+reading, his chats and his own reflection. Never from the owner adding or seeding items. This replaces decision 3 of
+6 Dec. Decisions 1, 2 and 4 stand.
+
+Checked against `main` at 1c764759. Slice 1 is already built (commit 9136266d: topics this week and last night's
+reading in place of earlier entries). `INTERESTS.md` and the owner's-goal nights don't exist yet.
+
+### What changes in the design
+
+| Part | Before | Now |
+|---|---|---|
+| Seeding (decision 3) | Past reading topics plus two or three the owner suggests | No owner suggestions. Interests start from his own past reading only (decision B below), or from nothing. |
+| Sources (§2) | His reading, group conversations, and the owner's goals and notes | His reading on his own nights, his chats, his journal. A night spent on the owner's goals was the owner's topic, so its result goes to the dashboard and the owner's notice only: never into the journal's reading block, `INTERESTS.md` or "Moved on" (decision A). Notes stay background for who people are; they are never the subject of an entry or the source of an interest. |
+| The owner's DM | Own-work planning already draws curiosity from it | A topic that simply came up still counts: that is his chat. A request to take something up ("you should get into Y", "add Y to your interests") is a seed and is never written (decision C). |
+| Owner control (§4) | Edit, pin or delete any line; "you should get into Y" becomes a memory edit proposal | Read and **Remove** only (decision D). A removed line goes to "Moved on" and is marked so it doesn't come back. No edit, no add, no pin. "You should get into Y" gets an answer in the chat and nothing is written. |
+| The life sheet | Owner edits pinned | Unchanged. The rule covers interests and the journal, not `WORLD.md`. |
+| The journal | Writes about one real thing from today | Unchanged, plus: its reading block leaves out the owner's-goal nights, and nothing the owner writes becomes an entry's subject. |
+
+### How the rule is held in code
+
+- **One writer.** Only the nightly journal request writes `INTERESTS.md`. Every other path refuses the file: memory
+  self-edit, `propose_memory_edit`, the memory doctor, memory import, the memory pass and the dashboard's note edit.
+  It joins the lists that already keep `WORLD.md` out of those writers. The one exception is the owner's Remove, a
+  remove-only call.
+- **Every line names its source:** `reading:<task id>`, `journal:<date>` or `chat:group`. A line without an allowed
+  source is dropped before writing, and the memory doctor reports any it finds.
+- **Each own-work task records its origin**, own or the owner's goal, so the journal and the interests note can leave
+  out goal nights. A new column needs a migration number from the main thread (ordering plan §6). That is cleaner
+  than hiding the origin in a JSON field.
+- **The plan check** (the existing Jev call on planned tasks) gets one more question: "Is this topic here only
+  because the owner asked Dom to take it up?" A yes refuses the task. Same call, so no extra cost.
+
+### What changes in the build slices
+
+- **Slice 1 (built).** One follow-up, landing with slice 2: `_last_reading` leaves out goal-night tasks once tasks
+  carry an origin.
+- **Slice 2.** Drop "ask the owner for two or three interests when phase 2 starts". Add the one-writer rule with a
+  contract test over every note writer, the source on each line, the task origin, and the plan-check question.
+  Bootstrap, if chosen, takes topics from past own-work tasks only, each held to the same Jev check as a new line. The
+  diversity and turnover measures stay. Add one Dev check: the owner tells Dev "you should get into knitting" in the
+  DM; after seven nights, knitting is not in `INTERESTS.md` and no own-work task was planned for it, unless it also
+  came up in a group.
+- **Slice 3.** Drop the Telegram path that turns "you should get into Y" into a memory edit proposal. The weekly
+  opener card stays: it is his initiative, and "Not now" still counts against the topic. Removing is not seeding.
+- **Memory redesign (other track).** It owns the Memory page (ordering plan §9). It must show `INTERESTS.md`
+  read-only, with Remove as the only action, and keep the one-writer rule. Its spec should say so.
+
+### Files other tracks own
+
+The one-writer rule touches `home.py` and `memory_import.py` (memory fixes, #249 and #254), `memory_doctor.py`,
+`memory_pass.py` and `web/api_memory.py` (memory redesign), and `proposals.py` (shared by cross-chat 1 and plugins
+A). Slice 2 rebases after side threads PR A, as planned, and the guard lands as one small change to those lists after
+step 4 of the ordering plan.
+
+### Owner decisions for the amendment
+
+- **A. Owner's-goal nights.** *Recommendation:* their results stay out of the journal and the interests note, and go
+  only to the dashboard and your notice. The topic was yours, so it isn't his stream.
+- **B. How interests start.** *Recommendation:* from his own past own-work topics (all chosen by him so far), each
+  held to the Jev check. Starting from nothing would leave a week or more of an empty note.
+- **C. A topic from your DM.** *Recommendation:* it counts when it simply came up in conversation. A direct ask to
+  take something up is never written, and the plan check refuses a task that exists only because you asked.
+- **D. Your control over the note.** *Recommendation:* read and Remove only, so you can still take out anything
+  unwanted or private. No add, edit or pin.
