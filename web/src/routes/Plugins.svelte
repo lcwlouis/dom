@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { send, type PluginRow, type PluginsData } from "$lib/api";
+  import { send, type PluginRow, type PluginShare, type PluginsData } from "$lib/api";
   import PageHeader from "$lib/components/PageHeader.svelte";
   import PageTabs from "$lib/components/PageTabs.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
@@ -20,6 +20,8 @@
   let retiring = $state<PluginRow | null>(null);
   let deleting = $state<PluginRow | null>(null);
   let reopening = $state<PluginRow | null>(null);
+  let stopping = $state<PluginShare | null>(null);
+  const until = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 
   onMount(() => page.load());
 
@@ -98,6 +100,20 @@
     </ul>
   {/if}
 
+  {#if data.shares.length}
+    <section aria-labelledby="shares" class="mt-8">
+      <h2 id="shares" class="kicker mb-3">Shared pages</h2>
+      <ul class="grid gap-2" aria-label="Pages shared into chats">
+        {#each data.shares as share (share.id)}
+          <li class="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-surface px-3 py-2">
+            <span><span class="font-mono">{share.plugin}</span> in {share.chat} · opens until {until(share.expires_at)}</span>
+            <Button variant="outline" size="sm" disabled={page.busy} aria-label={`Stop sharing ${share.plugin} in ${share.chat}`} onclick={() => (stopping = share)}>Stop sharing</Button>
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
+
   {#if data.panels.length}
     <section aria-labelledby="panels" class="mt-8">
       <h2 id="panels" class="kicker mb-3">Plugin panels</h2>
@@ -117,6 +133,14 @@
   keep="Keep it"
   action="Retire plugin"
   onconfirm={() => retiring && page.write("/api/system/plugins/decide", { name: retiring.name, digest: retiring.hash, decision: "disable" })}
+/>
+<Confirm
+  bind:open={() => stopping !== null, (open) => !open && (stopping = null)}
+  title={`Stop sharing ${stopping?.plugin} in ${stopping?.chat}?`}
+  description="Its button in that chat opens nothing from now on, and anyone with it open is closed out. Dom can share it again."
+  keep="Keep sharing"
+  action="Stop sharing"
+  onconfirm={() => stopping && page.write("/api/system/plugins/stop-share", { id: stopping.id })}
 />
 <Confirm
   bind:open={() => reopening !== null, (open) => !open && (reopening = null)}

@@ -4,31 +4,43 @@ It is a separate FastAPI app with three routes and nothing of the dashboard's: n
 cookies, no Cloudflare Access. Its public hostname is not the dashboard's, so nothing a page does can be same-origin
 with the dashboard. Off unless `[plugins.pages]` is enabled with an `origin`.
 
-- `GET /o/<ticket>`: the owner opens a page with a single-use ticket (10 minutes) the dashboard or his DM gave him.
-  It becomes a session (in memory: a restart ends every session) and the shell (dom.plugins.pages.shell_document)
-  with a single-use frame URL.
+- `GET /o/<ticket>`: a single-use ticket (10 minutes) becomes a session (in memory: a restart ends every session) and
+  the shell (dom.plugins.pages.shell_document) with a single-use frame URL. The owner gets tickets from the
+  dashboard's Open page; anyone else gets one from `/api/open`.
+- `GET /m` and `POST /api/open`: a page shared into a chat (`Pages.share`, a Mini App direct link with the share id as
+  its start parameter) opens as a Telegram Mini App. `/m` sends the viewer's signed Telegram sign-in to `/api/open`,
+  which gives a ticket only when the sign-in is Telegram's for this bot (HMAC with the bot token) and at most 10 minutes
+  old, the share is live, the plugin approved and its page offered in that chat's scope, the chat approved, and the
+  viewer in it (the friend or the owner in a DM; a member, asked of Telegram, in a group). A share is pinned to the
+  chat it was first opened from, so a forwarded link opens nothing elsewhere. A viewer is known to the page only by an
+  id that differs per plugin and chat.
 - `GET /f/<token>`: the frame's document, once, built from exactly the approved bytes, with FRAME_CSP and the CSP
   sandbox directive as headers.
 - `POST /api/call`: one of the plugin's own tools offered in the session's chat scope, by the same path Dom's own calls
   take (dom.plugins.tools.run_tool: scope, 4 KB of args, private notes, the leak check, the approved hash). The
-  session is the `X-Dom-Session` header, never a cookie. 30 calls a minute per session.
+  session is the `X-Dom-Session` header, never a cookie. 30 calls a minute per viewer and 120 per chat.
 
-Every answer is bare: a 404 says nothing about why.
+Every answer is bare: a 404 or 403 says nothing about why.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import logging
+import re
 import secrets
 import time
 from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from functools import partial
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 import uvicorn
+from aiogram.utils.web_app import check_webapp_signature
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
@@ -42,7 +54,20 @@ log = logging.getLogger(__name__)
 TICKET_SECONDS = 600
 FRAME_SECONDS = 60
 SESSION_SECONDS = 3600
-CALLS_PER_MINUTE = 30
+CALLS_PER_MINUTE = 30  # per viewer, across their sessions
+CHAT_CALLS_PER_MINUTE = 120
+OPENS_PER_SHARE = 20  # a minute
+OPENS_PER_MINUTE = 60  # every share together: what a signed-in stranger can make Dom ask Telegram
+LIVE_SHARES_PER_CHAT = 5
+SHARE_DAYS = 7
+INIT_DATA_SECONDS = 600  # how old a Telegram sign-in may be
+INIT_DATA_FUTURE = 60  # clock skew allowed the other way
+INIT_DATA_BYTES = 4096
+MEMBER_SECONDS = 600  # a group member stays one this long before Telegram is asked again
+VIEWER_KEY = "plugin-pages:viewer-key"
+SHARE_ID = re.compile(r"[A-Za-z0-9_-]{22}")
+MEMBER_STATUSES = {"creator", "administrator", "member"}
+CHAT_TYPES = {"owner_dm": {"sender", "private"}, "friend_dm": {"sender", "private"}, "group": {"group", "supergroup"}}
 CALL_BODY_BYTES = 8192
 CALL_RESULT = 16 * 1024
 MAX_PENDING = 500  # tickets, frames and sessions each: the oldest go first
@@ -64,22 +89,34 @@ class Session:
     sender_id: int | None
     viewer: dict
     expires: float
-    calls: deque = field(default_factory=deque)
+    share: str | None = None  # checked live again on every call
+    telegram: bool = False  # opened in Telegram, whose web client frames it
+
+
+@dataclass
+class Ticket:
+    session: Session
+    expires: float
 
 
 class Pages:
     """Tickets, frames and sessions, in memory, each single-use or short-lived."""
 
-    def __init__(self, app, *, clock=time.monotonic):
+    def __init__(self, app, *, clock=time.monotonic, wall=time.time):
         self.app = app
         self.clock = clock
+        self.wall = wall
         settings = app.config.plugins.pages
         # Pinned at start, after `problem` passed: a config reloaded later can't move links, the Origin check or the
         # policies to a hostname that wasn't checked (the listener's own bind and port are fixed at start too).
         self._origin = settings.origin if settings.enabled and settings.origin else None
-        self.tickets: dict[str, tuple[str, str, float]] = {}
+        self.mini_app = settings.mini_app if self._origin else ""
+        self.tickets: dict[str, Ticket] = {}
         self.frames: dict[str, tuple[str, float]] = {}  # frame token: session token
         self.sessions: dict[str, Session] = {}
+        self.windows: dict[tuple, deque] = {}  # rate limits: the times of the last minute's hits
+        self.members: dict[tuple[int, int], float] = {}  # (chat, user): until when Telegram's "member" holds
+        self._viewer_key: bytes | None = None
 
     @property
     def origin(self) -> str | None:
@@ -87,12 +124,41 @@ class Pages:
 
     def _prune(self) -> None:
         now = self.clock()
-        for table, expiry in ((self.tickets, lambda item: item[2]), (self.frames, lambda item: item[1]),
-                              (self.sessions, lambda item: item.expires)):
+        for table, expiry in ((self.tickets, lambda item: item.expires), (self.frames, lambda item: item[1]),
+                              (self.sessions, lambda item: item.expires), (self.members, lambda item: item)):
             for key in [key for key, item in table.items() if expiry(item) <= now]:
                 del table[key]
             while len(table) > MAX_PENDING:
                 del table[next(iter(table))]
+        for key in [key for key, hits in self.windows.items() if not hits or hits[-1] <= now - 60]:
+            del self.windows[key]
+        while len(self.windows) > 4 * MAX_PENDING:
+            del self.windows[next(iter(self.windows))]
+
+    def _over(self, key: tuple, limit: int) -> bool:
+        """Count a hit against `key`; True (and not counted) when it already had `limit` in the last minute."""
+        now = self.clock()
+        hits = self.windows.setdefault(key, deque())
+        while hits and hits[0] <= now - 60:
+            hits.popleft()
+        if len(hits) >= limit:
+            if len(hits) == limit:  # said once a minute, not on every refused call
+                log.warning("plugin pages: %s reached its limit of %s a minute", key[0], limit)
+                hits.append(now)
+            return True
+        hits.append(now)
+        return False
+
+    async def viewer_id(self, plugin: str, chat_id: int, user_id: int) -> str:
+        """The page's id for a viewer: the same in one plugin and chat, unlinkable across them, never their Telegram
+        id. Keyed by a secret of Dom's own, kept in kv."""
+        if self._viewer_key is None:
+            key = await self.app.store.kv_get(VIEWER_KEY)
+            if not key:
+                key = secrets.token_hex(32)
+                await self.app.store.kv_set(VIEWER_KEY, key)
+            self._viewer_key = bytes.fromhex(key)
+        return hmac.new(self._viewer_key, f"{plugin}\n{chat_id}\n{user_id}".encode(), hashlib.sha256).hexdigest()[:32]
 
     async def _approved(self, name: str, digest: str | None = None) -> Plugin | None:
         for plugin in await self.app.plugins.approved():
@@ -109,34 +175,36 @@ class Pages:
             raise ValueError("That plugin isn't approved or has no page.")
         if "owner_dm" not in plugin.manifest.page.scopes:
             raise ValueError("That page isn't offered in your DM.")
+        owner = self.app.owner_id
+        if owner is None:
+            raise ValueError("Dom has no owner yet.")
+        viewer = {"scope": "owner_dm", "owner": True, "id": await self.viewer_id(name, owner, owner)}
+        return f"{self.origin}/o/{self._ticket(Session(name, plugin.hash, 'owner_dm', owner, owner, viewer, 0))}"
+
+    def _ticket(self, session: Session) -> str:
         self._prune()
         ticket = secrets.token_urlsafe(24)
-        self.tickets[ticket] = (name, plugin.hash, self.clock() + TICKET_SECONDS)
-        return f"{self.origin}/o/{ticket}"
+        self.tickets[ticket] = Ticket(session, self.clock() + TICKET_SECONDS)
+        return ticket
 
-    async def open_owner(self, ticket: str) -> str | None:
-        """The shell for a ticket, once: a new owner session in the owner's DM scope. None for anything else."""
+    async def open(self, ticket: str) -> tuple[str, Session] | None:
+        """The shell for a ticket, once, and its new session. None for anything else."""
         self._prune()
         found = self.tickets.pop(ticket, None)
-        owner = self.app.owner_id
-        if found is None or owner is None or self.origin is None:
+        if found is None or self.origin is None:
             return None
-        name, digest, _ = found
-        plugin = await self._approved(name, digest)
-        if plugin is None:
+        session = found.session
+        plugin = await self._approved(session.plugin, session.digest)
+        if plugin is None or (session.share is not None and not await self._live_share(session.share)):
             return None
-        viewer = {"scope": "owner_dm", "owner": True, "id": "owner"}
-        return self._shell(plugin, Session(name, digest, "owner_dm", owner, owner, viewer,
-                                           self.clock() + SESSION_SECONDS))
-
-    def _shell(self, plugin: Plugin, session: Session) -> str:
+        session.expires = self.clock() + SESSION_SECONDS
         token, frame = secrets.token_urlsafe(32), secrets.token_urlsafe(24)
         self.sessions[token] = session
         self.frames[frame] = (token, self.clock() + FRAME_SECONDS)
         config = {"call": "/api/call", "viewer": session.viewer, "headers": {"X-Dom-Session": token}}
-        return pages.shell_document(plugin.manifest.page.title, f"/f/{frame}", config)
+        return pages.shell_document(plugin.manifest.page.title, f"/f/{frame}", config), session
 
-    async def frame(self, token: str) -> str | None:
+    async def frame(self, token: str) -> tuple[str, Session] | None:
         """The frame's document for its session, once."""
         self._prune()
         found = self.frames.pop(token, None)
@@ -147,25 +215,135 @@ class Pages:
         if plugin is None:
             return None
         try:
-            return pages.frame_document(plugin)
+            return pages.frame_document(plugin), session
         except ValueError:
             return None
+
+    # ---- shares: a page in a chat, opened as a Telegram Mini App --------------------------------------------------
+
+    async def share(self, name: str, chat_id: int, scope: str, posted_by: str) -> str:
+        """A new share of an approved plugin's page into an approved chat; its Mini App link. ValueError says why
+        there is none."""
+        if self.origin is None:
+            raise ValueError("Plugin pages are off. Set [plugins.pages] enabled and origin first.")
+        if not self.mini_app:
+            raise ValueError("Pages can't be shared yet: the Telegram Mini App isn't set up ([plugins.pages] mini_app).")
+        plugin = await self._approved(name)
+        if plugin is None:
+            raise ValueError("That plugin isn't approved or has no page.")
+        if scope not in plugin.manifest.page.scopes:
+            raise ValueError("That page isn't offered in this chat.")
+        if (await self.app.store.get_chat_auth_status(str(chat_id)))["authorization_status"] != "approved":
+            raise ValueError("Pages can only be shared into a chat you approved.")
+        now = datetime.now(timezone.utc)
+        share = secrets.token_urlsafe(16)
+        if not await self.app.store.create_plugin_share(
+            share, name, chat_id, scope, posted_by, now.isoformat(), (now + timedelta(days=SHARE_DAYS)).isoformat(),
+            live_limit=LIVE_SHARES_PER_CHAT,
+        ):
+            raise ValueError(f"This chat already has {LIVE_SHARES_PER_CHAT} live shared pages. Stop one first.")
+        return f"{self.mini_app}?startapp={share}"
+
+    async def stop_share(self, share: str) -> bool:
+        stopped = await self.app.store.stop_plugin_share(share)
+        for token in [token for token, session in self.sessions.items() if session.share == share]:
+            del self.sessions[token]
+        return stopped
+
+    async def _live_share(self, share: str) -> dict | None:
+        row = await self.app.store.plugin_share(share)
+        if row is None or row["revoked_at"] is not None:
+            return None
+        try:
+            if datetime.fromisoformat(row["expires_at"]) <= datetime.now(timezone.utc):
+                return None
+        except ValueError:
+            return None
+        return row
+
+    def _signed_in(self, init_data: object) -> dict | None:
+        """The fields of a Telegram Mini App sign-in made for this bot in the last 10 minutes, or None."""
+        token = getattr(self.app.bot, "token", None)
+        if not isinstance(init_data, str) or not token or not 0 < len(init_data.encode()) <= INIT_DATA_BYTES:
+            return None
+        try:
+            pairs = parse_qsl(init_data, strict_parsing=True, max_num_fields=32)
+        except ValueError:
+            return None
+        fields = dict(pairs)
+        if len(fields) != len(pairs) or not check_webapp_signature(token, init_data):
+            return None  # a key given twice could be read one way here and signed another
+        try:
+            age = self.wall() - int(fields.get("auth_date", ""))
+            user = json.loads(fields.get("user", ""))
+        except ValueError:
+            return None
+        if not -INIT_DATA_FUTURE <= age <= INIT_DATA_SECONDS or not isinstance(user, dict):
+            return None
+        if not isinstance(user.get("id"), int) or isinstance(user.get("id"), bool):
+            return None
+        return {**fields, "user_id": user["id"]}
+
+    async def _in_chat(self, share: dict, user: int) -> bool:
+        chat, owner = int(share["chat_id"]), self.app.owner_id
+        if share["scope"] == "owner_dm":
+            return owner is not None and user == owner == chat
+        if share["scope"] == "friend_dm":
+            return user == chat
+        if self.members.get((chat, user), 0) > self.clock():
+            return True
+        try:
+            member = await self.app.bot.get_chat_member(chat_id=chat, user_id=user)
+        except Exception as error:  # Telegram can't say: not a member, for now
+            log.warning("plugin pages: could not check a member of chat %s: %s", chat, type(error).__name__)
+            return False
+        status = str(getattr(member, "status", ""))
+        status = getattr(getattr(member, "status", None), "value", status)
+        if status in MEMBER_STATUSES or (status == "restricted" and getattr(member, "is_member", False) is True):
+            self.members[(chat, user)] = self.clock() + MEMBER_SECONDS
+            return True
+        return False
+
+    async def open_share(self, init_data: object) -> tuple[int, str | None]:
+        """(200, a ticket) for a viewer allowed to open the share their Mini App sign-in names; (403 or 429, None)."""
+        self._prune()
+        if self.origin is None or not self.mini_app:
+            return 403, None
+        fields = self._signed_in(init_data)  # only HMAC work until it passes: unsigned junk counts against nothing
+        share_id = (fields or {}).get("start_param", "")
+        if fields is None or not SHARE_ID.fullmatch(share_id) or not fields.get("chat_instance"):
+            return 403, None
+        if self._over(("opens",), OPENS_PER_MINUTE):
+            return 429, None
+        share = await self._live_share(share_id)
+        if share is None:
+            return 403, None
+        if self._over(("share opens", share_id), OPENS_PER_SHARE):
+            return 429, None
+        plugin = await self._approved(share["plugin"])
+        user, chat, scope = fields["user_id"], int(share["chat_id"]), share["scope"]
+        if (plugin is None or scope not in plugin.manifest.page.scopes or fields.get("chat_type") not in CHAT_TYPES[scope]
+                or (await self.app.store.get_chat_auth_status(share["chat_id"]))["authorization_status"] != "approved"
+                or not await self._in_chat(share, user)
+                or not await self.app.store.pin_share_chat_instance(share_id, fields["chat_instance"])):
+            return 403, None
+        owner = user == self.app.owner_id
+        viewer = {"scope": scope, "owner": owner, "id": await self.viewer_id(plugin.manifest.name, chat, user)}
+        return 200, self._ticket(Session(plugin.manifest.name, plugin.hash, scope, chat, user, viewer, 0,
+                                         share=share_id, telegram=True))
 
     async def call(self, token: str, tool_name: object, args: object) -> tuple[int, dict]:
         self._prune()
         session = self.sessions.get(token)
         if session is None:
             return 404, {"ok": False, "error": "This page has expired. Open it again."}
-        now = self.clock()
-        while session.calls and session.calls[0] <= now - 60:
-            session.calls.popleft()
-        if len(session.calls) >= CALLS_PER_MINUTE:
+        if (self._over(("viewer calls", session.plugin, session.viewer["id"]), CALLS_PER_MINUTE)
+                or self._over(("chat calls", session.chat_id), CHAT_CALLS_PER_MINUTE)):
             return 429, {"ok": False, "error": "Too many calls. Wait a minute."}
-        session.calls.append(now)
         plugin = await self._approved(session.plugin, session.digest)
-        if plugin is None:
+        if plugin is None or (session.share is not None and await self._live_share(session.share) is None):
             self.sessions.pop(token, None)
-            return 404, {"ok": False, "error": "This plugin changed or is off. Open it again."}
+            return 404, {"ok": False, "error": "This page was stopped or changed. Open it again."}
         tool = pages.callable_tools(plugin, session.scope).get(tool_name) if isinstance(tool_name, str) else None
         if tool is None:
             return 200, {"ok": False, "error": "This tool is not offered here."}
@@ -210,28 +388,40 @@ def create_pages_app(pages_state: Pages) -> FastAPI:
     async def method(request: Request, exc) -> Response:
         return _bare(405)
 
+    def ancestors(session: Session, *own: str) -> str:
+        found = [*own, pages.TELEGRAM_ANCESTORS] if session.telegram else list(own)
+        return " ".join(found) or "'none'"
+
     @web.get("/o/{ticket}")
-    async def open_owner(ticket: str) -> Response:
-        shell = await pages_state.open_owner(ticket)
-        if shell is None:
+    async def open_ticket(ticket: str) -> Response:
+        found = await pages_state.open(ticket)
+        if found is None:
             return _bare(404)
-        return Response(shell, media_type="text/html; charset=utf-8",
-                        headers={"Content-Security-Policy": pages.shell_csp(f"{pages_state.origin}/f/")})
+        shell, session = found
+        policy = pages.shell_csp(f"{pages_state.origin}/f/", ancestors(session))
+        return Response(shell, media_type="text/html; charset=utf-8", headers={"Content-Security-Policy": policy})
 
     @web.get("/f/{token}")
     async def frame(token: str) -> Response:
-        document = await pages_state.frame(token)
-        if document is None:
+        found = await pages_state.frame(token)
+        if found is None:
             return _bare(404)
-        policy = f"{pages.FRAME_CSP}; frame-ancestors {pages_state.origin}; sandbox {pages.SANDBOX}"
+        document, session = found
+        policy = f"{pages.FRAME_CSP}; frame-ancestors {ancestors(session, pages_state.origin)}; sandbox {pages.SANDBOX}"
         return Response(document, media_type="text/html; charset=utf-8", headers={"Content-Security-Policy": policy})
 
-    @web.post("/api/call")
-    async def call(request: Request) -> Response:
+    @web.get("/m")
+    async def mini_app() -> Response:
+        if not pages_state.mini_app:
+            return _bare(404)
+        return Response(pages.mini_app_document(), media_type="text/html; charset=utf-8",
+                        headers={"Content-Security-Policy": pages.mini_app_csp()})
+
+    async def json_body(request: Request) -> dict | Response:
         if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
             return _bare(415)
         if urlsplit(request.headers.get("origin") or "").geturl() != pages_state.origin:
-            return _bare(403)  # the shell's own fetch says its origin; anything else isn't the shell
+            return _bare(403)  # Dom's own pages' fetches say their origin; anything else isn't them
         size = request.headers.get("content-length")
         if size is None or not size.isdigit() or not 0 < int(size) <= CALL_BODY_BYTES:
             return _bare(413)
@@ -242,8 +432,21 @@ def create_pages_app(pages_state: Pages) -> FastAPI:
             data = json.loads(body)
         except ValueError:
             return _bare(400)
-        if not isinstance(data, dict):
-            return _bare(400)
+        return data if isinstance(data, dict) else _bare(400)
+
+    @web.post("/api/open")
+    async def open_share(request: Request) -> Response:
+        data = await json_body(request)
+        if isinstance(data, Response):
+            return data
+        status, ticket = await pages_state.open_share(data.get("init_data"))
+        return JSONResponse({"ticket": ticket}) if ticket else _bare(status)
+
+    @web.post("/api/call")
+    async def call(request: Request) -> Response:
+        data = await json_body(request)
+        if isinstance(data, Response):
+            return data
         status, answer = await pages_state.call(request.headers.get("x-dom-session") or "", data.get("tool"),
                                                 data.get("args", {}))
         return JSONResponse(answer, status_code=status)

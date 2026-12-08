@@ -261,6 +261,19 @@ class PagesConfig(BaseModel):
             raise ValueError("plugins.pages.origin must be https://host, with no path.")
         return value
 
+    mini_app: str = Field(
+        "", description="The direct link of the Telegram Mini App that opens shared pages, `https://t.me/<bot>/<app>`, "
+        "made with BotFather's /newapp with its URL set to `<origin>/m`. Without it, pages can't be shared into chats.",
+    )
+
+    @field_validator("mini_app")
+    @classmethod
+    def _mini_app(cls, value: str) -> str:
+        value = value.strip().rstrip("/")
+        if value and not re.fullmatch(r"https://t\.me/[A-Za-z][A-Za-z0-9_]{3,31}/[A-Za-z0-9_]{3,64}", value):
+            raise ValueError("plugins.pages.mini_app must be https://t.me/<bot>/<app>, with nothing after it.")
+        return value
+
 
 class PluginsConfig(BaseModel):
     """Plugins Dom makes as builds (docs/superpowers/specs/2026-12-07-plugins-as-builds.md)."""

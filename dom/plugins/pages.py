@@ -215,6 +215,53 @@ def shell_csp(frame_src: str, ancestors: str = "'none'") -> str:
             f"frame-ancestors {ancestors}")
 
 
+# Telegram Web shows a Mini App in an iframe of its own; the phone and desktop apps use a webview with no parent.
+TELEGRAM_ANCESTORS = "https://web.telegram.org"
+
+# The Mini App's first page (`/m`): Telegram opens it with the viewer's signed sign-in (`initData`) in the URL fragment,
+# which never reaches a server by itself. The script sends it to `/api/open` once, takes it out of the address and
+# history, and goes to the single-use shell it gets back. No telegram.org script is loaded.
+MINI_APP_SCRIPT = """(async () => {
+  "use strict";
+  const say = (text) => { document.getElementById("dom-status").textContent = text; };
+  const data = new URLSearchParams(location.hash.slice(1)).get("tgWebAppData");
+  history.replaceState(null, "", location.pathname);
+  const proxy = window.TelegramWebviewProxy;
+  try { if (proxy && proxy.postEvent) { proxy.postEvent("web_app_ready", ""); proxy.postEvent("web_app_expand", ""); } }
+  catch (error) {}
+  if (!data) { say("Open this page from its button in Telegram."); return; }
+  try {
+    const response = await fetch("/api/open", {
+      method: "POST", credentials: "omit", cache: "no-store",
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ init_data: data }),
+    });
+    if (response.ok) {
+      const body = await response.json();
+      if (body && typeof body.ticket === "string") { location.replace("/o/" + encodeURIComponent(body.ticket)); return; }
+    }
+    say(response.status === 429 ? "Too many opens just now. Try again in a minute." : "This page can't be opened here.");
+  } catch (error) {
+    say("This page can't be opened right now.");
+  }
+})();"""
+MINI_APP_SCRIPT_HASH = "sha256-" + base64.b64encode(hashlib.sha256(MINI_APP_SCRIPT.encode()).digest()).decode()
+
+
+def mini_app_csp() -> str:
+    return (f"default-src 'none'; script-src '{MINI_APP_SCRIPT_HASH}'; style-src 'unsafe-inline'; img-src data:; "
+            f"connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors {TELEGRAM_ANCESTORS}")
+
+
+def mini_app_document() -> str:
+    return (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,">'
+        "<title>Opening…</title><style>body{margin:0;font:16px system-ui,sans-serif;padding:24px;color:#222}</style>"
+        '</head><body><main><p id="dom-status" role="status">Opening…</p></main>'
+        f"<script>{MINI_APP_SCRIPT}</script></body></html>"
+    )
+
+
 def shell_document(title: str, frame_url: str, config: dict) -> str:
     """The shell around a page's frame. `config`: {"call": URL, "viewer": {...}, "headers": {...}} for SHELL_SCRIPT."""
     data = json.dumps(config, separators=(",", ":")).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")

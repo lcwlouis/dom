@@ -864,9 +864,11 @@ export type PluginRow = {
   name: string; status: string; ended: "rejected" | "retired" | null; hash: string; available: boolean; network: boolean; storage: boolean; test_run: Trial | null;
   page: boolean; // it has a page offered in the owner's DM
 };
+export type PluginShare = { id: string; plugin: string; chat: string; scope: string; expires_at: string };
 export type PluginsData = {
   plugins: PluginRow[];
   pages_on: boolean; // plugin pages are served ([plugins.pages])
+  shares: PluginShare[]; // pages shared into chats that still open
   panels: { plugin: string; id: string; title: string }[];
   notices: { network: string; storage: string };
 };

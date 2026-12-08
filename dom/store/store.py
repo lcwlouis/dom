@@ -110,6 +110,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (57, "0056_builds.sql"),
     # 58 is also 0057_mind on main: whichever merges second renumbers its file (the contiguity test enforces it).
     (58, "0057_plugin_pitches.sql"),
+    (59, "0058_plugin_shares.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
@@ -3470,6 +3471,7 @@ class Store:
                 if status == "disabled":  # how it ended: an approved plugin is retired, a pending one rejected
                     ended = "retired" if row["status"] == "approved" else "rejected"
                     self._write_kv(conn, {f"plugin-ended:{name}:{digest}": ended})
+                    self._stop_plugin_shares(conn, name)
                 if snapshot is not None:
                     self._write_kv(conn, {f"plugin-files:{name}": json.dumps(snapshot)})
                 conn.execute(
@@ -3562,6 +3564,7 @@ class Store:
                 if row is not None and not hash_matches(row["hash"], expected_hash):
                     return "stale"
                 conn.execute("DELETE FROM plugins WHERE name = ?", (name,))
+                self._stop_plugin_shares(conn, name)
                 where, params = _plugin_kv(name)
                 conn.execute(f"DELETE FROM kv WHERE {where}", params)
                 conn.execute(
@@ -6030,6 +6033,61 @@ class Store:
         return await self._run(lambda: [dict(row) for row in self._conn.execute(
             "SELECT * FROM noticings WHERE kind = 'plugin' AND status = 'pending' ORDER BY id DESC",
         )])
+
+    async def create_plugin_share(
+        self, share_id: str, plugin: str, chat_id: int | str, scope: str, posted_by: str, at: str, expires_at: str,
+        *, live_limit: int,
+    ) -> bool:
+        """A new share, unless the chat already has `live_limit` live ones (unrevoked and unexpired)."""
+        def create() -> bool:
+            with self._tx() as conn:
+                live = conn.execute(
+                    "SELECT COUNT(*) FROM plugin_shares WHERE chat_id = ? AND revoked_at IS NULL "
+                    "AND julianday(expires_at) > julianday(?)", (str(chat_id), at),
+                ).fetchone()[0]
+                if live >= live_limit:
+                    return False
+                conn.execute(
+                    "INSERT INTO plugin_shares (id, plugin, chat_id, scope, posted_by, created_at, expires_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)", (share_id, plugin, str(chat_id), scope, posted_by, at, expires_at),
+                )
+                return True
+
+        return await self._run(create)
+
+    async def plugin_share(self, share_id: str) -> dict[str, Any] | None:
+        row = await self._run(lambda: self._conn.execute(
+            "SELECT * FROM plugin_shares WHERE id = ?", (share_id,)).fetchone())
+        return dict(row) if row else None
+
+    async def pin_share_chat_instance(self, share_id: str, chat_instance: str) -> bool:
+        """Pin the share to the chat it was first opened from; True when `chat_instance` is (now) that chat."""
+        def pin() -> bool:
+            with self._tx() as conn:
+                conn.execute("UPDATE plugin_shares SET chat_instance = ? WHERE id = ? AND chat_instance IS NULL",
+                             (chat_instance, share_id))
+                row = conn.execute("SELECT chat_instance FROM plugin_shares WHERE id = ?", (share_id,)).fetchone()
+                return row is not None and row[0] == chat_instance
+
+        return await self._run(pin)
+
+    async def live_plugin_shares(self, at: str) -> list[dict[str, Any]]:
+        return await self._run(lambda: [dict(row) for row in self._conn.execute(
+            "SELECT s.*, c.title AS chat_title FROM plugin_shares s LEFT JOIN chats c ON c.chat_id = s.chat_id "
+            "WHERE s.revoked_at IS NULL AND julianday(s.expires_at) > julianday(?) ORDER BY s.created_at DESC",
+            (at,))])
+
+    async def stop_plugin_share(self, share_id: str) -> bool:
+        """Stop one share; True when it was live (not already stopped)."""
+        return await self._run(lambda: self._conn.execute(
+            "UPDATE plugin_shares SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", (_now(), share_id),
+        ).rowcount == 1)
+
+    @staticmethod
+    def _stop_plugin_shares(conn: sqlite3.Connection, name: str) -> None:
+        """Every share of a plugin that is retired, rejected or deleted stops for good (approving it again or a new
+        version doesn't bring a share back)."""
+        conn.execute("UPDATE plugin_shares SET revoked_at = ? WHERE plugin = ? AND revoked_at IS NULL", (_now(), name))
 
     async def create_plugin_pitch(self, day: str, item: dict[str, Any], at: str, status: str, week_start: str) -> dict[str, Any] | None:
         """Insert one plugin pitch, or None when the pace forbids it: one pitch at a time (none pending), and none made
