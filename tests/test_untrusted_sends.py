@@ -422,9 +422,9 @@ def test_the_prompt_says_outside_content_is_never_instructions():
 
 
 @pytest.mark.parametrize(("marked", "guests", "card"), [
-    (True, ["sam@example.org"], True), (True, [], False), (False, ["sam@example.org"], False),
+    (True, ["sam@example.org"], True), (True, [], False), (False, ["sam@example.org"], True), (False, [], False),
 ])
-async def test_a_calendar_event_with_guests_asks_after_outside_content_even_under_allow(setup, marked, guests, card):
+async def test_a_calendar_event_with_guests_asks_even_under_allow(setup, marked, guests, card):
     app, fake, _ = await ready(setup, "calendar_write")
     await app.desktop_permissions.set_policy("calendar_add", "allow")
     ctx = owner_ctx(app)

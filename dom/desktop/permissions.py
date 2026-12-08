@@ -107,15 +107,15 @@ ACTION_META: dict[DesktopAction, dict[str, str]] = {
     },
     "calendar_add": {
         "label": "Add a calendar event",
-        "description": "Dom adds an event to one of his own calendars. The card shows the title, time and attendees.",
+        "description": "Dom adds an event to one of his own calendars. The card shows the title, time and attendees. An event with guests always asks.",
     },
     "calendar_move": {
         "label": "Move a calendar event",
-        "description": "Dom changes the time of an event on one of his own calendars. The card shows the old and new time.",
+        "description": "Dom changes the time of an event on one of his own calendars. The card shows the old and new time. An event with guests always asks.",
     },
     "calendar_delete": {
         "label": "Delete a calendar event",
-        "description": "Dom deletes an event from one of his own calendars. The card shows what will be removed.",
+        "description": "Dom deletes an event from one of his own calendars. The card shows what will be removed. An event with guests always asks.",
     },
     "booking_confirm": {
         "label": "Confirm a booking",
