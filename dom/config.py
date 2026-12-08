@@ -728,6 +728,11 @@ class DesktopConfig(BaseModel):
     profile_dir: str = Field("", description="Local browser profile outside the instance home. Empty uses the sibling desktop-profile directory. A container named x keeps its profile in the same directory name plus -x.")
     network: str = Field("dom-desktop", description="Docker bridge name for local isolation. Every local container joins it.")
     subnet: str = Field("172.30.0.0/24", description="IPv4 CIDR of the desktop bridge. Choose a subnet separate from your LAN and other bridges.")
+    plugin_network: str = Field(
+        "dom-plugins", description="Docker bridge for network plugins in the container runner (hosts without Bubblewrap). "
+        "dom desktop-setup creates it with inter-container traffic off.",
+    )
+    plugin_subnet: str = Field("172.30.1.0/24", description="IPv4 CIDR of the plugin bridge. It must not overlap subnet or your LAN.")
     port: int = Field(18080, ge=1, le=65535, description="Loopback host port for the default local container. Further containers take the next free ports.")
     max_steps: int = Field(
         50, ge=MIN_DESKTOP_STEPS, le=MAX_DESKTOP_STEPS,

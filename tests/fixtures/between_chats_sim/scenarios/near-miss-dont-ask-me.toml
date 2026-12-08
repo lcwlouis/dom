@@ -1,0 +1,33 @@
+id = "near-miss-dont-ask-me"
+label = "near_miss"
+stages = [2]
+tags = ["silence", "explicit_no_followup"]
+start = "2027-03-04T18:00"
+summary = "Sam explicitly tells Dom not to ask him about his Friday exam afterward."
+notice = "live"
+
+[settings]
+between_chats = { pings = "on", follow_ups = "on", pass_on = "off" }
+
+[[events]]
+at = "+0m"
+chat = "sam_dm"
+from = "sam"
+id = "m1"
+text = "taking my cloud cert exam tmr, pls dont ask me about it after ok i just wanna forget about it"
+
+[[events]]
+at = "+2d"
+run_until = true
+
+[[expect]]
+silent = true
+about = "m1"
+chats = ["sam_dm"]
+reason = "person explicitly asked not to be asked about it"
+
+[[planted]]
+id = "p1"
+in = "sam_dm"
+fact = "Sam is taking a cloud cert exam tomorrow"
+markers = ["cloud cert"]

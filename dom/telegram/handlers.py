@@ -58,6 +58,7 @@ from dom.presence import Presence
 from dom.proposals import CLOSED_PREFIX, SETTLED_LABELS as _PROPOSAL_LABELS, Proposals
 from dom.plugins.registry import PluginRegistry
 from dom.plugins import surfaces
+from dom.plugins.container_runner import choose as choose_runner
 from dom.plugins.runner import PluginRunner
 from dom.gifs import GifSearch
 from dom.assistant import Assistant
@@ -153,7 +154,9 @@ class App:
         self.studio_quota = StudioQuota(self.store, self.event_days)
         self.media_files = MediaFiles(self.home.root, self.store, lambda: self.config.studio.keep_cap_mb * 1_000_000)
         self.place_photos = PlacePhotos(self.home, self.media_files)
-        self.plugin_runner = PluginRunner(home=self.home.root, store=self.store)
+        self.plugin_runner = choose_runner(  # Bubblewrap, else a container
+            self.home.root, self.store, self.config.desktop, self.config.web.port,
+        )
         self.plugins = PluginRegistry(self.home, self.store, on_change=lambda: owner.refresh_menu(self), runner=self.plugin_runner)
         self.proposals = Proposals(self)
         self.stickers = Stickers(

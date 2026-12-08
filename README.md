@@ -65,9 +65,12 @@ boot, follow [Run Dom on a Raspberry Pi](docs/guides/raspberry-pi.md).
    ```sh
    git clone https://github.com/lcwlouis/dom.git
    cd dom
+   git checkout "$(git tag --list --sort=-v:refname | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)"   # the newest release
    uv sync --frozen
    uv run dom init ~/dom-home --timezone Asia/Singapore   # your own IANA timezone
    ```
+
+   Install from a release tag: only tags carry the built dashboard, `main` does not.
 
    `init` prints a claim code (also saved in `~/dom-home/.claim`). You'll need it in step 5.
 
@@ -89,7 +92,8 @@ boot, follow [Run Dom on a Raspberry Pi](docs/guides/raspberry-pi.md).
    ```
 
    On a first run, `doctor` warns that there is no owner, database or backup yet; that's expected. Plugins need
-   Bubblewrap on Linux, so on macOS the plugin checks warn too.
+   Bubblewrap on Linux, or Docker elsewhere, so on macOS without Docker the plugin checks warn too. Network plugins
+   on a Mac also need the plugin network's firewall in Docker's VM.
 
 5. **Claim it.** Open a private chat with your bot and send `/claim <code>`. Then send `/wake` and say hi.
 

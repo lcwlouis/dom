@@ -295,10 +295,6 @@ class Notes:
         notes = await self.app.store.pac_read(lambda c: db.state(c)["notices"].get("notes", {}))
         return notes.get(str(reply_to))
 
-    async def replied_chats(self, reply_to: int | None) -> list[int] | None:
-        note = await self.replied_note(reply_to)
-        return list(note["chats"]) if note else None
-
     async def guard_off(self) -> None:
         """Told once when the leak guard goes off while sharing is on: every recipient view is empty (§6.4)."""
         def claim(conn: sqlite3.Connection) -> bool:
