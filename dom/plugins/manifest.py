@@ -51,7 +51,11 @@ PLUGIN_FORMAT = (
     "the viewer's chat and resolves to the tool's text (parse JSON yourself); `dom.viewer` holds scope, owner and id "
     "once the `dom:ready` event fires. With send = true in [page], `await dom.send(file, options)` (options may give caption and name) posts a PNG, "
     "JPEG, PDF or CSV of up to 2 MB the page made (a Blob, such as a canvas's) into the viewer's chat, with a caption of "
-    "up to 200 characters; Dom checks it and may refuse it. Give the page an html lang, a title and a main landmark. It must have no console errors, no attempted network requests and no "
+    "up to 200 characters; Dom checks it and may refuse it. With uploads = true, Dom's own picker above the page lets "
+    "viewers add JPEG, PNG or WebP photos and PDFs (5 MB each, 10 MB a chat, gone after 30 days); the page gets a "
+    "`dom:upload` event with detail id, kind, mine and at, `await dom.uploads()` lists the chat's uploads that way, "
+    "`await dom.image(id)` gives an image as a data: URL for an img, `await dom.download(id)` offers a PDF to the viewer, "
+    "and `await dom.deleteUpload(id)` deletes the viewer's own. Give the page an html lang, a title and a main landmark. It must have no console errors, no attempted network requests and no "
     "serious accessibility problems: it is checked with axe-core at 390 px and 1280 px wide."
 )
 _NAME = re.compile(r"[a-z][a-z0-9_]{1,31}")

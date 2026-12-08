@@ -115,6 +115,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (62, "0061_plugin_pitches.sql"),
     (63, "0062_plugin_shares.sql"),
     (64, "0063_plugin_chat_storage.sql"),
+    (65, "0064_plugin_uploads.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 UNSEND_WINDOW = timedelta(hours=48)  # Telegram lets a bot delete its own message for this long
@@ -1317,6 +1318,7 @@ class Store:
             chats = ",".join("?" * len(aliases))
             conn.execute(f"DELETE FROM plugin_chat_storage WHERE chat_id IN ({chats})", aliases)
             conn.execute(f"DELETE FROM plugin_shares WHERE chat_id IN ({chats})", aliases)
+            conn.execute(f"DELETE FROM plugin_uploads WHERE chat_id IN ({chats})", aliases)  # files: uploads.sweep
             # Activity sharing: the chat's heard rows and their reply links go; masked replies stay masked (PAC §8).
             ids = [int(a) for a in aliases if re.fullmatch(r"-?\d+", a)]
             if ids:
@@ -6623,6 +6625,52 @@ class Store:
             "SELECT s.*, c.title AS chat_title FROM plugin_shares s LEFT JOIN chats c ON c.chat_id = s.chat_id "
             "WHERE s.revoked_at IS NULL AND julianday(s.expires_at) > julianday(?) ORDER BY s.created_at DESC",
             (at,))])
+
+    async def add_plugin_upload(self, row: dict[str, Any], quota: int) -> bool:
+        """Record an upload unless its plugin's uploads in that chat would pass `quota` bytes; one transaction."""
+        def add() -> bool:
+            with self._tx() as conn:
+                used = conn.execute(
+                    "SELECT COALESCE(SUM(size), 0) FROM plugin_uploads WHERE plugin = ? AND chat_id = ?",
+                    (row["plugin"], str(row["chat_id"])),
+                ).fetchone()[0]
+                if used + row["size"] > quota:
+                    return False
+                conn.execute(
+                    "INSERT INTO plugin_uploads (id, plugin, chat_id, viewer, kind, size, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (row["id"], row["plugin"], str(row["chat_id"]), row["viewer"], row["kind"], row["size"],
+                     row["created_at"]),
+                )
+                return True
+
+        return await self._run(add)
+
+    async def plugin_uploads(self, plugin: str, chat_id: int | str) -> list[dict[str, Any]]:
+        return await self._run(lambda: [dict(row) for row in self._conn.execute(
+            "SELECT * FROM plugin_uploads WHERE plugin = ? AND chat_id = ? ORDER BY created_at, id",
+            (plugin, str(chat_id)))])
+
+    async def plugin_upload(self, upload_id: str) -> dict[str, Any] | None:
+        row = await self._run(lambda: self._conn.execute(
+            "SELECT * FROM plugin_uploads WHERE id = ?", (upload_id,)).fetchone())
+        return dict(row) if row else None
+
+    async def delete_plugin_uploads(self, *, upload_id: str | None = None, plugin: str | None = None,
+                                    before: str | None = None) -> list[dict[str, Any]]:
+        """Delete one upload, every upload of a plugin, or every upload made before `before`; the rows deleted."""
+        where, value = (("id = ?", upload_id) if upload_id is not None else ("plugin = ?", plugin)
+                        if plugin is not None else ("julianday(created_at) < julianday(?)", before))
+        assert value is not None
+        return await self._run(lambda: [dict(row) for row in self._conn.execute(
+            f"DELETE FROM plugin_uploads WHERE {where} RETURNING *", (value,))])
+
+    async def plugin_upload_ids(self) -> set[str]:
+        return await self._run(lambda: {row[0] for row in self._conn.execute("SELECT id FROM plugin_uploads")})
+
+    async def plugin_upload_bytes(self) -> dict[str, int]:
+        return await self._run(lambda: {row[0]: row[1] for row in self._conn.execute(
+            "SELECT plugin, SUM(size) FROM plugin_uploads GROUP BY plugin")})
 
     async def stop_plugin_share(self, share_id: str) -> bool:
         """Stop one share; True when it was live (not already stopped)."""

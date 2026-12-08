@@ -21,6 +21,8 @@
   let deleting = $state<PluginRow | null>(null);
   let reopening = $state<PluginRow | null>(null);
   let stopping = $state<PluginShare | null>(null);
+  let wiping = $state<PluginRow | null>(null);
+  const megabytes = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   const until = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 
   onMount(() => page.load());
@@ -91,6 +93,9 @@
                 {:else if row.available}
                   <Button variant="outline" size="sm" disabled={page.busy} aria-label={`Review ${row.name} again`} onclick={() => (reopening = row)}>Review again</Button>
                 {/if}
+                {#if row.uploads > 0}
+                  <Button variant="outline" size="sm" disabled={page.busy} aria-label={`Wipe the uploads to ${row.name}'s page`} onclick={() => (wiping = row)}>Wipe uploads ({megabytes(row.uploads)})</Button>
+                {/if}
                 <Button variant="destructive" size="sm" disabled={page.busy} aria-label={`Delete ${row.name}`} onclick={() => (deleting = row)}>Delete</Button>
               </div>
             </Card.Content>
@@ -141,6 +146,14 @@
   keep="Keep sharing"
   action="Stop sharing"
   onconfirm={() => stopping && page.write("/api/system/plugins/stop-share", { id: stopping.id })}
+/>
+<Confirm
+  bind:open={() => wiping !== null, (open) => !open && (wiping = null)}
+  title={`Wipe the uploads to ${wiping?.name}'s page?`}
+  description="Every photo and PDF people added to its page, in every chat, is deleted for good. Backups never held them."
+  keep="Keep them"
+  action="Wipe uploads"
+  onconfirm={() => wiping && page.write("/api/system/plugins/wipe-uploads", { name: wiping.name })}
 />
 <Confirm
   bind:open={() => reopening !== null, (open) => !open && (reopening = null)}
