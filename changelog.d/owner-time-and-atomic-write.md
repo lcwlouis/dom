@@ -1,0 +1,1 @@
+- **Shared helpers for the owner's local time and safe file writes.** Two small building blocks for upcoming work: one place that says what time and day it is for you, and one safe way to save a file so a crash can never leave half of it. Nothing you see changes yet.
