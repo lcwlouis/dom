@@ -106,6 +106,10 @@ PROVIDER_INFO: dict[SearchProvider, ProviderInfo] = {
 }
 
 
+class NoResults(ValueError):
+    """SearXNG answered with nothing usable while no engine reported trouble: try the next provider, no cool-off."""
+
+
 @dataclass(frozen=True)
 class SearchOutcome:
     text: str
@@ -340,10 +344,11 @@ class SearchClient:
         payload = response.json()
         if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
             raise ValueError("SearXNG response has no results list")
-        raw_results = payload["results"]
-        if not raw_results and payload.get("unresponsive_engines"):
-            raise ValueError("SearXNG upstream engines unresponsive")
-        items = _extract_results(raw_results, ("content", "snippet"))
+        items = _extract_results(payload["results"], ("content", "snippet"))
+        if not items:  # its engines often fail without saying so, so an empty list is never an answer
+            if payload.get("unresponsive_engines"):
+                raise ValueError("SearXNG upstream engines unresponsive")
+            raise NoResults("SearXNG returned no results")
         return SearchOutcome(
             text=_wrap_results(query, items),
             provider="searxng",
@@ -491,7 +496,7 @@ class SearchClient:
 
 
 class SearchRouter:
-    """Try configured search providers in order, falling through on errors and timeouts."""
+    """Try configured search providers in order, falling through on errors, timeouts and an empty SearXNG."""
 
     def __init__(self, primary: SearchClient, *fallbacks: SearchClient):
         self.primary = primary
@@ -532,7 +537,7 @@ class SearchRouter:
                 outcome = await provider.search_with_meta(query, fallback=index > 0, timeout=min(own, remaining))
             except (MissingProviderKey, TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
                 last_exc = exc
-                if provider.provider == "searxng":
+                if provider.provider == "searxng" and not isinstance(exc, NoResults):
                     count = self._failures.get(index, 0) + 1
                     self._failures[index] = count
                     if count >= SEARXNG_BREAKER_FAILURES:
@@ -540,7 +545,7 @@ class SearchRouter:
                 if index + 1 == len(self.providers) and not skipped_searxng:
                     raise
                 detail = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
-                if type(exc) is ValueError:  # our own reasons, such as "upstream engines unresponsive"; never a body excerpt
+                if type(exc) in (ValueError, NoResults):  # our own reasons, such as "upstream engines unresponsive"; never a body excerpt
                     detail = f"{detail}: {exc}"
                 log.warning(
                     "search provider %s on %s failed (%s); trying the next provider",

@@ -1,0 +1,1 @@
+- **One dependency fewer.** `python-multipart`, which nothing used (uploads are plain JSON), is no longer installed. Nothing you see changes.

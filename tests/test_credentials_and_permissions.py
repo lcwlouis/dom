@@ -135,11 +135,9 @@ async def test_secret_store_roundtrip_bootstrap_and_w4_reuse(make_app):
     assert "ref-1" not in raw_row["ciphertext"]
     assert raw_row["ciphertext"].startswith(f"v1:{kid}:")
 
-    # Clean decryption + metadata listing + delete.
+    # Clean decryption + delete.
     assert await secrets_store.get("google_oauth", "owner") == {"access_token": "tok-1", "refresh_token": "ref-1"}
     assert await secrets_store.exists("google_oauth", "owner") is True
-    keys = await secrets_store.list_keys("google_oauth")
-    assert len(keys) == 1 and keys[0].key == "owner" and keys[0].key_id == kid
     assert await secrets_store.delete("google_oauth", "owner") is True
     assert await secrets_store.get("google_oauth", "owner") is None
 

@@ -26,6 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from dom import talk, turn_log
 from dom.models import GENERATED_MEDIA
+from dom.telegram import owner
 from dom.tracer import redact_text
 from dom.web.api import _line
 from dom.web.model_settings import _input
@@ -269,7 +270,8 @@ async def add_note(request: Request) -> dict:
         await app.store.record_owner_event(f"{WHO} added a note for Dom in {shown['title']}")
     except Exception:
         log.exception("could not record the owner's note event")
-    return {"message": f"Dom will see that note on his next turn in {shown['title']}.", "id": row_id}
+    named = owner.toast_title(await owner.approved_chat(app, shown["id"]), app.owner_id)
+    return {"message": f"Dom will see that note on his next turn in {named}.", "id": row_id}
 
 
 def _traces(request: Request):

@@ -108,8 +108,9 @@ MIGRATIONS: list[tuple[int, str]] = [
     (55, "0054_desktop_outcome.sql"),
     (56, "0055_scheduled_jobs.sql"),
     (57, "0056_builds.sql"),
-    # 58-61 are main's 0057_mind and cross-chat's 0058-0060, not on this branch yet: the runner takes every version
-    # above a database's own, so a database already at 61 takes these next. The number is final when the PR merges.
+    (58, "0057_mind.sql"),
+    # 59-61 are cross-chat's 0058-0060, not on main yet: the runner takes every version above a database's own, so a
+    # database already at 61 takes these next. The number is final when the PR merges.
     (62, "0061_plugin_pitches.sql"),
     (63, "0062_plugin_shares.sql"),
     (64, "0063_plugin_chat_storage.sql"),
@@ -346,6 +347,10 @@ def _plugin_kv(name: str) -> tuple[str, tuple]:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _iso(at: datetime) -> str:
+    return at.astimezone(timezone.utc).isoformat()
 
 
 def _is_blank(sql: str) -> bool:
@@ -743,6 +748,13 @@ class Store:
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.execute("PRAGMA busy_timeout=5000")
+        # An older build (a rollback) knows nothing of `mind`, so it can forget a chat and leave that chat's items here:
+        # drop them before anything reads the list.
+        if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mind'").fetchone():
+            self._conn.execute(
+                "DELETE FROM mind WHERE NOT EXISTS "
+                "(SELECT 1 FROM chats c WHERE c.chat_id = CAST(mind.source_chat_id AS TEXT))"
+            )
         if owner_id is not None:
             self._conn.execute(
                 "UPDATE chats SET authorization_status = 'approved' "
@@ -992,6 +1004,8 @@ class Store:
                 (now, old_id),
             )
             self._rekey_cross_chat(conn, int(old_id), int(new_id), effective_title)
+            conn.execute("UPDATE mind SET source_chat_id = ? WHERE source_chat_id = ?", (int(new_id), int(old_id)))
+            conn.execute("UPDATE mind SET target_chat_id = ? WHERE target_chat_id = ?", (int(new_id), int(old_id)))
             for table in ("video_fetches", "video_watched"):  # today's limit and what was watched follow the group
                 conn.execute(f"UPDATE OR REPLACE {table} SET chat_id = ? WHERE chat_id = ?", (new_id, old_id))
             # Seed the new supergroup history with one event line noting the upgrade.
@@ -1309,6 +1323,9 @@ class Store:
                     ids,
                 )
                 conn.execute(f"DELETE FROM pac_heard WHERE chat_id IN ({marks})", ids)
+                conn.execute(  # what Dom noted about the chat, or meant to carry into it, goes with it
+                    f"DELETE FROM mind WHERE source_chat_id IN ({marks}) OR target_chat_id IN ({marks})", (*ids, *ids),
+                )
                 conn.execute(f"DELETE FROM pac_views WHERE chat_id IN ({marks})", ids)
                 conn.execute(f"DELETE FROM pac_evidence WHERE chat_id IN ({marks})", ids)
                 conn.execute(f"DELETE FROM pac_card_state WHERE chat_id IN ({marks})", ids)
@@ -4074,6 +4091,40 @@ class Store:
                 conn.execute("DELETE FROM cross_chat WHERE created_at < ? AND status IN ('sent', 'dropped')", (cutoff,))
 
         await self._run(prune)
+
+    # ---- what Dom has going on across his chats (dom.mind) -------------------
+
+    async def add_mind_item(
+        self, kind: str, source_chat_id: int, source_scope: str, gist: str, at: datetime, expires_at: datetime,
+        *, source_title: str = "", source_msg_id: int | None = None,
+    ) -> int:
+        def insert() -> int:
+            with self._tx() as conn:
+                return conn.execute(
+                    "INSERT INTO mind (kind, source_chat_id, source_scope, source_title, source_msg_id, gist, "
+                    "created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                    (kind, source_chat_id, source_scope, source_title, source_msg_id, gist,
+                     _iso(at), _iso(at), _iso(expires_at)),
+                ).fetchone()[0]
+
+        return await self._run(insert)
+
+    async def live_mind_items(self, now: datetime) -> list[dict[str, Any]]:
+        """Unfinished, unexpired items, newest first, with only the newest `happening` line of each chat."""
+        def select() -> list[dict[str, Any]]:
+            rows = self._conn.execute(
+                "SELECT * FROM mind m WHERE state NOT IN ('done', 'dropped') AND expires_at > :now AND "
+                "(kind != 'happening' OR id = (SELECT MAX(id) FROM mind n WHERE n.kind = 'happening' "
+                "AND n.source_chat_id = m.source_chat_id AND n.state NOT IN ('done', 'dropped') "
+                "AND n.expires_at > :now)) ORDER BY id DESC",
+                {"now": _iso(now)},
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+        return await self._run(select)
+
+    async def prune_mind(self, before: datetime) -> None:
+        await self._run(self._conn.execute, "DELETE FROM mind WHERE created_at < ?", (_iso(before),))
 
     async def create_proposal(
         self, kind: str, title: str, body: dict, source: str, at: str, *, since: str | None = None,

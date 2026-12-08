@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import threading
 import unicodedata
 from dataclasses import dataclass
@@ -114,16 +113,6 @@ def is_retired(home: Home, name: str) -> bool:
     return home.scoped(allow_private=False)._regular_path(_retired_rel(name)).is_file()
 
 
-def skill_exists(home: Home, name: str) -> bool:
-    _validate_name(name)
-    public = home.scoped(allow_private=False)
-    try:
-        folder = public._regular_path(f"skills/{name}")
-    except ValueError:
-        return False
-    return folder.is_dir() and not folder.is_symlink()
-
-
 def content_hash(text: str) -> str:
     return sha256(text.encode("utf-8")).hexdigest()
 
@@ -230,20 +219,6 @@ def restore_skill(home: Home, name: str) -> bool:
         if not marker.is_file():
             return False
         marker.unlink()
-        return True
-
-
-def delete_skill_files(home: Home, name: str) -> bool:
-    """Remove a skill's folder from disk."""
-    with SKILL_LOCK:
-        _validate_name(name)
-        public = home.scoped(allow_private=False)
-        folder = public._regular_path(f"skills/{name}")
-        if not folder.exists():
-            return False
-        if folder.is_symlink() or not folder.is_dir():
-            raise ValueError("Skill path must be a regular directory.")
-        shutil.rmtree(folder)
         return True
 
 
