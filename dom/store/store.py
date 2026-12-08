@@ -4667,6 +4667,47 @@ class Store:
 
         return await self._run(cancel)
 
+    async def reinstate_reminder(
+        self, chat_id: int, reminder_id: int, expected_created_at: str, due_at: str, limit: int,
+    ) -> str:
+        """Make a done or cancelled reminder active again at `due_at`, if it is still the one created at
+        `expected_created_at`: "reinstated", or why not ("not_found", "stale", "active", "held" while a review card
+        for it is pending, "duplicate" of an active reminder, "full" at `limit` active reminders). One transaction, so the checks cannot go stale."""
+        def reinstate() -> str:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT created_at, status, text, repeat FROM reminders WHERE chat_id = ? AND id = ?",
+                    (str(chat_id), reminder_id),
+                ).fetchone()
+                if row is None:
+                    return "not_found"
+                if not stamp_matches(row["created_at"], expected_created_at):
+                    return "stale"
+                if row["status"] == "active":
+                    return "active"
+                text, repeat = row["text"], row["repeat"]
+                if conn.execute(
+                    "SELECT 1 FROM proposals WHERE kind = 'reminder' AND status = 'pending' "
+                    "AND json_extract(body_json, '$.held_reminder') = ?", (reminder_id,),
+                ).fetchone():
+                    return "held"
+                if conn.execute(
+                    "SELECT COUNT(*) FROM reminders WHERE chat_id = ? AND status = 'active'", (str(chat_id),),
+                ).fetchone()[0] >= limit:
+                    return "full"
+                if conn.execute(
+                    "SELECT 1 FROM reminders WHERE chat_id = ? AND status = 'active' AND text = ? AND due_at = ? AND repeat = ?",
+                    (str(chat_id), text, due_at, repeat),
+                ).fetchone():
+                    return "duplicate"
+                conn.execute(
+                    "UPDATE reminders SET status = 'active', due_at = ?, undeliverable = 0 WHERE chat_id = ? AND id = ?",
+                    (due_at, str(chat_id), reminder_id),
+                )
+                return "reinstated"
+
+        return await self._run(reinstate)
+
     async def update_reminder(
         self, chat_id: int, reminder_id: int, previous: dict[str, Any], *,
         text: str, due_at: str, importance: str, repeat: str,
