@@ -163,6 +163,7 @@ async def test_memory_notice_reports_applied_changes_and_keeps_yesterday_note(ma
     home.dates.replace({seen_key(rel, "Saved blue pen preference"): "2026-01-01"})
     await put(app, OWNER, 1, "I like tea", sender=OWNER)
     await MemoryPass(app).run(OWNER)
+    # The refused removal (a recent line) only keeps that line: the rest of the tidy-up is written.
     assert home.read(rel).splitlines() == ["- Saved blue pen preference", "- likes tea"]
     assert "Old unused reminder wording" in home.read("private/NOTES.former.md")
     receipt = [row for row in await app.store.get_recent_chat_window(OWNER) if row.role == "event"][-1]
@@ -863,8 +864,10 @@ async def test_a_forget_request_covers_only_what_it_names(make_app):
 
 @pytest.mark.parametrize(("said", "drops"), [
     ("remove that note", ("- Gym locker is 214",)),
-    ("forget that", ("- Gym locker is 214", "- Employed at Acme")),  # only points: which lines can't be told in code
-    ("Dom, forget my job", ("- Employed at Acme", "- Desk is by the window")),  # no note uses the word
+    ("forget that", ("- Gym locker is 214",)),  # only points: which line can't be told in code, so one line
+    ("Dom, forget my job", ("- Employed at Acme",)),  # no note uses the word: the model's one choice stands
+    ("forget my job and my commute", ("- Employed at Acme", "- Desk is by the window")),  # a line for each word
+    ("ugh my alarm went off. also forget what I said about my desk", ("- Desk is by the window",)),
     ("can you forget my locker?", ("- Gym locker is 214",)),
     ("Could you please forget where I work?", ("- Walks to work",)),
     ("i want you to forget the gym", ("- Gym locker is 214",)),
@@ -896,10 +899,7 @@ async def test_what_the_owner_asks_to_forget_is_always_removed(make_app, said, d
     "don't remember that",
 ])
 async def test_a_request_to_forget_counts_wherever_it_sits(make_app, said):
-    app = make_app(contents=(ops(
-        {"op": "remove", "file": "NOTES.md", "old": "- Sister is called Ana"},
-        {"op": "remove", "file": "NOTES.md", "old": "- Dentist is on Tuesdays"},
-    ),))
+    app = make_app(contents=(ops({"op": "remove", "file": "NOTES.md", "old": "- Dentist is on Tuesdays"}),))
     doctor_on(app)
     home = app.home.scoped(allow_private=True)
     home._write_regular("private/NOTES.md", f"- Sister is called Ana\n- Dentist is on Tuesdays\n{STANDING}\n")
@@ -910,9 +910,10 @@ async def test_a_request_to_forget_counts_wherever_it_sits(make_app, said):
     ))
     await put(app, OWNER, 2, said, sender=OWNER, authored=True)
     await MemoryPass(app).run(OWNER)
-    assert home.read("private/NOTES.md").splitlines() == [STANDING]
+    # It only points, so it vouches for the one line the model chose (the one Dom had just asked about).
+    assert home.read("private/NOTES.md").splitlines() == ["- Sister is called Ana", STANDING]
     removed = "Removed 1 note(s) from NOTES.md on request"
-    assert [call[2] for call in app.bot.of("send", OWNER)] == [f"📝 Noted:\n{removed}\n{removed}"]
+    assert [call[2] for call in app.bot.of("send", OWNER)] == [f"📝 Noted:\n{removed}"]
 
 
 async def test_a_refused_removal_is_told_to_the_owner(make_app):
@@ -945,3 +946,9 @@ async def test_talk_of_forgetting_is_no_request_to_forget(make_app, said):
 
 def test_a_fact_dom_states_counts_once_it_is_confirmed():
     assert "a fact Dom states about someone counts once that person confirms it." in SYSTEM_PROMPT
+
+
+async def test_a_reminder_named_in_an_earlier_sentence_leaves_forget_that_alone(make_app):
+    left = await _first_reply(make_app, ("- Sister is pregnant", STANDING),
+                              "ugh my alarm didn't go off. also forget what I said earlier", ("- Sister is pregnant",))
+    assert left == [STANDING]

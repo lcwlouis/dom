@@ -329,12 +329,12 @@ Results are sorted strictly by score. Each meaning hit carries its score and a c
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `world.place` | `""` | The owner's place, as Dom should name it in the weather line of the prompt (for example `Singapore`). Empty, the default, turns the line off. |
-| `world.latitude` | Unset | Latitude of the place, in degrees. |
+| `world.latitude` | Unset | Latitude of the place, in degrees. Without it and the longitude the weather line stays off. |
 | `world.longitude` | Unset | Longitude of the place, in degrees. |
 | `world.country` | `""` | Two-letter ISO country code (for example `SG`) for the public holidays in Dom's turn note. Independent of the place. Empty, the default, turns the holidays off. |
 | `world.news` | `true` | Each evening, before the sleep window, Dom searches the web for the top news and the events in the next few days where the owner is (the `place`, or else the `country`), keeps a few headlines as `memory/NEWS.md`, and the turn note carries one or two of them for 36 hours. It needs a place or country, the triage model and a web search route that returns result lists, and its calls count toward the search spending limit. Off when no search route is set up. |
 
-Set place, latitude and longitude all together or not at all. With a place, every turn note carries one short line after the chat window, such as `Weather in Singapore now: 31°C (feels like 38°C), partly cloudy, humid. Today 25-33°C, 70% chance of rain.` It comes from [Open-Meteo](https://open-meteo.com/) (no key), fetched in the background about every 45 minutes and cached, so no reply waits on it. Only the coordinates leave the host (see [Privacy](../concepts/privacy.md)). When the weather can't be fetched, or the cached line is over three hours old, the line is left out. The turn note also always gives the local date, the day of the week and the time in `timezone`. Changes apply at the next start.
+Latitude and longitude go together, and need a place. A place alone is fine: the news uses it, and the weather line stays off until both coordinates are set. With a place and its coordinates, every turn note carries one short line after the chat window, such as `Weather in Singapore now: 31°C (feels like 38°C), partly cloudy, humid. Today 25-33°C, 70% chance of rain.` It comes from [Open-Meteo](https://open-meteo.com/) (no key), fetched in the background about every 45 minutes and cached, so no reply waits on it. Only the coordinates leave the host (see [Privacy](../concepts/privacy.md)). When the weather can't be fetched, or the cached line is over three hours old, the line is left out. The turn note also always gives the local date, the day of the week and the time in `timezone`. Changes apply at the next start.
 
 With a `country`, another line gives today's public holiday and the next one within 14 days, such as `Today is a public holiday in SG: Christmas Day. Next public holiday in SG: New Year's Day, Friday 2027-01-01 (in 7 days).` It comes from [Nager.Date](https://date.nager.at/) (no key), fetched in the background about once a day and cached, so no reply waits on it. Only the country code and the year leave the host (see [Privacy](../concepts/privacy.md)). Today's date is read in `timezone`. Holidays that apply to some regions only are left out. When the list can't be fetched, the line is left out once the cached list is a week old. The country works without a place.
 
@@ -498,6 +498,14 @@ What chats you've turned on may know about what you're doing: one short sentence
 | `active_context.hold_seconds` | `30` | Seconds a new or more revealing line waits after its note reaches you before any chat sees it, so you can Undo it. |
 | `active_context.notify` | `"silent"` | Whether the note in your DM makes a sound. |
 | `active_context.jev_model` | `"typesafe/jev-1.14-20261014"` | The dated Jev build every activity-sharing check uses, with no fallbacks. Never the floating -latest alias. |
+
+## Between chats
+
+What Dom does across his chats on his own. Each part starts in `shadow`: Dom logs what he would have done on Today → Between chats and changes nothing else. See [Groups and friends](../guides/groups-and-friends.md#when-someone-asks-for-you).
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `between_chats.pings` | `"shadow"` | When someone in a group or a friend's DM asks for you, Dom tells you in your DM and, in that chat, knows he did, so a second ask gets "I told him" instead of a second ping. off: only today's short alert when you are mentioned by your handle or replied to. shadow: the same alert, and Dom only logs what he would have done on the Between chats page. on: Dom does it. |
 
 See [Update and roll back](../guides/update-and-roll-back.md) for how `/update` and `dom deploy` switch releases.
 

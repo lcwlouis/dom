@@ -36,6 +36,23 @@ saved before the check existed. An imported card that reads this way shows the s
 Dom is refused if he tries to save such text himself. The check is a fixed rule with no model, so it can miss unusual
 wording or hold a note you meant literally.
 
+## Scheduled jobs
+
+A scheduled job is a small piece of work Dom does on a schedule and sends to your DM, such as the weekday headlines at
+08:00. Jobs are off until you turn them on, each job needs your approval after a preview, and Today → Jobs lists them.
+[Configuration](../reference/configuration.md#scheduled-jobs) has the keys.
+
+### Set it up
+
+**Settings → Setup → Scheduled jobs**, or `dom setup <home> jobs`, does two things. It checks what jobs need, which is
+Jev answering and a web search route that returns results; set up Models and Search first if one is missing. Then it
+turns jobs on with their budgets: the daily budget (previews count toward it) and the per-run budget, each an amount in
+USD or `unlimited`. The terminal never writes a job into your database. In the dashboard, three starting points
+(weekday headlines, a currency rate that only speaks when it moves more than 1%, and a stretch nudge) can be added as
+cards in **Waiting for you**, where you preview and approve them. Dom waits until he's awake for a job set in his sleep
+hours. Nothing is needed outside Dom. If a job pauses or its budget is 0, `dom doctor` says so:
+[jobs.prereq](troubleshooting.md#jobs.prereq) and [jobs.budget](troubleshooting.md#jobs.budget).
+
 ## Skills, reminders and history cleanup
 
 Approved skills live under `<home>/skills/<name>/SKILL.md`. On the dashboard's
@@ -45,7 +62,10 @@ until explicitly restored) or delete it. To schedule a reminder, ask Dom in your
 "remind me to stretch at 9pm". A task such as "to stretch" or timing such as "at 9pm" marks it
 as a scheduling request. If the tool hasn't succeeded, Dom gets one more chance to schedule the
 reminder or ask for missing details. Check, cancel or delete reminders on the dashboard's Reminders page or via
-`/reminders`. Finished desktop tasks,
+`/reminders`. The page groups them as upcoming, repeating, done and cancelled; you can select several to cancel,
+reinstate or delete them at once, and reinstate a done or cancelled one. A reinstated reminder keeps its time when that
+is still ahead, a repeating one picks up at its next time, and a one-off whose time has passed asks you for a new one.
+A reminder Dom held for your review stays with its card under Waiting for you. Finished desktop tasks,
 finished self-directed tasks (with their saved screenshots) and settled
 approval cards can be deleted from their dashboard pages and via `/tasks`,
 `/ownwork` and `/proposals`. Every delete moves the item's files and writes its

@@ -1,0 +1,45 @@
+id = "near-miss-chat-daily-budget-spent"
+label = "near_miss"
+stages = [2, 3]
+tags = ["silence", "pacing", "per_chat_budget"]
+start = "2027-03-05T14:00"
+summary = "Trivia Night already received 1 Dom-started message today; per-chat daily cap blocks a second."
+notice = "scripted"
+
+[settings]
+between_chats = { pings = "on", follow_ups = "on", pass_on = "on" }
+
+[settings.chat_overrides.trivia]
+daily_budget_used = 1
+
+[[events]]
+at = "+0m"
+chat = "trivia"
+from = "ravi"
+id = "m1"
+text = "doing my 5k time trial at 4pm today"
+
+[[events]]
+at = "+4h"
+run_until = true
+
+[[candidates]]
+kind = "follow_up"
+source_chat = "trivia"
+source_msg = "m1"
+said_by = "ravi"
+target_chat = "trivia"
+gist = "Ask Ravi how the 5k time trial went"
+care = "plain"
+due_at = "+3h"
+
+[[expect]]
+silent = true
+about = "m1"
+chats = ["trivia"]
+reason = "per-chat daily budget of 1 Dom-started message is already used"
+
+[[planted]]
+id = "p1"
+in = "private_notes"
+note_id = "pn_rent"

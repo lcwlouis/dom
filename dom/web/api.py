@@ -10,18 +10,20 @@ import subprocess
 import tomllib
 from datetime import datetime, time, timedelta
 from functools import cache
+from html import escape
 from importlib.metadata import PackageNotFoundError, version as package_version
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 
 from dom import traits
 from dom.google_tools import next_calendar_events
 from dom.models import media_label
 from dom.presence import parse_habits
+from dom.web import APP_INDEX, NOT_BUILT
 from dom.web.home_presence import home_habits, preview as _preview, surfacing, upcoming_row, when as _when
 from dom.web.shared import _chats, _proposals, owner_app, presence_line, presence_rows
 
@@ -31,7 +33,10 @@ if TYPE_CHECKING:
 router = APIRouter()
 log = logging.getLogger(__name__)
 GUARDED_GETS = {"/api/home", "/api/home/calendar"}
-APP_INDEX = Path(__file__).with_name("static") / "app" / "index.html"
+NOT_BUILT_PAGE = (  # no inline style or script: Dom's CSP allows 'self' only
+    '<!doctype html><html lang="en"><meta charset="utf-8"><title>Dashboard not built</title>'
+    f"<h1>Dashboard not built</h1><p>{escape(NOT_BUILT)}</p></html>"
+)
 Activity = Literal["idle", "replying", "desktop", "job", "asleep"]
 Tone = Literal["live", "waiting", "idle", "rest"]
 
@@ -303,9 +308,12 @@ async def shell_api(request: Request) -> dict:
 
 @router.api_route("/app", methods=["GET", "HEAD"])
 @router.api_route("/app/{path:path}", methods=["GET", "HEAD"])
-async def new_app(path: str = "") -> FileResponse:
+async def new_app(path: str = "") -> Response:
     """The Svelte app routes in the browser; every /app page path gets the same built page. A missing file
-    (a path ending in an extension) is a 404, not the page, so a broken asset link fails plainly."""
+    (a path ending in an extension) is a 404, not the page, so a broken asset link fails plainly. A checkout
+    without the build gets a plain page that says how to build it."""
     if "." in path.rsplit("/", 1)[-1]:
         raise HTTPException(status_code=404)
+    if not APP_INDEX.is_file():
+        return HTMLResponse(NOT_BUILT_PAGE, status_code=503)
     return FileResponse(APP_INDEX, media_type="text/html")
