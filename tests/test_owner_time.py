@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
+from zoneinfo import ZoneInfoNotFoundError
 
 from dom.owner_time import owner_now, owner_today, owner_zone
 
@@ -37,5 +38,5 @@ def test_today_follows_the_clock_across_midnight():
 
 
 def test_an_unknown_timezone_raises_instead_of_falling_back_to_utc():
-    with pytest.raises(Exception):
+    with pytest.raises(ZoneInfoNotFoundError):
         owner_zone(SimpleNamespace(timezone="Mars/Olympus"))

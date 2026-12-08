@@ -40,17 +40,39 @@ def test_replaces_an_existing_file_and_applies_the_mode(tmp_path):
     assert _mode(target) == 0o640
 
 
-def test_the_temp_file_is_private_before_any_data_is_written(tmp_path, monkeypatch):
-    seen = []
-    real = os.fsync
+def test_the_mode_is_applied_whatever_the_umask(tmp_path):
+    old = os.umask(0o077)
+    try:
+        write_atomic(tmp_path / "shared", "x", mode=0o644)
+    finally:
+        os.umask(old)
+    assert _mode(tmp_path / "shared") == 0o644
 
-    def spy(fd):
-        seen.append(_mode(next(p for p in tmp_path.iterdir() if p.name != "target")))
-        return real(fd)
 
-    monkeypatch.setattr(fsutil.os, "fsync", spy)
-    write_atomic(tmp_path / "target", "secret", mode=0o600)
-    assert seen == [0o600]
+def test_the_mode_is_set_before_any_data_is_written(tmp_path, monkeypatch):
+    order = []
+    real_fchmod, real_fdopen = os.fchmod, os.fdopen
+
+    def fchmod(fd, mode):
+        order.append("fchmod")
+        return real_fchmod(fd, mode)
+
+    def fdopen(fd, *args, **kwargs):
+        file = real_fdopen(fd, *args, **kwargs)
+        real_write = file.write
+        file.write = lambda data: (order.append("write"), real_write(data))[1]
+        return file
+
+    monkeypatch.setattr(fsutil.os, "fchmod", fchmod)
+    monkeypatch.setattr(fsutil.os, "fdopen", fdopen)
+    write_atomic(tmp_path / "target", "secret")
+    assert order == ["fchmod", "write"]
+
+
+def test_a_long_name_still_writes(tmp_path):
+    name = "n" * 250
+    write_atomic(tmp_path / name, "x")
+    assert (tmp_path / name).read_text() == "x"
 
 
 def test_syncs_the_file_to_disk_before_the_swap(tmp_path, monkeypatch):
@@ -62,14 +84,15 @@ def test_syncs_the_file_to_disk_before_the_swap(tmp_path, monkeypatch):
     assert calls == ["fsync", "replace"]
 
 
-def test_a_failed_write_leaves_the_old_file_and_no_temp_file(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failing", ["replace", "fsync", "fchmod"])
+def test_a_failed_write_leaves_the_old_file_and_no_temp_file(tmp_path, monkeypatch, failing):
     target = tmp_path / "target"
     target.write_text("old")
 
     def boom(*_):
         raise OSError("disk full")
 
-    monkeypatch.setattr(fsutil.os, "replace", boom)
+    monkeypatch.setattr(fsutil.os, failing, boom)
     with pytest.raises(OSError):
         write_atomic(target, "new")
     assert target.read_text() == "old"
