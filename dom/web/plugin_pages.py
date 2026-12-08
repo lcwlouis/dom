@@ -73,14 +73,17 @@ class Pages:
     def __init__(self, app, *, clock=time.monotonic):
         self.app = app
         self.clock = clock
+        settings = app.config.plugins.pages
+        # Pinned at start, after `problem` passed: a config reloaded later can't move links, the Origin check or the
+        # policies to a hostname that wasn't checked (the listener's own bind and port are fixed at start too).
+        self._origin = settings.origin if settings.enabled and settings.origin else None
         self.tickets: dict[str, tuple[str, str, float]] = {}
         self.frames: dict[str, tuple[str, float]] = {}  # frame token: session token
         self.sessions: dict[str, Session] = {}
 
     @property
     def origin(self) -> str | None:
-        settings = self.app.config.plugins.pages
-        return settings.origin if settings.enabled and settings.origin else None
+        return self._origin
 
     def _prune(self) -> None:
         now = self.clock()
@@ -172,6 +175,8 @@ class Pages:
         kind, text = await run_tool(app, plugin, tool, args if isinstance(args, dict) else None, ctx)
         if kind == "ok":
             return 200, {"ok": True, "result": text[:CALL_RESULT]}
+        if kind == "busy":  # one plugin process at a time: the shell waits and tries again
+            return 503, {"ok": False, "busy": True, "error": "The plugin is busy. Try again."}
         return 200, {"ok": False, "error": text[:300] or "The call failed."}
 
 
@@ -180,11 +185,17 @@ def _bare(status: int) -> Response:
 
 
 def create_pages_app(pages_state: Pages) -> FastAPI:
-    web = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    # No slash redirects: a redirect would be built from the request's Host header, and would take a frame load past
+    # the shell's frame-src path.
+    web = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
 
     @web.middleware("http")
     async def headers(request: Request, call_next):
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception:  # bare, with the headers: never Starlette's own error page
+            log.exception("plugin pages: a request failed")
+            return _bare(500)
         for name, value in HEADERS.items():
             response.headers.setdefault(name, value)
         if "set-cookie" in response.headers:  # never: nothing here sets one, and nothing may
@@ -247,11 +258,14 @@ class PagesServer(uvicorn.Server):
         return nullcontext()
 
 
-def _report_exit(server: PagesServer, task) -> None:
+def _report_exit(dom, server: PagesServer, task) -> None:
+    dom.pages = None  # nothing hands out links to a listener that is gone
     if task.cancelled():
         return
     if (error := task.exception()) is not None:
         log.error("Plugin pages stopped: %s: %s. Dom keeps running without them.", type(error).__name__, error)
+    elif not server.should_exit:
+        log.error("Plugin pages stopped unexpectedly. Dom keeps running without them.")
 
 
 def problem(config) -> str | None:
@@ -264,7 +278,7 @@ def problem(config) -> str | None:
     dashboard = urlsplit(config.web.public_url or "").hostname
     if dashboard and dashboard == urlsplit(settings.origin).hostname:
         return "plugins.pages.origin must be a hostname of its own, not the dashboard's"
-    if config.web.enabled and config.web.port == settings.port and config.web.bind == settings.bind:
+    if config.web.enabled and config.web.port == settings.port:  # whatever the binds: they can overlap
         return "plugins.pages.port must differ from the dashboard's"
     return None
 
@@ -302,7 +316,7 @@ async def serving_pages(dom):
                 raise RuntimeError(f"uvicorn exited with status {exit_.code}") from None
 
         task = asyncio.create_task(serve())
-        task.add_done_callback(partial(_report_exit, server))
+        task.add_done_callback(partial(_report_exit, dom, server))
         try:
             yield
         finally:

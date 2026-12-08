@@ -25,7 +25,10 @@
 
   // A page opens on the apps origin with a single-use link. The tab is opened at the tap (so no popup blocker stops
   // it) and sent to the link once Dom gives it; it gets no handle back to the dashboard.
+  let opening = $state("");
   async function openPage(row: PluginRow) {
+    if (opening) return;
+    opening = row.name;
     const tab = window.open("about:blank", "_blank");
     try {
       const { url } = await send<{ url: string }>("/api/system/plugins/page-link", { name: row.name });
@@ -35,6 +38,8 @@
       }
     } catch {
       tab?.close(); // send() already said why
+    } finally {
+      opening = "";
     }
   }
 
@@ -77,7 +82,7 @@
                   <Button href={`/app/system/plugins/${row.name}/${row.hash}`} variant="secondary" size="sm" aria-label={`Review code of ${row.name}`}>Review code</Button>
                 {/if}
                 {#if data.pages_on && row.page && row.status === "approved" && row.available}
-                  <Button variant="secondary" size="sm" aria-label={`Open the page of ${row.name}`} onclick={() => openPage(row)}>Open page</Button>
+                  <Button variant="secondary" size="sm" aria-label={`Open the page of ${row.name}`} disabled={opening !== ""} onclick={() => openPage(row)}>Open page</Button>
                 {/if}
                 {#if row.status !== "disabled"}
                   <Button variant="outline" size="sm" disabled={page.busy} aria-label={`Retire ${row.name}`} onclick={() => (retiring = row)}>Retire</Button>

@@ -256,7 +256,7 @@ class PagesConfig(BaseModel):
     @field_validator("origin")
     @classmethod
     def _origin(cls, value: str) -> str:
-        value = value.strip().rstrip("/")
+        value = value.strip().rstrip("/").lower().removesuffix(":443")  # as a browser sends it in Origin
         if value and not re.fullmatch(r"https://[a-z0-9.-]+(?::\d{1,5})?", value):
             raise ValueError("plugins.pages.origin must be https://host, with no path.")
         return value

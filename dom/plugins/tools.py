@@ -181,8 +181,8 @@ async def run_tool(app: App, plugin: Plugin, tool: ToolManifest, args: dict, ctx
             result = await asyncio.to_thread(
                 app.plugin_runner.run, folder, tool.name, args, plugin.manifest, approved_hash=plugin.hash,
             )
-    except PluginBusy:
-        return "busy", "plugin busy, try again"
+    except PluginBusy as error:
+        return "busy", str(error)
     except PluginError as error:
         return "plugin", str(error)
     except (OSError, ValueError, RuntimeError):

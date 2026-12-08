@@ -215,3 +215,53 @@ async def test_the_dashboard_gives_the_owner_a_link_and_lists_pages(make_app, mo
         assert listed["pages_on"] is True and listed["plugins"][0]["page"] is True
         link = await dashboard.post("/api/system/plugins/page-link", json={"name": "tally"}, headers=JSON)
         assert link.status_code == 200 and link.json()["url"].startswith(f"{ORIGIN}/o/")
+
+
+async def test_no_slash_redirects_and_errors_stay_bare(make_app, monkeypatch):
+    app = with_pages(make_app())
+    await approved(app, monkeypatch)
+    state = Pages(app)
+    async with client(state) as http:
+        answer = await http.get("/o/x/", headers={"Host": "evil.example"})
+        assert answer.status_code == 404 and "location" not in answer.headers
+
+        async def broken():
+            raise RuntimeError("store down")
+
+        _, config, _ = await opened(state, http)
+        monkeypatch.setattr(app.plugins, "approved", broken)
+        failed = await call(http, config, {"tool": "count"})
+        assert failed.status_code == 500 and failed.content == b"" and failed.headers["cache-control"] == "no-store"
+
+
+async def test_a_busy_plugin_is_answered_for_the_shell_to_try_again(make_app, monkeypatch):
+    from dom.plugins.runner import PluginBusy
+
+    app = with_pages(make_app())
+    await approved(app, monkeypatch)
+
+    def busy(*args, **kwargs):
+        raise PluginBusy("plugin busy, try again")
+
+    monkeypatch.setattr(app.plugin_runner, "run", busy)
+    state = Pages(app)
+    async with client(state) as http:
+        _, config, _ = await opened(state, http)
+        answer = await call(http, config, {"tool": "count"})
+        assert answer.status_code == 503 and answer.json()["busy"] is True
+    assert "body.busy === true" in pages.SHELL_SCRIPT
+
+
+def test_the_port_is_refused_whatever_the_binds(make_app):
+    app = with_pages(make_app(), port=8080, bind="127.0.0.1")
+    app.config = app.config.model_copy(update={"web": app.config.web.model_copy(
+        update={"enabled": True, "port": 8080, "bind": "0.0.0.0"})})
+    assert "port" in plugin_pages.problem(app.config)
+
+
+def test_the_origin_is_pinned_at_start_and_written_as_browsers_send_it(make_app):
+    assert PagesConfig(origin="HTTPS://Apps.Example.com:443/").origin == ORIGIN
+    app = with_pages(make_app())
+    state = Pages(app)
+    with_pages(app, origin="https://elsewhere.example.com")
+    assert state.origin == ORIGIN

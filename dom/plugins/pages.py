@@ -188,16 +188,20 @@ SHELL_SCRIPT = """(() => {
     }
     if (message.kind !== "call" || !Number.isSafeInteger(message.id)) return;
     let answer = { ok: false, error: "The call failed." };
-    try {
-      const response = await fetch(config.call, {
-        method: "POST", credentials: "omit", cache: "no-store",
-        headers: { "content-type": "application/json", ...(config.headers || {}) },
-        body: JSON.stringify({ tool: String(message.tool), args: message.args }),
-      });
-      const body = await response.json();
-      answer = body && body.ok === true ? { ok: true, result: String(body.result) }
-        : { ok: false, error: String((body && body.error) || "The call failed.") };
-    } catch (error) {}
+    for (const wait of [0, 400, 1000, 2500]) {  // a busy plugin (one process at a time) is tried again
+      if (wait) await new Promise((done) => setTimeout(done, wait));
+      try {
+        const response = await fetch(config.call, {
+          method: "POST", credentials: "omit", cache: "no-store",
+          headers: { "content-type": "application/json", ...(config.headers || {}) },
+          body: JSON.stringify({ tool: String(message.tool), args: message.args }),
+        });
+        const body = await response.json();
+        answer = body && body.ok === true ? { ok: true, result: String(body.result) }
+          : { ok: false, error: String((body && body.error) || "The call failed.") };
+        if (!(body && body.busy === true)) break;
+      } catch (error) { break; }
+    }
     reply({ id: message.id, ...answer });
   });
 })();"""
