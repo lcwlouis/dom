@@ -377,6 +377,7 @@ class PluginRegistry:
             listing.append({
                 **row, "ended": ended, "available": row["name"] in found and found[row["name"]].hash == row["hash"],
                 "network": manifest["network"], "storage": manifest.get("storage", False),
+                "page": manifest.get("page"),
                 "test_run": json.loads(row["test_run_json"] or "null"),
             })
         return listing

@@ -240,6 +240,28 @@ JobSpendLimit = Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)] 
 JobCountLimit = Annotated[int, Field(strict=True, ge=0)] | Literal["unlimited"]
 
 
+class PagesConfig(BaseModel):
+    """Plugin pages on an apps origin of their own (plugins-as-builds spec §7)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    enabled: bool = Field(False, description="Serve approved plugins' pages on a listener of their own. Needs `origin`.")
+    bind: str = Field("127.0.0.1", description="Address of the pages listener. Put it behind its own public hostname.")
+    port: int = Field(8081, ge=1, le=65535, description="TCP port of the pages listener (not the dashboard's).")
+    origin: str = Field(
+        "", description="Public HTTPS origin the pages listener is reached at, such as `https://apps.example.com`: a "
+        "hostname of its own, never the dashboard's, and with no Cloudflare Access login in front of it.",
+    )
+
+    @field_validator("origin")
+    @classmethod
+    def _origin(cls, value: str) -> str:
+        value = value.strip().rstrip("/")
+        if value and not re.fullmatch(r"https://[a-z0-9.-]+(?::\d{1,5})?", value):
+            raise ValueError("plugins.pages.origin must be https://host, with no path.")
+        return value
+
+
 class PluginsConfig(BaseModel):
     """Plugins Dom makes as builds (docs/superpowers/specs/2026-12-07-plugins-as-builds.md)."""
 
@@ -249,6 +271,7 @@ class PluginsConfig(BaseModel):
         True, description="Let Dom offer, at most once a week in your DM, to build a plugin for something you keep "
         "asking him for that he can't do. He never builds one until you tap Build it.",
     )
+    pages: PagesConfig = Field(PagesConfig(), description="Plugin pages on an apps origin of their own (below).")
 
 
 class JobsConfig(BaseModel):

@@ -860,9 +860,13 @@ export type WaitingData = {
 };
 
 /** GET /api/system/* and the plugin writes (dom/web/api_system.py). */
-export type PluginRow = { name: string; status: string; ended: "rejected" | "retired" | null; hash: string; available: boolean; network: boolean; storage: boolean; test_run: Trial | null };
+export type PluginRow = {
+  name: string; status: string; ended: "rejected" | "retired" | null; hash: string; available: boolean; network: boolean; storage: boolean; test_run: Trial | null;
+  page: boolean; // it has a page offered in the owner's DM
+};
 export type PluginsData = {
   plugins: PluginRow[];
+  pages_on: boolean; // plugin pages are served ([plugins.pages])
   panels: { plugin: string; id: string; title: string }[];
   notices: { network: string; storage: string };
 };

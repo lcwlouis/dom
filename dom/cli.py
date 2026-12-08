@@ -47,6 +47,7 @@ from dom.packs import seed_local_pack
 from dom.traits import seed_starter_presets
 from dom.usage import UsageRecorder
 from dom.web.app import serving
+from dom.web.plugin_pages import serving_pages
 from dom.web.auth import Auth
 
 SHUTDOWN_DRAIN_SECONDS = 10
@@ -343,7 +344,7 @@ async def run(home: Path) -> bool:
                     "No owner yet: send /claim <code> to @%s (the code is in %s).", me.username, home / ".claim"
                 )
             # aiogram stops on SIGINT/SIGTERM; it waits a bounded time for running handlers.
-            async with serving(app, auth):
+            async with serving(app, auth), serving_pages(app):
                 try:
                     await app.media_files.reconcile()  # before anything new is saved
                 except Exception:

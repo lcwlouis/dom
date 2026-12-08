@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import type { PluginRow, PluginsData } from "$lib/api";
+  import { send, type PluginRow, type PluginsData } from "$lib/api";
   import PageHeader from "$lib/components/PageHeader.svelte";
   import PageTabs from "$lib/components/PageTabs.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
@@ -22,6 +22,21 @@
   let reopening = $state<PluginRow | null>(null);
 
   onMount(() => page.load());
+
+  // A page opens on the apps origin with a single-use link. The tab is opened at the tap (so no popup blocker stops
+  // it) and sent to the link once Dom gives it; it gets no handle back to the dashboard.
+  async function openPage(row: PluginRow) {
+    const tab = window.open("about:blank", "_blank");
+    try {
+      const { url } = await send<{ url: string }>("/api/system/plugins/page-link", { name: row.name });
+      if (tab) {
+        tab.opener = null;
+        tab.location.replace(url);
+      }
+    } catch {
+      tab?.close(); // send() already said why
+    }
+  }
 
   const tone = (status: string) => (status === "pending" ? "secondary" : status === "approved" ? "default" : "outline");
   // A disabled plugin was either rejected before it ever ran or retired after it was approved.
@@ -60,6 +75,9 @@
               <div class="flex flex-wrap gap-2">
                 {#if row.available}
                   <Button href={`/app/system/plugins/${row.name}/${row.hash}`} variant="secondary" size="sm" aria-label={`Review code of ${row.name}`}>Review code</Button>
+                {/if}
+                {#if data.pages_on && row.page && row.status === "approved" && row.available}
+                  <Button variant="secondary" size="sm" aria-label={`Open the page of ${row.name}`} onclick={() => openPage(row)}>Open page</Button>
                 {/if}
                 {#if row.status !== "disabled"}
                   <Button variant="outline" size="sm" disabled={page.busy} aria-label={`Retire ${row.name}`} onclick={() => (retiring = row)}>Retire</Button>

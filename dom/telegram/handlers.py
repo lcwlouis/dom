@@ -144,6 +144,7 @@ class App:
     plugin_command_times: dict[int, float] = field(default_factory=dict)  # per-chat cooldown outside the owner DM
     menu_dirty: bool = False  # True if set_my_commands failed and must be retried on the next background tick
     traces: TraceWriter | None = None  # the debug tracer (dom.tracer), opened by `dom run`
+    pages: Any = None  # plugin pages on the apps origin (dom.web.plugin_pages.Pages), set while they're served
     talk_commands_running: int = 0  # active background dashboard commands (shown as typing in Talk)
 
     def __post_init__(self) -> None:

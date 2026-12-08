@@ -7,7 +7,7 @@ from collections.abc import Iterable, Iterator, Set
 
 from pydantic import BaseModel
 
-from dom.config import AcpAgent, ActiveContextConfig, AssistantConfig, BuildsConfig, Config, DesktopConfig, DispatchConfig, DesktopHost, GuestDesktopConfig, JobsConfig, ModelEndpoint, PluginsConfig, KnowledgeConfig, OpenersConfig, PresenceConfig, ProviderEndpoint, ProviderSetup, SelfWorkConfig, SttConfig, StudioConfig, StudioFallback, StudioLimits, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, VideoLinksConfig, WebConfig, WorkspaceConfig, WorldConfig, starter_config
+from dom.config import AcpAgent, ActiveContextConfig, AssistantConfig, BuildsConfig, Config, DesktopConfig, DispatchConfig, DesktopHost, GuestDesktopConfig, JobsConfig, ModelEndpoint, PagesConfig, PluginsConfig, KnowledgeConfig, OpenersConfig, PresenceConfig, ProviderEndpoint, ProviderSetup, SelfWorkConfig, SttConfig, StudioConfig, StudioFallback, StudioLimits, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, VideoLinksConfig, WebConfig, WorkspaceConfig, WorldConfig, starter_config
 
 MODEL_ROLES = {
     "chat": ("Required", "Primary chat and desktop worker model."),
@@ -179,6 +179,10 @@ def render() -> str:
         "## Plugins",
         table(fields(PluginsConfig, "plugins.")),
         "Dom makes plugins only as builds you start, and each one waits for your review. See [Plugins](../plugins/README.md).",
+        table(fields(PagesConfig, "plugins.pages.")),
+        "`plugins.pages` serves approved plugins' pages on a listener of its own, behind a public hostname that is not the "
+        "dashboard's and has no Access login. It's off by default. The dashboard's Plugins page gets an Open page button, "
+        "which gives you a single-use link (10 minutes). Changes apply at the next start.",
         "## Meaning search",
         table(fields(KnowledgeConfig, "knowledge.")),
         "Results are sorted strictly by score. Each meaning hit carries its score and a coarse label: `strong` (0.5 and up, "
