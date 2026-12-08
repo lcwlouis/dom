@@ -1002,6 +1002,10 @@ class MemoryImport:
     async def organize_downtime(self) -> dict[str, Any]:
         """Organize staged imported facts in batches while Dom is in downtime (offline or asleep). A fact leaves the
         queue only once the plan put it somewhere (or it was already there); the rest stay, with the reason."""
+        from dom.memory import importer as layered_importer, service as memory_service
+
+        if await memory_service.ready(self.app):  # layered memory: filed on the owner's page, no organizer call
+            return await layered_importer.organize(self)
         placed = 0
         while await self.is_downtime():
             ready = await self.ready()

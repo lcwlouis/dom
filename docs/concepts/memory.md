@@ -445,4 +445,19 @@ Layered memory replaces the capped note files with facts in the database. Each f
 - **Forget** deletes a fact and wipes its wording from the change log. The log keeps one line saying a fact was forgotten.
 - **Dom's own life stays apart.** His journal, interests and feelings about people are never facts about you or anyone else.
 
-**Moving over.** `dom memory migrate <home> --dry-run` prints how many lines would go where, with counts only. On the first start with `layered = true`, Dom copies every note file, untouched, into `memory/_pre_redesign_backup/<time>/`, then moves the notes over once. To go back, set `layered = false`: the old notes are still there, as they were when you moved.
+- **Writing.** With layered memory on, the memory pass after a chat proposes facts, and code checks each one before it is filed, as one change you can undo:
+  - A fact someone *said* must come from a message a person wrote in that chat, never from Dom's own reply. One that doesn't waits in the Inbox.
+  - From your DM, Dom can file onto any page: yours, a person's, or a place, project or goal.
+  - A change to a fact you confirmed is never made from another chat. Instead it becomes a question in the Inbox.
+  - The note files are no longer written.
+- **Imports.** Approved imported facts are filed on your page, *Only your DM*. A fact that looks like a password or key is held back, and its Inbox card doesn't repeat it.
+
+**Moving over.** `dom memory migrate <home> --dry-run` prints how many lines would go where, with counts only.
+
+On the first start with `layered = true` (or with `--apply`, which also needs `layered = true`), Dom first finishes any interrupted note change. If a note still waits for your look on the dashboard, he waits too. He then copies every note file, untouched, into `memory/_pre_redesign_backup/<time>/`, with your private notes going to `private/_pre_redesign_backup/<time>/`, and moves the notes over once.
+
+Each line keeps the audience it had, never a wider one. Lines Dom never showed in a chat before, such as replaced lines of a person's note, stay in your DM. A line Dom can't place waits in the Inbox, and the import queue is left for the importer.
+
+On each later start, lines written to the notes since the move are moved too, once each; a fact you forgot never comes back. Forgetting a fact also removes it from the old notes and the backup.
+
+To go back, set `layered = false`: the old notes are still there, as they were when you moved.
