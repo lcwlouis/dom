@@ -13,7 +13,8 @@ from typing import TYPE_CHECKING
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramMigrateToChat
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions
 
-from dom import asked_send, guard
+from dom import asked_send, guard, pings
+from dom.active_context import db as pac_db
 from dom.actions import Actions, Bubble, VideoNote
 from dom.mind import CODE_ASK, ask_gist
 from dom.store.store import PREVIEW_PATIENCE, UNDO_GRACE
@@ -124,7 +125,11 @@ class CrossChat:
         if msg.mentions_owner and not deferred:  # pinged on arrival: Jev's answer only goes in the log
             if verdict is not None:
                 verdict_note = judged + (": would not have pinged" if msg.replies_to_owner and call == "no" else "")
-                await self.store.note_ask_for_message(msg.chat_id, msg.msg_id, self.now(), verdict_note)
+                await self.store.note_ask_for_message(
+                    msg.chat_id, msg.msg_id, self.now(), verdict_note, level=call if call in ("asking", "urgent") else "",
+                )
+                if call == "urgent":
+                    self._wake.set()
             return
         if deferred and call != "no":
             await self._ping(msg, scope, f"replied to the owner; {judged}", level=call or "")
@@ -409,8 +414,18 @@ class CrossChat:
         for row in rows:
             if await self._settle(row):
                 return True
+        voiced = [row for row in rows if self._voiced(row)]
+        for row in voiced:
+            if await self._stale_ping(row):
+                return True
+        if voiced:
+            hold = await self._pings_wait_until(voiced)
+            if hold is None:
+                await self._deliver_pings(voiced)
+                return True
+            self._look_again_by(hold)
         for row in rows:
-            if row["status"] == "queued":
+            if row["status"] == "queued" and not self._voiced(row):
                 if row["send_after"] is not None:
                     step = await self._undo_step(row)
                     if step is None:
@@ -429,6 +444,101 @@ class CrossChat:
                     await self._send_card(row["id"])
                     return True
         return False
+
+    def _voiced(self, row: dict) -> bool:
+        """A ping for an ask that goes in Dom's own words, gathered with others (pings on)."""
+        return (
+            row["kind"] == "alert" and row["status"] == "queued" and row.get("mind_id") is not None
+            and not row.get("mind_shadow") and self.app.config.between_chats.pings == "on"
+        )
+
+    async def _stale_ping(self, row: dict) -> bool:
+        """Drop a waiting ping whose ask closed (the owner wrote in that chat) or expired while it gathered or waited
+        for him to be back: he must not be told about something already settled."""
+        if row["mind_state"] not in ("open", "acting"):
+            why = "answered"
+        elif datetime.fromisoformat(row["mind_expires_at"]) <= self.now():
+            why = "expired"
+        else:
+            return False
+        return await self.store.change_cross_chat(
+            row["id"], "queued", "dropped", self.now().isoformat(), reason=why, quiet=True,
+        )
+
+    async def _away_until(self, now: datetime) -> datetime | None:
+        """When the owner said he'd be back, while his activity line says he is away; None otherwise."""
+        try:
+            line = await self.store.pac_read(pac_db.live_slot, "availability", now)
+            if line is None or json.loads(line["value_json"]).get("state") != "away":
+                return None
+            return datetime.fromisoformat(line["until"])
+        except Exception:
+            log.exception("could not read whether the owner is away")
+            return None
+
+    async def _pings_wait_until(self, rows: list[dict]) -> datetime | None:
+        """None when the waiting pings go now; else when to look again. An urgent one goes at once and takes the
+        others along. The rest wait out the gathering time of the first, and while the owner is away, until he said
+        he'd be back, so they arrive as one digest."""
+        if any(row["reason"] == "urgent" for row in rows):
+            return None
+        now = self.now()
+        due = min(datetime.fromisoformat(row["created_at"]) for row in rows) + pings.GATHER
+        if (away := await self._away_until(now)) is not None:
+            due = max(due, away)
+        return None if now >= due else due
+
+    async def _deliver_pings(self, rows: list[dict]) -> None:
+        """Send the waiting pings as one message in Dom's words, or as their fixed lines when those can't be written."""
+        owner = self.app.owner_id
+        composed = await pings.compose(self.dispatch, rows)
+        fixed = "\n".join(row["text"] for row in rows)
+        text = composed or fixed
+        # Dom's words about several chats' asks are not kept as what he said: a later turn in the owner's DM, one that
+        # answers one of those chats included, would read every chat's ask in them. Each ask's own fixed line is kept.
+        mixed = len({row["source_chat_id"] for row in rows}) > 1
+        remembered = composed is not None and not mixed
+        async with self.dispatch.chat_slot(owner):
+            if self._stopping:
+                return
+            self._sending = True
+            try:
+                at = self.now()
+                claimed = [
+                    row for row in rows
+                    if await self.store.change_cross_chat(row["id"], "queued", "sending", at.isoformat(), target=owner)
+                ]
+                if not claimed:
+                    return
+                silent = self.dispatch.presence._sleep_end(at, self.dispatch._habits()) is not None
+                try:
+                    sent = await executor.perform(
+                        self.app.bot, self.store, owner, None, Actions(bubbles=[Bubble(text=text)]),
+                        sleep=self.app.sleep, now=self.now, record=remembered,
+                        disable_notification=silent, link_previews=False, retry_refused=True,
+                    )
+                except Exception as error:
+                    gone = isinstance(error, TelegramForbiddenError)
+                    for row in claimed:
+                        await self.store.change_cross_chat(
+                            row["id"], "sending", "dropped", self.now().isoformat(),
+                            reason="chat gone" if gone else "may not have been sent",
+                        )
+                    return
+                for index, row in enumerate(claimed):
+                    await self.store.change_cross_chat(
+                        row["id"], "sending", "sent" if sent else "dropped", self.now().isoformat(),
+                        sent_msg_id=sent[0] if sent else None, reason=None if sent else "refused",
+                        text=composed, quiet=remembered or index > 0,
+                        note=fixed if not remembered and index == 0 else None,
+                    )
+            finally:
+                self._sending = False
+
+    async def _shadow_voice(self, row: dict) -> None:
+        """In shadow, write the ping Dom would have sent and keep it in the log only."""
+        if (composed := await pings.compose(self.dispatch, [row])) is not None:
+            await self.store.note_mind(row["mind_id"], self.now(), f'would have said: "{composed}"')
 
     def _look_again_by(self, when: datetime) -> None:
         self._next_due = when if self._next_due is None else min(self._next_due, when)
@@ -624,6 +734,11 @@ class CrossChat:
                         )
             finally:
                 self._sending = False
+        if (
+            row["kind"] == "alert" and row.get("mind_id") is not None and row.get("mind_shadow")
+            and self.app.config.between_chats.pings == "shadow" and not self._stopping
+        ):
+            await self._shadow_voice(row)
         if migration is not None:
             result = await self.dispatch.migrate_chat(target, migration)
             if result not in ("migrated", "already"):

@@ -563,6 +563,18 @@ beyond the models listed above.
   is sure nobody is asking. While Dom is asleep in a chat, one small Jev call
   asks only that, and only for a message that names you. Without Jev (no key,
   an outage or the spend cap) the old rules apply: a mention or a reply alerts.
+- **Pings in Dom's words.** With pings on, Dom writes each ping himself, in one
+  small call to the chat model with no tools: it gets his persona card and the
+  last three messages of each asking chat, marked as data, and nothing from your
+  DM or private notes. Its text goes only to your DM. Pings within two minutes
+  go as one message; while your activity line says you are away, they wait for
+  the time you gave and arrive together; an urgent one goes at once. When the
+  call may not run or its answer is not one short plain text, the fixed alert
+  goes instead. In shadow the fixed alert goes and the text Dom would have sent
+  is kept in the Between chats log.
+  When one ping covers asks from more than one chat, Dom's own history in your
+  DM keeps each ask's fixed line, not his words, so a later turn there never
+  reads one chat's ask while writing to another.
 - **Messages to other chats.** Text Dom drafts in the owner DM for another chat
   is shown to the owner on a card by default. Nothing is sent until the owner
   approves that exact text, and the card expires after two hours. For a group,
