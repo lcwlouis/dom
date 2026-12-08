@@ -238,8 +238,8 @@ async def test_the_migration_keeps_noticings_and_their_public_ids(tmp_path):
 
 
 async def test_a_database_already_at_61_takes_the_plugin_migrations(tmp_path):
-    """Main's 0057_mind and cross-chat's three migrations (versions 58-61) merge before this stack. A database they
-    already brought to 61 takes the plugin migrations next, from 62."""
+    """Cross-chat's three migrations (versions 59-61) merge before this stack. A database they already brought to 61
+    takes the plugin migrations next, from 62."""
     import sqlite3
 
     from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, TARGET_VERSION, migrate_database
@@ -247,13 +247,13 @@ async def test_a_database_already_at_61_takes_the_plugin_migrations(tmp_path):
     db = tmp_path / "dom.db"
     conn = sqlite3.connect(db, isolation_level=None)
     for version, name in MIGRATIONS:
-        if version > 57:
+        if version > 61:
             break
         conn.executescript((MIGRATIONS_DIR / name).read_text())
-    conn.execute("CREATE TABLE mind_stand_in (id INTEGER PRIMARY KEY)")  # what 58-61 made, untouched by ours
+    conn.execute("CREATE TABLE mind_stand_in (id INTEGER PRIMARY KEY)")  # what 59-61 made, untouched by ours
     conn.execute("PRAGMA user_version = 61")
     conn.close()
-    assert [version for version, _ in MIGRATIONS if version > 57][0] == 62
+    assert [version for version, _ in MIGRATIONS if version > 61][0] == 62
     assert migrate_database(db) == TARGET_VERSION
     conn = sqlite3.connect(db, isolation_level=None)
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
