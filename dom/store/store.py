@@ -4140,15 +4140,25 @@ class Store:
 
         return await self._run(select)
 
-    async def asking_messages(self, chat_id: int, msg_id: int, limit: int = 3) -> list[dict[str, Any]]:
-        """What people wrote in this chat up to and including one message, oldest first, for the ping's writer."""
+    async def asking_messages(
+        self, chat_id: int, msg_id: int, *, owner_id: int | None, within: timedelta, limit: int = 3,
+    ) -> list[dict[str, Any]]:
+        """What people wrote in this chat up to and including one message, oldest first, for the ping's writer: only what
+        was said within `within` before it, and never the owner's own words, which are no part of anyone's ask."""
         def select() -> list[dict[str, Any]]:
-            rows = self._conn.execute(
-                "SELECT msg_id, sender_user_id, sender_name, text FROM messages WHERE chat_id = ? AND role = 'user' "
-                "AND is_bot = 0 AND is_deleted = 0 AND msg_id > 0 AND msg_id <= ? ORDER BY msg_id DESC LIMIT ?",
-                (str(chat_id), msg_id, limit),
-            ).fetchall()
-            return [dict(row) for row in reversed(rows)]
+            rows = [dict(row) for row in self._conn.execute(
+                "SELECT msg_id, sender_user_id, sender_name, text, created_at FROM messages WHERE chat_id = ? "
+                "AND role = 'user' AND is_bot = 0 AND is_deleted = 0 AND msg_id > 0 AND msg_id <= ? "
+                "AND sender_user_id IS NOT ? ORDER BY msg_id DESC LIMIT ?",
+                (str(chat_id), msg_id, owner_id, limit),
+            )]
+            if not rows:
+                return []
+            since = datetime.fromisoformat(rows[0]["created_at"]) - within
+            return [
+                {key: row[key] for key in ("msg_id", "sender_user_id", "sender_name", "text")}
+                for row in reversed(rows) if datetime.fromisoformat(row["created_at"]) >= since
+            ]
 
         return await self._run(select)
 
