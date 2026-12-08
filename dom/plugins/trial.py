@@ -35,16 +35,22 @@ def _sample(plugin: Plugin) -> tuple[str, dict]:
     return f"tool {tool.name}", {"tool": tool.name, "args": {}}
 
 
-def test_run(runner: PluginRunner, plugin: Plugin) -> dict:
+def test_run(runner: PluginRunner, plugin: Plugin, *, network: bool = False) -> dict:
+    """The staged trial: the self-test, or without one the first panel, command or tool. Online (the live check,
+    spec §4) it is the self-test only: a plugin without one runs nothing and fails."""
     fallback, sample = _sample(plugin)
     label = f"self-test or {fallback}"
+    if network:
+        fallback, sample, label = "self-test", {"tool": "", "args": {}}, "self-test"
     started = monotonic()
     try:
-        trial = runner.trial(plugin, sample)
+        trial = runner.trial(plugin, sample, network=True) if network else runner.trial(plugin, sample)
         if (not isinstance(trial, dict) or set(trial) != {"output", "self_test"}
                 or type(trial["self_test"]) is not bool):
             raise ValueError("Invalid plugin test result.")
         output = trial["output"]
+        if network and not trial["self_test"]:
+            raise ValueError("This plugin has no self-test, so there is nothing to try live.")
         if trial["self_test"]:
             label = "self-test"
             if output is not None and not isinstance(output, str):

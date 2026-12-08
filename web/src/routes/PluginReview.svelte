@@ -111,6 +111,18 @@
         </section>
       {/if}
       <TrialNote trial={item.test_run} pending={item.status !== "disabled"} />
+      {#if item.live}
+        <section aria-labelledby="r-live" class="grid gap-1 text-sm">
+          <h2 id="r-live" class="kicker">Live check</h2>
+          <p class="text-muted-foreground">Its build had no internet, so its tests ran on saved pages. Approve waits until its self-test passes once with the internet on, after you read the code. {item.live.left} of {item.live.tries + item.live.left} tries left.</p>
+          {#if item.live.result}
+            <details open={item.live.result.failed} class="rounded-lg border bg-raised/50 px-3 py-2">
+              <summary class="cursor-pointer font-medium {item.live.result.failed ? 'text-coral' : ''}">Live check {item.live.result.failed ? "failed" : "passed"} · {item.live.result.label} · {item.live.result.elapsed_ms} ms</summary>
+              <p class="mt-2 font-mono text-[0.8rem] break-words whitespace-pre-wrap text-muted-foreground">{item.live.result.detail}</p>
+            </details>
+          {/if}
+        </section>
+      {/if}
 
       <section aria-labelledby="r-tools" class="grid gap-1 text-sm">
         <h2 id="r-tools" class="kicker">Tools</h2>
@@ -157,7 +169,12 @@
 
       <div class="flex flex-wrap gap-2 border-t pt-4">
         {#if item.status === "pending"}
-          {#if item.reviewed}
+          {#if item.reviewed && item.live && !item.live.passed}
+            <Button disabled={busy || item.live.left === 0} onclick={() => act("/api/system/plugins/live", same, false)}>Try it live</Button>
+            {#if item.live.result?.failed}
+              <Button variant="outline" disabled={busy} onclick={() => act("/api/system/plugins/fix", same, false)}>Ask Dom to fix</Button>
+            {/if}
+          {:else if item.reviewed}
             <Button disabled={busy} onclick={() => act("/api/system/plugins/decide", { ...same, decision: "approve" }, true)}>Approve</Button>
           {:else}
             <Button disabled={busy} onclick={() => act("/api/system/plugins/reviewed", same, false)}>I've read this code</Button>

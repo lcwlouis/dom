@@ -16,12 +16,13 @@ import sys
 import tempfile
 import tomllib
 from contextlib import nullcontext
+from unittest.mock import patch
 from pathlib import Path
 
 import pytest
 
 from dom import projects
-from dom.desktop import checks
+from dom.desktop import checks, samples as sample_pages
 from dom.desktop.client import SandboxError
 from dom.desktop.worker import DesktopWorker
 from dom.plugins import built
@@ -122,6 +123,7 @@ class LocalBox:
         # `network`. A stop removes the container, so the next one is open again.
         self.net = "open"
         self.network: list[str] = []
+        self.pages: dict[str, str] = {}  # sample pages on the web (dom.desktop.samples): fetching one is in `network` too
         self.cut_fails = self.stop_fails = False
         self.state = "ready"
         self.removal_failed = False  # as LocalSandbox: a stop that failed leaves the container in "error"
@@ -216,6 +218,13 @@ class LocalBox:
     async def current_url(self):
         return self.url
 
+    async def fetch_url(self, url, limit):
+        """As SandboxClient.fetch_url: Dom's own fetch from the container, here from `pages`; logged in `network`."""
+        self.network.append(f"open {url}")
+        if url not in self.pages:
+            return {"error": "unopened"}
+        return {"status": 200, "type": "application/json", "body": self.pages[url].encode()[:limit + 1]}
+
     async def browser_tabs(self):
         return [{"url": self.url or "about:blank", "is_active": True}]
 
@@ -223,7 +232,7 @@ class LocalBox:
         return PNG
 
     async def markdown(self):
-        return {"markdown": "Hello, tides."}
+        return {"markdown": self.pages.get(self.url, "Hello, tides.")}
 
 
 def free_port() -> int:
@@ -235,6 +244,10 @@ def free_port() -> int:
                 continue
             return port
     raise RuntimeError("no free port")
+
+
+async def public_name(host: str) -> None:
+    return None
 
 
 def load(name: str) -> dict:
@@ -262,7 +275,7 @@ async def run_fixture(make_app, name: str, setup=None) -> tuple[dict, dict | Non
     spec = projects.build_spec({
         "project": name, "why": "A fixture.", "test_command": fixture.get("test", ""),
         "run_command": fixture.get("run", ""), "port": port if fixture.get("run") else None, "checks": fixture["checks"],
-        "plugin": fixture.get("plugin"),
+        "plugin": fixture.get("plugin"), "sample_urls": fixture.get("samples"),
     })
     projects.prepare(app.home.root, spec)  # the project as it was before the build: its manifest and files
     folder = projects.projects_dir(app.home.root) / "owner" / name
@@ -271,6 +284,8 @@ async def run_fixture(make_app, name: str, setup=None) -> tuple[dict, dict | Non
         (folder / path).write_text(content)
     app.plugin_runner = LocalPlugins()
     box = LocalBox(projects.stage(app.home.root, "default"))  # what the container sees at /projects: its staging folder
+    if fixture.get("samples"):
+        box.pages = {"https://api.example.org/now": '{"temp": 21, "unit": "C"}'}
     if setup is not None:
         setup(box)
     root = projects.container_path("owner", name, box.projects_mount)
@@ -278,9 +293,12 @@ async def run_fixture(make_app, name: str, setup=None) -> tuple[dict, dict | Non
     app.sandbox = box
     app.client = Model(*steps, call("finish", result="Here is what I did.", outcome=fixture["claim"]), INVALID)
     worker = adopt(app, DesktopWorker(app, box))
+    # The fixtures' sample pages are on box.pages, not the web: their names count as public without a lookup.
+    resolve = patch.object(sample_pages, "_public", public_name) if fixture.get("samples") else nullcontext()
     try:
-        task_id = await app.desktop_worker.enqueue(OWNER, fixture["brief"], build={**spec, "create": None})
-        await asyncio.wait_for(asyncio.shield(worker._job), 120)
+        with resolve:
+            task_id = await app.desktop_worker.enqueue(OWNER, fixture["brief"], build={**spec, "create": None})
+            await asyncio.wait_for(asyncio.shield(worker._job), 120)
         row = await task_row(app, task_id)
     finally:
         await asyncio.to_thread(subprocess.run, ["pkill", "-f", f"http.server {port}"], capture_output=True)

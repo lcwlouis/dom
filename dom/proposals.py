@@ -29,7 +29,7 @@ from dom.memory_edit import (
     prepare_proposal as prepare_memory_edit,
 )
 from dom.plugins.manifest import MAX_BYTES, MAX_FILES, NETWORK_NOTICE, Plugin, validate_plugin
-from dom.plugins.registry import update_note
+from dom.plugins.registry import LIVE_TRIES, update_note
 from dom.plugins.trial import STORAGE_NOTICE, test_run_summary
 from dom import notes
 from dom.home import MAX_SOUL, MAX_SOUL_EDIT, WORLD, Home, _foreign, limit_for
@@ -254,6 +254,16 @@ def desktop_task_detail(body: dict) -> str:
     return f"Desktop: {body['container']}\n{build}Brief:\n{body['brief']}"
 
 
+def live_line(live: object) -> str:
+    """A network plugin card's live check (spec §4): the owner's Try it live on the review page, which Approve waits for."""
+    tries = live.get("tries") if isinstance(live, dict) and isinstance(live.get("tries"), int) else 0
+    if isinstance(live, dict) and live.get("passed") is True:
+        return f"Live check passed ({tries} of {LIVE_TRIES} tries used)."
+    if isinstance(live, dict) and isinstance(live.get("result"), dict):
+        return f"Live check failed ({tries} of {LIVE_TRIES} tries used). Approve waits for one that passes."
+    return "Live check: not tried yet. Approve waits for one that passes."
+
+
 def summary(row: dict, *, number: int | None = None) -> str:
     body = json.loads(row["body_json"])
     # A card shows no ID: its buttons carry it, and the dashboard shows it. A /proposals list numbers its rows.
@@ -285,6 +295,8 @@ def summary(row: dict, *, number: int | None = None) -> str:
         made = [f"Built in #{built['task']} · tests pass · trial passed"] if isinstance(built, dict) else []
         if body.get("replaces"):
             made.append(update_note(body["replaces"]))
+        if body["network"]:
+            made.append(live_line(body.get("live")))
         return "\n".join([
             heading, body["description"], *made, STORAGE_NOTICE if body.get("storage") else "Storage off",
             test_run_summary(body["test_run"]) if body.get("test_run") else "Test run pending.",
@@ -921,7 +933,8 @@ class Proposals:
 
     async def _current(self, rows: list[dict]) -> list[dict]:
         """A plugin card shows the plugin row's own trial result, which a later test run updates; the copy taken when
-        the draft was proposed would otherwise say "Test run pending." for good."""
+        the draft was proposed would otherwise say "Test run pending." for good. A network plugin's card also shows
+        its live check as it stands."""
         if not any(row["kind"] == "plugin" for row in rows):
             return rows
         plugins = {plugin["name"]: plugin for plugin in await self.app.store.list_plugins()}
@@ -930,6 +943,8 @@ class Proposals:
             body = json.loads(row["body_json"]) if row["kind"] == "plugin" else None
             if body is not None and (plugin := plugins.get(body.get("name"))) and plugin["hash"] == body.get("hash"):
                 body["test_run"] = json.loads(plugin["test_run_json"] or "null")
+                if body.get("network"):  # and its live check, which the review page runs
+                    body["live"] = await self.app.plugins.live(body["name"], body["hash"])
                 row = {**row, "body_json": json.dumps(body)}
             current.append(row)
         return current

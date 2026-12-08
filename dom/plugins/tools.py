@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from dom.desktop.tools import untrusted
 from dom import guard, projects
-from dom.guard import check_local_private_text
+from dom.guard import check_local_private_text, check_url_private_text
 from dom.models import Scope
 from dom.plugins.manifest import Plugin, ToolManifest
 from dom.plugins.runner import MAX_OUTPUT, PluginError
@@ -43,11 +43,15 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
             raise ValueError(f"brief must be 1 to {BRIEF_LIMIT} characters")
         if why is not None and not isinstance(why, str):
             raise ValueError("why must be text")
+        urls = projects.check_samples(args.get("sample_urls"))
         check_local_private_text(app.config, app.home, [name, brief, why or ""])
+        check_url_private_text(app.config, app.home, urls)
         existing = await asyncio.to_thread(projects.read_manifest, app.home.root, projects.OWNER, project)
     except (ValueError, projects.ProjectError) as error:
         return f"error: Not started: {error}."
     task = {"brief": f"Make the plugin {name}. {brief.strip()}", "plugin": name}
+    if args.get("sample_urls"):
+        task["sample_urls"] = args["sample_urls"]  # checked with the build spec: public https:// only
     if existing is None:  # a new plugin project: its one-line why, written to dom-project.toml
         task["why"] = " ".join((why or brief).split())[:projects.WHY_LIMIT]
     return await _start_desktop_task(task, ctx)
@@ -59,7 +63,8 @@ DRAFT_PLUGIN_TOOL = Tool(
         "Make a Python plugin: this starts a build on the desktop that writes it, with tests, in its project "
         "plugin-<name>. Describe in brief what it should do, the agent tools, Telegram commands or dashboard panels "
         "it needs, and whether it needs owner-only offline storage or network access; why is one line for a new "
-        "plugin. Use only public information. Leave out private notes, chat history, memory and credentials. When the "
+        "plugin. A network plugin's build has no internet: give up to 3 public https:// sample_urls of the pages it "
+        "reads, which Dom saves once before the internet is cut, for its offline tests. Use only public information. Leave out private notes, chat history, memory and credentials. When the "
         "build is done, your own code checks it, and a card waits for the owner's review. Say you made it only when "
         "the build's receipt says done, and that it is live only once the owner has approved it."
     ),
@@ -69,6 +74,7 @@ DRAFT_PLUGIN_TOOL = Tool(
             "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]{1,31}$"},
             "why": {"type": "string", "maxLength": projects.WHY_LIMIT},
             "brief": {"type": "string", "maxLength": BRIEF_LIMIT},
+            "sample_urls": {"type": "array", "items": {"type": "string", "maxLength": 500}, "maxItems": projects.SAMPLES},
         },
         "required": ["name", "brief"],
     },

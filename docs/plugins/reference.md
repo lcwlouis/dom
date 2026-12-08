@@ -78,10 +78,17 @@ storage. The owner's approval card and the Plugins page show the result and
 elapsed time. Approval remains available while a trial is pending or after it
 fails. Refresh the Plugins page to see the latest result.
 
-Dom uses the `[models.drafting]` endpoint for plugin and skill drafts. The
-starter uses Claude Haiku 5.5 on OpenRouter with low thinking. When no drafting
-provider can answer (missing key or provider down), Dom uses the chat route. See
-[Configuration](../reference/configuration.md#models) for endpoint and thinking settings.
+A network plugin also needs a **live check** before it can be approved. After
+the owner reads its code, **Try it live** on its review page runs its self-test
+once with the network on, with the same limits and network guard as a live call.
+Only the self-test runs: a plugin without one has nothing to try live and cannot
+be approved. Each version gets at most 3 tries, and they stay used whatever
+happens to its review. Approve waits for a pass from the review that stands now:
+**Review again** clears the result, and a check still running from an earlier
+review stores nothing. If a check
+fails, **Ask Dom to fix** starts an update build, with what the check said passed
+along as data. A network plugin's self-test must also pass offline, because its
+build and its first trial have no internet.
 
 ## Commands
 

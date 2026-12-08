@@ -9,6 +9,11 @@ fresh `python3 -I -S -B` running plugin/main.py, and one JSON line back.
     domtest.call("panel", "summary")                 # a panel's dict
     domtest.call("self_test")                        # the self-test's text or None
     domtest.call_storage("tool", "add", {"n": 1}, storage={"total": 2})  # (text, the storage it saved or None)
+    domtest.call("tool", "now", web={"https://api.example.org/now": "fixtures/sample-1.txt"})  # a network plugin
+
+A network plugin is tested offline: `web` maps each URL it may open to a page saved in the project (Dom's header line
+dropped) or to text, and urllib.request.urlopen in the plugin's process serves only those, through unittest.mock;
+any other URL raises urllib.error.URLError.
 
 A plugin that reports an error raises domtest.PluginError with its message, and so does an answer Dom's sandbox would
 refuse (over 16 KB, not one JSON line of the right shape, storage that is not JSON within 64 KB). Standard library only.
@@ -18,6 +23,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 
 LIB = os.path.dirname(os.path.abspath(__file__))  # where `_dom` is
 SECONDS = 30
@@ -25,8 +31,33 @@ MAX_OUTPUT = 16 * 1024  # as Dom's sandbox: dom.plugins.runner
 MAX_STORAGE = 64 * 1024
 MAX_STORAGE_DEPTH = 100
 _NO_STORAGE = object()
-_BOOT = ("import runpy, sys; sys.path.insert(0, {lib!r}); sys.path.append({folder!r}); "
+_BOOT = ("import runpy, sys; sys.path.insert(0, {lib!r}); sys.path.append({folder!r}); {web}"
          "runpy.run_path({main!r}, run_name='__main__')")
+_WEB = """
+import http.client, io, json, urllib.error, urllib.request
+from unittest import mock
+with open({pages!r}, encoding="utf-8") as _file:
+    _pages = json.load(_file)
+class _Page(io.BytesIO):
+    def __init__(self, url, data):
+        super().__init__(data)
+        self.url, self.status, self.code = url, 200, 200
+        self.headers = http.client.HTTPMessage()  # as urlopen's: get_content_charset() and friends work
+        self.headers["Content-Type"] = "text/plain; charset=utf-8"
+    def getcode(self):
+        return 200
+    def geturl(self):
+        return self.url
+    def info(self):
+        return self.headers
+def _open(url, *args, **kwargs):
+    address = getattr(url, "full_url", url)
+    if address not in _pages:
+        raise urllib.error.URLError("no saved page for " + str(address))
+    return _Page(address, _pages[address].encode("utf-8"))
+mock.patch("urllib.request.urlopen", _open).start()
+"""
+_HEADER = "# Web text, fetched once by Dom "  # dom.projects.sample_header
 
 
 class PluginError(Exception):
@@ -92,12 +123,33 @@ def _storage(line):
     return value
 
 
-def _exchange(request, folder, structured, storage):
-    folder = os.path.abspath(folder)
-    boot = _BOOT.format(lib=LIB, folder=folder, main=os.path.join(folder, "main.py"))
+def _page(value):
+    """A saved page's text: a path in the project (Dom's header line dropped), or the text itself."""
+    if os.path.isfile(value):
+        with open(value, encoding="utf-8") as file:
+            text = file.read()
+        return text.split("\n", 1)[1] if text.startswith(_HEADER) else text
+    return value
+
+
+def _run(boot, request, folder):
     # -B: no __pycache__ in plugin/, which would be committed and then refused as not plugin source.
-    done = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", boot], input=(json.dumps(request) + "\n").encode(),
+    return subprocess.run([sys.executable, "-I", "-S", "-B", "-c", boot], input=(json.dumps(request) + "\n").encode(),
                           capture_output=True, timeout=SECONDS, cwd=folder, env={"PATH": "/usr/bin:/bin"})
+
+
+def _exchange(request, folder, structured, storage, web=None):
+    folder = os.path.abspath(folder)
+    main = os.path.join(folder, "main.py")
+    if not web:
+        done = _run(_BOOT.format(lib=LIB, folder=folder, web="", main=main), request, folder)
+    else:
+        with tempfile.TemporaryDirectory(prefix="domtest-") as directory:
+            pages = os.path.join(directory, "pages.json")
+            with open(pages, "w", encoding="utf-8") as file:
+                json.dump({url: _page(value) for url, value in web.items()}, file)
+            boot = _BOOT.format(lib=LIB, folder=folder, web="exec({!r}); ".format(_WEB.format(pages=pages)), main=main)
+            done = _run(boot, request, folder)
     if len(done.stdout) > MAX_OUTPUT + (MAX_STORAGE + 1 if storage else 0):
         raise PluginError("Plugin output exceeded 16 KB.")
     if done.returncode:
@@ -110,9 +162,10 @@ def _exchange(request, folder, structured, storage):
     return result, (_storage(stored) if stored else _NO_STORAGE)
 
 
-def call(kind, name=None, args=None, *, scope="owner_dm", folder="plugin"):
-    """Call the plugin in `folder` (plugin/ of the project the tests run in) once; return its result."""
-    result, _ = _exchange(_request(kind, name, args, scope), folder, kind in ("panel", "self_test"), False)
+def call(kind, name=None, args=None, *, scope="owner_dm", folder="plugin", web=None):
+    """Call the plugin in `folder` (plugin/ of the project the tests run in) once; return its result. `web` serves
+    saved pages to urlopen, for a network plugin."""
+    result, _ = _exchange(_request(kind, name, args, scope), folder, kind in ("panel", "self_test"), False, web)
     if kind == "self_test":
         if not result.get("self_test"):
             raise PluginError("the plugin has no self_test")

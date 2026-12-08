@@ -11,6 +11,7 @@ from dom.config import ModelEndpoint, starter_config, validate_config
 from dom.llm import ChatClient, routed_client
 from dom.plugins import runner
 from dom.plugins.manifest import read_plugin
+from dom.plugins.registry import LIVE_FIRST
 from dom.plugins.tools import DRAFT_PLUGIN_TOOL, offered
 from dom.presence import read_habits
 from dom.telegram import handlers
@@ -73,7 +74,7 @@ async def review_code(client, row):
     assert (await mark_reviewed(client, row)).status_code == 200
 
 
-async def test_draft_proposal_and_review_gate(make_app, browser):
+async def test_draft_proposal_and_review_gate(make_app, browser, monkeypatch):
     app = make_app()
     app.config = app.config.model_copy(update={
         "web": app.config.web.model_copy(update={"public_url": "https://example.org"}),
@@ -115,6 +116,10 @@ async def test_draft_proposal_and_review_gate(make_app, browser):
 
     await press(app, f"prop:yes:{ref(app, 'p', proposal)}", FRIEND)
     assert (await status(app))["status"] == "pending"
+    await press(app, f"prop:yes:{ref(app, 'p', proposal)}")
+    assert app.bot.of("answer")[-1][2] == LIVE_FIRST  # a network plugin: reviewed is not enough
+    monkeypatch.setattr(app.plugin_runner, "trial", lambda *_, **__: {"output": "online", "self_test": True})
+    assert (await app.plugins.live_check("convert", row["hash"]))["passed"] is True
     await press(app, f"prop:yes:{ref(app, 'p', proposal)}")
     assert (await status(app))["approved_hash"] == row["hash"]
     assert app.bot.of("answer")[-1][2] == "Approved"
@@ -502,12 +507,14 @@ async def test_network_notice_is_shown_wherever_a_plugin_is_listed(make_app, bro
 
 
 async def approved_tool(app, browser, monkeypatch, manifest=MANIFEST):
-    monkeypatch.setattr(app.plugin_runner, "trial", lambda *_: {"output": "sample passed", "self_test": True})
+    monkeypatch.setattr(app.plugin_runner, "trial", lambda *_, **__: {"output": "sample passed", "self_test": True})
     await draft(app, manifest=manifest)
     row = await status(app)
     async with browser(app) as client:
         await review_code(client, row)
-        await decide(client, row)
+        if "network = true" in manifest:  # a network plugin is approved only after its live check passed
+            assert (await client.post("/api/system/plugins/live", json=_ref(row), headers=JSON)).status_code == 200
+        assert (await decide(client, row)).status_code == 200
     monkeypatch.setattr(app.plugin_runner, "self_test", lambda: True)
     tool, = await offered(app, "owner_dm")
     return tool

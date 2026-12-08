@@ -23,7 +23,7 @@ from dom._version import VERSION
 from dom.briefs import LIMITS as BRIEF_LIMITS, write_brief
 from dom.cross_chat import MAX_REASON, MAX_TEXT
 from dom.desktop.receipts import describe_task, shown_status
-from dom.guard import check_local_private_text
+from dom.guard import check_local_private_text, check_url_private_text
 
 from dom.home import Home
 from dom.models import Scope
@@ -706,7 +706,9 @@ async def _start_desktop_task(args: dict, ctx: TurnCtx) -> str:
         return "error: desktop tasks are available only in the owner's DM"
     try:
         build = projects.build_spec(args)
-    except projects.ProjectError as exc:
+        if build is not None and build.get("samples") and ctx.app is not None:  # checked again before each fetch
+            await asyncio.to_thread(check_url_private_text, ctx.app.config, ctx.app.home, build["samples"])
+    except (projects.ProjectError, ValueError) as exc:
         return f"error: Not started and not queued: {exc}."
     if build is not None and ctx.app is not None and not ctx.app.config.desktop.builds.enabled:
         return "error: Not started and not queued: builds are turned off ([desktop.builds] enabled = false). Tell the owner."

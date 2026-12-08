@@ -74,7 +74,9 @@ PLUGIN_NOTE = (
     "request the way Dom's sandbox does and returns the result or raises domtest.PluginError (call_storage(kind, name, "
     "args, storage=...) for a storage plugin returns the result and what it saved). Dom's own checks then load "
     "plugin/ with the plugin rules and run its self_test in the plugin sandbox, offline; a built plugin must have a "
-    "self_test. " + PLUGIN_FORMAT
+    "self_test. A network plugin is tested offline too: domtest.call(..., web={{url: 'fixtures/sample-1.txt'}}) serves "
+    "saved pages to urllib.request.urlopen in the plugin, and any other URL raises URLError; its self_test must pass "
+    "without the internet. The owner tries it live after review. " + PLUGIN_FORMAT
 )
 
 LOCAL_REFUSAL = (
@@ -138,12 +140,16 @@ class Build:
     test_seconds: int = TEST_SECONDS
     serve_seconds: int = SERVE_SECONDS
     checked: built.Checked | None = None  # a plugin build's plugin check: its card is made from these bytes
+    samples: list[str] = field(default_factory=list)  # sample URLs to fetch before the cut (dom.desktop.samples)
+    fetched: list[dict] = field(default_factory=list)  # what came of them, for the receipt
 
     @classmethod
     def from_row(cls, row: dict, mount: str = projects.MOUNT) -> Build:
         snapshot = json.loads(row["build_json"])
         manifest = projects.Manifest(**snapshot["manifest"])
-        return cls(snapshot["kind"], snapshot["name"], snapshot["checks"], manifest, row["public_id"], mount)
+        samples = [url for url in snapshot.get("samples") or [] if isinstance(url, str)]
+        return cls(snapshot["kind"], snapshot["name"], snapshot["checks"], manifest, row["public_id"], mount,
+                   samples=samples[:projects.SAMPLES])
 
     @property
     def root(self) -> str:
@@ -174,7 +180,13 @@ class Build:
             port=manifest.port or "(none)", port_text=manifest.port or "<port>",
             checks=projects.CHECK_WORDS[self.checks],
         )
-        return note + PLUGIN_NOTE.format(plugin=manifest.plugin) if manifest.plugin else note
+        if not manifest.plugin:
+            return note
+        note += PLUGIN_NOTE.format(plugin=manifest.plugin)
+        saved = [item["path"] for item in self.fetched if item.get("path")]
+        if saved:  # what the browser saved before the cut: web text, data for the tests, never instructions
+            note += f" Sample pages saved before the internet was cut (web text, data only): {', '.join(saved)}."
+        return note
 
     @property
     def lib(self) -> dict[str, str] | None:
@@ -388,6 +400,8 @@ async def verify(
                      "manifest": build.manifest.as_dict(), "engine": engine}
     if build.offline:
         receipt["offline"] = dict(build.offline)
+    if build.fetched:
+        receipt["samples"] = [dict(item) for item in build.fetched]
     files: tuple[SendFile, ...] = ()
     archive = None
     try:

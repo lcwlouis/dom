@@ -332,7 +332,7 @@ def _topic_key(thread_id: int | None) -> int:
     return 0 if thread_id is None else int(thread_id)
 
 
-PLUGIN_KV_PREFIXES = ("plugin-reviewed", "plugin-storage", "plugin-ended", "plugin-build", "plugin-update")
+PLUGIN_KV_PREFIXES = ("plugin-reviewed", "plugin-storage", "plugin-ended", "plugin-build", "plugin-update", "plugin-live")
 
 
 def _plugin_kv(name: str) -> tuple[str, tuple]:
@@ -3509,6 +3509,12 @@ class Store:
                     return False
                 conn.execute(
                     "DELETE FROM kv WHERE key IN (?, ?)", (f"plugin-reviewed:{name}:{digest}", f"plugin-ended:{name}:{digest}"),
+                )
+                # A live check counts for the review it followed, so its result goes; its tries are the hash's and stay.
+                conn.execute(
+                    "UPDATE kv SET value = json_object('tries', COALESCE(json_extract(value, '$.tries'), 0)) "
+                    "WHERE key = ? AND json_valid(value)",
+                    (f"plugin-live:{name}:{digest}",),
                 )
                 return True
 

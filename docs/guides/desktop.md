@@ -465,6 +465,21 @@ owner's DM, `draft_plugin(name, brief)` is how Dom asks for one: it starts such 
 card after outside content. With builds off it says so and does nothing. Dom may say he made a plugin only when its
 receipt says done, and that it is live only once the owner approved it.
 
+**Network plugins.** A build has no internet, so a plugin that reads the web is tested offline. `draft_plugin` may
+name up to 3 public `https://` `sample_urls`, and the start card shows them. Before the build's internet is cut, Dom's
+own Python in the build's container fetches each one once, which cannot reach the LAN. It looks the name up itself and
+connects only to an address that lookup found public, so a name that answers differently a second time is never
+fetched from a private one. It is not the desktop's browser, so no login or cookie goes with it, and it follows no
+redirect. The engine and this computer fetch nothing.
+A URL is skipped when its name resolves to a private address, when your site rule for it is Ask or Never, or when it
+holds a line of your private notes (two words are enough), even spelled into its query. Each response as it came, up to 256 KB, is saved to
+`fixtures/sample-<n>.txt`, under a header line that marks it as web text. A URL that fails is noted on the receipt.
+The tests call `domtest.call(..., web={url: "fixtures/sample-1.txt"})`, which serves those pages to
+`urllib.request.urlopen` in the plugin through `unittest.mock`. The self-test must pass offline. The receipt says
+`Network: not tried; offline tests only`. After review, **Try it live** on the review page runs the self-test, and
+only the self-test, once with the network on, at most 3 times per version, and Approve waits for one that passes. A failing check offers
+**Ask Dom to fix**, which starts an update build whose brief carries the failure as data.
+
 **Plugin updates.** A change to a plugin is another build on its project ("make bus_times also show the last bus"):
 a new commit, a new hash, a new receipt and a new card. The review page shows the diff against the approved version.
 While the update waits, the approved version is off, and its card and review page say so. **Reject** brings the
