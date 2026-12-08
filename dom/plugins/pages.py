@@ -71,6 +71,28 @@ BRIDGE = """(() => {
   for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel", "RTCRtpSender"]) {
     try { Object.defineProperty(window, name, { value: undefined, writable: false, configurable: false }); } catch {}
   }
+  // A frame inside the page would be a fresh window with its own peer connection, and a srcdoc frame isn't stopped by
+  // frame-src. So every frame, object or embed is removed as it is added: the observer runs before the task that would
+  // load its document. Shadow roots are watched too, and the two ways to make one from markup are taken away.
+  const NESTED = "iframe,frame,frameset,object,embed,fencedframe,portal";
+  const prune = (records) => {
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        if (node.matches(NESTED)) node.remove();
+        else for (const inner of node.querySelectorAll(NESTED)) inner.remove();
+      }
+    }
+  };
+  const watch = (root) => new MutationObserver(prune).observe(root, { childList: true, subtree: true });
+  watch(document);
+  const attach = Element.prototype.attachShadow;
+  const shadow = function (init) { const root = attach.call(this, init); watch(root); return root; };
+  Object.defineProperty(Element.prototype, "attachShadow", { value: shadow, writable: false, configurable: false });
+  for (const [owner, name] of [[Element.prototype, "setHTMLUnsafe"], [ShadowRoot.prototype, "setHTMLUnsafe"],
+                               [Document, "parseHTMLUnsafe"]]) {
+    try { Object.defineProperty(owner, name, { value: undefined, writable: false, configurable: false }); } catch {}
+  }
   window.addEventListener("message", (event) => {
     if (event.source !== parent) return;
     const message = event.data;
@@ -101,9 +123,14 @@ _SCRIPT = re.compile(r"""<script\b([^>]*?)\bsrc\s*=\s*["']([^"'<>]+)["']([^>]*)>
 _SVG_REF = re.compile(r"""(\b(?:src|href)\s*=\s*["'])([a-z0-9][a-z0-9_-]{0,31}\.svg)(["'])""", re.IGNORECASE)
 _STYLESHEET = re.compile(r"""\brel\s*=\s*["']?stylesheet\b""", re.IGNORECASE)
 _CLOSES = {".js": re.compile(r"</script", re.IGNORECASE), ".css": re.compile(r"</style", re.IGNORECASE)}
-# A peer connection is the one way out of the frame its policy can't close (CSP has no directive for it in Chrome);
-# the bridge takes it from the frame's window, and a page that names it is refused outright.
+# A peer connection is the one way out of the frame its policy can't close (Chrome ignores CSP's `webrtc` directive):
+# the bridge takes it from the frame's window and removes any nested frame (which would have its own), and a page that
+# names either is refused outright. A name built at run time passes this check; the bridge is what holds.
 _PEER = re.compile(r"RTC(?:PeerConnection|DataChannel|RtpSender|IceTransport)|webkitRTC", re.IGNORECASE)
+# A nested frame would be a fresh window, with a peer connection of its own: the bridge removes any that is added, and a
+# page that names one (or a declarative shadow root, which the bridge's observer can't see being made) is refused.
+_NESTED = re.compile(r"<\s*(?:i?frame|frameset|object|embed|fencedframe|portal)\b|srcdoc|shadowrootmode|shadowroot\s*=",
+                     re.IGNORECASE)
 
 
 def _own(plugin: Plugin, reference: str, suffix: str) -> str | None:
@@ -117,13 +144,16 @@ def _own(plugin: Plugin, reference: str, suffix: str) -> str | None:
 
 def check_inlinable(plugin: Plugin) -> None:
     """A page's JS may not close its script tag, nor its CSS its style tag, once inlined, and no page file may name a
-    peer connection. ValueError otherwise."""
+    peer connection, a nested frame (iframe, frame, object, embed, srcdoc) or a declarative shadow root. ValueError
+    otherwise."""
     for path, data in plugin.files.items():
         if not path.startswith(PAGE_DIR):
             continue
         text = data.decode("utf-8")
         if _PEER.search(text):
             raise ValueError(f"{path} must not use peer connections (WebRTC).")
+        if _NESTED.search(text):
+            raise ValueError(f"{path} must not use frames, objects, embeds or declarative shadow roots.")
         for suffix, closing in _CLOSES.items():
             if path.endswith(suffix) and closing.search(text):
                 raise ValueError(f"{path} must not contain {'</script' if suffix == '.js' else '</style'}.")

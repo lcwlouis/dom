@@ -159,6 +159,34 @@ def test_page_code_that_would_close_its_tag_is_refused(path, text):
         pages.frame_document(validate_plugin("tally", files(**{path: text})))
 
 
+@pytest.mark.parametrize("path, text", [
+    ("page/index.html", b"<p>Hi</p><iframe></iframe>"), ("page/app.js", b"frame.srcdoc = html;"),
+    ("page/index.html", b'<div><template shadowrootmode="open"><p>x</p></template></div>'),
+    ("page/index.html", b"<OBJECT data=x></OBJECT>"), ("page/app.js", b"el.innerHTML = '< embed src=x>';"),
+    ("page/index.html", b"<frameset></frameset>"),
+])
+def test_page_code_that_names_a_nested_frame_is_refused(path, text):
+    """A nested frame is a fresh window with a peer connection of its own (a srcdoc frame isn't stopped by frame-src)."""
+    with pytest.raises(ValueError, match="frames, objects, embeds"):
+        pages.frame_document(validate_plugin("tally", files(**{path: text})))
+
+
+def test_ordinary_page_code_near_those_names_is_kept():
+    text = b"const root = el.shadowRoot; const rate = frameRate; // embedded objects\n"
+    assert "frameRate" in pages.frame_document(validate_plugin("tally", files(**{"page/app.js": text})))
+
+
+def test_the_bridge_removes_nested_frames_as_they_are_added():
+    """Checked in Chromium against nine ways of adding a srcdoc frame (appended, parsed, in a closed shadow root before
+    or after it is attached, from setHTMLUnsafe, parseHTMLUnsafe or DOMParser, in the page's own markup): none ran."""
+    bridge = pages.BRIDGE
+    assert "new MutationObserver(prune).observe(root, { childList: true, subtree: true })" in bridge
+    assert '"iframe,frame,frameset,object,embed,fencedframe,portal"' in bridge
+    assert 'Object.defineProperty(Element.prototype, "attachShadow"' in bridge and "watch(root)" in bridge
+    assert '[Document, "parseHTMLUnsafe"]' in bridge and '[ShadowRoot.prototype, "setHTMLUnsafe"]' in bridge
+    assert bridge.index("watch(document)") < bridge.index('addEventListener("message"')  # before any page script
+
+
 def test_the_policy_allows_no_network_and_no_same_origin():
     for directive in ("default-src 'none'", "connect-src 'none'", "form-action 'none'", "base-uri 'none'",
                       "frame-src 'none'", "worker-src 'none'"):
