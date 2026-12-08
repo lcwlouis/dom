@@ -1,0 +1,259 @@
+"""scripts/turn_report.py: a read-only report of what turns cost and where their time goes, with no message text."""
+
+import hashlib
+import importlib.util
+import json
+import sqlite3
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from dom.store.store import migrate_database
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("turn_report", ROOT / "scripts/turn_report.py")
+turn_report = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(turn_report)
+
+NOW = datetime(2026, 12, 8, 10, 0, tzinfo=timezone.utc)
+SECRET_CHAT = "424242"
+CANARIES = ("PRIVATE-CANARY-TEXT", "CanaryName", SECRET_CHAT, "CANARY-STEP", "canary.example")
+
+
+def call(kind="chat", model="vendor/cloud-model", *, system="s1", tools="t1", prefix="p1", input=0, cached=0, output=0,
+         duration=0, gap=None, host="canary.example", status=200, **extra):
+    return {
+        "kind": kind, "model": model, "fallback": False, "system_hash": system, "tools_hash": tools, "user_hash": "u",
+        "user_prefix_hash": prefix, "duration_ms": duration, "status": status, "input_tokens": input, "output_tokens": output,
+        "cached_tokens": cached, "host": host, "gap_ms": gap, **extra,
+    }
+
+
+def seed(path: Path) -> Path:
+    migrate_database(path)
+    conn = sqlite3.connect(path)
+
+    def turn(ago: timedelta, trace, calls, *, scope="owner_dm", chat=SECRET_CHAT, duration=0, first=None):
+        conn.execute(
+            "INSERT INTO turns (at, chat_id, scope, calls, trace, model, fallback, duration_ms, outcome, model_calls, first_bubble_ms) "
+            "VALUES (?, ?, ?, ?, ?, 'vendor/cloud-model', 0, ?, 'Replied', ?, ?)",
+            ((NOW - ago).isoformat(), chat, scope, len(calls), json.dumps(trace), duration, json.dumps(calls), first),
+        )
+
+    # A: a reply with a Jev recovery; the model sets the wait (8.9 s of timings against a first bubble at 8.0 s).
+    turn(timedelta(hours=2), [
+        "triage", "salvaged", "malformed", "guard", "CANARY-STEP", "debounce@1500", "triage@400", "model@4000", "model@3000",
+        "typing@300", "send@100", "after_reply@2000",
+    ], [
+        call("triage", "jev", duration=400, input=500, cached=0),
+        call("chat", input=20000, cached=15000, output=200, duration=4000, gap=5000),
+        call("chat", input=21000, cached=20500, output=100, duration=3000),
+        call("guard", "jev", duration=300),
+        call("chat", input=999999, cached=0, output=1, duration=1, after=True),  # work after the reply: not counted
+        call("chat", status=429, duration=60000),  # a refusal: no call of the turn
+    ], duration=10000, first=8000)
+    # B: a reply that was reworded, with a changed system block and a 3 s typing pause after the model.
+    turn(timedelta(hours=1), ["Style put back", "debounce@500", "model@6000", "typing@3000", "send@200", "after_reply@5000"], [
+        call("chat", system="s2", input=22000, cached=1000, output=140, duration=6000),
+    ], duration=11000, first=9000)
+    # C: no reply, on another model.
+    turn(timedelta(minutes=30), ["model@2000"], [
+        call("chat", "vendor/local-model", input=10000, cached=9000, output=300, duration=2000),
+    ], duration=2500)
+    # Outside the window, and a friend's chat: both left out by default.
+    turn(timedelta(days=10), ["salvaged"], [call("chat", input=7, cached=0)], duration=1, first=1)
+    # A friend's call between A and B on the same system block B has: per chat, B's call still follows A's, and the block changed.
+    turn(timedelta(minutes=90), ["salvaged"], [call("chat", system="s2", input=7, cached=0)], scope="friend_dm", chat="777", duration=1, first=1)
+    for kind, cost in (("chat", 0.0012), ("chat", 0.0008), ("search", 0.0070), ("triage", 0.0010)):
+        conn.execute(
+            "INSERT INTO usage (at, kind, model, endpoint_host, input_tokens, output_tokens, cost_usd, fallback) VALUES (?, ?, 'm', 'h', 1000, 10, ?, 0)",
+            ((NOW - timedelta(hours=1)).isoformat(), kind, cost),
+        )
+    conn.execute(
+        "INSERT INTO usage (at, kind, model, endpoint_host, input_tokens, output_tokens, cost_usd, fallback) VALUES (?, 'chat', 'm', 'h', 5, 5, 99, 0)",
+        ((NOW - timedelta(days=30)).isoformat(),),
+    )
+    for chat, count in ((SECRET_CHAT, 3), ("777", 1)):
+        for index in range(count):
+            conn.execute(
+                "INSERT INTO messages (chat_id, msg_id, sender_name, role, visibility_scope, text, created_at) VALUES (?, ?, 'CanaryName', 'user', 'x', 'PRIVATE-CANARY-TEXT', ?)",
+                (chat, index + 1, NOW.isoformat()),
+            )
+    conn.commit()
+    conn.close()
+    return path
+
+
+@pytest.fixture
+def report(tmp_path):
+    path = seed(tmp_path / "state.db")
+
+    def make(**options) -> str:
+        conn = turn_report.open_readonly(path)
+        try:
+            return turn_report.build_report(conn, days=options.pop("days", 7), now=NOW, **options)
+        finally:
+            conn.close()
+
+    return make
+
+
+def test_the_window_and_the_turns_counted(report):
+    text = report()
+    assert "last 7 days" in text and "owner DM" in text
+    assert "3 turns, 2 ended in a reply" in text  # C has no reply; the old turn and the friend's are left out
+
+
+def test_cost_by_kind_for_every_chat_inside_the_window(report):
+    text = report()
+    assert "chat" in text and "$0.0020" in text  # the two chat rows; the 30-day-old one is outside
+    assert "search" in text and "$0.0070" in text
+    assert "total" in text and "$0.0100" in text
+    assert "$99" not in text
+    assert "70%" in text  # search's share
+
+
+def test_calls_per_turn_leave_out_work_done_after_the_reply(report):
+    text = report()
+    assert "chat calls per turn: 1.5" in text
+    assert "Jev calls per turn: 1.0" in text
+
+
+def test_tokens_and_cache_share(report):
+    text = report()
+    assert "chat calls: 4" in text
+    assert "median input 20,500 tokens" in text  # not the 999,999 of the call made after the reply
+    assert "62% served from cache" in text
+    assert "1 of 4 under 20% cached" in text
+
+
+def test_time_before_the_first_bubble(report):
+    text = report()
+    assert "whole turn: median 10.5 s, 9 in 10 under 11.0 s" in text
+    assert "first bubble: median 8.5 s, 9 in 10 under 9.0 s" in text
+    assert "model time: median 6.5 s, 9 in 10 under 7.0 s" in text
+    assert "debounce: median 1.0 s" in text
+    assert "no typing pause was added (the model set the wait): 1 of 2" in text
+
+
+def test_call_speed_by_model(report):
+    text = report()
+    assert "vendor/cloud-model" in text and "3 calls" in text and "median 4.0 s" in text and "33 tokens/s" in text
+    assert "vendor/local-model" in text and "150 tokens/s" in text
+
+
+def test_extra_calls_count_the_fixed_step_names(report):
+    text = report()
+    assert "salvaged by Jev: 1 of 2 turns" in text
+    assert "style put back: 1 of 2 turns" in text
+    assert "malformed answer, asked again: 1 of 2 turns" in text
+    assert "fallback model asked: 0 of 2 turns" in text
+
+
+def test_cache_misses_are_named_by_what_changed(report):
+    text = report()
+    assert "system block changed: 1" in text
+
+
+def test_refused_calls_are_counted_apart_and_left_out_of_the_numbers(report):
+    text = report()
+    assert "1 model call got no answer" in text
+    assert "chat calls per turn: 1.5" in text and "vendor/cloud-model: 3 calls, median 4.0 s" in text  # not the 60 s refusal
+
+
+def test_the_typing_pause_and_work_after_the_first_bubble_are_not_waits_before_it(report):
+    # B waited 6.5 s on its model and debounce, typed for 3 s, then did 5 s of work after the reply: it was not model-bound.
+    assert "no typing pause was added (the model set the wait): 1 of 2" in report()
+
+
+def test_the_call_before_is_the_one_in_the_same_chat(report):
+    text = report(all_chats=True)
+    assert "system block changed: 1" in text and "first call in the window: 1" in text
+
+
+def test_the_largest_chat_is_a_size_only(report):
+    assert "largest chat: 3 messages (4 in all)" in report()
+
+
+def test_other_chats_are_included_on_request(report):
+    text = report(all_chats=True)
+    assert "all chats" in text and "4 turns, 3 ended in a reply" in text  # the friend's turn counts; the old one is outside 7 days
+    assert "salvaged by Jev: 2 of 3 turns" in text
+
+
+def test_a_longer_window_takes_in_older_turns(report):
+    text = report(days=30)
+    assert "last 30 days" in text and "4 turns, 3 ended in a reply" in text and "salvaged by Jev: 2 of 3 turns" in text
+
+
+def test_the_report_holds_no_message_text_chat_id_or_name(report):
+    text = report(all_chats=True)
+    for canary in CANARIES:
+        assert canary not in text
+
+
+def test_only_a_plain_identifier_is_printed_as_a_model_name():
+    assert turn_report.safe("vendor/model-x:free") == "vendor/model-x:free"
+    for odd in ("my private model", "/Users/me/model.gguf extra", "", None, 5, "x" * 200):
+        assert turn_report.safe(odd) == "other"
+
+
+def test_an_unknown_step_is_never_printed(report):
+    assert "CANARY-STEP" not in report()
+
+
+def test_an_empty_database_says_so(tmp_path):
+    path = tmp_path / "state.db"
+    migrate_database(path)
+    conn = turn_report.open_readonly(path)
+    text = turn_report.build_report(conn, days=7, now=NOW)
+    assert "no turns in the last 7 days" in text
+
+
+def test_a_database_without_the_per_call_records_says_so(tmp_path):
+    path = tmp_path / "state.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        "CREATE TABLE turns (id INTEGER PRIMARY KEY, at TEXT, chat_id TEXT, scope TEXT, calls INTEGER, trace TEXT, model TEXT,"
+        " fallback INTEGER, duration_ms INTEGER, outcome TEXT);"
+        "INSERT INTO turns (at, chat_id, scope, calls, trace, model, fallback, duration_ms, outcome)"
+        f" VALUES ('{NOW.isoformat()}', 'c', 'owner_dm', 1, '[]', 'm', 0, 5, 'Replied');"
+    )
+    conn.close()
+    conn = turn_report.open_readonly(path)
+    text = turn_report.build_report(conn, days=7, now=NOW)
+    assert "model_calls" in text and "older than" in text
+    assert "usage" in text  # the missing table is named too
+
+
+def test_the_database_is_opened_read_only_and_never_changed(tmp_path):
+    path = seed(tmp_path / "state.db")
+    before = hashlib.sha256(path.read_bytes()).hexdigest()
+    conn = turn_report.open_readonly(path)
+    with pytest.raises(sqlite3.OperationalError):
+        conn.execute("DELETE FROM turns")
+    conn.close()
+    turn_report.main([str(path)])
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == before
+
+
+def test_the_command_takes_a_home_folder_or_the_database_and_prints_the_report(tmp_path):
+    seed(tmp_path / "state.db")
+    for target in (tmp_path, tmp_path / "state.db"):
+        done = subprocess.run([sys.executable, str(ROOT / "scripts/turn_report.py"), str(target), "--days", "30"], capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        assert "Turn report" in done.stdout and "chat calls" in done.stdout
+        assert not any(canary in done.stdout for canary in CANARIES)
+
+
+def test_a_huge_window_is_clamped_not_a_crash(tmp_path):
+    seed(tmp_path / "state.db")
+    assert turn_report.main([str(tmp_path), "--days", str(10**12)]) == 0
+
+
+def test_a_missing_database_is_a_clear_error(tmp_path):
+    done = subprocess.run([sys.executable, str(ROOT / "scripts/turn_report.py"), str(tmp_path / "nope")], capture_output=True, text=True)
+    assert done.returncode == 2 and "no state.db" in done.stderr
