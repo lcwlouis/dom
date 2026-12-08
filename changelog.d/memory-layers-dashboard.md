@@ -4,3 +4,7 @@
   - A page's *Who can see its facts* setting covers the facts already on it. Any widening of a fact shaped like a password, PIN, code or key is refused, from whichever control it comes.
   - **Inbox** collects what Dom couldn't place on his own. You answer each card in place.
   - **Dom's life** replaces the World tab, and old World links lead there. It shows his feelings about people (kept on his page only), his interests (Remove only), his world and his journal. **Copy to my page** files any journal line on your page.
+  - **Search** finds layered memory: a page by its name and a fact by its words, and a fact opens in its drawer.
+  - *Always in mind* shows its first five until you ask for all, so the pages stay near the top. Pages are listed by name.
+  - A fact's *Who can see it* always shows what is saved, a group's name included. Facts moved from the old notes say *From your old notes* instead of a file path.
+  - Undoing a change of several facts asks first and says how many. An Inbox card Dom couldn't place picks no page for you.

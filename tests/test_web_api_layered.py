@@ -215,3 +215,40 @@ async def test_an_undo_cant_be_undone_and_keep_is_only_for_overnight_moves(make_
             mine.set_layer(ids["peanuts"], "warm", reason="you moved it")
             event = conn.execute("SELECT id FROM memory_events WHERE unit_id = ? AND op = 'demote'", (mine.id,)).fetchone()[0]
         assert (await client.post(f"{P}/keep", json={"event": event}, headers=JSON)).status_code == 422
+
+
+async def test_who_can_see_it_always_offers_what_is_saved(make_app, browser):
+    """A fact you added to a group's page and shared with that group was never said there: the drawer's select still
+    offers that group, marked wider, so it never shows blank."""
+    app = await layered(make_app)
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "owner", "seed")
+        crew = db.group_entity(conn, OWNER, GROUP, "Crew")
+        fact = unit.add(crew, "Meets on Saturdays", voice="said", source_kind="owner", override=f"chat:{GROUP}")
+        mine = unit.add(db.owner_entity(conn, OWNER), "Likes tea", voice="said", source_kind="owner")
+    async with browser(app) as client:
+        drawer = (await client.get(f"{P}/fact", params={"id": fact})).json()
+        values = [a["value"] for a in drawer["audiences"]]
+        assert drawer["fact"]["audience"] == f"chat:{GROUP}" and drawer["fact"]["audience"] in values
+        assert values == ["owner_dm", f"chat:{GROUP}", "any"]
+        assert [a["wider"] for a in drawer["audiences"]] == [False, True, True]
+        own = (await client.get(f"{P}/fact", params={"id": mine})).json()
+        assert [a["value"] for a in own["audiences"]] == ["owner_dm", "any"]
+
+
+async def test_the_search_box_finds_pages_and_facts(make_app, browser):
+    """The dashboard's search box: a page by its name, and a fact by its words or its page's name, each opening where
+    it lives. Dom's feelings are never a hit."""
+    app = await layered(make_app)
+    ids = seed(app)
+    async with browser(app) as client:
+        found = (await client.get("/api/search", params={"q": "fran"})).json()["groups"]
+        memory = next(g for g in found if g["kind"] == "memory")["hits"]
+        assert memory[0]["title"] == "Fran" and memory[0]["text"] == "A page in Dom's memory"
+        assert memory[0]["href"].startswith("/app/memory?page=") and "&fact=" not in memory[0]["href"]
+        assert any(h["text"] == "Moving to Oslo" and h["href"].endswith(f"&fact={ids['oslo']}") for h in memory)
+        assert "DOM-FEELING" not in str(found)
+        oslo = (await client.get("/api/search", params={"q": "oslo moving"})).json()["groups"]
+        assert [h["text"] for h in next(g for g in oslo if g["kind"] == "memory")["hits"]][:1] == ["Moving to Oslo"]
+    async with browser(make_app()) as client:  # layered memory off: no such hits, no error
+        assert (await client.get("/api/search", params={"q": "oslo"})).status_code == 200

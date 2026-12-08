@@ -1,7 +1,8 @@
 <script lang="ts">
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import Undo2 from "@lucide/svelte/icons/undo-2";
-  import { Button } from "$lib/components/ui/button";
+  import * as AlertDialog from "$lib/components/ui/alert-dialog";
+  import { Button, buttonVariants } from "$lib/components/ui/button";
   import { memory, when, type Unit } from "$lib/memory-api";
   import { toast } from "$lib/toast.svelte";
 
@@ -9,6 +10,15 @@
   // each undoable as a whole. An overnight move can also be kept in mind one fact at a time (M3).
   let { units, onchanged }: { units: Unit[]; onchanged: () => void } = $props();
   let busy = $state(false);
+  // Undoing a unit of more than one change (a whole chat's pass, an import) asks first, saying how many.
+  let confirming = $state<Unit | null>(null);
+  let asking = $state(false);
+  function undo(unit: Unit) {
+    if (unit.events > 1) {
+      confirming = unit;
+      asking = true;
+    } else void run(() => memory.undo(unit.id), "Undone.");
+  }
 
   async function run(work: () => Promise<unknown>, done: string) {
     if (busy) return;
@@ -34,7 +44,7 @@
         <!-- Undo sits beside the summary, not in it: a button inside <summary> is a control inside a control. -->
         {#if unit.can_undo}
           <Button class="absolute top-2 right-3 z-10" size="sm" variant="outline" disabled={busy}
-            aria-label={`Undo: ${unit.label}`} onclick={() => run(() => memory.undo(unit.id), "Undone.")}>
+            aria-label={`Undo: ${unit.label}`} onclick={() => undo(unit)}>
             <Undo2 aria-hidden="true" />Undo
           </Button>
         {/if}
@@ -44,7 +54,7 @@
             <span class="min-w-0 flex-1">
               <span class="block truncate text-sm font-medium">{unit.label}</span>
               <span class="block text-meta text-muted-foreground">
-                {unit.who} · {when(unit.at)} · {unit.events} change{unit.events === 1 ? "" : "s"}{#if unit.undone} · undone{/if}
+                {unit.who} · {when(unit.at)} · {unit.events} change{unit.events === 1 ? "" : "s"}{unit.undone ? " · undone" : ""}
               </span>
             </span>
           </summary>
@@ -71,3 +81,22 @@
     {/each}
   </ul>
 {/if}
+
+<AlertDialog.Root bind:open={asking}>
+  <AlertDialog.Content>
+    <AlertDialog.Header>
+      <AlertDialog.Title>Undo all {confirming?.events} changes?</AlertDialog.Title>
+      <AlertDialog.Description>
+        “{confirming?.label}” is undone as a whole: every change in it goes back to how it was. Open it first to see
+        them.
+      </AlertDialog.Description>
+    </AlertDialog.Header>
+    <AlertDialog.Footer>
+      <AlertDialog.Cancel>Keep them</AlertDialog.Cancel>
+      <AlertDialog.Action class={buttonVariants({ variant: "default" })} disabled={busy}
+        onclick={() => { const unit = confirming; asking = false; if (unit) void run(() => memory.undo(unit.id), "Undone."); }}>
+        Undo all {confirming?.events}
+      </AlertDialog.Action>
+    </AlertDialog.Footer>
+  </AlertDialog.Content>
+</AlertDialog.Root>

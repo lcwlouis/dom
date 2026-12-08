@@ -107,6 +107,35 @@ def overview(conn: sqlite3.Connection, owner_id: int, budget: int) -> dict[str, 
     }
 
 
+def search(conn: sqlite3.Connection, tokens: list[str], limit: int = 20) -> list[dict[str, Any]]:
+    """The dashboard search box's Memory hits: pages whose name has every word, then current facts whose words (with
+    their page's name) have every word, newest first. Owner-only, like every route here; Dom's feelings are never
+    searched (they live on his own page)."""
+    if not tokens:
+        return []
+
+    def has(*fields: str) -> bool:
+        haystack = " ".join(fields).lower()
+        return all(token in haystack for token in tokens)
+
+    labels = {int(r[0]): ("You" if r[1] == "owner" else r[2]) for r in conn.execute(
+        "SELECT id, kind, label FROM memory_entities WHERE merged_into_id IS NULL")}
+    hits: list[dict[str, Any]] = [
+        {"page_id": page_id, "fact_id": None, "title": label, "text": "A page in Dom's memory", "at": ""}
+        for page_id, label in sorted(labels.items(), key=lambda item: item[1].lower()) if has(label)
+    ]
+    for fact_id, page_id, text, updated in conn.execute(
+        "SELECT id, about_entity_id, text, updated_at FROM memory_facts WHERE status IN ('current', 'disputed') "
+        "ORDER BY updated_at DESC, id DESC",
+    ):
+        if len(hits) >= limit:
+            break
+        label = labels.get(int(page_id), "")
+        if label and has(text, label):
+            hits.append({"page_id": int(page_id), "fact_id": int(fact_id), "title": label, "text": text, "at": updated})
+    return hits[:limit]
+
+
 def page(conn: sqlite3.Connection, owner_id: int, entity_id: int) -> dict[str, Any]:
     entity = db.entity_row(conn, entity_id)
     if entity is None:
@@ -173,13 +202,20 @@ def fact_detail(conn: sqlite3.Connection, owner_id: int, fact_id: int) -> dict[s
         )
     ]
     floor = vis.ceiling(full, str(owner_id))
-    audiences = [{"value": vis.OWNER_DM, "label": "Only your DM", "wider": False}]
-    if floor.startswith(vis.CHAT):
-        audiences.append({"value": floor, "label": _audience_label(floor, names), "wider": False})
-    audiences.append({"value": vis.ANY, "label": "Anywhere", "wider": floor != vis.ANY})
+    # Only your DM, where it was said, the group a group page is about, what it is now (a page default or an earlier
+    # choice can put it in a chat none of those name), and Anywhere: the select always shows what is saved.
+    choices = [vis.OWNER_DM, floor]
+    if full.get("entity_kind") == "group" and full.get("entity_chat"):
+        choices.append(vis.chat(full["entity_chat"]))
+    choices += [fact["audience"], vis.ANY]
+    audiences = [
+        {"value": value, "label": _audience_label(value, names), "wider": vis.wider(floor, value)}
+        for value in dict.fromkeys(choices)
+    ]
     preview = engine.forget_preview(conn, fact_id)
     pages = [{"id": r[0], "label": "You" if r[1] == "owner" else r[2]} for r in conn.execute(
-        "SELECT id, kind, label FROM memory_entities WHERE merged_into_id IS NULL ORDER BY kind, label")]
+        "SELECT id, kind, label FROM memory_entities WHERE merged_into_id IS NULL "
+        "ORDER BY kind != 'owner', label COLLATE NOCASE")]  # You first, then by name: a long list stays findable
     return {
         "fact": fact, "sources": sources, "history": history, "audiences": audiences, "pages": pages,
         "forget": {"history": preview.history, "pages": list(preview.pages), "messages": preview.messages},
@@ -298,7 +334,7 @@ def inbox(conn: sqlite3.Connection, owner_id: int) -> dict[str, Any]:
         "fact": facts.get(r["target_fact_id"]), "page_id": r["candidate_entity_id"],
         "page_label": pages.get(r["candidate_entity_id"]) if r["candidate_entity_id"] else None,
     } for r in rows]
-    return {"items": items, "pages": [{"id": k, "label": v} for k, v in sorted(pages.items(), key=lambda p: p[1])]}
+    return {"items": items, "pages": [{"id": k, "label": v} for k, v in sorted(pages.items(), key=lambda p: (p[1] != "You", p[1].lower()))]}
 
 
 def resolve(conn: sqlite3.Connection, owner_id: int, item_id: int, action: str, page_id: int | None, now: Any) -> int:

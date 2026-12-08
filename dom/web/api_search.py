@@ -41,20 +41,38 @@ async def search(
     app = owner_app(request)
     titles = {row["chat_id"]: _title(row, app.owner_id) for row in await app.store.list_chats()}
     found = await global_search.search_all(app.store, app.home, q, titles, mode=mode, knowledge=app.knowledge)
+    groups = {
+        kind: [
+            {
+                "title": hit.title, "text": hit.text, "href": _href(hit), "at": hit.at, "full": hit.full,
+                "score": hit.score, "match": hit.match,
+            }
+            for hit in hits
+        ]
+        for kind, hits in found.items()
+    }
+    groups["memory"][:0] = await _layered_hits(app, q)
     return {
         "query": " ".join(q.split()),
         "mode": mode,
         "groups": [
-            {
-                "kind": kind, "label": global_search.LABELS[kind],
-                "hits": [
-                    {
-                        "title": hit.title, "text": hit.text, "href": _href(hit), "at": hit.at, "full": hit.full,
-                        "score": hit.score, "match": hit.match,
-                    }
-                    for hit in hits
-                ],
-            }
-            for kind, hits in found.items() if hits
+            {"kind": kind, "label": global_search.LABELS[kind], "hits": hits} for kind, hits in groups.items() if hits
         ],
     }
+
+
+async def _layered_hits(app, query: str) -> list[dict]:
+    """With layered memory on, its pages and facts come first under Memory, each opening where it lives."""
+    from dom.memory import dashboard, service
+
+    tokens = global_search._tokens(" ".join(query.split())[: global_search.MAX_QUERY])
+    if not tokens or not await service.ready(app):
+        return []
+    hits = await app.store.pac_read(dashboard.search, tokens)
+    return [
+        {
+            "title": hit["title"], "text": hit["text"], "at": hit["at"], "full": True, "score": None, "match": "",
+            "href": f"{PAGES['memory']}?page={hit['page_id']}" + (f"&fact={hit['fact_id']}" if hit["fact_id"] else ""),
+        }
+        for hit in hits
+    ]

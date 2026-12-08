@@ -100,6 +100,52 @@ test.describe("layered memory", () => {
     await expect(tabs.getByRole("link", { name: "World" })).toHaveCount(0);
   });
 
+  test("the search box finds a page and a fact, and a fact's hit opens its drawer", async ({ page }) => {
+    await page.goto("/app/search?q=grey%20cat");
+    await page.getByRole("main").getByRole("link", { name: /Has a grey cat called Pixel/ }).click();
+    await expect(page).toHaveURL(/\/app\/memory\?page=\d+&fact=\d+$/);
+    await expect(page.getByRole("dialog").getByRole("textbox", { name: /^The fact, on Alex/ })).toHaveValue("Has a grey cat called Pixel");
+    await page.goto("/app/search?q=weekend%20crew");
+    await expect(page.getByRole("main").getByRole("link", { name: /^Weekend crew\s*A page in Dom's memory/ })).toBeVisible();
+  });
+
+  test("the drawer's Who can see it shows a group fact's group, not a blank", async ({ page }) => {
+    await page.goto("/app/memory");
+    await page.getByRole("link", { name: /^Weekend crew/ }).click();
+    await page.getByRole("button", { name: /Plans a trip to the coast/ }).first().click();
+    const audience = page.getByRole("dialog").getByRole("combobox", { name: "Who can see it" });
+    await expect(audience.locator("option:checked")).toHaveText(/^Weekend crew/);
+  });
+
+  test("Always in mind shows a few until asked, so Pages stay near the top", async ({ page }) => {
+    await page.goto("/app/memory");
+    const show = page.getByRole("button", { name: /^Show all \d+$/ });
+    await expect(show).toBeVisible();
+    const card = page.locator("[data-slot=card]").filter({ hasText: "Always in mind" }).first();
+    await expect(card.getByRole("listitem")).toHaveCount(5);
+    await show.click();
+    await expect(page.getByRole("button", { name: "Show fewer" })).toHaveAttribute("aria-expanded", "true");
+  });
+
+  test("a card Dom couldn't place picks no page for you", async ({ page }) => {
+    await page.goto("/app/memory/inbox");
+    const card = page.getByRole("group", { name: /^Not filed: Is learning the accordion/ });
+    await expect(card.getByRole("button", { name: "File it" })).toBeDisabled();
+    await card.getByRole("combobox", { name: "File on" }).selectOption({ label: "Alex" });
+    await expect(card.getByRole("button", { name: "File it" })).toBeEnabled();
+  });
+
+  test("undoing a change of several facts asks first, and Keep them changes nothing", async ({ page }) => {
+    await page.goto("/app/memory");
+    const recent = page.getByRole("region", { name: "Recent changes" });
+    const several = recent.getByRole("listitem").filter({ hasText: /Added by you[\s\S]*\b([2-9]|\d\d+) changes/ }).first();
+    await several.getByRole("button", { name: /^Undo/ }).click();
+    const confirm = page.getByRole("alertdialog");
+    await expect(confirm).toContainText(/Undo all \d+ changes\?/);
+    await confirm.getByRole("button", { name: "Keep them" }).click();
+    await expect(several.getByRole("button", { name: /^Undo/ })).toBeVisible();
+  });
+
   test("a correction in the drawer shows in Recent changes and Undo puts it back", async ({ page }) => {
     await alexPage(page);
     await page.getByRole("button", { name: /Works the night shift/ }).click();

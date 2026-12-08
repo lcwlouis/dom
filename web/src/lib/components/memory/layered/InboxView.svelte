@@ -37,7 +37,7 @@
           <Card.Header>
             <p class="kicker">{item.kind_label}{item.state === "refused" ? " · held back" : ""} · {when(item.created_at)}</p>
             <Card.Title class="text-base font-medium">{item.text}</Card.Title>
-            <Card.Description>{item.reason}{#if item.page_label} · {item.page_label}{/if}</Card.Description>
+            <Card.Description>{item.reason}{item.page_label && item.state === "refused" ? ` · ${item.page_label}` : ""}</Card.Description>
           </Card.Header>
           <Card.Content class="grid gap-3">
             {#if item.fact}
@@ -56,12 +56,14 @@
               {:else if item.state !== "refused"}
                 <div class="grid gap-1">
                   <Label for={`inbox-page-${item.id}`} class="text-meta">File on</Label>
-                  <NativeSelect id={`inbox-page-${item.id}`} size="sm" value={chosen[item.id] ?? item.page_id ?? data.pages.find((p) => p.label === "You")?.id}
+                  <!-- No page is picked for you: Dom couldn't tell whose it is, so a guess (it used to be You) files it wrong in one click. -->
+                  <NativeSelect id={`inbox-page-${item.id}`} size="sm" value={chosen[item.id] ?? item.page_id ?? ""}
                     onchange={(e) => (chosen[item.id] = Number((e.currentTarget as HTMLSelectElement).value))}>
+                    {#if !item.page_id}<option value="" disabled>Choose a page…</option>{/if}
                     {#each data.pages as page (page.id)}<option value={page.id}>{page.label}</option>{/each}
                   </NativeSelect>
                 </div>
-                <Button size="sm" disabled={busy} onclick={() => answer(item.id, "file", "Filed.", chosen[item.id] ?? item.page_id ?? null)}>File it</Button>
+                <Button size="sm" disabled={busy || !(chosen[item.id] ?? item.page_id)} onclick={() => answer(item.id, "file", "Filed.", chosen[item.id] ?? item.page_id ?? null)}>File it</Button>
                 <Button size="sm" variant="outline" disabled={busy} onclick={() => answer(item.id, "dismiss", "Dismissed.")}>Dismiss</Button>
               {:else}
                 <Button size="sm" variant="outline" disabled={busy} onclick={() => answer(item.id, "dismiss", "Dismissed.")}>Dismiss</Button>

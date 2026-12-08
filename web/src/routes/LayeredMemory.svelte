@@ -17,9 +17,9 @@
   import Memory from "./Memory.svelte";
   import World from "./World.svelte";
 
-  // Memory in layered mode (spec §9): the overview and each page on the Memory tab (?page=<id> opens one), the
-  // Inbox, and Dom's own life with his World folded in (M5). The notes' files (his soul file, imports, the talk
-  // about SOUL.md or WORLD.md) stay on the file view, ?files=1, and every link into it still works.
+  // Memory in layered mode (spec §9): the overview and each page on the Memory tab (?page=<id> opens one, &fact=<id>
+  // one of its facts), the Inbox, and Dom's own life with his World folded in (M5). The notes' files (his soul file,
+  // imports, the talk about SOUL.md or WORLD.md) stay on the file view, ?files=1, and every link into it still works.
   let { destination, tab }: { destination: Destination; tab: Tab } = $props();
 
   const asked = $derived(new URLSearchParams(route.search));
@@ -57,6 +57,12 @@
     void view;
     void pageId;
     untrack(load);
+  });
+
+  // ?fact=<id> (a search hit) opens that fact's drawer over its page.
+  const askedFact = $derived(view === "page" && asked.get("fact") ? Number(asked.get("fact")) : null);
+  $effect(() => {
+    if (askedFact) untrack(() => (factId = askedFact));
   });
 
   const open = (fact: Fact) => (factId = fact.id);

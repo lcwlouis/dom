@@ -2,6 +2,7 @@
   import Brain from "@lucide/svelte/icons/brain";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import SectionHeading from "$lib/components/kit/SectionHeading.svelte";
+  import { Button } from "$lib/components/ui/button";
   import * as Card from "$lib/components/ui/card";
   import type { Fact, Overview } from "$lib/memory-api";
   import FactRow from "./FactRow.svelte";
@@ -15,6 +16,12 @@
     ["Topics", ["topic"]],
   ];
   const share = $derived(Math.min(100, Math.round((data.used / Math.max(1, data.budget)) * 100)));
+  // Always in mind shows its first few until asked: all of it pushed Pages, the way to a person, off the first screen.
+  const FIRST = 5;
+  let everything = $state(false);
+  const shown = $derived(everything ? data.always_in_mind : data.always_in_mind.slice(0, FIRST));
+  const byLabel = (kinds: string[]) =>
+    data.pages.filter((page) => kinds.includes(page.kind)).sort((a, b) => a.label.localeCompare(b.label));
 </script>
 
 <div class="grid gap-6">
@@ -35,8 +42,13 @@
       </div>
       {#if data.always_in_mind.length}
         <ul class="-mx-3 grid gap-0.5">
-          {#each data.always_in_mind as fact (fact.id)}<FactRow {fact} showPage {onopen} />{/each}
+          {#each shown as fact (fact.id)}<FactRow {fact} showPage {onopen} />{/each}
         </ul>
+        {#if data.always_in_mind.length > FIRST}
+          <Button variant="ghost" size="sm" class="justify-self-start" aria-expanded={everything} onclick={() => (everything = !everything)}>
+            {everything ? "Show fewer" : `Show all ${data.always_in_mind.length}`}
+          </Button>
+        {/if}
       {:else}
         <p class="text-sm text-muted-foreground">Nothing yet.</p>
       {/if}
@@ -47,7 +59,7 @@
     <SectionHeading id="memory-pages" title="Pages" summary="One page per person, group, place, project or goal, and one for you." kicker={`${data.pages.length} pages`} />
     <div class="grid gap-4 sm:grid-cols-2">
       {#each GROUPS as [title, kinds] (title)}
-        {@const pages = data.pages.filter((page) => kinds.includes(page.kind))}
+        {@const pages = byLabel(kinds)}
         {#if pages.length}
           <Card.Root>
             <Card.Header><Card.Title class="text-base">{title}</Card.Title></Card.Header>

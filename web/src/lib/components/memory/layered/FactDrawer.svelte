@@ -68,6 +68,10 @@
     });
   }
 
+  // A fact moved from Dom's old notes names its file ("memory/people/4002.md › Alex"): say "Your old notes" instead.
+  const noteSource = (excerpt: string) => (/^memory\/|^private\//.test(excerpt) ? "From your old notes" : excerpt || "Noted");
+  const noteReason = (reason: string) => (/^From (memory|private)\//.test(reason) ? "From your old notes" : reason);
+
   async function forget() {
     if (!detail || busy) return;
     busy = true;
@@ -86,9 +90,11 @@
 </script>
 
 <Sheet.Root bind:open>
-  <Sheet.Content class="w-[min(30rem,100vw)] overflow-y-auto bg-overlay" onswipe={() => (open = false)}>
+  <!-- Focus lands on the title, not the close button: there its tooltip opened on every drawer and ate the first Escape. -->
+  <Sheet.Content class="w-[min(30rem,100vw)] overflow-y-auto bg-overlay" onswipe={() => (open = false)}
+    onOpenAutoFocus={(event) => { event.preventDefault(); document.getElementById("fact-title")?.focus(); }}>
     <div class="sticky top-0 z-10 flex items-center gap-2 border-b bg-overlay px-4 py-3">
-      <Sheet.Title class="min-w-0 flex-1 text-title font-semibold">Fact</Sheet.Title>
+      <Sheet.Title id="fact-title" tabindex={-1} class="min-w-0 flex-1 text-title font-semibold outline-none">Fact</Sheet.Title>
       <Sheet.Close>
         {#snippet child({ props })}<IconButton {...props} label="Close the fact" icon={X} />{/snippet}
       </Sheet.Close>
@@ -125,9 +131,14 @@
             <Label for="fact-audience">Who can see it</Label>
             <NativeSelect id="fact-audience" value={fact.audience} disabled={busy} onchange={(e) => choose(e, "visibility", fact.audience, "Changed who can see it.")}>
               {#each detail.audiences as option (option.value)}
-                <option value={option.value}>{option.label}{option.wider ? " (wider than where it was said)" : ""}</option>
+                <option value={option.value}>{option.label}{option.wider ? " (wider)" : ""}</option>
               {/each}
             </NativeSelect>
+            {#if fact.audience === "owner_dm"}
+              <p class="flex items-center gap-1.5 text-meta text-muted-foreground"><Lock class="size-3" aria-hidden="true" />Dom never brings this up anywhere else.</p>
+            {:else if detail.audiences.some((option) => option.wider && option.value === fact.audience)}
+              <p class="text-meta text-muted-foreground">Wider than where it was said.</p>
+            {/if}
           </div>
           <div class="grid gap-1.5">
             <Label for="fact-policy">Dom may move it</Label>
@@ -144,13 +155,10 @@
             </NativeSelect>
           </div>
         </section>
-        {#if fact.audience === "owner_dm"}
-          <p class="-mt-3 flex items-center gap-1.5 text-meta text-muted-foreground"><Lock class="size-3" aria-hidden="true" />Only your DM: Dom never brings this up anywhere else.</p>
-        {/if}
 
         <section class="grid gap-2">
           <h3 class="text-sm font-semibold">Where it came from</h3>
-          {#if detail.sources.length === 0}<p class="text-sm text-muted-foreground">No source recorded.</p>{/if}
+          {#if detail.sources.length === 0}<p class="text-sm text-muted-foreground">{fact.source_kind === "owner" ? "You added it here." : "No source recorded."}</p>{/if}
           <ul class="grid gap-2">
             {#each detail.sources as source, i (i)}
               <li class="rounded-lg border bg-surface px-3 py-2 text-sm">
@@ -160,7 +168,7 @@
                 {:else if source.import}
                   <p>Imported ({source.import.replace("import:", "")}) · {when(source.noted_at)}</p>
                 {:else}
-                  <p>{source.excerpt || "Noted"} · {when(source.noted_at)}</p>
+                  <p>{noteSource(source.excerpt)} · {when(source.noted_at)}</p>
                 {/if}
               </li>
             {/each}
@@ -173,7 +181,7 @@
             {#each detail.history as entry (entry.event)}
               <li class="text-sm">
                 <span class={entry.undone ? "line-through opacity-60" : ""}>{entry.summary}</span>
-                <span class="block text-meta text-muted-foreground">{entry.who} · {when(entry.at)}{#if entry.reason} · {entry.reason}{/if}</span>
+                <span class="block text-meta text-muted-foreground">{entry.who} · {when(entry.at)}{entry.reason ? ` · ${noteReason(entry.reason)}` : ""}</span>
               </li>
             {/each}
           </ol>
@@ -188,7 +196,7 @@
               <AlertDialog.Header>
                 <AlertDialog.Title>Forget this fact?</AlertDialog.Title>
                 <AlertDialog.Description>
-                  “{fact.text}” is deleted from {detail.forget.pages.join(", ")}, with its {detail.forget.history} History
+                  “{fact.text}” will be deleted from {detail.forget.pages.join(", ")}, with its {detail.forget.history} History
                   entr{detail.forget.history === 1 ? "y" : "ies"}. The log keeps only that a fact was forgotten. This can't be undone.
                 </AlertDialog.Description>
               </AlertDialog.Header>
