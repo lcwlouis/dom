@@ -29,6 +29,7 @@ from dom.memory_edit import (
     prepare_proposal as prepare_memory_edit,
 )
 from dom.plugins.manifest import MAX_BYTES, MAX_FILES, NETWORK_NOTICE, Plugin, validate_plugin
+from dom.plugins.registry import update_note
 from dom.plugins.trial import STORAGE_NOTICE, test_run_summary
 from dom import notes
 from dom.home import MAX_SOUL, MAX_SOUL_EDIT, WORLD, Home, _foreign, limit_for
@@ -248,6 +249,8 @@ def review_button(app: App, body: dict) -> InlineKeyboardButton | None:
 def desktop_task_detail(body: dict) -> str:
     """Everything the owner approves: the desktop it runs on, the build it is (if it is one) and the exact brief."""
     build = f"{projects.spec_detail(body['build'])}\n" if body.get("build") else ""
+    if body.get("drift"):
+        build += f"{body['drift']}\n"
     return f"Desktop: {body['container']}\n{build}Brief:\n{body['brief']}"
 
 
@@ -280,6 +283,8 @@ def summary(row: dict, *, number: int | None = None) -> str:
         network = NETWORK_NOTICE if body["network"] else "Network off"
         built = body.get("build")
         made = [f"Built in #{built['task']} · tests pass · trial passed"] if isinstance(built, dict) else []
+        if body.get("replaces"):
+            made.append(update_note(body["replaces"]))
         return "\n".join([
             heading, body["description"], *made, STORAGE_NOTICE if body.get("storage") else "Storage off",
             test_run_summary(body["test_run"]) if body.get("test_run") else "Test run pending.",
@@ -452,6 +457,8 @@ class Proposals:
             build = projects.check_spec(body["build"]) if body.get("build") is not None else None
             container = self.app.desktop_worker.check_task(body.get("brief"), body.get("container"), build)
             body = {"brief": body["brief"].strip(), "container": container} | ({"build": build} if build else {})
+            if build and (drift := await asyncio.to_thread(projects.plugin_drift, self.app.home.root, build)):
+                body["drift"] = drift
         else:
             raise ValueError("unknown proposal kind")
         older: list[dict] = []
@@ -758,12 +765,16 @@ class Proposals:
         plugin = self._plugin_from_draft(body)
         build = body.get("build")
         if build is None:
-            return _plugin_body(plugin, await self.app.plugins.draft(plugin))
-        if not isinstance(build, dict) or build.get("hash") != plugin.hash or not isinstance(body.get("test_run"), dict):
-            raise ValueError("These plugin files are not the ones the build's checks passed.")
-        shown = {key: build.get(key) for key in ("task", "project", "commit", "lines")}
-        result = await self.app.plugins.draft(plugin, tested=body["test_run"], build={**shown, "tests": build.get("tests") or {}})
-        return {**_plugin_body(plugin, result), "build": shown}
+            made = _plugin_body(plugin, await self.app.plugins.draft(plugin))
+        else:
+            if not isinstance(build, dict) or build.get("hash") != plugin.hash or not isinstance(body.get("test_run"), dict):
+                raise ValueError("These plugin files are not the ones the build's checks passed.")
+            shown = {key: build.get(key) for key in ("task", "project", "commit", "lines")}
+            result = await self.app.plugins.draft(plugin, tested=body["test_run"], build={**shown, "tests": build.get("tests") or {}})
+            made = {**_plugin_body(plugin, result), "build": shown}
+        if (earlier := await self.app.plugins.update_of(plugin.manifest.name, plugin.hash)) is not None:
+            made["replaces"] = earlier["hash"]  # the approved version, off while this waits
+        return made
 
     async def review_plugin_again(self, name: str, digest: str) -> int:
         """File a rejected or retired plugin version back in Waiting for you. The registry makes it pending and

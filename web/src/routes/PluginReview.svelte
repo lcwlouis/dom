@@ -88,6 +88,9 @@
     <Card.Content class="grid gap-4">
       <p class="text-sm text-muted-foreground">SHA-256 <span class="font-mono break-all">{item.hash}</span></p>
       <Notices network={item.network} storage={item.storage} notices={item.notices} storageOff />
+      {#if item.update_note}
+        <p class="text-sm">{item.update_note}</p>
+      {/if}
       {#if item.surfaces_changed}
         <p class="flex items-start gap-2 text-sm text-amber"><TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />Declared commands, panels, tools, network access or storage changed since the approved version.</p>
       {/if}

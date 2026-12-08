@@ -332,6 +332,17 @@ def _topic_key(thread_id: int | None) -> int:
     return 0 if thread_id is None else int(thread_id)
 
 
+PLUGIN_KV_PREFIXES = ("plugin-reviewed", "plugin-storage", "plugin-ended", "plugin-build", "plugin-update")
+
+
+def _plugin_kv(name: str) -> tuple[str, tuple]:
+    """The kv rows that belong to a plugin (its approved snapshot, storage and per-version records), as a WHERE clause."""
+    prefixes = [f"{prefix}:{name}:" for prefix in PLUGIN_KV_PREFIXES]
+    where = "key IN (?, ?)" + " OR substr(key, 1, ?) = ?" * len(prefixes)
+    return where, (f"plugin-files:{name}", f"plugin-storage:{name}",
+                   *(item for prefix in prefixes for item in (len(prefix), prefix)))
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -3503,27 +3514,35 @@ class Store:
 
         return await self._run(reopen)
 
+    async def restore_plugin(self, name: str, rejected: str, approved: str, manifest_json: str, test_run_json: str | None) -> bool:
+        """Reject a pending update and put the approved version it replaced back, in one transaction: the row is that
+        version's again, approved, with its manifest and test run. Only while the row is still that pending update of
+        that approved hash; the caller writes the approved bytes back to plugins/<name>/ after this."""
+        def restore() -> bool:
+            with self._tx() as conn:
+                changed = conn.execute(
+                    "UPDATE plugins SET hash = ?, status = 'approved', manifest_json = ?, test_run_json = ?, updated_at = ? "
+                    "WHERE name = ? AND hash = ? AND status = 'pending' AND approved_hash = ?",
+                    (approved, manifest_json, test_run_json, _now(), name, rejected, approved),
+                ).rowcount
+                if changed != 1:
+                    return False
+                self._write_kv(conn, {f"plugin-ended:{name}:{rejected}": "rejected"})
+                conn.execute(
+                    "UPDATE proposals SET status = 'rejected', decided_at = ? WHERE kind = 'plugin' AND status = 'pending' "
+                    "AND json_extract(body_json, '$.name') = ? AND json_extract(body_json, '$.hash') = ?",
+                    (_now(), name, rejected),
+                )
+                return True
+
+        return await self._run(restore)
+
     async def plugin_state_snapshot(self, name: str) -> dict[str, Any]:
         """Read a plugin's DB row, KV entries, and pending proposals for its deletion archive."""
         def snapshot() -> dict[str, Any]:
-            reviewed_prefix = f"plugin-reviewed:{name}:"
-            storage_prefix = f"plugin-storage:{name}:"
-            ended_prefix = f"plugin-ended:{name}:"
-            build_prefix = f"plugin-build:{name}:"
             plugin_row = self._conn.execute("SELECT * FROM plugins WHERE name = ?", (name,)).fetchone()
-            kv_rows = [
-                dict(r) for r in self._conn.execute(
-                    "SELECT * FROM kv WHERE key IN (?, ?) OR substr(key, 1, ?) = ? OR substr(key, 1, ?) = ? OR substr(key, 1, ?) = ? "
-                    "OR substr(key, 1, ?) = ?",
-                    (
-                        f"plugin-files:{name}", f"plugin-storage:{name}",
-                        len(reviewed_prefix), reviewed_prefix,
-                        len(storage_prefix), storage_prefix,
-                        len(ended_prefix), ended_prefix,
-                        len(build_prefix), build_prefix,
-                    ),
-                )
-            ]
+            where, params = _plugin_kv(name)
+            kv_rows = [dict(r) for r in self._conn.execute(f"SELECT * FROM kv WHERE {where}", params)]
             proposals = [
                 dict(r) for r in self._conn.execute(
                     "SELECT * FROM proposals WHERE kind = 'plugin' AND status = 'pending' "
@@ -3548,10 +3567,6 @@ class Store:
     ) -> str:
         """Verify plugin hash and remove DB row, KV state, pending proposals, and record owner event in one tx."""
         def delete() -> str:
-            reviewed_prefix = f"plugin-reviewed:{name}:"
-            storage_prefix = f"plugin-storage:{name}:"
-            ended_prefix = f"plugin-ended:{name}:"
-            build_prefix = f"plugin-build:{name}:"
             with self._tx() as conn:
                 row = conn.execute("SELECT * FROM plugins WHERE name = ?", (name,)).fetchone()
                 if row is None and not allow_missing_row:
@@ -3559,17 +3574,8 @@ class Store:
                 if row is not None and not hash_matches(row["hash"], expected_hash):
                     return "stale"
                 conn.execute("DELETE FROM plugins WHERE name = ?", (name,))
-                conn.execute(
-                    "DELETE FROM kv WHERE key IN (?, ?) OR substr(key, 1, ?) = ? OR substr(key, 1, ?) = ? OR substr(key, 1, ?) = ? "
-                    "OR substr(key, 1, ?) = ?",
-                    (
-                        f"plugin-files:{name}", f"plugin-storage:{name}",
-                        len(reviewed_prefix), reviewed_prefix,
-                        len(storage_prefix), storage_prefix,
-                        len(ended_prefix), ended_prefix,
-                        len(build_prefix), build_prefix,
-                    ),
-                )
+                where, params = _plugin_kv(name)
+                conn.execute(f"DELETE FROM kv WHERE {where}", params)
                 conn.execute(
                     "UPDATE proposals SET status = 'rejected', decided_at = ? WHERE kind = 'plugin' "
                     "AND status = 'pending' AND json_extract(body_json, '$.name') = ?",

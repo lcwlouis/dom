@@ -19,7 +19,7 @@ from tempfile import TemporaryDirectory
 from dom.deletion import STALE_MESSAGE, hash_matches, prune_deletions, stage_deletion
 from dom.home import Home
 from dom.plugins.manifest import (
-    CommandManifest, Manifest, PanelManifest, Plugin, ToolManifest, read_plugin, validate_name,
+    CommandManifest, Manifest, PanelManifest, Plugin, ToolManifest, read_plugin, validate_name, validate_plugin,
 )
 from dom.plugins.runner import PluginBusy, PluginRunner, PluginsUnavailable
 from dom.plugins.trial import test_run
@@ -28,6 +28,17 @@ from dom.store import Store
 log = logging.getLogger(__name__)
 PLUGIN_HASH = re.compile(r"[0-9a-f]{64}")
 DRAFT_PREFIX = ".draft-"  # staging folders made by _write; never plugins
+
+
+def update_key(name: str) -> str:
+    """The one kv record of the update waiting on a plugin: which staged hash it is (`for`) and the approved version
+    it replaced. Replaced or removed by every draft and every decision, so it never outlives that update."""
+    return f"plugin-update:{name}:current"
+
+
+def update_note(approved: str) -> str:
+    """What a plugin update's card and review page say about the approved version it replaces."""
+    return f"Updates approved version {approved[:12]}, which is off while this waits. Reject brings it back."
 
 
 def _surfaces(manifest: Manifest) -> tuple:
@@ -151,6 +162,11 @@ class PluginRegistry:
             if any(row["name"] == name and row["status"] == "approved" and row["hash"] == plugin.hash for row in rows):
                 raise ValueError("This plugin version is already approved.")
             await self._check_commands(plugin, rows)
+            replaces = await self._live_version(next((row for row in rows if row["name"] == name), None))
+            if replaces is not None and replaces["hash"] != plugin.hash:  # an update: Reject brings that version back
+                await self.store.kv_set(update_key(name), json.dumps({**replaces, "for": plugin.hash}))
+            else:
+                await self.store.kv_delete(update_key(name))
             await asyncio.to_thread(self._write, plugin)
             await self.store.stage_plugins([(name, plugin.hash, json.dumps(asdict(plugin.manifest)))])
             await self.store.set_plugin_status(name, plugin.hash, "pending")
@@ -161,6 +177,68 @@ class PluginRegistry:
                 return tested
             trial = self._queue_trial(plugin)
         return await asyncio.shield(trial)
+
+    async def _live_version(self, row: dict | None) -> dict | None:
+        """The approved version a new draft would replace: the live one, or the one an update that still waits replaced
+        (the owner never turned it off). Its hash and test run; None when nothing approved is in use."""
+        if row is None or not row["approved_hash"]:
+            return None
+        if row["status"] == "approved" and row["hash"] == row["approved_hash"]:
+            return {"hash": row["hash"], "test_run": row["test_run_json"]}
+        if row["status"] == "pending":
+            earlier = await self.update_of(row["name"], row["hash"])
+            if earlier is not None and earlier["hash"] == row["approved_hash"]:
+                return earlier
+        return None
+
+    async def update_of(self, name: str, digest: str) -> dict | None:
+        """For a version staged as an update of an approved one: that version's hash and test run, else None."""
+        raw = await self.store.kv_get(update_key(name))
+        try:
+            found = json.loads(raw) if raw else None
+        except ValueError:
+            return None
+        if not isinstance(found, dict) or found.get("for") != digest or not isinstance(found.get("hash"), str):
+            return None
+        return {"hash": found["hash"], "test_run": found.get("test_run")}
+
+    async def _restore(self, name: str, digest: str) -> str | None:
+        """Reject an update by putting back the approved version it replaced (spec §5), only if its saved snapshot
+        hashes to the approved hash. The row becomes that version's first, then the files follow, then the update's
+        record goes: a crash or a failed write in between leaves the row approved and the update's bytes on disk, so
+        the next scan stages them pending again, still an update, and Reject can bring the approved version back.
+        None when this is no update or the snapshot does not match (then it is rejected as any version is)."""
+        earlier = await self.update_of(name, digest)
+        row = next((row for row in await self.store.list_plugins() if row["name"] == name), None)
+        if earlier is None or row is None or row["hash"] != digest or row["approved_hash"] != earlier["hash"]:
+            return None
+        try:
+            snapshot = json.loads(await self.store.kv_get(f"plugin-files:{name}") or "{}")
+            plugin = validate_plugin(name, {path: text.encode("utf-8") for path, text in snapshot.items()})
+        except (ValueError, TypeError, AttributeError, tomllib.TOMLDecodeError):
+            plugin = None
+        if plugin is None or plugin.hash != earlier["hash"]:
+            log.warning("Not restoring plugin %s: its approved snapshot does not match the approved hash", name)
+            await self.store.record_owner_event(
+                f"Could not bring back plugin {name} ({earlier['hash'][:12]}): its saved copy does not match the approved hash"
+            )
+            return None
+        if not await self.store.restore_plugin(name, digest, plugin.hash, json.dumps(asdict(plugin.manifest)), earlier.get("test_run")):
+            return None  # the row moved on meanwhile
+        try:
+            await asyncio.to_thread(self._write, plugin)
+        except (OSError, ValueError) as error:
+            log.warning("Could not write plugin %s back: %s", name, type(error).__name__)
+            await self._scan()  # the update's bytes are still there: pending again, and still an update
+            await self.store.record_owner_event(
+                f"Could not bring back plugin {name} ({plugin.hash[:12]}): writing its files failed; the update waits again"
+            )
+            return "Could not bring back the approved version. The update waits again; try Reject once more."
+        await self.store.kv_delete(update_key(name))
+        await self.store.record_owner_event(
+            f"Rejected plugin {name} ({digest[:12]}); the approved version ({plugin.hash[:12]}) is back"
+        )
+        return "Rejected"
 
     async def build_info(self, name: str, digest: str) -> dict | None:
         """The build that made this version (its task, project, commit, receipt lines and its tests, which are not
@@ -280,6 +358,7 @@ class PluginRegistry:
                 "plugin": plugin, "status": row["status"], "documents": documents, "reviewed": reviewed,
                 "surfaces_changed": surfaces_changed, "test_run": json.loads(row["test_run_json"] or "null"),
                 "build": await self.build_info(name, digest),
+                "replaces": (await self.update_of(name, digest) or {}).get("hash") if row["status"] == "pending" else None,
             }
 
     async def mark_reviewed(self, name: str, digest: str) -> None:
@@ -308,8 +387,11 @@ class PluginRegistry:
                 if not await self.store.kv_get(f"plugin-reviewed:{name}:{digest}"):
                     return "Open the dashboard to review this plugin before approving."
                 snapshot = {path: content.decode("utf-8") for path, content in found[name].files.items()}
+            if decision == "reject" and (restored := await self._restore(name, digest)) is not None:
+                return restored
             if not await self.store.decide_plugin(name, digest, decision, snapshot):
                 return "already handled"
+            await self.store.kv_delete(update_key(name))  # whatever was decided, that update is over
             label = {"approve": "Approved", "reject": "Rejected", "disable": "Disabled"}[decision]
             await self.store.record_owner_event(f"{label} plugin {name} ({digest[:12]})")
             return label

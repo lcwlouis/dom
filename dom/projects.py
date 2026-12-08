@@ -36,7 +36,7 @@ import tomllib
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 
-from dom.plugins.manifest import validate_name
+from dom.plugins.manifest import read_plugin, validate_name
 from dom.workspace import Tree, WorkspaceError
 
 log = logging.getLogger(__name__)
@@ -147,6 +147,30 @@ def check_plugin(plugin: object) -> str:
 def plugin_project(plugin: str) -> str:
     """The project a plugin is built in: "plugin-" and the plugin's name with _ as -."""
     return PLUGIN_PREFIX + plugin.replace("_", "-")
+
+
+def plugin_drift(home: Path, spec: dict) -> str | None:
+    """For a build on an existing plugin project: a line saying so when plugins/<plugin>/ is not what the project's
+    plugin/ holds (a hand edit there, or a version the owner rejected), because the build starts from the project."""
+    if spec.get("create") or spec.get("checks") != PLUGIN_CHECKS:
+        return None
+    try:
+        manifest = read_manifest(home, spec["kind"], spec["name"])
+    except ProjectError:
+        return None
+    if manifest is None or not manifest.plugin:
+        return None
+    installed = Path(home) / "plugins" / manifest.plugin
+    if not installed.exists():
+        return None
+    try:
+        same = read_plugin(installed).hash == read_plugin(projects_dir(home) / spec["kind"] / spec["name"] / "plugin", manifest.plugin).hash
+    except (OSError, ValueError, RecursionError):
+        same = False
+    if same:
+        return None
+    return (f"plugins/{manifest.plugin}/ is not what this project's plugin/ holds (a hand edit there, or a version you "
+            "rejected). This build starts from the project.")
 
 
 def manifest_from(values: dict) -> Manifest:
