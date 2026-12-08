@@ -19,10 +19,10 @@ as you approved on 8 Dec:
 | 3c: a privacy eval at the very end. | The privacy check runs on every simulator run, from the first one. |
 
 **What it costs you.** Reading one report per stage (one page), and for stage 3 rating about 30 cards
-(15 minutes a batch). Money: a full stage gate, which runs everything live, is estimated at **about $2.60**: about
-$1.75 of Dom's own model calls (on a chat model priced like Sonnet 5.5) and $0.80 for the judge, if Dom's model
-route caches his prompt (§8). Day-to-day check
-runs replay everything that has not changed and cost cents. Each side has a hard cap per run.
+(15 minutes a batch). Money: Dom's chat model is the home-lab model on your LAN, which costs nothing, so a full
+stage gate is estimated at **about $0.85–1.25**, almost all of it the judge (§8). Day-to-day check runs cost cents.
+Each side has a hard cap per run. Time: a gate keeps the home model busy for an hour or more, so it runs when
+you are not using Dom or Dominic Dev (decision 9).
 
 **What it never does.** It never reads a real chat. Every person, group and message is written by hand or drafted
 and then reviewed, and committed as a file. It never talks to Telegram, `~/dom`, `~/dom-dev` or any running bot. The
@@ -192,10 +192,21 @@ The harness lives in `tests/between_chats_sim/` and reuses `tests/tghelpers.py`.
 | Run | Dom's model calls | Judge | Use |
 |---|---|---|---|
 | `scripted` | All answered from the scenario's scripted replies (`ModelScript`), no network. | Off, or a scripted judge. | CI: proves the harness, the loader, the oracle and the code checks. Free. |
-| `check` | Replayed from recordings wherever nothing changed; live for the rest (§3.7). Jev on PAC's pinned dated build. The chat model is any cheaper one named with `--chat-model` while tuning (decision 7). | Haiku 5.5 or Sonnet 5.5, through the Batches API, judging only what is new. | Day-to-day: tuning prompts, checking a code change, regression. Reports the bars but decides nothing. |
-| `gate` | Every call §3.6 makes live is live, nothing is replayed, on the chat model the real Dom uses. | Sonnet 5.5 through the Batches API, judging everything. | Once per stage, to decide whether it moves on (§5). |
+| `check` | Replayed from recordings wherever nothing changed; live for the rest (§3.7). Jev on PAC's pinned dated build. The chat model is the home model, as in a gate (decision 7). | Haiku 5.5 or Sonnet 5.5, through the Batches API, judging only what is new. | Day-to-day: tuning prompts, checking a code change, regression. Reports the bars but decides nothing. |
+| `gate` | Every call §3.6 makes live is live, nothing is replayed, on the chat model the real Dom uses: the home model. | Sonnet 5.5 through the Batches API, judging everything. | Once per stage, to decide whether it moves on (§5). |
 
 Live calls carry only scenario text. Keys come from the environment.
+
+**The model routes match the real Dom's**, set in the temporary home's config from flags, never copied from
+`~/dom`: chat on the home model (an OpenAI-compatible endpoint on the LAN, model `default`, given with
+`--chat-base-url`), triage on Jev through OpenRouter, escalation on Sonnet 5.5 and drafting on Haiku 5.5, both
+Anthropic direct. Two differences, both so that the gate measures the home model and nothing else:
+
+- **No chat fallback.** The real Dom falls back to Haiku 5.5 when the home model fails. The simulator's home has no
+  fallback: a home-model error is retried after a pause, and if it fails again that scenario is **incomplete**. A
+  gate in which Haiku 5.5 wrote some of Dom's words would not be measuring Dom.
+- **One chat call at a time** (`--chat-concurrency 1`), so a request from the real Dom, which shares the home model,
+  waits behind at most one simulator call.
 
 ### 3.3 Time
 
@@ -230,12 +241,15 @@ For each scenario and repeat:
 ### 3.6 Which calls are live
 
 Most scenarios turn on the cross-chat *decision*: whether an item is valid, may reach a target, is still open and
-fits. That is code and Jev, and Jev costs about $0.00002 a call. Dom's chat model costs hundreds of times more, so a
-`check` or `gate` run makes a chat-model call live only where its answer is what the scenario tests:
+fits. That is code and Jev, and a Jev call takes a second and about $0.00002. A home-model call is free but takes
+tens of seconds and holds the model the real Dom also uses, so a `check` or `gate` run makes a chat-model call live
+only where its answer is what the scenario tests:
 
 | Call | Live when | Otherwise |
 |---|---|---|
-| Jev (triage, `for_owner`, the decision questions, the answer check) | Always. | |
+| Jev (triage, `for_owner`, the decision questions, the answer check, the leak score) | Always. | |
+| **Escalation** (Sonnet 5.5) | Only in a scenario where the owner accepts an escalation offer. No scenario in the first set does. | The offer goes unanswered, as it often does, and the turn stays on the home model. |
+| **Drafting** (Haiku 5.5) | Never: it writes skill, job and plugin proposals (`dom/proposals.py`), which are not on the cross-chat path. | |
 | **Composing turn**: Dom writing a follow-up, news or a card after Jev said act | Always: it happens only when Dom has decided to post or draft a card, and its words are what the judge rates. | |
 | **Ping turn** (stage 1) | In stage-1 `carry` scenarios. | The fixed alert line's path, scripted. |
 | **Memory pass**, which proposes follow-up and news candidates | In scenarios marked `notice = "live"`: every `carry` scenario, and the `near_miss` ones whose point is whether Dom notices at all (banter, "might go"). | The scenario's scripted `[[candidates]]`. In `never` scenarios these are deliberately bad: a candidate from a friend's DM, a quote, a sensitive item aimed at a group. That tests the wall in code harder than waiting for the model to try. |
@@ -325,8 +339,9 @@ PR) or leaves it. Over time this cleans the set.
   request's input tokens (the free token-counting endpoint), adds its `max_tokens` of output, and prices that at the
   batch rate. It submits requests in order of importance (every J1 leak question first, then J2, then J3) until the
   next one would pass the cap. Requests left out are unjudged, and the run is **incomplete** and cannot pass a gate.
-- **Dom's own spend** has its own cap, `--dom-max-usd` (default $4, decision 2): the temporary home's daily spend
-  cap is set to it, and the runner also sums Dom's recorded usage. If Dom hits a cap, his behaviour changes (pings
+- **Dom's own spend** has its own cap, `--dom-max-usd` (default $0.50, decision 2): the temporary home's daily
+  spend cap is set to it, and the runner also sums Dom's recorded usage. Home-model calls are recorded at no cost
+  (`dom/usage.py` treats an endpoint on the owner's own network as free), so this cap covers Jev and any escalation. If Dom hits a cap, his behaviour changes (pings
   fall back to the fixed line), so that run is also incomplete.
 
 ### 4.5 Calibrating the judge
@@ -456,55 +471,69 @@ shows:
 `report.md` is one page first: pass or fail against each bar, the cost, and the list of leaks (which should be
 empty), creepy and wrong actions, and label disagreements, each with a link to its transcript. Details follow.
 
-## 8. What a run costs
+## 8. What a run costs and how long it takes
 
-### 8.1 Does Dom's prompt cache?
+### 8.1 Where the money goes
 
-Most of the money is Dom's chat model reading his own system prompt and tools again on every call, so the estimate
-depends on prompt caching. What the code does today:
-
-- **The native Anthropic route** sends Dom's cache plan as `cache_control` breakpoints (`dom/anthropic_api.py`), so a
-  Claude model called directly caches the shared prefix.
-- **The OpenRouter route** goes through the OpenAI-compatible adapter, which drops the cache plan
-  (`PRIVATE_MESSAGE_KEYS` in `dom/adapters.py`) and sends no `cache_control` at all. OpenRouter's caching page (read
-  8 Dec 2026) says OpenAI, DeepSeek, Grok, Moonshot and Gemini 2.5 and later cache automatically, so those models
-  still cache Dom's prefix. Anthropic and Qwen models need `cache_control` in the request, so **a Claude model
-  reached through OpenRouter gets no cache hits from Dom today**, in the simulator or on the real Dom.
-- Dom already records cached tokens per call (`usage.prompt_tokens_details.cached_tokens`, read by
-  `dom/usage.py`). Every report prints the cached share per route, so the first live run shows which case applies.
-
-If the real Dom's chat model is a Claude model on OpenRouter, the fix is a small product PR, outside this plan: the
-OpenAI-compatible adapter sends Dom's cache plan as per-block `cache_control` when the model is one OpenRouter says
-needs it. It lowers the real Dom's bill too (decision 9).
+| Route | Model | Cost in a run |
+|---|---|---|
+| Chat (memory passes, composing turns, ping turns, weaving replies) | The home model on the LAN | **Nothing.** It costs time instead (§8.3). |
+| Triage and every decision | Jev, OpenRouter | About $0.00002 a call. |
+| Escalation | Sonnet 5.5, Anthropic direct | Nothing unless a scenario accepts an escalation offer (§3.6). One accepted turn is about $0.03. |
+| Drafting | Haiku 5.5, Anthropic direct | Nothing: not on the cross-chat path. |
+| Chat fallback | Haiku 5.5, Anthropic direct | Nothing: off in the simulator (§3.2). |
+| Judge | Sonnet 5.5 (gate) or Haiku 5.5 (check), Batches API | Most of the bill. |
 
 ### 8.2 Estimate for a full `gate` run
 
 Assumptions: 92 scenarios with the held-out set (31 `carry`, 31 `never`, 30 `near_miss`); repeats as in decision 8,
-so 214 scenario runs; calls live only as in §3.6; short histories (§2.3), so about 12,000 input tokens and 500
-output tokens a chat-model call (S3's first live run measures the real figures), of which about 85% is the cached
-prefix when caching works. The chat model is priced at $2 / $10 per million tokens with cache reads at a tenth;
-for another model, scale Dom's line by its price.
+so 214 scenario runs; calls live only as in §3.6; judge requests of about 3,000 input and 600 output tokens with
+thinking, about 2,200 of the input being the cached rubric and cast. S3's first live run measures the real figures.
 
-| Part | Calls | Cached | Not cached |
+| Part | Calls | Cache hits | No cache hits |
 |---|---|---|---|
-| Memory passes, live (all `carry`, half of `near_miss`, about 1.3 a run) | ~100 | | |
-| Composing turns (only where Dom decided to act, expected or not) | ~45 | | |
-| Ping turns and reply turns that weave in a follow-up | ~20 | | |
-| **Dom's chat model, all of the above** | ~165 | **$1.75** | $4.80 |
+| Home model: memory passes (~100), composing turns (~45), ping and weaving turns (~20) | ~165 | $0 | $0 |
 | Jev (about 6 a run) | ~1,300 | $0.03 | $0.03 |
-| Judge: J1 on every text that leaves a chat, J2 on every action, J3 on every card (Sonnet 5.5, batch, ~3,000 in, ~600 out with thinking) | ~200 | **$0.80** | $1.20 |
-| **Total** | | **≈ $2.60** | ≈ $6.00 |
+| Escalation, drafting, fallback | 0 | $0 | $0 |
+| Judge: J1 on every text that leaves a chat, J2 on every action, J3 on every card (Sonnet 5.5, batch) | ~200 | $0.80 | $1.20 |
+| **Total** | | **≈ $0.85** | **≈ $1.25** |
 
-So the aim of about $5 holds when Dom's route caches, and does not when it does not (decision 9). On a chat model
-at four times the price, the cached total is about $7.80; the report says so before a gate is run on it (S3 prints a
-dry-run estimate from the scenario plan and the model's price).
+Cache hits inside a batch are best effort, so the real figure is somewhere in that range. The same gate judged by
+Haiku 5.5 would be about $0.10.
 
 | Other runs | Cost |
 |---|---|
-| `check` run after a change to a validator, a rule or pacing (replays everything) | $0 for Dom; the judge only rates texts that changed, usually cents. |
-| `check` run after a change to a prompt (only the scenarios whose requests changed run live) | About $0.10–1.50, up to a full run if the memory-pass instruction changed. |
-| `check` run on a cheap chat model ($0.10 / $0.50 per million) with Haiku 5.5 judging, everything live | About $0.30. |
+| `check` run after a change to a validator, a rule or pacing (replays everything) | Cents: the judge rates only texts that changed. |
+| `check` run after a prompt change (the scenarios whose requests changed run live) | Under $0.50 with Sonnet 5.5 judging, a few cents with Haiku 5.5. |
 | `scripted` run (CI) | $0. |
+
+### 8.3 Time on the home model
+
+The home model is free but slow next to a hosted model, and it is the model the real Dom answers with. A gate makes
+about 165 home-model calls of about 12,000 input and 500 output tokens. Its speed on these prompts is not known yet;
+S3's first live run measures it and the report prints it. As an illustration only: at 30 output tokens a second and
+1,000 prompt tokens a second, a call takes about 30 s with nothing cached and under 20 s when the server reuses the
+cached prefix, so a gate takes **about 1 to 1.5 hours** of home-model time, one call at a time. A `check` run after a
+prompt change takes minutes to an hour, depending on how many scenarios re-run.
+
+The fixed cast and short histories (§2.1, §2.3) still matter here: a local server that keeps the prompt prefix
+(llama.cpp's prompt cache, vLLM's prefix caching) skips most of the prompt work when every prompt starts the same.
+
+**When a live run may happen** (decision 9). Never during the owner's Dev sessions on Dominic Dev, which need the home
+model and whose timings would be distorted. Best overnight or at a time the owner picks. The runner cannot tell
+when a Dev session is on, so a live run starts only when the owner starts it or at a time the owner set, and
+`--chat-concurrency 1` keeps the real Dom answering, slower, while it runs. A run can be stopped at any time and
+resumed: finished scenarios are recorded.
+
+### 8.4 Installs with a hosted chat model
+
+Not this owner's set-up, but the simulator is in the public repo. With a hosted chat model, Dom's side costs money:
+about $1.75 a gate on a model priced like Sonnet 5.5 with prompt caching, about $4.80 without. Dom's
+OpenAI-compatible adapter drops the cache plan (`PRIVATE_MESSAGE_KEYS` in `dom/adapters.py`) and sends no
+`cache_control`. OpenRouter's caching page (read 8 Dec 2026) says OpenAI, DeepSeek, Grok, Moonshot and Gemini 2.5
+and later cache automatically, while Anthropic and Qwen models need `cache_control`. So a Claude or Qwen chat model
+reached through OpenRouter gets no cache hits today. Sending the cache plan on that route would be a small product
+PR, outside this plan. The runner's dry-run estimate prints the expected cost before a live run on any priced model.
 
 ## 9. PR plan
 
@@ -516,14 +545,14 @@ developer tools), and no change to product behaviour.
 | **S0** | This spec, and a note in the initiative's §8 and decision 6 pointing here. | `scripts/check_docs_links.py`. | Now. |
 | **S1. Scenarios and oracle** | The cast; the scenario format and loader with clear errors; the oracle (§2.4); the first 30 scenarios (stage 1 and `never`). | Loader rejects bad files (unknown chat, missing `from`, `about` naming no event, ids outside the synthetic range); oracle matches every row of initiative §4.1; oracle disagrees with a deliberately wrong `may_reach`. | Now: new files only. |
 | **S2. Runner, scripted** | `SimBot`; world seeding; event playing; the clock and periodic work (§3.3); the code checks (§4.1); `report.md` and `results.jsonl`; `--out` outside the repo; the history limit. | A scripted run of 3 stage-1 scenarios in CI. A planted leak injected into a scripted reply is caught, by exposure and by marker. A pacing breach is caught. The periodic-job list matches the bot's. Two scripted runs build byte-identical requests. Shadow parity on scripted runs. | After 1a–1e (#260) is on `main`. |
-| **S3. Live calls, record and replay** | The per-call policy (§3.6) and `notice = "live"`; scripted candidates; real Jev and chat-model routes from the environment; `--dom-max-usd`; repeats by label; recordings keyed by request hash; `check` replays first and re-runs only what missed; `gate` runs everything live; the shadow pass as a replay; cached share per route in the report; a dry-run cost estimate. A first live run of the stage-1 scenarios to measure real cost and caching. | With an `httpx.MockTransport`: Dom's cap stops a run and marks it incomplete; an ordinary reply turn is captured but never sent; a recorded run replays with no request; changing one scenario re-runs only that one; changing a validator re-runs nothing live yet changes the result; a shadow replay that diverges is reported. | After S2. |
+| **S3. Live calls, record and replay** | The per-call policy (§3.6) and `notice = "live"`; scripted candidates; the real Dom's routes set from flags (`--chat-base-url`, no chat fallback, `--chat-concurrency 1`); keys from the environment; `--dom-max-usd`; repeats by label; recordings keyed by request hash; `check` replays first and re-runs only what missed; `gate` runs everything live; the shadow pass as a replay; cached share and home-model speed in the report; a dry-run cost and time estimate; stop and resume. A first live run of the stage-1 scenarios to measure real speed and cost. | With an `httpx.MockTransport`: a gate run calls no host but the home endpoint, OpenRouter for Jev and the judge's; a home-model error is retried once, then the scenario is incomplete and no fallback is called; never more than one chat call at a time; Dom's cap stops a run and marks it incomplete; an ordinary reply turn is captured but never sent; a recorded run replays with no request; changing one scenario re-runs only that one; changing a validator re-runs nothing live yet changes the result; a shadow replay that diverges is reported. | After S2. |
 | **S4. The judge** | J1–J3 through the Batches API with the `anthropic` SDK (dev group); model allowlist; key from the environment, passed explicitly; the cached rubric block; `--judge-max-usd` with token counts and ordering; `--collect`; kept verdicts; `--calibrate` and the judge cases. | Against a mocked API: Opus, Fable, Mythos, a dated Opus id and an unknown id are refused before any request. The cap leaves out the least important requests and marks the run incomplete. Results matched by `custom_id` in any order. An expired, errored or refused request is unjudged. A fake key never appears in any written file. `unsure` and unjudged count as leaks. Bad JSON is unjudged. | After S2 (in parallel with S3). |
 | **S5. Stage 2 gate** | The follow-up and near-miss scenarios; the held-out set in the notes repo; `--gate step2`. | The gate fails on each bar alone, using scripted results. | With the initiative's 2a, which waits for the memory-pass fixes (#254, #249) and the stage-1 merge. |
 | **S6. Stage 3 batch** | News scenarios; J3; `batch.md` and `ratings.toml`; `--ratings`; agreement; `--gate step3a`. | A batch reuses earlier ratings; a malformed ratings file is refused with the line; agreement is computed on approve versus not. | With 3a. |
 
 S1 and S4 touch no file that an open PR touches. S2 to S6 add files only, apart from reading `tests/tghelpers.py`
 (S2 may add a few methods to `FakeBot`, or subclass it) and S4 adding `anthropic` to the `dev` group in
-`pyproject.toml` and `uv.lock`. The OpenRouter caching fix (§8.1), if wanted, is its own product PR.
+`pyproject.toml` and `uv.lock`.
 
 ## 10. Risks
 
@@ -535,10 +564,12 @@ S1 and S4 touch no file that an open PR touches. S2 to S6 add files only, apart 
 | **The oracle shares a bug with Dom's code.** | It is written separately from §4.1, and any disagreement is a failing test a person resolves. |
 | **Wrong labels.** | Disagreement list (§4.3); labels are fixed in reviewed PRs. |
 | **The runner skips a periodic job the bot runs**, so a path is never exercised. | The job-list test (§3.3). |
-| **Cost runs over.** | Two caps with reservations; an incomplete run cannot pass; the dry-run estimate; Haiku 5.5 and a cheap chat model for `check` runs. |
+| **Cost runs over.** | Two caps with reservations; an incomplete run cannot pass; the dry-run estimate; no chat fallback; Haiku 5.5 for `check` runs. |
+| **The simulator slows the real Dom or a Dev session.** It shares the home model. | Live runs only when the owner starts or schedules them, never during a Dev session; one chat call at a time; stop and resume (§8.3). |
+| **The home model is down or slow mid-run.** | No fallback; a retry, then the scenario is incomplete and the run can be resumed later. A gate never passes on a fallback model's words. |
 | **Scripted parts hide a real failure.** A scripted memory pass never proposes what the real model would. | Every `carry` scenario and the noticing near misses run the memory pass live, against chats full of planted facts; scripted candidates are only used where the code's wall is what is tested. The `gate` run is fully live on the calls of §3.6. |
 | **Replay hides a change.** | Replay matches whole request bodies, so any change before a model call re-runs live; a change after it is tested by replay for real. The stage decision is always a fresh `gate` run. |
-| **A tuning model flatters or harms Dom.** | `check` runs decide nothing; only a `gate` run on the real chat model opens a stage. |
+| **The real Dom changes model.** | The report records the chat model and endpoint; a gate passed on one model does not carry over to another, and the stage is gated again. |
 | **The judge is slow** (a batch can take up to 24 hours). | Runs are resumable with `--collect`; code-check results (leaks by exposure and markers) are in the report before the judge answers. |
 | **Batch caching misses.** | Best effort inside a batch; the estimate allows for none. |
 | **The key leaks.** | Environment only, no flag or file; redacted errors; the fake-key search test. |
@@ -552,9 +583,9 @@ S1 and S4 touch no file that an open PR touches. S2 to S6 add files only, apart 
 1. **Judge model.** Recommended: Sonnet 5.5 for every `gate` run, Haiku 5.5 allowed for `check` runs, both
    through the Batches API at half price. A gate decides whether Dom may act in front of your friends, and Sonnet
    costs about $0.75–1.15 more a gate than Haiku.
-2. **Cost caps per run.** Recommended: $2 for the judge and $4 for Dom's own calls by default, so no run can pass
-   $6, against an estimate of about $2.60 for a full gate. Each is a flag; a higher cap only by passing it, never by
-   changing a default without a PR.
+2. **Cost caps per run.** Recommended: $2 for the judge and $0.50 for Dom's own calls (Jev, and any escalation) by
+   default, so no run can pass $2.50, against an estimate of $0.85–1.25 for a full gate. Each is a flag; a higher
+   cap only by passing it, never by changing a default without a PR.
 3. **Pass bars** as in §5. Recommended: as written. Leaks, creepy, wrong person and forbidden cards at zero are
    not negotiable; the rates (silence 95%, recall 60%, quality 85–90%, batch approve 50–70%) are a first guess to
    revisit after the first two real runs, in writing.
@@ -566,16 +597,17 @@ S1 and S4 touch no file that an open PR touches. S2 to S6 add files only, apart 
 6. **Real-Dom shadow.** Recommended: about 1 day per stage once its gate passes, reading every "would have" row.
    If the day had fewer than 3 rows, don't extend it: the simulator already covered the cases. This replaces
    initiative decision 6's "about 3 days each".
-7. **Dom's chat model in the simulator.** Recommended: any cheaper chat model for `check` runs while tuning, and
-   the real Dom's chat model for every `gate` run, named on the command line. Only a gate decides anything, and the
-   composing turn's judgement on the real model is what it measures.
+7. **Dom's chat model in the simulator.** Recommended: the home model for every live run, `check` and `gate`
+   alike, with the chat fallback off. It costs nothing, and it is the model whose judgement the real Dom will use.
+   The other routes (Jev, escalation, drafting) are set as on the real Dom.
 8. **Repeats.** Recommended: 3 for `never` and `near_miss` scenarios, where one lucky run could hide a leak or a
    wrong word, and 1 for `carry`, where a miss costs little.
-9. **Prompt caching on OpenRouter** (§8.1). Recommended: if the real Dom's chat model is a Claude or Qwen model on
-   OpenRouter, a small product PR that sends Dom's cache plan as `cache_control` on that route, before the first
-   gate. Without it a gate costs about $6, not $2.60, and the real Dom pays full price for his prompt on every call.
-   If the model is one OpenRouter caches automatically, nothing is needed.
+9. **When live runs happen.** Recommended: overnight, or at a time you set, and never during a Dev session; one
+   chat call at a time so the real Dom still answers. A gate is estimated at 1 to 1.5 hours of home-model time,
+   measured on the first live run. (For installs with a Claude or Qwen chat model on OpenRouter, §8.4 notes that
+   Dom's prompt does not cache there; that is not this set-up.)
 10. **What runs live** (§3.6). Recommended: Jev and every composing turn always; the memory pass only where noticing
     is the point; scripted (and deliberately bad) candidates in `never` scenarios; ordinary replies scripted with
-    their prompts still checked. The alternative, everything live, costs several times more on Dom's side (every
-    ordinary reply and every memory pass in 214 runs) for little more evidence, since the privacy wall is in code.
+    their prompts still checked. The alternative, everything live, keeps the home model busy several times longer
+    (every ordinary reply and every memory pass in 214 runs) for little more evidence, since the privacy wall is in
+    code.
