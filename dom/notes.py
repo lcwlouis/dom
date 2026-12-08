@@ -186,10 +186,6 @@ def chat_tagged(text: str) -> bool:
     return any(parse_line(raw).source not in (None, ANY) for raw in text.split("\n"))
 
 
-def core_lines(text: str) -> list[Line]:
-    return [line for raw in text.split("\n") if (line := parse_line(raw)).core is not None]
-
-
 def expired_until(line: str, today: date) -> bool:
     match = _UNTIL.search(parse_line(line).body)
     if match is None:
