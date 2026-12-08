@@ -13,6 +13,8 @@ Dom's `_dom` and `domtest`, never shipped with the plugin.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import re
 import tarfile
@@ -21,8 +23,9 @@ from dataclasses import dataclass, field
 from importlib.resources import files
 from typing import IO
 
-from dom.plugins.manifest import MAX_BYTES, MAX_FILES, Plugin, validate_plugin
-from dom.plugins.runner import PluginBusy, PluginRunner, PluginsUnavailable
+from dom.plugins.manifest import MAX_BYTES, MAX_FILES, MAX_PARAMETERS, Plugin, validate_plugin
+from dom.plugins.pages import callable_tools
+from dom.plugins.runner import PluginBusy, PluginError, PluginRunner, PluginsUnavailable
 from dom.plugins.trial import test_run
 from dom.skills import _visible
 
@@ -63,7 +66,7 @@ def read_archive(archive: IO[bytes]) -> tuple[dict[str, bytes], dict[str, str]]:
             if not member.name.startswith(FOLDER):
                 continue
             if not member.isfile() or len(plugin) >= MAX_FILES or size + member.size > MAX_BYTES:
-                raise ValueError("Plugins are limited to 10 regular files and 64 KB in total.")
+                raise ValueError("Plugins are limited to 15 regular files and 320 KB in total, with a page.")
             handle = tar.extractfile(member)
             data = handle.read(member.size + 1) if handle is not None else b""
             if len(data) != member.size:
@@ -92,6 +95,10 @@ def surfaces(plugin: Plugin) -> dict:
     return {
         "tools": [tool.name for tool in manifest.tools], "commands": [command.name for command in manifest.commands],
         "panels": [panel.id for panel in manifest.panels], "network": manifest.network, "storage": manifest.storage,
+        "page": None if manifest.page is None else {
+            "title": manifest.page.title, "scopes": list(manifest.page.scopes), "send": manifest.page.send,
+            "uploads": manifest.page.uploads,
+        },
     }
 
 
@@ -103,6 +110,7 @@ class Checked:
     found: dict
     plugin: Plugin | None = None
     tests: dict[str, str] = field(default_factory=dict)
+    shots: dict[int, bytes] = field(default_factory=dict)  # the page check's screenshots, by width
 
 
 def check(runner: PluginRunner | None, archive: IO[bytes], name: str, *, sleep=time.sleep) -> Checked:
@@ -144,3 +152,33 @@ def check(runner: PluginRunner | None, archive: IO[bytes], name: str, *, sleep=t
     elif trial["label"] != "self-test":
         found["error"] = "no_self_test"
     return checked
+
+
+CALL_RESULT = 16 * 1024  # of a tool's text, back to the page
+
+
+def page_caller(runner: PluginRunner | None, plugin: Plugin):
+    """What answers a page's calls in the page check: one of the plugin's own tools offered in the page's first scope,
+    run offline on the staged bytes with disposable empty storage (PluginRunner.page_call). (ok, text)."""
+    assert plugin.manifest.page is not None
+    tools = callable_tools(plugin, plugin.manifest.page.scopes[0])
+
+    async def call(tool: object, args: object) -> tuple[bool, str]:
+        if not isinstance(tool, str) or tool not in tools:
+            return False, "This tool is not offered here."
+        if not isinstance(args, dict) or len(json.dumps(args, ensure_ascii=False).encode("utf-8")) > MAX_PARAMETERS:
+            return False, "A call's args must be an object of at most 4 KB."
+        if runner is None:
+            return False, "The plugin sandbox is not available."
+        for attempt in range(BUSY_TRIES):
+            try:
+                result = await asyncio.to_thread(runner.page_call, plugin, tool, args)
+            except PluginBusy:
+                await asyncio.sleep(1)
+                continue
+            except PluginError as error:
+                return False, str(error)[:300] or "The call failed."
+            return True, str(result)[:CALL_RESULT]
+        return False, "The plugin sandbox stayed busy."
+
+    return call

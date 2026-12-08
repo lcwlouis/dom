@@ -11,6 +11,7 @@ needs the dashboard's auth, a same-origin Origin and a JSON body.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -19,11 +20,11 @@ import uuid
 from typing import Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from dom import context_view, projects
-from dom.plugins import surfaces
+from dom.plugins import pages, surfaces
 from dom.plugins.manifest import NETWORK_NOTICE, validate_name
 from dom.plugins.registry import LIVE_TRIES, update_note
 from dom.plugins.trial import STORAGE_NOTICE, test_run_detail
@@ -124,7 +125,20 @@ async def _review(app, name: str, digest: str) -> dict:
         "build": _build(review["build"]),
         "update_note": update_note(review["replaces"]) if review["replaces"] else None,
         "live": _live(review["live"]) if manifest.network else None,
+        "page": None if manifest.page is None else {
+            "title": manifest.page.title, "scopes": list(manifest.page.scopes), "send": manifest.page.send,
+            "uploads": manifest.page.uploads, "shots": sorted(await _shots(app, manifest.name, review["plugin"].hash)),
+        },
     }
+
+
+async def _shots(app, name: str, digest: str) -> dict[int, str]:
+    """The page check's screenshots of this version (dom.desktop.worker stores them with its card), by width."""
+    try:
+        found = json.loads(await app.store.kv_get(pages.shots_key(name, digest)) or "{}")
+    except ValueError:
+        return {}
+    return {int(width): data for width, data in found.items() if str(width).isdigit() and isinstance(data, str)}
 
 
 def _live(found: dict | None) -> dict:
@@ -157,6 +171,20 @@ async def read_plugins(request: Request) -> dict:
 @router.get(PREFIX + "/plugins/{name}/{digest}")
 async def read_review(request: Request, name: str, digest: str) -> dict:
     return await _review(owner_app(request), name, digest)
+
+
+@router.get(PREFIX + "/plugins/{name}/{digest}/page/{width}.png")
+async def read_page_shot(request: Request, name: str, digest: str, width: int) -> Response:
+    """A page-check screenshot of one built version: PNG bytes Dom's check took, never markup."""
+    found = (await _shots(owner_app(request), _name(name), digest)).get(width)
+    try:
+        data = base64.b64decode(found or "", validate=True)
+    except ValueError:
+        data = b""
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise HTTPException(404, "No screenshot.")
+    return Response(data, media_type="image/png",
+                    headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @router.post(PREFIX + "/plugins/reviewed")

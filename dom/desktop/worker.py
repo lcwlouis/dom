@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import hmac
 import json
@@ -36,6 +37,7 @@ from dom.desktop.sandbox import DEFAULT, NetworkUntouched, Refused
 from dom import guard, projects, workspace
 from dom.workspace import MOUNT as WORKSPACE_MOUNT
 from dom.desktop.vnc_type import vnc_type_text
+from dom.plugins import pages
 from dom.llm import ChatBudgetExhausted, MissingProviderKey
 from dom.search import MAX_URL, SearchOutcome
 from dom.secrets import SecretStoreError, redact_secrets, register_redaction, secret_redaction_scope
@@ -1266,6 +1268,9 @@ class DesktopWorker:
         except Exception as exc:  # the build's receipt still stands; the owner hears there is no card
             log.exception("build %s: the card for plugin %s could not be made", build.ref, plugin.manifest.name)
             return {"error": f"the card could not be made ({type(exc).__name__})"}
+        if checked.shots:  # the page check's screenshots, for the review page of exactly these bytes
+            shots = {str(width): base64.b64encode(png).decode() for width, png in sorted(checked.shots.items())}
+            await self.app.store.kv_set(pages.shots_key(plugin.manifest.name, plugin.hash), json.dumps(shots))
         return {"id": await self.app.store.public_id("p", proposal)}
 
     async def work_own(

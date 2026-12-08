@@ -333,7 +333,9 @@ def _topic_key(thread_id: int | None) -> int:
     return 0 if thread_id is None else int(thread_id)
 
 
-PLUGIN_KV_PREFIXES = ("plugin-reviewed", "plugin-storage", "plugin-ended", "plugin-build", "plugin-update", "plugin-live")
+PLUGIN_KV_PREFIXES = (
+    "plugin-reviewed", "plugin-storage", "plugin-ended", "plugin-build", "plugin-update", "plugin-live", "plugin-page-shots",
+)
 
 
 def _plugin_kv(name: str) -> tuple[str, tuple]:
