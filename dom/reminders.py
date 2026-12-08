@@ -510,6 +510,8 @@ class Reminders:
                 due_at = row["due_at"]
             elif not (due_at := _next_due(datetime.fromisoformat(row["due_at"]), row["repeat"], now, self._tz)):
                 return False, "That reminder's time has passed. Pick a new time for it."
+            if self.is_delivering(reminder_id):  # the old occurrence would finish the new one as done
+                return False, "Cannot reinstate this reminder while it is being delivered."
             ref = row["public_id"]
             result = await app.store.reinstate_reminder(owner, reminder_id, expected_created_at, due_at, MAX_ACTIVE)
             if result != "reinstated":
@@ -517,6 +519,7 @@ class Reminders:
                     "not_found": "Reminder not found.", "stale": STALE_MESSAGE, "active": "That reminder is already active.",
                     "held": "That reminder is waiting for your review. Decide it under Waiting for you.",
                     "full": f"There are already {MAX_ACTIVE} active reminders.",
+                    "duplicate": "An active reminder already has the same text, time and repeat.",
                 }[result]
             self._deliveries.pop(reminder_id, None)
             await self._clear_retry_state(reminder_id)

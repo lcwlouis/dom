@@ -641,3 +641,27 @@ async def test_reinstating_respects_the_active_limit(make_app):
 
     assert ok is False and str(MAX_ACTIVE) in message
     assert (await app.store.get_reminder(OWNER, first))["status"] == "cancelled"
+
+
+async def test_reinstating_waits_out_a_delivery_in_flight(make_app):
+    app = make_app()
+    reminder = await add(app, when="2026-01-02T09:00")
+    await app.dispatch.reminders.cancel(reminder)
+    app.dispatch.reminders._in_flight.add(reminder)  # the old occurrence is still being sent
+
+    ok, message = await app.dispatch.reminders.reinstate(reminder, await stamp(app, reminder))
+
+    assert ok is False and "being delivered" in message
+    assert (await app.store.get_reminder(OWNER, reminder))["status"] == "cancelled"
+
+
+async def test_reinstating_never_doubles_a_reminder_that_is_already_active(make_app):
+    app = make_app()
+    first = await add(app, when="2026-01-02T09:00", text="Call Sam")
+    await app.dispatch.reminders.cancel(first)
+    await add(app, when="2026-01-02T09:00", text="Call Sam")  # the owner made it again
+
+    ok, message = await app.dispatch.reminders.reinstate(first, await stamp(app, first))
+
+    assert ok is False and "same" in message
+    assert (await app.store.get_reminder(OWNER, first))["status"] == "cancelled"
