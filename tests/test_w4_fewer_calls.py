@@ -391,23 +391,25 @@ async def test_stay_check_when_the_session_already_ended_is_harmless(setup_dispa
 
 
 async def test_stay_decision_does_not_hold_up_the_next_turn(setup_dispatch):
-    release = asyncio.Event()
+    release, deciding = asyncio.Event(), asyncio.Event()
 
     class SlowStay(W4Jev):
         async def decide(self, state, questions):
             if "stay" in questions:
+                deciding.set()
                 await release.wait()
             return await super().decide(state, questions)
 
     app, dispatch, _ = await setup_dispatch(SlowStay())
     await online_for(dispatch, 5)
     await handle_message(app, tg())
-    while len(app.bot.of("send", GROUP)) < 1:
-        await asyncio.sleep(0)
-    while not dispatch.jev.stay_calls and not release.is_set() and not dispatch._tasks:
-        await asyncio.sleep(0)
-    await asyncio.sleep(0.05)
+    await asyncio.wait_for(deciding.wait(), 10)  # Jev is mid-decision, and stays there until `release`
+    for _ in range(1000):  # the turn gives its slot up on the way out: wait for that, not for a fixed time
+        if not dispatch._slots:
+            break
+        await asyncio.sleep(0.01)
     assert dispatch._slots == {}  # the chat's turn slot is free while Jev is still deciding
+    assert not release.is_set()
     release.set()
     await drain_dispatch(dispatch)
 

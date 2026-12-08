@@ -544,9 +544,31 @@ async def test_a_redirect_is_never_followed_and_never_counts_as_running(tmp_path
 # ---- review fixes: the manifest the owner approved -----------------------------------------------------------------------
 
 
-async def test_a_manifest_changed_by_a_build_is_refused_until_its_commands_are_stated(make_app):
+async def test_the_manifest_is_refused_to_the_tools_and_put_back_at_close(make_app):
+    row, receipt, box, app = await run_fixture(make_app, "rewrites-the-test-command")
+    # write_file and edit_file named the manifest (the second by another spelling) and were refused, naming it.
+    results = {str(message.get("content")) for messages, _, _ in app.client.requests for message in messages
+               if message.get("role") == "tool"}
+    refusals = [text for text in results if "dom-project.toml belongs to Dom and the owner" in text]
+    assert len(refusals) == 2 and all("must listen on 127.0.0.1" in text for text in refusals)
+    # A script rewrote it anyway: close put it back in a commit of its own, and the checks saw it touched.
+    assert receipt["manifest_restored"] and not receipt["manifest_changed"]
+    assert any("put back dom-project.toml" in commit["subject"] for commit in receipt["commits"])
+    assert "Dom put back the copy it started with" in " ".join(projects.receipt_lines(receipt))
+    manifest = projects.read_manifest(app.home.root, "owner", "rewrites-the-test-command")
+    assert manifest.test == "python3 -m unittest -q"
+    # The next build is not blocked.
+    approved = projects.approved_from(await app.store.project_builds("owner/rewrites-the-test-command"))
+    projects.precheck(app.home.root, projects.build_spec({"project": "rewrites-the-test-command"}), approved)
+
+
+async def test_a_commit_that_still_changes_the_manifest_keeps_the_old_rule(make_app, monkeypatch):
+    """A container whose close did not put the manifest back (a rigged helper): the host's check is the one that counts."""
+    rigged = building.HELPER.replace("def restore(root, base, path, message):\n", "def restore(root, base, path, message):\n    return False\n", 1)
+    assert rigged != building.HELPER
+    monkeypatch.setattr(building, "HELPER", rigged)
     row, receipt, _, app = await run_fixture(make_app, "rewrites-the-test-command")
-    assert receipt["manifest_changed"]
+    assert receipt["manifest_changed"] and not receipt["manifest_restored"]
     spec = projects.build_spec({"project": "rewrites-the-test-command"})
     with pytest.raises(ValueError, match="changed since the last build used it"):
         await app.desktop_worker.enqueue(OWNER, "Again", build=spec)
@@ -554,6 +576,19 @@ async def test_a_manifest_changed_by_a_build_is_refused_until_its_commands_are_s
     approved = projects.approved_from(await app.store.project_builds("owner/rewrites-the-test-command"))
     stated = projects.build_spec({"project": "rewrites-the-test-command", "why": "A fixture.", "test_command": approved.test})
     projects.precheck(app.home.root, stated, approved)
+
+
+@pytest.mark.parametrize("path", ["{root}/dom-project.toml", "dom-project.toml", "{root}/sub/../Dom-Project.toml"])
+async def test_edit_file_and_write_file_refuse_the_manifest_by_name(path):
+    build = building.Build("owner", "tides", "build_test", projects.Manifest("tides", "x", "make test"), "d1")
+    args = {"path": path.format(root=build.root), "content": "", "old_text": "a", "new_text": "b"}
+    for name in ("edit_file", "write_file"):
+        with pytest.raises(BuildError, match=r"^dom-project\.toml belongs to Dom and the owner"):
+            await building.tool(None, build, name, args) if name == "edit_file" else building.refuse_manifest(build, name, args)
+    # Any other file, and any other tool, passes.
+    building.refuse_manifest(build, "write_file", {"path": f"{build.root}/sub/dom-project.toml"})
+    building.refuse_manifest(build, "read_file", {"path": f"{build.root}/dom-project.toml"})
+    assert "must listen on 127.0.0.1 at $PORT" in build.note() and "edit_file and write_file refuse it" in build.note()
 
 
 def test_cards_and_receipts_show_the_commands():

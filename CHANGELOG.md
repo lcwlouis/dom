@@ -4,6 +4,10 @@ All notable changes to Dom are recorded here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions are git tags
 named `vX.Y.Z`.
 
+## [0.9.20] - 2026-12-07
+
+- **Chats and Talk are one place.** Talk now opens every chat Dom is in, not only your DM: tap the conversation's title to switch chats, with your DM first, then the most recent, each with its last line and unread count. The same works on a phone. Each chat's settings (Wake or Sleep, its vibe, personality sliders, media, fresh start and its turn log) moved from the Chats cards into the chat's info, beside the conversation on a wide screen or behind ⓘ on a phone. The composer in a group still only leaves a note for Dom. The Chats page is now **All chats**, with the vibe everywhere, chats Dom can't reach and sticker sets. Old `/app/chats?chat=…` and `/app/talk` links, search hits and the status pill open the right chat.
+
 ## [0.9.19] - 2026-12-07
 
 - **No internet while Dom builds.** For the length of a build, the desktop container can't reach the internet, DNS, or other containers on the desktop network. Its own localhost still works for looking at the app, and Dom still reaches it. Dom checks the cut from inside the container before the build starts, including a DNS query that tries to slip past it, and checks again when the build ends. The receipt says what he found. A build that can't be cut off never starts. A build whose container could reach out at the end, or couldn't be checked, isn't done. After every build, Dom removes that desktop container along with anything the build left running in it. Your browser profile and workspace stay, because they live on the host, and your next task starts a fresh container with its usual network. If the container can't be removed, it stays cut off, Dom tells you, and no task runs in it. The next time you ask for a desktop task, Dom tries the removal again, and refuses the task only if Docker still can't remove the container. Plain tasks, guest tasks and Dom's own work keep their usual network. Tested on Docker Desktop and on a Raspberry Pi.
