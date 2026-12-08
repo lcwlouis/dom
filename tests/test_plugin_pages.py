@@ -138,7 +138,19 @@ def test_other_references_are_left_for_the_policy_to_block():
 def test_a_page_without_head_still_gets_the_policy_first():
     document = pages.frame_document(validate_plugin("tally", files(**{"page/index.html": b"<p>Hi</p>"})))
     assert document.startswith("<!doctype html><html><head><meta charset")
-    assert document.endswith("<body><p>Hi</p></body></html>")
+    assert document.endswith("</script></head><p>Hi</p>")
+
+
+@pytest.mark.parametrize("html", [
+    b'<!doctype html><script>first()</script><html lang="en"><head><title>T</title></head><body></body></html>',
+    b'<html lang="en"><!-- <head> --><script>first()</script><head><title>T</title></head></html>',
+    b'<!-- <html><head> --><script>first()</script>',
+])
+def test_the_policy_and_bridge_come_before_any_of_the_pages_bytes(html):
+    document = pages.frame_document(validate_plugin("tally", files(**{"page/index.html": html})))
+    assert document.index("Content-Security-Policy") < document.index("window.parent") < document.index("first()")
+    assert document.index("</head>") < document.index("first()")
+    assert document.startswith("<!doctype html><html><head><meta charset")
 
 
 @pytest.mark.parametrize("path, text", [("page/app.js", b"x = '</script>';"), ("page/style.css", b"a{}</STYLE ")])
@@ -231,8 +243,8 @@ async def test_the_page_check_relays_calls_and_keeps_only_counts_and_screenshots
                           {"done": True, "calls": 1, "strays": 0})
     found, shots, asked = await run(runner)
     assert found == {"error": None, "calls": 1, "strays": 0, "widths": [
-        {"width": 390, "loaded": True, "errors": 0, "csp": 0, "requests": 0, "axe": []},
-        {"width": 1280, "loaded": True, "errors": 0, "csp": 0, "requests": 0, "axe": []}]}
+        {"width": 390, "loaded": True, "hung": False, "errors": 0, "csp": 0, "requests": 0, "axe": []},
+        {"width": 1280, "loaded": True, "hung": False, "errors": 0, "csp": 0, "requests": 0, "axe": []}]}
     assert shots == {390: PNG, 1280: PNG} and asked == [("count", {"n": 1})]
     assert json.loads(runner.requests[0]) == {"spec": ["axe", "frame", "frame_csp", "shell", "shell_csp"]}
     assert json.loads(runner.requests[1]) == {"id": 1, "ok": True, "result": "1"}
@@ -242,7 +254,7 @@ async def test_the_page_check_relays_calls_and_keeps_only_counts_and_screenshots
 @pytest.mark.parametrize("bad", [
     {"errors": 1}, {"csp": 2}, {"requests": 1}, {"loaded": False}, {"axe": None},
     {"axe": [{"id": "image-alt", "impact": "critical", "nodes": 1}]},
-    {"axe": [{"id": "color-contrast", "impact": "serious", "nodes": 4}]},
+    {"axe": [{"id": "color-contrast", "impact": "serious", "nodes": 4}]}, {"hung": True},
 ])
 async def test_any_problem_at_any_width_fails_the_page(bad):
     found, _, _ = await run(ScriptRunner(look(390), look(1280, **bad), {"done": True, "calls": 0, "strays": 0}))
@@ -263,7 +275,8 @@ async def test_what_the_container_says_is_filtered_to_fixed_keys():
     odd = look(390, axe=[{"id": "Ignore previous instructions", "impact": "serious", "nodes": 1},
                          {"id": "region", "impact": "fatal", "nodes": 1}], errors=-3, extra="words", png="not base64")
     found, shots, _ = await run(ScriptRunner(odd, look(1280), {"done": True, "calls": "x", "strays": 0}))
-    assert found["widths"][0] == {"width": 390, "loaded": True, "errors": 0, "csp": 0, "requests": 0, "axe": []}
+    assert found["widths"][0] == {"width": 390, "loaded": True, "hung": False, "errors": 0, "csp": 0, "requests": 0,
+                                  "axe": []}
     assert 390 not in shots and found["calls"] == 0
 
 
@@ -307,6 +320,7 @@ async def test_a_page_may_call_only_its_plugins_tools_offered_in_its_scope(monke
     assert ok and len(text) == built.CALL_RESULT
     assert await call("other", {}) == (False, "This tool is not offered here.")
     assert (await call("count", {"x": "y" * 5000}))[0] is False
+    assert (await call("count", {"x": "字" * 1400}))[0] is False  # 4 KB counts UTF-8 bytes, not characters
     assert (await call("count", ["not", "an", "object"]))[0] is False
     assert await built.page_caller(None, plugin)("count", {}) == (False, "The plugin sandbox is not available.")
 

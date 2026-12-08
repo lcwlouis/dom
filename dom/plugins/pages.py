@@ -88,8 +88,6 @@ _LINK = re.compile(r"""<link\b[^>]*?\bhref\s*=\s*["']([^"'<>]+)["'][^>]*>""", re
 _SCRIPT = re.compile(r"""<script\b([^>]*?)\bsrc\s*=\s*["']([^"'<>]+)["']([^>]*)>\s*</script\s*>""", re.IGNORECASE)
 _SVG_REF = re.compile(r"""(\b(?:src|href)\s*=\s*["'])([a-z0-9][a-z0-9_-]{0,31}\.svg)(["'])""", re.IGNORECASE)
 _STYLESHEET = re.compile(r"""\brel\s*=\s*["']?stylesheet\b""", re.IGNORECASE)
-_HEAD = re.compile(r"<head\b[^>]*>", re.IGNORECASE)
-_HTML = re.compile(r"<html\b[^>]*>", re.IGNORECASE)
 _CLOSES = {".js": re.compile(r"</script", re.IGNORECASE), ".css": re.compile(r"</style", re.IGNORECASE)}
 # A peer connection is the one way out of the frame its policy can't close (CSP has no directive for it in Chrome);
 # the bridge takes it from the frame's window, and a page that names it is refused outright.
@@ -120,8 +118,8 @@ def check_inlinable(plugin: Plugin) -> None:
 
 
 def frame_document(plugin: Plugin) -> str:
-    """The frame's document: the entry page with its own CSS, JS and SVG files inlined, the policy as a `<meta>`, and
-    BRIDGE first. Raises ValueError for a plugin without a page or a page that can't be inlined."""
+    """The frame's document: the policy as a `<meta>` and BRIDGE first, then the entry page with its own CSS, JS and SVG
+    files inlined. Raises ValueError for a plugin without a page or a page that can't be inlined."""
     page = plugin.manifest.page
     if page is None:
         raise ValueError("This plugin has no page.")
@@ -153,11 +151,10 @@ def frame_document(plugin: Plugin) -> str:
     head = (f'<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="{FRAME_CSP}">'
             '<meta http-equiv="x-dns-prefetch-control" content="off">'
             f'<meta name="viewport" content="width=device-width, initial-scale=1"><script>{BRIDGE}</script>')
-    if match := _HEAD.search(html):
-        return html[:match.end()] + head + html[match.end():]
-    if match := _HTML.search(html):
-        return html[:match.end()] + f"<head>{head}</head>" + html[match.end():]
-    return f"<!doctype html><html><head>{head}</head><body>{html}</body></html>"
+    # First, before any of the page's bytes, so nothing of the page's (a script before its <head>, a <head> inside a
+    # comment) runs before the bridge or hides it. The parser ignores the page's own doctype and <head> after this,
+    # puts its head elements in this head and gives its <html lang> to the root.
+    return f"<!doctype html><html><head>{head}</head>{html}"
 
 
 def shots_key(name: str, digest: str) -> str:

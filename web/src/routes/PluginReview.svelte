@@ -99,7 +99,7 @@
       {#if item.build}
         <section aria-labelledby="r-build" class="grid gap-1 text-sm">
           <h2 id="r-build" class="kicker">Build</h2>
-          <p class="break-words">Built in <span class="font-mono">#{item.build.task}</span> · tests pass · trial passed{item.page ? " · page checked" : ""}</p>
+          <p class="break-words">Built in <span class="font-mono">#{item.build.task}</span> · tests pass · trial passed{item.page?.shots.length ? " · page checked" : ""}</p>
           <p class="break-words text-muted-foreground">
             Commit <span class="font-mono break-all">{item.build.commit.slice(0, 12)}</span> of
             {#if item.build.files_path}<a href={item.build.files_path} class="font-mono text-signal-strong underline-offset-4 hover:underline">projects/{item.build.project}</a>{:else}<span class="font-mono">projects/{item.build.project}</span>{/if}
@@ -153,7 +153,7 @@
               {/each}
             </div>
           {:else}
-            <p class="text-muted-foreground">No screenshots: Dom's page check didn't run on this version.</p>
+            <p class="text-muted-foreground">No screenshots were kept for this version.</p>
           {/if}
         {:else}
           <p class="text-muted-foreground">None</p>

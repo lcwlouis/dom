@@ -384,11 +384,12 @@ PAGE_LOAD_SECONDS = 20
 PAGE_SETTLE_SECONDS = 1.0  # quiet time after the load before the page is looked at
 PAGE_QUIET_LIMIT = 8.0  # the longest wait for quiet
 PAGE_CALLS = 40  # calls a page may make in one check
-CALL_BODY_BYTES = 8192
+CALL_BODY_BYTES = 8192  # a call's JSON: Dom allows 4 KB of args (UTF-8)
+CALL_ANSWER_BYTES = 16 * 1024 * 6 + 4096
 CDP_SECONDS = 30
 IMPACTS = ("minor", "moderate", "serious", "critical")
 RULE = re.compile(r"[a-z0-9-]{1,64}")
-AXE_RUN = ("axe.run(document, {resultTypes: ['violations']}).then(r => r.violations.map("
+AXE_RUN = ("axe.run(document, {resultTypes: ['violations'], iframes: false}).then(r => r.violations.map("
            "v => ({id: v.id, impact: v.impact, nodes: v.nodes.length})))")
 
 
@@ -403,6 +404,7 @@ class Calls:
         self.count = 0
         self.last = time.monotonic()
         self.busy = 0
+        self.broken = False  # Dom's answer was not one: the page thread can't stop the check, so `look` does
 
     def ask(self, tool, args):
         with self.lock:
@@ -411,15 +413,20 @@ class Calls:
                 if self.count >= PAGE_CALLS:
                     return {"ok": False, "error": "Too many calls."}
                 self.count += 1
+                if self.broken:
+                    return {"ok": False, "error": "The call failed."}
                 sys.stdout.write(json.dumps({"call": {"id": self.count, "tool": tool, "args": args}}) + "\n")
                 sys.stdout.flush()
-                line = sys.stdin.buffer.readline(CALL_BODY_BYTES * 4)
+                # Dom's answer: a tool's text is at most 16 KB (built.CALL_RESULT) and Dom writes it as ASCII JSON, so
+                # at most 6 bytes a character.
+                line = sys.stdin.buffer.readline(CALL_ANSWER_BYTES)
                 try:
                     answer = json.loads(line)
                 except ValueError:
-                    raise Failed("checks") from None
+                    answer = None
                 if not isinstance(answer, dict) or answer.get("id") != self.count:
-                    raise Failed("checks")
+                    self.broken = True
+                    return {"ok": False, "error": "The call failed."}
                 if answer.get("ok") is True and isinstance(answer.get("result"), str):
                     return {"ok": True, "result": answer["result"]}
                 return {"ok": False, "error": str(answer.get("error") or "The call failed.")[:300]}
@@ -463,9 +470,13 @@ def serve_page(spec, calls):
 
         def do_POST(self):
             size = int(self.headers.get("Content-Length") or 0)
-            if self.path != "/api/call" or not 0 < size <= CALL_BODY_BYTES:
+            if self.path != "/api/call":
                 strays.append(1)
                 self.send(404, "", "text/plain")
+                return
+            if not 0 < size <= CALL_BODY_BYTES:
+                self.send(200, json.dumps({"ok": False, "error": "A call's args must be at most 4 KB."}),
+                          "application/json")
                 return
             try:
                 body = json.loads(self.rfile.read(size))
@@ -646,32 +657,14 @@ def look(cdp, origin, width, height, axe, calls):
             if loaded_at is not None and (now - loaded_at > PAGE_QUIET_LIMIT or (
                     not calls.busy and now - max(loaded_at, calls.last) >= PAGE_SETTLE_SECONDS)):
                 break
-        result = {"width": width, "loaded": found.loaded, "axe": None, "png": None}
-        if found.loaded:
-            children = cdp.call("Page.getFrameTree", session=session)["frameTree"].get("childFrames") or []
-            frame, where = None, session
-            if found.frames:  # the frame runs in a process of its own (sandboxed frames do): its target is its frame
-                frame, where = next(iter(found.frames.items()))
-            elif children:
-                frame = children[0]["frame"]["id"]
-            if frame is not None:
-                world = cdp.call("Page.createIsolatedWorld", {"frameId": frame, "worldName": "dom-check"},
-                                 session=where)["executionContextId"]
-                cdp.call("Runtime.evaluate", {"expression": axe, "contextId": world}, session=where)
-                checked = cdp.call("Runtime.evaluate", {"expression": AXE_RUN, "contextId": world, "awaitPromise": True,
-                                                        "returnByValue": True}, session=where, seconds=60)
-                value = (checked.get("result") or {}).get("value")
-                if isinstance(value, list):
-                    result["axe"] = [
-                        {"id": item["id"], "impact": item["impact"], "nodes": int(item["nodes"])}
-                        for item in value
-                        if isinstance(item, dict) and RULE.fullmatch(str(item.get("id")))
-                        and item.get("impact") in IMPACTS and type(item.get("nodes")) is int
-                    ][:50]
-            shot = cdp.call("Page.captureScreenshot", {"format": "png"}, session=session)
-            data = base64.b64decode(shot.get("data") or "")
-            if data.startswith(b"\x89PNG\r\n\x1a\n") and len(data) <= SHOT_BYTES:
-                result["png"] = base64.b64encode(data).decode()
+        result = {"width": width, "loaded": found.loaded, "axe": None, "png": None, "hung": False}
+        if calls.broken:
+            raise Failed("checks")
+        try:
+            if found.loaded:
+                look_closer(cdp, session, found, axe, result)
+        except Failed:  # the page stopped answering (a busy loop): its fault, not the check's
+            result["hung"] = True
         while True:  # what happened up to now
             try:
                 found.event(cdp, cdp.events.get_nowait())
@@ -681,9 +674,37 @@ def look(cdp, origin, width, height, axe, calls):
         return result
     finally:
         try:
-            cdp.call("Target.closeTarget", {"targetId": target})
+            cdp.call("Target.closeTarget", {"targetId": target}, seconds=5)
         except Exception:
             pass
+
+
+def look_closer(cdp, session, found, axe, result):
+    """axe-core on the frame, in a world of its own, and the screenshot."""
+    children = cdp.call("Page.getFrameTree", session=session)["frameTree"].get("childFrames") or []
+    frame, where = None, session
+    if found.frames:  # the frame runs in a process of its own (sandboxed frames do): its target is its frame
+        frame, where = next(iter(found.frames.items()))
+    elif children:
+        frame = children[0]["frame"]["id"]
+    if frame is not None:
+        world = cdp.call("Page.createIsolatedWorld", {"frameId": frame, "worldName": "dom-check"},
+                         session=where)["executionContextId"]
+        cdp.call("Runtime.evaluate", {"expression": axe, "contextId": world}, session=where)
+        checked = cdp.call("Runtime.evaluate", {"expression": AXE_RUN, "contextId": world, "awaitPromise": True,
+                                                "returnByValue": True}, session=where, seconds=60)
+        value = (checked.get("result") or {}).get("value")
+        if isinstance(value, list):
+            result["axe"] = [
+                {"id": item["id"], "impact": item["impact"], "nodes": int(item["nodes"])}
+                for item in value
+                if isinstance(item, dict) and RULE.fullmatch(str(item.get("id")))
+                and item.get("impact") in IMPACTS and type(item.get("nodes")) is int
+            ][:50]
+    shot = cdp.call("Page.captureScreenshot", {"format": "png"}, session=session)
+    data = base64.b64decode(shot.get("data") or "")
+    if data.startswith(b"\x89PNG\r\n\x1a\n") and len(data) <= SHOT_BYTES:
+        result["png"] = base64.b64encode(data).decode()
 
 
 def page(req):
@@ -714,7 +735,11 @@ def page(req):
     finally:
         cdp.close()
         server.shutdown()
-    return {"done": True, "calls": calls.count, "strays": len(strays)}
+    with calls.lock:  # a page thread may still be in a call
+        calls.broken = True  # and no call after this one is relayed
+        sys.stdout.write(json.dumps({"done": True, "calls": calls.count, "strays": len(strays)}) + "\n")
+        sys.stdout.flush()
+    return None
 
 
 ACTIONS = {"inspect": inspect, "test": start_command, "serve": start_command, "probe": probe, "page": page}

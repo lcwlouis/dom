@@ -1245,6 +1245,8 @@ def page_lines(page: object, checked: object, *, names: bool = True) -> list[str
         found = []
         if not item.get("loaded"):
             found.append("did not load")
+        if item.get("hung"):
+            found.append("stopped answering")
         for key, word in (("errors", "console error"), ("csp", "blocked load"), ("requests", "outside request")):
             if count := item.get(key) or 0:
                 found.append(f"{count} {word}{'s' if count != 1 else ''}")
@@ -1262,8 +1264,10 @@ def page_lines(page: object, checked: object, *, names: bool = True) -> list[str
         problems.append(f"{checked['strays']} stray request{'s' if checked['strays'] != 1 else ''}")
     if checked.get("error") is None and not problems:
         calls = checked.get("calls") or 0
-        return [*lines, f"Page check passed at 390 and 1280 px: no console errors, no blocked or outside requests, "
-                        f"axe-core {AXE_VERSION} found nothing serious ({calls} call{'s' if calls != 1 else ''})."]
+        scopes = [scope for scope in page.get("scopes") or [] if scope in PAGE_SCOPES]
+        seen = f", as seen in {PAGE_SCOPES[scopes[0]]}" if scopes else ""  # the check calls the first scope's tools
+        return [*lines, f"Page check passed at 390 and 1280 px{seen}: no console errors, no blocked or outside "
+                        f"requests, axe-core {AXE_VERSION} found nothing serious ({calls} call{'s' if calls != 1 else ''})."]
     return [*lines, f"Page check failed {'; '.join(problems) or 'to finish'}."]
 
 

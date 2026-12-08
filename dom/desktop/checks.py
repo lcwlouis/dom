@@ -343,18 +343,19 @@ def _look(answer: object) -> tuple[dict, bytes | None] | None:
             shot = base64.b64decode(answer["png"], validate=True)
         if shot is not None and not shot.startswith(PNG):
             shot = None
-    return {"width": answer["width"], "loaded": answer.get("loaded") is True, "errors": count("errors"),
-            "csp": count("csp"), "requests": count("requests"), "axe": rules}, shot
+    return {"width": answer["width"], "loaded": answer.get("loaded") is True, "hung": answer.get("hung") is True,
+            "errors": count("errors"), "csp": count("csp"), "requests": count("requests"), "axe": rules}, shot
 
 
 def page_passes(found: object) -> bool:
-    """The page check: loaded at both widths, no console errors, no blocked or stray requests, and axe-core ran and
-    found nothing serious or critical."""
+    """The page check: loaded at both widths and kept answering, no console errors, no blocked or stray requests, and
+    axe-core ran and found nothing serious or critical."""
     if not isinstance(found, dict) or found.get("error") is not None:
         return False
     widths = found.get("widths") if isinstance(found.get("widths"), list) else []
     return sorted(item.get("width") for item in widths if isinstance(item, dict)) == sorted(PAGE_WIDTHS) and all(
-        item["loaded"] and not (item["errors"] or item["csp"] or item["requests"]) and isinstance(item["axe"], list)
+        item["loaded"] and not (item["hung"] or item["errors"] or item["csp"] or item["requests"])
+        and isinstance(item["axe"], list)
         and not any(rule["impact"] in IMPACT_FAILS for rule in item["axe"])
         for item in widths
     ) and not found.get("strays")

@@ -411,7 +411,7 @@ async def test_a_plugin_page_is_checked_with_its_calls_relayed_to_the_plugins_ow
     assert ("page", "none") in box.check_runner.started
     lines = projects.receipt_lines(receipt)
     assert 'Page "Dice": shown in your DM.' in lines
-    assert any(line.startswith("Page check passed at 390 and 1280 px") for line in lines)
+    assert any(line.startswith("Page check passed at 390 and 1280 px, as seen in your DM:") for line in lines)
     # Its card waits with the screenshots of exactly these bytes, for the review page.
     from dom.plugins import pages
 

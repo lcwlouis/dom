@@ -166,7 +166,7 @@ def page_caller(runner: PluginRunner | None, plugin: Plugin):
     async def call(tool: object, args: object) -> tuple[bool, str]:
         if not isinstance(tool, str) or tool not in tools:
             return False, "This tool is not offered here."
-        if not isinstance(args, dict) or len(json.dumps(args, ensure_ascii=False)) > MAX_PARAMETERS:
+        if not isinstance(args, dict) or len(json.dumps(args, ensure_ascii=False).encode("utf-8")) > MAX_PARAMETERS:
             return False, "A call's args must be an object of at most 4 KB."
         if runner is None:
             return False, "The plugin sandbox is not available."
