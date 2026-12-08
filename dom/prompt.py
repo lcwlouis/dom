@@ -14,6 +14,7 @@ from dom.desktop.tools import OUTSIDE_RULE
 from dom import notes as note_lines
 from dom.home import LOCAL, Home, PrivateAccessError
 from dom.journal_archive import recent_life
+from dom.memory import prompt as layered_prompt
 from dom.models import Scope
 from dom.skills import prompt_block
 from dom.style import scrub_dashes
@@ -51,6 +52,17 @@ When you are done (after any tool calls), answer with ONLY a JSON object:
 One bubble is the normal reply. Use two when there really are two thoughts, and more (at most 4 in one answer) only when they asked about two things or more; put a long answer in fewer, longer bubbles. Match the other person's energy: a short or flat message gets a short reply, with no forced enthusiasm, no filler bubbles and no question tacked on to keep the chat going. This is about length and energy, not formality: stay in your own voice. Set reply_to only in a busy group when it is unclear which message you are answering, and then only on the first bubble; in a DM leave it null. Use delete_after only for a message you would "unsend".
 A bubble's text may use **bold** and `code`, which Telegram shows formatted, and short "- " lists. Use them only when they help (a list of a few things, one key word); casual chat stays plain.
 Telegram only allows these emoji as a reaction, so "react" must be one of them or null: """ + " ".join(REACTIONS)
+
+
+# Layered memory (`[memory] layered`): the same frame, with memory described as it now reaches the prompt.
+FRAME_LAYERED = FRAME.replace(
+    "Use the owner's USER.md, owner-specific notes and the owner's own messages for facts about the owner. Never attribute your own traits or journal to them.\n",
+    "Facts about the owner and other people come from <always_in_mind>, <page> and <recalled_memory> and from their own messages. Each fact says who said it: [You] is the owner, a name is that person, [Dom inferred] is a pattern you noticed, not something anyone told you. Your journal in <recent_life> is your own diary, never a fact about the owner or anyone else, so never attribute your own traits, meals or days to them.\n"
+    "Reminders, scheduled jobs and tasks come from their own live blocks, never from memory.\n",
+).replace(
+    "Files below are your own notes and memory.",
+    "<always_in_mind>, <page> and <recalled_memory> are your memory.",
+)
 
 
 REPORT_FRAME = f"""\
@@ -109,6 +121,8 @@ def _read_raw(home: Home, rel: str) -> str:
 
 
 def _format_file(rel: str, content: str) -> str:
+    if (block := layered_prompt.format_block(rel, content)) is not None:
+        return block
     return f'<file path="{rel}">\n{content}\n</file>'
 
 
@@ -245,7 +259,17 @@ class PromptCache:
     def _memory_view(self, home: Home, now: datetime) -> tuple[_MemorySnap, str]:
         """The held MEMORY.md snapshot (refreshed when it is due) and what the disk holds now."""
         live = _read_note(home.scoped(allow_private=False), "memory/MEMORY.md")
-        if self._memory is None or now - self._memory.captured_at >= self.memory_interval:
+        if (self._memory is None or now - self._memory.captured_at >= self.memory_interval
+                or layered_prompt.is_layered_prefix(self._memory.content)):
+            self._memory = _MemorySnap(live, now)
+        return self._memory, live
+
+    def _layered_memory_view(self, live: str, now: datetime) -> tuple[_MemorySnap, str]:
+        """As `_memory_view`, for the shared Always in mind block. Switching between the notes and layered memory
+        (either way) reloads it at once."""
+        held = self._memory
+        if (held is None or now - held.captured_at >= self.memory_interval
+                or not layered_prompt.is_layered_prefix(held.content)):
             self._memory = _MemorySnap(live, now)
         return self._memory, live
 
@@ -262,33 +286,46 @@ class PromptCache:
         now: datetime,
         *,
         trim_seq: int = 0,
+        layered: layered_prompt.Views | None = None,
     ) -> PromptSnapshot:
-        memory, live_memory = self._memory_view(home, now)
+        """`layered`: the chat's structured memory (`dom.memory.prompt.views`), read instead of the Markdown notes.
+        It is held and diffed line by line exactly as the notes are."""
         allow_private = scope == "owner_dm"
-        live_notes = _read_chat_notes(home, scope, chat_id, participant_ids, allow_private=allow_private)
+        if layered is not None:
+            memory, live_memory = self._layered_memory_view(layered.shared, now)
+            live_notes = dict(layered.notes)
+        else:
+            memory, live_memory = self._memory_view(home, now)
+            live_notes = _read_chat_notes(home, scope, chat_id, participant_ids, allow_private=allow_private)
         key = (chat_id, scope)
         held = self._notes.get(key)
         if held is not None and (held.trim_seq != trim_seq or now - held.captured_at >= self.notes_interval):
             held = None  # a trim or the hourly refresh loads the notes into the prompt afresh
+        memory_key = "Always in mind (every chat)" if layered is not None else "memory/MEMORY.md"
         changes: dict[str, NoteChange] = {}
         if change := _diff(memory.content, live_memory):
-            changes["memory/MEMORY.md"] = change
+            changes[memory_key] = change
         if held is not None:
             public = home.scoped(allow_private=False)
             private = home.scoped(allow_private=True) if allow_private else public
             for rel, text in held.files.items():
                 # a held file the live read leaves out (a person no longer in the chat, an emptied note) is read
                 # directly: only its own lines count as removed
-                live = live_notes[rel] if rel in live_notes else _read_note(
-                    private if rel.startswith("private/") else public, rel, chat_id, everything=scope == "owner_dm",
-                )
+                if rel in live_notes:
+                    live = live_notes[rel]
+                elif layered is not None or layered_prompt.format_block(rel, "") is not None:
+                    live = ""  # a structured block (or every one, once the notes moved) that has nothing now
+                else:
+                    live = _read_note(
+                        private if rel.startswith("private/") else public, rel, chat_id, everything=scope == "owner_dm",
+                    )
                 if change := _diff(text, live):
                     changes[rel] = change
             changes.update({
                 rel: NoteChange(tuple(_lines(text)), (), joined=True) for rel, text in live_notes.items()
                 if rel not in held.files and _lines(text)
             })
-        memory_change = changes.pop("memory/MEMORY.md", None)
+        memory_change = changes.pop(memory_key, None)
         edited = {rel: change for rel, change in changes.items() if not change.joined}
         joined = {rel: change for rel, change in changes.items() if change.joined}
         # The prompt reloads (as a trim would) when the turn note can't carry the change: a line gone from what this
@@ -299,10 +336,10 @@ class PromptCache:
                 or len(_changes_text(joined)) > JOINED_LINES_LIMIT):
             held, edited, joined = None, {}, {}
         if memory_change is not None and (memory_change.removed or len(
-                _changes_text({"memory/MEMORY.md": memory_change})) > CHANGED_LINES_LIMIT):
+                _changes_text({memory_key: memory_change})) > CHANGED_LINES_LIMIT):
             self._memory = memory = _MemorySnap(live_memory, now)
             memory_change = None
-        changed = {**({"memory/MEMORY.md": memory_change} if memory_change else {}), **edited, **joined}
+        changed = {**({memory_key: memory_change} if memory_change else {}), **edited, **joined}
         loaded_at = ([memory.captured_at] if memory_change else []) + (
             [held.captured_at] if held is not None and (edited or joined) else [])
         if held is None:
@@ -322,11 +359,15 @@ def prefix_blocks(
     home = home.scoped(allow_private=False)
     if soul_body is None:
         _, soul_body = home.soul()
-    memory = _file(home, "memory/MEMORY.md") if memory_text is None else _format_file("memory/MEMORY.md", memory_text)
+    layered = layered_prompt.is_layered_prefix(memory_text)
+    if layered:
+        memory = str(memory_text)  # already the whole <always_in_mind scope="shared"> block
+    else:
+        memory = _file(home, "memory/MEMORY.md") if memory_text is None else _format_file("memory/MEMORY.md", memory_text)
     blocks = [
-        ("Frame", FRAME),
+        ("Frame", FRAME_LAYERED if layered else FRAME),
         ("SOUL.md", f'<file path="SOUL.md">\n{soul_body.strip()}\n</file>'),
-        ("MEMORY.md", memory),
+        ("Always in mind" if layered else "MEMORY.md", memory),
         ("HABITS.md", _file(home, "memory/HABITS.md")),
     ]
     if local := _read_note(home, LOCAL).strip():  # a home with no local pack carries no empty block

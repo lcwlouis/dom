@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import re
 import sqlite3
@@ -40,13 +41,14 @@ _AS_OF = re.compile(r"\(as of (\d{4}-\d{2})(?:-\d{2})?\)")
 _UNTIL = re.compile(r"\(until (\d{4}-\d{2}-\d{2})\)")
 _CHAT_NOTE = re.compile(r"memory/chats/(-?\d+)\.md")
 _ENTITY_NOTE = notes.ENTITY_NOTE
+LAYERED_FILE = "memory:facts"  # the index's file name for layered memory's facts
 _INDEX_RULES = "3"  # bump when what a line's tags mean changes, so every note file is read again
 _PRIVATE_SCOPES = ("owner_private", "admin_private")
 # A message fact counts only while its message is live: deletions that skip the store hooks still hide it.
 # A message fact is served only while its message is live and was never composed under a status line (PAC §6.5).
 _LIVE = (
     "(k.message_id IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.id = k.message_id AND m.is_deleted = 0 "
-    "AND m.pac_seen = 0))"
+    "AND m.pac_seen = 0 AND m.excluded_from_memory = 0))"
 )
 
 
@@ -142,6 +144,9 @@ class KnowledgeIndex:
         self._reindexing = False
         self._cancel = False
         self._no_vec_logged = False
+        # Layered memory: the owner's id once the notes have moved (`dom.memory.service.start`). Search then indexes
+        # the structured facts and no longer reads the old note files.
+        self.layered_owner: int | None = None
 
     def _boot_routes(self, router: EmbeddingRouter | None) -> tuple[EmbeddingRouter | None, EmbeddingRouter | None]:
         """What serves searches at start-up, and what waits for the owner. The config's model is only a request:
@@ -177,8 +182,13 @@ class KnowledgeIndex:
     async def refresh(self, *, full: bool = False) -> None:
         """Incrementally replace changed note files, then mirror new and edited messages. No model call."""
         async with self._refresh_lock:
-            paths = self._note_paths()
+            paths = [] if self.layered_owner is not None else self._note_paths()
             known = await self.store._run(self._known_files)
+            if self.layered_owner is not None:
+                known.pop(LAYERED_FILE, None)
+                facts, fingerprint = await self.store._run(self._layered_facts, self.layered_owner)
+                if full or (await self.store._run(self._known_files)).get(LAYERED_FILE) != fingerprint:
+                    await self.store._run(self._replace_file, LAYERED_FILE, fingerprint, facts)
             for rel in paths:
                 try:
                     text = self.home.scoped(rel.startswith("private/")).read(rel)
@@ -250,6 +260,28 @@ class KnowledgeIndex:
             })
         return found
 
+    def _layered_facts(self, owner_id: int) -> tuple[list[dict[str, Any]], str]:
+        """Every structured fact search may find (current or disputed, not Archive only), with its audience mapped
+        onto the index's own scope columns: only the owner's DM is `private`, a chat's fact carries `source_chat`."""
+        from dom.memory import db as memory_db
+
+        rows = memory_db.facts(self.store._conn, layers=("hot", "warm"), statuses=("current", "disputed"))
+        found = []
+        for row in rows:
+            audience = memory_db.audience(row, str(owner_id))
+            source_chat = audience.removeprefix("chat:") if audience.startswith("chat:") else None
+            entities = [f"chat:{source_chat}"] if source_chat else []
+            found.append({
+                "source_key": f"memory_fact:{row['id']}", "file": LAYERED_FILE, "line_number": row["id"],
+                "text": row["text"], "source_chat": source_chat, "private": int(audience == "owner_dm"),
+                "at": row["valid_from"] or "", "valid_from": row["valid_from"] or "",
+                "valid_until": row["valid_until"] or "", "pinned": int(row["demote_policy"] == "ask"),
+                "content_hash": row["content_hash"], "memory_fact_id": row["id"], "entities": tuple(entities),
+            })
+        fingerprint = _hash(json.dumps([(f["memory_fact_id"], f["content_hash"], f["source_chat"], f["private"],
+                                         f["valid_until"]) for f in found]))
+        return found, fingerprint
+
     def _replace_file(self, rel: str, fingerprint: str, facts: list[dict[str, Any]]) -> None:
         now = datetime.now(timezone.utc).isoformat()
         with self.store._tx() as conn:
@@ -275,11 +307,12 @@ class KnowledgeIndex:
     def _insert_fact(conn, kind: str, fact: dict[str, Any]) -> int:
         cur = conn.execute(
             "INSERT INTO knowledge_facts(source_key, source_kind, file, line_number, text, source_chat, private, "
-            "at, valid_from, valid_until, pinned, content_hash, message_id) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "at, valid_from, valid_until, pinned, content_hash, message_id, memory_fact_id, sender_role) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (fact["source_key"], kind, fact.get("file", ""), fact.get("line_number"), fact["text"],
              fact.get("source_chat"), fact.get("private", 0), fact.get("at", ""), fact.get("valid_from", ""),
-             fact.get("valid_until", ""), fact.get("pinned", 0), fact["content_hash"], fact.get("message_id")),
+             fact.get("valid_until", ""), fact.get("pinned", 0), fact["content_hash"], fact.get("message_id"),
+             fact.get("memory_fact_id"), fact.get("sender_role", "")),
         )
         return int(cur.lastrowid)
 
@@ -311,7 +344,8 @@ class KnowledgeIndex:
     def _sync_chunk(self) -> bool:
         """Mirror the next messages past the cursor, and the ones edited since they were read. One short transaction;
         True when more is waiting."""
-        columns = "id, chat_id, visibility_scope, role, text, created_at, is_deleted, pac_seen, is_command"
+        columns = ("id, chat_id, visibility_scope, role, text, created_at, is_deleted, pac_seen, is_command, "
+                   "excluded_from_memory")
         with self.store._tx() as conn:
             cursor = conn.execute("SELECT last_message_id FROM knowledge_sync WHERE id = 1").fetchone()[0]
             fresh = conn.execute(
@@ -329,13 +363,15 @@ class KnowledgeIndex:
             for row in [*edited, *fresh]:
                 conn.execute("DELETE FROM knowledge_facts WHERE message_id = ?", (row["id"],))
                 # A reply composed under a status is never mirrored, like a deleted one (PAC §6.5).
-                if row["is_deleted"] or row["pac_seen"] or row["is_command"] or row["role"] == "event" or not row["text"].strip():
+                # Forget's "also keep the message out of Dom's search" (layered memory) leaves it out too.
+                if (row["is_deleted"] or row["pac_seen"] or row["is_command"] or row["role"] == "event"
+                        or row["excluded_from_memory"] or not row["text"].strip()):
                     continue
                 private = int(row["visibility_scope"] in _PRIVATE_SCOPES)
                 fact_id = self._insert_fact(conn, "message", {
                     "source_key": f"message:{row['id']}", "text": row["text"], "source_chat": row["chat_id"],
                     "private": private, "at": row["created_at"], "content_hash": _hash(row["text"]),
-                    "message_id": row["id"],
+                    "message_id": row["id"], "sender_role": "assistant" if row["role"] == "assistant" else "user",
                 })
                 self._link_entities(conn, fact_id, (f"chat:{row['chat_id']}",))
             if edited_ids:

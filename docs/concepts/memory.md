@@ -434,3 +434,15 @@ instead of the write being refused.
 
 `USER.md` and `NOTES.md` are read in every owner-DM prompt, so they stay tight instead: at 95% of its limit the memory
 doctor proposes a tidy-up for you to approve (see [The memory doctor](#the-memory-doctor)).
+
+## Layered memory
+
+Layered memory replaces the capped note files with facts in the database. Each fact has a page, says who said it and where, and keeps its history. It is off until you set `[memory] layered = true` (see [Configuration](../reference/configuration.md)).
+
+- **Three layers.** *Always in mind* is read on every turn, within a soft budget (`always_in_mind_tokens`, 2,000 by default). *Recalled when needed* holds one page per person, group, place, project or goal: the pages of the people in a chat are loaded, and other facts come back when something said matches them. *Archive only* holds old wording and replaced facts. Memory never fills up: past the budget, Dom moves the least-used facts down a layer overnight and logs why.
+- **Who can see a fact.** By default, a fact stays where it was said. Something you tell Dom in your DM is for your DM only. Something a friend tells Dom in their DM stays in that DM and yours. Something said in a group stays in that group. A person's page can be set to *Only your DM* or *Anywhere*, and only you can widen a single fact.
+- **Undo.** Every change (a chat's memory pass, an import, the overnight move, your own edit) is one unit you can undo. If you undo Dom's move of a fact out of *Always in mind*, he asks before moving that fact again.
+- **Forget** deletes a fact and wipes its wording from the change log. The log keeps one line saying a fact was forgotten.
+- **Dom's own life stays apart.** His journal, interests and feelings about people are never facts about you or anyone else.
+
+**Moving over.** `dom memory migrate <home> --dry-run` prints how many lines would go where, with counts only. On the first start with `layered = true`, Dom copies every note file, untouched, into `memory/_pre_redesign_backup/<time>/`, then moves the notes over once. To go back, set `layered = false`: the old notes are still there, as they were when you moved.

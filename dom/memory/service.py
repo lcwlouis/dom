@@ -25,6 +25,13 @@ def layered(app: App) -> bool:
     return bool(app.config.memory.layered) and app.config.owner_id is not None
 
 
+async def ready(app: App) -> bool:
+    """Layered memory is on and the notes have moved: the prompt, recall and search read the tables."""
+    if not layered(app):
+        return False
+    return bool(await app.store.pac_read(migrate.migrated))
+
+
 async def start(app: App) -> None:
     """With `[memory] layered = true`, move the notes over once (backup first), and on every later start move the
     lines written to the notes since (`migrate.catch_up`). A failure leaves the notes as they were and Dom running on
@@ -52,6 +59,8 @@ async def start(app: App) -> None:
                 log.info("moved %d note line(s) written since the move to layered memory", caught)
         except Exception:
             log.exception("could not move the notes written since the move; they stay in the notes")
+    if await ready(app) and getattr(app, "knowledge", None) is not None:
+        app.knowledge.layered_owner = owner_id  # search indexes the facts, not the old note files
     if result:
         log.info(
             "moved the notes to layered memory: %s facts, %s not filed, %s lost; backup in %s and %s",
