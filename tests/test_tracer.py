@@ -197,7 +197,7 @@ async def test_retention_prunes_old_traces_and_a_forgotten_chat_loses_its_traces
     writer = TraceWriter(store, lambda: (7, 10**9), lambda: (), now=lambda: now)
     await writer.prune()
     assert await store.traced(range(3)) == {1, 2}
-    await store.delete_chat("2")
+    await store.delete_chats(["2"])
     assert await store.traced(range(3)) == {1}
     store.close()
 
@@ -393,8 +393,6 @@ async def test_a_dashboard_message_joins_the_owner_dm_and_is_answered(traced, br
         export = await client.get(f"/api/traces/turn/{turn['turn_id']}/export", headers=SAME_SITE)
         assert export.headers["content-disposition"].startswith("attachment;")
         assert json.loads(export.text)["parts"]
-        ranged = await client.get("/api/traces/export?from=2000-01-01", headers=SAME_SITE)
-        assert json.loads(ranged.text)["parts"] and json.loads(ranged.text)["truncated"] is False
 
         turns = (await client.get("/api/system/turns")).json()
         assert turns["turns"][0]["has_trace"] is True
@@ -411,7 +409,6 @@ async def test_the_talk_routes_refuse_what_they_should(traced, browser):
         assert (await client.get("/api/talk", headers={"Sec-Fetch-Site": "cross-site"})).status_code == 403
         assert (await client.get("/api/traces/turn/1", headers={"Sec-Fetch-Site": "cross-site"})).status_code == 403
         assert (await client.get("/api/traces/turn/99", headers=SAME_SITE)).status_code == 404
-        assert (await client.get("/api/traces/export?from=yesterday", headers=SAME_SITE)).status_code == 400
     assert not [call for call in app.bot.calls if call[0] == "send"]
 
 
@@ -470,7 +467,7 @@ async def test_secret_values_are_redacted_in_every_encoding_through_the_writer_t
     writer = tracer.open_writer(app.store.home, lambda: app.config)
     app.traces = writer
     basic = base64.b64encode(f"user:{weird}".encode()).decode()
-    trace = turn_log.TurnTrace(chat_id=OWNER, scope="owner_dm")
+    trace = turn_log.TurnTrace(chat_id=OWNER, scope="owner_dm", row_id=7)
     trace.add_event("tool", {
         "name": "fetch",
         "arguments": json.dumps({"path": weird, "also": accented}),  # JSON-escaped forms
@@ -486,7 +483,7 @@ async def test_secret_values_are_redacted_in_every_encoding_through_the_writer_t
     [row] = rows(writer)
     stored = json.dumps(row["body"], ensure_ascii=False)
     async with browser(app) as client:
-        exported = (await client.get("/api/traces/export", headers=SAME_SITE)).text
+        exported = (await client.get("/api/traces/turn/7/export", headers=SAME_SITE)).text
     for text in (stored, exported):
         for secret in (weird, accented, token, "only-in-the-environment-77", "sid=abc123", "sid=zzz", "Digest whatever", basic):
             for form in tracer.secret_forms(secret) | {secret, _escaped(secret)}:
@@ -668,3 +665,10 @@ def test_a_child_still_running_when_its_turn_is_replaced_joins_the_replacing_tur
         turn_log.set_sink(None)
     assert [trace.label for trace in handed] == ["turn", "studio"]
     assert tracer.encode(handed[1], [])["turn_id"] == 77
+
+
+async def test_the_range_export_is_gone_and_the_per_turn_export_stays(traced, browser):
+    app, _ = traced()
+    async with browser(app) as client:
+        assert (await client.get("/api/traces/export?from=2000-01-01", headers=SAME_SITE)).status_code == 404
+        assert (await client.get("/api/traces/turn/99/export", headers=SAME_SITE)).status_code == 404  # a route, with no such turn
