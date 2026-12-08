@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from dom.active_context.seeds import (
-    BUSY, COVER_FAMILIES, DEADLINE_FAMILIES, DRAFTED_LIFETIME_MINUTES, MAX_LIFETIME_MINUTES, SEED_FAMILIES,
+    BUSY, DEADLINE_FAMILIES, DRAFTED_LIFETIME_MINUTES, MAX_LIFETIME_MINUTES, SEED_FAMILIES,
 )
 
 POSITIONS = ("activity", "availability")
@@ -805,7 +805,3 @@ def ended_lines(conn: sqlite3.Connection, chat_id: int, now: datetime, days: int
 
 def busy_entry(conn: sqlite3.Connection) -> dict | None:
     return general_of(conn, BUSY)
-
-
-def cover_allowed_family(family: str | None) -> bool:
-    return family is None or family in COVER_FAMILIES

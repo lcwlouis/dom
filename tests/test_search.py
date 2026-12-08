@@ -246,7 +246,7 @@ async def test_tavily_request_shape_wrapping_and_usage(make_app):
     assert rows[0][6] == pytest.approx(TAVILY_CREDIT_COST_USD)
 
 
-@pytest.mark.parametrize("failure_mode", ["connect_error", "timeout", "http_503", "http_403", "invalid_json", "unresponsive"])
+@pytest.mark.parametrize("failure_mode", ["connect_error", "timeout", "http_503", "http_403", "invalid_json", "unresponsive", "empty", "unusable"])
 async def test_router_falls_through_when_searxng_fails_or_times_out(make_app, caplog, failure_mode):
     from dom.search import SearchClient, SearchRouter
 
@@ -267,6 +267,10 @@ async def test_router_falls_through_when_searxng_fails_or_times_out(make_app, ca
                 return httpx.Response(403, text="json disabled")
             if failure_mode == "invalid_json":
                 return httpx.Response(200, text="<html>not json</html>")
+            if failure_mode == "empty":
+                return httpx.Response(200, json={"results": [], "unresponsive_engines": []})
+            if failure_mode == "unusable":
+                return httpx.Response(200, json={"results": [{"title": " ", "url": ""}]})
             return httpx.Response(200, json={"results": [], "unresponsive_engines": [["duckduckgo", "timeout"]]})
         assert request.url.host == "openrouter.ai"
         assert json.loads(request.content)["provider"] == {"zdr": True}
@@ -417,6 +421,40 @@ async def test_timeout_and_http_errors_keep_dom_error_strings(make_app):
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(503))) as http:
         tool = search_tool(SearchRouter(SearchClient(SEARXNG_ENDPOINT, None, http)))
         assert await tool.handler({"query": "books"}, context(app, GROUP)) == "search failed: HTTP 503"
+
+
+@pytest.mark.parametrize("unresponsive", [[], [["duckduckgo", "timeout"]]])
+async def test_searxng_alone_with_nothing_says_search_failed(make_app, unresponsive):
+    from dom.search import SearchClient, SearchRouter
+
+    app = make_app()
+    await online(app)
+    reply = {"results": [], "unresponsive_engines": unresponsive}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=reply))) as http:
+        result = await search_tool(SearchRouter(SearchClient(SEARXNG_ENDPOINT, None, http))).handler(
+            {"query": "books"}, context(app, GROUP),
+        )
+    assert result.startswith("search failed:") and "No results found." not in result
+
+
+async def test_an_empty_searxng_does_not_open_the_circuit_breaker():
+    from dom.search import SearchClient, SearchRouter
+
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.host)
+        if request.url.host == "192.0.2.10":
+            return httpx.Response(200, json={"results": []})
+        return httpx.Response(200, json=REPLY)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        router = SearchRouter(
+            SearchClient(SEARXNG_ENDPOINT, None, http), SearchClient(OPENROUTER_ENDPOINT, "or-key", http),
+        )
+        for _ in range(4):
+            assert (await router.search_with_meta("an obscure query")).provider == "openrouter"
+    assert calls.count("192.0.2.10") == 4
 
 
 async def test_search_requires_config_and_key_except_searxng(tmp_path, monkeypatch):

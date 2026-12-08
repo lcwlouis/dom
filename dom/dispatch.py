@@ -21,13 +21,15 @@ from zoneinfo import ZoneInfo
 import httpx
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramMigrateToChat
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from pydantic import ValidationError
 
 from dom import guard, intent, news, notice, preferred_name, projects, salvage, turn_log, workspace
 from dom.secrets import redact_secrets
 from dom import window as chat_window
-from dom.actions import SEEN, Actions, Bubble, SendFile, asks_for_media
+from dom.actions import MAX_BUBBLES, SEEN, Actions, Bubble, SendFile, asks_for_media
 from dom.active_context.service import PacTurn
 from dom.attention import FACT_INSTRUCTION, Attention, Tier, filter_fact
+from dom.mind import Mind
 from dom.cross_chat import CrossChat
 from dom.agent import NoFinalAnswer, TurnRepairState, execute_tool_call, malformed_shape, parse_actions, run_turn, tool_invocation
 from dom.desktop.receipts import (
@@ -220,6 +222,7 @@ class Dispatcher:
     ):
         self.app, self.presence, self.jev = app, presence, jev
         self.attention = Attention(fast_lane=app.config.dispatch.fast_lane)
+        self.mind = Mind(app.store)
         self.cross_chat = CrossChat(self)
         self.sleep, self.now = sleep, now
         self.usage = Usage(app.store, now)
@@ -796,6 +799,7 @@ class Dispatcher:
         before = self.now() - timedelta(days=30)
         await self.app.store.prune_turn_history(before)
         await self.app.store.prune_cross_chat(before)
+        await self.mind.prune(self.now())
         await self.app.store.prune_job_runs(self.now() - timedelta(days=60))
 
     async def _prune_traces(self) -> None:
@@ -2038,7 +2042,12 @@ class Dispatcher:
                                 ]
                                 fact = filter_fact(actions.elsewhere, recent)
                         finally:
-                            self.attention.finish_conversation(chat_id, scope, self.now(), title=title, fact=fact)
+                            self.attention.finish_conversation(chat_id, self.now())
+                            if fact:
+                                try:
+                                    await self.mind.add_happening(chat_id, scope, title, fact, self.now(), msg_id=newest.msg_id)
+                                except Exception:
+                                    log.exception("could not note what happened in chat %s", chat_id)
             finally:
                 if started is None:
                     attempt.trace.add_timing("queue_wait", round((monotonic() - queued_at) * 1000))
@@ -2483,15 +2492,26 @@ class Dispatcher:
             if actions is not None and not actions.no_response and actions.bubbles:
                 try:
                     # The bounded worker receipt is already in history and on Talk.
-                    bubbles = [Bubble(text=redact_secrets(b.text, app.config)) for b in actions.bubbles]
-                    if footer := report_footer(row, ref):
-                        bubbles.append(Bubble(text=footer))
-                    sent = await executor.perform(
-                        app.bot, app.store, chat_id, None, Actions(bubbles=bubbles),
-                        sleep=app.sleep, link_previews=False, record=False,
-                    )
+                    bubbles = [
+                        Bubble(text=text) for b in actions.bubbles
+                        if (text := redact_secrets(b.text, app.config)).strip()
+                    ]
+                    if bubbles and (footer := report_footer(row, ref)):
+                        # The footer is a bubble of its own, so Dom's words fold into one fewer: Actions refuses extras.
+                        bubbles = [*Actions(bubbles=bubbles).capped(MAX_BUBBLES - 1).bubbles, Bubble(text=footer)]
+                    sent = None
+                    if bubbles:  # with none of Dom's words left, the plain report goes out instead
+                        sent = await executor.perform(
+                            app.bot, app.store, chat_id, None, Actions(bubbles=bubbles),
+                            sleep=app.sleep, link_previews=False, record=False,
+                        )
                 except Exception as exc:
-                    log.warning("could not send desktop task %s report (%s)", task_id, type(exc).__name__)
+                    why = type(exc).__name__
+                    if isinstance(exc, ValidationError):  # where and what kind only: the input may quote private text
+                        why += ": " + ", ".join(
+                            f"{'.'.join(map(str, error['loc']))}:{error['type']}" for error in exc.errors()[:4]
+                        )
+                    log.warning("could not send desktop task %s report (%s)", task_id, why)
                 else:
                     delivered = bool(sent)  # nothing sent (a flood limit, media that was dropped) is not a report
             if delivered:
@@ -2871,6 +2891,8 @@ class Dispatcher:
                 note += f"\n{FACT_INSTRUCTION}"
             if elsewhere := self.attention.elsewhere(chat_id, scope, self.now()):
                 note += f"\n{elsewhere}"
+            if across := await self.mind.block_for(chat_id, scope, self.now()):
+                note += f"\n{across}"
         attachments, media_notes = [], {}
         if not scheduled_job:
             try:
