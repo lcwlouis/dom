@@ -2,4 +2,4 @@
 -- words, so never passed on as their news (dom.pass_on). Rows from before this read as not forwarded.
 ALTER TABLE messages ADD COLUMN forwarded INTEGER NOT NULL DEFAULT 0;
 
-PRAGMA user_version = 74;
+PRAGMA user_version = 75;

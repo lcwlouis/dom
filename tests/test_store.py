@@ -723,3 +723,20 @@ def test_migration_versions_are_contiguous_and_each_file_sets_its_version():
         assert found and int(found[-1]) == version, (name, found, version)
         assert int(name.split("_", 1)[0]) == version - 1, (name, version)
     assert TARGET_VERSION == versions[-1]
+
+
+def test_a_v73_database_gains_the_forwarded_column_at_75(tmp_path):
+    """0074_forwarded.sql is version 75, after #344's 0073_mind_delicate.sql (74): both apply to a v73 database."""
+    assert (75, "0074_forwarded.sql") in MIGRATIONS
+    db = tmp_path / "state.db"
+    with sqlite3.connect(db) as conn:
+        for _, filename in [(version, name) for version, name in MIGRATIONS if version <= 73]:
+            conn.executescript((MIGRATIONS_DIR / filename).read_text())
+        conn.execute("INSERT INTO messages (chat_id, msg_id, role, visibility_scope, text, created_at) "
+                     "VALUES (-1, 5, 'user', 'group', 'hi', 't')")
+    assert migrate_database(db) == TARGET_VERSION >= 75
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT forwarded FROM messages").fetchall() == [(0,)]
+        if (74, "0073_mind_delicate.sql") in MIGRATIONS:
+            sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'mind'").fetchone()[0]
+            assert "'delicate'" in sql
