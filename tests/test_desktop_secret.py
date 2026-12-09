@@ -24,7 +24,7 @@ from test_credentials_and_permissions import FakeVncSocket, _owner_callback, _wa
 from test_desktop_worker import Sandbox, call, task_row, wait_task, worker_for
 from tghelpers import GROUP, OWNER
 
-CANARY = "sk-CANARY-S7-0123456789abcdef"
+CANARY = "CANARY_S7_SECRET_VALUE_4821"
 SITE = "console.example.com"
 PAGE = f"https://{SITE}/settings/keys"
 SAY = {"content": '{"bubbles":[{"text":"done"}]}'}
