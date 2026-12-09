@@ -218,9 +218,23 @@ test.describe("layered memory", () => {
     await expect(page.getByRole("button", { name: /Has a grey cat/ })).toHaveCount(0);
   });
 
-  test("Dom's own life: Copy to my page files a journal line on yours", async ({ page }) => {
+  test("Dom's own life: Copy to my page opens the line to reword, and files your words", async ({ page }) => {
     await page.goto("/app/memory/dom");
-    await page.getByRole("button", { name: "Copy to my page" }).first().click();
-    await expect(page.getByText("Copied to your page.")).toBeVisible();
+    const copy = page.getByRole("button", { name: /^Copy to my page/ }).first();
+    await copy.click();
+    const box = page.getByRole("textbox", { name: "As a fact on your page (reword it so it is about you)" });
+    await expect(box).toBeFocused();
+    const line = await box.inputValue();
+    expect(line).not.toBe("");
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await expect(box).toHaveCount(0); // nothing filed: Cancel closes it
+    await copy.click();
+    await box.fill("Wants to see the tide tables");
+    await page.getByRole("button", { name: "Save to my page" }).click();
+    await expect(page.getByText("Saved to your page.")).toBeVisible();
+    await page.goto("/app/memory");
+    await page.getByRole("link", { name: /^You\b/ }).first().click();
+    await expect(page.getByText("Wants to see the tide tables")).toBeVisible();
+    await expect(page.getByText(line, { exact: true })).toHaveCount(0); // never Dom's line word for word
   });
 });
