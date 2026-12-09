@@ -27,7 +27,7 @@ FORGOTTEN = "Forgotten fact"
 KEEP_IN_MIND_REASON = "You moved it back to Always in mind; Dom will ask before moving it down again"
 _VOLATILE = frozenset({"updated_at", "last_used_at", "use_count", "_sources", "_links"})
 _OWNERISH = ("owner", "undo", "migration")  # actors that may widen who sees a fact past where it was said
-_INVERSE = {"add": "remove", "remove": "add", "demote": "promote", "promote": "demote"}
+_INVERSE = {"add": "remove", "remove": "add", "demote": "promote", "promote": "demote", "link": "unlink", "unlink": "link"}
 
 
 class Refused(Exception):
@@ -297,6 +297,51 @@ class Unit:
         self.log("link", f"Linked: {before['text']}", fact_id=fact_id, entity_id=entity_id, before=before,
                  after=db.fact_state(self.conn, fact_id))
 
+    def unlink(self, fact_id: int, entity_id: int, *, reason: str = "") -> None:
+        before = self._fact_state(fact_id)
+        if entity_id not in before["_links"]:
+            return
+        self.conn.execute("DELETE FROM memory_fact_links WHERE fact_id = ? AND entity_id = ?", (fact_id, entity_id))
+        self.log("unlink", f"Unlinked: {before['text']}", fact_id=fact_id, entity_id=entity_id, before=before,
+                 after=db.fact_state(self.conn, fact_id), reason=reason)
+
+    def merge_page(self, other_id: int, keep_id: int, *, reason: str = "") -> None:
+        """Two pages about one thing become one (`keep_id`): every fact on `other_id` moves over with its History, keeping
+        exactly who can see it (never more); links and "said by" follow; `other_id` stays, merged, so old links and writers find
+        `keep_id` (`db.find_entity`). Undo takes it all back."""
+        _check(other_id != keep_id, "same_page")
+        keep, other = self._live_entity(keep_id), self._live_entity(other_id)
+        _check(keep["kind"] == other["kind"], "different_kinds")
+        owner_chat = self.owner_chat
+        # "Anywhere" on a person's page reaches a chat only while they are in it, which a page with no Telegram account
+        # never is: on their account's page those facts would start reaching chats, so they stay in your DM, as before.
+        reach_grows = keep["kind"] == "person" and keep["telegram_user_id"] is not None and other["telegram_user_id"] is None
+        moving = db.facts(self.conn, entity_ids=[other_id], layers=db.LAYERS, statuses=db.STATUSES)
+        for fact in moving:
+            audience = db.audience(fact, owner_chat)
+            if reach_grows and audience == vis.ANY:
+                audience = vis.OWNER_DM
+            self.unlink(fact["id"], keep_id, reason=reason)  # it lives there now: not "linked from" its own page
+            self.move_entity(fact["id"], keep_id, reason=reason)
+            moved = db.facts(self.conn, ids=[fact["id"]], layers=db.LAYERS, statuses=db.STATUSES)[0]
+            if db.audience(moved, owner_chat) != audience:  # the new page's default would change who sees it
+                self.set_visibility(fact["id"], audience, reason=reason)
+        for (fact_id,) in self.conn.execute(
+            "SELECT fact_id FROM memory_fact_links WHERE entity_id = ? ORDER BY fact_id", (other_id,),
+        ).fetchall():
+            self.unlink(fact_id, other_id, reason=reason)
+            if db.fact_row(self.conn, fact_id)["about_entity_id"] != keep_id:  # type: ignore[index]
+                self.link(fact_id, keep_id)
+        for (fact_id,) in self.conn.execute(
+            "SELECT id FROM memory_facts WHERE said_by_entity_id = ? ORDER BY id", (other_id,),
+        ).fetchall():
+            self._update(fact_id, "merge", {"said_by_entity_id": keep_id}, f"Said by {keep['label']}: {{text}}", reason)
+        self.conn.execute(
+            "UPDATE memory_entities SET merged_into_id = ?, updated_at = ? WHERE id = ?", (keep_id, db.now(), other_id),
+        )
+        self.log("merge", f"Merged {other['label']} into {keep['label']}", entity_id=other_id, before=other,
+                 after=db.entity_row(self.conn, other_id), reason=reason)
+
     # ---- inbox ------------------------------------------------------------
 
     def inbox_create(
@@ -445,6 +490,8 @@ def _target(event: dict[str, Any]) -> tuple[str, int] | None:
         return ("memory_entities", event["entity_id"])
     if event["fact_id"] is not None:
         return ("memory_facts", event["fact_id"])
+    if event["entity_id"] is not None:  # a page itself (`Unit.merge_page`)
+        return ("memory_entities", event["entity_id"])
     return None
 
 
@@ -561,21 +608,34 @@ def undo_unit(conn: sqlite3.Connection, unit_id: int, *, partial: bool = False, 
 
 
 def _dirty(conn: sqlite3.Connection, events: list[dict[str, Any]]) -> set[int]:
-    """Ids of events whose change no longer stands. Within one unit each op's snapshot follows the previous one, so a
-    row's earlier events stand or fall with its newest one."""
+    """Ids of events whose change no longer stands. A row's events in one unit stand or fall together: each must
+    still hold as the unit finally left the row, so a later change to any column one of them touched blocks them all.
+    Facts the unit took off a page it then deleted fall with that delete: Undo would put them back onto the page's
+    id, which another page may hold by now (page ids can be reused)."""
     dirty: set[int] = set()
-    newest: dict[tuple[str, int], bool] = {}
+    rows: dict[tuple[str, int], list[dict[str, Any]]] = {}
     for event in events:  # newest first
         target = _target(event)
         if target is None:
             dirty.add(event["id"])
-            continue
-        if target not in newest:
-            # facts this same undo reverses, whose pointers at a fact the unit made go back with them
-            clean_facts = frozenset(t[1] for t, ok in newest.items() if ok and t[0] == "memory_facts")
-            newest[target] = _clean(conn, event, clean_facts)
-        if not newest[target]:
-            dirty.add(event["id"])
+        else:
+            rows.setdefault(target, []).append(event)
+    ok: dict[tuple[str, int], bool] = {}
+    for target, row in rows.items():
+        # facts this same undo reverses, whose pointers at a fact the unit made go back with them
+        undone_with = frozenset(t[1] for t, good in ok.items() if good and t[0] == "memory_facts")
+        final = row[0]["after_json"]
+        ok[target] = all(_clean(conn, {**event, "after_json": final}, undone_with) for event in row)
+    lost = {t[1] for t, good in ok.items()
+            if not good and t[0] == "memory_entities" and rows[t][0]["after_json"] is None}
+    for target, row in rows.items():
+        if lost and target[0] == "memory_facts" and any(
+            event["entity_id"] in lost or (db.loads(event["before_json"]) or {}).get("about_entity_id") in lost
+            for event in row
+        ):
+            ok[target] = False
+        if not ok[target]:
+            dirty.update(event["id"] for event in row)
     return dirty
 
 

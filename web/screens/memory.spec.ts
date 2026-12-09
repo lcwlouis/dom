@@ -189,6 +189,36 @@ test.describe("layered memory", () => {
     await expect(page.getByRole("button", { name: /Works the night shift/ })).toBeVisible();
   });
 
+  test("Add a fact puts your own words on the page", async ({ page }) => {
+    await alexPage(page);
+    await page.getByRole("button", { name: "Add a fact" }).click();
+    const box = page.getByRole("textbox", { name: "A fact about Alex" });
+    await expect(box).toBeFocused();
+    await box.fill("Is learning Portuguese");
+    await page.getByRole("button", { name: "Add it" }).click();
+    await expect(page.getByText("Added.")).toBeVisible();
+    await expect(page.getByRole("button", { name: /Is learning Portuguese/ })).toBeVisible();
+  });
+
+  test("a near-twin page suggests a merge, and merging keeps every fact", async ({ page }) => {
+    await page.goto("/app/memory");
+    await page.getByRole("link", { name: /^Boulder Barn/ }).click();
+    const note = page.getByRole("note").filter({ hasText: "Looks like the same thing as The boulder barn" });
+    await expect(note).toBeVisible();
+    await note.getByRole("button", { name: "Merge with The boulder barn…" }).click();
+    const confirm = page.getByRole("alertdialog");
+    await expect(confirm.getByRole("combobox", { name: "Page to merge in" }).locator("option:checked")).toHaveText(/^The boulder barn/);
+    await confirm.getByRole("button", { name: "Merge The boulder barn" }).click();
+    await expect(page.getByRole("button", { name: /Closes early on Mondays/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Runs a bouldering league/ })).toBeVisible();
+    await expect(note).toHaveCount(0);
+    await page.goto("/app/memory");
+    await expect(page.getByRole("link", { name: /^The boulder barn/ })).toHaveCount(0);
+    const merged = page.getByRole("region", { name: "Recent changes" }).getByRole("listitem")
+      .filter({ hasText: "Merged The boulder barn into Boulder Barn" }).first();
+    await expect(merged.getByRole("button", { name: /^Undo/ })).toBeVisible();
+  });
+
   test("an Inbox card is answered in place", async ({ page }) => {
     await page.goto("/app/memory/inbox");
     const card = page.getByRole("group", { name: /^Move out of mind/ });
