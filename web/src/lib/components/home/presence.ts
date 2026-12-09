@@ -13,6 +13,7 @@ import Target from "@lucide/svelte/icons/target";
 import Video from "@lucide/svelte/icons/video";
 import Wallet from "@lucide/svelte/icons/wallet";
 import type { PresenceItem, PresenceLink, Upcoming } from "$lib/api";
+import { shell } from "$lib/shell.svelte";
 
 export const kinds = {
   now: { icon: Brain, label: "Right now", tip: "What Dom is doing or has on his mind" },
@@ -44,7 +45,7 @@ export function linkFor(item: PresenceItem): PresenceLink {
     case "now": return item.link;
     case "coming": return upcomingLinks[item.rows[0].kind];
     case "today": return { label: "Turn log", href: "/app/system/turns" };
-    case "memory": return { label: "Review", href: "/app/memory/review" };
+    case "memory": return shell.layered ? { label: "Inbox", href: "/app/memory/inbox" } : { label: "Review", href: "/app/memory/review" };
     case "media": return { label: "Library", href: "/app/work/library" };
     case "spend": return { label: "Usage", href: "/app/system/usage" };
   }

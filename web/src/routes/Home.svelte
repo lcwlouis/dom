@@ -24,6 +24,7 @@
   import * as Card from "$lib/components/ui/card";
   import { Progress } from "$lib/components/ui/progress";
   import type { Destination, Tab } from "$lib/nav";
+  import { shell } from "$lib/shell.svelte";
 
   // Today's Overview: the day at a glance, under Today's tabs (Tasks, Reminders, Own work).
   let { destination, tab }: { destination: Destination; tab: Tab } = $props();
@@ -134,8 +135,9 @@
     </StatusNote>
   {/if}
   {#if home.memory_failed}
-    <StatusNote tone="error" title="Memory check failed" detail="Open Review to see what happened and try again." class="mb-4">
-      <Button href="/app/memory/review" variant="ghost" size="sm">Open Review</Button>
+    {@const queue = shell.layered ? "Inbox" : "Review"}
+    <StatusNote tone="error" title="Memory check failed" detail={`Open ${queue} to see what happened and try again.`} class="mb-4">
+      <Button href={shell.layered ? "/app/memory/inbox" : "/app/memory/review"} variant="ghost" size="sm">Open {queue}</Button>
     </StatusNote>
   {/if}
 

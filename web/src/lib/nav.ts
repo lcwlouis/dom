@@ -77,8 +77,9 @@ export const destinations: Destination[] = [
     blurb: "What Dom remembers and keeps: his notes and soul, his world, briefs, files and media.",
     tabs: [
       { id: "notes", label: "Memory", href: "/app/memory", icon: NotebookText, blurb: "What Dom remembers, his soul file and memory imports." },
-      { id: "review", label: "Review", href: "/app/memory/review", icon: ClipboardCheck, blurb: "What waits for your yes or no in Dom's memory: edits, imports and facts he's unsure of, and the health of his notes.", badge: () => shell.review },
-      { id: "inbox", label: "Inbox", href: "/app/memory/inbox", icon: Inbox, blurb: "What Dom couldn't place on his own: facts he isn't sure of, changes to facts you confirmed, and what he'd like to move out of mind.", shown: () => shell.layered, badge: () => shell.inbox },
+      // With layered memory on, Review folds into the Inbox (owner decision A): its address forwards there (App.svelte).
+      { id: "review", label: "Review", href: "/app/memory/review", icon: ClipboardCheck, blurb: "What waits for your yes or no in Dom's memory: edits, imports and facts he's unsure of, and the health of his notes.", shown: () => !shell.layered, badge: () => shell.review },
+      { id: "inbox", label: "Inbox", href: "/app/memory/inbox", icon: Inbox, blurb: "What waits for you in Dom's memory: facts he couldn't place or isn't sure of, changes to facts you confirmed, what he'd like to move out of mind, and edits and imports for your yes or no.", shown: () => shell.layered, badge: () => shell.inbox + shell.review },
       { id: "dom-life", label: "Dom's life", href: "/app/memory/dom", icon: Globe, blurb: "Where he lives and works, his interests, his journal, and how he feels about people. Never facts about you or anyone else.", shown: () => shell.layered },
       { id: "world", label: "World", href: "/app/memory/world", icon: Globe, blurb: "Dom's own life: where he lives and works, his routine and the places he goes.", shown: () => !shell.layered },
       { id: "briefs", label: "Briefs", href: "/app/work/briefs", icon: FileText, blurb: "The briefs Dom wrote for you." },

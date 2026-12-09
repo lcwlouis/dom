@@ -53,12 +53,29 @@
   import * as Card from "$lib/components/ui/card";
   import { Label } from "$lib/components/ui/label";
   import type { Destination, Tab } from "$lib/nav";
+  import type { ReviewKind } from "$lib/components/waiting/review";
   import { cn } from "$lib/utils";
   import { toast } from "$lib/toast.svelte";
 
-  let { destination, tab }: { destination: Destination; tab?: Tab } = $props();
+  // `embedded`: only the review queue, inside layered memory's Inbox (owner decision A), with no header or tabs of its
+  // own; `only` shows one kind of it (the Inbox's filter pills), and `onqueue` tells the Inbox how many of each wait.
+  let {
+    destination,
+    tab,
+    embedded = false,
+    only = null,
+    onqueue,
+  }: {
+    destination: Destination;
+    tab?: Tab;
+    embedded?: boolean;
+    only?: ReviewKind | null;
+    onqueue?: (counts: Record<ReviewKind, number>) => void;
+  } = $props();
   // Memory's two pages share this component, so a draft, the open file and a soul conversation survive a switch between them.
-  const onReview = $derived(tab?.id === "review");
+  const onReview = $derived(tab?.id === "review" || embedded);
+  // Where the review queue lives: Library → Review, or the Inbox once layered memory is on.
+  const reviewHref = $derived(shell.layered ? "/app/memory/inbox" : "/app/memory/review");
 
   const SOUL = "SOUL.md";
   const CORE = "core"; // the Core memories view, opened like a file
@@ -106,6 +123,7 @@
       index = await getJSON<MemoryIndex>("/api/memory");
       failed = "";
       const wanted = new URLSearchParams(location.search).get("file"); // a search result opens its file
+      if (embedded) return; // the Inbox shows the review queue only: no file opens
       if (open === null && wanted) await openFile(wanted);
       else if (open === null && !talking && matchMedia("(min-width: 1024px)").matches) await openFile(FIRST);
     } catch (error) {
@@ -120,7 +138,7 @@
   });
   // A link that names a review card (?proposal=) opens the Review tab at it, from Notes too.
   $effect(() => {
-    if (!onReview && tab && new URLSearchParams(route.search).has("proposal")) navigate(`/app/memory/review${route.search}`, { replace: true });
+    if (!onReview && tab && new URLSearchParams(route.search).has("proposal")) navigate(`${reviewHref}${route.search}`, { replace: true });
   });
   // On the Review tab, the card the link names is outlined and focused; one already decided says so.
   let linkedEdit = $state<string | null>(null);
@@ -425,8 +443,13 @@
     }
   }
 
-  /** Open a note on the Notes tab, from a link in Review (a draft with changes asks first). */
+  /** Open a note on the Notes tab, from a link in Review (a draft with changes asks first). From the Inbox, the notes
+   * are the file view (?files=1), which opens the file the link names. */
   function showFile(path: string) {
+    if (embedded) {
+      navigate(`/app/memory?files=1&file=${encodeURIComponent(path)}`);
+      return;
+    }
     guard(() => {
       navigate("/app/memory");
       openFile(path);
@@ -434,12 +457,25 @@
   }
 
   const grouped = $derived(groupByNote(edits, (edit) => edit.kind === "memory_edit"));
+  // The Inbox's pills: how many of each kind wait, and which are shown.
+  $effect(() => {
+    if (index) onqueue?.({
+      memory_edit: edits.filter((edit) => edit.kind === "memory_edit").length,
+      soul_edit: edits.filter((edit) => edit.kind === "soul_edit").length,
+      imports: index.imports.length + index.organizing_disputed.length,
+      reminder: reminders.length,
+    });
+  });
+  const shows = (kind: ReviewKind) => only === null || only === kind;
+  const shownEntries = $derived(
+    grouped.filter((entry) => shows(entry.group || entry.item.kind === "memory_edit" ? "memory_edit" : "soul_edit")),
+  );
 
   /** After an import: close the sheet and bring the newest import's review into view, on the Review tab. */
   let revealed = $state<string | null>(null); // the import "Review them" brought into view, outlined
   function reviewImport() {
     importOpen = false;
-    navigate("/app/memory/review");
+    navigate(reviewHref);
     const newest = index?.imports.at(-1)?.id; // the list is oldest first
     if (newest) {
       revealed = newest;
@@ -450,7 +486,7 @@
   const count = (n: number) => n.toLocaleString("en-US");
 </script>
 
-<PageHeader kicker={destination.label} title="Memory" subtitle={tab?.blurb ?? destination.blurb} />
+{#if !embedded}<PageHeader kicker={destination.label} title="Memory" subtitle={tab?.blurb ?? destination.blurb} />{/if}
 
 {#snippet actions()}
   <PageTabs {destination} {tab} class="mr-auto max-w-full min-w-0" />
@@ -470,13 +506,15 @@
   </div>
 {/snippet}
 
-{#if index === null && onReview}
+{#if index === null && embedded}
+  <!-- inside the Inbox, which has its own header and tabs -->
+{:else if index === null && onReview}
   <PageTabs {destination} {tab} />
 {:else if index === null}
   <div class="mb-4 flex flex-wrap items-center gap-2">{@render actions()}</div>
 {/if}
 {#if index === null && failed}
-  <StatusNote tone="error" title="Couldn't load memory" detail={`Dom's dashboard answered: ${failed}.`}>
+  <StatusNote tone="error" title={embedded ? "Couldn't load memory edits and imports" : "Couldn't load memory"} detail={`Dom's dashboard answered: ${failed}.`}>
     <Button variant="secondary" onclick={load}>Retry</Button>
   </StatusNote>
 {:else if index === null}
@@ -488,15 +526,19 @@
 {:else}
   {@const memory = index}
   {#if onReview}
-    <PageTabs {destination} {tab} />
+    {#if !embedded}<PageTabs {destination} {tab} />{/if}
     {@const waitingCount = memory.imports.length + edits.length + reminders.length + memory.organizing_disputed.length}
     <div class="grid max-w-4xl gap-8">
       <section aria-labelledby="review-waiting">
-        <SectionHeading id="review-waiting" title="Waiting for you" kicker={waitingCount ? `${String(waitingCount).padStart(2, "0")} to review` : undefined} />
+        {#if embedded}
+          <h2 id="review-waiting" class="sr-only">Memory edits and imports</h2>
+        {:else}
+          <SectionHeading id="review-waiting" title="Waiting for you" kicker={waitingCount ? `${String(waitingCount).padStart(2, "0")} to review` : undefined} />
+        {/if}
         {#if gone}<GoneNote text="That item is already decided, or it has gone." ondismiss={() => (gone = false)} />{/if}
         <div class="grid gap-4">
         {#if results}<ApproveResults outcomes={results} ondismiss={() => ((results = null), (pending = {}))} />{/if}
-        {#if memory.organizing}
+        {#if memory.organizing && shows("imports")}
           {@const full = memory.organizing_full}
           {@const held = full.reduce((sum, note) => sum + note.count, 0)}
           <div class="flex flex-wrap items-start gap-x-2.5 gap-y-3 rounded-xl border bg-surface px-4 py-3 text-sm">
@@ -563,7 +605,7 @@
         {/if}
         {#if memory.imports.length || edits.length || reminders.length}
           <ul class="grid gap-4" aria-labelledby="review-waiting">
-            {#each grouped as entry (entry.group ? `note:${entry.file}` : entry.item.id)}
+            {#each shownEntries as entry (entry.group ? `note:${entry.file}` : entry.item.id)}
               <li id={entry.group ? `memory-note-${entry.file}` : `waiting-proposal-${entry.item.id}`} tabindex="-1" class={!entry.group && linkedEdit === entry.item.id ? LINKED : "rounded-xl outline-none"}>
                 {#if entry.group}
                   <EditGroup
@@ -594,7 +636,7 @@
                 {/if}
               </li>
             {/each}
-            {#each reminders as reminder (reminder.id)}
+            {#each shows("reminder") ? reminders : [] as reminder (reminder.id)}
               <li id={`waiting-proposal-${reminder.id}`} tabindex="-1" class={linkedEdit === reminder.id ? LINKED : "rounded-xl outline-none"}>
                 <ReviewItem kind="Imported reminder" title={reminder.title} icon={Bell} id={reminder.id} problem={pending[reminder.id]}>
                   {#if reminder.label !== "Imported reminder"}<p class="text-meta text-muted-foreground">{reminder.label}</p>{/if}
@@ -618,7 +660,7 @@
                 </ReviewItem>
               </li>
             {/each}
-            {#each memory.imports as card (card.id)}
+            {#each shows("imports") ? memory.imports : [] as card (card.id)}
               <li id={`memory-import-${card.id}`} tabindex="-1" class={revealed === card.id ? LINKED : "rounded-xl outline-none"}>
                 <ImportReview
                   {card}
@@ -629,12 +671,12 @@
             {/each}
           </ul>
         {/if}
-        {#if !memory.imports.length && !edits.length && !reminders.length && !memory.organizing && !results}
+        {#if !embedded && !memory.imports.length && !edits.length && !reminders.length && !memory.organizing && !results}
           <StatusNote title="Nothing waits for you" detail="Memory edits, imports, imported reminders and facts Dom is unsure about land here for your yes or no." />
         {/if}
         </div>
       </section>
-      <MemoryHealthLine health={memory.doctor} busy={checking} onrun={runDoctor} onopen={showFile} />
+      {#if only === null}<MemoryHealthLine health={memory.doctor} busy={checking} onrun={runDoctor} onopen={showFile} />{/if}
     </div>
   {:else}
   <!-- The header scrolls away, then the bar pins and the list and the open file fill the screen (PinnedWorkspace). -->

@@ -4,11 +4,45 @@
   import { Button } from "$lib/components/ui/button";
   import * as Card from "$lib/components/ui/card";
   import { Label } from "$lib/components/ui/label";
-  import { memory, when, type Fact, type Inbox } from "$lib/memory-api";
+  import type { ReviewKind } from "$lib/components/waiting/review";
+  import { memory, when, type Fact, type Inbox, type InboxItem } from "$lib/memory-api";
   import { toast } from "$lib/toast.svelte";
+  import { cn } from "$lib/utils";
 
-  // The Inbox (spec §9.5): everything Dom couldn't place on his own, one card each, answered in place.
-  let { data, onopen, onchanged }: { data: Inbox; onopen: (fact: Fact) => void; onchanged: () => void } = $props();
+  // The Inbox (spec §9.5): everything Dom couldn't place on his own, one card each, answered in place. The old Review
+  // queue (memory and soul edits, imports, imported reminders) shows below the cards (LayeredMemory.svelte); `queue` is
+  // how many of each it holds, so one row of pills filters both (owner decision A).
+  let {
+    data,
+    queue,
+    queueKinds,
+    filter = $bindable("all"),
+    onopen,
+    onchanged,
+  }: {
+    data: Inbox;
+    queue: Record<ReviewKind, number>;
+    queueKinds: { id: ReviewKind; label: string }[];
+    filter?: string;
+    onopen: (fact: Fact) => void;
+    onchanged: () => void;
+  } = $props();
+
+  const CARDS: { id: InboxItem["kind"]; label: string }[] = [
+    { id: "disputed", label: "Disputed" }, { id: "unfiled", label: "Not filed" }, { id: "demote_ask", label: "Move out of mind?" },
+    { id: "journal_check", label: "From Dom's journal" },
+  ];
+  const count = (kind: string) => data.items.filter((item) => item.kind === kind).length;
+  // Imports are one pill: the Inbox's imported facts and the queue's import batches.
+  const pills = $derived([
+    ...CARDS.map((kind) => ({ ...kind, count: count(kind.id) })),
+    { id: "imports", label: "Imports", count: count("import_fact") + queue.imports },
+    ...queueKinds.map((kind) => ({ ...kind, count: queue[kind.id] })),
+  ].filter((pill) => pill.count > 0 || pill.id === filter));
+  const total = $derived(data.items.length + Object.values(queue).reduce((sum, n) => sum + n, 0));
+  const shown = $derived(
+    filter === "all" ? data.items : data.items.filter((item) => (filter === "imports" ? item.kind === "import_fact" : item.kind === filter)),
+  );
   let busy = $state(false);
   let chosen = $state<Record<number, number>>({});
 
@@ -27,11 +61,25 @@
   }
 </script>
 
-{#if data.items.length === 0}
-  <StatusNote title="Nothing waiting" detail="Dom placed everything on his own." />
-{:else}
+{#snippet pill(id: string, label: string, n: number)}
+  <button type="button" aria-pressed={filter === id} onclick={() => (filter = id)}
+    class={cn(
+      "inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-sm font-medium text-muted-foreground transition-colors hover:bg-raised hover:text-foreground",
+      filter === id && "border-transparent bg-tint text-signal-strong hover:bg-tint hover:text-signal-strong",
+    )}>{label}<span class="tabular-nums">{n}</span></button>
+{/snippet}
+
+{#if total > 0}
+  <div role="group" aria-label="Show" class="mb-4 flex flex-wrap gap-2">
+    {@render pill("all", "Everything", total)}
+    {#each pills as item (item.id)}{@render pill(item.id, item.label, item.count)}{/each}
+  </div>
+{/if}
+{#if data.items.length === 0 && total === 0}
+  <StatusNote title="Nothing waiting" detail="Dom placed everything on his own, and no edit or import waits for your yes or no." />
+{:else if shown.length}
   <ul class="grid gap-3">
-    {#each data.items as item (item.id)}
+    {#each shown as item (item.id)}
       <li>
         <Card.Root role="group" aria-label={`${item.kind_label}: ${item.text}`}>
           <Card.Header>

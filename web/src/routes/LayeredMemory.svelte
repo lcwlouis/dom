@@ -10,6 +10,7 @@
   import PageTabs from "$lib/components/PageTabs.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
   import { buttonVariants } from "$lib/components/ui/button";
+  import type { ReviewKind } from "$lib/components/waiting/review";
   import { memory, type DomLife, type Fact, type Inbox, type Overview, type PageView } from "$lib/memory-api";
   import type { Destination, Tab } from "$lib/nav";
   import { route } from "$lib/router.svelte";
@@ -18,8 +19,9 @@
   import World from "./World.svelte";
 
   // Memory in layered mode (spec §9): the overview and each page on the Memory tab (?page=<id> opens one, &fact=<id>
-  // one of its facts), the Inbox, and Dom's own life with his World folded in (M5). The notes' files (his soul file,
-  // imports, the talk about SOUL.md or WORLD.md) stay on the file view, ?files=1, and every link into it still works.
+  // one of its facts), the Inbox with the old Review queue folded in (owner decision A), and Dom's own life with his
+  // World folded in (M5). The notes' files (his soul file, imports, the talk about SOUL.md or WORLD.md) stay on the
+  // file view, ?files=1, and every link into it still works.
   let { destination, tab }: { destination: Destination; tab: Tab } = $props();
 
   const asked = $derived(new URLSearchParams(route.search));
@@ -66,6 +68,19 @@
   });
 
   const open = (fact: Fact) => (factId = fact.id);
+
+  // The Inbox's filter pills: its own cards by kind, and the review queue's edits and imports (counted by Memory.svelte,
+  // which shows them below the cards).
+  let filter = $state<string>("all");
+  let queue = $state<Record<ReviewKind, number>>({ memory_edit: 0, soul_edit: 0, imports: 0, reminder: 0 });
+  const QUEUE: { id: ReviewKind; label: string }[] = [
+    { id: "memory_edit", label: "Memory edits" }, { id: "soul_edit", label: "Soul edits" },
+    { id: "reminder", label: "Imported reminders" },
+  ];
+  const queueFilter = $derived<ReviewKind | null>(
+    filter === "imports" ? "imports" : QUEUE.some((item) => item.id === filter) ? (filter as ReviewKind) : null,
+  );
+  const showQueue = $derived(filter === "all" || queueFilter !== null);
   const loaded = $derived(
     view === "overview" ? overview : view === "page" ? (page?.page.id === pageId ? page : null) : view === "inbox" ? inbox : life,
   );
@@ -92,7 +107,10 @@
   {:else if view === "page" && page}
     <PageViewView data={page} onopen={open} onchanged={load} />
   {:else if view === "inbox" && inbox}
-    <InboxView data={inbox} onopen={open} onchanged={load} />
+    <InboxView data={inbox} {queue} queueKinds={QUEUE} bind:filter onopen={open} onchanged={load} />
+    {#if showQueue}
+      <div class="mt-3"><Memory {destination} {tab} embedded only={queueFilter} onqueue={(counts) => (queue = counts)} /></div>
+    {/if}
   {:else if view === "dom" && life}
     <div class="grid gap-10">
       <DomLifeView data={life} onchanged={load} />

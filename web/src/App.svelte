@@ -66,10 +66,12 @@
     const target = forwarded(route.path, route.search);
     if (target) navigate(target, { replace: true });
   });
-  // With layered memory on, World lives inside Dom's own life (M5): its old address forwards there. With it off, the
-  // Inbox's and Dom's life's addresses forward to the Memory page, which shows the notes.
+  // With layered memory on, World lives inside Dom's own life (M5) and Review inside the Inbox (owner decision A): their
+  // old addresses forward there, keeping the query (`?proposal=` from a Telegram card). With it off, the Inbox's and
+  // Dom's life's addresses forward to the Memory page, which shows the notes.
   $effect(() => {
     if (shell.layered && route.path === "/app/memory/world") navigate("/app/memory/dom" + route.search, { replace: true });
+    if (shell.layered && route.path === "/app/memory/review") navigate("/app/memory/inbox" + route.search, { replace: true });
     if (shell.known && !shell.layered && (route.path === "/app/memory/inbox" || route.path === "/app/memory/dom")) {
       navigate("/app/memory", { replace: true });
     }
@@ -81,9 +83,10 @@
     void route.path;
     if (isOnboarding) return; // setup mode serves only the wizard's routes: the shell's own would all be refused
     shell.refresh();
-    // Memory's Review badge, on Library's tab strip: the Memory and Review pages count it from the memory index they
-    // load; Library's other pages ask.
-    if (!aside && where.destination.id === "library" && where.tab && where.tab.id !== "notes" && where.tab.id !== "review") void shell.refreshReview();
+    // Memory's Review badge (the Inbox's, with layered memory on), on Library's tab strip: the notes' Memory page, Review
+    // and the Inbox count it from the memory index they load; Library's other pages ask.
+    const counted = where.tab?.id === "review" || where.tab?.id === "inbox" || (where.tab?.id === "notes" && !shell.layered);
+    if (!aside && where.destination.id === "library" && where.tab && !counted) void shell.refreshReview();
   });
   // Whether Settings → Carried history is in the navigation: asked once, then kept fresh by its own pages.
   onMount(() => void (isOnboarding || shell.refreshCarried()));

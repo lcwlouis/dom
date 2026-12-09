@@ -5,6 +5,9 @@ import type { ApproveAllResult, MemoryIndex } from "$lib/api";
  * edits and facts to one note read as one group, oldest first, which is the order Approve all applies them in. Ids are
  * opaque: the order is the one the server lists them in (oldest first), never one made from the ids.
  */
+/** The kinds the review queue holds, as layered memory's Inbox filters them. */
+export type ReviewKind = "memory_edit" | "soul_edit" | "imports" | "reminder";
+
 export type Reviewable = { id: string; kind: string; title: string; file?: string };
 export type Entry<T extends Reviewable> = { group: false; item: T } | { group: true; file: string; items: T[] };
 
