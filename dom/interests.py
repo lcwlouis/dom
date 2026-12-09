@@ -230,15 +230,41 @@ def plan_context(home: Home) -> str:
     )
 
 
+# Everyday nouns that often sit in a topic but say little on their own ("game" in "indie game design", "schedule" in
+# "how ports schedule ships"), in the form `notes.topic_words` gives them. A topic's other words are its specific ones.
+_GENERIC = frozenset("""
+    work job career office business company culture design art history story life world home house place city town
+    country food drink coffee tea music song game book film movie show video photo picture sport travel trip school
+    class study project plan team money car phone app schedule table stuff idea way kind type part weather water
+""".split())
+
+
 def mentioned(topic: str, texts: Iterable[str]) -> bool:
-    """Whether one of `texts` is on `topic`, by `notes.same_topic`: two of its words, or one that is not an everyday
-    word ("been reading about ports" is on "how ports schedule ships"), plurals folded and Chinese or Japanese read as
-    pairs of characters; a topic of filler words only must appear whole."""
+    """Whether one of `texts` is on `topic`. Stricter than `notes.same_topic`, because one everyday word must not hide
+    a topic for two days: a topic's specific words (not filler, not everyday, not `_GENERIC`) decide. One of them is
+    enough for a topic of one or two ("been reading about ports" is on "how ports schedule ships"), two for a topic of
+    three or more; a topic of everyday nouns only ("coffee") needs all of them. Chinese and Japanese are read as pairs
+    of characters, and two of the topic's pairs must be shared (all, if it has only one): "我想去日本" is not on
+    "日本料理". Plurals are folded; a topic of filler words only must appear whole."""
     words = notes.topic_words(topic)
     if not words:
         pattern = re.compile(rf"(?<!\w){re.escape(topic)}(?!\w)", re.IGNORECASE)
         return any(pattern.search(text) for text in texts)
-    return any(notes.same_topic(words, notes.topic_words(text)) for text in texts)
+    return any(_on_topic(words, notes.topic_words(text)) for text in texts)
+
+
+def _on_topic(topic: frozenset[str], said: frozenset[str]) -> bool:
+    words = notes.shared_words(topic, topic)  # leaves out pairs of characters that are only grammar
+    shared = words & said
+    pairs = {w for w in words if notes.cjk_pair(w) and not notes.everyday(w)}
+    plain = {w for w in words if not notes.cjk_pair(w) and not notes.everyday(w)}
+    if pairs and len(shared & pairs) >= min(2, len(pairs)):
+        return True
+    if specific := plain - _GENERIC:
+        return len(shared & specific) >= (2 if len(specific) >= 3 else 1)
+    if plain:
+        return plain <= shared
+    return bool(words) and not pairs and words <= shared
 
 
 def lately(sheet: Sheet, said: Sequence[str], keep: Callable[[str], bool] | None = None) -> list[str]:
@@ -253,8 +279,9 @@ def lately(sheet: Sheet, said: Sequence[str], keep: Callable[[str], bool] | None
 
 def card_topic(sheet: Sheet, today: date, used: Collection[str]) -> Line | None:
     """The interest for this week's card: the most recently touched one he touched within CARD_FRESH and that no
-    earlier card was about (`used`, keys: one the owner said Not now to, or one he already brought up)."""
-    fresh = [line for line in sheet.into if today - line.last <= CARD_FRESH and key(line.text) not in used]
+    earlier card was about (`used`: the topics the owner said Not now to, or he already brought up, by `covered`, so
+    "tide tables of Europe" is used once "tide tables" is)."""
+    fresh = [line for line in sheet.into if today - line.last <= CARD_FRESH and not covered(line.text, used)]
     return max(fresh, key=lambda line: line.last, default=None)
 
 
@@ -295,10 +322,11 @@ async def _removed(app: App) -> list[str]:
     return [value for value in values if isinstance(value, str)] if isinstance(values, list) else []
 
 
-def _is_removed(text: str, removed: Iterable[str]) -> bool:
-    """Whether `text` holds every word of a line the owner removed: "tide tables of Europe" after "tide tables"."""
+def covered(text: str, topics: Iterable[str]) -> bool:
+    """Whether `text` holds every word of one of `topics`: "tide tables of Europe" is covered by "tide tables". It
+    keeps a line the owner removed, or a topic a card already used, from coming back in other words."""
     words = _words(text)
-    return any((gone := _words(other)) and gone <= words for other in removed)
+    return any((gone := _words(other)) and gone <= words for other in topics)
 
 
 def _items(value: object) -> list[dict]:
@@ -397,7 +425,7 @@ async def apply(app: App, raw: object, *, day: date, readings: Collection[str], 
     fresh = [
         line for line in [*into, *opinions]
         if key(line.text) not in held | {key(other.text) for other in current.opinions}
-        and not _is_removed(line.text, removed)
+        and not covered(line.text, removed)
     ]
     passed = await cleared(app, [line.text for line in fresh], now) if fresh else []
     added = [line for line, ok in zip(fresh, passed) if ok]

@@ -371,12 +371,12 @@ def is_interest_card(row: dict) -> bool:
     return row.get("source_label") == interests.CARD_LABEL and row.get("source_kind") == "memory"
 
 
-def _used_topics(cards: Iterable[dict]) -> set[str]:
-    """The topics of interest cards that are spent: sent, or decided (Let's do it, or Not now, which bars it for good)."""
-    return {
-        interests.key(card["title"]) for card in cards
-        if card["sent_as_opener_at"] or card["status"] in ("accepted", "dismissed")
-    }
+def _used_topics(cards: Iterable[dict]) -> list[str]:
+    """The topics of interest cards that are spent: sent, or decided (Let's do it, or Not now, which bars it for good).
+    A topic holding all of one's words is spent too (`interests.covered`)."""
+    return [
+        card["title"] for card in cards if card["sent_as_opener_at"] or card["status"] in ("accepted", "dismissed")
+    ]
 
 
 def format_card(row: dict) -> str:
@@ -450,15 +450,16 @@ class Noticings:
         return await self.app.store.next_unsent_noticing(since, plugin=plugin_pitches.enabled(self.app))
 
     async def _due_card(self, since: str, now: datetime) -> dict | None:
-        """The newest interest card still waiting to be sent, checked again now: one whose topic an earlier card
-        already used (sent, or decided on the dashboard), or that Dom moved on from (or the owner removed) since it was
-        made, is settled unsent instead."""
+        """The newest interest card still waiting to be sent, checked again now: one past its CARD_WAITS days, one
+        whose topic an earlier card already used (sent, or decided on the dashboard, by `interests.covered`), or one
+        Dom moved on from (or the owner removed) since it was made, is settled unsent instead."""
         cards = await self.app.store.labelled_noticings(interests.CARD_LABEL)
+        await self._settle_stale(cards, since, now)
         used = _used_topics(cards)
         for card in cards:
-            if card["status"] != "pending" or card["sent_as_opener_at"] or card["day"] < since:
+            if card["status"] != "pending" or card["sent_as_opener_at"]:
                 continue
-            if interests.key(card["title"]) in used:
+            if interests.covered(card["title"], used):
                 outcome = "Already brought up"
             elif not await self._still_into(card["title"]):
                 outcome = "Moved on before it was sent"
@@ -466,6 +467,14 @@ class Noticings:
                 return card
             await self.app.store.decide_noticing(card["id"], "shadow", outcome, now.isoformat())
         return None
+
+    async def _settle_stale(self, cards: list[dict], since: str, now: datetime) -> None:
+        """Settle each interest card still waiting from before `since` (past its CARD_WAITS days) as never sent, so it
+        leaves the dashboard's pending list."""
+        for card in cards:
+            if card["status"] == "pending" and not card["sent_as_opener_at"] and card["day"] < since:
+                await self.app.store.decide_noticing(card["id"], "shadow", "Never sent", now.isoformat())
+                card["status"] = "shadow"
 
     async def _still_into(self, topic: str) -> bool:
         sheet = await asyncio.to_thread(interests.read, self.app.home.scoped(allow_private=False))
@@ -479,9 +488,10 @@ class Noticings:
         so it never costs one of them, and `opener_due` sends it first."""
         app = self.app
         home = app.home.scoped(allow_private=False)
+        cards = await app.store.labelled_noticings(interests.CARD_LABEL)
+        await self._settle_stale(cards, (day - timedelta(days=CARD_WAITS)).isoformat(), now)  # even with openers off
         if not await asyncio.to_thread(interests.exists, home):
             return
-        cards = await app.store.labelled_noticings(interests.CARD_LABEL)
         for card in cards:
             sent = card["sent_as_opener_at"]
             if day - date.fromisoformat(card["day"]) < interests.CARD_EVERY or (

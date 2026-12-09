@@ -299,3 +299,71 @@ async def test_a_group_labelled_like_the_card_never_counts_as_one(make_app):
         "source_label": interests.CARD_LABEL,
     }], "2026-01-01T00:00:00+00:00")
     assert await app.store.labelled_noticings(interests.CARD_LABEL) == []
+
+
+# --- Follow-ups to PR #338 --------------------------------------------------------------------------------------------
+
+def test_one_everyday_word_no_longer_hides_a_topic():
+    for topic, text in (
+        ("remote work culture", "back to work tomorrow"),
+        ("indie game design", "that game last night was fun"),
+        ("city pop music", "put some music on"),
+        ("book binding", "finished my book"),
+        ("coffee roasting", "need coffee first"),
+        ("how ports schedule ships", "my schedule is packed"),
+    ):
+        assert not interests.mentioned(topic, [text]), topic
+    assert not interests.mentioned("日本料理", ["我想去日本"])
+
+
+def test_a_topics_specific_words_still_count_as_a_mention():
+    assert interests.mentioned("indie game design", ["indie devs are wild"])
+    assert interests.mentioned("city pop music", ["city pop again tonight"])
+    assert interests.mentioned("coffee roasting", ["tried roasting my own beans"])
+    assert interests.mentioned("tide tables", ["the tide was so low"])
+    assert interests.mentioned("coffee", ["need coffee first"])  # a topic of everyday words only: all of them
+    assert interests.mentioned("日本料理", ["昨天吃了日本料理"])
+
+
+def test_a_topic_of_three_specific_words_needs_two_of_them():
+    topic = "victorian lighthouse keepers"
+    assert not interests.mentioned(topic, ["saw a lighthouse today"])
+    assert interests.mentioned(topic, ["those lighthouse keepers had it rough"])
+
+
+async def test_not_now_bars_the_topic_in_other_words_too(make_app):
+    app = make_app()
+    put(app.home, interests.REL, note(into=["- tide tables (since 2025-12-20, last 2025-12-31, journal:2025-12-31)"]))
+    await reflect(app)
+    [card] = await cards(app)
+    await app.noticings.decide(card["id"], accept=False)
+    app.dispatch.now.advance(days=8)
+    today = app.dispatch.now().date()
+    put(app.home, interests.REL, note(into=[
+        f"- tide tables of Europe (since {today}, last {today}, journal:{today})",
+    ]))
+    await reflect(app)
+    assert [row["title"] for row in await cards(app)] == ["tide tables"]
+
+
+async def test_a_card_past_its_days_is_settled_unsent(make_app):
+    app = make_app()
+    openers, now = always_try(app, enabled=True)
+    put(app.home, interests.REL, NOTE)
+    await reflect(app)
+    [card] = await cards(app)
+    app.dispatch.now.advance(days=3)
+    await app.noticings.opener_due(now())
+    row = await app.noticings.get(card["id"])
+    assert row["status"] == "shadow" and not row["sent_as_opener_at"]
+    assert card["id"] not in [pending["id"] for pending in await app.noticings.pending()]
+
+
+async def test_with_openers_off_the_night_settles_a_card_past_its_days(make_app):
+    app = make_app()
+    put(app.home, interests.REL, NOTE)
+    await reflect(app)
+    [card] = await cards(app)
+    app.dispatch.now.advance(days=3)
+    await reflect(app)
+    assert (await app.noticings.get(card["id"]))["status"] == "shadow"

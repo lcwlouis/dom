@@ -305,11 +305,21 @@ def shared_words(words: frozenset[str], others: frozenset[str]) -> frozenset[str
     return frozenset(w for w in words & others if not (set(w) <= _CJK_GRAMMAR or _HIRAGANA.fullmatch(w)))
 
 
+def everyday(word: str) -> bool:
+    """Whether a topic word is too ordinary to say what a text is about alone: an everyday word, a number or grammar."""
+    return word in _COMMON or word.isdigit() or bool(set(word) & _CJK_GRAMMAR)
+
+
+def cjk_pair(word: str) -> bool:
+    """Whether a topic word is a pair of Chinese or Japanese characters (`topic_words`)."""
+    return bool(_CJK_RUN.fullmatch(word))
+
+
 def same_topic(words: frozenset[str], others: frozenset[str]) -> bool:
     """Whether two texts' topic words say they are about the same thing: two words in common, or one that is not an
     everyday word or a number."""
     shared = shared_words(words, others)
-    return len(shared) >= 2 or any(w not in _COMMON and not w.isdigit() and not set(w) & _CJK_GRAMMAR for w in shared)
+    return len(shared) >= 2 or any(not everyday(w) for w in shared)
 
 
 def seen_key(rel: str, body: str) -> str:
