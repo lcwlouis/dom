@@ -40,16 +40,11 @@ he should, and otherwise reacts or stays out. Being addressed always gets an ans
 When someone in a group mentions you by your handle or replies to one of your messages, Dom sends you a short alert in
 your DM, and in a group or a friend's DM he can send you a note in his own words. With **Pings** on, he also remembers
 each ask, notices one that doesn't name you, writes the ping like a friend would, and passes your answer back to that
-chat. With **Follow-ups** on, he checks back on something someone told him, in the chat where they said it. Both start
-in **Shadow**, where Dom only logs what he would have done on **Today → Between chats**. See
-[Between chats](between-chats.md) to switch them on, answer a ping, and tell Dom what not to pass on.
-
-**Passing news on** (in the same settings) lets Dom notice news said in one group that someone in another chat would
-want to hear. In **Shadow** (the default) he only shows on **Today → Between chats** what he would have asked you, on a
-card, to pass on and to whom; nothing is sent. He never passes on anything said in a DM, anything sensitive, or anything
-someone asked to keep quiet, and he only considers a friend who was in the group when it was said and has not spoken
-there since. "Never pass on what the book club says" in your DM makes a rule; for news only "never" is kept, and a
-chat's **Things said here may be passed on** switch turned off keeps everything said there in it.
+chat. With **Follow-ups** on, he checks back on something someone told him, in the chat where they said it. With
+**Passing news on**, he notices news said in one group that someone who missed it would want to hear (in shadow only
+for now; nothing from a DM is ever passed on). All three start in **Shadow**, where Dom only logs what he would have
+done on **Today → Between chats**. See [Between chats](between-chats.md) to switch them on, answer a ping, and tell Dom
+what not to pass on.
 
 ## Relays
 

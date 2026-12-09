@@ -630,9 +630,9 @@ beyond the models listed above.
   every message Dom drafts to it, an answer or not: a rule about everything
   that says never refuses it, any other makes it wait for your card. A rule
   saved while a message waits to go stops it. A turn that read outside
-  content cannot change the rules. Each chat's switch (**Things said here may be passed on**,
+  content cannot change the rules. Each chat's switch (**Things said in "<chat>" may be passed on**,
   on the Between chats page) keeps that chat's asks out of the ping writer:
-  its pings go as the fixed line. Rules are listed and removed on that page.
+  its pings go as the fixed line, and keeps its news in it. Rules are listed and removed on that page.
 - **Follow-ups.** With `[between_chats] follow_ups` in shadow (the default),
   the memory pass that already reads a chat may name at most two things a
   friend would check back on, each with the message it rests on and when.
@@ -671,7 +671,7 @@ beyond the models listed above.
   with no link, handle or contact detail and passes the private-text check, it
   does not reply to something Dom carried in, nobody there asked to keep it
   quiet in it or the next ten messages, it is not sensitive (by word list or
-  by Jev), the group's **Things said here may be passed on** switch is on, and
+  by Jev), the group's **Things said in "<chat>" may be passed on** switch is on, and
   no rule of yours covers that chat or person. It is kept in `state.db` (table
   `mind`, kind `news`) like a follow-up. Code then works out who it may go to,
   and nobody else is ever offered to Jev: a friend's DM only if that friend

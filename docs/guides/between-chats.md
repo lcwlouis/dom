@@ -1,21 +1,22 @@
 # Between chats
 
-Dom lives in several chats at once. Two things connect them, the way a friend in several group chats would:
+Dom lives in several chats at once. Three things connect them, the way a friend in several group chats would:
 
 - **Pings.** When someone in a group or a friend's DM asks for you, Dom tells you in your DM, remembers that he did,
   and can pass your answer back.
 - **Follow-ups.** Dom checks back on something a person told him ("how did the half-marathon go?"), in the chat
   where they said it.
+- **Passing news on.** Dom notices news said in one group that someone in another chat would want to hear.
 
-Both start in **Shadow**: Dom keeps doing what he did before and only logs what he would have done, so you can watch
+All three start in **Shadow**: Dom keeps doing what he did before and only logs what he would have done, so you can watch
 him on **Today → Between chats** before you switch anything on. What leaves which chat, and what each check reads, is
 in [Privacy: Between chats](../concepts/privacy.md#between-chats).
 
 ## Turn them on
 
 Open **Settings → What Dom may do → When someone asks for you**. **Pings** and **Follow-ups** each take Off, Shadow
-or On (`[between_chats] pings` and `follow_ups` in `config.toml`; see the
-[configuration reference](../reference/configuration.md#between-chats)).
+or On, and **Passing news on** takes Off or Shadow for now (`[between_chats] pings`, `follow_ups` and `pass_on` in
+`config.toml`; see the [configuration reference](../reference/configuration.md#between-chats)).
 
 - **Off.** Pings: only the short alert when someone mentions you by your handle or replies to one of your messages.
   Follow-ups: never.
@@ -54,7 +55,7 @@ like this** makes every answer wait for it until you remove the rule, and **Neve
 
 **Today → Between chats** lists your rules under **What you told Dom**, each with **Remove**. Each chat's newest row
 there also has a switch, **Things said in "<chat>" may be passed on**: off, that chat's pings always come as the fixed
-line and are never put in Dom's words.
+line and are never put in Dom's words, and no news from it is passed on.
 
 ## Follow-ups
 
@@ -75,6 +76,22 @@ decided.
 
 Switching follow-ups back to **Shadow** or **Off**, or two failed daily checks of the classifier in a row, settles
 anything he was about to ask as not sent.
+
+## Passing news on
+
+When Dom reads a group after it goes quiet, he may note at most two things said there that someone not following it
+would want to hear: a plan, a change of plan, an invitation. Then he works out who may hear it:
+
+- Only news said in an approved group. Never anything said in a DM, yours or a friend's, nothing sensitive, nothing
+  with a link, handle or contact detail, and nothing someone there asked to keep quiet.
+- A friend's DM only if that friend was in the group when it was said and has not spoken there since. Another group
+  only on a card you approve. Never back to the group it came from, and never to your DM.
+- Jev decides whether it is worth passing on, and to which of those chats, and only a confident yes counts.
+
+For now there is only **Shadow** (the default) and **Off**. In shadow nothing is sent and no card is made: **Today →
+Between chats** shows "would have asked you on a card to tell <chat>", at most two a day, with why. "Never pass on
+what the book club says" in your DM makes a rule; for news only "never" is kept, and a chat's **Things said in
+"<chat>" may be passed on** switch turned off keeps everything said there in that chat.
 
 ## What else crosses chats
 

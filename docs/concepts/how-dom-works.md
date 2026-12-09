@@ -41,8 +41,9 @@ has the details; this one shows how the parts fit.
   group chats, and may offer you a few things he noticed. Own work lets him read up on something by himself, and build
   nights let him build on his own projects, each only after your yes ([Dom's own life](../guides/doms-own-life.md)).
 - **Between chats.** When someone asks for you, Dom pings you in your DM and can pass your answer back. With
-  follow-ups on, he checks back on something a person told him, in the chat where they said it. Both start in shadow,
-  where he only logs what he would have done ([Between chats](../guides/between-chats.md)).
+  follow-ups on, he checks back on something a person told him, in the chat where they said it, and he notices news
+  from a group that someone who missed it would want to hear. All three start in shadow, where he only logs what he
+  would have done ([Between chats](../guides/between-chats.md)).
 - **Starting a conversation.** Openers, reminders, assistant mode and scheduled jobs send messages at a time rather
   than in answer to one ([Reminders and assistant mode](../guides/reminders-and-assistant.md)). Openers and
   follow-ups outside your DM share one daily budget and keep out of quiet hours.
