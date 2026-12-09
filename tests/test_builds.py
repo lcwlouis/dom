@@ -15,7 +15,7 @@ from dom.actions import Actions, Bubble
 from dom.desktop import build as building, tools
 from dom.desktop.build import BuildError, git_args, loopback_port
 from dom.desktop.client import SandboxError
-from dom.desktop.worker import KEEP_RESULTS, PRUNE_STEPS, TRIM_BATCH, _Results
+from dom.desktop.worker import KEEP_RESULTS, PRUNE_STEPS, TRIM_BATCH, _Results, sweep_settled
 from dom.tools import TurnCtx, core_tools
 from dom.turn_ledger import TurnLedger, verify
 from test_build_fixtures import LocalBox, run_fixture
@@ -873,6 +873,7 @@ async def test_a_stranded_project_comes_back_at_startup_and_before_any_task(make
     await app.store.update_desktop_task(task_id, OWNER, ("queued",), "failed", error="crashed")
     projects.check_out(app.home.root, "default", "owner", "tides")  # left behind by a crash
     await worker.recover()
+    await sweep_settled(app)  # the restart's sandbox sweep runs in the background, then clears the staging folders
     assert (app.home.root / "projects" / "owner" / "tides").is_dir()
     projects.check_out(app.home.root, "default", "owner", "tides")  # and again, found by the next plain task
     await worker.enqueue(OWNER, "Look something up")
