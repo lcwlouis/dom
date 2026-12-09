@@ -568,13 +568,15 @@ async def test_a_later_start_that_can_mount_clears_the_problem(tmp_path):
     await sandbox.close()
 
 
-async def test_the_self_directed_container_is_neither_probed_nor_mounted(tmp_path):
+async def test_the_self_directed_container_never_gets_the_workspace(tmp_path):
+    """Its one probe is of its own projects staging folder (build nights), never of the workspace."""
     from dom.desktop.sandbox import SELF_WORK
     from test_desktop_sandbox import FakeDocker
 
     docker = FakeDocker()
     sandbox, config = await start_sandbox(tmp_path, docker, name=SELF_WORK)
-    assert not [call for call in docker.calls if "--entrypoint" in call]
+    probes = [call for call in docker.calls if "--entrypoint" in call]
+    assert len(probes) == 1 and not any(":/workspace" in part for part in probes[0])
     assert not any(":/workspace" in part for part in run_calls(docker)[0]) and not sandbox.workspace_mounted
     await sandbox.close()
 

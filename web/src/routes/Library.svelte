@@ -79,6 +79,9 @@
   const lasted = (seconds: number) => (seconds < 60 ? `${seconds.toFixed(1)} s` : `${Math.floor(seconds / 60)} min ${Math.round(seconds % 60)} s`);
   const when = (at: string) => new Date(at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
   const taskFiles = $derived((own?.tasks ?? []).filter((task) => task.files.length));
+  // Build nights that ended done, re-checked and kept: Dom's finished pieces.
+  const pieces = $derived((own?.tasks ?? []).filter((task) => task.build?.piece));
+  const fileUrl = (task: { id: string }, name: string) => `/api/work/own/${task.id}/files/${encodeURIComponent(name)}`;
 </script>
 
 <PageHeader kicker={destination.label} title={tab.label} subtitle={tab.blurb} />
@@ -202,6 +205,45 @@
 </section>
 
 <div class="grid gap-4 md:grid-cols-2">
+  {#if pieces.length}
+    <Card.Root aria-labelledby="library-pieces" class="md:col-span-2">
+      <Card.Header>
+        <Card.Title id="library-pieces" class="flex items-center gap-1 text-lg">
+          Finished pieces
+          <InfoGlyph label="About finished pieces">
+            Things Dom built on his own build nights. Each passed his checks twice on the same commit; the download is
+            that commit's files. The README is his own words, not checked.
+          </InfoGlyph>
+        </Card.Title>
+      </Card.Header>
+      <Card.Content>
+        <ul class="grid gap-4 md:grid-cols-2">
+          {#each pieces as task (task.id)}
+            {@const piece = task.build!.piece!}
+            {@const shot = task.files.find((name) => name.endsWith(".png"))}
+            <li class="grid gap-2 rounded-lg border bg-raised/40 p-3">
+              {#if shot}
+                <a href={fileUrl(task, shot)} target="_blank" rel="noopener" class="block">
+                  <img src={fileUrl(task, shot)} alt={`Screenshot of ${task.goal}`} loading="lazy" class="max-h-48 w-full rounded-md border object-cover object-top" />
+                </a>
+              {/if}
+              <p class="text-sm font-medium">{task.goal}</p>
+              <p class="font-mono text-meta text-muted-foreground">{task.build!.project}</p>
+              {#if piece.readme}
+                <p class="max-h-40 overflow-auto text-sm wrap-anywhere whitespace-pre-wrap text-muted-foreground">{piece.readme}</p>
+              {/if}
+              <div class="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+                <a href={fileUrl(task, piece.archive)} download class="inline-flex items-center gap-1.5 font-medium text-signal-strong underline underline-offset-2">
+                  <Download class="size-3.5" aria-hidden="true" /> Download
+                </a>
+                <a href={`/app/work/own-work?own=${task.id}`} class="text-signal-strong underline underline-offset-2">Receipt</a>
+              </div>
+            </li>
+          {/each}
+        </ul>
+      </Card.Content>
+    </Card.Root>
+  {/if}
   <Card.Root aria-labelledby="library-own-files" class="md:col-span-2">
     <Card.Header>
       <Card.Title id="library-own-files" class="text-lg">Dom's own files</Card.Title>
@@ -233,6 +275,8 @@
                     <a href={url} target="_blank" rel="noopener" class="flex items-center gap-2 rounded-lg border bg-raised/40 p-1.5 pr-3 text-sm hover:bg-raised">
                       {#if /\.(png|jpe?g|webp)$/i.test(name)}
                         <img src={url} alt="" loading="lazy" class="size-9 rounded-md object-cover" />
+                      {:else if name.endsWith(".tar.gz")}
+                        <Download class="size-4 text-muted-foreground" aria-hidden="true" />
                       {:else}
                         <FileText class="size-4 text-muted-foreground" aria-hidden="true" />
                       {/if}

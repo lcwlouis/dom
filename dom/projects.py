@@ -25,17 +25,21 @@ asked happens inside the container.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
+import io
 import ipaddress
 import json
 import logging
 import os
 import re
 import stat
+import tarfile
 import time
 import tomllib
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
+from typing import IO
 from urllib.parse import urlsplit
 
 from dom.plugins.manifest import read_plugin, validate_name
@@ -48,6 +52,10 @@ PROJECTS_DIR = "projects"
 MOUNT = "/projects"  # where the owner's desktop sees the folder
 OWN, OWNER = "own", "owner"
 KINDS = (OWN, OWNER)
+# The container Dom's own work runs in (dom.desktop.sandbox.SELF_WORK): the only one that ever stages an own/ project,
+# for a build night; every other local container stages owner/ projects only.
+OWN_CONTAINER = "self-work"
+OWN_CHECKS = ("build_test", "build_run", "build_test_run")  # what a build night may require: never a plugin
 MANIFEST = "dom-project.toml"
 NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?")
 WHY_LIMIT = 200
@@ -92,6 +100,12 @@ MAX_WALK = 200_000
 USAGE_TTL = 5.0
 SCAN_BYTES = 1_000_000  # a changed file larger than this is not scanned for secrets
 SCAN_FILES = 200
+PIECE_BYTES = 20_000_000  # a finished piece's commit, as a tar: anything larger is not kept for download
+PIECE_FILES = 2_000
+README_CHARS = 1_500  # the opening of a finished piece's README, shown in the Library
+README_NAMES = ("readme.md", "readme", "readme.txt")
+PIECE_BLOCKED = {"secrets": "a file in the commit looks like a secret", "size": "the commit is too large to keep",
+                 "archive": "the commit's files could not be read"}
 
 
 class ProjectError(ValueError):
@@ -328,9 +342,15 @@ def _subdir(parent: int, name: str, mode: int) -> int:
     return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
 
 
+def kind_for(container: str) -> str:
+    """The one kind of project a container's builds may work on: own/ in Dom's own container, owner/ everywhere else."""
+    return OWN if container == OWN_CONTAINER else OWNER
+
+
 def stage(home: Path, container: str) -> Path:
-    """The folder a local owner container sees at /projects (`projects/.building/<container>`), made if missing, with
-    `owner/` in it. Empty except during a build. A link anywhere on the way is refused."""
+    """The folder a local container sees at /projects (`projects/.building/<container>`), made if missing, with the
+    one kind folder its builds use in it (`kind_for`). Empty except during a build. A link anywhere on the way is
+    refused."""
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", container):
         raise ProjectError("a container name the projects folder can use is lowercase letters, digits and hyphens")
     root = os.open(ensure_projects(home), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -339,7 +359,7 @@ def stage(home: Path, container: str) -> Path:
         try:
             mine = _subdir(building, container, 0o755)
             try:
-                os.close(_subdir(mine, OWNER, 0o755))
+                os.close(_subdir(mine, kind_for(container), 0o755))
             finally:
                 os.close(mine)
         finally:
@@ -488,10 +508,11 @@ def _quarantine(home: Path, parts: tuple[str, ...], name: str, container: str) -
 
 def recover(home: Path, container: str, keep: str | None) -> list[str]:
     """Clear this container's staging folder after a build that never finished (a crash, a restart, a cancel at the
-    wrong moment). Only `keep`, the project this container's latest build named, goes back to owner/. Anything else
-    (another name, a file, a link, an own/ folder the container made) is quarantined and logged, never imported. Returns
-    what was quarantined. Never raises."""
+    wrong moment). Only `keep`, the project this container's latest build named, goes back to its kind's folder (owner/,
+    or own/ for Dom's own container). Anything else (another name, a file, a link, a folder of the other kind the
+    container made) is quarantined and logged, never imported. Returns what was quarantined. Never raises."""
     quarantined: list[str] = []
+    kind = kind_for(container)
     try:
         stage(home, container)
         base = (BUILDING, container)
@@ -501,21 +522,21 @@ def recover(home: Path, container: str, keep: str | None) -> list[str]:
         finally:
             os.close(fd)
         for entry in top:
-            if entry != OWNER:
+            if entry != kind:
                 _quarantine(home, base, entry, container)
                 quarantined.append(entry)
-        fd = _open_dir(home, (*base, OWNER))
+        fd = _open_dir(home, (*base, kind))
         try:
             names = sorted(os.listdir(fd))
         finally:
             os.close(fd)
         for name in names:
             if name == keep and NAME.fullmatch(name):
-                check_in(home, container, OWNER, name)
-                if not os.path.lexists(projects_dir(home) / BUILDING / container / OWNER / name):
+                check_in(home, container, kind, name)
+                if not os.path.lexists(projects_dir(home) / BUILDING / container / kind / name):
                     continue
-            _quarantine(home, (*base, OWNER), name, container)
-            quarantined.append(f"{OWNER}/{name}")
+            _quarantine(home, (*base, kind), name, container)
+            quarantined.append(f"{kind}/{name}")
     except (OSError, ProjectError) as error:
         log.warning("the %s staging folder could not be cleared (%s)", container, type(error).__name__)
     if quarantined:
@@ -894,6 +915,57 @@ def build_spec(args: dict) -> dict | None:
     return spec | ({"samples": samples} if samples else {})
 
 
+def own_build_spec(item: object) -> dict:
+    """What a nightly plan asks to build on one of Dom's own projects (`projects/own/`), checked without touching the
+    disk: the project, the checks it must pass (never a plugin's) and, for a new project or new commands, the
+    manifest it states (`new`: why, test, run, port). ProjectError names what is wrong."""
+    if not isinstance(item, dict):
+        raise ProjectError("a build is an object with project and checks")
+    unknown = set(item) - {"project", "checks", "new"}
+    if unknown:
+        raise ProjectError(f"a build night has no {', '.join(sorted(unknown))}")
+    name = check_name(item.get("project"))
+    checks = item.get("checks")
+    if checks not in OWN_CHECKS:
+        raise ProjectError(f"checks must be one of {', '.join(OWN_CHECKS)}")
+    new = item.get("new")
+    create = None
+    if new is not None:
+        if not isinstance(new, dict) or set(new) - {"why", "test", "run", "port"}:
+            raise ProjectError("new holds why, test, run and port only")
+        create = manifest_from({"name": name, **new}).as_dict()
+    return {"kind": OWN, "name": name, "checks": checks, "create": create}
+
+
+def check_own_spec(spec: object) -> dict:
+    """A stored build-night spec checked again as `own_build_spec` made it; ProjectError if it is not one."""
+    if not isinstance(spec, dict) or spec.get("kind") != OWN:
+        raise ProjectError("a build night can only be on one of Dom's own projects")
+    create = spec.get("create")
+    if create is not None and not isinstance(create, dict):
+        raise ProjectError("the new project's details are not readable")
+    new = None if create is None else {key: create.get(key) for key in ("why", "test", "run", "port")}
+    return own_build_spec({"project": spec.get("name"), "checks": spec.get("checks"),
+                           **({"new": new} if new is not None else {})})
+
+
+def own_projects(home: Path, limit: int = 20) -> list[Manifest]:
+    """Dom's own projects whose manifest reads, by name: what a nightly plan may continue. Blocks: call it through a
+    thread."""
+    found = []
+    for entry in tree(home).list(OWN)["entries"]:
+        name = entry["name"]
+        if entry["kind"] != "dir" or not NAME.fullmatch(name):
+            continue
+        try:
+            manifest = read_manifest(home, OWN, name)
+        except ProjectError:
+            continue
+        if manifest is not None and not manifest.plugin:
+            found.append(manifest)
+    return sorted(found, key=lambda manifest: manifest.name)[:limit]
+
+
 def check_spec(spec: object) -> dict:
     """A stored build spec (an approval card's body) checked again as `build_spec` made it; ProjectError if it is not."""
     if not isinstance(spec, dict) or spec.get("kind") != OWNER:
@@ -1078,12 +1150,28 @@ def offline_held(receipt: dict) -> bool:
     return not isinstance(found, dict) or found.get("held") is True
 
 
+def rechecked(receipt: dict) -> bool:
+    """Whether a second run of the checks, where one ran (a build night's), matched the first. None ran: True."""
+    again = receipt.get("recheck")
+    return not isinstance(again, dict) or again.get("matches") is True
+
+
+def recheck_matches(first: dict, second: dict) -> bool:
+    """Whether a re-run of the checks (`second`) agrees with a receipt that says done (`first`): the same commit, every
+    required check passing again, and done again."""
+    required = CHECKS.get(first.get("checks"), ("built", "tests", "runs"))
+    again = passed(second)
+    return (second.get("outcome") == "done" and second.get("head") == first.get("head")
+            and all(again[check] for check in required))
+
+
 def outcome(receipt: dict, engine: str | None) -> str:
     """The build's outcome from its checks: done only when every required check passed and the engine itself said done.
     A failed check is partial, or blocked when the engine said it was blocked; the engine's own claim never lifts it."""
     checks = CHECKS.get(receipt.get("checks"), ("built", "tests", "runs"))
     seen = passed(receipt)
     rigged = receipt.get("git_settings_changed") or receipt.get("tests_changed_between") or not offline_held(receipt)
+    rigged = rigged or not rechecked(receipt)
     if all(seen[check] for check in checks) and engine == "done" and not rigged:
         return "done"
     return "blocked" if engine == "blocked" else "partial"
@@ -1151,6 +1239,13 @@ def receipt_lines(receipt: dict, *, names: bool = True) -> list[str]:
     if receipt.get("git_settings_changed"):
         lines.append("The build changed the repo's own git settings (.git/config or .git/info), so it is not done.")
     lines.extend(offline_lines(receipt.get("offline")))
+    if isinstance(again := receipt.get("recheck"), dict):
+        lines.append("Re-checked: a second run of the checks on the same commit agreed." if again.get("matches")
+                     else "Re-checked: the second run of the checks did not finish, so this build is not done."
+                     if again.get("outcome") is None
+                     else "Re-checked: a second run of the checks did not agree, so this build is not done.")
+    if blocked := (receipt.get("piece") or {}).get("blocked"):
+        lines.append(f"Not kept for the Library: {PIECE_BLOCKED.get(blocked, PIECE_BLOCKED['archive'])}.")
     if left := receipt.get("left_out"):
         lines.append(f"Not checked: {left} file(s) the build left outside the commit (the checks ran on the commit alone).")
     run = receipt.get("runs")
@@ -1444,6 +1539,45 @@ def scan_secrets(home: Path, parts: tuple[str, ...], paths: list[str], is_secret
         if data is not None and is_secret(data.decode("utf-8", errors="replace")):
             hits.append(path)
     return hits
+
+
+def piece_name(name: str) -> str:
+    """The file a finished piece of the project `name` downloads as."""
+    return f"build-{name}.tar.gz"
+
+
+def piece(archive: IO[bytes], is_secret) -> tuple[bytes | None, dict]:
+    """A finished piece (coding-agency design §4) from the tar of a checked commit's files: the commit's regular files
+    as a gzipped tar for download (no links, owners or modes of the original), and the opening of its README. Every
+    file is scanned whole for secrets, its name too, dotfiles included, since the download carries them; a hit, a
+    file too large to scan whole, or a commit too large keeps no archive and says why. Blocks: call it through a
+    thread."""
+    archive.seek(0)
+    raw = archive.read(PIECE_BYTES + 1)
+    if len(raw) > PIECE_BYTES:
+        return None, {"blocked": "size"}
+    readme, kept = "", io.BytesIO()
+    try:
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tar, tarfile.open(fileobj=kept, mode="w") as out:
+            for count, member in enumerate(tar):
+                if count >= PIECE_FILES or member.size > SCAN_BYTES:
+                    return None, {"blocked": "size"}
+                name = member.name.removeprefix("./")
+                if not member.isfile() or not name or name.startswith("/") or ".." in PurePosixPath(name).parts:
+                    continue  # git's trees hold no such names; a link is left out of the download
+                handle = tar.extractfile(member)
+                data = handle.read() if handle is not None else b""
+                text = data.decode("utf-8", errors="replace")
+                if is_secret(name) or is_secret(text):
+                    return None, {"blocked": "secrets"}
+                if not readme and name.lower() in README_NAMES:
+                    readme = text[:README_CHARS].strip()
+                info = tarfile.TarInfo(name)
+                info.size, info.mode = len(data), 0o644
+                out.addfile(info, io.BytesIO(data))
+    except tarfile.TarError:
+        return None, {"blocked": "archive"}
+    return gzip.compress(kept.getvalue(), mtime=0), {"readme": readme}
 
 
 def receipt_of(row: dict) -> dict | None:

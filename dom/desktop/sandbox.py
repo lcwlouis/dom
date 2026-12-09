@@ -29,7 +29,7 @@ DEFAULT = "default"  # the name of the container that existed before there could
 CONTAINER = "dom-desktop"
 # The container of Dom's self-directed tasks (W13). Containers share the desktop bridge, so it runs only while
 # every other local container is stopped, and no other may start while it runs.
-SELF_WORK = "self-work"
+SELF_WORK = projects.OWN_CONTAINER  # "self-work"
 # The container of tasks that groups and friends ask for. It has no browser profile on disk (the profile lives in the
 # container and goes with it), none of the owner's mounts, and no logins; the owner's own tasks never run in it.
 GUEST = "guest"
@@ -38,12 +38,17 @@ GUEST = "guest"
 # USER_GID) in its entrypoint, which this probe skips with `--entrypoint sh`, so the uid comes from the image's env (an
 # image without USER_UID names a user that already exists). The write runs as that uid with setpriv (the image has no
 # su), which drops root's capabilities, so it is a real permission check.
-WORKSPACE_PROBE = (
-    'uid="${USER_UID:-}"; gid="${USER_GID:-}"; '
-    'if [ -z "$uid" ]; then uid=$(id -u "${USER:-gem}") || exit 1; gid=$(id -g "${USER:-gem}") || exit 1; fi; '
-    '[ -n "$gid" ] || gid="$uid"; echo "$uid"; '
-    'setpriv --reuid="$uid" --regid="$gid" --clear-groups sh -c \'f=/workspace/.dom-probe-$$; : > "$f" && rm -f "$f"\''
-)
+def write_probe(mount: str) -> str:
+    """The probe for a folder mounted at `mount` (an absolute path of plain characters)."""
+    return (
+        'uid="${USER_UID:-}"; gid="${USER_GID:-}"; '
+        'if [ -z "$uid" ]; then uid=$(id -u "${USER:-gem}") || exit 1; gid=$(id -g "${USER:-gem}") || exit 1; fi; '
+        '[ -n "$gid" ] || gid="$uid"; echo "$uid"; '
+        f'setpriv --reuid="$uid" --regid="$gid" --clear-groups sh -c \'f={mount}/.dom-probe-$$; : > "$f" && rm -f "$f"\''
+    )
+
+
+WORKSPACE_PROBE = write_probe(workspace.MOUNT)
 # Docker Desktop (macOS) shares host folders through its VM with ownership mapped: whatever uid writes in the container,
 # the host sees Dom's user as the owner. So a passing write probe is enough there, whatever uid the container runs as.
 OWNERS_MAPPED = sys.platform == "darwin"
@@ -660,7 +665,7 @@ class LocalSandbox:
             for lock in profile.glob("Singleton*"):
                 lock.unlink(missing_ok=True)
             mount = await self._workspace_mount()
-            mount += self._projects_mount()
+            mount += await self._projects_mount()
             profile_mount = ("-v", f"{profile}:/home/gem/.config/browser")
         key = secrets.token_urlsafe(32)
         if self.host is not None:
@@ -716,14 +721,8 @@ class LocalSandbox:
         if not mount:
             return ()
         folder = workspace.workspace_dir(self.config.home).resolve()
-        code, output = await self._docker_to_completion(
-            "run", "--rm", "--pull=never", "--network", "none", "--memory", "64m", "--pids-limit", "32",
-            "--security-opt", "no-new-privileges", "--entrypoint", "sh", "-v", f"{folder}:{workspace.MOUNT}",
-            self.config.desktop.image, "-c", WORKSPACE_PROBE,
-        )
-        words = output.split()
-        owner = folder.stat().st_uid
-        if code == 0 and words and (OWNERS_MAPPED or words[0] == str(owner).encode()):
+        writable, code, words, owner = await self._probe(folder, workspace.MOUNT)
+        if writable:
             workspace.set_mount_problem(self.config.home, None)
             self._workspace_mounted = True
             return mount
@@ -740,18 +739,35 @@ class LocalSandbox:
         workspace.set_mount_problem(self.config.home, problem)
         return ()
 
-    def _projects_mount(self) -> tuple[str, ...]:
+    async def _probe(self, folder: Path, mount: str) -> tuple[bool, int, list[bytes], int]:
+        """Whether the container's user can write in `folder` mounted at `mount` (`write_probe`, in a throwaway
+        container with no network), with the probe's exit code, its words and the folder's owner."""
+        code, output = await self._docker_to_completion(
+            "run", "--rm", "--pull=never", "--network", "none", "--memory", "64m", "--pids-limit", "32",
+            "--security-opt", "no-new-privileges", "--entrypoint", "sh", "-v", f"{folder}:{mount}",
+            self.config.desktop.image, "-c", write_probe(mount),
+        )
+        words = output.split()
+        owner = folder.stat().st_uid
+        return bool(code == 0 and words and (OWNERS_MAPPED or words[0] == str(owner).encode())), code, words, owner
+
+    async def _projects_mount(self) -> tuple[str, ...]:
         """The `-v` arguments for this container's projects staging folder at /projects: empty, except for the one
-        project a build on this container moves in for its length (dom.projects.check_out). Only beside a workspace
-        that passed its write probe: both folders are the home's, so the same container user can use both or neither.
-        Never for Dom's own or a guest's container."""
+        project a build on this container moves in for its length (dom.projects.check_out). An owner container gets it
+        only beside a workspace that passed its write probe (both folders are the home's, so the same container user can
+        use both or neither). Dom's own container, which has no workspace, gets it once the folder passes the same probe
+        itself: its staging folder holds own/ only, for a build night (dom.projects.kind_for). Never a guest's."""
         self._projects_mounted = False
-        if not self._workspace_mounted or self.name in (SELF_WORK, GUEST):
+        if self.name == GUEST or (self.name != SELF_WORK and not self._workspace_mounted):
             return ()
         try:
             folder = projects.stage(self.config.home, self.name)
         except (OSError, projects.ProjectError) as error:
             log.warning("the desktop starts without the projects folder (%s)", error)
+            return ()
+        if self.name == SELF_WORK and not (await self._probe(folder.resolve(), projects.MOUNT))[0]:
+            log.warning("Dom's own desktop starts without the projects folder: its user can't write there, so no build "
+                        "night can run (docs/guides/desktop.md)")
             return ()
         self._projects_mounted = True
         return ("-v", f"{folder.resolve()}:{projects.MOUNT}")

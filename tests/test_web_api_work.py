@@ -180,7 +180,7 @@ async def test_own_work_lists_tasks_serves_screenshots_and_cancels(make_app, bro
         assert {t["goal"] for t in own["tasks"]} == {"Active plan", "Finished plan"}
         done = next(t for t in own["tasks"] if t["id"] == finished["public_id"])
         assert done["result"] == "Found notes" and done["files"] == ["shot.png"] and done["tools"] == ["browse"]
-        assert "tools_json" not in done
+        assert "tools_json" not in done and done["build"] is None  # a reading night has no build
         image = await client.get(f"/api/work/own/{finished['public_id']}/files/shot.png")
         assert image.status_code == 200 and image.headers["content-type"] == "image/png"
         assert (await client.get(f"/api/work/own/{finished['public_id']}/files/..%2Fx.png")).status_code == 404

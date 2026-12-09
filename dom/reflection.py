@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
-from dom import interests, selfwork, world_change
+from dom import interests, projects, selfwork, world_change
 from dom.agent import unfence
 from dom.desktop.receipts import LINK
 from dom.home import Home, PrivateAccessError
@@ -283,21 +283,52 @@ async def _readings(app: App, rows: list[dict], tag: str, intro: str) -> tuple[s
     return "\n".join([f"<{tag}>", intro, *lines, f"</{tag}>"]), ids
 
 
-async def _own_reading(app: App) -> list[dict]:
-    """Dom's own finished reading, newest first. A night spent on the owner's goals is left out: it was the owner's
-    topic, not Dom's stream (#211 decision A)."""
+async def _builds(app: App, rows: list[dict]) -> str:
+    """A block of Dom's own build nights (coding-agency design §7): each one's goal, its receipt in one line of Dom's
+    code's words, and his own short account of it. The account is the engine's words and the journal is public, so it
+    is held to the same checks as a reading; a build without a receipt says nothing about what was made."""
+    lines = []
+    for row in rows:
+        build = await app.store.get_desktop_task(app.owner_id, row["build_task_id"]) if row.get("build_task_id") else None
+        receipt = projects.receipt_of(build) if build is not None else None
+        if receipt is None:
+            continue
+        takeaway = " ".join(sentences(LINK.sub("[link removed]", row["result"]), limit=READING_CHARS))
+        if reason := await app.self_work.query_refusal(f"{row['goal']}: {takeaway}", _instant(row["announced_at"])):
+            log.info("left a build night out of the journal: %s", reason)
+            continue
+        goal = row["goal"].rstrip(".!? ")
+        lines.append(f"- {escape(goal)}. {escape(selfwork.checks_line(receipt))} In your words: {escape(takeaway)}")
+    if not lines:
+        return ""
+    return "\n".join(["<last_night_build>", "Your own build night; the checks are Dom's code, the rest your own "
+                      "unchecked notes.", *lines, "</last_night_build>"])
+
+
+async def _own_work(app: App) -> list[dict]:
+    """Dom's own finished nights, reading and building, newest first. A night spent on the owner's goals is left out:
+    it was the owner's topic, not Dom's stream (#211 decision A)."""
     return [
         row for row in await app.store.self_tasks("done", limit=50)
         if row["origin"] == "own" and row["result"] and row["finished_at"]
     ]
 
 
+async def _own_reading(app: App) -> list[dict]:
+    """Dom's own finished reading, newest first: his own nights without his build nights."""
+    return [row for row in await _own_work(app) if not selfwork.is_build(row)]
+
+
 async def _last_reading(app: App, since: datetime) -> tuple[str, set[str]]:
-    """What Dom read on his own since the last run."""
-    rows = [row for row in await _own_reading(app) if _instant(row["finished_at"]) > since]
-    return await _readings(
-        app, rows[:selfwork.MAX_TASKS], "last_night_reading", "Your own reading; unchecked web summaries.",
+    """What Dom read, and built, on his own since the last run. A build night is no reading an interest can cite, so
+    its ids are not returned."""
+    rows = [row for row in await _own_work(app) if _instant(row["finished_at"]) > since][:selfwork.MAX_TASKS]
+    reading, ids = await _readings(
+        app, [row for row in rows if not selfwork.is_build(row)], "last_night_reading",
+        "Your own reading; unchecked web summaries.",
     )
+    built = await _builds(app, [row for row in rows if selfwork.is_build(row)])
+    return "\n".join(filter(None, [reading, built])), ids
 
 
 async def _past_reading(app: App, before: datetime) -> tuple[str, set[str]]:

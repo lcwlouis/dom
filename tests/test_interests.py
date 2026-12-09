@@ -273,7 +273,7 @@ async def test_the_migration_marks_goal_tasks_from_noticings_as_the_owners(tmp_p
         "VALUES ('d', 'idea', 't', 'b', 'self_work', 'x', ?)", (f"Planned Own work task #{goal_ref}.",),
     )
     conn.close()
-    assert TARGET_VERSION == 68 and migrate_database(db) == 68
+    assert TARGET_VERSION >= 68 and migrate_database(db) == TARGET_VERSION  # 0067 ran; later ones may follow
     conn = sqlite3.connect(db, isolation_level=None)
     assert dict(conn.execute("SELECT goal, origin FROM self_tasks")) == {"own idea": "own", "goal idea": "owner"}
     with pytest.raises(sqlite3.IntegrityError):
