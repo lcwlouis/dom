@@ -1,4 +1,5 @@
-"""JSON API for saved logins (R5), desktop browser permissions & approvals history (R4), and E101 secret requests.
+"""JSON API for saved logins (R5), desktop browser permissions & approvals history (R4), E101 secret requests, and
+allowances (stage 5 safety §4.3).
 
 Every route sits behind the dashboard's auth middleware in dom/web/app.py. Every POST is in JSON_POSTS, requiring
 same-origin Origin and a JSON body. Saved login passwords and E101 secret values are strictly write-only: GET
@@ -12,6 +13,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from dom import allowances
 from dom.desktop.permissions import (
     ACTION_META,
     ACTIONS,
@@ -30,7 +32,12 @@ router = APIRouter()
 PREFIX = "/api/access"
 SECRET_PREFIX = "/api/secrets/request"
 
+# The allowance list says who Dom may invite or hand a secret to without asking: a browser must show it came from
+# this dashboard (dom/web/auth.py fetch_site_ok), like the other reads that reveal more than settings.
+GUARDED_GETS = {f"{PREFIX}/allowances"}
+
 JSON_POSTS = {
+    f"{PREFIX}/allowances/remove",
     f"{PREFIX}/logins/save",
     f"{PREFIX}/logins/delete",
     f"{PREFIX}/secrets/delete",
@@ -66,6 +73,10 @@ class DeleteLoginInput(Strict):
 
 class DeleteSecretInput(Strict):
     key: str = Field(min_length=1, max_length=128)
+
+
+class RemoveAllowanceInput(Strict):
+    id: int = ID
 
 
 class RotateKeyInput(Strict):
@@ -195,8 +206,29 @@ async def delete_owner_secret(request: Request) -> dict:
     deleted = await app.store.delete_owner_secret(body.key)
     if not deleted:
         raise HTTPException(404, "Secret not found.")
+    await app.store.pac_tx(allowances.remove_for_secret, body.key)  # a deleted secret takes its allowances with it
     await app.store.record_owner_event(f"Deleted stored secret '{body.key}'")
     return {"ok": True, "message": f"Deleted secret '{body.key}'.", **await _access_view(app)}
+
+
+@router.get(PREFIX + "/allowances")
+async def read_allowances(request: Request) -> dict:
+    app = owner_app(request)
+    return {"allowances": await app.store.pac_read(allowances.list_all)}
+
+
+@router.post(PREFIX + "/allowances/remove")
+async def remove_allowance(request: Request) -> dict:
+    """The owner takes one back; the next check fails. There is no route that adds one: cards and approvals do."""
+    app = owner_app(request)
+    body = await _input(request, RemoveAllowanceInput)
+    rows = {row["id"]: row for row in await app.store.pac_read(allowances.list_all)}
+    if body.id not in rows or not await app.store.pac_tx(allowances.remove, body.id):
+        raise HTTPException(404, "Allowance not found.")
+    row = rows[body.id]
+    what = f"{row['subject']} → {row['target']}" if row["subject"] else row["target"]
+    await app.store.record_owner_event(f"Removed allowance: {row['label']} ({what})")
+    return {"ok": True, "message": "Removed.", "allowances": await app.store.pac_read(allowances.list_all)}
 
 
 @router.post(PREFIX + "/rotate-key")

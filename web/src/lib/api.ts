@@ -846,6 +846,23 @@ export type PendingSecretRequest = {
   expires_at: string;
 };
 export type SecretRequestLookup = PendingSecretRequest & { overwrites_existing: boolean };
+/**
+ * A lasting "yes" narrower than a whole kind (stage 5 safety §4.3): GET /api/access/allowances lists them newest first
+ * (same-origin only); POST /api/access/allowances/remove { id } takes one back and answers with the list. Cards and
+ * plugin approvals make them; no route adds one.
+ */
+export type Allowance = {
+  id: number;
+  kind: "calendar_invite" | "plugin_secret" | "site_secret";
+  label: string;
+  /** A secret's name for the secret kinds; empty for an invite. */
+  subject: string;
+  /** The email address, plugin or site it covers. */
+  target: string;
+  made_via: "card" | "dashboard" | "approval";
+  created_at: string;
+};
+export type AllowancesData = { allowances: Allowance[] };
 export type AccessData = {
   key_status: { configured: boolean; key_id: string | null; previous_present: boolean; total_entries: number; error: string };
   logins: SavedLogin[];

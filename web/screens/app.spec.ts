@@ -3176,8 +3176,22 @@ test.describe("interactions under the CSP", () => {
       await expect(page.getByText(label, { exact: true }).first()).toBeVisible();
     }
     await expect(page.getByRole("list", { name: "Per-site permissions" })).toContainText("library.example.org");
+    // Allowances: one lasting yes per recipient, each with Remove.
+    const allowanceList = page.getByRole("list", { name: "Allowances" });
+    await expect(allowanceList).toContainText("Calendar invites");
+    await expect(allowanceList).toContainText("sam@example.org");
+    await expect(allowanceList).toContainText("from a card");
     const axe2 = await new AxeBuilder({ page }).analyze();
     expect(axe2.violations).toEqual([]);
+    let removed: unknown = null;
+    await page.route("**/api/access/allowances/remove", async (route) => {
+      removed = route.request().postDataJSON();
+      await route.fulfill({ json: { ok: true, message: "Removed.", allowances: [] } });
+    });
+    await allowanceList.getByRole("button", { name: /^Remove allowance: Calendar invites, sam@example\.org$/ }).click();
+    await expect(page.getByText("No allowances. Every invite and secret still asks.")).toBeVisible();
+    expect(removed).toMatchObject({ id: expect.any(Number) });
+    await page.unroute("**/api/access/allowances/remove");
 
     // History tab: newest-first audit rows.
     await page.getByRole("tab", { name: "Approvals history" }).click();

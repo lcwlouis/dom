@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 
 from dom.web import APP_INDEX, NOT_BUILT
 from dom.web.api import GUARDED_GETS as HOME_GETS, router as api_router
-from dom.web.api_access import JSON_POSTS as ACCESS_POSTS, router as access_router
+from dom.web.api_access import GUARDED_GETS as ACCESS_GETS, JSON_POSTS as ACCESS_POSTS, router as access_router
 from dom.web.api_chats import GUARDED_GETS as CHAT_GETS, JSON_POSTS as CHAT_POSTS, STICKER_PREVIEWS, STICKER_SETS, router as chats_router
 from dom.web.assistant_settings import JSON_POSTS as ASSISTANT_POSTS, router as assistant_router
 from dom.google import CALLBACK_PATH, PICKER_PATH
@@ -117,7 +117,7 @@ def create_app(dom: App, auth: Auth, *, hosts: frozenset[str] | None = None, log
             # dom/web/api_google.py). With Access configured the callback needs an Access identity like any request.
             response = await call_next(request)
         elif (
-            request.url.path in HOME_GETS | MEMORY_GETS | SEARCH_GETS | ONBOARDING_GETS | TALK_GETS | JOBS_GETS | CHAT_GETS | BETWEEN_GETS
+            request.url.path in HOME_GETS | MEMORY_GETS | SEARCH_GETS | ONBOARDING_GETS | TALK_GETS | JOBS_GETS | CHAT_GETS | BETWEEN_GETS | ACCESS_GETS
             or request.url.path == STICKER_PREVIEWS
             or request.url.path.startswith((
                 MEDIA_GET_PREFIX, TRACE_GET_PREFIX, WORLD_GET_PREFIX, FILES_GET_PREFIX, GUEST_FILES_GET_PREFIX, JOBS_GET_PREFIX,
