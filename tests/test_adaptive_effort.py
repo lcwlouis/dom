@@ -23,7 +23,7 @@ OPENROUTER = "https://openrouter.ai/api/v1"
 ANTHROPIC = "https://api.anthropic.com/v1"
 DEEPSEEK = "https://api.deepseek.com"
 OPENAI = "https://api.openai.com/v1"
-HOME = "http://192.168.1.20:8000/v1"
+HOME = "http://192.0.2.20:8000/v1"
 
 
 def listed(model="m", reasoning=True, efforts=("low", "medium", "high"), mandatory=False):  # a list read now says
@@ -289,7 +289,7 @@ async def test_every_call_of_a_turn_sends_the_same_level_through_its_own_route()
     def handler(request):
         body = json.loads(request.content)
         sent.append((request.url.host, json.dumps(body.get("reasoning")), body.get("reasoning_effort")))
-        if request.url.host == "192.168.1.20":
+        if request.url.host == "192.0.2.20":
             raise httpx.ConnectError("down", request=request)
         return httpx.Response(200, json=OK)
 
@@ -301,7 +301,7 @@ async def test_every_call_of_a_turn_sends_the_same_level_through_its_own_route()
         with turn_log.track(trace), turn_effort(effort.settle(_verdict("off"), group=False)):
             await client.complete([], [])
             await client.complete([], [], once=True)
-    assert set(sent) == {("192.168.1.20", "null", "none"), ("openrouter.ai", '{"effort": "xhigh"}', None)}
+    assert set(sent) == {("192.0.2.20", "null", "none"), ("openrouter.ai", '{"effort": "xhigh"}', None)}
     calls = [(call.level, call.effort) for call in trace.model_calls if call.status == 200]
     assert calls == [("off", "xhigh"), ("off", "xhigh")]
     assert all(call.reasoning_tokens == 20 for call in trace.model_calls if call.status == 200)
