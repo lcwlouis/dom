@@ -10,6 +10,7 @@
   import { onMount } from "svelte";
   import {
     getJSON,
+    invitesLabel,
     send,
     type AccessData,
     type Allowance,
@@ -248,6 +249,9 @@
                 <Button size="sm" variant="secondary" disabled={busy} onclick={() => post("/api/access/decide", { id: req.id, decision: "session" })}>Today + {req.session_hours ?? 3}h screenshots</Button>
               {:else if req.action !== "guest_desktop" && req.can_allow_always !== false}
                 <Button size="sm" variant="secondary" disabled={busy} onclick={() => post("/api/access/decide", { id: req.id, decision: "always" })}>Allow always</Button>
+              {/if}
+              {#if req.invitees?.length}
+                <Button size="sm" variant="secondary" disabled={busy} onclick={() => post("/api/access/decide", { id: req.id, decision: "invites" }).then(() => loadAllowances())}>{invitesLabel(req.invitees.length)}</Button>
               {/if}
               <Button size="sm" variant="destructive" disabled={busy} onclick={() => post("/api/access/decide", { id: req.id, decision: "reject" })}>Reject</Button>
             </div>

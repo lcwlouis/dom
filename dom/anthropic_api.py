@@ -45,6 +45,11 @@ STRICTEST_MIN_CACHE_TOKENS = 4096
 # Plain text runs about 4 characters to a token. A breakpoint is left off a prefix estimated under the minimum; dense
 # text (CJK) holds more tokens than that, so the estimate only ever errs toward skipping a marker that would have worked.
 CHARS_PER_TOKEN_ESTIMATE = 4
+# Models that always think: they refuse `thinking: {type: disabled}` at every effort, so a turn at off runs at their
+# lowest level. Every Fable and Mythos model, and Opus 5.5 (platform.claude.com, checked 2026-12-09).
+MANDATORY_THINKING = re.compile(r"claude-(?:fable|mythos)-|claude-opus-5-5$")
+# Models that refuse `disabled` but turn thinking off with `{type: between_tools}` (no other field, effort high or below).
+BETWEEN_TOOLS_OFF = frozenset(("claude-sonnet-5-5",))
 THINKING_BUDGETS = {
     "minimal": 1024,
     "low": 2048,
@@ -135,6 +140,17 @@ def thinking_mode(model: str) -> str:
     if not numbers:
         return "adaptive"
     return "adaptive" if (numbers[0], numbers[1] if len(numbers) > 1 else 0) >= (4, 6) else "budget"
+
+
+def mandatory_thinking(model: str) -> bool:
+    return MANDATORY_THINKING.match(canonical_model(model)) is not None
+
+
+def thinking_off(model: str) -> dict[str, str] | None:
+    """The `thinking` field that turns thinking off on an adaptive model, or None for one that can't turn it off."""
+    if mandatory_thinking(model):
+        return None
+    return {"type": "between_tools" if canonical_model(model) in BETWEEN_TOOLS_OFF else "disabled"}
 
 
 def budget_levels() -> tuple[str, ...]:
@@ -261,8 +277,9 @@ def build_request(
     definitions, which the signed thinking blocks of the history are bound to, and sets `tool_choice` to none.
 
     A reasoning effort turns thinking on: adaptively with `output_config.effort` on Claude 4.6 and later, on a token
-    budget before that (see `thinking_mode`). Without one the request names no thinking, and the model does what it
-    does by default."""
+    budget before that (see `thinking_mode`). "none" turns it off on an adaptive model, which would otherwise think at
+    its default (`thinking_off`: `disabled`, or `between_tools` on Sonnet 5.5), except one that always thinks
+    (MANDATORY_THINKING), which is sent no thinking field. Without one the request names no thinking, and the model does what it does by default."""
     system_blocks: list[dict[str, Any]] = []
     out_messages: list[dict[str, Any]] = []
     converted_tools = _convert_tools(tools)
@@ -308,7 +325,9 @@ def build_request(
     thinking: dict[str, Any] | None = None
     effort: str | None = None
     budget: int | None = None
-    if reasoning_effort and reasoning_effort != "none":
+    if reasoning_effort == "none" and thinking_mode(model) == "adaptive":
+        thinking = thinking_off(model)
+    elif reasoning_effort and reasoning_effort != "none":
         if thinking_mode(model) == "adaptive":
             effort = "low" if reasoning_effort == "minimal" else reasoning_effort
             if effort not in ADAPTIVE_EFFORTS:
@@ -323,7 +342,8 @@ def build_request(
                 budget = None
             else:
                 thinking = {"type": "enabled", "budget_tokens": budget}
-    tokens = max_tokens if max_tokens is not None else THINKING_MAX_TOKENS if thinking else DEFAULT_MAX_TOKENS
+    thinks = thinking is not None and thinking["type"] in ("adaptive", "enabled")
+    tokens = max_tokens if max_tokens is not None else THINKING_MAX_TOKENS if thinks else DEFAULT_MAX_TOKENS
     if budget is not None and tokens <= budget:
         tokens = budget + max(1024, tokens)
 

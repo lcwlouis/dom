@@ -199,6 +199,8 @@ async def delete_login(request: Request) -> dict:
 async def delete_owner_secret(request: Request) -> dict:
     app = owner_app(request)
     body = await _input(request, DeleteSecretInput)
+    # Its allowances go first, so none outlives the secret: not if a later step fails, nor when the row is already gone.
+    await app.store.pac_tx(allowances.remove_for_secret, body.key)
     try:
         await app.secrets.delete("owner_secret", body.key)
     except ValueError as exc:
@@ -206,7 +208,6 @@ async def delete_owner_secret(request: Request) -> dict:
     deleted = await app.store.delete_owner_secret(body.key)
     if not deleted:
         raise HTTPException(404, "Secret not found.")
-    await app.store.pac_tx(allowances.remove_for_secret, body.key)  # a deleted secret takes its allowances with it
     await app.store.record_owner_event(f"Deleted stored secret '{body.key}'")
     return {"ok": True, "message": f"Deleted secret '{body.key}'.", **await _access_view(app)}
 

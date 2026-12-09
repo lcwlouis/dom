@@ -59,6 +59,9 @@ class ModelCall:
     between_tokens: int | None = None
     first_byte_ms: int | None = None  # a streamed call: the wait for its first token
     deadline: str | None = None  # a streamed call that went silent: first_byte, between_chunks or overall
+    level: str | None = None  # a route set to auto: the turn's abstract level (dom.effort); None for a fixed effort
+    effort: str | None = None  # the effort sent ("none" is thinking off); None when nothing was sent
+    reasoning_tokens: int | None = None  # what the provider counts as thinking, when it splits it out
 
     def received(self, response: httpx.Response) -> None:
         self.raw = response  # not a field: the trace reads it after the turn; the Turn log row never stores it
@@ -67,7 +70,11 @@ class ModelCall:
             payload = response.json()
         except ValueError:
             return
-        self.input_tokens, self.output_tokens, self.cached_tokens = token_counts(response_usage(payload))
+        usage = response_usage(payload)
+        self.input_tokens, self.output_tokens, self.cached_tokens = token_counts(usage)
+        details = usage.get("completion_tokens_details")
+        reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
+        self.reasoning_tokens = reasoning if type(reasoning) is int and reasoning >= 0 else None
 
 
 @dataclass
@@ -259,7 +266,7 @@ def timed(what: str):
 @contextmanager
 def model_call(
     model: str, kind: str, messages: list[dict], tools: list[dict], *, fallback: bool = False, host: str = "",
-    body: dict | None = None, url: str = "", decision: bool = False,
+    body: dict | None = None, url: str = "", decision: bool = False, level: str | None = None, effort: str | None = None,
 ):
     """Record one provider attempt, even if transport fails or the attempt is cancelled. `body` is the exact request,
     which the trace keeps with the response (ModelCall.received)."""
@@ -269,7 +276,7 @@ def model_call(
         return
     request = _request_copy(body)
     if kind not in TURN_KINDS:  # traced, but not part of the Turn log row (memory, summaries, embeddings)
-        call = ModelCall(kind, model, fallback, "", "", None, None, host=host)
+        call = ModelCall(kind, model, fallback, "", "", None, None, host=host, level=level, effort=effort)
         start = monotonic()
         error: BaseException | None = None
         try:
@@ -292,7 +299,7 @@ def model_call(
         # Media and search users carry base64 attachments (up to ~13 MB): hashing them would stall the event loop.
         None if kind in ("media", "search") else prompt_hash(users),
         prompt_hash(head) if marker else None,
-        host=host,
+        host=host, level=level, effort=effort,
     )
     visit = _visit.get() if kind == "chat" else None
     if visit is not None and trace is visit[3]:

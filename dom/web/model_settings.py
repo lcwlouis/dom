@@ -37,7 +37,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from dom.config import config_write_lock
+from dom.config import AUTO_EFFORT, AUTO_EFFORT_ERROR, config_write_lock
 from dom.config import (
     ACP_NO_TOOLS_OFF,
     DEEPSEEK_EFFORT_ERROR,
@@ -72,12 +72,14 @@ from dom.config import (
     validate_config,
 )
 from dom import model_lists
-from dom.adapters import adapter_for
+from dom import effort
+from dom.adapters import Generic, adapter_for
 from dom.cross_chat import RELAY_SETTING
 from dom.doctor import _probe_hint, is_zdr_refusal
+from dom.effort import TurnEffort
 from dom.embedding import EmbeddingProvider
 from dom.jev import DEFAULT_BASE_URL as DECISIONS_BASE_URL, JevClient, JevUnavailable
-from dom.llm import ChatClient, FallbackClient, MissingProviderKey, ProviderBudgetError, openrouter_host
+from dom.llm import ChatClient, FallbackClient, MissingProviderKey, ProviderBudgetError, openrouter_host, turn_effort
 from dom.provider_budget import budget_line
 from dom.search import PROVIDER_INFO, NoResults, SearchClient, SearchOutcome, search_provider_kind
 from dom.secret_patterns import API_KEY, BEARER_TOKEN, TELEGRAM_BOT_TOKEN
@@ -173,6 +175,8 @@ class ProviderInput(ProviderEndpoint):
 
 
 def _validate_slot_for_role(role: SettingsRole, slot: ProviderInput) -> ProviderInput:
+    if slot.reasoning_effort == AUTO_EFFORT and role in ("media", "drafting", "escalation"):
+        raise ValueError(AUTO_EFFORT_ERROR)
     if role in DECISION_ROLES:
         if slot.provider is not None or slot.reasoning_effort is not None:
             raise ValueError("Triage takes a decisions endpoint, a model ID and a key variable only.")
@@ -995,6 +999,8 @@ async def test_provider(request: Request) -> TestResult:
         raise HTTPException(404, "There is no saved provider at that position.")
     provider = providers[test.index]
     result = await _probe(app, current.http, snapshot.config, provider, role=test.role)
+    if result.ok and test.role == "chat":
+        await _measure_levels(app, current.http, snapshot.config, provider)
     if result.ok and test.role in DECISION_ROLES:
         app.refresh_triage()  # a key added to .env after saving takes effect once it works
     return result
@@ -1638,6 +1644,20 @@ async def _probe_decisions(app: App, http: httpx.AsyncClient, config: Config, pr
     return TestResult(ok=False, latency_ms=round((monotonic() - start) * 1000), error=_redact(error, key))
 
 
+async def _measure_levels(app: App, http: httpx.AsyncClient, config: Config, provider: ProviderEndpoint) -> None:
+    """Learn which reasoning levels a chat model on the owner's own network takes (adaptive effort §2.2), so auto can
+    map its turns to them: its server lists model IDs only. A hosted server is never measured (the calls cost), and
+    stays unknown, so auto sends it nothing."""
+    if (provider.reasoning_effort or AUTO_EFFORT) != AUTO_EFFORT or not isinstance(adapter_for(provider.base_url), Generic):
+        return
+    if not is_local_url(provider.base_url):
+        return
+    key = config.secret(provider.api_key_env) if provider.api_key_env else None
+    levels = await effort.measure(http, provider, key)
+    if levels:
+        await model_lists.remember_probe(app.store, provider.base_url, provider.model, levels)
+
+
 async def _probe(
     app: App, http: httpx.AsyncClient, config: Config, provider: ProviderEndpoint, *, role: SettingsRole = "chat",
 ) -> TestResult:
@@ -1667,12 +1687,18 @@ async def _probe(
         _check_keys(config, [provider])
         key = config.secret(provider.api_key_env) if provider.api_key_env else None
         kind = "escalation" if role == "escalation" else "chat"
+        if role == "chat" and provider.reasoning_effort is None:  # sent as a turn on the route sends it: at auto, light
+            provider = provider.model_copy(update={"reasoning_effort": AUTO_EFFORT})
         client = ChatClient(provider, key, http, sleep=app.sleep, usage=app.dispatch.usage, kind=kind)
+        await model_lists.attach(app.store, client)
+        sends = provider.reasoning_effort
+        if sends == AUTO_EFFORT:  # tested as a turn at light, the level an unjudged turn runs at
+            sends = client.adapter.turn_effort("light", client.listed, provider.model)
         async with asyncio.timeout(TEST_TIMEOUT):
-            with model_request(kind, escalation_owner, allowed):
+            with model_request(kind, escalation_owner, allowed), turn_effort(TurnEffort("light", "default")):
                 message = await client.complete(
                     [{"role": "user", "content": "Reply with OK."}], [],
-                    once=True, max_tokens=PROBE_TOKENS if provider.reasoning_effort is None else REASONING_PROBE_TOKENS,
+                    once=True, max_tokens=PROBE_TOKENS if sends is None else REASONING_PROBE_TOKENS,
                     timeout=TEST_TIMEOUT,
                 )
         if not isinstance(message, dict):

@@ -122,6 +122,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (68, "0067_self_task_origin.sql"),
     (69, "0068_build_nights.sql"),
     (70, "0069_allowances.sql"),
+    (71, "0070_message_window_index.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 UNSEND_WINDOW = timedelta(hours=48)  # Telegram lets a bot delete its own message for this long
@@ -851,6 +852,10 @@ class Store:
     def visibility_for(self, chat_id: int | str) -> str:
         """The messages.visibility_scope value for rows recorded in this chat."""
         return VISIBILITY_OWNER_PRIVATE if self._is_owner_chat(chat_id) else f"chat:{chat_id}"
+
+    def may_read(self, chat_id: int | str, message: StoredMessage) -> bool:
+        """Whether a turn in `chat_id` may read `message`: the owner's private scopes read only in his DM."""
+        return self._is_owner_chat(chat_id) or message.visibility_scope not in _PRIVATE_SCOPES
 
     async def set_owner(self, owner_id: int) -> None:
         """Make `owner_id` the owner of this running store; their DM is approved from now on."""

@@ -74,6 +74,7 @@ OWNER_COMMANDS = [
     BotCommand(command="setup", description="What is set up and what isn't"),
     BotCommand(command="preset", description="Change Dom's persona in a chat"),
     BotCommand(command="fresh", description="Start this chat's window from now (/fresh undo to put it back)"),
+    BotCommand(command="side", description="Reply to a message with /side to start a side thread from it"),
     BotCommand(command="proposals", description="Review pending or delete settled proposals"),
     BotCommand(command="plugins", description="List, disable and delete plugins"),
     BotCommand(command="skills", description="List, retire, restore and delete skills"),

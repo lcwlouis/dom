@@ -61,6 +61,10 @@ async def test_add_list_check_and_remove(make_app):
     ("site_secret", "key", ""),
     ("everything", "", "sam@example.org"),
     ("plugin_secret", "k" * 400, "bus-times"),
+    ("calendar_invite", "", "\u212aim@example.org"),  # the Kelvin sign lower-cases to an ASCII k
+    ("calendar_invite", "", "\u0130sam@example.org"),  # dotted capital I lower-cases to two characters
+    ("calendar_invite", "", "sam@team@example.org"),
+    ("calendar_invite", "", "@" + "example.org"),  # no local part
 ])
 async def test_malformed_allowances_are_refused_and_never_match(make_app, kind, subject, target):
     store = make_app().store
@@ -85,6 +89,17 @@ async def test_deleting_a_secret_removes_its_allowances(make_app):
         assert done.status_code == 200
     left = await app.store.pac_read(allowances.list_all)
     assert sorted(r["subject"] or r["target"] for r in left) == ["sam@example.org", "weather-key"]
+
+
+async def test_deleting_a_secret_without_its_row_still_removes_its_allowances(make_app):
+    """The metadata row can be gone (an earlier half-finished delete): the allowances must not outlive it."""
+    app = make_app()
+    async with web_client(app) as client:
+        await app.store.pac_tx(allowances.add, "plugin_secret", "ghost-key", "bus-times", via="approval")
+        await app.store.pac_tx(allowances.add, "plugin_secret", "weather-key", "weather", via="approval")
+        done = await client.post("/api/access/secrets/delete", headers=HEADERS, json={"key": "ghost-key"})
+        assert done.status_code == 404
+    assert [r["subject"] for r in await app.store.pac_read(allowances.list_all)] == ["weather-key"]
 
 
 async def test_disconnecting_google_removes_the_invite_allowances(make_app):

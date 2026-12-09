@@ -34,6 +34,7 @@ class FakeBot:
         self.leave_error: Exception | None = None
         self.rich_error: Exception | None = None  # raised by send_rich_message
         self.delete_error: Exception | None = None  # raised by delete_message
+        self.topic_error: Exception | None = None  # raised by create_forum_topic
         self.member_counts: dict = {}  # chat_id -> int, or an Exception to raise
 
     async def send_chat_action(self, chat_id, action, **kw):
@@ -58,6 +59,13 @@ class FakeBot:
         self._next_id += 1
         self.calls.append(("rich", chat_id, rich_message.markdown, kw))
         return SimpleNamespace(message_id=self._next_id)
+
+    async def create_forum_topic(self, chat_id, name, **kw):
+        self._next_id += 1
+        self.calls.append(("topic", chat_id, name, kw))
+        if self.topic_error is not None:
+            raise self.topic_error
+        return SimpleNamespace(message_thread_id=self._next_id, name=name)
 
     async def delete_message(self, chat_id, message_id, **kw):
         self.calls.append(("delete", chat_id, message_id))

@@ -20,7 +20,6 @@ import pytest
 from aiogram.types import CallbackQuery, User
 
 from dom.config import WebConfig, set_dotenv
-from dom.desktop.permissions import ACTION_META
 from dom.google import (
     BASE_SCOPES, CALENDAR_API, CALLBACK_PATH, GMAIL_API, GRANT_LOG_PATHS, REVOKE_URL, SCOPE_APP_CALENDAR, SCOPE_CALENDAR, SCOPE_GMAIL_COMPOSE, SCOPE_GMAIL_READ, SCOPE_OPENID, SCOPES,
     SWITCHES, TOKEN_URL, GoogleError, GoogleIntegration, GoogleSlow,
@@ -813,11 +812,6 @@ async def test_s1_never_still_refuses_an_event_with_guests(setup):
         "action": "add", "title": "Invite", "start": "2099-03-03T15:00", "attendees": ["new@example.org"],
     }, owner_ctx(app))
     assert out.startswith("error") and "Never" in out and not app.bot.of("send", OWNER)
-
-
-@pytest.mark.parametrize("kind", ["calendar_add", "calendar_move", "calendar_delete"])
-def test_s1_the_access_page_says_an_event_with_guests_always_asks(kind):
-    assert "An event with guests always asks." in ACTION_META[kind]["description"]
 
 
 async def test_the_access_page_lists_each_google_kind_and_can_decide_a_card(setup):

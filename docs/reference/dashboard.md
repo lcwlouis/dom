@@ -52,7 +52,8 @@ goes to Telegram as a reply to that message; Dom answers in the same reply chain
 A side thread has its own short history. Dom still sees the main chat's latest lines while he answers there, and
 leaves one line on where the thread stands. That line shows under the message the thread started from, and the main
 chat's turns read it, so Dom can bring the outcome up. Nothing from a side thread reaches another chat. In a group or a
-friend's DM, a side thread reads one line a message, like its chat.
+friend's DM, a side thread reads one line a message, like its chat. Side threads started in Telegram with `/side`, and
+topics of a private chat, show here the same way ([Side threads in Telegram](commands.md#side-threads-in-telegram)).
 
 **All chats** (`/app/chats`) lists every chat, and keeps what belongs to no single chat: the vibe everywhere, chats
 Dom can no longer reach (with their history, Hide and Forget) and sticker sets.
