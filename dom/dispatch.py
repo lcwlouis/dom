@@ -278,6 +278,7 @@ class Dispatcher:
         self._bots_in_flight: set[tuple[int, int]] = set()
         self._memory_running: dict[int, asyncio.Task] = {}
         self._memory_last: dict[int, datetime] = {}  # when the chat's last pass finished
+        self._memory_asked: set[int] = set()  # chats asked for another pass while theirs runs or waits
         self._memory_slot = asyncio.Semaphore(1)  # one pass at a time across chats
         self._reactions_off: set[int] = set()  # chats where Telegram refused a reaction; not asked again
         self._group_no_answer_at: dict[int, datetime] = {}  # cooldown for group NoFinalAnswer fallback lines
@@ -529,12 +530,29 @@ class Dispatcher:
         )
 
     def request_memory_pass(self, chat_id: int) -> None:
-        """Start a background memory pass for the chat unless one is running or the last one was under
-        MEMORY_PASS_INTERVAL ago. Never waits, so it is safe to call under the turn lock."""
-        last = self._memory_last.get(chat_id)
-        if chat_id in self._memory_running or (last is not None and self.now() - last < MEMORY_PASS_INTERVAL):
+        """Ask for a background memory pass for the chat. Never waits, so it is safe to call under the turn lock.
+        A chat's passes run one at a time and at least MEMORY_PASS_INTERVAL apart, but an ask is never dropped: one
+        made while a pass runs or inside the interval runs as soon as it may, and several such asks make one pass.
+        (A /sleep minutes after a session ran out once lost its ask, so a note the owner asked for waited for the
+        next session to end.)"""
+        if chat_id in self._memory_running:
+            self._memory_asked.add(chat_id)
             return
-        self._memory_running[chat_id] = self._spawn(self._memory_pass(chat_id))
+        self._memory_running[chat_id] = self._spawn(self._memory_passes(chat_id))
+
+    async def _memory_passes(self, chat_id: int) -> None:
+        try:
+            while True:
+                if (last := self._memory_last.get(chat_id)) is not None:
+                    if (wait := (last + MEMORY_PASS_INTERVAL - self.now()).total_seconds()) > 0:
+                        await self.sleep(wait)
+                self._memory_asked.discard(chat_id)  # the pass below reads whatever those asks were for
+                await self._memory_pass(chat_id)
+                if chat_id not in self._memory_asked:
+                    return
+        finally:
+            if self._memory_running.get(chat_id) is asyncio.current_task():
+                del self._memory_running[chat_id]
 
     async def _memory_pass(self, chat_id: int) -> None:
         ran = True  # a failed attempt counts too: do not hammer a model that is down
@@ -547,11 +565,8 @@ class Dispatcher:
                     ran = await MemoryPass(self.app).run(chat_id)
         except Exception:
             log.exception("memory pass failed in chat %s", chat_id)
-        finally:
-            if self._memory_running.get(chat_id) is asyncio.current_task():
-                if ran:
-                    self._memory_last[chat_id] = self.now()
-                del self._memory_running[chat_id]
+        if ran:
+            self._memory_last[chat_id] = self.now()
 
     async def _describe_memory_media(self, chat_id: int) -> None:
         """The memory pass reads text only, so media the chat model took as it was still needs a description before the
@@ -1036,6 +1051,7 @@ class Dispatcher:
         for tasks in (self._debounces, self._stay_running, self._memory_running):
             if (pending := tasks.pop(old_chat_id, None)) is not None:
                 pending.cancel()
+        self._memory_asked.discard(old_chat_id)
         for arrival in self._arrivals.pop(old_chat_id, {}).values():
             arrival.stop_typing()
             if arrival.task is not None:
