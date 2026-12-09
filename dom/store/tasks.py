@@ -12,8 +12,10 @@ from dom.deletion import hash_matches, stamp_matches
 from dom.projects import OWN_CONTAINER
 from dom.store.store import (
     ACTIVE_BUILD,
-    _now,
     _plugin_kv,
+)
+from dom.store.store import (
+    _now_here as _now,
 )
 
 

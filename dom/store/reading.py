@@ -20,13 +20,15 @@ from dom.store.store import (
     REMOVED_REPLY,
     RenderedWindow,
     UnreadText,
-    _now,
     _read_media_json,
     _roles,
     _row_to_message,
     format_chat_window_xml,
     render_chat_window,
     style_lines,
+)
+from dom.store.store import (
+    _now_here as _now,
 )
 from dom.style import BASELINE, TURN_GAP, Line, RoomStyle, measure_room
 

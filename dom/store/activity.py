@@ -11,7 +11,9 @@ from dom import public_id as opaque
 from dom.models import PersonIdentity, Scope
 from dom.store.store import (
     _normalize_handle,
-    _now,
+)
+from dom.store.store import (
+    _now_here as _now,
 )
 
 

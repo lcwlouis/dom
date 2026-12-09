@@ -14,7 +14,9 @@ from dom.store.store import (
     _CHAT_AUTH_COLUMNS,
     _CHAT_AUTH_STATUSES,
     _PRESENCE_COLUMNS,
-    _now,
+)
+from dom.store.store import (
+    _now_here as _now,
 )
 
 

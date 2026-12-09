@@ -13,7 +13,6 @@ from dom.store.store import (
     _MESSAGE_COLUMNS,
     ERA_SUSPECT,
     PENDING_ERA,
-    _now,
     _read_media_json,
     _row_to_message,
     _topic_key,
@@ -23,6 +22,9 @@ from dom.store.store import (
     forget_old_bot_cards,
     judge_eras,
     log,
+)
+from dom.store.store import (
+    _now_here as _now,
 )
 
 

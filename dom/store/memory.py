@@ -11,9 +11,11 @@ from dom.store.store import (
     _PRIVATE_SCOPES_SQL,
     RERANK_POOL,
     _fts_phrase_query,
-    _now,
     _row_to_message,
     recency_weight,
+)
+from dom.store.store import (
+    _now_here as _now,
 )
 
 

@@ -10,7 +10,9 @@ from typing import Any
 from dom.deletion import stamp_matches
 from dom.store.store import (
     _PRIVATE_SCOPES_SQL,
-    _now,
+)
+from dom.store.store import (
+    _now_here as _now,
 )
 
 

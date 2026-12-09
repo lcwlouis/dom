@@ -358,6 +358,11 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _now_here() -> str:
+    """`_now` as the mixins call it: looked up here on every call, so patching `dom.store.store._now` reaches them."""
+    return _now()
+
+
 def _iso(at: datetime) -> str:
     return at.astimezone(timezone.utc).isoformat()
 

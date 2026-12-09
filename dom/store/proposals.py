@@ -18,7 +18,9 @@ from dom.store.store import (
     UNSEND_WINDOW,
     CrossChatFull,
     _iso,
-    _now,
+)
+from dom.store.store import (
+    _now_here as _now,
 )
 
 

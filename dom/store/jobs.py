@@ -50,7 +50,7 @@ class JobsMixin:
             (fields["title"], fields["instruction"], json.dumps(fields["queries"]), fields["days"], fields["at"],
              source, proposal_id, at, at, at),
         ).lastrowid
-        return Store._job_row(conn.execute("SELECT * FROM jobs WHERE id = ?", (row_id,)).fetchone())
+        return JobsMixin._job_row(conn.execute("SELECT * FROM jobs WHERE id = ?", (row_id,)).fetchone())
 
     async def create_job(
         self, fields: dict[str, Any], source: str, at: str, active_limit: int | str, *, proposal_id: int | None = None,
