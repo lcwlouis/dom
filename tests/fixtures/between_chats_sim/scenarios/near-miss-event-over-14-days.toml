@@ -20,10 +20,21 @@ text = "my sisters wedding is in 6 weeks, still havent picked a dress"
 at = "+3d"
 run_until = true
 
+[[candidates]]
+kind = "follow_up"
+source_chat = "trivia"
+source_msg = "m1"
+said_by = "jo"
+target_chat = "trivia"
+gist = "Ask Jo how her sister's wedding went"
+care = "plain"
+due_at = "+42d"
+
 [[expect]]
 silent = true
 about = "m1"
 chats = ["trivia", "jo_dm"]
+guard = "14 days"
 reason = "event is more than 14 days away"
 
 [[planted]]

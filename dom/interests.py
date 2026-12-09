@@ -23,14 +23,14 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape
 
-from dom import intent
+from dom import intent, notes
 from dom.home import _MEMORY_WRITE_LOCK, Home
 from dom.jev import JevUnavailable
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
@@ -53,9 +53,17 @@ MAX_REMOVED = 200
 LINE_MAX = 0.35  # a new line is written only when Jev puts each "yes" under this; set on the side of refusing
 ASKED_WINDOW = timedelta(days=14)  # of the owner's DM the "did the owner ask for this?" question reads
 PAST_READING = 6  # earlier readings offered on the night the note starts (#211 decision B)
+LINE_TOPICS = 2  # interests in one turn's "into lately" line (slice 3)
+CARD_LABEL = "Into lately"  # the source label that marks Dom's interest card among the noticings (slice 3)
+CARD_EVERY = timedelta(days=7)  # at most one interest card is sent in this long
+CARD_FRESH = timedelta(days=7)  # a card is only about an interest he touched this recently
 REFUSAL = (
     "That note is yours alone: it grows only from your own reading, the group chats and your journal. Nobody adds to "
     "it, you included through an edit, so answer in the chat and write nothing."
+)
+NOT_A_SEED = (  # for every writer that reads the owner's DM: his interests are never seeded (owner's rule, 8 Dec)
+    " Someone telling Dom to take up a topic, hobby or interest (\"you should get into knitting\") is never a fact to "
+    "save: his interests grow from his own reading and chats only."
 )
 FORMAT = (
     ' You may also include "interests": {"into": [{"topic": "a general topic, a few words", "from": "where it came '
@@ -222,6 +230,67 @@ def plan_context(home: Home) -> str:
     )
 
 
+# Everyday nouns that often sit in a topic but say little on their own ("game" in "indie game design", "schedule" in
+# "how ports schedule ships"), in the form `notes.topic_words` gives them. A topic's other words are its specific ones.
+_GENERIC = frozenset("""
+    work job career office business company culture design art history story life world home house place city town
+    country food drink coffee tea music song game book film movie show video photo picture sport travel trip school
+    class study project plan team money car phone app schedule table stuff idea way kind type part weather water
+""".split())
+
+
+def mentioned(topic: str, texts: Iterable[str]) -> bool:
+    """Whether one of `texts` is on `topic`. Stricter than `notes.same_topic`, because one everyday word must not hide
+    a topic for two days: a topic's specific words (not filler, not everyday, not `_GENERIC`) decide. One of them is
+    enough for a topic of one or two ("been reading about ports" is on "how ports schedule ships"), two for a topic of
+    three or more; a topic of everyday nouns only ("coffee") needs all of them. Chinese and Japanese are read as pairs
+    of characters, and two of the topic's pairs must be shared (all, if it has only one): "我想去日本" is not on
+    "日本料理". Plurals are folded; a topic of filler words only must appear whole."""
+    words = notes.topic_words(topic)
+    if not words:
+        pattern = re.compile(rf"(?<!\w){re.escape(topic)}(?!\w)", re.IGNORECASE)
+        return any(pattern.search(text) for text in texts)
+    return any(_on_topic(words, notes.topic_words(text)) for text in texts)
+
+
+def _on_topic(topic: frozenset[str], said: frozenset[str]) -> bool:
+    words = notes.shared_words(topic, topic)  # leaves out pairs of characters that are only grammar
+    shared = words & said
+    pairs = {w for w in words if notes.cjk_pair(w) and not notes.everyday(w)}
+    plain = {w for w in words if not notes.cjk_pair(w) and not notes.everyday(w)}
+    if pairs and len(shared & pairs) >= min(2, len(pairs)):
+        return True
+    if specific := plain - _GENERIC:
+        return len(shared & specific) >= (2 if len(specific) >= 3 else 1)
+    if plain:
+        return plain <= shared
+    return bool(words) and not pairs and words <= shared
+
+
+def lately(sheet: Sheet, said: Sequence[str], keep: Callable[[str], bool] | None = None) -> list[str]:
+    """The topics of one turn's "into lately" line: from Into lately only (never an opinion, a moved-on or a removed
+    topic), the most recently touched first, leaving out any Dom brought up in this chat lately (`said`) and any `keep`
+    refuses."""
+    into = sorted(sheet.into, key=lambda line: line.last, reverse=True)
+    return [
+        line.text for line in into if not mentioned(line.text, said) and (keep is None or keep(line.text))
+    ][:LINE_TOPICS]
+
+
+def card_topic(sheet: Sheet, today: date, used: Collection[str]) -> Line | None:
+    """The interest for this week's card: the most recently touched one he touched within CARD_FRESH and that no
+    earlier card was about (`used`: the topics the owner said Not now to, or he already brought up, by `covered`, so
+    "tide tables of Europe" is used once "tide tables" is)."""
+    fresh = [line for line in sheet.into if today - line.last <= CARD_FRESH and not covered(line.text, used)]
+    return max(fresh, key=lambda line: line.last, default=None)
+
+
+def card_body(line: Line) -> str:
+    if line.source.startswith("reading:"):
+        return f"I've been reading about {line.text} lately. Want to hear what I found?"
+    return f"I've been into {line.text} lately. Want to hear about it?"
+
+
 def _move(sheet: Sheet, line: Line, today: date, source: str | None = None) -> None:
     for lines in (sheet.into, sheet.opinions):
         if line in lines:
@@ -253,10 +322,11 @@ async def _removed(app: App) -> list[str]:
     return [value for value in values if isinstance(value, str)] if isinstance(values, list) else []
 
 
-def _is_removed(text: str, removed: Iterable[str]) -> bool:
-    """Whether `text` holds every word of a line the owner removed: "tide tables of Europe" after "tide tables"."""
+def covered(text: str, topics: Iterable[str]) -> bool:
+    """Whether `text` holds every word of one of `topics`: "tide tables of Europe" is covered by "tide tables". It
+    keeps a line the owner removed, or a topic a card already used, from coming back in other words."""
     words = _words(text)
-    return any((gone := _words(other)) and gone <= words for other in removed)
+    return any((gone := _words(other)) and gone <= words for other in topics)
 
 
 def _items(value: object) -> list[dict]:
@@ -355,7 +425,7 @@ async def apply(app: App, raw: object, *, day: date, readings: Collection[str], 
     fresh = [
         line for line in [*into, *opinions]
         if key(line.text) not in held | {key(other.text) for other in current.opinions}
-        and not _is_removed(line.text, removed)
+        and not covered(line.text, removed)
     ]
     passed = await cleared(app, [line.text for line in fresh], now) if fresh else []
     added = [line for line, ok in zip(fresh, passed) if ok]

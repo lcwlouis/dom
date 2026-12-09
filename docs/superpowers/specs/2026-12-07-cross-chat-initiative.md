@@ -178,8 +178,8 @@ All in code, checked by the worker before any message Dom starts. A blocked item
   from a person in the last 30 days, once it has 20 messages of history, so a friend who is only around in the
   evening is not written to at breakfast.
 - **A natural moment.** A follow-up due in a chat Dom is already answering is offered in that turn's block and
-  woven into his reply; it counts as done only when the reply mentions it, the check casual reminders use
-  (migration 0051). Otherwise it waits for the opener quiet period (45 minutes in a DM, 3 hours in a group) and
+  woven into his reply; once that reply goes out it counts as done, asked in any words or let go (a word-overlap
+  check missed rewordings and asked twice). Otherwise it waits for the opener quiet period (45 minutes in a DM, 3 hours in a group) and
   no unread messages.
 - **Pings to the owner** keep today's limits: 1 per group per 15 minutes, 1 per asker per hour, 6 an hour in all,
   and none while the owner has just posted in that group. Two more: pings that arrive within 2 minutes are sent as

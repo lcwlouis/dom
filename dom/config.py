@@ -210,7 +210,11 @@ class OpenersConfig(BaseModel):
     enabled: bool = Field(False, description="Allow Dom to start conversations in the owner's DM.")
     groups: bool = Field(False, description="Allow Dom to start conversations in approved groups.")
     friends: bool = Field(False, description="Allow Dom to start conversations in approved friends' DMs.")
-    max_per_day: int = Field(2, ge=0, description="Maximum number of openers per chat per day in the configured timezone.")
+    max_per_day: int = Field(2, ge=0, description=(
+        "Maximum number of openers per chat per day in the configured timezone. Outside your DM, openers also share "
+        "`between_chats.daily_budget` with follow-ups: once the day's budget is spent, no chat gets another, whatever "
+        "this says."
+    ))
 
 
 PLAN_TIME = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
@@ -1319,14 +1323,19 @@ class BetweenChatsConfig(BaseModel):
         "alert when you are mentioned by your handle or replied to. shadow: the same alert, and Dom only logs what he "
         "would have done on the Between chats page. on: Dom does it.",
     )
-    follow_ups: Literal["off", "shadow"] = Field(
+    follow_ups: Literal["off", "shadow", "on"] = Field(
         "shadow", description="Dom checks back on something a person told him, at a sensible time, in the chat where "
         "they said it (\"so how did the interview go?\"). off: never. shadow: Dom notices what he would check back on and "
-        "when, decides whether he would, and only logs it on the Between chats page as \"would have\"; he sends nothing.",
+        "when, decides whether he would, and only logs it on the Between chats page as \"would have\"; he sends nothing. "
+        "on: he asks, in his own words, in a reply to that person when he is already talking there or as a message of "
+        "his own at a quiet moment. On applies in every approved chat, whatever the openers' group and friend switches "
+        "say; each chat's own switch, Dom may check back here (chat info), turns it off there. Switching back to shadow "
+        "or off settles anything he was about to ask as not sent.",
     )
     daily_budget: int = Field(
-        4, ge=0, le=20, description="At most this many messages a day that Dom starts on his own outside your DM (one per "
-        "chat, and one follow-up per person every 3 days). An opener in a chat counts toward its one.",
+        4, ge=0, le=20, description="At most this many messages a day that Dom starts on his own outside your DM, "
+        "openers and follow-ups together (one per chat, and one follow-up per person every 3 days). An opener in a "
+        "chat counts toward its one.",
     )
     quiet_hours: str = Field(
         "22:00-08:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$",

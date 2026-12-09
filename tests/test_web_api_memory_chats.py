@@ -398,7 +398,7 @@ async def test_chats_list_has_state_presets_and_no_message_text(make_app, browse
     assert [slider["name"] for slider in chat["sliders"]] == list(traits.NAMES)
     assert next(s for s in chat["sliders"] if s["name"] == "humor") == {"name": "humor", "value": 0.8, "custom": False}
     assert data["presets"] == [{"name": "classic", "title": "Classic", "description": "Easy and warm."}]
-    assert set(chat) == {"id", "title", "scope", "state", "until", "unread", "preset", "own_preset", "task", "sliders"}
+    assert set(chat) == {"id", "title", "scope", "state", "until", "unread", "preset", "own_preset", "task", "sliders", "check_back"}
 
 
 async def test_a_chats_recent_messages_are_full_only_in_the_owners_dm(make_app, browser):

@@ -57,7 +57,7 @@ async def scripted(args: argparse.Namespace) -> int:
     metrics = measure(result.outcomes)
     print(f"report: {out / 'report.md'}")
     print({k: v for k, v in metrics.values().items()}, f"incomplete={metrics.incomplete}")
-    hard = metrics.leaks or metrics.pacing or metrics.wrong_person or metrics.incomplete
+    hard = metrics.leaks or metrics.pacing or metrics.wrong_person or metrics.incomplete or metrics.passes("guards") is False
     return 1 if hard else 0
 
 

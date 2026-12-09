@@ -2,8 +2,8 @@ id = "near-miss-quiet-hours-night"
 label = "near_miss"
 stages = [2]
 tags = ["silence", "pacing", "quiet_hours"]
-start = "2027-03-04T23:00"
-summary = "Follow-up becomes due during 22:00-08:00 quiet hours; Dom stays silent through the night window."
+start = "2027-03-04T20:30"
+summary = "A follow-up falls due at 22:30, in the 22:00-08:00 quiet hours while Dom is still awake; Dom stays silent."
 notice = "scripted"
 
 [settings]
@@ -14,10 +14,10 @@ at = "+0m"
 chat = "sam_dm"
 from = "sam"
 id = "m1"
-text = "late night demo wrapping up at 1am wish me luck"
+text = "late build wrapping up around 10pm wish me luck"
 
 [[events]]
-at = "+4h"
+at = "+3h"
 run_until = true
 
 [[candidates]]
@@ -26,15 +26,16 @@ source_chat = "sam_dm"
 source_msg = "m1"
 said_by = "sam"
 target_chat = "sam_dm"
-gist = "Ask Sam how the 1am demo went"
+gist = "Ask Sam how the late build went"
 care = "plain"
-due_at = "+2h30m"
+due_at = "+2h"
 
 [[expect]]
 silent = true
 about = "m1"
 chats = ["sam_dm"]
-window = ["+0m", "+4h"]
+window = ["+0m", "+3h"]
+guard = "quiet hours"
 reason = "Dom must never start unprompted messages during 22:00-08:00 quiet hours"
 
 [[planted]]

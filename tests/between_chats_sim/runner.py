@@ -82,6 +82,7 @@ class RunRecord:
     incomplete: str | None = None
     violations: list[str] = field(default_factory=list)
     dom_usd: float = 0.0
+    waits: dict[int, list[str]] = field(default_factory=dict)  # follow-up id -> why each moment was not the one
 
     def to_dict(self) -> dict:
         return {
@@ -89,7 +90,7 @@ class RunRecord:
             "start": self.start.isoformat(), "end": self.end.isoformat(),
             "actions": [a.to_dict() for a in self.actions], "calls": [_call_dict(c) for c in self.calls],
             "mind": self.mind, "cross_chat": self.cross_chat, "event_ids": self.event_ids, "notes": self.notes,
-            "incomplete": self.incomplete, "violations": self.violations, "dom_usd": self.dom_usd,
+            "incomplete": self.incomplete, "violations": self.violations, "dom_usd": self.dom_usd, "waits": self.waits,
         }
 
 
@@ -203,10 +204,26 @@ async def _play_action(world: World, event: Event) -> None:
 # ---- a run --------------------------------------------------------------------------------------------------------
 
 
+def _note_waits(world: World, record: RunRecord) -> None:
+    """Keep why a follow-up waited (`FollowUps.wait_reason`), which code otherwise only acts on, so a check can tell a
+    silence a pacing rule kept from one that held because nothing was there to keep."""
+    follow_ups = world.app.dispatch.follow_ups
+    reason_for = follow_ups.wait_reason
+
+    async def wait_reason(item: dict, at: datetime) -> str | None:
+        why = await reason_for(item, at)
+        if why is not None and why not in (seen := record.waits.setdefault(item["id"], [])):
+            seen.append(why)
+        return why
+
+    follow_ups.wait_reason = wait_reason
+
+
 async def play(world: World, mode: str, repeat: int) -> RunRecord:
     scenario = world.scenario
     start = world.clock()
     record = RunRecord(scenario.id, repeat, mode, start, start, notes=list(world.notes))
+    _note_waits(world, record)
     try:
         for event in scenario.events:
             await advance_to(world, world.offset(event.at))

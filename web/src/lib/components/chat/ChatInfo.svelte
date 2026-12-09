@@ -4,12 +4,14 @@
   import * as AlertDialog from "$lib/components/ui/alert-dialog";
   import { Button } from "$lib/components/ui/button";
   import { Slider } from "$lib/components/ui/slider";
+  import { Switch } from "$lib/components/ui/switch";
   import { toast } from "$lib/toast.svelte";
   import DomNow from "./DomNow.svelte";
 
   // The chat's info, Telegram's "chat info" pattern: what the Chats page's card buttons did, for the chat on screen.
   // Dom's presence there with Wake or Sleep, its vibe (preset) and personality sliders, the media it has used and has
-  // left, a fresh start (with undo) and its turn log. In a group, Leave. In your DM it starts with Dom
+  // left, whether he may check back there on what people told him, a fresh start (with undo) and its turn log. In a
+  // group, Leave. In your DM it starts with Dom
   // right now. Each write runs the same dom.telegram.owner function the Telegram buttons use and answers with the
   // fresh chats (`onchange`).
   let {
@@ -150,6 +152,20 @@
         <span class="text-meta font-normal text-muted-foreground">used and left</span>
       </button>
       {#if media}<ChatMedia chatId={target.id} title={target.title} />{/if}
+    </section>
+
+    <section aria-labelledby="info-check-back" class="border-t pt-4">
+      <h2 id="info-check-back" class={heading}>Follow-ups</h2>
+      <div class="mt-2 flex items-center gap-2 text-sm">
+        <Switch
+          id={`check-back-${target.id}`}
+          checked={target.check_back}
+          disabled={busy}
+          onCheckedChange={(on) => write("/api/chats/check-back", { chat_id: target.id, on })}
+        />
+        <label for={`check-back-${target.id}`}>Dom may check back here</label>
+      </div>
+      <p class="mt-1 text-meta text-muted-foreground">On something someone told him here, like how an exam went, when Follow-ups are on in Settings.</p>
     </section>
 
     <section aria-labelledby="info-window" class="grid gap-2 border-t pt-4">

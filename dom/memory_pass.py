@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 from dom import notes, turn_log, word_diff
 from dom.agent import malformed_shape, unfence
 from dom.capabilities import NO_CAPABILITY_NOTES, states_own_capability
+from dom.interests import NOT_A_SEED
 from dom.memory import service as memory_service, writer as memory_writer
 from dom.home import PrivateAccessError, limit_for
 from dom.models import Scope, StoredMessage
@@ -58,6 +59,7 @@ SYSTEM_PROMPT = (
     'never a fact about anyone else, even when he words it as one. Take facts about a person from what people wrote; '
     'a fact Dom states about someone counts once that person confirms it. '
     + NO_CAPABILITY_NOTES
+    + NOT_A_SEED
 )
 GROUP_RULES = (
     "This is a group, so decide where each fact goes by who may later hear it. A person's notes (people/<id>.md) hold "

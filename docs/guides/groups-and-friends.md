@@ -62,10 +62,18 @@ with **Remove**, and each chat has a switch, **Things said here may be passed on
 as the fixed line and are never put in Dom's words.
 
 **Follow-ups** (in the same settings) let Dom check back on something someone told him, like a friend would: "how did
-the half-marathon go?". For now they run in **Shadow** only: Dom notes what he would check back on and when, and
-**Today → Between chats** shows it; he sends nothing. He checks back only in the chat where it was said, never on
-something sensitive said in a group, and never more than 4 started messages a day outside your DM. "Stop checking in
-on Sam" in your DM makes a rule, like the ones for pings.
+the half-marathon go?". In **Shadow** (the default) Dom notes what he would check back on and when, and **Today →
+Between chats** shows it; he sends nothing. **On**, he asks in his own words: in his reply when he is answering that
+very person there, or otherwise as a reply to their message at a quiet moment. Before he asks, Jev looks again at
+anything said since he decided. One that falls more than 6 hours behind while Dom was down or Jev could not answer
+is skipped; one only waiting for a quiet moment (your quiet hours, a busy chat, the day's budget) waits until it
+expires, 48 hours after it was due. He checks back only in the chat where it was said, never on something
+sensitive said in a group, once per person every 3 days, and never beyond the day's budget of
+4 messages he starts outside your DM, which openers to groups and friends share. On applies in every approved chat,
+whatever the openers' **Groups** and **Friends** switches say; to keep him from checking back in one chat, turn off
+**Dom may check back here** in that chat's info. "Stop checking in on Sam" in your DM makes a rule, like the ones for
+pings; for checking back only "never" is kept. Switching follow-ups back to **Shadow** or **Off**, or two failed daily
+checks of the classifier, settles anything he was about to ask as not sent.
 
 ## Relays
 

@@ -281,6 +281,11 @@ class CrossChat:
         about = args.get("about") or "pings"
         if about not in RULE_KINDS:
             raise ValueError("Say pings, follow_ups or everything.")
+        if about == "follow_ups" and effect != "never":  # follow-ups heed only never: nothing to ask him, nothing freer
+            raise ValueError(
+                "Not saved: for checking back, only never is kept (Dom checks back only in the chat where it was said, "
+                "and the owner can switch it off there). Save never, or nothing."
+            )
         chat, person = args.get("chat"), args.get("person")
         if chat and person:
             raise ValueError("A rule is about one chat or one person, not both. Save two rules.")
@@ -298,7 +303,10 @@ class CrossChat:
             self.now(), effect=effect, kind=RULE_KINDS[about], description=description, **fields,
         )
         [rule] = [rule for rule in await self.store.mind_rules() if rule["id"] == rule_id]
-        return f"Saved rule #{rule_id}: {describe_rule(rule, await self._rule_names(rule))}"
+        saved = f"Saved rule #{rule_id}: {describe_rule(rule, await self._rule_names(rule))}"
+        if about == "everything" and effect != "never":
+            saved += " It changes nothing about checking back, which only a never rule stops."
+        return saved
 
     async def _rule_names(self, rule: dict) -> dict:
         labels = await self.store.person_labels(rule["person_id"]) if rule["person_id"] is not None else []

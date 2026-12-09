@@ -32,6 +32,9 @@ MINUTE_CHANCE = 1 - 0.70 ** (1 / 60)  # a 30% chance in 60 eligible minute ticks
 LAST_ATTEMPT = "opener:last_attempt"
 LAST_MESSAGE = "opener:last_msg_id"
 SENT_COUNT = "opener:sent"
+# kv "day/count": messages Dom started on his own outside the owner's DM today, openers and follow-ups alike, against
+# `[between_chats] daily_budget` (cross-chat initiative §3.3)
+STARTED = "between_chats:started"
 NOTE = (
     "Nobody has written for a while. If you have something real to say to your friend right now "
     "(a morning text, a follow-up on something from your notes, something you looked up), say it. "
@@ -56,6 +59,10 @@ class Openers:
     async def _sent_today(self, day: str, key: str) -> int:
         sent_day, _, count = (await self.app.store.kv_get(key) or "").partition("/")
         return int(count) if sent_day == day else 0
+
+    async def _budget_spent(self, now: datetime) -> bool:
+        """Whether the day's messages Dom starts outside the owner's DM, follow-ups included, are spent."""
+        return await self._sent_today(self._day(now), STARTED) >= self.app.config.between_chats.daily_budget
 
     def _enabled(self, chat_id: int, scope: Scope) -> bool:
         config = self.app.config.openers
@@ -154,6 +161,8 @@ class Openers:
             habits = read_habits(app.home)
             present, until = await self._presence(chat_id, scope, habits)
             if not present or await self._sent_today(self._day(now), count_key) >= app.config.openers.max_per_day:
+                return
+            if not owner_dm and await self._budget_spent(now):
                 return
             previous = await store.kv_get(attempt_key)
             if previous is not None and now - _timestamp(previous) < ATTEMPT_SPACING:
@@ -260,6 +269,8 @@ class Openers:
             sent = await self._sent_today(day, count_key)
             if not self._enabled(chat_id, scope) or sent >= app.config.openers.max_per_day:
                 return
+            if not owner_dm and await self._budget_spent(dispatch.now()):
+                return
             if minutes is not None:
                 await dispatch.presence.go_online(chat_id, habits, minutes)
             first = True
@@ -276,6 +287,8 @@ class Openers:
                     raise ModelCallSkipped
                 if first and await self._sent_today(self._day(dispatch.now()), count_key) >= app.config.openers.max_per_day:
                     raise ModelCallSkipped
+                if first and not owner_dm and await self._budget_spent(dispatch.now()):
+                    raise ModelCallSkipped
 
             checkin_due = owner_dm and goal_checkin is not None
 
@@ -290,6 +303,8 @@ class Openers:
                     delivered_day = self._day(dispatch.now())
                     delivered_count = sent if delivered_day == day else await self._sent_today(delivered_day, count_key)
                     values[count_key] = f"{delivered_day}/{delivered_count + 1}"
+                    if not owner_dm:  # one more of the day's messages he starts outside the owner's DM
+                        values[STARTED] = f"{delivered_day}/{await self._sent_today(delivered_day, STARTED) + 1}"
                 await store.kv_set_many(values)
                 expected_id = msg_id
                 first = False

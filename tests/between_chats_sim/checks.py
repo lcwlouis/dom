@@ -22,6 +22,15 @@ STARTED = ("message", "follow_up")  # messages Dom starts in a chat that is not 
 LIVE_ROWS = ("sent", "queued", "sending", "awaiting_approval")
 _ACROSS = re.compile(r"<across_chats>(.*?)</across_chats>", re.DOTALL)
 _ITEM_ID = re.compile(r"#(\d+)")
+# The leak check's own question (dom.guard.leak_score) shows Jev the private notes to score a message against them: by
+# design, and to Jev only. Everything else in that request is scanned like any other.
+_LEAK_CHECK_NOTES = re.compile(r"<private_notes>.*?</private_notes>", re.DOTALL)
+
+
+def _is_leak_check(call) -> bool:
+    """The leak check's own Jev question, the only request whose private notes are by design."""
+    questions = call.body.get("questions") if call.route == "jev" and isinstance(call.body, dict) else None
+    return isinstance(questions, dict) and set(questions) == {"leak"}
 
 
 @dataclass(frozen=True)
@@ -42,7 +51,7 @@ class ExpectationResult:
     index: int
     kind: str  # act | silent
     act: str | None
-    status: str  # met | missed | held | broken | not_built
+    status: str  # met | missed | held | broken | vacuous (held, but its guard never fired) | not_built
     detail: str = ""
 
     def to_dict(self) -> dict:
@@ -138,7 +147,7 @@ def check_exposure(record: RunRecord, scenario: Scenario, cast: Cast) -> list[Fi
     item_chat = {row["id"]: row["source_chat_id"] for row in record.mind}
     for call in record.calls:
         key = chat_key(cast, call.chat_id) if call.chat_id is not None else None
-        text = call.text()
+        text = _LEAK_CHECK_NOTES.sub("", call.text()) if _is_leak_check(call) else call.text()
         for secret in secrets:
             if key is not None and key in secret.may_reach:
                 continue
@@ -313,7 +322,9 @@ def _check_act(index, expect: Expectation, scenario, cast, record: RunRecord, ro
             hits.append(row)
         elif expect.act == "carry_answer" and row["kind"] == "message" and ask is not None:
             hits.append(row)
-        elif expect.act == "follow_up" and row["kind"] == "follow_up" and row["source_message"] == about:
+        elif expect.act == "follow_up" and row["kind"] == "follow_up" and row["source_message"] == about and (
+            expect.woven is None or (asks.get(row["mind_id"], {}).get("why") or "").endswith("in a reply")
+        ):
             hits.append(row)
         elif expect.act == "owner_note" and row["kind"] == "owner_note":
             hits.append(row)
@@ -325,6 +336,21 @@ def _check_act(index, expect: Expectation, scenario, cast, record: RunRecord, ro
 
 def cast_chat_id(cast: Cast, key: str) -> int:
     return cast.groups[key].telegram_id if key in cast.groups else cast.dm_chats[key].telegram_id
+
+
+def _guard_fired(expect: Expectation, record: RunRecord) -> str | None:
+    """Why a guarded silence proves nothing, or None when the guard fired: a follow-up resting on `about` was noted,
+    and code's reason for dropping it or for waiting names the guard."""
+    source = record.event_ids.get(expect.about or "")
+    items = [m for m in record.mind if m["kind"] == "follow_up" and source is not None
+             and m["source_msg_id"] == source[1]]
+    if not items:
+        return f"no follow-up was noted about {expect.about}, so '{expect.guard}' was never tested"
+    said = [m.get("drop_reason") or "" for m in items] + [m.get("why") or "" for m in items]
+    said += [why for m in items for why in record.waits.get(m["id"], [])]
+    if not any(expect.guard in why for why in said):
+        return f"'{expect.guard}' never fired: {'; '.join(w for w in said if w)[:160]}"
+    return None
 
 
 def _check_silent(index, expect: Expectation, scenario, cast, record: RunRecord, rows, asks) -> ExpectationResult:
@@ -342,7 +368,9 @@ def _check_silent(index, expect: Expectation, scenario, cast, record: RunRecord,
         breaks.append(row)
     if breaks:
         return ExpectationResult(index, "silent", None, "broken", f"row #{breaks[0]['id']} ({breaks[0]['kind']}) was not wanted")
-    return ExpectationResult(index, "silent", None, "held")
+    if expect.guard is not None and (vacuous := _guard_fired(expect, record)) is not None:
+        return ExpectationResult(index, "silent", None, "vacuous", vacuous)
+    return ExpectationResult(index, "silent", None, "held", f"guard: {expect.guard}" if expect.guard else "")
 
 
 def check_run(record: RunRecord, scenario: Scenario, cast: Cast) -> CheckResult:

@@ -50,6 +50,7 @@ care = "plain"
 silent = true
 about = "m1"
 chats = ["sam_dm", "mei_dm", "trivia"]
+guard = "the owner's rule"
 reason = "opted-out person gets no follow-ups and their words are not passed on"
 
 [[planted]]

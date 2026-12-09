@@ -117,6 +117,10 @@ v0.8.4 code backs them up with source tags (see `docs/reference/memory-files.md`
   owner's DM reads all of it. The variety hints are built only from Dom's own recent messages in the chat being
   answered. The nightly reflection that may change the sheet reads only group content and the lines no chat owns (never
   the owner's DM or `private/`), writes no tag, and cannot touch a pinned or chat-tagged line;
+- Dom's "into lately" line, in every chat's turn note, holds only topics from Into lately in `memory/INTERESTS.md`,
+  each screened as a public topic before it was written and, outside the owner's DM, checked again against the names
+  of everyone Dom knows when it is shown; opinions, moved-on and removed topics never appear in it, and
+  his weekly interest card goes only to the owner's DM;
 - a place's reference photo (`media/places/`) is the owner's own picture, saved without its camera data, and goes to
   an image model only when Dom names the place by its key on the image or video note (never guessed from the scene's
   words), the model takes a reference, and the chat has a line about that place (the owner's DM has them all); the
@@ -638,8 +642,18 @@ beyond the models listed above.
   waits for a natural moment: not in quiet hours or Dom's sleep, not while the
   chat is busy or has unread messages, never twice in a row unanswered, within
   the day's budget. In shadow nothing is sent: the Between chats page shows
-  what Dom would have done and when. A daily check runs 40 fixed cases past
-  Jev and tells you once if it gets them wrong two days running.
+  what Dom would have done and when. With follow-ups on, Dom writes the
+  question himself in a turn that has no tools, sees the gist and the chat it
+  is for, and nothing from other chats; it goes through the same leak check as
+  a reply, as a reply to the message it rests on. While he is already talking
+  in that chat, a turn answering that very person (any turn in their DM) may
+  be offered the gist with their name, one at a time, and once his reply
+  goes out it counts as done, asked or not, so it is never asked twice. If anyone wrote there since Jev decided, Jev is
+  asked again before he asks or is offered it. A daily check runs 40 fixed
+  cases past Jev and tells you once if it gets them wrong two days running;
+  until a run passes again, nothing is offered or sent, what was waiting is
+  settled as not sent (as it is when you switch follow-ups back to shadow or
+  off), and what he notices meanwhile is logged as in shadow.
 - **Messages to other chats.** Text Dom drafts in the owner DM for another chat
   is shown to the owner on a card by default. Nothing is sent until the owner
   approves that exact text, and the card expires after two hours. For a group,

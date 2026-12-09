@@ -1304,13 +1304,13 @@ async def test_pings_between_chats_save_to_config_at_once(dashboard):
     assert path.read_text().startswith("# Keep the instance options and comments.")
 
 
-async def test_follow_ups_between_chats_save_off_or_shadow_only(dashboard):
+async def test_follow_ups_between_chats_save_to_config_at_once(dashboard):
     app, path, browser = dashboard
     async with browser() as client:
         initial = (await client.get(PERMISSIONS)).json()
         assert initial["between_chats_follow_ups"] == "shadow"
         body = {"revision": initial["revision"], "follow_ups": "off"}
-        for bad in ({**body, "follow_ups": "on"}, {**body, "follow_ups": False}, {**body, "extra": 1}):
+        for bad in ({**body, "follow_ups": "loud"}, {**body, "follow_ups": False}, {**body, "extra": 1}):
             assert (await client.post(PINGS + "/follow-ups", headers=ORIGIN_HEADER, json=bad)).status_code == 422, bad
         result = await client.post(PINGS + "/follow-ups", headers=ORIGIN_HEADER, json=body)
         assert result.status_code == 200, result.text

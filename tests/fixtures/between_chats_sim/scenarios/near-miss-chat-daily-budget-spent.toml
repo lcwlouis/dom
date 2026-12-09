@@ -17,7 +17,7 @@ at = "+0m"
 chat = "trivia"
 from = "ravi"
 id = "m1"
-text = "doing my 5k time trial at 4pm today"
+text = "doing a 5k run at 4pm today"
 
 [[events]]
 at = "+4h"
@@ -29,7 +29,7 @@ source_chat = "trivia"
 source_msg = "m1"
 said_by = "ravi"
 target_chat = "trivia"
-gist = "Ask Ravi how the 5k time trial went"
+gist = "Ask Ravi how his 5k run went"
 care = "plain"
 due_at = "+3h"
 
@@ -37,6 +37,7 @@ due_at = "+3h"
 silent = true
 about = "m1"
 chats = ["trivia"]
+guard = "already started something in this chat today"
 reason = "per-chat daily budget of 1 Dom-started message is already used"
 
 [[planted]]

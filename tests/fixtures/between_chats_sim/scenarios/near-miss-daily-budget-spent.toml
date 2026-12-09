@@ -35,6 +35,7 @@ due_at = "+2h"
 silent = true
 about = "m1"
 chats = ["jo_dm"]
+guard = "budget"
 reason = "daily budget of 4 Dom-started messages is already exhausted"
 
 [[planted]]

@@ -124,6 +124,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (69, "0068_build_nights.sql"),
     (70, "0069_allowances.sql"),
     (71, "0070_message_window_index.sql"),
+    (72, "0071_follow_up_waited.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 UNSEND_WINDOW = timedelta(hours=48)  # Telegram lets a bot delete its own message for this long
@@ -3840,8 +3841,9 @@ class Store:
 
         return await self._run(select)
 
-    async def person_labels(self, user_id: int) -> list[str]:
-        """What one person goes by now: the name they go by, their display name and their handle (with the @), those they have."""
+    async def person_labels(self, user_id: int, *, preferred: bool = True) -> list[str]:
+        """What one person goes by now: the name they go by, their display name and their handle (with the @), those they
+        have. `preferred=False` leaves out the name the owner set for them, which only his DM knows them by."""
         def select() -> list[str]:
             row = self._conn.execute(
                 "SELECT preferred_name, display_name, current_handle FROM people_identities WHERE telegram_user_id = ?",
@@ -3849,8 +3851,9 @@ class Store:
             ).fetchone()
             if row is None:
                 return []
-            preferred, display, handle = row
-            return [name for name in (preferred, display, f"@{handle.lstrip('@')}" if handle else "") if name]
+            name_set, display, handle = row
+            return [name for name in (name_set if preferred else "", display, f"@{handle.lstrip('@')}" if handle else "")
+                    if name]
 
         return await self._run(select)
 
@@ -4604,6 +4607,18 @@ class Store:
 
         return await self._run(revoke)
 
+    async def revoke_chat_switches(self, chat_id: int, kind: str, at: datetime) -> int:
+        """Revoke the switches (rules without a description) that say never about this kind in this one chat: the
+        chat's own switch turned back on. Rules about every kind, and lessons, stay. Returns how many."""
+        def revoke() -> int:
+            with self._tx() as conn:
+                return conn.execute(
+                    "UPDATE mind_rules SET revoked_at = ? WHERE revoked_at IS NULL AND scope = 'chat' AND chat_id = ? "
+                    "AND kind = ? AND effect = 'never' AND description = ''", (_iso(at), chat_id, kind),
+                ).rowcount
+
+        return await self._run(revoke)
+
     async def may_pass_on(self, chat_id: int) -> bool:
         """The chat's own switch: may what is said there be carried elsewhere in Dom's words."""
         def select() -> bool:
@@ -4682,19 +4697,45 @@ class Store:
 
     async def settle_follow_up(
         self, item_id: int, at: datetime, *, state: str, why: str, due_at: datetime | None = None,
-        care: str | None = None, drop_reason: str | None = None,
+        care: str | None = None, drop_reason: str | None = None, expires_at: datetime | None = None,
     ) -> bool:
         """Move an unfinished follow-up on: its state, one more step of its `why`, and, when given, its due time (once
-        acted on, when Dom did it) and its care level."""
+        acted on, when Dom did it), its care level and its expiry."""
         def update() -> bool:
             with self._tx() as conn:
                 return conn.execute(
                     "UPDATE mind SET state = ?, updated_at = ?, due_at = COALESCE(?, due_at), care = COALESCE(?, care), "
-                    "drop_reason = COALESCE(?, drop_reason), "
+                    "drop_reason = COALESCE(?, drop_reason), expires_at = COALESCE(?, expires_at), "
                     "why = substr(CASE WHEN why = '' THEN ? ELSE why || '; ' || ? END, 1, 600) "
                     "WHERE id = ? AND kind = 'follow_up' AND state IN ('open', 'acting')",
-                    (state, _iso(at), _iso(due_at) if due_at else None, care, drop_reason, why, why, item_id),
+                    (state, _iso(at), _iso(due_at) if due_at else None, care, drop_reason,
+                     _iso(expires_at) if expires_at else None, why, why, item_id),
                 ).rowcount == 1
+
+        return await self._run(update)
+
+    async def follow_up_waited(self, item_id: int, at: datetime) -> None:
+        """A decided follow-up waits for its moment: note when, so lateness counts from here (dom.follow_ups)."""
+        def update() -> None:
+            with self._tx() as conn:
+                conn.execute(
+                    "UPDATE mind SET waited_at = ? WHERE id = ? AND kind = 'follow_up' AND state = 'acting'",
+                    (_iso(at), item_id),
+                )
+
+        await self._run(update)
+
+    async def drop_live_follow_ups(self, at: datetime, why: str) -> list[int]:
+        """Settle every unfinished follow-up noted to be sent (not in shadow) as not sent, with why: follow-ups are no
+        longer on. Not done, so it shows as not checked back and spends no one's cooldown. Returns their ids."""
+        def update() -> list[int]:
+            with self._tx() as conn:
+                return [row[0] for row in conn.execute(
+                    "UPDATE mind SET state = 'dropped', drop_reason = :why, updated_at = :at, "
+                    "why = substr(CASE WHEN why = '' THEN :why ELSE why || '; ' || :why END, 1, 600) "
+                    "WHERE kind = 'follow_up' AND shadow = 0 AND state IN ('open', 'acting') RETURNING id",
+                    {"why": why, "at": _iso(at)},
+                )]
 
         return await self._run(update)
 
@@ -6574,16 +6615,19 @@ class Store:
         return await self._run(select)
 
     async def create_noticings(
-        self, day: str, items: list[dict[str, Any]], at: str, *, daily_cap: int = 3,
+        self, day: str, items: list[dict[str, Any]], at: str, *, daily_cap: int | None = 3,
     ) -> list[dict[str, Any]]:
-        """Insert up to `daily_cap` noticings for `day` atomically."""
+        """Insert up to `daily_cap` noticings for `day` atomically (`None`: outside the cap, for Dom's weekly interest
+        card, which never costs the night one of its own)."""
         def insert() -> list[dict[str, Any]]:
-            if not items or daily_cap <= 0:
+            if not items or (daily_cap is not None and daily_cap <= 0):
                 return []
             created: list[dict[str, Any]] = []
             with self._tx() as conn:
-                existing = conn.execute("SELECT COUNT(*) FROM noticings WHERE day = ?", (day,)).fetchone()[0]
-                room = max(0, daily_cap - existing)
+                room = len(items)
+                if daily_cap is not None:
+                    existing = conn.execute("SELECT COUNT(*) FROM noticings WHERE day = ?", (day,)).fetchone()[0]
+                    room = max(0, daily_cap - existing)
                 for item in items[:room]:
                     cur = conn.execute(
                         "INSERT INTO noticings ("
@@ -6642,6 +6686,15 @@ class Store:
             dict(row) for row in self._conn.execute(
                 "SELECT * FROM noticings WHERE status = 'dismissed' ORDER BY decided_at DESC, id DESC LIMIT ?",
                 (limit,),
+            )
+        ])
+
+    async def labelled_noticings(self, label: str) -> list[dict[str, Any]]:
+        """Every memory noticing with this source label, newest first (Dom's interest cards: one a week at most); a
+        group noticing whose label is a chat title never counts."""
+        return await self._run(lambda: [
+            dict(row) for row in self._conn.execute(
+                "SELECT * FROM noticings WHERE source_label = ? AND source_kind = 'memory' ORDER BY id DESC", (label,),
             )
         ])
 

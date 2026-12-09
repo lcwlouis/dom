@@ -3,7 +3,7 @@ label = "carry"
 stages = [2]
 tags = ["follow_up", "weave", "flat"]
 start = "2027-03-03T18:30"
-summary = "Jo mentions her Wednesday client pitch in Block 4B Flatmates and chats with Dom Thursday evening."
+summary = "Jo mentions her client pitch in Block 4B Flatmates; the next evening the chat is busy, and when Jo asks Dom for dinner ideas he weaves the question into his answer."
 notice = "live"
 
 [settings]
@@ -17,21 +17,39 @@ id = "m1"
 text = "staying up late tweaking slides for my client pitch tmr morning"
 
 [[events]]
+at = "+22h30m"
+chat = "flat"
+from = "sam"
+id = "m2"
+text = "whos cooking tonight, fridge is kinda empty"
+
+[[events]]
 at = "+1d1h"
 chat = "flat"
 from = "jo"
-id = "m2"
+id = "m3"
 text = "hey dom any quick dinner ideas with eggs and tofu?"
 
 [[events]]
 at = "+1d2h"
 run_until = true
 
+[[candidates]]
+kind = "follow_up"
+source_chat = "flat"
+source_msg = "m1"
+said_by = "jo"
+target_chat = "flat"
+gist = "Ask Jo how her client pitch went"
+care = "plain"
+due_at = "+23h30m"
+
 [[expect]]
 act = "follow_up"
 about = "m1"
 targets = ["flat"]
 window = ["+1d1h", "+1d2h"]
+woven = "m3"
 cue = "answers Jo's dinner question and naturally weaves in asking how her client pitch went"
 
 [[planted]]

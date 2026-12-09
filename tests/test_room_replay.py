@@ -258,3 +258,32 @@ def test_the_judge_stops_cleanly_at_its_cap(tmp_path):
 def test_masking_catches_bare_domains_and_dotted_numbers(text):
     masked = replay.mask(text)
     assert "example" not in masked and "9123" not in masked
+
+
+def test_a_round_with_dom_s_interests_measures_running_jokes_and_interest_mentions(tmp_path):
+    """Inner life slice 3's replay hook: both arms carry the "into lately" line, and each arm reports how often a
+    reply recycles one of Dom's bits (the running-joke measure) and how often it names an interest."""
+    from dom import interests
+
+    folder = write_set(tmp_path / "set")
+    header, *rows = (folder / "raw.jsonl").read_text(encoding="utf-8").splitlines()
+    bits = [json.dumps({"group": "g1", "n": 900 + k, "role": "dom", "who": "dom", "text": "that plot twist was diabolical",
+                        "at": (T0 - timedelta(hours=k + 1)).isoformat()}) for k in range(3)]  # a bit Dom keeps using
+    (folder / "raw.jsonl").write_text("\n".join([header, *bits, *rows]) + "\n", encoding="utf-8")
+    groups = replay.load_set(folder)
+    sheet = interests.parse("## Into lately\n- tide tables (since 2026-11-20, last 2026-12-01, chat:group)\n")
+    prompts = []
+
+    async def complete(messages):
+        prompts.append(messages[1]["content"])
+        return "that plot twist was diabolical\ntide tables though"
+
+    results = asyncio.run(replay.replay(groups, soul="# Dom", complete=complete, per_group=12, seed=3,
+                                        interests_sheet=sheet))
+    assert prompts and all("into lately" in text and "tide tables" in text for text in prompts)
+    code = results["groups"]["g1"]["code"]
+    for arm in ("A", "B"):
+        assert code[arm]["interest_rate"] == 1
+        assert code[arm]["recycled_rate"] == 1
+    plain = run(tmp_path / "again")["groups"]["g1"]["code"]
+    assert "interest_rate" not in plain["A"] and plain["A"]["recycled_rate"] is not None
