@@ -109,3 +109,13 @@ def test_a_schema_asks_for_structured_output_and_none_leaves_the_body_plain():
     with_schema, plain = (json.loads(request.content) for request in seen)
     assert with_schema["output_config"] == {"format": {"type": "json_schema", "schema": schema}}
     assert "output_config" not in plain
+
+
+@pytest.mark.parametrize("model, thinking", [("claude-haiku-5-5", {"type": "disabled"}),
+                                             ("claude-sonnet-5-5", {"type": "between_tools"})])
+def test_thinking_is_off_so_the_answer_gets_the_whole_budget(model, thinking):
+    # Haiku 5.5 thinks by default; on a hard moment it spent all 400 tokens thinking and answered nothing
+    seen = []
+    with JudgeClient(api_key=KEY, transport=transport(seen)) as client:
+        client.ask(model, "sys", "hi")
+    assert json.loads(seen[0].content)["thinking"] == thinking
