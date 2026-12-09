@@ -189,6 +189,24 @@ def test_undo_refuses_to_clobber_a_later_edit(store):
     assert db.fact_row(store._conn, fact_id)["text"] == "Walks after breakfast"
 
 
+def test_undo_checks_every_column_a_unit_changed_not_only_its_last_op(store):
+    """A unit that moved a fact and then changed another column of it: a later edit of the moved column blocks Undo,
+    though the unit's last op on the fact still stands."""
+    fact_id, _ = add_owner_fact(store, "Walks after lunch", layer="warm")
+
+    def run(conn):
+        unit = engine.open_unit(conn, "memory_pass", "Two ops")
+        unit.set_layer(fact_id, "hot")
+        unit.set_policy(fact_id, "ask")
+        return unit.id
+
+    unit_id = tx(store, run)
+    tx(store, lambda conn: engine.open_unit(conn, "owner", "Moved down").set_layer(fact_id, "cold"))
+    with pytest.raises(UndoConflict):
+        tx(store, lambda conn: engine.undo_unit(conn, unit_id))
+    assert db.fact_row(store._conn, fact_id)["layer"] == "cold"
+
+
 def test_partial_undo_leaves_the_changed_fact(store):
     def run(conn):
         unit = engine.open_unit(conn, "memory_pass", "After your DM")
