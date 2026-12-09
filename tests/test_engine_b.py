@@ -1,0 +1,296 @@
+"""Engine B (coding-agency design §1, §2, §6): the Docker Sandboxes launcher, its network proof, the tools-on ACP run
+and its limits, against a fake `sbx` and a fake coding agent. No sandbox, agent or subscription is ever used here."""
+
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from dom import acp
+from dom.config import BuildsConfig, SubscriptionBuildsConfig
+from dom.desktop import subscription
+from dom.desktop.subscription import EngineError
+
+FIXTURES = Path(__file__).parent / "fixtures"
+AGENT = str(FIXTURES / "fake_build_agent.py")
+
+
+@pytest.fixture(autouse=True)
+def quick_stops(monkeypatch):
+    monkeypatch.setattr(acp, "CANCEL_GRACE", 0.3)
+    monkeypatch.setattr(acp, "STOP_GRACE", 0.5)
+
+
+def fake_sbx(tmp_path, mode="ok", agent_mode="build", **settings):
+    """Settings whose `sbx` is the fake, in `mode`, with the fake agent as the adapter; and the two logs."""
+    sbx_log, agent_log = tmp_path / "sbx.jsonl", tmp_path / "agent.jsonl"
+    script = tmp_path / "sbx"
+    script.write_text(f"#!/bin/sh\nexec {sys.executable} {FIXTURES / 'fake_sbx.py'} {mode} {sbx_log} \"$@\"\n")
+    script.chmod(0o755)
+    values = {"enabled": True, "sbx": str(script), "command": [sys.executable, AGENT, agent_mode, str(agent_log)]}
+    return SubscriptionBuildsConfig(**(values | settings)), sbx_log, agent_log
+
+
+def lines(path, event=None):
+    rows = [json.loads(line) for line in Path(path).read_text().splitlines()] if Path(path).exists() else []
+    return [row for row in rows if event is None or row["event"] == event]
+
+
+def calls(sbx_log):
+    return [row["args"][1:] for row in lines(sbx_log, "call")]
+
+
+# ---- config ------------------------------------------------------------------------------------------------------------
+
+
+def test_engine_b_is_off_by_default_with_the_design_limits():
+    settings = BuildsConfig().subscription
+    assert settings.enabled is False
+    assert (settings.agent, settings.minutes, settings.max_steps) == ("claude", 20, 50)
+    assert settings.allowed_hosts() == ("api.anthropic.com",)
+    assert settings.adapter() == ["claude-agent-acp"]
+    assert SubscriptionBuildsConfig(agent="codex").adapter() == ["codex-acp"]
+
+
+@pytest.mark.parametrize("host", ["https://api.anthropic.com", "api.anthropic.com:443", "*.anthropic.com", "localhost"])
+def test_a_host_must_be_a_plain_name(host):
+    with pytest.raises(ValidationError):
+        SubscriptionBuildsConfig(hosts=[host])
+
+
+def test_the_adapter_cannot_start_with_an_option():
+    with pytest.raises(ValidationError):
+        SubscriptionBuildsConfig(command=["--yolo"])
+
+
+# ---- the launch --------------------------------------------------------------------------------------------------------
+
+
+def test_the_agent_is_started_only_by_sbx_exec_in_the_builds_own_sandbox(tmp_path):
+    settings = SubscriptionBuildsConfig(sbx="/opt/sbx")
+    argv = subscription.launch(settings, "dom-build-d12", tmp_path)
+    assert argv == ["/opt/sbx", "--no-input", "exec", "-i", "-w", str(tmp_path), "-e", "ENABLE_CLAUDEAI_MCP_SERVERS=false",
+                    "dom-build-d12", "claude-agent-acp"]
+    assert "-t" not in argv  # stdio, no terminal
+
+
+def test_codex_runs_with_web_search_and_context_files_off(tmp_path):
+    argv = subscription.launch(SubscriptionBuildsConfig(agent="codex"), "dom-build-d1", tmp_path)
+    config = json.loads(argv[argv.index("-e") + 1].partition("=")[2])
+    assert config == {"web_search": "disabled", "project_doc_max_bytes": 0}
+
+
+def test_the_sbx_cli_gets_no_ssh_agent_and_no_dom_secret(monkeypatch):
+    monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/agent.sock")
+    monkeypatch.setenv("DOM_TELEGRAM_TOKEN", "123:abc")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-x")
+    env = subscription.environment()
+    assert "SSH_AUTH_SOCK" not in env and "DOM_TELEGRAM_TOKEN" not in env and "OPENROUTER_API_KEY" not in env
+    assert set(env) <= set(subscription.ENV_PASSTHROUGH)
+
+
+def test_a_sandbox_is_named_for_its_task():
+    assert subscription.sandbox_name("D12") == "dom-build-d12"
+    assert subscription.sandbox_name("d1/../x") == "dom-build-d1----x"
+
+
+# ---- opening the sandbox -----------------------------------------------------------------------------------------------
+
+
+async def test_the_sandbox_holds_only_the_project_and_reaches_only_the_vendor(tmp_path):
+    settings, sbx_log, _ = fake_sbx(tmp_path, template="docker/sandbox-templates:claude-code-acp", cpus=3, memory_gb=6)
+    await subscription.open_sandbox(settings, "dom-build-d1", tmp_path / "proj")
+    made = calls(sbx_log)
+    assert made[0] == ["settings", "get", "ssh.agentForwardingEnabled"]
+    assert made[1] == ["create", "--name", "dom-build-d1", "--cpus", "3", "--memory", "6g", "--skills", "off",
+                       "--template", "docker/sandbox-templates:claude-code-acp", "claude", str(tmp_path / "proj")]
+    assert ["policy", "allow", "network", "--sandbox", "dom-build-d1", "api.anthropic.com"] in made
+    checked = [args[-1] for args in made if args[:3] == ["policy", "check", "network"]]
+    assert checked == ["api.anthropic.com", *subscription.PROBES]
+    assert not any(args[0] == "rm" for args in made)
+    assert all("SSH_AUTH_SOCK" not in row["env_keys"] for row in lines(sbx_log, "call"))
+
+
+async def test_ssh_agent_forwarding_must_be_off_before_anything_is_made(tmp_path):
+    settings, sbx_log, _ = fake_sbx(tmp_path, "ssh_on")
+    with pytest.raises(EngineError, match="ssh.agentForwardingEnabled false"):
+        await subscription.open_sandbox(settings, "dom-build-d1", tmp_path)
+    assert [args[0] for args in calls(sbx_log)] == ["settings"]
+
+
+@pytest.mark.parametrize(("mode", "words"), [
+    ("balanced", "could reach pypi.org"), ("vendor_denied", "do not allow api.anthropic.com"),
+    ("check_error", "could not be checked"),
+])
+async def test_a_sandbox_whose_network_is_not_the_vendor_alone_is_removed_before_it_runs(tmp_path, mode, words):
+    settings, sbx_log, _ = fake_sbx(tmp_path, mode)
+    with pytest.raises(EngineError, match=words):
+        await subscription.open_sandbox(settings, "dom-build-d1", tmp_path)
+    assert calls(sbx_log)[-1] == ["rm", "--force", "dom-build-d1"]
+
+
+async def test_a_sandbox_that_cannot_be_made_says_so(tmp_path):
+    settings, sbx_log, _ = fake_sbx(tmp_path, "create_fails")
+    with pytest.raises(EngineError, match="could not be made"):
+        await subscription.open_sandbox(settings, "dom-build-d1", tmp_path)
+
+
+async def test_a_missing_sbx_is_a_plain_error(tmp_path):
+    settings = SubscriptionBuildsConfig(sbx=str(tmp_path / "nowhere"))
+    with pytest.raises(EngineError, match="is Docker Sandboxes installed"):
+        await subscription.open_sandbox(settings, "dom-build-d1", tmp_path)
+
+
+async def test_removal_never_raises(tmp_path):
+    settings, _, _ = fake_sbx(tmp_path, "rm_fails")
+    assert await subscription.remove(settings, "dom-build-d1") is False
+    assert await subscription.remove(SubscriptionBuildsConfig(sbx=str(tmp_path / "nowhere")), "x") is False
+
+
+# ---- what it reached ---------------------------------------------------------------------------------------------------
+
+
+async def test_the_policy_log_names_the_hosts_reached_and_any_beyond_the_vendor(tmp_path):
+    settings, _, _ = fake_sbx(tmp_path)
+    assert await subscription.network(settings, "dom-build-d1") == {
+        "hosts": {"api.anthropic.com:443": 7}, "outside": [], "blocked": 2}
+    settings, _, _ = fake_sbx(tmp_path, "leaky")
+    assert (await subscription.network(settings, "dom-build-d1"))["outside"] == ["evil.example"]
+    settings, _, _ = fake_sbx(tmp_path, "no_log")
+    assert await subscription.network(settings, "dom-build-d1") == {"error": "unread"}
+
+
+# ---- the permission policy and the claim -------------------------------------------------------------------------------
+
+OPTIONS = [{"optionId": "yes", "kind": "allow_once"}, {"optionId": "always", "kind": "allow_always"},
+           {"optionId": "no", "kind": "reject_once"}]
+
+
+def ask_for(kind, *paths):
+    return {"toolCall": {"kind": kind, "locations": [{"path": path} for path in paths]}, "options": OPTIONS}
+
+
+@pytest.mark.parametrize(("request_", "allowed"), [
+    (ask_for("edit", "/p/proj/app.py"), True),
+    (ask_for("edit", "app.py"), True),
+    (ask_for("execute"), True),
+    (ask_for("read", "/p/proj"), True),
+    (ask_for("edit", "/p/proj/../other/app.py"), False),
+    (ask_for("edit", "/p/projx/app.py"), False),
+    (ask_for("read", "/etc/passwd"), False),
+    (ask_for("fetch", "https://example.com"), False),
+    (ask_for("switch_mode"), False),
+    (ask_for("other"), False),
+    ({"toolCall": {"locations": []}, "options": OPTIONS}, False),  # no kind
+    ({"toolCall": {"kind": "edit"}, "options": [{"optionId": "always", "kind": "allow_always"}]}, False),
+])
+def test_the_agent_may_work_inside_the_project_and_nowhere_else(request_, allowed):
+    outcome = subscription.permission("/p/proj")(request_)
+    assert acp.allows(request_, outcome) is allowed
+    if allowed:
+        assert outcome == {"outcome": "selected", "optionId": "yes"}  # once, never always
+
+
+def test_the_claim_is_the_last_outcome_line_or_none():
+    assert subscription.claim("did it\nOUTCOME: done") == "done"
+    assert subscription.claim("OUTCOME: done\nthen it broke\nOUTCOME: Partial.") == "partial"
+    assert subscription.claim("I'd say the outcome: done") is None
+    assert subscription.claim("") is None
+
+
+# ---- a run -------------------------------------------------------------------------------------------------------------
+
+
+async def run(tmp_path, mode="build", agent_mode="build", *, seconds=20, max_steps=50, on_step=None):
+    settings, sbx_log, agent_log = fake_sbx(tmp_path, mode, agent_mode)
+    folder = tmp_path / "proj"
+    folder.mkdir(exist_ok=True)
+    seen = []
+
+    async def step(steps):
+        seen.append(steps)
+        return await on_step(steps) if on_step else None
+
+    argv = subscription.launch(settings, "dom-build-d1", folder)
+    result = await subscription.drive(settings, argv, "build it", str(folder), seconds=seconds, max_steps=max_steps,
+                                      on_step=step)
+    return result, seen, folder, sbx_log, agent_log
+
+
+async def test_a_run_counts_steps_answers_permissions_by_policy_and_keeps_the_claim_unchecked(tmp_path):
+    result, seen, folder, sbx_log, agent_log = await run(tmp_path)
+    assert (result.steps, seen, result.stopped, result.error) == (2, [1, 2], None, "")
+    assert result.claim == "done" and result.text.endswith("OUTCOME: done")
+    assert (folder / "app.py").read_text() == "print('hi')\n"  # the allowed edit
+    answers = {row["id"]: row["result"]["outcome"] for row in lines(agent_log, "permission_answer")}
+    assert answers == {"p1": {"outcome": "selected", "optionId": "yes"}, "p2": {"outcome": "selected", "optionId": "no"}}
+    assert result.refused == 1
+    session = lines(agent_log, "session_new")[0]["params"]
+    assert session["cwd"] == str(folder) and session["mcpServers"] == []
+    assert session["_meta"]["claudeCode"]["options"]["disallowedTools"] == ["WebFetch", "WebSearch"]
+    assert session["_meta"]["claudeCode"]["options"]["settingSources"] == []
+    started = lines(agent_log, "start")[0]
+    assert started["cwd"] == str(folder) and started["env"]["ENABLE_CLAUDEAI_MCP_SERVERS"] == "false"
+    assert "build it" in lines(agent_log, "prompt")[0]["text"]
+
+
+async def wait_gone(pid):
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+async def test_the_same_call_over_and_over_is_stopped_as_a_loop(tmp_path):
+    result, seen, *_, agent_log = await run(tmp_path, agent_mode="loop")
+    assert result.stopped == "loop" and result.steps == subscription.REPEAT_STOP
+    assert await wait_gone(lines(agent_log, "start")[0]["pid"])
+
+
+async def test_a_run_stops_at_its_step_limit(tmp_path):
+    result, seen, *_, agent_log = await run(tmp_path, agent_mode="many", max_steps=8)
+    assert result.stopped == "steps" and result.steps == 8 and result.claim is None
+    assert await wait_gone(lines(agent_log, "start")[0]["pid"])
+
+
+async def test_a_run_stops_at_its_wall_clock(tmp_path):
+    result, *_, agent_log = await run(tmp_path, agent_mode="hang", seconds=1)
+    assert result.stopped == "time" and result.steps == 0
+    assert lines(agent_log, "cancel")  # cancelled first, then the group is killed
+    assert await wait_gone(lines(agent_log, "start")[0]["pid"])
+
+
+async def test_a_project_past_its_size_cap_stops_the_run(tmp_path):
+    async def too_big(steps):
+        return "project grew past 200 MB" if steps == 3 else None
+
+    result, *_ = await run(tmp_path, agent_mode="many", on_step=too_big)
+    assert (result.stopped, result.steps, result.error) == ("size", 3, "project grew past 200 MB")
+
+
+async def test_an_agent_that_crashes_is_an_error_not_a_claim(tmp_path):
+    result, *_ = await run(tmp_path, agent_mode="crash")
+    assert result.stopped is None and result.claim is None and "exited before answering" in result.error
+
+
+async def test_a_cancelled_run_leaves_no_agent_behind(tmp_path):
+    settings, _, agent_log = fake_sbx(tmp_path, "ok", "many")
+    folder = tmp_path / "proj"
+    folder.mkdir()
+
+    async def step(steps):
+        if steps == 2:
+            raise asyncio.CancelledError
+        return None
+
+    with pytest.raises(asyncio.CancelledError):
+        await subscription.drive(settings, subscription.launch(settings, "dom-build-d1", folder), "go", str(folder),
+                                 seconds=20, max_steps=50, on_step=step)
+    assert await wait_gone(lines(agent_log, "start")[0]["pid"])
