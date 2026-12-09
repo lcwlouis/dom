@@ -629,12 +629,35 @@ DOM_PLACES_LABEL = "Dom's own places moved to his life page"
 DOM_PLACE_REASON = "Dom's own place: its note stays on his life page, not your pages"
 
 
+# Lines the move filed on a page and nothing touched since: no later change, no chat said them again, no Inbox card
+# or newer fact points at them. Anything else is the owner's memory now, so it stays (and keeps its page).
+_UNTOUCHED_MOVED = (
+    "SELECT f.id FROM memory_facts f WHERE f.about_entity_id = ? AND f.source_kind = 'migration' "
+    "AND NOT EXISTS (SELECT 1 FROM memory_events e JOIN memory_change_units u ON u.id = e.unit_id "
+    "  WHERE e.fact_id = f.id AND u.actor != 'migration') "
+    "AND NOT EXISTS (SELECT 1 FROM memory_fact_sources s WHERE s.fact_id = f.id AND s.message_id IS NOT NULL) "
+    "AND NOT EXISTS (SELECT 1 FROM memory_inbox i WHERE i.target_fact_id = f.id) "
+    "AND NOT EXISTS (SELECT 1 FROM memory_facts g WHERE g.superseded_by_fact_id = f.id) "
+    "ORDER BY f.id"
+)
+
+
+def _kept_by_owner(conn: sqlite3.Connection, page: int) -> bool:
+    """The owner undid an earlier move of this page: it stays theirs, so upkeep never moves it again."""
+    return conn.execute(
+        "SELECT 1 FROM memory_events e JOIN memory_change_units u ON u.id = e.unit_id "
+        "WHERE u.label = ? AND e.undone_by_unit_id IS NOT NULL "
+        "AND (e.entity_id = ? OR json_extract(e.before_json, '$.about_entity_id') = ?) LIMIT 1",
+        (DOM_PLACES_LABEL, page, page),
+    ).fetchone() is not None
+
+
 def move_dom_places(conn: sqlite3.Connection, own: frozenset[str]) -> int:
     """Dom's own places that an earlier move filed as the owner's pages, before it knew better (owner decision F):
     the lines that came from each place's note leave the owner's pages (the note still holds them, on Dom's life
     page), facts elsewhere stop linking to it, Inbox cards for lines of its note close, and the page goes once nothing
-    else is on it. A fact a chat or the owner put on the page since is the owner's memory, so it and its page stay.
-    One `doctor` unit, undone whole from Recent changes. Returns how many pages it touched."""
+    else is on it. A fact a chat or the owner put on the page since, or a moved line someone touched since, is the
+    owner's memory, so it and its page stay; so does a page whose earlier move the owner undid. One `doctor` unit, undone whole from Recent changes. Returns how many pages it touched."""
     if not own:
         return 0
     marks = ", ".join("?" for _ in own)
@@ -651,9 +674,9 @@ def move_dom_places(conn: sqlite3.Connection, own: frozenset[str]) -> int:
         assert entity is not None
         note = f"memory/places/{entity['entity_key']}"
         logged = unit.seq
-        for (fact_id,) in conn.execute(
-            "SELECT id FROM memory_facts WHERE about_entity_id = ? AND source_kind = 'migration' ORDER BY id", (page,),
-        ).fetchall():
+        if _kept_by_owner(conn, page):
+            continue
+        for (fact_id,) in conn.execute(_UNTOUCHED_MOVED, (page,)).fetchall():
             unit.drop(fact_id, summary=f"Moved to Dom's life page ({entity['label']}): {{text}}", reason=DOM_PLACE_REASON)
         for (fact_id,) in conn.execute(
             "SELECT fact_id FROM memory_fact_links WHERE entity_id = ? ORDER BY fact_id", (page,),

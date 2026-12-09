@@ -300,6 +300,44 @@ def test_upkeep_keeps_a_dom_place_page_that_holds_what_people_said(store):
     assert row(store, kept) is not None and row(store, ids["open"]) is None
 
 
+def test_upkeep_keeps_a_moved_line_someone_touched_since(store):
+    """A line from the note that the owner corrected, or an Inbox card points at, is theirs now: it and its page
+    stay."""
+    bakery, _, ids, _ = _seed_dom_place(store)
+    tx(store, lambda c: engine.open_unit(c, "owner", "Corrected").correct(ids["open"], "Open from seven"))
+    tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW, dom_places=frozenset({"the-bakery"})))
+    assert row(store, ids["open"])["text"] == "Open from seven"
+    assert row(store, ids["rye"]) is None
+    assert db.entity_row(store._conn, bakery) is not None
+
+
+def test_upkeep_never_moves_a_dom_place_again_once_the_owner_undid_it(store):
+    bakery, _, ids, _ = _seed_dom_place(store)
+    tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW, dom_places=frozenset({"the-bakery"})))
+    unit_id = store._conn.execute("SELECT max(id) FROM memory_change_units").fetchone()[0]
+    tx(store, lambda c: engine.undo_unit(c, unit_id))
+    assert tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW, dom_places=frozenset({"the-bakery"})))["places"] == 0
+    assert db.entity_row(store._conn, bakery) is not None
+    assert row(store, ids["open"]) is not None and db.links(store._conn, ids["bread"]) == [bakery]
+
+
+def test_undo_never_puts_moved_lines_on_a_page_that_took_the_old_id(store):
+    """Page ids can be reused. If another page took the removed page's id, Undo refuses rather than filing Dom's lines
+    on it, and a partial Undo leaves them off."""
+    bakery, _, ids, _ = _seed_dom_place(store)
+    tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW, dom_places=frozenset({"the-bakery"})))
+    unit_id = store._conn.execute("SELECT max(id) FROM memory_change_units").fetchone()[0]
+    tx(store, lambda c: c.execute(
+        "INSERT INTO memory_entities (id, kind, entity_key, label, default_visibility, created_at, updated_at) "
+        "VALUES (?, 'place', 'pier', 'Pier', 'owner_dm', ?, ?)", (bakery, db.now(), db.now())))
+    with pytest.raises(engine.UndoConflict):
+        tx(store, lambda c: engine.undo_unit(c, unit_id))
+    tx(store, lambda c: engine.undo_unit(c, unit_id, partial=True))
+    assert row(store, ids["open"]) is None and row(store, ids["rye"]) is None
+    assert db.links(store._conn, ids["bread"]) == []
+    assert db.entity_row(store._conn, bakery)["label"] == "Pier"
+
+
 def test_upkeep_without_dom_places_changes_no_page(store):
     bakery, _, ids, _ = _seed_dom_place(store)
     assert tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW))["places"] == 0

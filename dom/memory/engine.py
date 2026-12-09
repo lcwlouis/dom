@@ -602,21 +602,34 @@ def undo_unit(conn: sqlite3.Connection, unit_id: int, *, partial: bool = False, 
 
 
 def _dirty(conn: sqlite3.Connection, events: list[dict[str, Any]]) -> set[int]:
-    """Ids of events whose change no longer stands. Within one unit each op's snapshot follows the previous one, so a
-    row's earlier events stand or fall with its newest one."""
+    """Ids of events whose change no longer stands. A row's events in one unit stand or fall together: each must
+    still hold as the unit finally left the row, so a later change to any column one of them touched blocks them all.
+    Facts the unit took off a page it then deleted fall with that delete: Undo would put them back onto the page's
+    id, which another page may hold by now (page ids can be reused)."""
     dirty: set[int] = set()
-    newest: dict[tuple[str, int], bool] = {}
+    rows: dict[tuple[str, int], list[dict[str, Any]]] = {}
     for event in events:  # newest first
         target = _target(event)
         if target is None:
             dirty.add(event["id"])
-            continue
-        if target not in newest:
-            # facts this same undo reverses, whose pointers at a fact the unit made go back with them
-            clean_facts = frozenset(t[1] for t, ok in newest.items() if ok and t[0] == "memory_facts")
-            newest[target] = _clean(conn, event, clean_facts)
-        if not newest[target]:
-            dirty.add(event["id"])
+        else:
+            rows.setdefault(target, []).append(event)
+    ok: dict[tuple[str, int], bool] = {}
+    for target, row in rows.items():
+        # facts this same undo reverses, whose pointers at a fact the unit made go back with them
+        undone_with = frozenset(t[1] for t, good in ok.items() if good and t[0] == "memory_facts")
+        final = row[0]["after_json"]
+        ok[target] = all(_clean(conn, {**event, "after_json": final}, undone_with) for event in row)
+    lost = {t[1] for t, good in ok.items()
+            if not good and t[0] == "memory_entities" and rows[t][0]["after_json"] is None}
+    for target, row in rows.items():
+        if lost and target[0] == "memory_facts" and any(
+            event["entity_id"] in lost or (db.loads(event["before_json"]) or {}).get("about_entity_id") in lost
+            for event in row
+        ):
+            ok[target] = False
+        if not ok[target]:
+            dirty.update(event["id"] for event in row)
     return dirty
 
 
@@ -656,7 +669,8 @@ def _reverse(undo: Unit, event: dict[str, Any]) -> None:
 
 
 def _insert(conn: sqlite3.Connection, table: str, row: dict[str, Any]) -> None:
-    """Put back a row an event deleted, with its own id (ids are never reused: every table is AUTOINCREMENT)."""
+    """Put back a row an event deleted, with its own id. Facts never reuse an id (AUTOINCREMENT); a page id can be
+    reused, which `_dirty` catches before this runs (the page's delete event is then not clean)."""
     plain = {k: row.get(k) for k in _TABLES[table] if k in row}
     conn.execute(
         f"INSERT INTO {table} ({', '.join(plain)}) VALUES ({', '.join('?' for _ in plain)})", tuple(plain.values()),
