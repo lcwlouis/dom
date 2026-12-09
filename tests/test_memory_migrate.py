@@ -234,6 +234,10 @@ async def test_the_first_start_with_layered_memory_moves_the_notes_once(make_app
     assert count > 10
     await service.start(app)
     assert app.store._conn.execute("SELECT COUNT(*) FROM memory_facts").fetchone()[0] == count
+    note = tmp_path / "memory/people/42.md"
+    note.write_text(note.read_text(encoding="utf-8") + "- Started pottery\n", encoding="utf-8")
+    await service.start(app)  # a line written since the move is caught up on the next start
+    assert app.store._conn.execute("SELECT COUNT(*) FROM memory_facts").fetchone()[0] == count + 1
     assert (await service.export_extra(app))["memory/facts.json"]
 
 
