@@ -3190,7 +3190,7 @@ class Dispatcher:
             taint=attempt.repair_state.taint if attempt is not None else Taint(),
             unwatched_videos=await app.video_links.unwatched(chat_id, [item.text for item in unread], window),
         )
-        if history_carries_outside_content(window) or unread_carries_outside_content(unread, app.owner_id):
+        if history_carries_outside_content(window, app.owner_id) or unread_carries_outside_content(unread, app.owner_id):
             ctx.mark_untrusted()
         usage_mark = await app.store.last_usage_id()
         route = self._chat_route_id()

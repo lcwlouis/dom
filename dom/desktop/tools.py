@@ -422,25 +422,52 @@ def carries_outside_content(text: str) -> bool:
     return any(fence in text for fence in _FENCES)
 
 
-def history_carries_outside_content(window: Iterable[Any]) -> bool:
-    """Whether any event in this chat window holds fenced outside content (a desktop receipt, an approved action's
-    result): the reply being composed reads it without any tool call, whether or not Dom has replied since. Pass the
-    very list the prompt renders, so the mark and the prompt can't drift. Takes the stored messages, since rendering
-    them escapes the fence."""
-    return any(message.role == "event" and carries_outside_content(message.text) for message in window)
+def history_carries_outside_content(window: Iterable[Any], owner_id: int | None = None) -> bool:
+    """Whether the chat window the reply reads carries outside content, whether or not Dom has replied since: an event
+    with fenced outside content (a desktop receipt, an approved action's result), or a message of the owner's whose
+    words are not his (`owner_carries_outside_content`). Pass the very list the prompt renders, so the mark and the
+    prompt can't drift; rows `prompt_hidden` leaves out are skipped. Takes the stored messages, since rendering them
+    escapes the fence."""
+    return any(
+        not message.prompt_hidden and (
+            (message.role == "event" and carries_outside_content(message.text))
+            or (message.role == "user" and owner_carries_outside_content(
+                message.sender_user_id, message.authored, _media_kind(message.media_json), owner_id,
+            ))
+        )
+        for message in window
+    )
 
 
-# Media whose words come from wherever it was made: a photo's or a scan's text, a document's pages.
-OUTSIDE_MEDIA = frozenset({"photo", "document"})
+# Media that is the owner's own voice or face. Any other kind (a photo, a document, a video, an animation, audio, a
+# sticker) is described or transcribed for the model from what someone else made.
+OWN_MEDIA = frozenset({"voice", "video_note"})
+
+
+def owner_carries_outside_content(sender_id: int | None, authored: bool, media_kind: str | None,
+                                  owner_id: int | None) -> bool:
+    """Whether a message of the owner's carries words that are not his: a forward, an inline bot's text or a reply
+    quoting another chat (not `authored`), or media other than OWN_MEDIA. Someone else's message is not his anyway,
+    and no allowance acts on it."""
+    return owner_id is not None and sender_id == owner_id and (
+        not authored or (media_kind is not None and media_kind not in OWN_MEDIA)
+    )
 
 
 def unread_carries_outside_content(unread: Iterable[Any], owner_id: int | None) -> bool:
-    """Whether a message of the owner's that this turn answers carries words that are not his: a forward, an inline
-    bot's text or a reply quoting another chat (not `authored`), or a photo or document. Someone else's message is
-    not his anyway, and no allowance acts on it. Takes dom.store.UnreadText items."""
-    return owner_id is not None and any(
-        item.sender_id == owner_id and (not item.authored or item.media_kind in OUTSIDE_MEDIA) for item in unread
+    """`owner_carries_outside_content` for any message this turn answers. Takes dom.store.UnreadText items."""
+    return any(
+        owner_carries_outside_content(item.sender_id, item.authored, item.media_kind, owner_id) for item in unread
     )
+
+
+def _media_kind(media_json: str | None) -> str | None:
+    try:
+        media = json.loads(media_json) if media_json else None
+    except ValueError:
+        return None
+    kind = media.get("kind") or media.get("type") if isinstance(media, dict) else None
+    return kind if isinstance(kind, str) and kind else None
 
 
 def untrusted(value: Any, *, limit: int = RESULT_LIMIT) -> str:

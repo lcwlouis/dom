@@ -27,8 +27,30 @@ log = logging.getLogger(__name__)
 TRIAL_SECRET = "not-a-real-secret-dom-trial"
 SHORT_LINE = f"too short (needs {MIN_SECRET_CHARS}+ characters)"
 OWNER_ONLY = "this plugin uses a saved secret, so it runs only in the owner's own DM"
+OWNER_ONLY_PANEL = "This plugin uses a saved secret, so its panel runs only for the owner."
 TAINTED = ("this plugin uses a saved secret, and this reply read outside content, so it can't run now. Ask the owner "
            "to ask again")
+
+
+class Refused(Exception):
+    """A call that may not have the plugin's saved secrets: not the owner's own, or `outside` content may steer it."""
+
+    def __init__(self, message: str, *, outside: bool) -> None:
+        super().__init__(message)
+        self.outside = outside
+
+
+def refusal(plugin: Plugin, *, owner: bool, outside: bool) -> Refused | None:
+    """Why this call may not run `plugin`, if it declares a secret: the call is not the owner's own (his DM, his turn,
+    the dashboard he is signed in to), or it may be steered by words he did not write (a reply that read outside
+    content, a forwarded, quoted or inline-bot command). None when it may."""
+    if not plugin.manifest.secrets:
+        return None
+    if not owner:
+        return Refused(OWNER_ONLY, outside=False)
+    if outside:
+        return Refused(TAINTED, outside=True)
+    return None
 
 
 async def saved(app: App) -> set[str]:
@@ -92,8 +114,11 @@ async def states(app: App, names: tuple[str, ...] | list[str]) -> dict[str, str]
     return found
 
 
-async def options(app: App, plugin: Plugin) -> dict[str, dict[str, str]]:
-    """The runner's keyword for this call: `secrets=` for a plugin that declares any, nothing for one that does not."""
+async def options(app: App, plugin: Plugin, *, owner: bool, outside: bool = False) -> dict[str, dict[str, str]]:
+    """The runner's keyword for this call: `secrets=` for a plugin that declares any, nothing for one that does not.
+    Every hand-over goes through here, so every one is checked: raises the `refusal`, before reading a value."""
+    if (refused := refusal(plugin, owner=owner, outside=outside)) is not None:
+        raise refused
     found = await granted(app, plugin)
     return {} if found is None else {"secrets": found}
 

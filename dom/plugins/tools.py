@@ -216,10 +216,10 @@ async def run_tool(app: App, plugin: Plugin, tool: ToolManifest, args: dict, ctx
         return "dom", "plugin arguments must be JSON"
     if len(encoded.encode("utf-8")) > MAX_ARGUMENT_BYTES:
         return "dom", "plugin arguments are limited to 4 KB"
-    if plugin.manifest.secrets and not ctx.is_owner_dm():  # the manifest allows owner_dm only; this holds regardless
-        return "dom", plugin_secrets.OWNER_ONLY
-    if plugin.manifest.secrets and ctx.tainted:  # an allowance is never used by a reply outside content may steer
-        return "dom", plugin_secrets.TAINTED
+    # Before the leak check's model call; plugin_secrets.options checks again at the hand-over. The manifest allows
+    # owner_dm only, and an allowance is never used by a reply outside content may steer.
+    if (refused := plugin_secrets.refusal(plugin, owner=ctx.is_owner_dm(), outside=ctx.tainted)) is not None:
+        return "dom", str(refused)
     try:
         check_local_private_text(app.config, app.home, _argument_texts(args))
         try:
@@ -237,8 +237,11 @@ async def run_tool(app: App, plugin: Plugin, tool: ToolManifest, args: dict, ctx
             partition = None if ctx.scope == "owner_dm" else ctx.chat_id
             result = await asyncio.to_thread(
                 app.plugin_runner.run, folder, tool.name, args, plugin.manifest, approved_hash=plugin.hash,
-                chat=partition, **await plugin_secrets.options(app, plugin),
+                chat=partition,
+                **await plugin_secrets.options(app, plugin, owner=ctx.is_owner_dm(), outside=ctx.tainted),
             )
+    except plugin_secrets.Refused as error:
+        return "dom", str(error)
     except PluginBusy as error:
         return "busy", str(error)
     except PluginsUnavailable as error:

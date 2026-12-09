@@ -18,16 +18,17 @@ import sys
 import tempfile
 import tomllib
 import urllib.parse
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
+from aiogram.types import ExternalReplyInfo, MessageOriginUser, User
 
 from dom import allowances
 from dom.plugins import built, registry as plugin_registry
 from dom.plugins.manifest import Manifest
 from dom.plugins.runner import PluginError, PluginRunner, exchange
-from dom.plugins.secrets import OWNER_ONLY, TRIAL_SECRET
+from dom.plugins.secrets import OWNER_ONLY, OWNER_ONLY_PANEL, TRIAL_SECRET
 from dom.presence import read_habits
 from dom.tracer import secret_forms, value_redactor
 from test_owner_events import press
@@ -37,6 +38,7 @@ from tghelpers import OWNER
 CANARY = "CANARY_S5_SECRET_VALUE_7391"
 OTHER = "CANARY_S5_OTHER_VALUE_2846"
 NAME = "bus-api-key"
+STRANGER = User(id=4242, is_bot=False, first_name="Stranger")
 MANIFEST = f"""name = "bus"
 description = "Bus times"
 version = "1"
@@ -466,3 +468,103 @@ def test_a_network_plugin_with_a_secret_says_it_can_send_it_anywhere():
     assert SECRET_NETWORK_NOTICE in text and "internet" in SECRET_NETWORK_NOTICE
     assert SECRET_NETWORK_NOTICE not in proposals.summary(
         {"kind": "plugin", "title": "Plugin: bus", "body_json": json.dumps({**body, "network": False})})
+
+
+# ---- commands and panels --------------------------------------------------------------------------------------------
+
+SURFACES = MANIFEST + """[[commands]]
+name = "bus"
+description = "Next bus"
+[[panels]]
+id = "times"
+title = "Bus times"
+"""
+
+
+async def surfaces_app(make_app, browser, monkeypatch):
+    """The bus plugin with a command and a panel, approved, and a runner that records what each request was handed."""
+    app = make_app()
+    await save(app)
+    await approve(app, browser, await draft(app, SURFACES))
+    calls = []
+
+    def run_request(folder, request, manifest, *, approved_hash, secrets=None):
+        calls.append(secrets)
+        return "next bus at 9" if "command" in request else {"title": "Bus times"}
+
+    monkeypatch.setattr(app.plugin_runner, "run_request", run_request)
+    return app, calls
+
+
+async def bus_command(app, msg_id=50, **extra):
+    from dom.telegram import handlers
+    from tghelpers import drain_dispatch, tg
+
+    before = len(app.bot.of("send", OWNER))
+    await handlers.handle_message(app, tg(OWNER, OWNER, text="/bus home", msg_id=msg_id, **extra))
+    await drain_dispatch(app.dispatch)
+    return [call[2] for call in app.bot.of("send", OWNER)[before:]]
+
+
+async def test_the_owners_own_command_hands_the_secret_over(make_app, browser, local, monkeypatch):
+    app, calls = await surfaces_app(make_app, browser, monkeypatch)
+    assert await bus_command(app) == ["next bus at 9"]
+    assert calls == [{NAME: CANARY}]
+
+
+@pytest.mark.parametrize("extra", [
+    pytest.param({"forward_origin": MessageOriginUser(date=datetime(2026, 1, 1), sender_user=STRANGER)}, id="forwarded"),
+    pytest.param({"via_bot": User(id=4343, is_bot=True, first_name="Inline", username="inline_example_bot")},
+                 id="via_bot"),
+    pytest.param({"external_reply": ExternalReplyInfo(
+        origin=MessageOriginUser(date=datetime(2026, 1, 1), sender_user=STRANGER))}, id="quoted"),
+])
+async def test_a_command_he_did_not_type_never_gets_the_secret(make_app, browser, local, monkeypatch, extra):
+    """As /relay: a forwarded, inline-bot or quoted /command is someone else's words, so a plugin with a saved secret
+    does not run on it."""
+    app, calls = await surfaces_app(make_app, browser, monkeypatch)
+    sent = await bus_command(app, **extra)
+    assert calls == []
+    assert sent and "yourself" in sent[0]
+
+
+async def test_a_panel_outside_the_owners_context_never_gets_the_secret(make_app, browser, local, monkeypatch):
+    from dom.plugins import surfaces
+
+    app, calls = await surfaces_app(make_app, browser, monkeypatch)
+    plugin, panel = await surfaces.find_panel(app, "bus", "times")
+    data, error = await surfaces.run_panel(app, plugin, panel, owner=False)
+    assert data is None and error == OWNER_ONLY_PANEL and calls == []
+    data, error = await surfaces.run_panel(app, plugin, panel, owner=True)
+    assert error is None and calls == [{NAME: CANARY}]
+
+
+async def test_every_hand_over_checks_the_owner_and_the_taint(make_app, browser, local):
+    """The one helper every call site goes through refuses before it reads a value."""
+    from dom.plugins import secrets as plugin_secrets
+
+    app = make_app()
+    await save(app)
+    await approve(app, browser, await draft(app))
+    plugin = next(plugin for plugin in await app.plugins.approved() if plugin.manifest.name == "bus")
+    with pytest.raises(plugin_secrets.Refused, match="owner's own DM"):
+        await plugin_secrets.options(app, plugin, owner=False)
+    with pytest.raises(plugin_secrets.Refused, match="outside content"):
+        await plugin_secrets.options(app, plugin, owner=True, outside=True)
+    assert await plugin_secrets.options(app, plugin, owner=True) == {"secrets": {NAME: CANARY}}
+
+
+def test_the_stderr_read_holds_the_longest_form_of_the_longest_secret():
+    """A 4096-character secret of astral characters is 12 bytes a character JSON-escaped (a surrogate pair of \\uXXXX):
+    the read still holds it whole, so no part of it reaches the log line."""
+    from dom.plugins import runner
+    from dom.secrets import SECRET_VALUE_LIMIT
+
+    value = "\U0001f600" * SECRET_VALUE_LIMIT
+    raw = b"x" * 490 + json.dumps(value)[1:-1].encode() + b" more"
+    token = runner._SCRUB.set(value_redactor([value]))
+    try:
+        detail = runner.stderr_detail(raw[:runner.STDERR_READ])
+    finally:
+        runner._SCRUB.reset(token)
+    assert "\\ud83d" not in detail and "[redacted]" in detail

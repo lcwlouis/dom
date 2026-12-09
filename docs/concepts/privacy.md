@@ -747,9 +747,10 @@ not followed, and he tells you it asked.
 
 That is an instruction to a model, so code also limits what a reply can do once it has read such content, with a tool
 or from an event anywhere in the chat window that reply reads (a desktop task report, the result of an approved action,
-a booking or guest desktop note that quotes someone else), or in a message of yours the reply answers that you did not
-write yourself: one you forwarded, sent through an inline bot or that quotes a message from another chat, and a photo or
-document you sent, whose words came from somewhere else:
+a booking or guest desktop note that quotes someone else), or in a message of yours anywhere in that chat window that
+you did not write yourself: one you forwarded, sent through an inline bot or that quotes a message from another chat,
+and any photo, document, video, GIF, audio file or sticker you sent, whose words came from somewhere else. Your own
+voice messages and round video messages don't count:
 
 - A message to another chat waits for your Approve on a card, with no undo window, and Dom's reply says it is waiting
   on you. The one exception is a send you asked for, below.
@@ -761,8 +762,13 @@ document you sent, whose words came from somewhere else:
   again in a new message ([Saved secrets](../plugins/reference.md#saved-secrets)).
 
 The mark lasts for that reply, including when a newer message restarts it or you retry it on another model. Such an
-event marks every later reply too, for as long as it stays in the chat window, even after Dom has answered it; it stops
-once the event is trimmed out or you start fresh. The mark does not cover other people's messages already in the chat
+event or message marks every later reply too, for as long as it stays in the chat window, even after Dom has answered
+it; it stops once it is trimmed out or you start fresh.
+
+**This catches your own harmless messages too.** After you send a photo of your lunch, a screenshot, a meme GIF or a
+forwarded joke, a reminder, a calendar entry or a message to another chat that Dom sets up waits for your tap on a card,
+and a plugin that uses a saved secret doesn't run, until that message leaves the chat window or you start fresh. Code
+can't tell a harmless photo from one with instructions written in it, so it treats them all the same. The mark does not cover other people's messages already in the chat
 window, the calendar lines in the turn's notes, or a file attached for the model to read directly. It does not add a
 card to plugin calls, which keep their own checks.
 

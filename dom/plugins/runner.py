@@ -44,9 +44,10 @@ NO_PLUGIN_NETWORK = ("network plugins need Docker here, to run each call in a co
                      "never get this host's own network")
 FAILURE_RETRY_SECONDS = 300  # a failed self-test is retried after this long; success is kept
 _PROBES: dict[tuple, tuple[bool, str, float]] = {}  # ok, failure reason, when checked
-# A failed plugin's stderr: this much is read, so every form of the longest saved secret (4096 characters; its
-# \uXXXX form is six times that) is whole when it is scrubbed, and this much of it is logged.
-STDERR_READ = 32 * 1024
+# A failed plugin's stderr: this much is read, so every form of the longest saved secret is whole when it is scrubbed,
+# and this much of it is logged. Its longest form is 12 bytes a character (4096 of them): an astral character JSON-
+# escaped as a surrogate pair of \uXXXX, or URL-encoded as four %XX bytes; with the logged start, under 50 KB.
+STDERR_READ = 64 * 1024
 STDERR_LOGGED = 500
 # While a call that holds saved secrets runs: what removes them from text, for the operator's log lines too.
 _SCRUB: ContextVar[Callable[[str], str] | None] = ContextVar("dom_plugin_scrub", default=None)

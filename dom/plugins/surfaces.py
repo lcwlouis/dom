@@ -120,7 +120,11 @@ async def handle_command(
             return True  # silently dropped: a busy group must not turn Dom into a spam relay
         app.plugin_command_times[msg.chat_id] = monotonic()
     args = _arguments(msg.text)
-    text = await _run_command(app, plugin, declared.name, args, scope, msg.chat_id)
+    # A plugin with a saved secret runs only on the owner's own typing in his DM: like /relay, never on a forward, an
+    # inline bot's text or a quote from another chat (IncomingMessage.forwarded).
+    owner = scope == "owner_dm" and app.owner_id is not None and msg.chat_id == msg.sender_id == app.owner_id
+    text = await _run_command(app, plugin, declared.name, args, scope, msg.chat_id, owner=owner,
+                              outside=msg.forwarded)
     if text:
         try:
             await _reply(app, msg.chat_id, text)
@@ -134,8 +138,9 @@ async def handle_command(
     return True
 
 
-async def _run_command(app: App, plugin: Plugin, name: str, text: str, scope: str, chat_id: int) -> str:
-    owner = scope == "owner_dm"
+async def _run_command(app: App, plugin: Plugin, name: str, text: str, scope: str, chat_id: int, *, owner: bool,
+                       outside: bool) -> str:
+    """`owner`: the owner typed it in his own DM. `outside`: forwarded, quoted or from an inline bot."""
     if len(text) > MAX_COMMAND_ARGS:
         return f"That's too long for /{name}: at most {MAX_COMMAND_ARGS} characters."
     try:
@@ -144,13 +149,19 @@ async def _run_command(app: App, plugin: Plugin, name: str, text: str, scope: st
         return f"Not sent to /{name}: {error}" if owner else f"Not sent to /{name}."
     request = {"command": name, "args": text, "scope": scope}
     try:
+        secrets = await plugin_secrets.options(app, plugin, owner=owner, outside=outside)
+    except plugin_secrets.Refused as refused:
+        if refused.outside:
+            return (f"Type /{name} yourself: a plugin that uses a saved secret never runs on forwarded, quoted or "
+                    "inline-bot text.")
+        return f"/{name} runs only in the owner's own DM."
+    try:
         with app.plugin_runner.active(plugin.manifest.name):
             folder = await app.plugins.approved_folder(plugin)
             if folder is None:
                 return f"/{name} is no longer approved."
             result = await asyncio.to_thread(
-                app.plugin_runner.run_request, folder, request, plugin.manifest, approved_hash=plugin.hash,
-                **await plugin_secrets.options(app, plugin),
+                app.plugin_runner.run_request, folder, request, plugin.manifest, approved_hash=plugin.hash, **secrets,
             )
     except PluginBusy:
         return "Plugins are busy. Try again in a moment."
@@ -237,8 +248,15 @@ async def find_panel(app: App, name: str, panel_id: str) -> tuple[Plugin, PanelM
                  if p.manifest.name == name and panel.id == panel_id), None)
 
 
-async def run_panel(app: App, plugin: Plugin, panel: PanelManifest) -> tuple[PanelData | None, str | None]:
-    """The panel's data, or a message for the owner saying why there is none."""
+async def run_panel(
+    app: App, plugin: Plugin, panel: PanelManifest, *, owner: bool,
+) -> tuple[PanelData | None, str | None]:
+    """The panel's data, or a message for the owner saying why there is none. `owner`: the owner signed in to the
+    dashboard asked for it; a plugin with a saved secret runs for no one else."""
+    try:
+        secrets = await plugin_secrets.options(app, plugin, owner=owner)
+    except plugin_secrets.Refused:
+        return None, plugin_secrets.OWNER_ONLY_PANEL
     try:
         if not await asyncio.to_thread(app.plugin_runner.self_test):
             if app.owner_id is not None:
@@ -250,7 +268,7 @@ async def run_panel(app: App, plugin: Plugin, panel: PanelManifest) -> tuple[Pan
                 return None, "This plugin is no longer approved."
             result = await asyncio.to_thread(
                 app.plugin_runner.run_request, folder, {"panel": panel.id}, plugin.manifest, approved_hash=plugin.hash,
-                **await plugin_secrets.options(app, plugin),
+                **secrets,
             )
     except PluginBusy:
         return None, "Plugins are busy. Refresh in a moment."

@@ -365,7 +365,7 @@ async def plugin_panel(request: Request) -> dict:
     if found is None:
         raise HTTPException(404, "This panel is not available.")
     plugin, declared = found
-    data, error = await surfaces.run_panel(app, plugin, declared)
+    data, error = await surfaces.run_panel(app, plugin, declared, owner=True)  # owner_app: only he gets here
     return {
         "plugin": plugin.manifest.name, "id": declared.id, "error": error,
         "title": data.title if data and data.title else declared.title,

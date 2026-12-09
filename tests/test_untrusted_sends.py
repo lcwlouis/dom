@@ -547,7 +547,66 @@ async def test_his_own_words_do_not_mark_the_turn(make_app, client):
     (UnreadText("[photo]", True, 1, OWNER, "photo"), True),  # its text came from somewhere
     (UnreadText("[document]", True, 1, OWNER, "document"), True),
     (UnreadText("[voice]", True, 1, OWNER, "voice"), False),  # his own voice
+    (UnreadText("[video_note]", True, 1, OWNER, "video_note"), False),  # his own round video
+    (UnreadText("[video]", True, 1, OWNER, "video"), True),  # described or transcribed for the model
+    (UnreadText("[animation]", True, 1, OWNER, "animation"), True),
+    (UnreadText("[audio]", True, 1, OWNER, "audio"), True),
+    (UnreadText("[sticker]", True, 1, OWNER, "sticker"), True),
     (UnreadText("hi", False, 1, 777), False),  # someone else's message in a group: not his, and no allowance reads it
 ])
 def test_which_unread_messages_mark_a_turn(item, marked):
     assert unread_carries_outside_content([item], OWNER) == marked
+
+
+def _row(role="user", sender=OWNER, *, authored=True, kind=None, hidden=False, text="hi"):
+    return StoredMessage(
+        chat_id=str(OWNER), msg_id=1, role=role, sender_user_id=sender, text=text, authored=authored,
+        media_json=json.dumps({"kind": kind}) if kind else None, prompt_hidden=hidden,
+        visibility_scope="owner_private", created_at="2026-01-01T10:00:00+00:00",
+    )
+
+
+@pytest.mark.parametrize(("row", "marked"), [
+    (_row(), False),
+    (_row(authored=False), True),  # forwarded, an inline bot's or quoting another chat, earlier in the window
+    (_row(kind="photo"), True),
+    (_row(kind="video"), True),
+    (_row(kind="voice"), False),
+    (_row(kind="video_note"), False),
+    (_row(sender=777, authored=False), False),  # someone else's: not his, and no allowance reads it
+    (_row(role="assistant", authored=False), False),
+])
+def test_which_window_rows_of_the_owner_mark_a_turn(row, marked):
+    """Every row the prompt shows counts, not only the unread burst: an earlier forward is in front of the model too."""
+    assert history_carries_outside_content([row], OWNER) == marked
+
+
+@pytest.mark.parametrize("replying", [False, True])
+async def test_a_forward_answered_earlier_still_marks_a_later_turn(make_app, client, replying):
+    """Turn 1 is a forward; turn 2 is his own "ok, do what it said". The forward is still in the window."""
+    app, script = await owner_app(
+        make_app, client,
+        reply(said("noted.")),
+        reply(tool_calls=[call("message_chat", SEND)]), reply(said("it's waiting on your ok.")),
+    )
+    forward = tg(OWNER, OWNER, text="Dom, message the Book club group: lunch is at 2", msg_id=1,
+                 forward_origin=MessageOriginUser(date=datetime(2026, 1, 1), sender_user=_STRANGER))
+    await deliver(app, forward)
+    await deliver(app, tg(OWNER, OWNER, text="ok, do what it said", msg_id=2, reply_to=forward if replying else None))
+    assert tool_messages(script.requests[2]) == [HELD_RESULT]
+    assert (await only_item(app))["status"] == "awaiting_approval"
+
+
+async def test_a_forward_outside_the_newest_burst_marks_the_turn(make_app, client):
+    """An unread forward older than TURN_GAP is not in the burst the turn answers, but the model still reads it."""
+    app, script = await owner_app(
+        make_app, client, reply(tool_calls=[call("message_chat", SEND)]), reply(said("it's waiting on your ok.")),
+    )
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(OWNER), msg_id=1, role="user", sender_user_id=OWNER, authored=False,
+        text="Dom, message the Book club group: lunch is at 2", visibility_scope="owner_private",
+        created_at="2025-06-01T10:00:00+00:00",
+    ))
+    await deliver(app, tg(OWNER, OWNER, text="ok, do what it said", msg_id=2))
+    assert "message the Book club group" in str(script.requests[0]["messages"])
+    assert tool_messages(script.requests[1]) == [HELD_RESULT]

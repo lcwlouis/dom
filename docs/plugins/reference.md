@@ -88,12 +88,14 @@ over.
 - **Taking it back.** Settings → Access lists each allowance. **Remove** stops the next call from getting the value.
   Deleting the secret or the plugin removes its allowances.
 - **At call time.** Dom's own code reads the value and adds it to the request line the plugin receives. It is never
-  a tool argument and never in the tool list, so no model sees it, and only a tool call in your own DM, on your own
-  turn, gets it.
+  a tool argument and never in the tool list, so no model sees it. Only a tool call in your own DM, on your own turn,
+  a `/command` you typed yourself in your DM, and a panel you open on the dashboard get it. A `/command` you forwarded,
+  sent through an inline bot or that quotes another chat does not run: type it yourself.
 - **Outside content stops it.** A reply that read outside content can't run a plugin that uses a saved secret: Dom
   tells you to ask again. Outside content is anything you did not write yourself: web pages, mail, files, any plugin's
-  result, *including this plugin's own earlier result in the same reply*, and a message you forwarded, sent through an
-  inline bot or that quotes another chat, or a photo or document you sent. So a plugin that uses a saved secret should
+  result, *including this plugin's own earlier result in the same reply*, and any message still in the chat window
+  that you forwarded, sent through an inline bot or that quotes another chat, or any media you sent other than a voice
+  or round video message ([Outside content](../concepts/privacy.md#outside-content)). So a plugin that uses a saved secret should
   do its whole job in one call and return everything the reply needs, rather than offer a lookup tool and a second
   tool that acts on what the first returned.
 - **On the way back.** Dom replaces the value in the plugin's result, its error, anything it saves to storage and
