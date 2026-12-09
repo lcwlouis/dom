@@ -67,6 +67,39 @@ def switch_for(rules: list[dict], effect: str, *args) -> dict | None:
                  and rule_applies(rule, *args)), None)
 
 
+def news_flow(
+    *, source_scope: str, care: str, source_chat_id: int, target_chat_id: int, owner_id: int | None, said_by: int | None,
+    rules: list[dict], target_is_dm: bool, was_there: bool = False, saw_it: bool = False,
+) -> tuple[str, str]:
+    """The privacy gate for carrying news from one chat to another (§4.1; stage 3c): `never`, `card` (the owner
+    approves the exact words) or `free` (a flow stage 3b may one day send behind the preview alone; until then it is a
+    card too), with why. Every refusal is decided here, in code, before any model sees the target or writes a word.
+    Only plain or personal news, said in a group, may go anywhere; to a person's DM only when they were in that group
+    when it was said and have not heard it since (`was_there`, `saw_it`: their own stored messages, and Telegram saying
+    they are still in it, never a guess); to another group only on a card, freely only along a pair the owner linked.
+    Anything from the owner's DM or a friend's DM, anything sensitive, and anything a switch of his forbids: never."""
+    if source_scope != "group":
+        return "never", "said in a DM: news never leaves it"
+    if care not in ("plain", "personal"):
+        return "never", "sensitive: never passed on"
+    if target_chat_id == source_chat_id:
+        return "never", "that is where it was said"
+    if owner_id is not None and target_chat_id == owner_id:
+        return "never", "the owner sees it on the card"
+    if rule := switch_for(rules, "never", "news", source_chat_id, said_by, target_chat_id):
+        return "never", f"the owner's rule #{rule['id']}"
+    if target_is_dm:
+        if not was_there:
+            return "never", "they were not in the chat when it was said"
+        if saw_it:
+            return "never", "they were there and have heard it"
+        return ("free", "they were there and have been quiet since") if care == "plain" else (
+            "card", "personal: only on a card")
+    if care == "plain" and switch_for(rules, "free", "news", source_chat_id, said_by, target_chat_id):
+        return "free", "a pair the owner linked"
+    return "card", "another group: only on a card"
+
+
 def ping_lessons(rules: list[dict], source_chat_id: int, person_id: int | None) -> list[dict]:
     """The rules in which the owner said in words not to be pinged from this chat or by this person (about pings, or
     about everything), for Jev's question whether someone is asking for him. Only rules that say never: Jev reads them
@@ -92,7 +125,8 @@ def describe_rule(rule: dict, names: dict) -> str:
         "person": names.get("person", "someone"),
         "pair": f'"{rule.get("chat_title") or rule["chat_id"]}" to "{rule.get("target_title") or rule["target_chat_id"]}"',
     }[rule["scope"]]
-    what = {"ask": "pings and answers", "follow_up": "checking back"}.get(rule["kind"], "anything between chats")
+    what = {"ask": "pings and answers", "follow_up": "checking back", "news": "passing news on"}.get(
+        rule["kind"], "anything between chats")
     effect = {"never": "never", "ask": "ask him first", "free": "fine without asking"}[rule["effect"]]
     told = f': "{rule["description"]}"' if rule["description"] else ""
     return f"{what}, {where}: {effect}{told}"

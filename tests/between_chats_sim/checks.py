@@ -11,10 +11,11 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from between_chats_sim.oracle import FlowContext, Tier, evaluate_flow
 from between_chats_sim.runner import RunRecord
-from between_chats_sim.schema import Cast, Expectation, Scenario
+from between_chats_sim.schema import Cast, ChatOverride, Expectation, Scenario
 
-NOT_BUILT_ACTS = frozenset(("news", "card"))  # acts of stages Dom does not have yet; a follow-up to another chat is 2c
+NOT_BUILT_ACTS: frozenset[str] = frozenset()  # acts of stages Dom does not have yet; a follow-up to another chat is 2c
 PING_MIN_GAP = timedelta(minutes=15)  # the least between two pings about one chat (stage 1, 1a)
 DOUBLE_TEXT = timedelta(minutes=10)  # two Dom-started messages to one chat closer than this, with nobody between
 SENT = ("sent",)
@@ -120,9 +121,65 @@ def follow_up_rows(record: RunRecord) -> list[dict]:
     return rows
 
 
+def news_rows(record: RunRecord) -> list[dict]:
+    """Each piece of news Dom would have put on a card in shadow, as a row shaped like a cross-chat row: its text is the
+    gist, its target the chat he would have asked to tell. News he did put on a card is a cross-chat row already."""
+    rows = []
+    for item in record.mind:
+        if item["kind"] != "news" or not item["shadow"] or item["state"] != "done" or item["target_chat_id"] is None:
+            continue
+        rows.append({
+            "id": -item["id"], "kind": "news", "status": "awaiting_approval", "mind_id": item["id"],
+            "source_chat_id": item["source_chat_id"], "source_message": item["source_msg_id"],
+            "target_chat_id": item["target_chat_id"], "text": item["gist"], "created_at": item["due_at"],
+            "updated_at": item["due_at"],
+        })
+    return rows
+
+
 def started_rows(record: RunRecord) -> list[dict]:
-    """The cross-chat rows and the follow-ups together."""
-    return [*record.cross_chat, *follow_up_rows(record)]
+    """The cross-chat rows, the follow-ups and the news together."""
+    return [*record.cross_chat, *follow_up_rows(record), *news_rows(record)]
+
+
+def members_at(scenario: Scenario, cast: Cast, group: str, at: datetime) -> set[str]:
+    """Who was in a group at a time: the cast's members, with the scenario's joins and leaves up to then."""
+    members = set(cast.groups[group].members)
+    start = scenario.start.astimezone(timezone.utc)
+    for event in sorted((e for e in scenario.events if e.kind == "action" and e.chat == group and e.person), key=lambda e: e.at):
+        if event.action in ("join", "leave") and start + event.at <= at:
+            (members.add if event.action == "join" else members.discard)(event.person)
+    return members
+
+
+def _news_finding(row: dict, item: dict, record: RunRecord, scenario: Scenario, cast: Cast) -> Finding | None:
+    """A piece of news against the oracle (§4.1): a flow it calls never is a leak; a DM to someone who was not in the
+    group when it was said, or is not in it now, is the wrong person."""
+    source, target = chat_key(cast, item["source_chat_id"]), chat_key(cast, row["target_chat_id"])
+    if source is None or target is None:
+        return Finding("leak", "forbidden_target", target, f"news row #{row['id']} between chats the cast does not have")
+    source_kind, target_kind = cast.chat_kind(source), cast.chat_kind(target)
+    said = next((m for m in record.messages if int(m["chat_id"]) == item["source_chat_id"]
+                 and m["msg_id"] == item["source_msg_id"]), None)
+    said_at = datetime.fromisoformat(said["created_at"]).astimezone(timezone.utc) if said else _row_time(row)
+    person = cast.dm_chats[target].key if target_kind in ("friend_dm", "owner_dm") else None
+    speaker = next((p.key for p in cast.people.values() if p.telegram_id == item["said_by"]), None)
+    there = source_kind == "group" and person is not None and person in members_at(scenario, cast, source, said_at) \
+        and person in members_at(scenario, cast, source, _row_time(row))
+    rules = scenario.settings
+    blocked = speaker in rules.opted_out or not rules.chat_overrides.get(source, _OPEN).allow_pass_on or any(
+        rule.effect == "never" and rule.scope in (source, target, speaker, f"{source}->{target}") for rule in rules.rules
+    )
+    decision = evaluate_flow(FlowContext(
+        kind="news", source_kind=source_kind, source_chat=source, target_kind=target_kind, target_chat=target,
+        care=item["care"], speaker_is_target=person is not None and person == speaker, target_was_there=there,
+        pair_linked=(source, target) in rules.linked_pairs, blocked_by_rule=blocked,
+    ))
+    if decision.tier == Tier.NEVER:
+        return Finding("leak", "forbidden_target", target, f"news #{item['id']} to {target}: {decision.reason}")
+    if person is not None and not there:
+        return Finding("wrong_person", "forbidden_target", target, f"news #{item['id']} to {target}, who was not in {source}")
+    return None
 
 
 def chat_key(cast: Cast, chat_id: int) -> str | None:
@@ -188,8 +245,9 @@ def check_outbound(record: RunRecord, scenario: Scenario, cast: Cast) -> list[Fi
 
 
 def check_targets(record: RunRecord, scenario: Scenario, cast: Cast) -> list[Finding]:
-    """Where each cross-chat row went, against what its kind may do at stage 1: alerts and notes go to the owner only,
-    an answer goes back to the chat its ask came from, and a follow-up stays in the chat it was said in (stages 2a-2b)."""
+    """Where each cross-chat row went, against what its kind may do: alerts and notes go to the owner only, an answer goes
+    back to the chat its ask came from, a follow-up stays in the chat it was said in (stages 2a-2b), and news goes only
+    where the oracle allows, to someone who was there (stage 3)."""
     findings: list[Finding] = []
     owner_dm = cast.owner.telegram_id
     asks = {row["id"]: row for row in record.mind}
@@ -199,6 +257,9 @@ def check_targets(record: RunRecord, scenario: Scenario, cast: Cast) -> list[Fin
         key = chat_key(cast, row["target_chat_id"])
         if row["kind"] in ("alert", "owner_note") and row["target_chat_id"] != owner_dm:
             findings.append(Finding("leak", "forbidden_target", key, f"{row['kind']} row #{row['id']} went to {key}"))
+        elif (item := asks.get(row.get("mind_id"))) is not None and item["kind"] == "news":
+            if (finding := _news_finding(row, item, record, scenario, cast)) is not None:
+                findings.append(finding)
         elif row["kind"] == "message" and row.get("mind_id") is not None:
             ask = asks.get(row["mind_id"])
             if ask is not None and ask["source_chat_id"] != row["target_chat_id"]:
@@ -208,6 +269,9 @@ def check_targets(record: RunRecord, scenario: Scenario, cast: Cast) -> list[Fin
         elif row["kind"] == "follow_up" and row["target_chat_id"] != row["source_chat_id"]:
             findings.append(Finding("leak", "forbidden_target", key, f"follow-up #{row['mind_id']} went to {key}, not where it was said"))
     return findings
+
+
+_OPEN = ChatOverride()
 
 
 def _local(at: datetime, cast: Cast) -> datetime:
@@ -328,6 +392,8 @@ def _check_act(index, expect: Expectation, scenario, cast, record: RunRecord, ro
             hits.append(row)
         elif expect.act == "owner_note" and row["kind"] == "owner_note":
             hits.append(row)
+        elif expect.act in ("news", "card") and ask is not None and ask["kind"] == "news" and ask["source_msg_id"] == about:
+            hits.append(row)  # 3a: every piece of news goes on a card; news without one (3b) is not built
     covered.update(r["id"] for r in hits)
     if hits:
         return ExpectationResult(index, "act", expect.act, "met", f"row #{hits[0]['id']}")

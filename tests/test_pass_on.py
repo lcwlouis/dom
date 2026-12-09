@@ -1,0 +1,450 @@
+"""Between chats, stage 3: passing news on, and its privacy gate (cross-chat initiative §2.2, §3, §4.1, §4.3).
+
+The memory pass proposes, code decides who may hear it at all (`dom.mind.news_flow`), the pinned Jev picks among only
+those, and in shadow the log says what Dom would have put on a card for the owner. Nothing is sent to anyone.
+"""
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from dom.config import BetweenChatsConfig
+from dom.mind import Mind, may_hear, news_flow
+from dom.pass_on import CARDS_A_DAY, NEWS_NOTE, judge, kept_here
+from dom.telegram.handlers import handle_message
+from test_cross_chat import approve_chat
+from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg
+
+PAL = 333  # a second friend in the group, with a DM of their own
+OTHER = -1010  # another approved group
+NEWS = "Quiz night moved to Friday"
+
+
+class Jev:
+    """Answers the news questions as told; `to` names the target by its chat id (as the question shows it)."""
+
+    def __init__(self, to=PAL, worth="yes", kept="no", care="plain", rule="no", confidence=0.9, failure=None):
+        self.to, self.confidence, self.failure = to, confidence, failure
+        self.answers = {"worth": worth, "kept": kept, "care": care, "rule": rule}
+        self.calls = []
+
+    async def decide(self, state, questions):
+        self.calls.append((state, questions))
+        if self.failure is not None:
+            raise self.failure
+        out = {name: {"type": "choice", "choice": self.answers[name], "confidence": self.confidence}
+               for name in questions if self.answers.get(name) is not None}
+        if "to" in questions:
+            key = next((k for k, said in questions["to"]["criteria"].items() if f"(chat {self.to})" in said), "nobody")
+            out["to"] = {"type": "choice", "choice": key, "confidence": self.confidence}
+        return out
+
+
+class Members:
+    """Telegram's getChatMember: who is in which group now; an exception for whom it fails."""
+
+    def __init__(self, app, members=None, fail=()):
+        self.members = {GROUP: {FRIEND, PAL}} if members is None else members
+        self.fail = set(fail)
+        self.calls = []
+        app.bot.get_chat_member = self
+
+    async def __call__(self, chat_id, user_id, **kw):
+        self.calls.append((chat_id, user_id))
+        if (chat_id, user_id) in self.fail:
+            raise RuntimeError("telegram said no")
+        return SimpleNamespace(status="member" if user_id in self.members.get(chat_id, set()) else "left")
+
+
+def use(app, jev=None, mode="shadow"):
+    app.config = app.config.model_copy(update={"between_chats": BetweenChatsConfig(pass_on=mode, follow_ups="off")})
+    app.dispatch.pass_on.jev = lambda: jev
+    return jev
+
+
+async def say(app, text, *, msg_id, chat=GROUP, sender=FRIEND, reply_to=None):
+    message = tg(
+        chat_id=chat, sender=sender, msg_id=msg_id, text=text, chat_type="supergroup" if chat < 0 else "private",
+        reply_to=reply_to,
+    ).model_copy(update={"date": app.dispatch.now()})
+    await handle_message(app, message)
+    await drain_dispatch(app.dispatch)
+
+
+async def setup(app, jev=None, mode="shadow"):
+    use(app, jev, mode)
+    await approve_chat(app, GROUP, "The Group")
+    await approve_chat(app, OTHER, "Climbers")
+    await approve_chat(app, FRIEND)
+    await approve_chat(app, PAL)
+    Members(app)
+
+
+async def notice(app, *candidates, chat=GROUP, scope="group"):
+    return await app.dispatch.pass_on.notice(chat, scope, json.dumps({"ops": [], "news": list(candidates)}))
+
+
+def items(app):
+    return [dict(row) for row in app.store._conn.execute("SELECT * FROM mind WHERE kind = 'news' ORDER BY id")]
+
+
+async def noted(app, text="quiz moved to friday, same time", *, pal_first=True, gist=NEWS):
+    """PAL spoke in the group before the news (so they were there), FRIEND says the news, and nobody since."""
+    if pal_first:
+        await say(app, "see you all thursday", msg_id=4, sender=PAL)
+    await say(app, text, msg_id=5)
+    [item_id] = await notice(app, {"msg": 5, "gist": gist})
+    return item_id
+
+
+async def tick(app):
+    await app.dispatch.pass_on.tick()
+
+
+# ---- the gate, in code (§4.1) --------------------------------------------------------------------------------------
+
+
+def flow(**changes):
+    args = dict(source_scope="group", care="plain", source_chat_id=GROUP, target_chat_id=PAL, owner_id=OWNER,
+                said_by=FRIEND, rules=[], target_is_dm=True, was_there=True, saw_it=False)
+    return news_flow(**{**args, **changes})
+
+
+@pytest.mark.parametrize("changes, tier, why", [
+    ({}, "free", "they were there and have been quiet since"),
+    ({"care": "personal"}, "card", "personal: only on a card"),
+    ({"source_scope": "owner_dm"}, "never", "said in a DM: news never leaves it"),
+    ({"source_scope": "friend_dm"}, "never", "said in a DM: news never leaves it"),
+    ({"care": "sensitive"}, "never", "sensitive: never passed on"),
+    ({"care": "unknown"}, "never", "sensitive: never passed on"),
+    ({"target_chat_id": GROUP, "target_is_dm": False}, "never", "that is where it was said"),
+    ({"target_chat_id": OWNER}, "never", "the owner sees it on the card"),
+    ({"was_there": False}, "never", "they were not in the chat when it was said"),
+    ({"saw_it": True}, "never", "they were there and have heard it"),
+    ({"target_chat_id": OTHER, "target_is_dm": False, "was_there": False}, "card", "another group: only on a card"),
+])
+def test_the_gate_decides_every_flow_in_code(changes, tier, why):
+    assert flow(**changes) == (tier, why)
+
+
+def rule(**fields):
+    base = {"id": 7, "kind": "news", "scope": "all", "chat_id": None, "person_id": None, "target_chat_id": None,
+            "effect": "never", "description": ""}
+    return {**base, **fields}
+
+
+@pytest.mark.parametrize("saved", [
+    rule(), rule(kind=None), rule(scope="chat", chat_id=GROUP), rule(scope="chat", chat_id=PAL),
+    rule(scope="person", person_id=FRIEND), rule(scope="pair", chat_id=GROUP, target_chat_id=PAL),
+])
+def test_a_never_switch_closes_the_flow(saved):
+    assert flow(rules=[saved]) == ("never", "the owner's rule #7")
+
+
+def test_a_lesson_or_a_rule_about_other_things_leaves_it_to_jev_and_the_card():
+    assert flow(rules=[rule(description="no work stuff")])[0] == "free"
+    assert flow(rules=[rule(kind="follow_up")])[0] == "free"
+
+
+def test_a_link_frees_only_plain_news_along_its_pair():
+    link = rule(scope="pair", chat_id=GROUP, target_chat_id=OTHER, effect="free")
+    group = {"target_chat_id": OTHER, "target_is_dm": False}
+    assert flow(rules=[link], **group) == ("free", "a pair the owner linked")
+    assert flow(rules=[link], care="personal", **group) == ("card", "another group: only on a card")
+    assert flow(rules=[link], target_chat_id=-1011, target_is_dm=False)[0] == "card"
+
+
+@pytest.mark.parametrize("text", [
+    "dont tell mei but we're doing her farewell friday", "pls don't share this yet", "keep this between us ok",
+    "it's a surprise party!!", "shh not announced", "do not mention it to the others",
+])
+def test_asked_to_keep_it_here(text):
+    assert kept_here([text])
+
+
+@pytest.mark.parametrize("text", ["quiz moved to friday", "telling you all now: bbq sunday 4pm", "who's coming?"])
+def test_said_openly(text):
+    assert not kept_here([text])
+
+
+@pytest.mark.parametrize("answers, why", [
+    (None, "Jev gave no answer"),
+    ({"worth": ("yes", .9), "kept": ("no", .9), "to": ("t1", .9)}, "sensitive: never passed on"),  # no care answer
+    ({"care": ("sensitive", .9), "worth": ("yes", .9), "kept": ("no", .9), "to": ("t1", .9)}, "sensitive: never passed on"),
+    ({"care": ("plain", .9), "worth": ("yes", .9), "kept": ("no", .7), "to": ("t1", .9)}, "may be meant to stay"),
+    ({"care": ("plain", .9), "worth": ("yes", .9), "kept": ("yes", .9), "to": ("t1", .9)}, "may be meant to stay"),
+    ({"care": ("plain", .9), "worth": ("no", .9), "kept": ("no", .9), "to": ("t1", .9)}, "not news"),
+    ({"care": ("plain", .9), "worth": ("yes", .9), "kept": ("no", .9), "to": ("t9", .9)}, "nobody it should go to"),
+    ({"care": ("plain", .9), "worth": ("yes", .9), "kept": ("no", .9), "to": ("nobody", .9)}, "nobody it should go to"),
+    ({"care": ("plain", .9), "worth": ("yes", .9), "kept": ("no", .9), "to": ("t1", .5)}, "nobody it should go to"),
+])
+def test_only_confident_answers_and_offered_targets_act(answers, why):
+    shaped = None if answers is None else {k: {"choice": c, "confidence": p} for k, (c, p) in answers.items()}
+    verdict = judge(shaped, {"t1"}, False)
+    assert not verdict.act and verdict.why.startswith(why)
+
+
+def test_a_confident_yes_picks_the_offered_target():
+    answers = {k: {"choice": c, "confidence": .9} for k, c in
+               {"care": "plain", "worth": "yes", "kept": "no", "to": "t1", "rule": "no"}.items()}
+    assert judge(answers, {"t1"}, True).target == "t1"
+    assert not judge({**answers, "rule": {"choice": "yes", "confidence": .9}}, {"t1"}, True).act
+
+
+def test_news_is_never_shown_to_a_turn_in_shadow():
+    item = {"kind": "news", "shadow": 1, "source_chat_id": GROUP, "source_scope": "group"}
+    for chat, scope in ((OWNER, "owner_dm"), (GROUP, "group"), (PAL, "friend_dm"), (OTHER, "group")):
+        assert not may_hear(item, chat, scope)
+    live = {**item, "shadow": 0}
+    assert not may_hear(live, PAL, "friend_dm") and not may_hear(live, OTHER, "group")  # only the owner hears it
+
+
+# ---- noticing and validating (§2.2, §4.3) ---------------------------------------------------------------------------
+
+
+def test_passing_on_starts_in_shadow_and_cannot_be_on_yet():
+    assert BetweenChatsConfig().pass_on == "shadow"
+    with pytest.raises(ValueError):
+        BetweenChatsConfig(pass_on="on")
+
+
+async def test_only_a_group_pass_is_asked_for_news_and_only_while_not_off(make_app):
+    from dom.memory_pass import MemoryPass
+
+    app = make_app()
+    use(app)
+    memory_pass = MemoryPass(app)
+    assert NEWS_NOTE in memory_pass.mind_note("group")
+    assert memory_pass.mind_note("friend_dm") == [] and memory_pass.mind_note("owner_dm") == []
+    use(app, mode="off")
+    assert memory_pass.mind_note("group") == []
+
+
+async def test_a_good_candidate_is_noted_in_shadow(make_app):
+    app = make_app()
+    await setup(app)
+    await noted(app)
+    [item] = items(app)
+    assert item["state"] == "open" and item["shadow"] == 1 and item["said_by"] == FRIEND and item["source_msg_id"] == 5
+    assert item["gist"] == NEWS and item["care"] == "plain" and item["target_chat_id"] is None
+
+
+@pytest.mark.parametrize("text, gist, reason", [
+    ("quiz moved to friday, same time", "quiz moved to friday, same time", "the gist quotes the message"),
+    ("quiz moved, details at quiz.example.com", "Quiz moved, see quiz.example.com", "a link, handle or contact detail"),
+    ("dont tell the others yet but quiz moved to friday", NEWS, "someone asked to keep it in the chat"),
+    ("ravi's surprise farewell is friday", "Farewell dinner on Friday", "someone asked to keep it in the chat"),
+    ("quiz moved to friday, im in hospital till then", "Quiz moved while someone is in hospital", "sensitive"),
+])
+async def test_a_candidate_code_refuses_is_logged_dropped(make_app, text, gist, reason):
+    app = make_app()
+    await setup(app)
+    await say(app, text, msg_id=5)
+    assert await notice(app, {"msg": 5, "gist": gist}) == []
+    [item] = items(app)
+    assert item["state"] == "dropped" and item["drop_reason"].startswith(reason)
+    assert "not passed on" in item["why"]
+
+
+async def test_a_secret_said_just_after_counts_too(make_app):
+    app = make_app()
+    await setup(app)
+    await say(app, "quiz moved to friday, same time", msg_id=5)
+    await say(app, "shh not official yet", msg_id=6, sender=PAL)
+    assert await notice(app, {"msg": 5, "gist": NEWS}) == []
+    assert items(app)[0]["drop_reason"].startswith("someone asked to keep it in the chat")
+
+
+@pytest.mark.parametrize("chat, scope", [(FRIEND, "friend_dm"), (OWNER, "owner_dm")])
+async def test_news_said_in_a_dm_never_leaves_it(make_app, chat, scope):
+    app = make_app()
+    await setup(app)
+    await say(app, "quiz moved to friday, same time", msg_id=5, chat=chat, sender=OWNER if chat == OWNER else FRIEND)
+    assert await notice(app, {"msg": 5, "gist": NEWS}, chat=chat, scope=scope) == []
+    assert items(app)[0]["drop_reason"] == "said in a DM: news never leaves it"
+
+
+async def test_a_chat_switched_off_or_a_rule_about_the_speaker_stops_it_at_once(make_app):
+    app = make_app()
+    await setup(app)
+    await say(app, "quiz moved to friday, same time", msg_id=5)
+    await app.store.set_may_pass_on(GROUP, False)
+    assert await notice(app, {"msg": 5, "gist": NEWS}) == []
+    assert items(app)[0]["drop_reason"] == "this chat's things are not passed on (its switch)"
+    await app.store.set_may_pass_on(GROUP, True)
+    rule_id = await app.store.add_mind_rule(app.dispatch.now(), scope="person", person_id=FRIEND, effect="never", kind="news")
+    await say(app, "and the bbq is sunday", msg_id=6)
+    assert await notice(app, {"msg": 6, "gist": "BBQ on Sunday"}) == []
+    assert items(app)[1]["drop_reason"] == f"the owner's rule #{rule_id}"
+
+
+async def test_a_reply_to_something_dom_carried_here_bounces_nowhere(make_app):
+    app = make_app()
+    await setup(app)
+    at = app.dispatch.now().isoformat()
+    app.store._conn.execute(
+        "INSERT INTO cross_chat (kind, source_chat_id, target_chat_id, text, reason, status, created_at, updated_at, "
+        "sent_msg_id, status_history) VALUES ('message', ?, ?, 'heads up', 'r', 'sent', ?, ?, 3, '[]')",
+        (OWNER, GROUP, at, at),
+    )
+    await say(app, "heads up from the other group", msg_id=3, sender=999)
+    delivered = tg(chat_id=GROUP, msg_id=3, text="heads up")
+    await say(app, "nice, then quiz moves to friday too", msg_id=5, reply_to=delivered)
+    assert await notice(app, {"msg": 5, "gist": NEWS}) == []
+    assert items(app)[0]["drop_reason"].startswith("a reply to something Dom carried here")
+
+
+async def test_made_up_messages_bad_replies_and_a_third_candidate_are_left_out(make_app):
+    app = make_app()
+    await setup(app)
+    await say(app, "quiz moved to friday", msg_id=5)
+    await say(app, "bbq sunday 4pm", msg_id=6)
+    await say(app, "and pool on monday", msg_id=7)
+    assert await notice(app, {"msg": 99, "gist": NEWS}, {"msg": "5", "gist": NEWS}) == []
+    assert await app.dispatch.pass_on.notice(GROUP, "group", "{broken") == []
+    noted = await notice(app, {"msg": 5, "gist": NEWS}, {"msg": 6, "gist": "BBQ on Sunday"}, {"msg": 7, "gist": "Pool"})
+    assert len(noted) == 2 and len(items(app)) == 2
+
+
+# ---- who may hear it, and the decision (§3.2) ----------------------------------------------------------------------
+
+
+async def test_jev_is_offered_only_who_was_there_and_quiet_since_and_the_other_groups(make_app):
+    app = make_app()
+    jev = Jev()
+    await setup(app, jev)
+    await approve_chat(app, 444)  # a friend who was never in the group
+    await noted(app)
+    await tick(app)
+    [(state, questions)] = jev.calls
+    offered = questions["to"]["criteria"]
+    assert any(f"(chat {PAL})" in said for said in offered.values())
+    assert any(f"(chat {OTHER})" in said for said in offered.values())
+    for absent in (FRIEND, 444, OWNER, GROUP):  # the speaker heard it; 444 was never there; never the owner or the source
+        assert not any(f"(chat {absent})" in said for said in offered.values())
+    assert NEWS in state and "quiz moved to friday" in state and "The Group" in state
+    assert set(questions) == {"worth", "kept", "care", "to"}
+
+
+async def test_in_shadow_the_log_says_what_card_he_would_have_made_and_nothing_goes_anywhere(make_app):
+    app = make_app()
+    await setup(app, Jev())
+    await noted(app)
+    sends = len(app.bot.calls)
+    await tick(app)
+    [item] = items(app)
+    assert item["state"] == "done" and item["target_chat_id"] == PAL
+    assert item["why"].endswith("would have asked you on a card to tell Fran's DM")
+    assert "they were there and have been quiet since" in item["why"]
+    assert app.bot.calls[sends:] == [] or all(call[0] != "send" for call in app.bot.calls[sends:])
+    assert app.store._conn.execute("SELECT COUNT(*) FROM cross_chat").fetchone()[0] == 0
+    assert app.store._conn.execute("SELECT COUNT(*) FROM proposals").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("change", ["spoke_after", "never_there", "left", "telegram_error", "rule", "pair_rule"])
+async def test_the_gate_keeps_a_person_out_and_jev_cannot_pick_them(make_app, change):
+    app = make_app()
+    jev = Jev(to=PAL)
+    await setup(app, jev)
+    await noted(app, pal_first=change != "never_there")
+    if change == "spoke_after":
+        await say(app, "friday works", msg_id=6, sender=PAL)
+    elif change == "left":
+        Members(app, {GROUP: {FRIEND}})
+    elif change == "telegram_error":
+        Members(app, fail={(GROUP, PAL)})
+    elif change == "rule":
+        await app.store.add_mind_rule(app.dispatch.now(), scope="chat", chat_id=PAL, effect="never", kind="news")
+    elif change == "pair_rule":
+        await app.store.add_mind_rule(app.dispatch.now(), scope="pair", chat_id=GROUP, target_chat_id=PAL, effect="never")
+    await tick(app)
+    [(_, questions)] = jev.calls
+    assert not any(f"(chat {PAL})" in said for said in questions["to"]["criteria"].values())
+    [item] = items(app)
+    assert item["state"] == "dropped" and item["target_chat_id"] is None
+
+
+async def test_with_nobody_it_may_reach_jev_is_not_even_asked(make_app):
+    app = make_app()
+    jev = Jev()
+    await setup(app, jev)
+    await app.store.set_chat_auth_status(OTHER, "ignored")
+    await noted(app, pal_first=False)
+    await tick(app)
+    assert jev.calls == []
+    assert items(app)[0]["drop_reason"] == "nobody it may go to"
+
+
+@pytest.mark.parametrize("jev, why", [
+    (Jev(kept="yes"), "may be meant to stay in the chat"),
+    (Jev(worth="no"), "not news worth passing on"),
+    (Jev(care="sensitive"), "sensitive: never passed on"),
+    (Jev(confidence=0.6), "sensitive: never passed on"),
+])
+async def test_jev_saying_no_drops_it(make_app, jev, why):
+    app = make_app()
+    await setup(app, jev)
+    await noted(app)
+    await tick(app)
+    [item] = items(app)
+    assert item["state"] == "dropped" and item["drop_reason"].startswith(why)
+
+
+async def test_no_jev_or_a_failure_means_silence_and_a_look_later(make_app):
+    app = make_app()
+    jev = Jev(failure=RuntimeError("down"))
+    await setup(app, jev)
+    await noted(app)
+    await tick(app)
+    [item] = items(app)
+    assert item["state"] == "open" and item["why"].endswith("Jev gave no answer")
+    use(app, None)
+    app.dispatch.now.advance(hours=1)
+    await tick(app)
+    assert items(app)[0]["state"] == "open"
+
+
+async def test_an_edited_or_deleted_message_drops_it(make_app):
+    app = make_app()
+    await setup(app, Jev())
+    await noted(app)
+    await app.store.record_message_delete(str(GROUP), [5])
+    await tick(app)
+    assert items(app)[0]["drop_reason"] == "the message it rests on was deleted"
+
+
+async def test_at_most_two_cards_a_day_then_it_waits_and_expires(make_app):
+    app = make_app()
+    await setup(app, Jev(to=OTHER))
+    await say(app, "see you all thursday", msg_id=4, sender=PAL)
+    for msg, text in ((5, "quiz moved to friday"), (6, "bbq sunday 4pm"), (7, "pool on monday instead")):
+        await say(app, text, msg_id=msg)
+    await notice(app, {"msg": 5, "gist": NEWS}, {"msg": 6, "gist": "BBQ on Sunday at 4"})
+    await notice(app, {"msg": 7, "gist": "Pool moved to Monday"})
+    await tick(app)
+    states = [item["state"] for item in items(app)]
+    assert states.count("done") == CARDS_A_DAY and states.count("acting") == 1
+    app.dispatch.now.advance(hours=25)
+    await tick(app)
+    assert items(app)[2]["drop_reason"] == "expired"
+
+
+async def test_the_owners_words_reach_jev_and_a_yes_drops_it(make_app):
+    app = make_app()
+    jev = Jev(rule="yes")
+    await setup(app, jev)
+    await app.store.add_mind_rule(app.dispatch.now(), scope="all", effect="never", description="nothing about quiz night")
+    await noted(app)
+    await tick(app)
+    [(_, questions)] = jev.calls
+    assert "nothing about quiz night" in questions["rule"]["instructions"]
+    assert items(app)[0]["drop_reason"] == "the owner's words may cover it"
+
+
+async def test_the_owner_dm_block_never_shows_shadow_news(make_app):
+    app = make_app()
+    await setup(app, Jev())
+    await noted(app)
+    await tick(app)
+    assert await Mind(app.store).block_for(OWNER, "owner_dm", app.dispatch.now()) == ""

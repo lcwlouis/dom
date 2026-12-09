@@ -1352,16 +1352,17 @@ BETWEEN_CHATS = Tool(
     name="between_chats",
     description=(
         "Save, list or remove the owner's rules about what you carry between his chats: pinging him in this DM when "
-        "someone elsewhere asks for him, passing his answers back, and checking back on what people told you (follow-ups). "
+        "someone elsewhere asks for him, passing his answers back, checking back on what people told you (follow-ups), and "
+        "passing news from one chat to another (news). "
         "Save one whenever he tells you to stop, or that something is fine (\"stop pinging me from the book club\", "
-        "\"don't ping me about memes\", \"stop checking in on Sam\"), before you say you will. Without a description a rule is a switch kept exactly; with one (\"memes\") it is a lesson you weigh."
+        "\"don't ping me about memes\", \"stop checking in on Sam\", \"never pass work stuff on\"), before you say you will. Without a description a rule is a switch kept exactly; with one (\"memes\") it is a lesson you weigh."
     ),
     schema={
         "type": "object",
         "properties": {
             "action": {"type": "string", "enum": ["add", "list", "remove"]},
-            "effect": {"type": "string", "enum": ["never", "ask", "free"], "description": "add: never, ask him first, or fine (checking back takes only never)"},
-            "about": {"type": "string", "enum": ["pings", "follow_ups", "everything"], "description": "add: what it covers (default pings)"},
+            "effect": {"type": "string", "enum": ["never", "ask", "free"], "description": "add: never, ask him first, or fine (checking back and news take only never)"},
+            "about": {"type": "string", "enum": ["pings", "follow_ups", "news", "everything"], "description": "add: what it covers (default pings)"},
             "chat": {"type": "string", "description": "add: the one chat it is about, by title or ID"},
             "person": {"type": "string", "description": "add: the one person it is about, by name or handle"},
             "description": {"type": "string", "maxLength": 300, "description": "add: what kind of thing, in his words"},
@@ -1559,7 +1560,7 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
     if app.config.jobs.enabled:
         owner_only.extend((PROPOSE_JOB_TOOL, JOBS_TOOL))
     between = app.config.between_chats
-    if (between.pings, between.follow_ups) != ("off", "off"):  # a setting too: rules matter only while either is watched
+    if (between.pings, between.follow_ups, between.pass_on) != ("off", "off", "off"):  # rules matter only while one is watched
         owner_only.append(BETWEEN_CHATS)
     if app.config.studio.event_day_max_multiplier > 1 and any(
         getattr(app.config.studio, switch) for switch in ("voice", "video_notes", "images", "special")
