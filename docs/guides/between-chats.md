@@ -24,6 +24,11 @@ or On, and **Passing news on** takes Off or Shadow for now (`[between_chats] pin
   would have made, marked as would-have. He sends nothing new.
 - **On.** Dom does it, as below.
 
+Each of these leans on Jev, the decisions model, to judge what someone asked, what is worth checking on and what is
+news. When Jev can't be reached, Dom does nothing new and only the short alert goes out. While follow-ups are On or in
+Shadow, a daily check also makes about 40 small Jev calls to see that his judgement still holds, so Shadow costs a
+little too ([Privacy](../concepts/privacy.md#between-chats)).
+
 ## Pings
 
 With pings on, Dom remembers each ask for a day. Asked again in the same chat, he says he already told you instead of
@@ -56,6 +61,8 @@ like this** makes every answer wait for it until you remove the rule, and **Neve
 **Today → Between chats** lists your rules under **What you told Dom**, each with **Remove**. Each chat's newest row
 there also has a switch, **Things said in "<chat>" may be passed on**: off, that chat's pings always come as the fixed
 line and are never put in Dom's words, and no news from it is passed on.
+
+Rules come only from you. A turn that read outside content (a forward, a link's page) cannot add or remove one.
 
 ## Follow-ups
 
@@ -97,7 +104,7 @@ what the book club says" in your DM makes a rule; for news only "never" is kept,
 
 - **Messages you ask Dom to send** to another chat go with a preview and an undo window, or on a card. See
   [Relays](groups-and-friends.md#relays).
-- **What he was up to.** After a visit to a group or a friend's DM, Dom keeps a one-line note of what he did there,
-  which only your DM sees, so "what have you been up to?" gets a real answer.
+- **What he was up to.** When a reply in a group or a friend's DM gives a line about what he did there, Dom keeps it
+  as a note for 12 hours, which only your DM sees, so "what have you been up to?" gets a real answer.
 - **Activity sharing** lets chats you choose hear one approved sentence about what you are doing. See
   [Activity sharing](activity-sharing.md).

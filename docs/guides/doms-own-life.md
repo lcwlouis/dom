@@ -42,7 +42,8 @@ dashboard ([Goals and noticings](../concepts/privacy.md#between-chats)).
 When you keep asking him for something he can't do, on at least two different days in your DM, and a small plugin
 could do it, one of those cards may offer to build that plugin: **Build it** starts the build (its card still waits
 for your review), **Not now** lets it come back after 30 days, and **Not that** keeps a like offer away for six
-months. At most one a week. Turn it off in **Settings → What Dom may do → Desktop → Pitch plugins** (`[plugins] pitches`), or tell Dom
+months. At most one a week, only with builds on and a desktop connected, and none while you have not written to him
+for three days. Turn it off in **Settings → What Dom may do → Desktop → Pitch plugins** (`[plugins] pitches`), or tell Dom
 to stop pitching plugins.
 
 ## Reading on his own

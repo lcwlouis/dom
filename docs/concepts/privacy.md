@@ -335,9 +335,9 @@ Cloudflare. Keep local bearer-token testing on loopback.
   whether it adds something. Nothing from another chat is added. See
   [Answer now, think more](../reference/providers.md#answer-now-think-more-dispatch-think_more).
 - **A group's room line.** In a group, the turn note describes how that group texts (length, emoji, shorthand,
-  punctuation, stickers, how lively it is), measured on the host from that group's own last two weeks, and the triage
-  model gets how much of the recent talk was Dom's. Both are computed from that group alone and go only into its own
-  turns.
+  punctuation, stickers, how lively it is), measured on the host from that group's own last two weeks, or from all groups' lines together when it has too few
+  messages of its own (then without how lively it is). The triage model gets how much of the recent talk was Dom's in
+  that group. Both go only into that group's turns.
 - **Drafting model** receives the public brief or candidate for a plugin or
   skill. Dom screens it for instance credentials and verbatim private notes
   before sending it to the drafting endpoint, or to the chat route if no
@@ -1024,7 +1024,8 @@ Build nights (off by default, `[self_work] build_nights`) use the same `self-wor
 internet, on the home model only. The night's plan, with its project and checks, goes to your DM on a card, and a
 night you don't approve never starts. See [Build nights](../guides/desktop.md#build-nights).
 
-Plugin pitches (`[plugins] pitches`, on by default) read only your DM, with the names of the tools that refused
+Plugin pitches (`[plugins] pitches`, on by default, but they also need builds on and a desktop, and stop when you
+have not written to Dom for three days) read only your DM, with the names of the tools that refused
 there, never a group or a friend's DM: the nightly reflection looks for something you asked for on two different days
 that a small plugin could do, and the decisions model decides whether it is worth offering. The offer is a noticing
 card in your DM, and nothing is built until you tap **Build it**.

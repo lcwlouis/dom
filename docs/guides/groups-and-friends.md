@@ -32,7 +32,7 @@ message, and when someone replies to a hidden one, Dom sees how it began. DMs sh
 Dom reads how each group texts from its last two weeks (how long, emoji, shorthand, punctuation, stickers, and whether
 it is lively or quiet right now) and is told about it, never told to copy it. He also keeps to his share of the talking:
 when he has said well over his share in the last hour and nobody spoke to him, he replies only when he is very sure
-he should, and otherwise reacts or stays out. Being addressed always gets an answer. See
+he should, and otherwise reacts or stays out. When someone speaks to him directly, his share of the talk doesn't hold him back, so he nearly always answers. See
 [How a reply is shaped](../reference/configuration.md#how-a-reply-is-shaped).
 
 ## When someone asks for you

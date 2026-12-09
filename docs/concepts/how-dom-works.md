@@ -11,14 +11,15 @@ has the details; this one shows how the parts fit.
    A pasted key or token is never read or kept ([Security](security.md#pasted-keys-and-tokens)).
 2. **Decide.** One small call to Jev, the decisions model, picks how hard the reply should think: off for small
    talk, light for a lookup or a tool, deep only for a hard question
-   ([Adaptive reasoning effort](../reference/providers.md#adaptive-reasoning-effort-auto)). In a group or a friend's
-   DM it also judges whether Dom should reply, only react or stay quiet, and whether someone there is trying to reach
-   you ([When someone asks for you](../guides/groups-and-friends.md#when-someone-asks-for-you)). Being addressed
-   always gets an answer.
+   ([Adaptive reasoning effort](../reference/providers.md#adaptive-reasoning-effort-auto)). It also judges whether
+   Dom should reply, only react or stay quiet, and in a group or a friend's DM whether someone there is trying to
+   reach you ([When someone asks for you](../guides/groups-and-friends.md#when-someone-asks-for-you)). When someone
+   speaks to him directly, his share of the talk and your "keep quiet here" don't hold him back, so he nearly always
+   answers.
 3. **Compose.** The chat model writes the reply from the persona and the chat's preset, the chat's recent messages
    (its *window*) and the memory that chat may see ([Memory](memory.md)). In a side thread, the window is the thread's
-   own short history plus the main chat's latest lines ([Side threads](../guides/side-threads.md)). The owner's DM has a lane of its own, so it never
-   waits behind a long turn elsewhere.
+   own short history plus the main chat's latest lines ([Side threads](../guides/side-threads.md)). By default the owner's DM has a lane of its own
+   (`[dispatch] fast_lane`), so it never waits behind a long turn elsewhere.
 4. **Act.** Tools depend on the chat and your settings. Anything that leaves the conversation (a message to another
    chat, a calendar event, a desktop task, a booking) either goes on a card for your tap, goes with an undo window, or
    uses an allowance you made earlier ([Security](security.md#chat-access-and-approvals)). Once a reply has read
@@ -46,13 +47,15 @@ has the details; this one shows how the parts fit.
   would have done ([Between chats](../guides/between-chats.md)).
 - **Starting a conversation.** Openers, reminders, assistant mode and scheduled jobs send messages at a time rather
   than in answer to one ([Reminders and assistant mode](../guides/reminders-and-assistant.md)). Openers and
-  follow-ups outside your DM share one daily budget and keep out of quiet hours.
+  follow-ups outside your DM share one daily budget. Follow-ups keep out of the quiet hours you set; openers keep
+  their own gaps after a chat's last message and wait while Dom is asleep.
 - **Plugins and builds.** Dom can build small projects and plugins for you in a sandbox. You review and approve each
   plugin version before it runs ([Plugins](../plugins/README.md), [Builds](../guides/desktop.md#builds-on-doms-projects)).
 
-Background work counts toward the [spend limits](../guides/spend-limits.md). When a cap is reached, friends' and
-groups' chats and their background work pause until the cap resets (the next day, or the next month for the monthly
-cap); your own DM keeps going unless you set `cap_owner_dm`.
+Background work counts toward the [spend limits](../guides/spend-limits.md). When the daily cap is reached,
+friends' and groups' chats and their background work pause until the next day. When the monthly cap is reached, all
+background work pauses too, yours included (notes, journal, reflection), until the next month. Your own DM keeps going
+unless you set `cap_owner_dm`.
 
 ## Where to look
 

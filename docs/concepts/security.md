@@ -16,8 +16,9 @@ stored secret removes its allowances. Disconnecting Google removes the invite on
 out (when Dom says it needs you to reconnect). A card from a reply that read something from outside offers only Allow
 once and Reject, never an allowance.
 
-Some actions ask every time, whatever you set: a calendar event with guests, and a booking that would email a friend
-an invite ([Google](../guides/google.md)).
+Some actions always ask: a booking that would email a friend an invite, and anything a reply wants to do after it
+read outside content. A calendar event with guests asks too, unless you tapped **Always allow invites to this
+address** for every guest on it ([Google](../guides/google.md)).
 
 ## Outside content
 
@@ -33,7 +34,9 @@ what Dom wrote down from it.
 ## Pasted keys and tokens
 
 Dom masks credential-shaped values (API keys, tokens, auth headers) in every message he receives, in edited messages
-and in the dashboard's Talk box, before anything stores or logs them. In your own DM he also deletes the message and
+and in the dashboard's Talk box, before anything stores or logs them. The check goes by shape: a known key format, or a bearer, auth header or
+`NAME_KEY=` value with a long word that contains a digit. A password written into a sentence has no shape and is not
+caught, so save those with the secure entry card instead. In your own DM he also deletes the message and
 sends the secure entry card, so you can save the key properly. If the delete worked but the card could not be sent,
 he says so and where to find the request. `/setup` never takes a secret either.
 
@@ -69,7 +72,8 @@ No model ever sees a saved secret's value. Dom's own code hands it over only whe
 
 - **A plugin** gets a secret only by the name it declares, after you approve that version, in your DM, on your own
   turn. Dom replaces the value with `[redacted]` in everything the plugin returns
-  ([Saved secrets](../plugins/reference.md#saved-secrets)).
+  ([Saved secrets](../plugins/reference.md#saved-secrets)). A plugin that also has network access can send the
+  secret anywhere it can reach, and its approval card says so: approve one only if you trust its code with that key.
 - **A desktop task** can type a saved login, or one saved secret into a password field on an HTTPS page, each after
   you allow it. The address and focus are checked before and after typing, the value is scrubbed from what the task
   reports, and while a typed secret is still in the field the task can't read the page, the screen or the computer.
