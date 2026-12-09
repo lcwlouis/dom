@@ -6,6 +6,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
+from xml.sax.saxutils import escape, quoteattr
 
 from dom.home import Home
 from dom.jev import JevClient
@@ -251,6 +252,32 @@ async def triage_for_owner(
     answers = await jev.decide(chat_state(card, window_xml), {"for_owner": for_owner_question(owner, lessons)})
     for_owner, for_owner_confidence = _for_owner(answers)
     return Triage(None, None, None, False, for_owner=for_owner, for_owner_confidence=for_owner_confidence)
+
+
+SAME_ASK_CRITERIA = {
+    "same": (
+        "The newer messages ask the same thing again, nudge about it, rephrase it, or follow up on the earlier ask. "
+        "Chat that wants nothing new from the owner is this too."
+    ),
+    "new": "The newer messages ask the owner for something different from the earlier ask.",
+}
+
+
+def _msgs_xml(messages: Sequence[dict]) -> str:
+    return "\n".join(f"<msg from={quoteattr(m['sender_name'] or 'someone')}>{escape(m['text'] or '')}</msg>" for m in messages)
+
+
+async def triage_new_ask(jev: JevClient, earlier: Sequence[dict], newer: Sequence[dict]) -> bool:
+    """Whether the owner, already told of an ask (`earlier`, the asking messages), is being asked something genuinely
+    new by the messages since (`newer`). Only a confident `new` is yes: an unsure answer leaves it the same ask."""
+    state = f"The owner was already told about this ask:\n{_msgs_xml(earlier)}\n\nMessages since:\n{_msgs_xml(newer)}"
+    answers = await jev.decide(state, {"same_ask": {
+        "type": "choice",
+        "instructions": "Is anyone in the messages since asking the owner something different from the earlier ask?",
+        "criteria": SAME_ASK_CRITERIA,
+    }})
+    answer = answers.get("same_ask") or {}
+    return answer.get("choice") == "new" and _confident(_confidence(answer))
 
 
 async def triage_urgency(jev: JevClient, card: str, window_xml: str) -> float | None:
