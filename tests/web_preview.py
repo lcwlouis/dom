@@ -27,7 +27,7 @@ import uvicorn
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from dom import capabilities, side_threads, traits  # noqa: E402
+from dom import allowances, capabilities, side_threads, traits  # noqa: E402
 from dom.active_context import control, db, learning  # noqa: E402
 from dom.config import load_config  # noqa: E402
 from dom.briefs import write_brief  # noqa: E402
@@ -780,6 +780,9 @@ async def seed_system(app: handlers.App) -> None:
     await app.desktop_permissions.record_decision(
         action="download", site="docs.example.org", detail="Files: itinerary.pdf",
         status="rejected", decided_via="dashboard",
+    )
+    await app.store.pac_tx(
+        allowances.add, "calendar_invite", "", "sam@example.org", via="card", now=NOW - timedelta(days=3),
     )
 
 

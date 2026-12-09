@@ -9,6 +9,11 @@ New chats need owner approval. Each turn gets only the messages and notes allowe
 [privacy check](privacy.md#the-privacy-check) adds a model check alongside local checks. It can miss a disclosure.
 Keep private material in its intended scope and review approval cards before letting a sensitive action run.
 
+An **allowance** is a lasting yes for one recipient, plugin or site, never a whole kind of action. Only you make
+one, from a card. A reply that read something from outside still gets the card. Settings → Access lists every
+allowance under Permissions, with when and how it was made, and **Remove** ends it at the next check. Deleting a
+stored secret removes its allowances, and disconnecting Google removes the invite ones.
+
 ## Sandboxes
 
 [Plugins](../plugins/reference.md#security-notes) run in a Linux Bubblewrap sandbox, or in a throwaway locked-down Docker container where Bubblewrap is missing. You review and approve
