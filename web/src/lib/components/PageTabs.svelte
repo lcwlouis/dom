@@ -31,6 +31,7 @@
   let pill = $state<HTMLUListElement | null>(null);
   $effect(() => {
     void tab?.id;
+    void tabs; // a tab shown late (Review's count, Carried history) can push the current one out of view
     const strip = pill;
     // The current tab, or the More menu holding it (a folded tab's own link is hidden on a phone)
     const current = [...(strip?.querySelectorAll<HTMLElement>('[aria-current="page"], [data-current]') ?? [])]
