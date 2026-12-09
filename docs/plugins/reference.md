@@ -1,11 +1,12 @@
 # Writing plugins
 
 A plugin is a small folder of Python code that Dom runs in a sandbox. It can offer
-three kinds of surface:
+four kinds of surface:
 
 - **Tools** that Dom calls during a chat turn.
 - **Slash commands** that people type in Telegram, such as `/weather Berlin`.
 - **Dashboard panels** that show data on the dashboard's Plugins page.
+- **A page**: a small web page of its own, opened from the Plugins page or shared into a chat (see [Pages](#pages)).
 
 Dom makes plugins with a build in the owner DM (`draft_plugin` starts one; see
 [Plugin builds](../guides/desktop.md)), or the owner places one under `<home>/plugins/<name>/`. A build's card comes
@@ -17,7 +18,7 @@ Any change to the files, including the commands, panels, tools, network access o
 ## Files
 
 A plugin holds `plugin.toml`, `main.py` and up to eight more Python files, 64 KB
-in total. Code uses the Python standard library and the `_dom` helper only.
+in total, and, for a page, up to 5 more files under `page/`. Code uses the Python standard library and the `_dom` helper only.
 This is the starter's `plugin.toml`:
 
 ```toml
@@ -51,7 +52,7 @@ title = "Unit conversions"     # up to 80 characters
 [`examples/plugins/units/`](examples/units/main.py); copy the folder to
 `<home>/plugins/units/` to try it.
 
-A plugin needs at least one tool, command or panel. Function names match the
+A plugin needs at least one tool, command, panel or page. Function names match the
 declared names. A plugin can declare up to ten commands and five panels.
 
 ## Plugin storage
@@ -61,9 +62,12 @@ With `storage = true`, an offline plugin can import `load_storage` and
 `None` on the first call. Pass the full replacement to `save_storage(value)`.
 Dom limits the JSON to 64 KiB of UTF-8 and 100 levels of objects or arrays.
 The replacement is saved after the sandbox finishes and returns a valid response.
-The plugin's tools and commands must be scoped to `owner_dm`, and its panels run
-on the owner dashboard. These calls share the blob across approved versions.
-The database stays outside the sandbox.
+Each chat the plugin's tools or page are used in has a blob of its own, starting
+empty, and a call only ever gets the blob of the chat it came from. The owner's
+DM and the panels share one blob. A storage plugin's commands must be scoped to
+`owner_dm`; its tools and page may be offered in friends' DMs and groups. The
+blobs carry across approved versions, and deleting the plugin, or forgetting a
+chat, deletes them. The database stays outside the sandbox.
 
 ## Trial runs
 
@@ -135,6 +139,50 @@ build and its first trial have no internet.
   CSS or JavaScript to the dashboard: markup in a value is shown as text.
 - Panels load after the page, one request per panel, so a slow plugin never
   delays the dashboard. Each load and each Refresh runs the plugin once.
+
+## Pages
+
+A plugin may have a page: declare a `[page]` table after the top-level keys and
+put up to 5 files directly under `page/` (`.html`, `.css`, `.js`, `.svg`; 256 KB
+in all). They are reviewed and hashed with the code.
+
+```toml
+[page]
+entry = "page/index.html"      # an .html file directly under page/
+title = "Unit converter"       # up to 80 characters
+scopes = ["owner_dm"]          # owner_dm, friend_dm, group; default ["owner_dm"]
+# send = false                 # true lets the page post a file it made into its chat
+# uploads = false              # true lets viewers add photos and PDFs for the page
+```
+
+- Dom inlines the page's own CSS, JS and SVG files by name and shows it in a
+  sandboxed frame with no network, no storage and no popups. Frames, objects,
+  embeds, declarative shadow roots and WebRTC are refused.
+- The page's only way out is `await dom.call(tool, args)`, which runs one of the
+  plugin's own tools allowed in the viewer's chat and resolves to the tool's
+  text. `dom.viewer` holds the scope, whether the viewer is the owner, and an id
+  that differs per plugin and chat, once the `dom:ready` event fires.
+- With `send = true`, `await dom.send(file, options)` posts a PNG, JPEG, PDF or
+  CSV of up to 2 MB the page made into the viewer's own chat, with a caption of up
+  to 200 characters, only after the viewer taps **Post** in Dom's own bar. Dom
+  rebuilds the file without its metadata and holds it back when it matches a
+  private note or the chat's leak check flags it.
+- With `uploads = true`, Dom's own picker above the page lets viewers add JPEG,
+  PNG or WebP photos and PDFs (5 MB each, 10 MB a chat, gone after 30 days). Dom
+  rebuilds each one. Only that plugin's page in that chat sees them: never Dom,
+  his model, memory, search, the plugin's code or backups.
+- A network plugin's page, like its tools, is offered in the owner DM only.
+- A build that makes a page checks it in a browser with no network at 390 and
+  1280 px wide. A console error, an attempted network request, a page that stops
+  answering or a serious accessibility finding (axe-core) fails the build. Give
+  the page an `html lang`, a title and a `main` landmark.
+
+Pages are served only when [`[plugins.pages]`](../reference/configuration.md)
+is on, on a public hostname of their own that is not the dashboard's. The
+Plugins page then has **Open page** for a page offered in your DM, with a
+single-use link that lasts 10 minutes. With `mini_app` set, Dom can share a
+page into a chat as a button that opens it as a Telegram Mini App for 7 days;
+the Plugins page lists shared pages with **Stop sharing**.
 
 ## Limits shared by every surface
 

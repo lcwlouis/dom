@@ -78,6 +78,11 @@ Every chat reads `MEMORY.md`, and a group or DM reads the people notes of its pa
 people note or in `MEMORY.md` can come up in another chat. What a friend tells Dom in a DM never leaves that DM, apart
 from the owner DM's facts-only "elsewhere" lines.
 
+With `[memory] layered = true`, facts in the database replace the note files, and who can see each fact follows where
+it was said: a fact from your DM stays in your DM, one from a friend's DM stays in that DM and yours, and one from a
+group stays in that group. Every fact is checked in code against where it was said before it reaches a chat, and only
+you can widen one. See [Layered memory](memory.md#layered-memory). The rest of this section describes the note files.
+
 Until v0.8.3 the pass was told only to keep durable facts. Since v0.8.3 a group pass is also told where each kind of
 fact goes, and each offered note carries its purpose:
 
@@ -704,8 +709,8 @@ a booking or guest desktop note that quotes someone else):
 
 - A message to another chat waits for your Approve on a card, with no undo window, and Dom's reply says it is waiting
   on you. The one exception is a send you asked for, below.
-- A calendar event with guests (add, move or delete), an append or update to a Drive file, and a booking that would
-  email a friend an invite ask on a card even where you chose Allow.
+- An append or update to a Drive file asks on a card even where you chose Allow. (A calendar event with guests and a
+  booking that would email a friend an invite always ask, whatever was read.)
 - A desktop task does not start: its exact brief and container wait for your Approve on a card.
 
 The mark lasts for that reply, including when a newer message restarts it or you retry it on another model. Such an
@@ -773,7 +778,8 @@ Optional, owner-only, and off until the owner connects Google and turns a switch
   `private/NOTES.md`) and the nightly reflection keeps the owner DM in its private journal, so what Dom says about mail
   or events in the owner DM cannot reach notes that groups or friends read. The tool instructions also prohibit copying mail into notes or other chats.
 - **Drafts and events.** Adding, moving or deleting an event and saving a draft each need an approval card unless the
-  owner chose Allow always for that kind. Dom has no way to send mail.
+  owner chose Allow always for that kind. An event with guests always asks, whatever that setting says, because Google
+  emails the guests. Dom has no way to send mail.
 - **Drive sees only what Dom made or was handed.** Dom's connection holds `drive.file` and nothing wider (never `drive`,
   `documents` or `spreadsheets`), so Google shares only files created in the **Dom** folder and files you select with Google Picker. Creating a file, adding to a Doc, adding rows to a Sheet and replacing cells
   each need an approval card that shows the file's name and the exact change, unless the owner chose Allow always for that
@@ -782,8 +788,8 @@ Optional, owner-only, and off until the owner connects Google and turns a switch
 - **Contacts are read only.** The Contacts switch (`contacts.readonly`) lets Dom look up a name for an email address or
   phone number in the owner DM. Nothing can be changed. Booking uses the same lookup in code only to invite a friend who
   gave no email, when the owner allows invites: it searches the sender's own name, needs exactly one matching address, and
-  the card says the address came from Contacts. Such a booking always waits for the owner's card, even when "Confirm a
-  booking" is Allow, because a matching name can still be a different person.
+  the card says the address came from Contacts, because a matching name can still be a different person. Like every
+  booking with a guest email, it always waits for the owner's card.
 - **What goes to which model.** Text from files and results from contact lookups are tool results in the owner DM, so they
   go to the chat model route that serves that turn under the same `zdr` routing and provider rules as event and mail text,
   and to no other model or service. Read results are size-bounded and fenced as untrusted data, never instructions, and
@@ -810,10 +816,10 @@ DM or a group, so the rules are in code:
 - **An offer belongs to its chat.** A pick names an offer and a slot number; an offer made in another chat, one that is
   not open, expired or already picked is simply "not open", so one chat cannot learn of or use another's offer.
 - **The owner decides.** Every booking is an approval card (Allow once, Reject) unless the owner sets "Confirm a
-  booking" to Allow. What the friend wrote (their name, what it is about) is quoted on the card and fenced as untrusted
+  booking" to Allow, and a booking that carries a guest email always asks, even under Allow. What the friend wrote (their name, what it is about) is quoted on the card and fenced as untrusted
   text in the owner's history. The friend is invited to the event, and Google emails them, only when the owner allows
   it and either the friend gave their email in that chat or the owner's Contacts hold one contact with the friend's full
-  Telegram name and exactly one address (an address from Contacts is always shown on a card, whatever the setting).
+  Telegram name and exactly one address. Either way the booking waits for the owner's card, whatever the setting.
 - **Offered times are not mistaken for leaks.** Before Dom's reply in a chat goes to Jev, the dates and clock times of that
   chat's live offers and bookings are replaced by a placeholder that Jev is told is public, but only the exact slot text
   the booking tool gave Dom (for example `Mon 30 Nov 21:00-22:00 (UTC)`). The origin is the offer table, which only `offer`

@@ -20,7 +20,7 @@ first to change it. Finish with **Connect Google** in Settings → Services → 
 | Switch (Settings → Services → Google) | Scope | Dom can |
 | --- | --- | --- |
 | Calendar: read events | `calendar.events` | List upcoming events and free/busy in the owner DM. A compact "today and tomorrow" block also rides in the owner DM's turn note, fetched in the background and cached for about 15 minutes. |
-| Dom's own calendars | `calendar.app.created` | Create calendars (for example "Dom - Planning") and add, move and delete events on **those only**. An owner-DM card shows the calendar, title, time and attendees, with Reject, Allow once and Allow always, **per kind** (add, move and delete each have their own policy in Settings → Access). |
+| Dom's own calendars | `calendar.app.created` | Create calendars (for example "Dom - Planning") and add, move and delete events on **those only**. An owner-DM card shows the calendar, title, time and attendees, with Reject, Allow once and Allow always, **per kind** (add, move and delete each have their own policy in Settings → Access). An event with guests always asks, even under Allow always. |
 | Gmail: search and read | `gmail.readonly` | Search (a Gmail query, newest first, snippets) and read one message (text only, capped; attachments are named, never opened). |
 | Gmail: save drafts | `gmail.compose` | Save a draft after a card shows the recipients, subject and the start of the text. The draft is not sent. |
 | Files in Google Drive | `drive.file` | List, search and read the files Dom made and the files you handed Dom; make Docs and Sheets in Dom's folder; add to a Doc, add rows to a Sheet or replace cells in one, each after a card. See [Drive, Docs and Sheets](#drive-docs-and-sheets). |
@@ -244,7 +244,8 @@ know **when you are willing to meet**, and Dom offers only times inside that.
 - **The pick.** When the friend chooses one, Dom asks you with one card: the friend's name, the chat (their DM or the
   group), the time, the calendar, whether the friend is invited, and what they said it is about, all quoted as the
   friend's own words. The friend is told Dom will check. The card has **Allow once** and **Reject** only. To book without
-  a card, set "Confirm a booking" to Allow in Settings → Access; Never makes Dom decline every request kindly.
+  a card, set "Confirm a booking" to Allow in Settings → Access; a booking that would invite the friend by email still
+  asks every time. Never makes Dom decline every request kindly.
 - **On approval** Dom checks again, against how things are by then, that the time has not started, is still inside your
   windows and your notice (counted from when it was offered), and is still free, adds "Meet <name>" to **Dom - Bookings**,
   and tells the friend it is set. If any check fails, nothing is booked and you get a short notice saying which. The

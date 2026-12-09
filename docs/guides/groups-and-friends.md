@@ -27,6 +27,14 @@ messages stay. When the chat's window is trimmed, only his last 4 remain
 or until three times that many of his messages are in view again. Starting the chat fresh or undoing it chooses again. Nothing is deleted: search and the memory pass still read every
 message, and when someone replies to a hidden one, Dom sees how it began. DMs show his messages as before.
 
+## How Dom fits each group
+
+Dom reads how each group texts from its last two weeks (how long, emoji, shorthand, punctuation, stickers, and whether
+it is lively or quiet right now) and is told about it, never told to copy it. He also keeps to his share of the talking:
+when he has said well over his share in the last hour and nobody spoke to him, he replies only when he is very sure
+he should, and otherwise reacts or stays out. Being addressed always gets an answer. See
+[How a reply is shaped](../reference/configuration.md#how-a-reply-is-shaped).
+
 ## When someone asks for you
 
 When someone in a group mentions you by your handle or replies to one of your messages, Dom sends you a short alert in
