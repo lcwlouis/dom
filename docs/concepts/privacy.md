@@ -750,7 +750,7 @@ from an event anywhere in the chat window that reply reads (a desktop task repor
 a booking or guest desktop note that quotes someone else), from a message of yours anywhere in that chat window that
 you forwarded, sent through an inline bot or that quotes a message from another chat, or from a photo, document,
 video, GIF, audio file or sticker you sent, whose words came from somewhere else, while it is in the messages the reply
-answers or the last 12 lines of the chat window. Your own voice messages and round video messages don't count. A side
+answers, the last 12 lines of the chat window, or anything since Dom last replied. Your own voice messages and round video messages don't count. A side
 thread's reply also reads the main chat's latest lines and the message it started from, quoted in its note, and they
 count the same way:
 
@@ -768,7 +768,7 @@ count the same way:
 The mark lasts for that reply, including when a newer message restarts it or you retry it on another model. Such an
 event, forward or quote marks every later reply too, for as long as it stays in the chat window, even after Dom has
 answered it; it stops once it is trimmed out or you start fresh. A photo, file, GIF or sticker marks only the replies
-while it is among the last 12 lines.
+while it is among the last 12 lines or Dom hasn't replied since.
 
 **This catches your own harmless messages too.** After you send a photo of your lunch, a screenshot, a meme GIF or a
 forwarded joke, a reminder, a calendar entry or a message to another chat that Dom sets up waits for your tap on a card,

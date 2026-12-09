@@ -2914,7 +2914,10 @@ class Store:
         """The first messages.id whose `authored` says whether it is the owner's own words (migration 0072): an older
         row's 0 is the column's default, not a forward."""
         value = await self.kv_get("authored_from")
-        return int(value) if value else 0
+        try:
+            return int(value) if value else 0
+        except ValueError:
+            return 0  # strict: every row's `authored` counts
 
     async def kv_get(self, key: str) -> str | None:
         return await self._run(self._kv_get, key)

@@ -427,13 +427,15 @@ def history_carries_outside_content(window: Iterable[Any], owner_id: int | None 
     """Whether the chat window the reply reads carries outside content, whether or not Dom has replied since: an event
     with fenced outside content (a desktop receipt, an approved action's result) anywhere in it, or a message of the
     owner's whose words are not his. A forward, an inline bot's text or a reply quoting another chat (not `authored`)
-    counts anywhere in the window; media other than OWN_MEDIA only in its last OWNER_MEDIA_ROWS rows (the unread burst
+    counts anywhere in the window; media other than OWN_MEDIA only in its last OWNER_MEDIA_ROWS rows or since Dom's last reply (the unread burst
     is checked whole by `unread_carries_outside_content`). Rows before `authored_from` (Store.authored_from) predate the
     `authored` column, so their 0 says nothing. Pass the very list the prompt renders, so the mark and the prompt can't
     drift; rows `prompt_hidden` leaves out are skipped. Takes the stored messages, since rendering them escapes the
     fence."""
     shown = [message for message in window if not message.prompt_hidden]
-    recent = len(shown) - OWNER_MEDIA_ROWS
+    # Media since Dom's last reply reaches the model as itself (native_media), so it marks however far back it is.
+    replied = max((index for index, message in enumerate(shown) if message.role == "assistant"), default=-1)
+    recent = min(len(shown) - OWNER_MEDIA_ROWS, replied + 1)
     for index, message in enumerate(shown):
         if message.role == "event" and carries_outside_content(message.text):
             return True

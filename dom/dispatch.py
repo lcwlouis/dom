@@ -40,7 +40,9 @@ from dom.desktop.receipts import (
     SHORT_OF_DONE, STATUS_LABELS, describe_task, extension_note, record_task_receipt, report_footer, shown_status,
 )
 from dom.desktop.sandbox import DEFAULT
-from dom.desktop.tools import OUTSIDE_RULE, history_carries_outside_content, unread_carries_outside_content, untrusted
+from dom.desktop.tools import (
+    OUTSIDE_RULE, _media_kind, history_carries_outside_content, unread_carries_outside_content, untrusted,
+)
 from dom.escalation import MODEL_FAILURES, Escalation, EscalationTurn, RetryTask
 from dom.gifs import GIF_NOTE
 from dom.capabilities import live as live_capabilities, sheet as capability_sheet
@@ -3042,7 +3044,7 @@ class Dispatcher:
             unread = await app.store.unread_human_turn(chat_id, newest.msg_id, newest.thread_id)
             answers_unread = bool(unread)
             if not unread:
-                kind = json.loads(newest.media_json).get("kind") if newest.media_json else None
+                kind = _media_kind(newest.media_json)
                 unread = [UnreadText(newest.text or "", newest.authored, newest.msg_id, newest.sender_user_id, kind)]
             answered = "\n".join(item.text for item in unread)
         nudge = ""  # the good-moment nudge, when this turn is one (v0.9.5)

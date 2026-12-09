@@ -629,6 +629,16 @@ def test_a_photo_further_back_than_the_horizon_no_longer_marks_a_turn():
     assert not history_carries_outside_content([_row(kind="photo"), *_chatter(OWNER_MEDIA_ROWS)], OWNER)
 
 
+def test_an_unanswered_photo_marks_a_turn_however_many_rows_follow_it():
+    """Until Dom replies, the photo goes to the model as pixels (native_media), so the horizon can't expire it."""
+    after = [_row(text=f"line {i}") for i in range(OWNER_MEDIA_ROWS + 1)]
+    assert history_carries_outside_content([_row(role="assistant"), _row(kind="photo"), *after], OWNER)
+
+
+def test_a_media_row_with_unreadable_json_marks_a_turn():
+    assert history_carries_outside_content([_row(media="{not json")], OWNER)
+
+
 def test_a_photo_within_the_horizon_marks_a_turn():
     assert history_carries_outside_content([_row(kind="photo"), *_chatter(OWNER_MEDIA_ROWS - 1)], OWNER)
 

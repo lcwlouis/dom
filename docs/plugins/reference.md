@@ -95,7 +95,7 @@ over.
   Outside content is anything you did not write yourself: web pages, mail, files, any plugin's result, *including this
   plugin's own earlier result in the same reply*, any message still in the chat window that you forwarded, sent through
   an inline bot or that quotes another chat, and any media you sent other than a voice or round video message while it
-  is among the chat window's last 12 lines; in a side thread, the main-chat lines it quotes count too
+  is among the chat window's last 12 lines or Dom hasn't replied since; in a side thread, the main-chat lines it quotes count too
   ([Outside content](../concepts/privacy.md#outside-content)). Asking again doesn't help while that is still in the
   chat, so Dom tells you why and what works: type the plugin's `/command` yourself or open its panel on the dashboard;
   after a photo or file, a few more messages; after a forward or a quote, `/fresh`. So a plugin that uses a saved secret should
