@@ -18,6 +18,7 @@ from datetime import date, datetime, timezone
 from dom import briefs, notes, skills
 from dom.home import Home, _split_journal
 from dom.knowledge import KnowledgeIndex
+from dom.memory import migrate
 from dom.models import media_label
 from dom.store import Store
 from dom.store.store import recency_weight
@@ -103,10 +104,17 @@ def _memory_paths(home: Path) -> list[str]:
     return [rel for rel in found if (home / rel).is_file()]
 
 
-def _search_memory(home: Home, tokens: list[str], excerpt: Callable[[str, list[str]], str]) -> list[Hit]:
+def _search_memory(
+    home: Home, tokens: list[str], excerpt: Callable[[str, list[str]], str], layered: bool = False,
+) -> list[Hit]:
+    """Note hits. With layered memory on, the notes the move read are frozen copies of what its pages now hold, so
+    they are left out; Dom's own files (soul, WORLD.md, INTERESTS.md, journal) stay."""
     private = home.scoped(allow_private=True)
+    moved = set(migrate.legacy_files(private.root)[0]) if layered else set()
     hits = []
     for rel in _memory_paths(private.root):
+        if rel in moved:
+            continue
         try:
             text = notes.strip_tags(private.read_memory_file(rel)[:MAX_FILE])  # source and core marks are not memory
         except (OSError, ValueError):
@@ -145,7 +153,9 @@ def _search_archive(
     return [hit for _, _, hit in scored]
 
 
-def _search_files(home: Home, tokens: list[str], whole: bool = False) -> tuple[list[Hit], list[Hit], list[Hit]]:
+def _search_files(
+    home: Home, tokens: list[str], whole: bool = False, layered: bool = False,
+) -> tuple[list[Hit], list[Hit], list[Hit]]:
     excerpt = whole_lines if whole else snippet
     found_briefs = [
         Hit("brief", item.title, snippet(item.markdown, tokens), item.filename)
@@ -157,7 +167,7 @@ def _search_files(home: Home, tokens: list[str], whole: bool = False) -> tuple[l
     ]
     keep_days = home.scoped(allow_private=True).core_days()
     memory = [
-        *_search_memory(home, tokens, excerpt),
+        *_search_memory(home, tokens, excerpt, layered),
         *_search_archive(home.scoped(allow_private=True), tokens, keep_days, snippet),  # never edit targets
     ]
     return memory, found_briefs, found_skills
@@ -165,10 +175,12 @@ def _search_files(home: Home, tokens: list[str], whole: bool = False) -> tuple[l
 
 async def search_all(
     store: Store, home: Home, query: str, chat_titles: dict[str, str] | None = None, *,
-    mode: str = "keyword", knowledge: KnowledgeIndex | None = None, whole_notes: bool = False,
+    mode: str = "keyword", knowledge: KnowledgeIndex | None = None, whole_notes: bool = False, layered: bool = False,
 ) -> dict[str, list[Hit]]:
     """Hits by kind (every kind present, maybe empty), at most PER_KIND each. Owner-only: callers check that first.
-    `whole_notes` (Dom's own search) gives memory hits as whole note lines rather than the page's short snippets."""
+    `whole_notes` (Dom's own search) gives memory hits as whole note lines rather than the page's short snippets.
+    `layered`: layered memory is on and the notes have moved (`dom.memory.service.ready`), so the moved notes stay out
+    (owner decision E)."""
     query = " ".join(query.split())[:MAX_QUERY]
     tokens = _tokens(query)
     result: dict[str, list[Hit]] = {kind: [] for kind in KINDS}
@@ -187,7 +199,7 @@ async def search_all(
             text if mine else _line(row["role"], row["media_json"], text), chat_id, row["created_at"], full=mine,
         ))
 
-    memory, found_briefs, found_skills = await asyncio.to_thread(_search_files, home, tokens, whole_notes)
+    memory, found_briefs, found_skills = await asyncio.to_thread(_search_files, home, tokens, whole_notes, layered)
     result["memory"] = memory
 
     if knowledge is not None:

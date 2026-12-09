@@ -145,6 +145,21 @@ async def test_keyword_search_merges_graph_hits_without_dropping_exact_hits(make
     }
 
 
+async def test_layered_memory_hides_the_notes_it_moved_but_keeps_doms_own_files(make_app):
+    """With layered memory on, the notes the move read (MEMORY.md, your private notes, people, chats, places,
+    projects, goals, and their former files) are frozen copies: search leaves them out. Dom's own files (his soul file,
+    WORLD.md, INTERESTS.md, his journal) still show (owner decision E, 9 Dec)."""
+    app = make_app()
+    await fill(app)
+    for rel in ("memory/people/4002.md", "memory/people/4002.former.md", "memory/places/bakery.md",
+                "memory/WORLD.md", "SOUL.md"):
+        app.home._write_regular(rel, f"- {WORD} line")
+    found = await global_search.search_all(app.store, app.home, WORD, layered=True)
+    assert {hit.ref for hit in found["memory"]} == {"memory/WORLD.md", "SOUL.md"}
+    notes = await global_search.search_all(app.store, app.home, WORD)  # notes mode: every note, as before
+    assert {"memory/MEMORY.md", "private/USER.md", "memory/people/4002.former.md"} <= {h.ref for h in notes["memory"]}
+
+
 @pytest.mark.parametrize("kind", ["voice", "video_note", "photo"])
 async def test_media_dom_made_in_another_chat_shows_only_its_kind(make_app, kind):
     app = make_app()
