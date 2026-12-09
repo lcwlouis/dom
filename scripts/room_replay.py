@@ -2,7 +2,7 @@
 
     uv run python scripts/room_replay.py --set ~/.local/share/dom-room-style/<set> --soul <home>/SOUL.md \\
         --model-url http://<home-lab>/v1 --model default --model-key-file <dev>/.env --model-key-var MODEL_API_KEY \\
-        [--jev] [--judge]
+        [--jev] [--judge] [--interests <home>/memory/INTERESTS.md]
 
 For each moment (room style §2.2) it builds Dom's group prompt from the public SOUL.md, the window cut at that moment
 and a turn note carrying either line, and asks the home model once per arm. With `--jev` it also replays triage at
@@ -31,6 +31,7 @@ from statistics import median
 
 import httpx
 
+from dom import interests, world
 from dom.home import parse_front_matter
 from dom.jev import JevClient, JevUnavailable
 from dom.judge_client import JudgeError, SpendCapReached
@@ -40,7 +41,8 @@ from dom.room_style import (
 )
 from dom.store.store import format_chat_window_xml
 from dom.style import (
-    BASELINE, Line, capital_share, emoji_share, measure_room, punctuation, room_line, slang,
+    BASELINE, RECENT_BUBBLES, Line, capital_share, emoji_share, measure_room, punctuation, repeated_bits, room_line,
+    slang,
 )
 from dom.triage import Triage, card_from_soul, triage_online
 
@@ -171,6 +173,16 @@ def arm_notes(rows: Sequence[Row], i: int) -> dict[str, str]:
     return {"A": a, "B": note_line(profile, energy_now(before, now, profile.usual_quarter))}
 
 
+def interests_note(sheet: interests.Sheet | None, rows: Sequence[Row], i: int) -> str:
+    """The "into lately" line a group turn at moment `i` carries (inner life slice 3), or "" without a note: the same
+    line for both arms, leaving out what Dom said in the group lately, as the world block does."""
+    if sheet is None:
+        return ""
+    since = rows[i].at - timedelta(days=world.VARIETY_DAYS)
+    said = [r.text for r in rows[: i + 1] if r.role == "dom" and r.at >= since]
+    return world.interests_line(interests.lately(sheet, said), "group")
+
+
 def prompt(soul: str, rows: Sequence[Row], i: int, note: str) -> list[dict]:
     window = format_chat_window_xml("-1", stored(rows[max(0, i + 1 - WINDOW): i + 1]))
     when = rows[i].at.strftime("%A %H:%M")
@@ -251,8 +263,17 @@ def bubbles(reply: str) -> list[str]:
     return [line.strip() for line in reply.splitlines() if line.strip()]
 
 
-def code_scores(rows: Sequence[Row], outcomes: Sequence[Outcome]) -> dict:
-    """Per arm, the replies against the group (§5.2): numbers only."""
+def recycled(rows: Sequence[Row], outcome: Outcome, reply: str) -> bool:
+    """Whether a reply reuses a bit Dom already used twice or more in his last RECENT_BUBBLES bubbles before the
+    moment, as the repeat gate and `dom eval tone`'s recycled rate see it: the running-joke measure."""
+    i = outcome.moment.index
+    earlier = [r.text for r in rows[:i] if r.role == "dom" and r.text.strip()][-RECENT_BUBBLES:]
+    return any(repeated_bits(bubble, earlier, topic=rows[i].text) for bubble in bubbles(reply))
+
+
+def code_scores(rows: Sequence[Row], outcomes: Sequence[Outcome], topics: Sequence[str] = ()) -> dict:
+    """Per arm, the replies against the group (§5.2): numbers only. `recycled_rate` is the running-joke measure;
+    with `topics` (Dom's Into lately), `interest_rate` is the share of replies that name one."""
     texts = [r.text for r in rows if r.role == "human" and r.text.strip()]
     room_len = median(len(t.strip()) for t in texts) if texts else None
     room_slang = {family for family, share in slang(texts).items() if share >= 0.02}
@@ -262,7 +283,8 @@ def code_scores(rows: Sequence[Row], outcomes: Sequence[Outcome]) -> dict:
         "full_stop": punctuation(texts).get("full_stop"), "slang_families": sorted(room_slang),
     }}
     for arm in ("A", "B"):
-        replies = [o.replies[arm] for o in outcomes if arm in o.replies and o.replies[arm].strip()]
+        answered = [(o, o.replies[arm]) for o in outcomes if arm in o.replies and o.replies[arm].strip()]
+        replies = [reply for _, reply in answered]
         said = [b for reply in replies for b in bubbles(reply)]
         used = {family for family, share in slang(said).items() if share > 0} if said else set()
         lengths = [len(" ".join(bubbles(reply))) for reply in replies]
@@ -278,7 +300,13 @@ def code_scores(rows: Sequence[Row], outcomes: Sequence[Outcome]) -> dict:
             "slang_shared": len(used & room_slang), "slang_foreign": len(used - room_slang),
             "quiet_speaks": sum(quiet) / len(quiet) if quiet else None,
             "addressed_answers": sum(addressed) / len(addressed) if addressed else None,
+            "recycled_rate": sum(recycled(rows, o, r) for o, r in answered) / len(answered) if answered else None,
         }
+        if topics:
+            out[arm]["interest_rate"] = (
+                sum(any(interests.mentioned(topic, [reply]) for topic in topics) for reply in replies) / len(replies)
+                if replies else None
+            )
     return out
 
 
@@ -457,8 +485,11 @@ def keychain(service: str, account: str) -> str:
 async def replay(
     groups: dict[str, list[Row]], *, soul: str, complete: Complete, per_group: int, seed: int,
     jev: JevClient | None = None, jev_cap: int = 200, ask: Ask | None = None, judge_model: str = HAIKU,
+    interests_sheet: interests.Sheet | None = None,
 ) -> dict:
-    """The whole round: numbers per group and overall. `complete` is the home model; `jev` and `ask` are optional."""
+    """The whole round: numbers per group and overall. `complete` is the home model; `jev` and `ask` are optional.
+    With `interests_sheet` both arms' turn notes carry Dom's "into lately" line, so a round with it against one
+    without shows whether his interests become a running joke."""
     rng = random.Random(seed)
     budget = JevBudget(jev_cap)
     card = card_from_soul(soul)
@@ -469,7 +500,9 @@ async def replay(
         for moment in pick_moments(group, rows, per_group, rng):
             outcome = Outcome(moment)
             if moment.kind in ("answered", "member", "addressed"):
+                extra = interests_note(interests_sheet, rows, moment.index)
                 for arm, note in arm_notes(rows, moment.index).items():
+                    note = "\n".join(filter(None, [note, extra]))
                     try:
                         outcome.replies[arm] = await complete(prompt(soul, rows, moment.index, note))
                     except (httpx.HTTPError, KeyError, ValueError):
@@ -495,7 +528,7 @@ async def replay(
         all_judged += judged
         results["groups"][group] = {
             "moments": {kind: sum(1 for o in outcomes if o.moment.kind == kind) for kind in KINDS},
-            "code": code_scores(rows, outcomes),
+            "code": code_scores(rows, outcomes, [line.text for line in interests_sheet.into] if interests_sheet else ()),
             "judge": judge_summary(judged) if ask is not None else None,
         }
     results["jev_calls"] = budget.used
@@ -525,7 +558,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--jev-cap", type=int, default=200)
     parser.add_argument("--judge", action="store_true", help="judge on the owner's Anthropic API")
     parser.add_argument("--judge-cap", type=float, default=2.0)
+    parser.add_argument("--interests", type=Path, help="an INTERESTS.md whose into-lately line both arms carry")
     args = parser.parse_args(argv)
+    sheet = interests.parse(args.interests.expanduser().read_text(encoding="utf-8")) if args.interests else None
 
     _, soul = parse_front_matter(args.soul.expanduser().read_text(encoding="utf-8"))
     groups = load_set(args.set.expanduser())
@@ -548,6 +583,7 @@ def main(argv: list[str] | None = None) -> int:
             return await replay(
                 groups, soul=soul, complete=home_model(http, args.model_url, args.model, model_key),
                 per_group=args.per_group, seed=args.seed, jev=jev, jev_cap=args.jev_cap, ask=ask,
+                interests_sheet=sheet,
             )
 
     try:

@@ -253,7 +253,7 @@ It grows only from his own stream: his own reading, the approved groups and his 
 - **One writer.** Only the nightly public journal request changes it, in the same model call as the entry. No other
   writer can: note edits, `propose_memory_edit`, the memory pass, the memory doctor, imports and the dashboard's note
   editor all refuse the file. When someone tells Dom "you should get into knitting", he answers in the chat and
-  nothing is written.
+  nothing is written; the memory passes are also told such a request is never a fact to save.
 - **Every line names its source:** `reading:<task id>` (one of his own readings shown to the journal that night),
   `chat:group` (the approved groups talked that day) or `journal:<date>` (his own reflection). A line with any other
   source, or none, is dropped at the next write.
@@ -268,6 +268,19 @@ It grows only from his own stream: his own reading, the approved groups and his 
   offer is made once.
 - **Your control:** read it on the Memory page under Dom's life, and **Remove** a line. A removed line moves to Moved on,
   marked `removed`, and its words are kept so it never comes back, even after you remove that line too.
+
+**In conversation.** Every chat's turn note carries one "into lately" line with two of his Into lately topics, the most
+recently touched first, after the chat window. A topic he brought up in that chat in the last two days drops out of
+its line, as the life sheet's variety hint does (one of its main words is enough, "been reading about ports" for "how
+ports schedule ships"; Chinese and Japanese are matched as pairs of characters); opinions and Moved on (including
+removed lines) never appear. Outside your DM, a topic that names someone Dom knows now is left out of the line, even if
+he met them after the line was written. Only the owner's DM is told he may bring one up; groups and friends' DMs are
+told never to start on them and to join in only if the chat gets there. At most once a week he makes an interest card
+for your DM, about something he touched in the last seven days, after the night's noticings and without taking one of
+their three places; it goes out as the next noticing opener, ahead of newer noticings, and one not sent within two days
+is set aside. **Let's do it** has him tell you about it from what he actually read, and **Not now** means that topic is
+never carded again. A card whose topic he moved on from (or you removed), or that an earlier card already used, is
+never sent. The card is made in code from the note, with no model call.
 
 Own-work planning reads Into lately and Moved on. Its plan check also asks Jev, in the same call as the sensitive-topic
 question, whether a topic is there only because you asked Dom to take it up in your DM; such a task is never planned.

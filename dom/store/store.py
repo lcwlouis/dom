@@ -6605,16 +6605,19 @@ class Store:
         return await self._run(select)
 
     async def create_noticings(
-        self, day: str, items: list[dict[str, Any]], at: str, *, daily_cap: int = 3,
+        self, day: str, items: list[dict[str, Any]], at: str, *, daily_cap: int | None = 3,
     ) -> list[dict[str, Any]]:
-        """Insert up to `daily_cap` noticings for `day` atomically."""
+        """Insert up to `daily_cap` noticings for `day` atomically (`None`: outside the cap, for Dom's weekly interest
+        card, which never costs the night one of its own)."""
         def insert() -> list[dict[str, Any]]:
-            if not items or daily_cap <= 0:
+            if not items or (daily_cap is not None and daily_cap <= 0):
                 return []
             created: list[dict[str, Any]] = []
             with self._tx() as conn:
-                existing = conn.execute("SELECT COUNT(*) FROM noticings WHERE day = ?", (day,)).fetchone()[0]
-                room = max(0, daily_cap - existing)
+                room = len(items)
+                if daily_cap is not None:
+                    existing = conn.execute("SELECT COUNT(*) FROM noticings WHERE day = ?", (day,)).fetchone()[0]
+                    room = max(0, daily_cap - existing)
                 for item in items[:room]:
                     cur = conn.execute(
                         "INSERT INTO noticings ("
@@ -6673,6 +6676,15 @@ class Store:
             dict(row) for row in self._conn.execute(
                 "SELECT * FROM noticings WHERE status = 'dismissed' ORDER BY decided_at DESC, id DESC LIMIT ?",
                 (limit,),
+            )
+        ])
+
+    async def labelled_noticings(self, label: str) -> list[dict[str, Any]]:
+        """Every memory noticing with this source label, newest first (Dom's interest cards: one a week at most); a
+        group noticing whose label is a chat title never counts."""
+        return await self._run(lambda: [
+            dict(row) for row in self._conn.execute(
+                "SELECT * FROM noticings WHERE source_label = ? AND source_kind = 'memory' ORDER BY id DESC", (label,),
             )
         ])
 

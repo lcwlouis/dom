@@ -337,6 +337,22 @@ def _copies(spoken: list[str], messages: Iterable[str]) -> bool:
     return False
 
 
+def names_person(texts: list[str], people: Iterable[tuple[Iterable[str], Iterable[str]]]) -> bool:
+    """Whether any of `texts` names or handles someone in `people` (see `_topic_names`). Local and cheap, so a public
+    topic can be checked again when it is shown, against the people Dom knows by then."""
+    spoken = [_spoken(text) for text in texts]
+    folded = [text.casefold() for text in texts]
+    for names, handles in people:
+        names, handles = list(names), list(handles)
+        # A name in a script written without spaces can't be matched as a word, so it is matched anywhere.
+        if any(not label.isascii() and len(label) >= 2 and any(label.casefold() in text for text in folded)
+               for label in (*names, *handles)):
+            return True
+        if any(f" {name} " in text for name in _topic_names(names, handles) for text in spoken):
+            return True
+    return False
+
+
 def check_public_topic(
     config: Config, home: Home, texts: list[str], people: Iterable[tuple[Iterable[str], Iterable[str]]], *,
     single_words: bool, messages: Iterable[str] = (),
@@ -350,17 +366,10 @@ def check_public_topic(
     if any(redact_secrets(text, config) != text or _CONTACT.search(text) for text in texts):
         raise ValueError("This content includes a credential or a contact detail.")
     spoken = [_spoken(text) for text in texts]
-    folded = [text.casefold() for text in texts]
     if _copies(spoken, messages):
         raise ValueError("This content copies a chat message.")
-    for names, handles in people:
-        names, handles = list(names), list(handles)
-        # A name in a script written without spaces can't be matched as a word, so it is matched anywhere.
-        if any(not label.isascii() and len(label) >= 2 and any(label.casefold() in text for text in folded)
-               for label in (*names, *handles)):
-            raise ValueError("This content names a person.")
-        if any(f" {name} " in text for name in _topic_names(names, handles) for text in spoken):
-            raise ValueError("This content names a person.")
+    if names_person(texts, people):
+        raise ValueError("This content names a person.")
     terms, complete = private_term_set(home)
     if not complete:
         raise ValueError("The private notes could not be read to check this content.")

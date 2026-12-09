@@ -32,7 +32,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from dom import goals as goals_mod
 from dom import public_id
-from dom import notes, plugin_pitches, projects, reflection, selfwork
+from dom import interests, notes, plugin_pitches, projects, reflection, selfwork
 from dom.agent import unfence
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
 from dom.desktop.receipts import shown_status
@@ -55,6 +55,7 @@ SOURCE_KINDS = ("owner_dm", "group_paraphrase", "memory", "self_work", "goal")
 STATUSES = ("pending", "accepted", "dismissed", "declined", "shadow")
 
 MAX_PER_NIGHT = 3
+CARD_WAITS = 2  # days a noticing may still go out as an opener after the night that made it
 MAX_OPENERS_PER_DAY = 1
 MAX_TITLE = 140
 MAX_BODY = 500
@@ -366,6 +367,18 @@ def card_markup(public_id: str, kind: str = "") -> InlineKeyboardMarkup:
     ]])
 
 
+def is_interest_card(row: dict) -> bool:
+    return row.get("source_label") == interests.CARD_LABEL and row.get("source_kind") == "memory"
+
+
+def _used_topics(cards: Iterable[dict]) -> set[str]:
+    """The topics of interest cards that are spent: sent, or decided (Let's do it, or Not now, which bars it for good)."""
+    return {
+        interests.key(card["title"]) for card in cards
+        if card["sent_as_opener_at"] or card["status"] in ("accepted", "dismissed")
+    }
+
+
 def format_card(row: dict) -> str:
     """Friend-voice Telegram message for a noticing opener."""
     if row.get("kind") == plugin_pitches.KIND:
@@ -431,8 +444,61 @@ class Noticings:
         if await self.app.store.noticing_opener_sent_on(day_start, day_end):
             return None
         # Only the last two nights' noticings: an old "deadline" one is stale news.
-        since = (now.astimezone(self._tz).date() - timedelta(days=2)).isoformat()
+        since = (now.astimezone(self._tz).date() - timedelta(days=CARD_WAITS)).isoformat()
+        if card := await self._due_card(since, now):  # a waiting interest card goes first: one comes a week at most
+            return card
         return await self.app.store.next_unsent_noticing(since, plugin=plugin_pitches.enabled(self.app))
+
+    async def _due_card(self, since: str, now: datetime) -> dict | None:
+        """The newest interest card still waiting to be sent, checked again now: one whose topic an earlier card
+        already used (sent, or decided on the dashboard), or that Dom moved on from (or the owner removed) since it was
+        made, is settled unsent instead."""
+        cards = await self.app.store.labelled_noticings(interests.CARD_LABEL)
+        used = _used_topics(cards)
+        for card in cards:
+            if card["status"] != "pending" or card["sent_as_opener_at"] or card["day"] < since:
+                continue
+            if interests.key(card["title"]) in used:
+                outcome = "Already brought up"
+            elif not await self._still_into(card["title"]):
+                outcome = "Moved on before it was sent"
+            else:
+                return card
+            await self.app.store.decide_noticing(card["id"], "shadow", outcome, now.isoformat())
+        return None
+
+    async def _still_into(self, topic: str) -> bool:
+        sheet = await asyncio.to_thread(interests.read, self.app.home.scoped(allow_private=False))
+        return interests.key(topic) in {interests.key(line.text) for line in sheet.into}
+
+    async def _interest_card(self, day: date, now: datetime) -> None:
+        """At most one card a week about something Dom is into lately (#211 slice 3): his own initiative, made in code
+        from his own Into lately, so no model call and nothing the owner seeded. A topic the owner said Not now to, or
+        one an earlier card already brought up, is never carded again. No card is made within CARD_EVERY of the last
+        one being made or sent, whatever became of it; it is made after the night's noticings and outside their cap,
+        so it never costs one of them, and `opener_due` sends it first."""
+        app = self.app
+        home = app.home.scoped(allow_private=False)
+        if not await asyncio.to_thread(interests.exists, home):
+            return
+        cards = await app.store.labelled_noticings(interests.CARD_LABEL)
+        for card in cards:
+            sent = card["sent_as_opener_at"]
+            if day - date.fromisoformat(card["day"]) < interests.CARD_EVERY or (
+                sent and now - datetime.fromisoformat(sent) < interests.CARD_EVERY
+            ):
+                return
+        line = interests.card_topic(await asyncio.to_thread(interests.read, home), day, _used_topics(cards))
+        if line is None:
+            return
+        for card in cards:  # an older card that never went out is past its days: settle it, so none pile up
+            if card["status"] == "pending" and not card["sent_as_opener_at"]:
+                await app.store.decide_noticing(card["id"], "shadow", "Never sent", now.isoformat())
+        await app.store.create_noticings(day.isoformat(), [{
+            "kind": "idea", "title": line.text, "body": interests.card_body(line), "action_kind": "chat",
+            "action_payload_json": json.dumps({"source": line.source}), "source_kind": "memory",
+            "source_chat_id": None, "source_msg_id": None, "source_label": interests.CARD_LABEL,
+        }], now.isoformat(), daily_cap=None)
 
     async def mark_opener_sent(self, noticing_id: int, now: datetime, msg_id: int) -> bool:
         return await self.app.store.mark_noticing_opener_sent(
@@ -449,6 +515,15 @@ class Noticings:
         day = self._waking_day(now_local)
         if await app.store.kv_get(NOTICINGS_DAY_KEY) == day.isoformat():
             return []
+        stored = await self._reflect(app, owner, now_local, day)
+        if await app.store.kv_get(NOTICINGS_DAY_KEY) == day.isoformat():  # the night is done: never on a retry
+            try:  # after the night's noticings and outside their cap, so it never costs one of them
+                await self._interest_card(day, now_local.astimezone(timezone.utc))
+            except Exception:  # optional
+                log.exception("could not make an interest card")
+        return stored
+
+    async def _reflect(self, app: App, owner: int, now_local: datetime, day: date) -> list[dict]:
 
         previous = await app.store.kv_get(NOTICINGS_LAST_END_KEY)
         if previous:
@@ -846,6 +921,8 @@ class Noticings:
             "goals, brief, etc.). Remember: anything that messages another chat or changes shared files still needs "
             "the owner's approval card."
         )
+        if is_interest_card(row):
+            note = await self._interest_note(row)
         try:
             async with app.locks[owner]:
                 habits = read_habits(app.home)
@@ -868,6 +945,28 @@ class Noticings:
             log.info("noticing #%s follow-up turn skipped", row["id"])
         except Exception:
             log.exception("could not follow up on accepted noticing #%s", row["id"])
+
+    async def _interest_note(self, row: dict) -> str:
+        """The turn note for a "Let's do it" on an interest card: tell the owner about it from what Dom actually read
+        (the reading the line names, held to the journal's checks), and say so when he isn't sure."""
+        reading = ""
+        try:
+            source = json.loads(row.get("action_payload_json") or "{}").get("source", "")
+        except (ValueError, AttributeError):
+            source = ""
+        if isinstance(source, str) and source.startswith("reading:"):
+            task_id = await self.app.store.resolve("s", source.removeprefix("reading:"))
+            task = await self.app.store.get_self_task(task_id) if task_id is not None else None
+            if task and task["status"] == "done" and task["origin"] == "own" and task["result"]:
+                reading, _ = await reflection._readings(
+                    self.app, [task], "what_you_read", "Your own reading on it; an unchecked web summary.",
+                )
+        return "\n".join(filter(None, [
+            f"The owner said yes to hearing about one of your own interests: <interest>{escape(row['title'])}</interest>.",
+            reading,
+            "Tell them about it now, in character and briefly, from what you actually read or thought. Where you "
+            "aren't sure of something, say so rather than filling it in.",
+        ]))
 
     async def delete(self, noticing_id: int, expected_created_at: str) -> tuple[bool, str]:
         app = self.app

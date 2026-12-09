@@ -2939,7 +2939,8 @@ class Dispatcher:
                 note += " Search the chat if you need what he said before."
         if not scheduled_job and (grants := await live_capabilities(app, scope, chat_id, tools=offered_tools, tool_free=tool_free)):
             note += f"\n{grants}"
-        if world := app.world.block(app.home, scope, chat_id, window, now):  # files and a cached forecast: no waiting
+        people = await app.store.known_people() if scope != "owner_dm" else []  # one local read, for his interests
+        if world := app.world.block(app.home, scope, chat_id, window, now, people):  # files and a cached forecast
             note += f"\n{world}"
         if not tool_free and (
             studio_enabled(app.config.studio, scope, "photo") or studio_enabled(app.config.studio, scope, "video_note")
