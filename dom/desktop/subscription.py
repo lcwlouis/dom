@@ -16,8 +16,9 @@ describes it:
 - **Network: the vendor and nothing else.** sbx denies every outbound connection no rule allows. Dom adds an allow
   rule scoped to the sandbox for each of the agent's vendor hosts, then asks `sbx policy check network` before the run:
   each vendor host must be allowed and each probe host (common hosts a Balanced preset or a kit would open) denied, or
-  the build does not start. After the run the policy log (`sbx policy log <name> --json`) says which hosts it reached,
-  and the receipt names any that was not the vendor's.
+  the build does not start; an answer without a clear decision stops it too. After the run the policy log (`sbx policy
+  log <name> --json`) says which hosts it reached, and the receipt names any that was not the vendor's; a log Dom
+  cannot read in full is an error, never a clean one.
 - **The agent over ACP**, one `sbx exec -i` process per build, driven by Dom's client (dom.acp). Its web tools and
   context files are off; every permission request is answered by policy (allow reading, editing and commands within
   the project; refuse the web and anything outside it). Each `tool_call` update is a step: the step limit, the loop
@@ -56,6 +57,7 @@ ENV_PASSTHROUGH = (*acp.ENV_PASSTHROUGH, "TMPDIR", "USER", "LOGNAME")
 # Permission kinds the agent is allowed (ACP ToolKind) when every location named is in the project. Fetch (the web),
 # switch_mode and other are refused.
 ALLOWED_KINDS = frozenset({"read", "edit", "delete", "move", "search", "execute", "think"})
+CHECK_SECONDS = 5.0  # how often the size cap is checked while the agent runs, tool call or not
 REPEAT_STOP = 6  # the same tool call this many times in a row: stopped as a loop (the desktop worker's own number)
 TEXT_LIMIT = 4000  # the agent's last words kept for the result, unchecked
 OUTCOME = re.compile(r"^\s*OUTCOME:\s*(done|partial|blocked)\s*\.?\s*$", re.IGNORECASE | re.MULTILINE)
@@ -156,8 +158,8 @@ async def open_sandbox(settings: SubscriptionBuildsConfig, name: str, folder: Pa
               "--skills", "off"]
     if settings.template:
         create += ["--template", settings.template]
-    await _must(settings, "made", *create, settings.agent, str(folder))
-    try:
+    try:  # a create that fails or times out may still have left a microVM by that name: it is removed too
+        await _must(settings, "made", *create, settings.agent, str(folder))
         hosts = settings.allowed_hosts()
         for host in hosts:
             await _must(settings, "given its vendor's address", "policy", "allow", "network", "--sandbox", name, host)
@@ -174,13 +176,37 @@ async def open_sandbox(settings: SubscriptionBuildsConfig, name: str, folder: Pa
         raise
 
 
+DECISIONS = {"allowed": True, "allow": True, "denied": False, "deny": False}
+
+
 async def _allowed(settings: SubscriptionBuildsConfig, name: str, host: str) -> bool:
-    """`sbx policy check network`: exit 0 allowed, 1 denied, anything else an error."""
-    code, _, err = await sbx(settings, "policy", "check", "network", "--sandbox", name, host)
-    if code in (0, 1):
-        return code == 0
-    log.warning("sbx policy check failed (%s): %s", code, err.strip()[-300:])
-    raise EngineError(f"the sandbox's network rules could not be checked (sbx exit {code})")
+    """`sbx policy check network --json`: True only for an explicit allowed decision with exit 0, False only for an
+    explicit denied one with exit 0 or 1 (a denial exits 1). Anything else, an unreadable answer, a missing decision or
+    any other exit, is an EngineError, and the build does not start. The docs do not name the JSON decision field, so
+    it is read from `decision`, `result` or `status` (allowed / denied) or a boolean `allowed`, and nothing else."""
+    code, out, err = await sbx(settings, "policy", "check", "network", "--json", "--sandbox", name, host)
+    decision = _decision(out) if code in (0, 1) else None
+    if decision is True and code == 0 or decision is False:
+        return decision
+    log.warning("sbx policy check for %s gave no clear decision (exit %s): %s %s", host, code, out.strip()[-300:],
+                err.strip()[-300:])
+    raise EngineError(f"the sandbox's network rules could not be checked for {host} (sbx exit {code})")
+
+
+def _decision(out: str) -> bool | None:
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    found = set()
+    if isinstance(data.get("allowed"), bool):
+        found.add(data["allowed"])
+    for key in ("decision", "result", "status"):
+        if isinstance(data.get(key), str) and data[key].strip().lower() in DECISIONS:
+            found.add(DECISIONS[data[key].strip().lower()])
+    return found.pop() if len(found) == 1 else None  # none, or two that disagree: no decision
 
 
 async def remove(settings: SubscriptionBuildsConfig, name: str) -> bool:
@@ -196,32 +222,42 @@ async def remove(settings: SubscriptionBuildsConfig, name: str) -> bool:
 
 
 async def network(settings: SubscriptionBuildsConfig, name: str) -> dict:
-    """What the sandbox reached, from sbx's policy log: the hosts allowed (with their request counts), any that is not
-    the vendor's, and how many requests were blocked. {"error": ...} when the log cannot be read."""
+    """What the sandbox reached, from sbx's policy log (`{updated_at, allowed: [...], blocked: [...]}`, each entry with
+    `host` and `count`, per Docker's docs): the hosts allowed (with their request counts), any that is not the vendor's,
+    and how many requests were blocked. {"error": ...} when the log cannot be read or holds any entry Dom does not
+    recognise, so an unread log never passes for a clean one."""
     try:
-        code, out, _ = await sbx(settings, "policy", "log", name, "--json")
-        data = json.loads(out) if code == 0 else None
-    except (EngineError, ValueError):
-        data = None
+        code, out, _ = await sbx(settings, "policy", "log", name, "--json", "--type", "network", "--limit", "0")
+    except EngineError:
+        return {"error": "sbx policy log did not run"}
+    if code != 0:
+        return {"error": f"sbx policy log exit {code}"}
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return {"error": "the policy log is not JSON"}
     if not isinstance(data, dict) or not isinstance(data.get("allowed"), list) or not isinstance(data.get("blocked"), list):
-        return {"error": "unread"}
-    hosts: dict[str, int] = {}
-    for entry in data["allowed"]:
-        if isinstance(entry, dict) and isinstance(entry.get("host"), str):
-            count = entry.get("count")
-            hosts[entry["host"]] = hosts.get(entry["host"], 0) + (count if isinstance(count, int) else 1)
+        return {"error": "the policy log has no allowed and blocked lists"}
+    counted: dict[str, dict[str, int]] = {"allowed": {}, "blocked": {}}
+    for kind, found in counted.items():
+        for entry in data[kind]:
+            host = entry.get("host") if isinstance(entry, dict) else None
+            count = entry.get("count", 1) if isinstance(entry, dict) else None
+            if not isinstance(host, str) or not host.strip() or type(count) is not int or count < 0:
+                return {"error": f"the policy log has an {kind} entry Dom does not recognise"}
+            found[host] = found.get(host, 0) + count
+    hosts = counted["allowed"]
     allowed = set(settings.allowed_hosts())
-    blocked = sum(entry["count"] if isinstance(entry, dict) and isinstance(entry.get("count"), int) else 1
-                  for entry in data["blocked"])
     return {"hosts": hosts, "outside": sorted(host.split(":")[0] for host in hosts if host.split(":")[0] not in allowed),
-            "blocked": blocked}
+            "blocked": sum(counted["blocked"].values())}
 
 
 def launch(settings: SubscriptionBuildsConfig, name: str, folder: Path) -> list[str]:
     """The one way engine B's agent is started: `sbx exec -i` into the build's own sandbox, with its tool switches as
-    `-e` and the project as its working directory. There is no host launch with tools on."""
+    `-e` and the project as its working directory. `--` ends sbx's own flags (Docker's exec examples use it), so no
+    word of the adapter's command is read as one. There is no host launch with tools on."""
     switches = [word for key, value in ENV.get(settings.agent, {}).items() for word in ("-e", f"{key}={value}")]
-    return [settings.sbx, "--no-input", "exec", "-i", "-w", str(folder), *switches, name, *settings.adapter()]
+    return [settings.sbx, "--no-input", "exec", "-i", "-w", str(folder), *switches, name, "--", *settings.adapter()]
 
 
 def inside(root: str, path: object) -> bool:
@@ -273,11 +309,13 @@ def _signature(update: dict) -> tuple:
 
 async def drive(
     settings: SubscriptionBuildsConfig, argv: list[str], text: str, root: str, *, seconds: float, max_steps: int,
-    on_step: Callable[[int], Awaitable[str | None]],
+    on_step: Callable[[int], Awaitable[str | None]], check: Callable[[], Awaitable[str | None]] | None = None,
 ) -> Result:
     """Run the agent on one prompt until it answers or Dom stops it. `on_step` is awaited after each tool call with the
     steps so far: it records progress, and returns a reason to stop (the project grew past its cap) or None; it may
-    raise CancelledError when the task is cancelled. The process group is gone however this ends."""
+    raise CancelledError when the task is cancelled. `check` is awaited every CHECK_SECONDS whatever the agent sends
+    (a command can fill the disk without a new tool call) and returns a reason to stop the same way. The process
+    group is gone however this ends."""
     result = Result()
     updates: asyncio.Queue[dict] = asyncio.Queue()
     label = LABELS[settings.agent]
@@ -287,22 +325,31 @@ async def drive(
     with tempfile.TemporaryDirectory(prefix="dom-engine-b-") as empty:
         process = acp._Process(label, argv, environment(), empty, permit=permission(root), watch=updates.put_nowait)
         asking: asyncio.Task | None = None
+        getting: asyncio.Task | None = None
         try:
             await process.start()
             asking = asyncio.create_task(process.ask(text, root, META.get(settings.agent)))
+            checked = monotonic()
             while result.stopped is None:
-                left = seconds - (monotonic() - started)
+                now = monotonic()
+                left = seconds - (now - started)
                 if left <= 0:
                     result.stopped = "time"
                     break
-                getting = asyncio.create_task(updates.get())
-                done, _ = await asyncio.wait({asking, getting}, timeout=left, return_when=asyncio.FIRST_COMPLETED)
+                if check is not None and now - checked >= CHECK_SECONDS:
+                    checked = now
+                    if reason := await check():
+                        result.stopped, result.error = "size", reason
+                        break
+                if getting is None:
+                    getting = asyncio.create_task(updates.get())
+                wait = left if check is None else min(left, max(0.0, checked + CHECK_SECONDS - now))
+                done, _ = await asyncio.wait({asking, getting}, timeout=wait, return_when=asyncio.FIRST_COMPLETED)
                 if getting not in done:
-                    getting.cancel()
-                    if asking not in done:
-                        result.stopped = "time"
-                    break
-                update = getting.result()
+                    if asking in done:
+                        break
+                    continue  # the clock or the periodic check, at the top
+                update, getting = getting.result(), None
                 if update.get("sessionUpdate") != "tool_call":
                     continue
                 result.steps += 1
@@ -323,6 +370,8 @@ async def drive(
                 except acp.AcpError as exc:
                     result.error = str(exc)[:300]
         finally:
+            if getting is not None:
+                getting.cancel()
             if asking is not None and not asking.done():
                 asking.cancel()
                 with contextlib.suppress(BaseException):
