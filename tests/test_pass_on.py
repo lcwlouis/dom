@@ -522,6 +522,24 @@ async def test_the_gate_runs_again_at_the_send(make_app, change):
     assert items(app)[0]["state"] == "dropped"
 
 
+async def test_a_news_card_whose_body_is_lost_still_meets_its_own_gate(make_app):
+    from test_cross_chat import process_ready
+
+    app = make_app(contents=[TOLD])
+    card = await carded(app)
+    await app.store.add_mind_rule(app.dispatch.now(), scope="chat", chat_id=GROUP, kind="news", effect="never")
+    await app.proposals.decide(card["id"], True)
+
+    def blank() -> None:  # the card's body unreadable: it is still news, known by its item
+        app.store._conn.execute("UPDATE proposals SET body_json = '{}' WHERE id = ?", (card["id"],))
+        app.store._conn.commit()
+
+    await app.store._run(blank)
+    await process_ready(app)
+    assert app.bot.of("send", PAL) == []
+    assert items(app)[0]["state"] == "dropped"
+
+
 async def test_a_no_response_drops_it_and_files_no_card(make_app):
     app = make_app(contents=['{"no_response":true}'])
     await setup(app, Jev(), mode="on")

@@ -1021,6 +1021,7 @@ class CrossChat:
                     return row["kind"] == "message"
                 item = await self.store.mind_item(row["mind_id"]) if row.get("mind_id") is not None else None
                 follow_up = row["kind"] == "message" and item is not None and item["kind"] == "follow_up"
+                news = row["kind"] == "message" and item is not None and item["kind"] == "news"  # by its item, not its body
 
                 async def authorize_message() -> None:
                     if self.expired(row):
@@ -1031,13 +1032,13 @@ class CrossChat:
                         if (why := await self.dispatch.follow_ups.still_wanted(row["mind_id"])) is not None:
                             raise DeliveryRefused(why)
                         return
-                    if row["kind"] == "message" and "news" in body:  # news: its gate again, as things stand now
+                    if news:  # news: its gate again, as things stand now
                         if (why := await self.dispatch.pass_on.refusal(await self._news_item(row), target)) is not None:
                             raise DeliveryRefused(why)
                     elif row["kind"] == "message" and row.get("mind_id") is not None:
                         await self._answer_still_due(row["mind_id"], body)
                     # a rule saved since (news: its `refusal` above checks switches and words saved since)
-                    if row["kind"] == "message" and not body.get("relay") and "news" not in body:
+                    if row["kind"] == "message" and not body.get("relay") and not news:
                         if (against := await self._rule_against(target, row.get("mind_id"))) is not None and (
                             against[0] == "never" or row["send_after"] is not None  # an approved card had his OK
                         ):
