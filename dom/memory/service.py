@@ -1,0 +1,138 @@
+"""Layered memory's place in the running app: the move from notes on the first start with it on, and its export.
+
+Each entry point here is one call from shared code (`dom/cli.py` at start-up, the export callers), so the shared
+files carry no memory logic of their own (ordering plan §5).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import sqlite3
+from typing import TYPE_CHECKING, Any
+
+from dom.memory import db, migrate
+from dom.owner_time import owner_today
+
+if TYPE_CHECKING:
+    from dom.telegram.handlers import App
+
+log = logging.getLogger(__name__)
+
+
+def layered(app: App) -> bool:
+    return bool(app.config.memory.layered) and app.config.owner_id is not None
+
+
+async def start(app: App) -> None:
+    """With `[memory] layered = true`, move the notes over once (backup first), and on every later start move the
+    lines written to the notes since (`migrate.catch_up`). A failure leaves the notes as they were and Dom running on
+    them: the error is logged, never raised."""
+    if not layered(app):
+        return
+    owner_id = int(app.config.owner_id)  # type: ignore[arg-type]
+    today = owner_today(app)
+    budget = app.config.memory.always_in_mind_tokens
+
+    def move() -> dict[str, Any]:
+        return migrate.run(app.home.root, app.store, owner_id, today=today, hot_budget=budget)
+
+    try:
+        result = await app.store._run(move)
+    except migrate.Blocked as blocked:
+        log.warning("layered memory waits: %s", blocked)
+        return
+    except Exception:
+        log.exception("could not move the notes to layered memory; nothing was changed")
+        return
+    if not result:
+        try:
+            if caught := await app.store.pac_tx(migrate.catch_up, app.home.root, owner_id, today=today, hot_budget=budget):
+                log.info("moved %d note line(s) written since the move to layered memory", caught)
+        except Exception:
+            log.exception("could not move the notes written since the move; they stay in the notes")
+    if result:
+        log.info(
+            "moved the notes to layered memory: %s facts, %s not filed, %s lost; backup in %s and %s",
+            result["facts"], result["not_filed"], result["lost"], result["backup"], result["private_backup"],
+        )
+
+
+async def forget(app: App, fact_id: int, *, exclude_messages: bool = False) -> int:
+    """Forget a fact (M6) everywhere: the tables (`engine.forget_fact`), then the old note files and the move's
+    backups (`migrate.scrub_notes`). Returns the forget unit's id."""
+    from dom.memory import engine
+
+    def both(conn: sqlite3.Connection) -> tuple[int, set[str]]:
+        wordings = migrate.wordings_for(conn, fact_id)
+        return engine.forget_fact(conn, fact_id, exclude_messages=exclude_messages), wordings
+
+    unit_id, wordings = await app.store.pac_tx(both)
+    try:
+        await asyncio.to_thread(migrate.scrub_notes, app.home.root, wordings, today=owner_today(app))
+    except Exception:
+        log.exception("forgot a fact but could not scrub the old notes; it is gone from memory")
+    return unit_id
+
+
+def export_pages(conn: sqlite3.Connection, owner_id: int) -> dict[str, bytes]:
+    """Readable Markdown of every page and Always in mind, plus every fact as JSON, for the memory export zip
+    (spec §3.3). Dom's feelings and the audit log are not in it; Dom's own files travel as they always have."""
+    rows = db.facts(conn, layers=db.LAYERS, statuses=db.STATUSES)
+    owner_chat = str(owner_id)
+    pages: dict[int, list[dict[str, Any]]] = {}
+    for fact in rows:
+        pages.setdefault(fact["about_entity_id"], []).append(fact)
+    out: dict[str, bytes] = {}
+    hot = [f for f in rows if f["layer"] == "hot" and f["status"] == "current"]
+    out["memory/pages/always-in-mind.md"] = _page("Always in mind", hot, owner_chat, with_page=True)
+    folders = {"owner": "", "person": "people/", "group": "groups/"}
+    used: set[str] = set()
+    for entity_id, facts in pages.items():
+        entity = db.entity_row(conn, entity_id)
+        if entity is None:
+            continue
+        name = "you" if entity["kind"] == "owner" else migrate._slug(entity["label"])
+        path = f"memory/pages/{folders.get(entity['kind'], 'topics/')}{name}.md"
+        if path in used:
+            path = path.removesuffix(".md") + f"-{entity_id}.md"
+        used.add(path)
+        out[path] = _page(entity["label"], facts, owner_chat)
+    out["memory/facts.json"] = json.dumps([
+        {key: fact[key] for key in (*db.FACT_COLUMNS, "entity_kind", "entity_label")}
+        | {"audience": db.audience(fact, owner_chat)} for fact in rows
+    ], ensure_ascii=False, indent=1).encode("utf-8")
+    return out
+
+
+def _page(title: str, facts: list[dict[str, Any]], owner_chat: str, *, with_page: bool = False) -> bytes:
+    lines = [f"# {title}", ""]
+    for label, layer in (("Always in mind", "hot"), ("Recalled when needed", "warm"), ("Archive only", "cold")):
+        chosen = [f for f in facts if f["layer"] == layer]
+        if not chosen:
+            continue
+        lines += [f"## {label}", ""]
+        for fact in chosen:
+            notes = [fact["status"]] if fact["status"] != "current" else []
+            if fact["valid_until"]:
+                notes.append(f"until {fact['valid_until']}")
+            if with_page:
+                notes.append(fact["entity_label"])
+            notes.append({"owner_dm": "only your DM", "any": "anywhere"}.get(
+                aud := db.audience(fact, owner_chat), aud.replace("chat:", "chat ")))
+            lines.append(f"- {fact['text']} ({', '.join(notes)})")
+        lines.append("")
+    return "\n".join(lines).encode("utf-8")
+
+
+async def export_extra(app: App) -> dict[str, bytes]:
+    """The structured pages for the export zip, or nothing while layered memory is off."""
+    if not layered(app):
+        return {}
+    owner_id = int(app.config.owner_id)  # type: ignore[arg-type]
+    try:
+        return await app.store.pac_read(export_pages, owner_id)
+    except Exception:
+        log.exception("could not add layered memory's pages to the export; the notes still travel")
+        return {}

@@ -552,6 +552,29 @@ class KnowledgeConfig(BaseModel):
     )
 
 
+class MemoryConfig(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    layered: bool = Field(
+        False,
+        description=(
+            "Layered memory: facts live in the database with who said them, where and when, the prompt reads "
+            "*Always in mind* and the pages of the people in the chat, and every change can be undone from the "
+            "Memory page. On the first start with this on, Dom backs up every note file under "
+            "`memory/_pre_redesign_backup/` and moves the notes over once (`dom memory migrate --dry-run` shows the "
+            "counts first). Off: the Markdown notes as before."
+        ),
+    )
+    always_in_mind_tokens: int = Field(
+        2000, ge=200, le=20000,
+        description=(
+            "Soft budget for *Always in mind*, the facts read on every turn, in tokens (about four characters each). "
+            "Never a hard cap: past it, Dom moves the least-used facts to *Recalled when needed* overnight, logging "
+            "each move with its reason, and a fact you moved back stays until you say otherwise."
+        ),
+    )
+
+
 class WorldConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -1337,6 +1360,7 @@ class Config(BaseModel):
     self_work: SelfWorkConfig = Field(default_factory=SelfWorkConfig)
     studio: StudioConfig = Field(default_factory=StudioConfig)
     knowledge: KnowledgeConfig = Field(default_factory=KnowledgeConfig)
+    memory: MemoryConfig = Field(default_factory=MemoryConfig)
     world: WorldConfig = Field(default_factory=WorldConfig)
     web: WebConfig = Field(default_factory=WebConfig)
     tracer: TracerConfig = Field(default_factory=TracerConfig)

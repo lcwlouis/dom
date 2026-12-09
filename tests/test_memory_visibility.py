@@ -83,7 +83,8 @@ def test_an_override_wins():
 def test_anywhere_about_a_person_needs_them_in_the_chat():
     assert visible(ANY, group(present=[1]), "person", 1)
     assert not visible(ANY, group(present=[2]), "person", 1)
-    assert visible(ANY, group(), "owner", 9)
+    assert not visible(ANY, group(), "owner", 9)  # the owner's page too: his old people note was read only with him there
+    assert visible(ANY, group(present=[9]), "owner", 9)
     assert visible(ANY, group(), "topic", 9)
 
 

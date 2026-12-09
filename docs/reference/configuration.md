@@ -343,6 +343,15 @@ Dom makes plugins only as builds you start, and each one waits for your review. 
 
 Results are sorted strictly by score. Each meaning hit carries its score and a coarse label: `strong` (0.5 and up, which takes a keyword match and a close meaning match together), `good` (0.3 and up) or `weak`. Dom's `search` tool shows the label, for example "strong match", so Dom can judge how far to trust a hit, and `GET /api/search?mode=meaning` returns `score` and `match` for the dashboard. Changes apply at the next start.
 
+## Layered memory
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `memory.layered` | `false` | Layered memory: facts live in the database with who said them, where and when, the prompt reads *Always in mind* and the pages of the people in the chat, and every change can be undone from the Memory page. On the first start with this on, Dom backs up every note file under `memory/_pre_redesign_backup/` and moves the notes over once (`dom memory migrate --dry-run` shows the counts first). Off: the Markdown notes as before. |
+| `memory.always_in_mind_tokens` | `2000` | Soft budget for *Always in mind*, the facts read on every turn, in tokens (about four characters each). Never a hard cap: past it, Dom moves the least-used facts to *Recalled when needed* overnight, logging each move with its reason, and a fact you moved back stays until you say otherwise. |
+
+See [Memory](../concepts/memory.md). Changes apply at the next start.
+
 ## World now
 
 | Key | Default | Meaning |

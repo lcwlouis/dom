@@ -114,8 +114,8 @@ def visible(audience: str, where: Where, entity_kind: str, entity_id: int) -> bo
         return False
     if audience.startswith(CHAT):
         return audience[len(CHAT):] == where.chat_id
-    if audience == ANY:
-        return entity_kind != "person" or entity_id in where.present
+    if audience == ANY:  # about a person (the owner too): only while they are in the chat
+        return entity_kind not in ("person", "owner") or entity_id in where.present
     return False
 
 
