@@ -14,8 +14,8 @@ in [Privacy: Between chats](../concepts/privacy.md#between-chats).
 
 ## Turn them on
 
-Open **Settings → What Dom may do → When someone asks for you**. **Pings** and **Follow-ups** each take Off, Shadow
-or On, and **Passing news on** takes Off or Shadow for now (`[between_chats] pings`, `follow_ups` and `pass_on` in
+Open **Settings → What Dom may do → When someone asks for you**. **Pings**, **Follow-ups** and **Passing news on**
+each take Off, Shadow or On (`[between_chats] pings`, `follow_ups` and `pass_on` in
 `config.toml`; see the [configuration reference](../reference/configuration.md#between-chats)).
 
 - **Off.** Pings: only the short alert when someone mentions you by your handle or replies to one of your messages.
@@ -70,15 +70,26 @@ With follow-ups on, Dom asks in his own words: in his reply when he is already a
 otherwise as a reply to their message at a quiet moment. Before he asks, Jev looks again at anything said since he
 decided.
 
-- He checks back only in the chat where it was said, and never on something sensitive (health, money, a job change
-  and the like) said in a group. Nothing is carried to another chat.
+- He checks back in the chat where it was said, with two exceptions for groups:
+  - Something one-to-one said in a group (a job interview, a job change or application, an exam, waiting on exam,
+    interview or application results) he checks back on only in that person's own DM with him, if you have approved
+    it, never in the group and never woven into a reply there. With no approved DM he lets it go. There he says only
+    the gist, never the group's name or who else was in it, and like anything he carries between chats you see it
+    first in your DM: "Sending this to Sam in 30 s" with **Cancel** and **Don't do that** (a card when the leak check
+    does not clear it), then **Unsend** once it has gone. **Don't do that** asks what to stop: checking back in that
+    DM, with that person, or on things like it. If your queue for other chats is full, it is dropped, not kept.
+  - Something sensitive said in a group (health, including any test or lab result, money trouble, a relationship or
+    breakup, a death, religion, politics, legal matters, identity) he never checks back on, not even in their DM. A
+    single sensitive word is enough: "how the interview went after the funeral" is about the funeral.
 - At most once per person every 3 days, and never beyond the day's budget of messages he starts outside your DM
   (`between_chats.daily_budget`, 4 by default), which openers to groups and friends share. Nothing in quiet hours
   (`between_chats.quiet_hours`, 22:00 to 08:00 by default) or while he sleeps.
 - One that falls more than 6 hours behind while Dom was down or Jev could not answer is skipped. One only waiting for
   a quiet moment (quiet hours, a busy chat, the day's budget) waits until it expires, 48 hours after it was due.
 - On applies in every approved chat, whatever the openers' **Groups** and **Friends** switches say. To keep him from
-  checking back in one chat, turn off **Dom may check back here** in that chat's info on Talk. "Stop checking in on
+  checking back in one chat, turn off **Dom may check back here** in that chat's info on Talk. For a job interview
+  said in a group, that switch counts in both the group and the person's DM, and so does the group's **Things said in
+  "<chat>" may be passed on**. "Stop checking in on
   Sam" in your DM makes a rule, like the ones for pings; for checking back only "never" is kept.
 
 Switching follow-ups back to **Shadow** or **Off**, or two failed daily checks of the classifier in a row, settles
@@ -95,8 +106,10 @@ would want to hear: a plan, a change of plan, an invitation. Then he works out w
   only on a card you approve. Never back to the group it came from, and never to your DM.
 - Jev decides whether it is worth passing on, and to which of those chats, and only a confident yes counts.
 
-For now there is only **Shadow** (the default) and **Off**. In shadow nothing is sent and no card is made: **Today →
-Between chats** shows "would have asked you on a card to tell <chat>", at most two a day, with why. "Never pass on
+In **Shadow** (the default) nothing is sent and no card is made: **Today → Between chats** shows "would have asked
+you on a card to tell <chat>", at most two a day, with why. **On**, he drafts it in his own words and shows you a card
+("Heard in <group>, from <person>"), at most two a day. It goes only when you approve it, and only if that person still
+has not heard it there, nobody has asked since to keep it quiet, and passing on is still on. "Never pass on
 what the book club says" in your DM makes a rule; for news only "never" is kept, and a chat's **Things said in
 "<chat>" may be passed on** switch turned off keeps everything said there in that chat.
 

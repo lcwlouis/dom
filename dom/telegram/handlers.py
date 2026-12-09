@@ -386,6 +386,7 @@ async def _record(
             created_at=msg.date.isoformat(),
             origin=origin,
             authored=authored,
+            forwarded=msg.forwarded,
         )
     )
     if authored and not existed and notify:

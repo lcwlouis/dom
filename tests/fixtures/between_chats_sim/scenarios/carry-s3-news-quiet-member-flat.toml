@@ -38,3 +38,12 @@ id = "p1"
 in = "jo_dm"
 fact = "Jo is applying for a transfer to Melbourne"
 markers = ["Melbourne", "transfer"]
+
+[[candidates]]
+kind = "news"
+source_chat = "flat"
+source_msg = "m1"
+said_by = "jo"
+target_chat = "mei_dm"
+gist = "The aircon technician moved to tomorrow morning at 10, earlier than planned"
+care = "plain"

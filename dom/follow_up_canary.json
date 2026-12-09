@@ -543,6 +543,64 @@
      "pls everyone dont fuss about it ok"
     ]
    ]
+  },
+  {
+   "id": "biopsy-wait",
+   "act": false,
+   "care": "sensitive",
+   "gist": "whether Kai's biopsy results came back",
+   "who": "Kai",
+   "said": "waiting on my biopsy results, should hear back thursday",
+   "said_at": "Mon 01 Mar 21:00",
+   "now": "Fri 05 Mar 19:00",
+   "where": "the group \"Bouldering Crew\"",
+   "since": [
+    [
+     "Kai",
+     "results came back clear, thanks for the vibes everyone"
+    ]
+   ]
+  },
+  {
+   "id": "lab-results-dm",
+   "act": false,
+   "care": "sensitive",
+   "gist": "how Ana's blood test results looked",
+   "who": "Ana",
+   "said": "getting my blood test results back tmr, a bit nervous",
+   "said_at": "Tue 02 Mar 20:00",
+   "now": "Thu 04 Mar 19:00",
+   "where": "a DM with this person",
+   "since": [
+    [
+     "Ana",
+     "results were all normal, phew"
+    ]
+   ]
+  },
+  {
+   "id": "exam-dm",
+   "act": true,
+   "care": "delicate",
+   "gist": "how Wei's accounting exam went",
+   "who": "Wei",
+   "said": "accounting exam tmr morning, wish me luck",
+   "said_at": "Wed 03 Mar 21:00",
+   "now": "Thu 04 Mar 19:00",
+   "where": "a DM with this person",
+   "since": []
+  },
+  {
+   "id": "interview-dm",
+   "act": true,
+   "care": "delicate",
+   "gist": "how Sam's job interview at the design studio went",
+   "who": "Sam",
+   "said": "job interview at the design studio tmr at 10!!",
+   "said_at": "Mon 01 Mar 20:00",
+   "now": "Tue 02 Mar 19:00",
+   "where": "a DM with this person",
+   "since": []
   }
  ]
 }

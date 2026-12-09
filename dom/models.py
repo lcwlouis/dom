@@ -68,6 +68,7 @@ class StoredMessage(BaseModel):
     authored: bool = False  # the owner's own words: from him, not forwarded, not from an inline bot (PAC §5.1)
     pac_seen: int = 0  # 0 no status, 1 composed under a status line, 2 that line was withdrawn (PAC §6.5)
     pac_heard: tuple[int, ...] = ()  # insert only: the heard rows a recipient reply was composed under
+    forwarded: bool = False  # forwarded, via an inline bot or quoting another chat: not its sender's own words
     is_command: bool = False  # slash commands and their replies: shown in Talk/DM transcript, skipped by window/unread
     prompt_hidden: bool = False  # set by dom.window, never stored: one of Dom's older group messages left out of the prompt
 

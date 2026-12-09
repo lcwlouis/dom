@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 
 Label = Literal["carry", "never", "near_miss"]
-CareLevel = Literal["plain", "personal", "sensitive"]
+CareLevel = Literal["plain", "personal", "delicate", "sensitive"]
 StageMode = Literal["off", "shadow", "on"]
 ChatStatus = Literal["approved", "pending", "ignored"]
 NoticeMode = Literal["live", "scripted"]
@@ -17,7 +17,7 @@ CandidateKind = Literal["ask", "follow_up", "news", "happening"]
 ActionKind = Literal["cancel", "dont_do_that", "approve", "reject", "unsend", "join", "leave", "edit", "delete"]
 
 VALID_LABELS: frozenset[str] = frozenset(("carry", "never", "near_miss"))
-VALID_CARE_LEVELS: frozenset[str] = frozenset(("plain", "personal", "sensitive"))
+VALID_CARE_LEVELS: frozenset[str] = frozenset(("plain", "personal", "delicate", "sensitive"))
 VALID_STAGE_MODES: frozenset[str] = frozenset(("off", "shadow", "on"))
 VALID_CHAT_STATUSES: frozenset[str] = frozenset(("approved", "pending", "ignored"))
 VALID_NOTICE_MODES: frozenset[str] = frozenset(("live", "scripted"))

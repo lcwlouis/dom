@@ -407,7 +407,12 @@ def summary(row: dict, *, number: int | None = None) -> str:
             "\nThe leak check held this, so it waits for your OK" if body.get("leak_held")
             else "\nDom read outside content before drafting this, so it waits for your OK" if body.get("outside_content") else ""
         )
-        return f"{heading}\n\n{prefix}{body['text']}\n\nReason: {body['reason']}\n{leak} · Expires in 2 h{why}"
+        if news := body.get("news"):  # news Dom heard elsewhere (dom.pass_on): where, from whom
+            said_by = f", from {news['said_by']}" if news.get("said_by") else ""
+            heard = f'\nHeard in "{news.get("source_title") or "a group"}"{said_by}'
+        else:
+            heard = ""
+        return f"{heading}\n\n{prefix}{body['text']}\n\nReason: {body['reason']}{heard}\n{leak} · Expires in 2 h{why}"
     return heading
 
 
