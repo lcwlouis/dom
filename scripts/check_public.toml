@@ -1,7 +1,7 @@
 # Known synthetic values in tests only. Signed chat IDs retain their sign.
 # Synthetic dates in backup filenames, and in Claude model snapshot names.
 test_telegram_ids = ["20000101", "29990101", "29990102", "20251001", "20261101"]
-test_handles = ["@captain", "@dombot", "@inviter", "@newbie", "@proxy_with_auth", "@proxy_without_auth", "@sam_example"]
+test_handles = ["@captain", "@dombot", "@inviter", "@newbie", "@proxy_with_auth", "@proxy_without_auth", "@sam_example", "@self_test"]
 
 # Exact network addresses used by the local desktop bridge and firewall.
 generic_cidrs = [
