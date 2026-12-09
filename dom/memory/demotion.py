@@ -2,6 +2,8 @@
 
 Once a night, in the reflection window:
 
+0. **Dom's own places leave the owner's pages** (owner decision F): a page an earlier move made from one of his
+   place notes goes to his life page, where the note is (`migrate.move_dom_places`).
 1. **Dated plans age out.** A plan whose `valid_until` day has passed becomes Past and leaves Always in mind: one
    `date_age` unit.
 2. **Always in mind stays near its budget.** While its facts add up to more than `[memory] always_in_mind_tokens`
@@ -18,6 +20,7 @@ Undoing a move (a single "Keep in mind", or the whole unit) puts the fact back a
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sqlite3
 import calendar
@@ -26,7 +29,7 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import TYPE_CHECKING, Any
 
 from dom.memory import db, engine
-from dom.memory.migrate import tokens
+from dom.memory.migrate import dom_places, move_dom_places, tokens
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -205,10 +208,13 @@ def answer_ask(conn: sqlite3.Connection, inbox_id: int, move: bool, now: datetim
 
 def upkeep(
     conn: sqlite3.Connection, today: date, budget: int, now: datetime, zone: tzinfo | None = None,
+    dom_places: frozenset[str] = frozenset(),
 ) -> dict[str, int]:
+    """The night's steps. `dom_places`: Dom's own places (`migrate.dom_places`), taken off the owner's pages first."""
+    places = move_dom_places(conn, dom_places)
     aged = age_plans(conn, today)
     moved, asked = demote(conn, budget, now, zone)
-    return {"aged": aged, "moved": moved, "asked": asked}
+    return {"aged": aged, "moved": moved, "asked": asked, "places": places}
 
 
 async def run(app: App) -> None:
@@ -218,9 +224,11 @@ async def run(app: App) -> None:
 
     if not await ready(app):
         return
+    own = await asyncio.to_thread(dom_places, app.home.root)
     result = await app.store.pac_tx(
         upkeep, owner_today(app), app.config.memory.always_in_mind_tokens, app.dispatch.now(),
-        owner_zone(app.config),
+        owner_zone(app.config), own,
     )
     if any(result.values()):
-        log.info("layered memory upkeep: %(aged)d plans aged, %(moved)d moved down, %(asked)d asked", result)
+        log.info("layered memory upkeep: %(places)d of Dom's places moved to his page, %(aged)d plans aged, "
+                 "%(moved)d moved down, %(asked)d asked", result)

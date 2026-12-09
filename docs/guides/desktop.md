@@ -742,6 +742,7 @@ and per-site rules under **Settings → Access** (`/app/system/access`):
 - **Download files from desktop** (default `Ask`): gates exporting non-screenshot files out of the sandbox.
 - **Upload files** (default `Ask`): gates uploading sandbox files to a web page (`Never` also discards staged `/desktop` inbox attachments).
 - **Background work** (default `Allow`): gates Dom's self-directed Own work tasks (`Ask` sends a silent card before each task launches; `Never` turns planning and execution off).
+- **Build nights** (default `Ask`, never `Allow`): every build night asks first, with no **Allow always** button; `Never` stops the plan from offering builds. Only matters with `[self_work] build_nights = true`.
 
 Saved logins are encrypted at rest in SQLite with AES-256-GCM using `DOM_MASTER_KEY`
 in `DOM_HOME/.env` (mode `0600`, auto-generated on first write when no encrypted rows
@@ -1064,6 +1065,44 @@ The planning call sends the public soul and notes, recent messages from approved
 groups and from your DM, and the topics of the last two weeks' tasks to the chat
 model. Nothing from `private/` files or a friend's DM
 is used, and the worker's brief holds only the plan.
+
+### Build nights
+
+With `[self_work] build_nights = true` (off by default), a night's one task may be a
+build instead of reading: Dom continues or starts a small project of his own in
+`projects/own/`, with a short brief, the checks it must pass (build and test, build
+and run, or all three) and, for a new project, the test and run commands. Plugins
+are never built this way. A build is the night's only task.
+
+**You approve every one.** Each build night raises a **Build nights** card in your
+DM and on Waiting for you, whatever **Background work** says: the goal, the
+project, the checks, and the project's manifest (its commands and port). A card
+too long to show whole in Telegram can only be rejected there; approve it on the
+Waiting page, which shows all of it. There is no **Allow always**; set the action
+to `Never` to stop them. A night nobody approves never starts.
+
+**How it runs.** The build is an ordinary build (see [Builds on Dom's projects](#builds-on-doms-projects)) on the
+`self-work` container, run by the home model: never a subscription agent. Before
+the engine's first step the container gets an empty browser profile, sees only
+the one project, and is cut off from every network, which Dom proves from inside
+it; it is removed when the build ends. Nothing is installed: the project uses
+what the sandbox image has. The browser may open only the project's own app on
+`localhost`. The workspace is never mounted.
+
+**What counts as done.** Dom's code writes the receipt, as for any build. A receipt
+that says done is checked again from scratch on the same commit once the project is
+back on the host; if the second run disagrees, the night is not done and the
+receipt says why, as it does if the second run never finishes. A night that stays
+done is a **finished piece**: the commit's files as a download, its screenshot, and
+the opening of its README, under **Library → Finished pieces**. The download holds
+the commit's regular files only, and is kept only if every file, and every file's
+name, passes the secret scan whole: a hit, a file over 1 MB or a commit over 20 MB
+keeps no download, and the receipt says why.
+
+**What you hear.** A finished piece sends one silent "I made a thing" message with
+its screenshot, the checks Dom's code ran, and his own words marked as unchecked.
+Anything short of done sends the usual short summary. The next journal gets one line
+from the receipt, as Dom's own work; nights spent on your goals stay out.
 
 ### Studio on the desktop host
 

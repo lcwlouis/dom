@@ -25,6 +25,7 @@ from xml.sax.saxutils import escape, quoteattr
 
 from dom.active_context import control
 from dom.deletion import hash_matches, stamp_matches
+from dom.projects import OWN_CONTAINER
 from dom import public_id as opaque
 from dom.style import BASELINE, TURN_GAP, Line, RoomStyle, measure_room
 from dom.models import (
@@ -119,6 +120,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (66, "0065_side_threads.sql"),
     (67, "0066_memory.sql"),
     (68, "0067_self_task_origin.sql"),
+    (69, "0068_build_nights.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 UNSEND_WINDOW = timedelta(hours=48)  # Telegram lets a bot delete its own message for this long
@@ -3359,12 +3361,38 @@ class Store:
                 # Read the row back: RETURNING shows it before the trigger that gives it its public id.
                 return [dict(conn.execute("SELECT * FROM self_tasks WHERE id = ?", (conn.execute(
                     "INSERT INTO self_tasks (goal, why, tools_json, sites_json, minutes, steps_budget, announced_at, "
-                    "not_before, origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                    "not_before, origin, build_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
                     (task["goal"], task["why"], json.dumps(task["tools"]), json.dumps(task["sites"]), task["minutes"],
-                     task["steps"], announced_at.isoformat(), not_before.isoformat(), origin),
+                     task["steps"], announced_at.isoformat(), not_before.isoformat(), origin,
+                     json.dumps(task["build"], ensure_ascii=False) if task.get("build") else None),
                 ).fetchone()[0],)).fetchone()) for task in tasks]
 
         return await self._run(add)
+
+    async def start_own_build(self, self_task_id: int, brief: str, snapshot: dict) -> dict[str, Any] | None:
+        """The build a build night runs as: a desktop task on Dom's own container, already running (nothing queues it, so
+        no restart can start it as an owner task), linked from the night's row. None when a build on that project is
+        queued or running, or the night is no longer running."""
+        def start() -> dict[str, Any] | None:
+            project = f"{snapshot['kind']}/{snapshot['name']}"
+            with self._tx() as conn:
+                if conn.execute("SELECT 1 FROM self_tasks WHERE id = ? AND status = 'running'", (self_task_id,)).fetchone() is None:
+                    return None
+                now = _now()
+                row = conn.execute(
+                    "INSERT INTO desktop_tasks (chat_id, brief, status, created_at, started_at, container, project, build_json) "
+                    "SELECT ?, ?, 'running', ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM desktop_tasks WHERE project = ? "
+                    f"AND status IN {ACTIVE_BUILD}) RETURNING id",
+                    (self.owner_id, brief, now, now, OWN_CONTAINER, project, json.dumps(snapshot, ensure_ascii=False), project),
+                ).fetchone()
+                if row is None:
+                    return None
+                conn.execute("UPDATE self_tasks SET build_task_id = ? WHERE id = ?", (row["id"], self_task_id))
+                return dict(conn.execute("SELECT * FROM desktop_tasks WHERE id = ?", (row["id"],)).fetchone())
+
+        if self.owner_id is None:
+            return None
+        return await self._run(start)
 
     async def schedule_self_tasks(self, task_ids: list[int], not_before: datetime) -> None:
         """Set the start time of announced tasks that are still planned."""

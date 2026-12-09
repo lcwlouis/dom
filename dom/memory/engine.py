@@ -263,6 +263,15 @@ class Unit:
         _check(status in db.STATUSES, "bad_status")
         self._update(fact_id, "resolve_dispute", {"status": status}, "Settled: {text}", reason)
 
+    def drop(self, fact_id: int, *, summary: str, reason: str = "") -> None:
+        """Take a fact off the owner's pages without forgetting it: for words that live on elsewhere (a line of Dom's
+        own place note, which stays on his life page). The whole row, sources and links, stays in the event, so Undo
+        puts it back under its own id. Never the owner's Forget (`forget_fact`), which keeps no words."""
+        before = self._fact_state(fact_id)
+        self.conn.execute("DELETE FROM memory_facts WHERE id = ?", (fact_id,))
+        _drop_from_index(self.conn, fact_id, before["content_hash"])
+        self.log("remove", summary.format(text=before["text"]), fact_id=fact_id, before=before, reason=reason)
+
     def touch(self, fact_ids: Iterable[int], at: str | None = None) -> None:
         """Recalled or corroborated: counts toward staying in mind. Not an event (no content changes)."""
         stamp = at or db.now()
@@ -341,6 +350,14 @@ class Unit:
         )
         self.log("merge", f"Merged {other['label']} into {keep['label']}", entity_id=other_id, before=other,
                  after=db.entity_row(self.conn, other_id), reason=reason)
+
+    def drop_page(self, entity_id: int, *, summary: str, reason: str = "") -> None:
+        """Remove an empty page: nothing lives on it, links to it, was merged into it or waits on it in the Inbox.
+        The row stays in the event, so Undo puts it back."""
+        before = self._live_entity(entity_id)
+        _check(not page_in_use(self.conn, entity_id), "page_in_use")
+        self.conn.execute("DELETE FROM memory_entities WHERE id = ?", (entity_id,))
+        self.log("remove", summary.format(label=before["label"]), entity_id=entity_id, before=before, reason=reason)
 
     # ---- inbox ------------------------------------------------------------
 
@@ -447,6 +464,20 @@ class Unit:
             )
 
 
+def page_in_use(conn: sqlite3.Connection, entity_id: int) -> bool:
+    """Whether anything holds a page: a fact on it, said by it or linked to it, a page merged into it, an open Inbox
+    card naming it, or one of Dom's feelings about it."""
+    return bool(conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM memory_facts WHERE about_entity_id = ?1 OR said_by_entity_id = ?1) "
+        "OR EXISTS (SELECT 1 FROM memory_fact_links WHERE entity_id = ?1) "
+        "OR EXISTS (SELECT 1 FROM memory_entities WHERE merged_into_id = ?1) "
+        "OR EXISTS (SELECT 1 FROM memory_inbox WHERE candidate_entity_id = ?1 "
+        "AND state IN ('needs_owner', 'waiting', 'refused')) "
+        "OR EXISTS (SELECT 1 FROM dom_reflections WHERE about_entity_id = ?1)",
+        (entity_id,),
+    ).fetchone()[0])
+
+
 def open_unit(conn: sqlite3.Connection, actor: str, label: str, *, chat_id: str | None = None, reason: str = "") -> Unit:
     """A new change unit inside the caller's transaction."""
     if actor not in ACTORS:
@@ -490,7 +521,7 @@ def _target(event: dict[str, Any]) -> tuple[str, int] | None:
         return ("memory_entities", event["entity_id"])
     if event["fact_id"] is not None:
         return ("memory_facts", event["fact_id"])
-    if event["entity_id"] is not None:  # a page itself (`Unit.merge_page`)
+    if event["entity_id"] is not None:  # a page itself (`Unit.merge_page`, `Unit.drop_page`)
         return ("memory_entities", event["entity_id"])
     return None
 
@@ -675,7 +706,8 @@ def _reverse(undo: Unit, event: dict[str, Any]) -> None:
 
 
 def _insert(conn: sqlite3.Connection, table: str, row: dict[str, Any]) -> None:
-    """Put back a row an event deleted, with its own id (ids are never reused: every table is AUTOINCREMENT)."""
+    """Put back a row an event deleted, with its own id. Facts never reuse an id (AUTOINCREMENT); a page id can be
+    reused, which `_dirty` catches before this runs (the page's delete event is then not clean)."""
     plain = {k: row.get(k) for k in _TABLES[table] if k in row}
     conn.execute(
         f"INSERT INTO {table} ({', '.join(plain)}) VALUES ({', '.join('?' for _ in plain)})", tuple(plain.values()),

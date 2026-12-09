@@ -342,6 +342,15 @@ class SelfWorkConfig(BaseModel):
     )
     max_minutes: int = Field(30, ge=1, le=60, description="Largest working-time budget, in minutes, that one task may plan.")
     max_steps: int = Field(40, ge=1, le=60, description="Largest step budget (tool calls and model turns) that one task may plan.")
+    build_nights: bool = Field(
+        False,
+        description=(
+            "Let a night's one task be a build on one of Dom's own projects (projects/own/) instead of reading. Each build "
+            "night needs your tap on its Ask card; it runs on the home model in the self-work container, cut off from "
+            "the internet, installs no packages, and ends with a receipt Dom's code checked twice. Off until you approve "
+            "the first plan."
+        ),
+    )
 
 
 MIN_TRIAGE_CONFIDENCE, MAX_TRIAGE_CONFIDENCE = 0.0, 1.0
