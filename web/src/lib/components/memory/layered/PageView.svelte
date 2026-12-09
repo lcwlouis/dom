@@ -31,6 +31,8 @@
   const keptLabel = $derived(chosen?.stays ? chosen.label : data.page.label);
   const goneLabel = $derived(chosen?.stays ? data.page.label : (chosen?.label ?? ""));
 
+  const focusNow = (box: HTMLTextAreaElement) => box.focus(); // the Add a fact box opens ready to type
+
   function startMerge(id: number | null) {
     other = id ?? merge.suggested[0]?.id ?? null;
     merging = true;
@@ -111,8 +113,7 @@
     <form id="add-fact" class="grid gap-3 rounded-xl border bg-surface p-4" onsubmit={(event) => { event.preventDefault(); void addFact(); }}>
       <div class="grid gap-1.5">
         <Label for="add-fact-text">A fact about {data.page.kind === "owner" ? "you" : data.page.label}</Label>
-        <!-- svelte-ignore a11y_autofocus -->
-        <textarea id="add-fact-text" bind:value={draft} rows="2" maxlength="1000" autofocus
+        <textarea id="add-fact-text" bind:value={draft} rows="2" maxlength="1000" use:focusNow
           class="w-full rounded-lg border border-input bg-canvas/50 px-3 py-2 text-sm"></textarea>
         <p class="text-meta text-muted-foreground">In your own words. It counts as confirmed, and only your DM sees it until you say otherwise.</p>
       </div>

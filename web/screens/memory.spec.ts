@@ -174,7 +174,9 @@ test.describe("layered memory", () => {
   test("Add a fact puts your own words on the page", async ({ page }) => {
     await alexPage(page);
     await page.getByRole("button", { name: "Add a fact" }).click();
-    await page.getByRole("textbox", { name: "A fact about Alex" }).fill("Is learning Portuguese");
+    const box = page.getByRole("textbox", { name: "A fact about Alex" });
+    await expect(box).toBeFocused();
+    await box.fill("Is learning Portuguese");
     await page.getByRole("button", { name: "Add it" }).click();
     await expect(page.getByText("Added.")).toBeVisible();
     await expect(page.getByRole("button", { name: /Is learning Portuguese/ })).toBeVisible();
