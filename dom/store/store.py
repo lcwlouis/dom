@@ -2532,6 +2532,13 @@ class Store:
         chat = None if chat_id is None else str(chat_id)
         return await self._run(lambda: style_lines(self._conn, chat_id=chat, limit=limit, private=private))
 
+    async def group_style_lines(self, chat_id: int | str | None, since: str) -> list[Line]:
+        """A group's messages since `since` (with None, every group's), oldest first, bare media included, for its
+        room-style profile (dom.room_style). The owner's private scopes are never read."""
+        chat = None if chat_id is None else str(chat_id)
+        lines = await self._run(lambda: style_lines(self._conn, chat_id=chat, since=since, private=False, media=True))
+        return lines if chat is not None else [line for line in lines if line.chat.startswith("-")]
+
     async def room_style(self, chat_id: int | str, *, private: bool) -> RoomStyle:
         """How this chat texts (dom.style.measure_room), else all chats, else the measured baseline. All chats are read
         only when this one has too few messages to measure."""
