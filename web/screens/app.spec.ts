@@ -3388,7 +3388,7 @@ test.describe("interactions under the CSP", () => {
     const problems = await watch(page);
     await page.goto("/app");
     const box = page.getByRole("log", { name: "Conversation with Dom" });
-    await expect(box.getByText("Are we still on for board games on Friday?")).toBeVisible();
+    await expect(box.getByText("Are we still on for board games on Friday?").first()).toBeVisible();
     // The newest message is at the bottom, where the conversation starts.
     await expect.poll(() => box.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight))).toBeLessThanOrEqual(1);
     await expect(box.locator("[title='Sent from the dashboard']")).toHaveCount(1);

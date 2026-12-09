@@ -79,7 +79,8 @@ async def steps(request: Request, module: str | None = None) -> dict:
 async def fields(request: Request) -> dict:
     data = await _body(request)
     try:
-        return steps_web.fields_json(_ctx(request), data.get("step"), data.get("values", {}))
+        # off the loop: a newly typed place is looked up on the network, once
+        return await asyncio.to_thread(steps_web.fields_json, _ctx(request), data.get("step"), data.get("values", {}))
     except SetupError as error:
         raise _refused(error) from None
 

@@ -710,38 +710,88 @@ async def spin(until=None):
         await asyncio.sleep(0.01)
 
 
-async def test_one_pass_per_chat_at_a_time(make_app, fake_pass):
+@pytest.fixture
+def waits(make_app):
+    """Each wait a deferred pass makes, in seconds; the wait moves the dispatcher's clock on by as much."""
+
+    def install(app):
+        waited = []
+
+        async def sleep(seconds):
+            waited.append(seconds)
+            app.dispatch.now.advance(seconds=seconds)
+
+        app.dispatch.sleep = sleep
+        return waited
+
+    return install
+
+
+async def test_one_pass_per_chat_at_a_time(make_app, fake_pass, waits):
     app = make_app()
+    waited = waits(app)
     app.dispatch.request_memory_pass(GROUP)
     await spin(until=lambda: fake_pass.started)
     app.dispatch.request_memory_pass(GROUP)
+    app.dispatch.request_memory_pass(GROUP)  # several asks while one runs make one more pass, not several
     await spin()
     assert fake_pass.started == [GROUP]
     fake_pass.gate.set()
     await drain_dispatch(app.dispatch)
-    assert fake_pass.started == [GROUP]
+    # The ask that came in while the first pass ran is kept: messages may have arrived after it read its batch.
+    assert fake_pass.started == [GROUP, GROUP] and fake_pass.peak == 1
+    assert waited == [300]
 
 
-async def test_at_most_one_pass_per_chat_every_five_minutes(make_app, fake_pass):
+async def test_at_most_one_pass_per_chat_every_five_minutes(make_app, fake_pass, waits):
     app = make_app()
+    waited = waits(app)
     fake_pass.gate.set()
     app.dispatch.request_memory_pass(GROUP)
     await drain_dispatch(app.dispatch)
-    app.dispatch.now.advance(minutes=4, seconds=59)
+    app.dispatch.now.advance(minutes=5)
     app.dispatch.request_memory_pass(GROUP)
     await drain_dispatch(app.dispatch)
-    assert fake_pass.started == [GROUP]
-    app.dispatch.now.advance(seconds=1)
+    assert fake_pass.started == [GROUP, GROUP] and waited == []
+    app.dispatch.request_memory_pass(OTHER)  # another chat has its own interval
+    await drain_dispatch(app.dispatch)
+    assert fake_pass.started == [GROUP, GROUP, OTHER] and waited == []
+
+
+async def test_a_pass_asked_for_inside_the_interval_runs_once_it_is_over(make_app, fake_pass, waits):
+    """A session that ends minutes after the last pass (the owner's /sleep soon after a session ran out) used to drop
+    its ask, so what was said in between waited for the next session to end, or was never read before a restart."""
+    app = make_app()
+    waited = waits(app)
+    fake_pass.gate.set()
+    app.dispatch.request_memory_pass(GROUP)
+    await drain_dispatch(app.dispatch)
+    app.dispatch.now.advance(minutes=3, seconds=20)
+    app.dispatch.request_memory_pass(GROUP)
     app.dispatch.request_memory_pass(GROUP)
     await drain_dispatch(app.dispatch)
     assert fake_pass.started == [GROUP, GROUP]
-    app.dispatch.request_memory_pass(OTHER)  # another chat has its own interval
-    await drain_dispatch(app.dispatch)
-    assert fake_pass.started == [GROUP, GROUP, OTHER]
+    assert waited == [100]  # the rest of the five minutes, then one pass for both asks
 
 
-async def test_a_pass_that_found_nothing_to_do_does_not_use_up_the_interval(make_app, monkeypatch, fake_pass):
+async def test_sleep_soon_after_a_pass_still_reads_the_chat(make_app, fake_pass, waits):
     app = make_app()
+    waited = waits(app)
+    fake_pass.gate.set()
+    habits = parse_habits("")
+    await app.dispatch.presence.wake(GROUP, habits)
+    await app.dispatch.presence.go_offline(GROUP, habits)  # a session ends: the pass runs
+    await drain_dispatch(app.dispatch)
+    app.dispatch.now.advance(minutes=3)
+    await app.dispatch.presence.wake(GROUP, habits)
+    await app.dispatch.presence.sleep(GROUP, habits)  # /sleep three minutes later
+    await drain_dispatch(app.dispatch)
+    assert fake_pass.started == [GROUP, GROUP] and waited == [120]
+
+
+async def test_a_pass_that_found_nothing_to_do_does_not_use_up_the_interval(make_app, monkeypatch, fake_pass, waits):
+    app = make_app()
+    waited = waits(app)
     results = iter([False, True])
 
     async def run(self, chat_id):
@@ -752,7 +802,7 @@ async def test_a_pass_that_found_nothing_to_do_does_not_use_up_the_interval(make
     for _ in range(2):
         app.dispatch.request_memory_pass(GROUP)
         await drain_dispatch(app.dispatch)
-    assert fake_pass.started == [GROUP, GROUP]
+    assert fake_pass.started == [GROUP, GROUP] and waited == []
 
 
 async def test_only_one_pass_runs_at_a_time_across_chats(make_app, fake_pass):
@@ -766,8 +816,9 @@ async def test_only_one_pass_runs_at_a_time_across_chats(make_app, fake_pass):
     assert fake_pass.started == [GROUP, OTHER] and fake_pass.peak == 1
 
 
-async def test_a_failing_pass_is_logged_and_still_spaces_out_the_next(make_app, fake_pass, caplog):
+async def test_a_failing_pass_is_logged_and_still_spaces_out_the_next(make_app, fake_pass, caplog, waits):
     app = make_app()
+    waited = waits(app)
     fake_pass.fail = True
     fake_pass.gate.set()
     app.dispatch.request_memory_pass(GROUP)
@@ -775,11 +826,7 @@ async def test_a_failing_pass_is_logged_and_still_spaces_out_the_next(make_app, 
     assert "memory pass failed" in caplog.text
     app.dispatch.request_memory_pass(GROUP)
     await drain_dispatch(app.dispatch)
-    assert fake_pass.started == [GROUP]
-    app.dispatch.now.advance(minutes=5)
-    app.dispatch.request_memory_pass(GROUP)
-    await drain_dispatch(app.dispatch)
-    assert fake_pass.started == [GROUP, GROUP]
+    assert fake_pass.started == [GROUP, GROUP] and waited == [300]
 
 
 # ---- the store's cursor ------------------------------------------------------------------------

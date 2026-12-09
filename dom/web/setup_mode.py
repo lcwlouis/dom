@@ -167,7 +167,8 @@ def create_setup_app(
     @web.post(FIELDS)
     async def fields(request: Request) -> dict:
         data = await body(request)
-        return steps_web.fields_json(ctx(), data.get("step"), data.get("values", {}))
+        # off the loop: a newly typed place is looked up on the network, once
+        return await asyncio.to_thread(steps_web.fields_json, ctx(), data.get("step"), data.get("values", {}))
 
     @web.post(TEST)
     async def test(request: Request) -> dict:

@@ -1756,3 +1756,19 @@ async def test_a_failed_call_keeps_the_reason_of_the_last_real_try(make_app):
         await app.memory_import.tick()
     assert '"Allergic to penicillin" missed part of it' in app.script.requests[2]["messages"][1]["content"]
     assert await app.memory_import.staged() == []
+
+
+async def test_a_key_in_the_replied_to_export_never_reaches_the_importer(make_app, monkeypatch):
+    app = make_app()
+    key = "sk-or-v1-" + "9f8e7d6c" * 4  # made up, built in pieces
+    export = tg(OWNER, OWNER, f"- Likes tea\n- my key is {key}", msg_id=1)
+    seen = []
+    real = app.memory_import.run
+
+    async def spy(service, source):
+        seen.append(source)
+        return await real(service, source)
+
+    monkeypatch.setattr(app.memory_import, "run", spy)
+    await handlers.handle_message(app, tg(OWNER, OWNER, "/import ChatGPT", msg_id=3, reply_to=export))
+    assert seen and key not in seen[0] and "[redacted]" in seen[0]

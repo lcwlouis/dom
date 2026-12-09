@@ -89,10 +89,15 @@ async def test_a_second_ask_makes_no_second_ping_and_the_turn_knows(make_app):
     assert item["why"] == "mentioned the owner; asked again: no second ping"
     [turn] = turn_requests(app)
     note = turn["messages"][-1]["content"]
-    assert note.endswith(
+    assert (
         "say you already told him; don't ask him twice.\n"
         "- 2 h ago: Fran asked for the owner. You told him; no answer yet.\n</across_chats>"
-    )
+    ) in note
+    # The last thing the turn reads says who asked, when he was told, and what to say instead of "ask him yourself".
+    told = note[note.index("<already_told>"):]
+    assert told.endswith("</already_told>") and note.endswith(told)
+    assert "- Fran asked for him 2 h ago; you told him at " in told
+    assert "he hasn't answered yet" in told and "ask him themselves" in told
     # Another person's ask is their own: it pings, within the usual limits.
     await mention(app, 7, sender=FRIEND + 1)
     assert len(items(app)) == 2 and len(app.bot.of("send", OWNER)) == 2
@@ -1497,3 +1502,29 @@ async def test_shadow_judges_the_same_way(make_app):
     jev = AskJev("new")
     await asked_twice(app, jev)
     assert len(jev.asked) == 1 and len(items(app)) == 2
+
+
+# ---- "already told him": the turn's last line --------------------------------------------------------------------
+
+
+async def test_the_already_told_note_is_for_the_asking_chat_only_and_only_while_he_has_not_answered(make_app):
+    app = make_app()
+    await setup(app)
+    await approve_chat(app, GROUP - 1, "Book Club")
+    await mention(app, 5)
+    now, tz = app.dispatch.now(), app.dispatch.presence.tz
+    note = await app.dispatch.mind.told_note(GROUP, "group", now, tz)
+    assert note.startswith("<already_told>") and "- Fran asked for him 2 min ago; you told him at " in note
+    assert now.astimezone(tz).strftime("%H:%M") in note  # the ping went out at the test clock's minute
+    assert await app.dispatch.mind.told_note(GROUP - 1, "group", now, tz) == ""  # another chat's ask is not its own
+    assert await app.dispatch.mind.told_note(FRIEND, "friend_dm", now, tz) == ""
+    assert await app.dispatch.mind.told_note(OWNER, "owner_dm", now, tz) == ""  # the owner's DM has its own block
+    await app.dispatch.mind.owner_spoke(GROUP, now)  # he wrote in the group himself: the ask is closed
+    assert await app.dispatch.mind.told_note(GROUP, "group", now, tz) == ""
+
+
+async def test_an_ask_not_yet_told_has_no_already_told_note(make_app):
+    app = make_app()
+    await setup(app, "shadow")
+    await mention(app, 5)
+    assert await app.dispatch.mind.told_note(GROUP, "group", app.dispatch.now(), app.dispatch.presence.tz) == ""

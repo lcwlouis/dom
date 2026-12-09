@@ -118,6 +118,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (65, "0064_plugin_uploads.sql"),
     (66, "0065_side_threads.sql"),
     (67, "0066_memory.sql"),
+    (68, "0067_self_task_origin.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 UNSEND_WINDOW = timedelta(hours=48)  # Telegram lets a bot delete its own message for this long
@@ -3321,8 +3322,11 @@ class Store:
 
     # ---- self-directed tasks (W13) ----------------------------------------
 
-    async def add_self_tasks(self, tasks: list[dict[str, Any]], announced_at: datetime, not_before: datetime) -> list[dict[str, Any]]:
-        """Record a new plan. Tasks of an earlier plan that never started expire: one plan is live at a time."""
+    async def add_self_tasks(
+        self, tasks: list[dict[str, Any]], announced_at: datetime, not_before: datetime, *, origin: str = "own",
+    ) -> list[dict[str, Any]]:
+        """Record a new plan. Tasks of an earlier plan that never started expire: one plan is live at a time. `origin`
+        is "own" for Dom's own curiosity, "owner" for a task for the owner's goals (#211)."""
         def add() -> list[dict[str, Any]]:
             with self._tx() as conn:
                 conn.execute(
@@ -3330,10 +3334,10 @@ class Store:
                 )
                 # Read the row back: RETURNING shows it before the trigger that gives it its public id.
                 return [dict(conn.execute("SELECT * FROM self_tasks WHERE id = ?", (conn.execute(
-                    "INSERT INTO self_tasks (goal, why, tools_json, sites_json, minutes, steps_budget, announced_at, not_before) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                    "INSERT INTO self_tasks (goal, why, tools_json, sites_json, minutes, steps_budget, announced_at, "
+                    "not_before, origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
                     (task["goal"], task["why"], json.dumps(task["tools"]), json.dumps(task["sites"]), task["minutes"],
-                     task["steps"], announced_at.isoformat(), not_before.isoformat()),
+                     task["steps"], announced_at.isoformat(), not_before.isoformat(), origin),
                 ).fetchone()[0],)).fetchone()) for task in tasks]
 
         return await self._run(add)
@@ -4467,11 +4471,13 @@ class Store:
     async def live_mind_items(self, now: datetime) -> list[dict[str, Any]]:
         """Unfinished, unexpired items, newest first, with only the newest `happening` line of each chat. An ask whose
         answer Dom passed on (and the owner did not take back) stays until it expires, marked `answered`, so the asking
-        chat knows."""
+        chat knows. An ask carries `told_at`, when the owner was last told of it (None until then)."""
         def select() -> list[dict[str, Any]]:
             rows = self._conn.execute(
                 "SELECT m.*, EXISTS (SELECT 1 FROM cross_chat c WHERE c.mind_id = m.id AND c.kind = 'message' "
-                "AND c.status = 'sent' AND c.unsent_at IS NULL) AS answered FROM mind m "
+                "AND c.status = 'sent' AND c.unsent_at IS NULL) AS answered, "
+                "(SELECT MAX(c.updated_at) FROM cross_chat c WHERE c.mind_id = m.id AND c.status = 'sent' "
+                "AND c.kind IN ('alert', 'owner_note')) AS told_at FROM mind m "
                 "WHERE (state NOT IN ('done', 'dropped') OR (kind = 'ask' AND state = 'done' AND EXISTS (SELECT 1 FROM "
                 "cross_chat c WHERE c.mind_id = m.id AND c.kind = 'message' AND c.status = 'sent' AND c.unsent_at IS NULL))) "
                 "AND expires_at > :now AND "

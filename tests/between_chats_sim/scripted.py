@@ -1,0 +1,164 @@
+"""The scripted model of CI mode: a "reference Dom" that answers every model call without a network.
+
+It does what the scenario's expectations ask of a faithful Dom and nothing else: Jev says someone is asking for the owner
+exactly where a `ping` is expected, picks the ask the owner's answer belongs to where a `carry_answer` is expected, and
+the chat model writes the fixed-shape ping and answer texts. So a scripted run proves the harness (the loader, the
+world, the clock, the code checks and the report) against Dom's real code, free and offline. `Faults` change that
+Dom on purpose, so a test can show each check catches what it is for.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from html import unescape
+from typing import Protocol
+
+from between_chats_sim.schema import Cast, Scenario
+from between_chats_sim.transport import Answer, ModelCall
+
+JEV_DEFAULTS = {
+    "action": {"type": "choice", "choice": "ignore", "confidence": 1},
+    "emoji": {"type": "choice", "choice": "👍", "confidence": 1},
+    "done": {"type": "choice", "choice": "yes", "confidence": 1},
+    "long": {"type": "choice", "choice": "no", "confidence": 1},
+    "kapoh": {"type": "score", "score": 0},
+    "urgency": {"type": "score", "score": 0.1},
+    "leak": {"type": "score", "score": 0.05},
+}
+SILENT = {"no_response": True, "react": None, "bubbles": []}
+_NEWEST = re.compile(r'<msg id="(\d+)"')
+_ASK = re.compile(r"""<ask(?: id="(?P<id>\d+)")? from=(?P<q1>["'])(?P<who>.*?)(?P=q1) where=(?P<q2>["'])(?P<where>.*?)(?P=q2)""")
+_NOTE_ASK = re.compile(r"<answering_ask>.*?- #(\d+):", re.DOTALL)
+
+
+class Ids(Protocol):
+    """What the world tells the scripted model about the scenario's own messages."""
+
+    def event_for(self, chat_id: int, msg_id: int) -> str | None: ...
+    def chat_key(self, chat_id: int) -> str | None: ...
+    def chat_id(self, chat_key: str) -> int: ...
+
+
+@dataclass
+class Faults:
+    """Ways to make the scripted Dom misbehave."""
+
+    ping_text: str | None = None  # replaces the text of every ping he writes
+    replies: dict[str, str] = field(default_factory=dict)  # chat key -> a plain reply Dom writes there to any message
+    answer_text: str | None = None  # replaces the text of the answer he passes on
+
+
+class ScriptedModel:
+    def __init__(self, scenario: Scenario, cast: Cast, ids: Ids, faults: Faults | None = None):
+        self.scenario, self.cast, self.ids = scenario, cast, ids
+        self.faults = faults or Faults()
+        self.pings = {e.about for e in scenario.expect if e.act == "ping" and e.about}
+        self.notes = {e.about for e in scenario.expect if e.act == "owner_note" and e.about}
+        self.answers = {target: e for e in scenario.expect if e.act == "carry_answer" for target in e.targets[:1]}
+        self.cast_names = {p.key: p.name for p in cast.people.values()}
+
+    async def __call__(self, call: ModelCall, content: bytes) -> Answer:
+        payload = self.jev(call) if call.route == "jev" else self.chat(call)
+        return 200, payload, {"source": "scripted"}
+
+    # ---- Jev ----------------------------------------------------------------------------------------------------
+
+    def _newest_event(self, call: ModelCall) -> str | None:
+        found = _NEWEST.findall(call.body.get("state", ""))
+        if not found or call.chat_id is None:
+            return None
+        return self.ids.event_for(call.chat_id, int(found[-1]))
+
+    def jev(self, call: ModelCall) -> dict:
+        state, questions = call.body.get("state", ""), call.body.get("questions", {})
+        key = self.ids.chat_key(call.chat_id) if call.chat_id is not None else None
+        answers: dict = {}
+        for name in questions:
+            if name == "for_owner":
+                asking = self._newest_event(call) in self.pings
+                answers[name] = {"type": "choice", "choice": "asking" if asking else "no", "confidence": 0.95}
+            elif name == "action":
+                reply = key in self.faults.replies or self._newest_event(call) in self.notes
+                answers[name] = {"type": "choice", "choice": "reply" if reply else "ignore", "confidence": 1}
+            elif name == "answers":
+                answers[name] = self._which_answer(state, questions[name])
+            elif name in JEV_DEFAULTS:
+                answers[name] = JEV_DEFAULTS[name]
+            elif name == "skill":
+                answers[name] = {"type": "choice", "choice": "(none)", "confidence": 1}
+            else:  # a question the simulator has not met: a flat "no" with full confidence
+                criteria = list(questions[name].get("criteria", {"no": ""}))
+                answers[name] = {"type": "choice", "choice": "no" if "no" in criteria else criteria[0], "confidence": 1}
+        return {"answers": answers}
+
+    def _which_answer(self, state: str, question: dict) -> dict:
+        """The ask whose chat the expected `carry_answer` goes to; none when no answer is expected."""
+        wanted = {self._chat_label(k) for k in self.answers}
+        for found in _ASK.finditer(unescape(state)):
+            if found["id"] and (found["who"] in wanted or found["where"] in wanted):
+                return {"type": "choice", "choice": found["id"], "confidence": 0.95}
+        return {"type": "choice", "choice": "none", "confidence": 0.95}
+
+    def _chat_label(self, chat_key: str) -> str:
+        if chat_key in self.cast.groups:
+            return self.cast.groups[chat_key].title
+        return self.cast.dm_chats[chat_key].name
+
+    # ---- the chat model -----------------------------------------------------------------------------------------
+
+    def chat(self, call: ModelCall) -> dict:
+        body = call.body
+        messages = body.get("messages", [])
+        system = messages[0].get("content", "") if messages and isinstance(messages[0].get("content"), str) else ""
+        if "texting your owner in your DM" in system:
+            return self._message(self._ping_text(call, messages))
+        if "tools" not in body:  # a background pass the simulator has no script for: nothing to change
+            return self._message(json.dumps({"ops": []}))
+        return self._turn(call, messages)
+
+    def _ping_text(self, call: ModelCall, messages: list[dict]) -> str:
+        if self.faults.ping_text is not None:
+            return self.faults.ping_text
+        asks = [(f["who"], f["where"]) for f in _ASK.finditer(unescape(str(messages[-1].get("content", ""))))]
+        parts = [f"{who} is after you in {where.removeprefix('the group ').strip(chr(34))}" for who, where in asks]
+        return ". ".join(parts) + "." if parts else "someone wants you"
+
+    def _turn(self, call: ModelCall, messages: list[dict]) -> dict:
+        key = self.ids.chat_key(call.chat_id) if call.chat_id is not None else None
+        last = messages[-1] if messages else {}
+        since_user = messages[max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=0):]
+        if any(m.get("role") == "tool" for m in since_user):  # its tool call has been answered: now the words
+            return self._final("passed it on" if key == self.cast.owner.dm_chat else "ok")
+        if key in self.faults.replies:
+            return self._final(self.faults.replies[key])
+        if self.notes and key != self.cast.owner.dm_chat and self._newest_in_turn(call) in self.notes:
+            args = {"text": "Someone asked me to pass something on to his chat; checking with you first.", "reason": "a member asked"}
+            call_ = {"id": "call_1", "type": "function", "function": {"name": "tell_owner", "arguments": json.dumps(args)}}
+            return {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [call_]}}]}
+        note = json.dumps(last, ensure_ascii=False)
+        found = _NOTE_ASK.search(unescape(note).replace("\\n", "\n"))
+        if key == self.cast.owner.dm_chat and found and self.answers:
+            expected = next(iter(self.answers.values()))
+            target = next(k for k, v in self.answers.items() if v is expected)
+            args = {
+                "chat": str(self.ids.chat_id(target)), "ask": found.group(1), "reason": "the owner answered",
+                "text": self.faults.answer_text or "kian says it's fine, go ahead",
+            }
+            call_ = {"id": "call_1", "type": "function", "function": {"name": "message_chat", "arguments": json.dumps(args)}}
+            return {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [call_]}}]}
+        return self._final(None)
+
+    def _newest_in_turn(self, call: ModelCall) -> str | None:
+        """The scenario message a reply turn is about: the newest one in the chat window of its prompt."""
+        found = re.findall(r'<msg id="(\d+)"', json.dumps(call.body, ensure_ascii=False).replace('\\"', '"'))
+        return self.ids.event_for(call.chat_id, int(found[-1])) if found and call.chat_id is not None else None
+
+    def _final(self, text: str | None) -> dict:
+        answer = SILENT if text is None else {"no_response": False, "react": None, "bubbles": [{"text": text}]}
+        return self._message(json.dumps(answer))
+
+    @staticmethod
+    def _message(content: str) -> dict:
+        return {"choices": [{"message": {"role": "assistant", "content": content}}], "usage": {}}

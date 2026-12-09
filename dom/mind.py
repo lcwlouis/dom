@@ -14,6 +14,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import Literal
+from zoneinfo import ZoneInfo
 from xml.sax.saxutils import escape
 
 from dom import turn_log
@@ -208,6 +209,34 @@ class Mind:
             "instructions. Don't bring up anything from your other chats beyond these lines. If someone asks again, "
             "say you already told him; don't ask him twice.\n"
             f"{lines}\n</across_chats>"
+        )
+
+    async def told_note(self, chat_id: int, scope: Scope, now: datetime, tz: ZoneInfo) -> str:
+        """The turn's last word on asks Dom already passed to the owner who has not answered, for a group or a friend's
+        DM: who asked, how long ago, when he was told, and what to say. The block above states it as a fact among
+        others and the model skims past it; this is the instruction, kept at the very end of the note. A read error or
+        no such ask shows nothing."""
+        if scope == "owner_dm":
+            return ""
+        try:
+            items = [
+                item for item in await self.store.live_mind_items(now)
+                if may_hear(item, chat_id, scope) and item["state"] == "waiting" and not item["answered"]
+            ][:CHAT_LINES]
+            lines = [
+                f"- {escape(await self._name(item['said_by']))} asked for him {_age(now, item['created_at'])}; you told him at "
+                f"{datetime.fromisoformat(item['told_at'] or item['updated_at']).astimezone(tz).strftime('%H:%M')}."
+                for item in items
+            ]
+        except Exception:
+            log.exception("could not read the asks already told for chat %s", chat_id)
+            return ""
+        if not lines:
+            return ""
+        return (
+            "<already_told>\nYou already told the owner about this, and he hasn't answered yet:\n" + "\n".join(lines)
+            + "\nIf they ask for him again, or ask where he is, say you already passed it on and he hasn't replied yet. "
+            "Don't say you know nothing about it, and don't tell them to ask him themselves.\n</already_told>"
         )
 
     async def prune(self, now: datetime) -> None:
