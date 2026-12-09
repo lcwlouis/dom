@@ -286,6 +286,7 @@ export type Permissions = {
   reply_controls: ReplyControls;
   jobs_limits: JobsLimits;
   between_chats_pings: "off" | "shadow" | "on";
+  between_chats_follow_ups: FollowUpsMode;
 };
 
 /** GET/POST /api/studio/limits (dom/web/studio_settings.py): `[studio.limits]` and what is left in the owner's DM. */
@@ -618,17 +619,20 @@ export type Reminder = {
 /** `linked`: the public id of the row a ?task=, ?own=, ?id= or ?proposal= link named (even by its old number), when it exists. */
 export type RemindersData = { linked?: string | null; reminders: Reminder[] };
 /** One row of the Between chats log: something Dom noticed or did between his chats. `shadow`: only logged, never done. */
+export type FollowUpsMode = "off" | "shadow";
+
 export type BetweenItem = {
   id: number;
   kind: "ask" | "follow_up" | "news";
   what: string;
   who: string;
   source: string;
-  source_scope: "group" | "friend_dm";
+  source_scope: "group" | "friend_dm" | "owner_dm";
   chat_id: number;
   pass_on: boolean;
   source_msg_id: number | null;
   target: string;
+  due: string | null;
   why: string;
   state: "open" | "acting" | "waiting" | "done" | "dropped" | "expired";
   state_label: string;
@@ -648,7 +652,7 @@ export type BetweenItem = {
   }[];
 };
 export type BetweenRule = { id: number; text: string; source: "words" | "button" | "dashboard"; at: string };
-export type BetweenChatsData = { pings: "off" | "shadow" | "on"; rules: BetweenRule[]; items: BetweenItem[] };
+export type BetweenChatsData = { pings: "off" | "shadow" | "on"; follow_ups: FollowUpsMode; rules: BetweenRule[]; items: BetweenItem[] };
 export type JobRunState =
   | "generating"
   | "deferred"
@@ -786,7 +790,8 @@ export type DesktopAction =
   | "sheet_append"
   | "sheet_update"
   | "guest_desktop"
-  | "build_night";
+  | "build_night"
+  | "type_secret";
 export type PermissionPolicy = "ask" | "allow" | "never";
 export type SavedLogin = {
   id: number;
@@ -823,7 +828,13 @@ export type PendingPermission = {
   can_allow_session?: boolean;
   session_hours?: number; // how long the screenshot window of that button lasts
   dashboard_only?: boolean;
+  /** The guests a calendar change emails: decision "invites" allows it once and allows invites to them from now on. */
+  invitees?: string[];
 };
+/** The button that answers a guest card with decision "invites". */
+export function invitesLabel(count: number): string {
+  return count === 1 ? "Always allow invites to this address" : `Always allow invites to these ${count} addresses`;
+}
 export type PermissionHistoryRow = {
   id: number;
   action: DesktopAction;
@@ -846,6 +857,23 @@ export type PendingSecretRequest = {
   expires_at: string;
 };
 export type SecretRequestLookup = PendingSecretRequest & { overwrites_existing: boolean };
+/**
+ * A lasting "yes" narrower than a whole kind (stage 5 safety §4.3): GET /api/access/allowances lists them newest first
+ * (same-origin only); POST /api/access/allowances/remove { id } takes one back and answers with the list. Cards and
+ * plugin approvals make them; no route adds one.
+ */
+export type Allowance = {
+  id: number;
+  kind: "calendar_invite" | "plugin_secret" | "site_secret";
+  label: string;
+  /** A secret's name for the secret kinds; empty for an invite. */
+  subject: string;
+  /** The email address, plugin or site it covers. */
+  target: string;
+  made_via: "card" | "dashboard" | "approval";
+  created_at: string;
+};
+export type AllowancesData = { allowances: Allowance[] };
 export type AccessData = {
   key_status: { configured: boolean; key_id: string | null; previous_present: boolean; total_entries: number; error: string };
   logins: SavedLogin[];

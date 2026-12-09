@@ -112,6 +112,16 @@ _PASSWORD_HAS_VALUE_JS = (
     " return { hasValue: false };"
     "})()"
 )
+_FORGET_LOGIN_TARGET_JS = "(() => { try { delete window.__domLoginTarget; } catch {} return true; })()"
+# Whether any top-level password input holds a value, and whether there is one at all (a "show password" toggle turns
+# the field into plain text, so no password input with a value is not the same as an empty field).
+_SECRET_FIELD_STATE_JS = (
+    "(() => {"
+    " try { delete window.__domLoginTarget; } catch {}"
+    " const inputs = Array.from(document.querySelectorAll('input[type=\"password\"]'));"
+    " return { hasValue: inputs.some((e) => Boolean(e.value)), passwordField: inputs.length > 0 };"
+    "})()"
+)
 _FOCUS_STAMPED_TARGET_JS = (
     "(() => {"
     " const target = window.__domLoginTarget;"
@@ -311,7 +321,7 @@ class SandboxClient:
                 return None
             finally:
                 with contextlib.suppress(SandboxError):
-                    self._check(*await self._fetch("DELETE", f"browser/tabs/{tab['index']}", limit=JSON_LIMIT))
+                    await self.close_tab(tab["index"])
         except SandboxError as exc:
             return f"it could not run ({exc})"
 
@@ -407,6 +417,9 @@ class SandboxClient:
 
     async def browser_tabs(self) -> Any:
         return await self._json("browser/tabs")
+
+    async def close_tab(self, index: int) -> None:
+        self._check(*await self._fetch("DELETE", f"browser/tabs/{index}", limit=JSON_LIMIT))
 
     async def set_browser_resolution(self, resolution: str, *, timeout: int = 10) -> Any:
         dims = VIEWER_RESOLUTIONS.get(resolution)
@@ -516,6 +529,14 @@ class SandboxClient:
         """Check whether a password input still holds a value after submit (focusing it if so) and clear stamp."""
         data = await self._eval_dict(_PASSWORD_HAS_VALUE_JS, timeout=timeout)
         return isinstance(data, dict) and data.get("hasValue") is True
+
+    async def forget_login_target(self, *, timeout: int = 5) -> None:
+        """Drop the stamp `verify_login_field(stamp=True)` left on the page, once the typed value has been checked."""
+        await self._eval_raw(_FORGET_LOGIN_TARGET_JS, timeout=timeout)
+
+    async def secret_field_state(self, *, timeout: int = 5) -> dict[str, Any] | None:
+        """{hasValue, passwordField}: whether a password input on the page holds a value, and whether it has one."""
+        return await self._eval_dict(_SECRET_FIELD_STATE_JS, timeout=timeout)
 
     async def upload_browser_file(self, selector: str, path: str, *, timeout: int = 30) -> Any:
         """Attach a sandbox file to a page's file input via the sandbox browser API."""

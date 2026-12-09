@@ -32,6 +32,7 @@ from dom import window as chat_window
 from dom.actions import MAX_BUBBLES, SEEN, Actions, Bubble, SendFile, asks_for_media
 from dom.active_context.service import PacTurn
 from dom.attention import FACT_INSTRUCTION, Attention, Tier, filter_fact
+from dom.follow_ups import FollowUps
 from dom.mind import Mind, ping_lessons
 from dom.cross_chat import CrossChat
 from dom.agent import NoFinalAnswer, TurnRepairState, execute_tool_call, malformed_shape, parse_actions, run_turn, tool_invocation
@@ -45,7 +46,9 @@ from dom.gifs import GIF_NOTE
 from dom.capabilities import live as live_capabilities, sheet as capability_sheet
 from dom.jev import JevClient, JevUnavailable
 from dom.jobs import DailyJobs
-from dom.llm import ChatBudgetExhausted
+from dom.effort import settle as settle_effort
+from dom.llm import ChatBudgetExhausted, current_effort, turn_effort
+from dom.model_lists import attach as attach_listed
 from dom.memory import prompt as memory_prompt, recall as memory_recall
 from dom.memory_pass import BATCH_SIZE as MEMORY_BATCH_SIZE
 from dom.memory_pass import MemoryPass
@@ -227,6 +230,11 @@ class TurnAttempt:
         return result
 
 
+def _recent_texts(window: list[StoredMessage]) -> list[str]:
+    """The window's latest texts, as the fact filter checks a line against them (dom.attention.filter_fact)."""
+    return [text for message in window[-20:] for text in (message.text, message.previous_seen_text) if text]
+
+
 class Dispatcher:
     def __init__(
         self, app: App, presence: Presence, jev: JevClient | None,
@@ -236,6 +244,7 @@ class Dispatcher:
         self.attention = Attention(fast_lane=app.config.dispatch.fast_lane)
         self.mind = Mind(app.store)
         self.cross_chat = CrossChat(self)
+        self.follow_ups = FollowUps(self)
         self.sleep, self.now = sleep, now
         self.usage = Usage(app.store, now)
         self.native = NativeMedia(self)
@@ -247,6 +256,7 @@ class Dispatcher:
         self.jobs.register("t3-maintenance", lambda local, habits: True, self._maintain_t3)
         self.jobs.register("t3-update", self._t3_update_due, self._check_t3_update)
         self.jobs.register("active-context", lambda local, habits: local.hour >= 4, lambda: app.active_context.daily())
+        self.jobs.register("follow-up-canary", lambda local, habits: local.hour >= 4, lambda: self.follow_ups.daily_canary())
         self.openers = Openers(app, presence.rng)
         self.media_nudges = NudgeGate(app.store, presence.rng)
         self.escalation = Escalation(app, self._spawn)
@@ -530,6 +540,8 @@ class Dispatcher:
         turn_log.step(f"Jev done={verdict.done} confidence={verdict.done_confidence}")
         if verdict.skill:
             turn_log.step(f"Jev skill={verdict.skill}")
+        if verdict.effort is not None:
+            turn_log.step(f"Jev effort={verdict.effort} confidence={verdict.effort_confidence}")
 
     async def _skill_choices(self) -> list[tuple[str, str]]:
         """(name, description) of the approved skills Jev may pick from: the same list skills_list gives the model,
@@ -956,6 +968,10 @@ class Dispatcher:
             log.exception("could not run activity sharing's upkeep")
         self._spawn(self.app.memory_import.tick())
         self._spawn(self.app.memory_doctor.tick())  # after the organizer's tick: it waits while that has work
+        try:
+            await self.follow_ups.tick(self.now())
+        except Exception:
+            log.exception("could not look at due follow-ups")
         await self.openers.maybe(self.now())
         await self.app.assistant.tick(self.now())
         if self._closing:
@@ -1919,7 +1935,16 @@ class Dispatcher:
                 verdict is not None and verdict.confident and verdict.action == "reply"
             ):
                 tier = "next"
-        with model_request("chat", chat_id, partial(self.model_allowed, chat_id)):
+        # One reasoning level for the whole turn (adaptive effort §3.2): Jev's choice when this turn was judged, else light.
+        with model_request("chat", chat_id, partial(self.model_allowed, chat_id)), \
+                turn_effort(settle_effort(triage, group=scope == "group")):
+            try:
+                known = await attach_listed(store, self.app.client)
+            except Exception:  # a failed read never fails the turn: the models count as unknown, and no effort is sent
+                log.warning("reading the chat models' effort levels failed in chat %s", chat_id, exc_info=True)
+                known = "unknown"
+            if known != "known":
+                current_effort().source = "fixed" if known == "fixed" else "unknown_model"
             answered, flood_limited = await self._run_turn(
                 chat_id, scope, newest, live, window, until, count if catch_up else 0, final_bot_turn, habits,
                 attempt, arrival, followup, picked, waits, tier=tier,
@@ -2172,11 +2197,7 @@ class Dispatcher:
                                 if not title:
                                     title = (await app.store.get_chat_auth_status(chat_id))["title"]
                                     title = title or (newest.sender_name if scope == "friend_dm" else str(chat_id))
-                                recent = [
-                                    text for message in window[-20:]
-                                    for text in (message.text, message.previous_seen_text) if text
-                                ]
-                                fact = filter_fact(actions.elsewhere, recent)
+                                fact = filter_fact(actions.elsewhere, _recent_texts(window))
                         finally:
                             self.attention.finish_conversation(chat_id, self.now())
                             if fact:
@@ -2236,10 +2257,15 @@ class Dispatcher:
             )
             if actions.sticker and sent:
                 self._last_sticker[chat_id] = self.now()
-            if actions.side_summary:  # where the thread stands, said even on a turn that sent nothing
+            # Where the thread stands, said even on a turn that sent nothing. Outside the owner's DM it passes the same
+            # fact filter as "elsewhere": no line quoted from the chat.
+            side_summary = actions.side_summary
+            if side_summary and scope != "owner_dm":
+                side_summary = filter_fact(side_summary, _recent_texts(window))
+            if side_summary:
                 try:
                     if (side := await side_threads.find(app.store, chat_id, thread_id)) is not None:
-                        await side_threads.keep_summary(app.store, side, actions.side_summary, self.now())
+                        await side_threads.keep_summary(app.store, side, side_summary, self.now())
                 except Exception:
                     log.exception("could not keep the side thread's summary in chat %s", chat_id)
             if sent.reaction_result is False:
@@ -3159,6 +3185,12 @@ class Dispatcher:
             required_tool = ("set_preferred_name", preferred_name.NAME_REQUEST)
         elif in_owner_dm and keep_word:
             required_tool = intent.required_lookup(unread, offered)
+        if (turn_level := current_effort()) is not None:  # floors known before the first chat call (adaptive effort §3.2)
+            if required_tool is not None:
+                turn_level.floor_at_light("tool")
+            elif attachments or (newest is not None and newest.media_json):
+                turn_level.floor_at_light("media")
+            turn_level.log()
         # A turn that answers someone is held to the room's style (D24 b): its bubbles, its length and worn bits, against
         # every unread human message it answers. The owner DM is exempt from the length check in task mode, and when
         # he asks a question the note's own facts (agenda, reminders, goals) may answer at length.

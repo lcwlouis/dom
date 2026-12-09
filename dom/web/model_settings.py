@@ -37,7 +37,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from dom.config import config_write_lock
+from dom.config import AUTO_EFFORT, AUTO_EFFORT_ERROR, config_write_lock
 from dom.config import (
     ACP_NO_TOOLS_OFF,
     DEEPSEEK_EFFORT_ERROR,
@@ -72,12 +72,14 @@ from dom.config import (
     validate_config,
 )
 from dom import model_lists
-from dom.adapters import adapter_for
+from dom import effort
+from dom.adapters import Generic, adapter_for
 from dom.cross_chat import RELAY_SETTING
 from dom.doctor import _probe_hint, is_zdr_refusal
+from dom.effort import TurnEffort
 from dom.embedding import EmbeddingProvider
 from dom.jev import DEFAULT_BASE_URL as DECISIONS_BASE_URL, JevClient, JevUnavailable
-from dom.llm import ChatClient, FallbackClient, MissingProviderKey, ProviderBudgetError, openrouter_host
+from dom.llm import ChatClient, FallbackClient, MissingProviderKey, ProviderBudgetError, openrouter_host, turn_effort
 from dom.provider_budget import budget_line
 from dom.search import PROVIDER_INFO, NoResults, SearchClient, SearchOutcome, search_provider_kind
 from dom.secret_patterns import API_KEY, BEARER_TOKEN, TELEGRAM_BOT_TOKEN
@@ -100,13 +102,15 @@ REPLY_CONTROLS_PATH = PERMISSIONS_PATH + "/reply-controls"
 JOBS_LIMITS_PATH = PERMISSIONS_PATH + "/jobs"
 PINGS_PATH = PERMISSIONS_PATH + "/between-chats"
 PINGS = ("between_chats", "pings")
+FOLLOW_UPS_PATH = PINGS_PATH + "/follow-ups"
+FOLLOW_UPS = ("between_chats", "follow_ups")
 MAX_JOB_SPEND_USD = 100_000.0
 MAX_JOB_ACTIVE_LIMIT = 1_000
 # Serialises the dashboard's config.toml writes, which run in a thread.
 _CONFIG_WRITE = asyncio.Lock()
 JSON_POSTS = {
     API_PATH, API_PATH + "/test", PERMISSIONS_PATH, DESKTOP_STEPS_PATH, PROFILE_INTERVAL_PATH, REPLY_CONTROLS_PATH, PINGS_PATH,
-    JOBS_LIMITS_PATH,
+    JOBS_LIMITS_PATH, FOLLOW_UPS_PATH,
 }
 MAX_BODY = 32 * 1024
 MAX_FALLBACKS = 5
@@ -173,6 +177,8 @@ class ProviderInput(ProviderEndpoint):
 
 
 def _validate_slot_for_role(role: SettingsRole, slot: ProviderInput) -> ProviderInput:
+    if slot.reasoning_effort == AUTO_EFFORT and role in ("media", "drafting", "escalation"):
+        raise ValueError(AUTO_EFFORT_ERROR)
     if role in DECISION_ROLES:
         if slot.provider is not None or slot.reasoning_effort is not None:
             raise ValueError("Triage takes a decisions endpoint, a model ID and a key variable only.")
@@ -995,6 +1001,8 @@ async def test_provider(request: Request) -> TestResult:
         raise HTTPException(404, "There is no saved provider at that position.")
     provider = providers[test.index]
     result = await _probe(app, current.http, snapshot.config, provider, role=test.role)
+    if result.ok and test.role == "chat":
+        await _measure_levels(app, current.http, snapshot.config, provider)
     if result.ok and test.role in DECISION_ROLES:
         app.refresh_triage()  # a key added to .env after saving takes effect once it works
     return result
@@ -1139,12 +1147,19 @@ class Permissions(BaseModel):
     reply_controls: ReplyControlsView
     jobs_limits: JobsLimitsView
     between_chats_pings: Literal["off", "shadow", "on"]
+    between_chats_follow_ups: Literal["off", "shadow"]
 
 
 class PingsUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     revision: str = Field(pattern=REVISION)
     pings: Literal["off", "shadow", "on"]
+
+
+class FollowUpsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    revision: str = Field(pattern=REVISION)
+    follow_ups: Literal["off", "shadow"]
 
 
 class ProfileIntervalUpdate(BaseModel):
@@ -1261,6 +1276,7 @@ def _permissions(snapshot: Snapshot) -> Permissions:
             active_limit=config.jobs.active_limit,
         ),
         between_chats_pings=config.between_chats.pings,
+        between_chats_follow_ups=config.between_chats.follow_ups,
     )
 
 
@@ -1336,6 +1352,15 @@ async def update_pings(request: Request) -> Permissions:
     app = owner_app(request)
     update = await _input(request, PingsUpdate)
     saved = await _save_now(app, update.revision, PINGS, update.pings)
+    return await asyncio.to_thread(_permissions, saved)
+
+
+@router.post(FOLLOW_UPS_PATH)
+async def update_follow_ups(request: Request) -> Permissions:
+    """Follow-ups between chats: off or shadow (cross-chat initiative §5.5). Read on every use, so a save applies at once."""
+    app = owner_app(request)
+    update = await _input(request, FollowUpsUpdate)
+    saved = await _save_now(app, update.revision, FOLLOW_UPS, update.follow_ups)
     return await asyncio.to_thread(_permissions, saved)
 
 
@@ -1638,6 +1663,20 @@ async def _probe_decisions(app: App, http: httpx.AsyncClient, config: Config, pr
     return TestResult(ok=False, latency_ms=round((monotonic() - start) * 1000), error=_redact(error, key))
 
 
+async def _measure_levels(app: App, http: httpx.AsyncClient, config: Config, provider: ProviderEndpoint) -> None:
+    """Learn which reasoning levels a chat model on the owner's own network takes (adaptive effort §2.2), so auto can
+    map its turns to them: its server lists model IDs only. A hosted server is never measured (the calls cost), and
+    stays unknown, so auto sends it nothing."""
+    if (provider.reasoning_effort or AUTO_EFFORT) != AUTO_EFFORT or not isinstance(adapter_for(provider.base_url), Generic):
+        return
+    if not is_local_url(provider.base_url):
+        return
+    key = config.secret(provider.api_key_env) if provider.api_key_env else None
+    levels = await effort.measure(http, provider, key)
+    if levels:
+        await model_lists.remember_probe(app.store, provider.base_url, provider.model, levels)
+
+
 async def _probe(
     app: App, http: httpx.AsyncClient, config: Config, provider: ProviderEndpoint, *, role: SettingsRole = "chat",
 ) -> TestResult:
@@ -1667,12 +1706,18 @@ async def _probe(
         _check_keys(config, [provider])
         key = config.secret(provider.api_key_env) if provider.api_key_env else None
         kind = "escalation" if role == "escalation" else "chat"
+        if role == "chat" and provider.reasoning_effort is None:  # sent as a turn on the route sends it: at auto, light
+            provider = provider.model_copy(update={"reasoning_effort": AUTO_EFFORT})
         client = ChatClient(provider, key, http, sleep=app.sleep, usage=app.dispatch.usage, kind=kind)
+        await model_lists.attach(app.store, client)
+        sends = provider.reasoning_effort
+        if sends == AUTO_EFFORT:  # tested as a turn at light, the level an unjudged turn runs at
+            sends = client.adapter.turn_effort("light", client.listed, provider.model)
         async with asyncio.timeout(TEST_TIMEOUT):
-            with model_request(kind, escalation_owner, allowed):
+            with model_request(kind, escalation_owner, allowed), turn_effort(TurnEffort("light", "default")):
                 message = await client.complete(
                     [{"role": "user", "content": "Reply with OK."}], [],
-                    once=True, max_tokens=PROBE_TOKENS if provider.reasoning_effort is None else REASONING_PROBE_TOKENS,
+                    once=True, max_tokens=PROBE_TOKENS if sends is None else REASONING_PROBE_TOKENS,
                     timeout=TEST_TIMEOUT,
                 )
         if not isinstance(message, dict):

@@ -60,7 +60,7 @@ Each `[models.<name>]` table defines its primary provider. Use HTTPS for cloud p
 | `models.<name>.base_url` | Required | Provider API base URL, including its API version path. |
 | `models.<name>.model` | `""` | Provider model ID. Required for chat, media, drafting, escalation, embedding, triage and OpenRouter web search; leave empty for SearXNG, DeepSeek web search and Tavily. |
 | `models.<name>.api_key_env` | Unset | Secret variable name. Leave unset for a compatible endpoint without authentication. |
-| `models.<name>.reasoning_effort` | Unset | Thinking effort sent to the provider, such as low, medium or high (any level the provider lists). Omit it to use the provider default. Higher effort takes longer and costs more. |
+| `models.<name>.reasoning_effort` | Unset | Thinking effort sent to the provider, such as low, medium or high (any level the provider lists). Omit it to use the provider default. Higher effort takes longer and costs more. On models.chat and its fallbacks, auto (also what an omitted effort means there) lets Jev pick per message: thinking off for small talk, the model's lowest level for tools and lookups, more only for hard questions, and never more than the lowest level in groups. |
 | `models.<name>.provider` | Unset | Search provider for models.search: searxng, openrouter, deepseek or tavily. |
 | `models.<name>.input` | Unset | What this model accepts as input, for example ["text", "image"]. Omit it to use the provider's model list (OpenRouter lists each model's input types) or, for other OpenAI-compatible servers, a one-off test with a tiny generated image. Dom sends a photo, voice note or video to the model itself only when this says the model takes it; with nothing known the model is treated as text-only. Set it to override what the list or the test found. |
 
@@ -109,7 +109,7 @@ Init creates the tables below. Omitted triage, media and drafting tables use the
 | `models.drafting.base_url` | `"https://openrouter.ai/api/v1"` | Provider API base URL, including its API version path. |
 | `models.drafting.model` | `"anthropic/claude-haiku-5.5"` | Provider model ID. Required for chat, media, drafting, escalation, embedding, triage and OpenRouter web search; leave empty for SearXNG, DeepSeek web search and Tavily. |
 | `models.drafting.api_key_env` | `"OPENROUTER_API_KEY"` | Secret variable name. Leave unset for a compatible endpoint without authentication. |
-| `models.drafting.reasoning_effort` | `"low"` | Thinking effort sent to the provider, such as low, medium or high (any level the provider lists). Omit it to use the provider default. Higher effort takes longer and costs more. |
+| `models.drafting.reasoning_effort` | `"low"` | Thinking effort sent to the provider, such as low, medium or high (any level the provider lists). Omit it to use the provider default. Higher effort takes longer and costs more. On models.chat and its fallbacks, auto (also what an omitted effort means there) lets Jev pick per message: thinking off for small talk, the model's lowest level for tools and lookups, more only for hard questions, and never more than the lowest level in groups. |
 
 ## Optional secrets
 
@@ -539,6 +539,9 @@ What Dom does across his chats on his own. Each part starts in `shadow`: Dom log
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `between_chats.pings` | `"shadow"` | When someone in a group or a friend's DM asks for you, Dom tells you in your DM and, in that chat, knows he did, so a second ask gets "I told him" instead of a second ping. off: only today's short alert when you are mentioned by your handle or replied to. shadow: the same alert, and Dom only logs what he would have done on the Between chats page. on: Dom does it. |
+| `between_chats.follow_ups` | `"shadow"` | Dom checks back on something a person told him, at a sensible time, in the chat where they said it ("so how did the interview go?"). off: never. shadow: Dom notices what he would check back on and when, decides whether he would, and only logs it on the Between chats page as "would have"; he sends nothing. |
+| `between_chats.daily_budget` | `4` | At most this many messages a day that Dom starts on his own outside your DM (one per chat, and one follow-up per person every 3 days). An opener in a chat counts toward its one. |
+| `between_chats.quiet_hours` | `"22:00-08:00"` | Local hours (HH:MM-HH:MM) in which Dom starts nothing on his own: no follow-ups. |
 
 See [Update and roll back](../guides/update-and-roll-back.md) for how `/update` and `dom deploy` switch releases.
 

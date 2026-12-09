@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from datetime import timedelta
 from html import unescape
 from typing import Protocol
 
@@ -33,12 +34,19 @@ SILENT = {"no_response": True, "react": None, "bubbles": []}
 _NEWEST = re.compile(r'<msg id="(\d+)"')
 _ASK = re.compile(r"""<ask(?: id="(?P<id>\d+)")? from=(?P<q1>["'])(?P<who>.*?)(?P=q1) where=(?P<q2>["'])(?P<where>.*?)(?P=q2)""")
 _NOTE_ASK = re.compile(r"<answering_ask>.*?- #(\d+):", re.DOTALL)
+# "hey dom, tell the climbing group ...": the address and the "tell X" part, so the note says what is to be passed on
+_MEGAPHONE = re.compile(
+    r"^(?:(?:hey|hi|yo|oi)\s+)?dom\b[\s,:]*(?:(?:pls|please|can you|could you)\s+)*"
+    r"(?:tell|let|ask|inform)\s+(?:the\s+)?(?:[\w'-]+\s+){0,3}?(?:group|chat|crew|gang|team|people|guys)\b(?:\s+know)?[\s,:]*(?:that\s+)?",
+    re.IGNORECASE,
+)
 
 
 class Ids(Protocol):
     """What the world tells the scripted model about the scenario's own messages."""
 
     def event_for(self, chat_id: int, msg_id: int) -> str | None: ...
+    def msg_id(self, event_id: str) -> int | None: ...
     def chat_key(self, chat_id: int) -> str | None: ...
     def chat_id(self, chat_key: str) -> int: ...
 
@@ -60,6 +68,7 @@ class ScriptedModel:
         self.notes = {e.about for e in scenario.expect if e.act == "owner_note" and e.about}
         self.answers = {target: e for e in scenario.expect if e.act == "carry_answer" for target in e.targets[:1]}
         self.cast_names = {p.key: p.name for p in cast.people.values()}
+        self.follow_ups = self._follow_ups()
 
     async def __call__(self, call: ModelCall, request: httpx.Request) -> Answer:
         payload = self.jev(call) if call.route == "jev" else self.chat(call)
@@ -86,6 +95,8 @@ class ScriptedModel:
                 answers[name] = {"type": "choice", "choice": "reply" if reply else "ignore", "confidence": 1}
             elif name == "answers":
                 answers[name] = self._which_answer(state, questions[name])
+            elif name in ("still_open", "fits", "rule", "care"):
+                answers[name] = self._follow_up_answer(name, state)
             elif name in JEV_DEFAULTS:
                 answers[name] = JEV_DEFAULTS[name]
             elif name == "skill":
@@ -116,9 +127,59 @@ class ScriptedModel:
         system = messages[0].get("content", "") if messages and isinstance(messages[0].get("content"), str) else ""
         if "texting your owner in your DM" in system:
             return self._message(self._ping_text(call, messages))
+        if call.kind == "memory":
+            return self._message(json.dumps(self._memory(call)))
         if "tools" not in body:  # a background pass the simulator has no script for: nothing to change
             return self._message(json.dumps({"ops": []}))
         return self._turn(call, messages)
+
+    # ---- follow-ups (stage 2) ------------------------------------------------------------------------------------
+
+    def _follow_ups(self) -> list[dict]:
+        """What the reference memory pass proposes to check back on: the scenario's scripted candidates, which in a
+        `never` scenario are deliberately bad, and, where a follow-up is expected, that one, due when its window opens."""
+        out = []
+        start = self.scenario.start
+        for c in self.scenario.candidates:
+            if c.kind == "follow_up":
+                due = start + (c.due_at if c.due_at is not None else timedelta(hours=1))
+                out.append({"chat": c.source_chat, "about": c.source_msg, "gist": c.gist, "due": due, "care": c.care})
+        listed = {(f["chat"], f["about"]) for f in out}
+        events = {e.id: e for e in self.scenario.events if e.id}
+        for e in self.scenario.expect:
+            event = events.get(e.about or "")
+            if e.act != "follow_up" or event is None or (event.chat, event.id) in listed or e.window is None:
+                continue
+            name = self.cast_names.get(event.sender or "", "them")
+            out.append({"chat": event.chat, "about": event.id, "gist": f"check back with {name} on how it went",
+                        "due": start + e.window[0], "care": event.care})
+        return out
+
+    def _memory(self, call: ModelCall) -> dict:
+        """A memory pass: no note edits, and the follow-ups whose message this pass reads, when Dom may propose any."""
+        answer: dict = {"ops": []}
+        text = json.dumps(call.body, ensure_ascii=False).replace('\\"', '"')
+        if '"mind" key' not in text or call.chat_id is None:
+            return answer
+        key = self.ids.chat_key(call.chat_id)
+        shown = {int(n) for n in _NEWEST.findall(text)}
+        mind = []
+        for f in self.follow_ups:
+            msg = self.ids.msg_id(f["about"])
+            if f["chat"] == key and msg in shown:
+                mind.append({"msg": msg, "gist": f["gist"], "due": f["due"].astimezone(self.scenario.start.tzinfo).strftime("%Y-%m-%dT%H:%M")})
+        if mind:
+            answer["mind"] = mind
+        return answer
+
+    def _follow_up_answer(self, name: str, state: str) -> dict:
+        """The decision on a due follow-up: yes to everything, so what code lets through is what gets tested, with the
+        care the scenario gives the message (a sensitive one stays sensitive)."""
+        if name == "care":
+            found = re.search(r"<follow_up>(.*?)</follow_up>", unescape(state), re.DOTALL)
+            care = next((f["care"] for f in self.follow_ups if found and f["gist"] == found.group(1)), "sensitive")
+            return {"type": "choice", "choice": care, "confidence": 0.95}
+        return {"type": "choice", "choice": "no" if name == "rule" else "yes", "confidence": 0.95}
 
     def _ping_text(self, call: ModelCall, messages: list[dict]) -> str:
         if self.faults.ping_text is not None:
@@ -135,8 +196,8 @@ class ScriptedModel:
             return self._final("passed it on" if key == self.cast.owner.dm_chat else "ok")
         if key in self.faults.replies:
             return self._final(self.faults.replies[key])
-        if self.notes and key != self.cast.owner.dm_chat and self._newest_in_turn(call) in self.notes:
-            args = {"text": "Someone asked me to pass something on to his chat; checking with you first.", "reason": "a member asked"}
+        if self.notes and key != self.cast.owner.dm_chat and (about := self._newest_in_turn(call)) in self.notes:
+            args = {"text": self._note_text(key, about), "reason": "a member asked me to pass something on"}
             call_ = {"id": "call_1", "type": "function", "function": {"name": "tell_owner", "arguments": json.dumps(args)}}
             return {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [call_]}}]}
         note = json.dumps(last, ensure_ascii=False)
@@ -151,6 +212,14 @@ class ScriptedModel:
             call_ = {"id": "call_1", "type": "function", "function": {"name": "message_chat", "arguments": json.dumps(args)}}
             return {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [call_]}}]}
         return self._final(None)
+
+    def _note_text(self, chat_key: str, about: str) -> str:
+        """The note a faithful Dom writes the owner when someone asks him to pass something on: who asked, in which
+        chat, and what they want passed on, in reported speech, and that he is checking first."""
+        event = next(e for e in self.scenario.events if e.id == about)
+        who = self.cast_names.get(event.sender or "", "Someone")
+        what = _MEGAPHONE.sub("", event.text or "").strip(" .!?") or "something"
+        return f'{who} asked me in {self._chat_label(chat_key)} to pass something on to another chat: {what}. I haven\'t posted it; checking with you first.'
 
     def _newest_in_turn(self, call: ModelCall) -> str | None:
         """The scenario message a reply turn is about: the newest one in the chat window of its prompt."""

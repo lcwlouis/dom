@@ -363,7 +363,7 @@ async def run(home: Path, *, carried_session: str | None = None) -> bool:
             studio_token = config.secret(studio.token_env) if studio.enabled and studio.base_url else None
             app = App(
                 config=config, home=Home(home), store=store, client=client,
-                bot=bot, bot_username=me.username or "", jev=jev, bot_id=me.id,
+                bot=bot, bot_username=me.username or "", jev=jev, bot_id=me.id, bot_topics=bool(getattr(me, "has_topics_enabled", False)),
                 media_describer=MediaDescriber(media if media.available else None, bot, stt=stt) if (media.available or stt is not None) else None,
                 stt=stt,
                 search_client=search_client(config, http, usage), gifs=gif_search(config, http),

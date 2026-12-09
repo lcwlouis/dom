@@ -12,6 +12,7 @@ import tomllib
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import get_args
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -109,10 +110,31 @@ def _edit_config(text: str, cast: Cast, owner_id: int, routes: Routes, scenario:
     if routes.chat_key:
         models["chat"]["api_key_env"] = "MODEL_API_KEY"  # the name, never the value
     models["triage"] = {"base_url": routes.jev_url, "model": routes.jev_model, "api_key_env": "OPENROUTER_API_KEY"}
-    modes = {name: getattr(scenario.settings, name) for name in ("pings", "follow_ups", "pass_on")}
-    built = set(BetweenChatsConfig.model_fields)
-    doc["between_chats"] = {name: mode for name, mode in modes.items() if name in built}
+    doc["between_chats"] = stage_modes(scenario)
+    if "quiet_hours" in BetweenChatsConfig.model_fields:
+        doc["between_chats"]["quiet_hours"] = f"{cast.quiet_start}-{cast.quiet_end}"
     return tomlkit.dumps(doc)
+
+
+def offered(name: str) -> tuple[str, ...]:
+    """The modes this build offers for one `[between_chats]` switch (none when Dom has no such stage)."""
+    field = BetweenChatsConfig.model_fields.get(name)
+    return get_args(field.annotation) if field is not None else ()
+
+
+def stage_modes(scenario: Scenario, shadow: bool = False) -> dict[str, str]:
+    """`[between_chats]` for a scenario: each stage Dom has, in the scenario's mode. A stage that is not built yet is
+    left out, and one asked to be on that this build only runs in shadow (follow-ups before they may send) runs in
+    shadow. `shadow` puts every stage that is not off in shadow (the shadow-parity pass)."""
+    modes = {}
+    for name in ("pings", "follow_ups", "pass_on"):
+        mode, choices = getattr(scenario.settings, name), offered(name)
+        if not choices:
+            continue
+        if shadow and mode != "off" or mode not in choices:
+            mode = "shadow"
+        modes[name] = mode
+    return modes
 
 
 def _members(cast: Cast) -> dict[int, frozenset[int]]:
@@ -126,19 +148,18 @@ def _members(cast: Cast) -> dict[int, frozenset[int]]:
 
 async def build_world(
     scenario: Scenario, cast: Cast, *, workdir: Path, answerer: Answerer, routes: Routes | None = None,
-    pings: str | None = None,
+    shadow: bool = False,
 ) -> World:
-    """A Dom for this scenario at its start time. `pings` overrides the scenario's mode (the shadow pass)."""
+    """A Dom for this scenario at its start time. `shadow` puts every stage in shadow (the shadow pass)."""
     routes = routes or Routes()
     home = workdir / "home"
     if home.exists():
         shutil.rmtree(home)
     init_home(home, cast.timezone)
     (home / "config.toml").write_text(_edit_config((home / "config.toml").read_text(), cast, cast.owner.telegram_id, routes, scenario))
-    if pings is not None:
-        text = (home / "config.toml").read_text()
-        doc = tomlkit.parse(text)
-        doc["between_chats"]["pings"] = pings
+    if shadow:
+        doc = tomlkit.parse((home / "config.toml").read_text())
+        doc["between_chats"].update(stage_modes(scenario, shadow=True))
         (home / "config.toml").write_text(tomlkit.dumps(doc))
     config = validate_config(home, tomllib.loads((home / "config.toml").read_text()))
     config = config.model_copy(update={"home": home})
@@ -196,21 +217,56 @@ async def _seed(world: World) -> None:
         await store.set_chat_auth_status(str(world.chat_id(key)), override.status if override else "approved", title=title)
         if override is not None and not override.allow_pass_on:
             await store.set_may_pass_on(world.chat_id(key), False)
-        if override is not None and (override.allow_start is not True or override.daily_budget_used or override.last_message_by_dom):
+        if override is not None and not offered("follow_ups") and (
+            override.allow_start is not True or override.daily_budget_used or override.last_message_by_dom
+        ):
             world.notes.append(f"chat override on {key} (allow_start, daily budget, last message by Dom) is for a later stage")
+        elif override is not None and override.allow_start is not True:  # "Dom may start things here", off: a rule (§3.3)
+            await store.add_mind_rule(world.clock(), scope="chat", effect="never", kind="follow_up", chat_id=world.chat_id(key), source="words")
     for friend in cast.friends.values():
         await store.resolve_person(friend.telegram_id, f"@{friend.handle}" if friend.handle else None, friend.name)
     for name in ("follow_ups", "pass_on"):
-        if getattr(settings, name) != "off" and name not in BetweenChatsConfig.model_fields:
-            world.notes.append(f"between_chats.{name}={getattr(settings, name)!r}: Dom has no such stage yet")
+        mode = getattr(settings, name)
+        if mode != "off" and not offered(name):
+            world.notes.append(f"between_chats.{name}={mode!r}: Dom has no such stage yet")
+        elif mode != "off" and mode not in offered(name):
+            world.notes.append(f"between_chats.{name}={mode!r}: this build only has it in shadow")
+    for person in sorted(settings.opted_out):  # the person told Dom to stop checking in: a rule about them (§3.3)
+        if offered("follow_ups"):
+            await store.add_mind_rule(
+                world.clock(), scope="person", effect="never", kind="follow_up", person_id=cast.people[person].telegram_id,
+                source="words",
+            )
     for rule in settings.rules:
         await _add_rule(world, rule)
-    if settings.linked_pairs or settings.opted_out or settings.pac_status:
-        world.notes.append("linked pairs, opted-out people and activity sharing are for a later stage")
+    if settings.linked_pairs or settings.pac_status:
+        world.notes.append("linked pairs and activity sharing are for a later stage")
     errors = {(world.chat_id(c), cast.people[p].telegram_id) for c, p in settings.get_chat_member_errors}
     world.bot.fail_members.update(errors)
     for line in sorted(scenario.backstory, key=lambda m: m.at):
         await _record_backstory(world, line)
+    if offered("follow_ups"):
+        await _seed_started(world)
+
+
+async def _seed_started(world: World) -> None:
+    """What Dom already started today, as the counters the openers keep: the day's messages outside the owner's DM, the
+    ones per chat, and a chat whose last message is one he started and nobody answered."""
+    cast, settings, store = world.cast, world.scenario.settings, world.app.store
+    day = world.clock().astimezone(ZoneInfo(cast.timezone)).date().isoformat()
+    values = {}
+    if settings.daily_budget_used:
+        values["between_chats:started"] = f"{day}/{settings.daily_budget_used}"
+    for key, override in settings.chat_overrides.items():
+        chat_id = world.chat_id(key)
+        suffix = "" if chat_id == cast.owner.telegram_id else f":{chat_id}"
+        if override.daily_budget_used:
+            values["opener:sent" + suffix] = f"{day}/{override.daily_budget_used}"
+        latest = await store.latest_chat_message(chat_id)
+        if override.last_message_by_dom and latest is not None:
+            values["opener:last_msg_id" + suffix] = str(latest[0])
+    if values:
+        await store.kv_set_many(values)
 
 
 async def _add_rule(world: World, rule) -> None:

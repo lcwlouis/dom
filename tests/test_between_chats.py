@@ -898,7 +898,7 @@ async def test_the_rules_tool_is_offered_only_with_pings_on_or_in_shadow(make_ap
 
     app = make_app()
     for mode, offered in (("off", False), ("shadow", True), ("on", True)):
-        set_pings(app, mode)
+        app.config = app.config.model_copy(update={"between_chats": BetweenChatsConfig(pings=mode, follow_ups="off")})
         names = {tool.name for tool in await enabled_tools(app, "owner_dm")}
         assert ("between_chats" in names) is offered, mode
     assert "between_chats" not in {tool.name for tool in await enabled_tools(app, "group")}
@@ -1528,3 +1528,10 @@ async def test_an_ask_not_yet_told_has_no_already_told_note(make_app):
     await setup(app, "shadow")
     await mention(app, 5)
     assert await app.dispatch.mind.told_note(GROUP, "group", app.dispatch.now(), app.dispatch.presence.tz) == ""
+
+
+def test_tell_owner_asks_for_who_where_and_what():
+    from dom.tools import TELL_OWNER
+
+    words = TELL_OWNER.description
+    assert "who wants what, and where" in words and "never post it yourself" in words

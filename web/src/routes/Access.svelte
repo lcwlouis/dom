@@ -10,8 +10,11 @@
   import { onMount } from "svelte";
   import {
     getJSON,
+    invitesLabel,
     send,
     type AccessData,
+    type Allowance,
+    type AllowancesData,
     type DesktopAction,
     type PermissionPolicy,
     type SavedLogin,
@@ -37,6 +40,7 @@
   let { destination, tab }: { destination: Destination; tab: Tab } = $props();
 
   let data = $state<AccessData | null>(null);
+  let allowanceList = $state<Allowance[] | null>(null);
   let failed = $state("");
   let busy = $state(false);
   let section = $state("logins");
@@ -96,7 +100,33 @@
     }
   }
 
-  onMount(() => load());
+  async function loadAllowances() {
+    try {
+      allowanceList = (await getJSON<AllowancesData>("/api/access/allowances")).allowances;
+    } catch {
+      allowanceList = null;
+    }
+  }
+
+  onMount(() => {
+    load();
+    loadAllowances();
+  });
+
+  async function removeAllowance(item: Allowance) {
+    busy = true;
+    try {
+      const result = await send<AllowancesData & { message?: string }>("/api/access/allowances/remove", { id: item.id });
+      allowanceList = result.allowances;
+      toast.show("ok", result.message || "Removed.");
+    } catch {
+      await loadAllowances();
+    } finally {
+      busy = false;
+    }
+  }
+
+  const VIA_LABELS: Record<Allowance["made_via"], string> = { card: "from a card", dashboard: "on the dashboard", approval: "with a plugin approval" };
 
   async function post<T extends AccessData & { message?: string }>(path: string, body: unknown, fallbackMsg = "Saved.") {
     busy = true;
@@ -219,6 +249,9 @@
                 <Button size="sm" variant="secondary" disabled={busy} onclick={() => post("/api/access/decide", { id: req.id, decision: "session" })}>Today + {req.session_hours ?? 3}h screenshots</Button>
               {:else if req.action !== "guest_desktop" && req.can_allow_always !== false}
                 <Button size="sm" variant="secondary" disabled={busy} onclick={() => post("/api/access/decide", { id: req.id, decision: "always" })}>Allow always</Button>
+              {/if}
+              {#if req.invitees?.length}
+                <Button size="sm" variant="secondary" disabled={busy} onclick={() => post("/api/access/decide", { id: req.id, decision: "invites" }).then(() => loadAllowances())}>{invitesLabel(req.invitees.length)}</Button>
               {/if}
               <Button size="sm" variant="destructive" disabled={busy} onclick={() => post("/api/access/decide", { id: req.id, decision: "reject" })}>Reject</Button>
             </div>
@@ -518,6 +551,49 @@
           {/if}
         </Card.Content>
       </Card.Root>
+      <Card.Root>
+        <Card.Header>
+          <Card.Title class="flex items-center gap-1.5 text-base">
+            Allowances
+            <InfoGlyph label="About allowances">
+              A lasting yes for one recipient, plugin or site, never a whole kind of action. A reply that read something
+              from outside still asks. Removing one takes effect at the next check.
+            </InfoGlyph>
+          </Card.Title>
+          <Card.Description>What Dom may do without a card, and for whom.</Card.Description>
+        </Card.Header>
+        <Card.Content>
+          {#if allowanceList === null}
+            <p class="text-sm text-muted-foreground">Couldn't load allowances.</p>
+          {:else if allowanceList.length === 0}
+            <p class="text-sm text-muted-foreground">No allowances. Every invite and secret still asks.</p>
+          {:else}
+            <ul class="grid gap-2" aria-label="Allowances">
+              {#each allowanceList as item (item.id)}
+                <li class="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-surface px-3.5 py-2.5">
+                  <div class="min-w-0 flex-1">
+                    <p class="flex flex-wrap items-center gap-2 text-sm font-medium">
+                      <span>{item.label}</span>
+                      {#if item.subject}<Badge variant="outline" class="font-mono">{item.subject}</Badge>{/if}
+                      <span class="font-mono break-all">{item.target}</span>
+                    </p>
+                    <p class="mt-0.5 text-xs text-muted-foreground">Since {shortTime(item.created_at)}, {VIA_LABELS[item.made_via] ?? item.made_via}</p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    aria-label={`Remove allowance: ${item.label}, ${item.subject ? `${item.subject} for ` : ""}${item.target}`}
+                    onclick={() => removeAllowance(item)}
+                  >
+                    Remove
+                  </Button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </Card.Content>
+      </Card.Root>
     </Tabs.Content>
 
     <!-- Tab 3: Approvals history -->
@@ -587,7 +663,7 @@
   description="Its encrypted value is permanently removed."
   keep="Keep it"
   action="Delete secret"
-  onconfirm={() => deletingSecret && post("/api/access/secrets/delete", { key: deletingSecret.key }).then(() => (deletingSecret = null))}
+  onconfirm={() => deletingSecret && post("/api/access/secrets/delete", { key: deletingSecret.key }).then(() => { deletingSecret = null; loadAllowances(); })}
 />
 <Confirm
   bind:open={confirmingRotate}

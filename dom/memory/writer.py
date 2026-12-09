@@ -438,6 +438,7 @@ async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
             {"role": "user", "content": "\n\n".join([
                 context_text(shown), pages_note(scope, chat_id, known),
                 store.format_chat_window_xml(str(chat_id), batch, ZoneInfo(app.config.timezone)), FORMAT_NOTE,
+                *memory_pass.mind_note(scope),
             ])},
         ]
     reply = await memory_pass._ask(chat_id, request)
@@ -451,6 +452,7 @@ async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
         if scope == "owner_dm" else {},
     )
     ops = _parse(reply)
+    await memory_pass.notice(chat_id, scope, reply)
     outcome = Outcome()
     if ops is None:
         memory_pass._discarded(chat_id, reply, "first")

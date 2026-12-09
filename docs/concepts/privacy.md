@@ -612,6 +612,26 @@ beyond the models listed above.
   content cannot change the rules. Each chat's switch (**Things said here may be passed on**,
   on the Between chats page) keeps that chat's asks out of the ping writer:
   its pings go as the fixed line. Rules are listed and removed on that page.
+- **Follow-ups.** With `[between_chats] follow_ups` in shadow (the default),
+  the memory pass that already reads a chat may name at most two things a
+  friend would check back on, each with the message it rests on and when.
+  Code keeps one only when that message is a person's own words in that chat
+  (in your DM, only yours), its line has no link, handle or contact detail and
+  passes the private-text check, it is due within 14 days, and no rule of yours
+  covers that chat or person. Each is kept in `state.db` (table `mind`): the
+  chat, the message ID, who said it (Telegram ID), Dom's one-line gist and when
+  it is due. When it falls due, the pinned Jev reads the gist, that message and
+  what the chat said since, and only a confident yes (0.8) to "still open?"
+  and "would a friend bring it up now?" goes ahead; Jev also rates how
+  sensitive it is. A follow-up stays in the chat it was said in: something
+  sensitive (health, money, a job change and the like, by word list or by Jev)
+  said in a group is never followed up there, and nothing is ever carried to
+  another chat. An edited or deleted message drops its follow-up. Code then
+  waits for a natural moment: not in quiet hours or Dom's sleep, not while the
+  chat is busy or has unread messages, never twice in a row unanswered, within
+  the day's budget. In shadow nothing is sent: the Between chats page shows
+  what Dom would have done and when. A daily check runs 40 fixed cases past
+  Jev and tells you once if it gets them wrong two days running.
 - **Messages to other chats.** Text Dom drafts in the owner DM for another chat
   is shown to the owner on a card by default. Nothing is sent until the owner
   approves that exact text, and the card expires after two hours. For a group,
@@ -710,7 +730,8 @@ a booking or guest desktop note that quotes someone else):
 - A message to another chat waits for your Approve on a card, with no undo window, and Dom's reply says it is waiting
   on you. The one exception is a send you asked for, below.
 - An append or update to a Drive file asks on a card even where you chose Allow. (A calendar event with guests and a
-  booking that would email a friend an invite always ask, whatever was read.)
+  booking that would email a friend an invite ask too, and a reply that read outside content never uses an invite
+  allowance.)
 - A desktop task does not start: its exact brief and container wait for your Approve on a card.
 
 The mark lasts for that reply, including when a newer message restarts it or you retry it on another model. Such an
@@ -778,8 +799,10 @@ Optional, owner-only, and off until the owner connects Google and turns a switch
   `private/NOTES.md`) and the nightly reflection keeps the owner DM in its private journal, so what Dom says about mail
   or events in the owner DM cannot reach notes that groups or friends read. The tool instructions also prohibit copying mail into notes or other chats.
 - **Drafts and events.** Adding, moving or deleting an event and saving a draft each need an approval card unless the
-  owner chose Allow always for that kind. An event with guests always asks, whatever that setting says, because Google
-  emails the guests. Dom has no way to send mail.
+  owner chose Allow always for that kind. An event with guests asks whatever that setting says, because the change
+  shows on the guests' calendars (Dom tells Google not to email them about it), unless you allowed invites to every
+  guest's address from an earlier card. Those allowances are listed under Settings → Access, and a reply that read
+  outside content still asks. Dom has no way to send mail.
 - **Drive sees only what Dom made or was handed.** Dom's connection holds `drive.file` and nothing wider (never `drive`,
   `documents` or `spreadsheets`), so Google shares only files created in the **Dom** folder and files you select with Google Picker. Creating a file, adding to a Doc, adding rows to a Sheet and replacing cells
   each need an approval card that shows the file's name and the exact change, unless the owner chose Allow always for that

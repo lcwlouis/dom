@@ -50,6 +50,10 @@ class ListedModel:
     efforts: tuple[str, ...]
     default_effort: str | None = None  # what the provider uses when Dom sends no effort; "none" when it doesn't reason by default
     input: tuple[str, ...] | None = None  # input types the provider lists (text, image, audio, video); None: it doesn't say
+    # Thinking can't be turned off (OpenRouter's `reasoning.mandatory`, Anthropic's `thinking.types`), so "none" would
+    # be refused. None: unknown (the list doesn't say, or was cached before Dom read it), which an auto route treats as
+    # mandatory until the list says otherwise.
+    mandatory: bool | None = None
 
 
 class WithheldTools(list):
@@ -89,6 +93,21 @@ def sorted_efforts(names) -> tuple[str, ...]:
     rank = {name: index for index, name in enumerate(KNOWN_EFFORTS)}
     unique = dict.fromkeys(name for item in names if (name := effort_name(item)))
     return tuple(sorted(unique, key=lambda name: rank.get(name, len(rank))))
+
+
+def map_level(level: str, efforts, off_supported: bool) -> str | None:
+    """A turn's abstract level (dom.effort: off, light or deep) as one of the model's own levels. Light is its lowest
+    level above off; deep is "high" when that is above light, else its highest; off is "none" only when the model can
+    turn thinking off, and light otherwise. None means send nothing: a model with no level above off that can't turn
+    thinking off."""
+    above = tuple(name for name in sorted_efforts(efforts) if name != "none")
+    if level == "off" and off_supported:
+        return "none"
+    if not above:
+        return "none" if off_supported else None
+    if level == "deep":
+        return "high" if "high" in above and above[0] != "high" else above[-1]
+    return above[0]
 
 
 def _input_types(entry: dict) -> tuple[str, ...] | None:
@@ -133,6 +152,27 @@ class Adapter:
         if effort is not None:
             body["reasoning_effort"] = effort
 
+    def turn_effort(self, level: str, listed: ListedModel | None, model_id: str) -> str | None:
+        """The wire effort for a turn's abstract level on this model (a route set to auto), or None to send none.
+        `listed` is the model's cached list entry or measured probe (dom.model_lists.lookup). A model nothing says
+        reasons gets nothing, so its server keeps its own default and never refuses a level it doesn't know; one that
+        reasons at levels nobody listed gets DEFAULT_EFFORTS and never "none"."""
+        if listed is not None and listed.reasoning is not None:
+            reasoning, efforts = listed.reasoning, listed.efforts
+        else:
+            reasoning, efforts = self.model_reasoning(model_id)
+        if not reasoning:
+            return None
+        return map_level(level, efforts or DEFAULT_EFFORTS, self.can_turn_off(listed, model_id, efforts))
+
+    def knows(self, listed: ListedModel | None, model_id: str) -> bool:
+        """Whether the list, a probe or the adapter's own table says if this model reasons (adaptive effort §2.3)."""
+        return (listed is not None and listed.reasoning is not None) or self.model_reasoning(model_id)[0] is not None
+
+    def can_turn_off(self, listed: ListedModel | None, model_id: str, efforts: tuple[str, ...]) -> bool:
+        """Whether this model takes "none": a generic server only when it was listed or measured."""
+        return "none" in efforts
+
     def parse(self, payload: dict[str, Any], model: str) -> dict[str, Any]:
         return payload["choices"][0]["message"]
 
@@ -168,7 +208,10 @@ class Adapter:
         efforts, default = self._levels(entry, reasoning)
         if reasoning is None:
             reasoning, efforts = self.model_reasoning(model_id)
-        return ListedModel(model_id, name, reasoning, efforts, default, _input_types(entry))
+        details = entry.get("reasoning")
+        mandatory = details.get("mandatory") if isinstance(details, dict) else None
+        return ListedModel(model_id, name, reasoning, efforts, default, _input_types(entry),
+                           mandatory if isinstance(mandatory, bool) else None)
 
     def serves(self, model_id: str) -> bool:
         """Whether Dom's chat endpoint can talk to a listed model; one it can't is left out of the list."""
@@ -312,6 +355,12 @@ class OpenRouter(Adapter):
         if effort is not None:
             body["reasoning"] = {"effort": effort}
 
+    def can_turn_off(self, listed: ListedModel | None, model_id: str, efforts: tuple[str, ...]) -> bool:
+        """OpenRouter takes "none" for a listed reasoning model whose entry lists it as a supported effort and says
+        thinking isn't mandatory."""
+        return (listed is not None and listed.reasoning is True and listed.mandatory is False
+                and "none" in listed.efforts)
+
 
 class DeepSeek(Adapter):
     """api.deepseek.com: thinking stays off unless a route asks for one of its levels (api-docs.deepseek.com/guides/thinking_mode)."""
@@ -319,8 +368,14 @@ class DeepSeek(Adapter):
     name = "deepseek"
     capabilities = Capabilities("fixed", DEEPSEEK_EFFORTS, default_effort="none")
 
+    def turn_effort(self, level: str, listed: ListedModel | None, model_id: str) -> str | None:
+        return map_level(level, DEEPSEEK_EFFORTS, True)
+
+    def knows(self, listed: ListedModel | None, model_id: str) -> bool:
+        return True
+
     def reasoning(self, body: dict[str, Any], effort: str | None) -> None:
-        if effort is None:
+        if effort is None or effort == "none":
             body["thinking"] = {"type": "disabled"}
         elif effort in DEEPSEEK_EFFORTS:
             body["thinking"] = {"type": "enabled"}
@@ -374,15 +429,35 @@ class Anthropic(Adapter):
         image = capabilities.get("image_input")
         inputs = None if not isinstance(image, dict) else ("text", "image") if image.get("supported") else ("text",)
         effort, thinking = capabilities.get("effort"), capabilities.get("thinking")
+        mandatory = self._mandatory(thinking, model_id)
         if isinstance(effort, dict) and effort.get("supported"):
             levels = sorted_efforts([
                 level for level, detail in effort.items() if isinstance(detail, dict) and detail.get("supported")
             ])
-            return ListedModel(model_id, name, True, levels or anthropic_api.ADAPTIVE_EFFORTS, None, inputs)
+            return ListedModel(model_id, name, True, levels or anthropic_api.ADAPTIVE_EFFORTS, None, inputs, mandatory)
         if isinstance(thinking, dict) and thinking.get("supported"):
-            return ListedModel(model_id, name, True, anthropic_api.budget_levels(), None, inputs)
+            return ListedModel(model_id, name, True, anthropic_api.budget_levels(), None, inputs, mandatory)
         known = isinstance(effort, dict) or isinstance(thinking, dict)
         return ListedModel(model_id, name, False if known else None, (), None, inputs)
+
+    @staticmethod
+    def _mandatory(thinking: object, model_id: str) -> bool | None:
+        """Whether the model refuses the thinking-off field Dom would send it (anthropic_api.thinking_off), from
+        `thinking.types.<type>.supported`, which the Models API sets false exactly when that type is a 400. None when
+        the list doesn't say."""
+        types = thinking.get("types") if isinstance(thinking, dict) else None
+        off = anthropic_api.thinking_off(model_id)
+        detail = types.get(off["type"]) if isinstance(types, dict) and off is not None else None
+        if off is not None and isinstance(detail, dict) and isinstance(detail.get("supported"), bool):
+            return not detail["supported"]
+        if isinstance(types, dict) and off is None:
+            return True
+        return None
+
+    def can_turn_off(self, listed: ListedModel | None, model_id: str, efforts: tuple[str, ...]) -> bool:
+        """Every Claude model but those that always think (anthropic_api.MANDATORY_THINKING, or a list entry that says
+        it refuses the thinking-off field): "none" turns thinking off (anthropic_api.thinking_off)."""
+        return not anthropic_api.mandatory_thinking(model_id) and not (listed is not None and listed.mandatory)
 
     def model_reasoning(self, model_id: str) -> tuple[bool | None, tuple[str, ...]]:
         return True, (anthropic_api.ADAPTIVE_EFFORTS if anthropic_api.thinking_mode(model_id) == "adaptive"

@@ -85,6 +85,9 @@ def deepseek_chat_host(host: str | None) -> bool:
 
 # DeepSeek's own API: thinking stays off unless a route asks for one of these levels (api-docs.deepseek.com/guides/thinking_mode).
 DEEPSEEK_EFFORTS = ("low", "high", "max")
+# Jev picks the level per turn (dom.effort). Only the chat route and its fallbacks take it, and it is their default.
+AUTO_EFFORT = "auto"
+AUTO_EFFORT_ERROR = 'reasoning_effort = "auto" is for models.chat and its fallbacks only.'
 DEEPSEEK_EFFORT_ERROR = "Direct DeepSeek takes a low, high or max reasoning effort, or none to keep thinking off."
 
 # What OpenRouter may do with a studio backup's request (its provider routing preferences). zdr routes only to
@@ -130,7 +133,10 @@ class ProviderEndpoint(BaseModel):
     reasoning_effort: str | None = Field(
         None, pattern=EFFORT_PATTERN,
         description="Thinking effort sent to the provider, such as low, medium or high (any level the provider lists). "
-        "Omit it to use the provider default. Higher effort takes longer and costs more.",
+        "Omit it to use the provider default. Higher effort takes longer and costs more. On models.chat and its "
+        "fallbacks, auto (also what an omitted effort means there) lets Jev pick per message: thinking off for small "
+        "talk, the model's lowest level for tools and lookups, more only for hard questions, and never more than the "
+        "lowest level in groups.",
     )
     provider: SearchProvider | None = Field(
         None, description="Search provider for models.search: searxng, openrouter, deepseek or tavily.",
@@ -145,7 +151,7 @@ class ProviderEndpoint(BaseModel):
 
     @model_validator(mode="after")
     def _direct_deepseek_effort(self) -> ProviderEndpoint:
-        if self.reasoning_effort is not None and self.reasoning_effort not in DEEPSEEK_EFFORTS:
+        if self.reasoning_effort is not None and self.reasoning_effort not in (*DEEPSEEK_EFFORTS, AUTO_EFFORT):
             try:
                 host = httpx.URL(self.base_url).host
             except httpx.InvalidURL:
@@ -1313,6 +1319,19 @@ class BetweenChatsConfig(BaseModel):
         "alert when you are mentioned by your handle or replied to. shadow: the same alert, and Dom only logs what he "
         "would have done on the Between chats page. on: Dom does it.",
     )
+    follow_ups: Literal["off", "shadow"] = Field(
+        "shadow", description="Dom checks back on something a person told him, at a sensible time, in the chat where "
+        "they said it (\"so how did the interview go?\"). off: never. shadow: Dom notices what he would check back on and "
+        "when, decides whether he would, and only logs it on the Between chats page as \"would have\"; he sends nothing.",
+    )
+    daily_budget: int = Field(
+        4, ge=0, le=20, description="At most this many messages a day that Dom starts on his own outside your DM (one per "
+        "chat, and one follow-up per person every 3 days). An opener in a chat counts toward its one.",
+    )
+    quiet_hours: str = Field(
+        "22:00-08:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$",
+        description="Local hours (HH:MM-HH:MM) in which Dom starts nothing on his own: no follow-ups.",
+    )
 
 
 class Config(BaseModel):
@@ -1431,6 +1450,8 @@ class Config(BaseModel):
             if endpoint.fallbacks and name not in FALLBACK_ROLES:
                 raise ValueError(f"models.{name} cannot have fallbacks; supported roles: {', '.join(FALLBACK_ROLES)}")
             endpoints = (endpoint, *endpoint.fallbacks)
+            if name != "chat" and any(item.reasoning_effort == AUTO_EFFORT for item in endpoints):
+                raise ValueError(AUTO_EFFORT_ERROR)
             if name != "search":
                 for item in endpoints:
                     if item.provider is not None:

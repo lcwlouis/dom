@@ -11,6 +11,7 @@ import logging
 import math
 import posixpath
 import re
+import unicodedata
 import secrets
 import shlex
 from collections.abc import Awaitable, Callable
@@ -32,9 +33,9 @@ from dom.desktop.receipts import record_task_receipt
 from dom.desktop.files import (
     OUTBOX_DIR, bind_inbox, discard_bound, download_results, drop_stale, inbox_dir, safe_filename, upload_inbox,
 )
-from dom.desktop.permissions import DesktopAction, host_matches_site, normalize_site
+from dom.desktop.permissions import ALLOWANCE_ACTIONS, DesktopAction, host_matches_site, normalize_site
 from dom.desktop.sandbox import DEFAULT, NetworkUntouched, Refused
-from dom import guard, projects, workspace
+from dom import allowances, guard, projects, workspace
 from dom.workspace import MOUNT as WORKSPACE_MOUNT
 from dom.desktop.vnc_type import vnc_type_text
 from dom.plugins import pages
@@ -57,7 +58,9 @@ WORKER_SYSTEM_PROMPT = (
     "Never enter or expose secrets. When the brief needs a login you are not already past, check saved_logins first: "
     "if a saved login matches the site, call fill_saved_login on the HTTPS login page (the owner approves it and the "
     "password is entered directly without passing through you). Otherwise call handoff at a login, captcha, or payment "
-    "so the owner can take over on a live view and you carry on from there. "
+    "so the owner can take over on a live view and you carry on from there. When the brief names one of the owner's "
+    "saved secrets (an API key, a backup code) for a page, call type_secret with its name on that HTTPS page; it is typed "
+    "without passing through you and not submitted, so save the form yourself. "
     "Use text first and look only when text fails. A map, chart or game drawn on a <canvas> has no text in the page: "
     "once it has loaded, call look (or save_screenshot, to show the owner) to see it, instead of spending steps on "
     "read_page or list_elements. Approved skills are references for the current brief. "
@@ -233,6 +236,17 @@ class OwnRun:
 
 
 PAGE_TOOLS = frozenset({"browse", "click", "press", "fill", "read_page", "list_elements", "scroll", "look"})
+# While a typed secret is live (still in a field of the page it was typed on), the only tools: click its save button,
+# browse away, type another saved secret, read a skill. Everything that could read the page (its DOM, its pixels, or
+# the sandbox, whose shell reaches Chrome's DevTools port) is refused, as is finish with files. Redaction matches the
+# exact value only, so a script that spells it out spaced or reversed would get past it: the field is not read at all.
+SECRET_LIVE_TOOLS = frozenset({"click", "browse", "type_secret", "skill_view"})
+SECRET_LIVE = (
+    "Blocked: a typed secret is still in a field on this page. Save the form (click its save or submit button) or "
+    "browse to another page first; until then only click, browse, type_secret and finish without files work."
+)
+# Set while a page may hold a saved secret a run typed, until that page is closed (kv; the value is the task id).
+SECRET_ON_PAGE_KEY = "desktop:secret_on_page"
 
 
 @dataclass
@@ -261,6 +275,11 @@ class Run:
     redactions: set[str] = field(default_factory=set)
     # Sites this run may be on (Allow, or the owner approved them): a page that lands anywhere else is asked about.
     sites: set[str] = field(default_factory=set)
+    # While a saved secret typed in this run may still be in a field ("secret live"): the addresses of the pages it was
+    # typed on, with "" for one the tabs API could not tell. None once it is gone (see `_secret_live`). `typed_secret`:
+    # one was typed at all this run.
+    secret_pages: set[str] | None = None
+    typed_secret: bool = False
     # The running tool's time limit, paused while a permission card waits for the owner (that wait is not work time).
     tool_limit: asyncio.Timeout | None = None
     # A task a group or a friend asked for: its model calls are attributed to that chat (`usage_chat`) and held to the
@@ -1040,6 +1059,10 @@ class DesktopWorker:
         async with asyncio.timeout_at(deadline):
             client = await self.sandbox.ensure_running()
             await self._restore_screen(client)
+            if await self.app.store.kv_get(SECRET_ON_PAGE_KEY) is not None:
+                # An earlier run typed a saved secret and never closed its page (Dom stopped, or the browser failed):
+                # nothing reads that page before it is closed. Other runs start on a reset container.
+                await self._close_secret_page(client)
             if await self.app.desktop_permissions.resolve("upload") == "never":
                 discard_bound(self.app.home.root, task_id)
                 attached = []
@@ -1076,6 +1099,8 @@ class DesktopWorker:
             if build is not None:
                 outcome = (outcome[0], (*outcome[1], *await self._close_build(client, run, progress)), outcome[2])
         finally:
+            if run.typed_secret:  # however it ended, a secret typed in this run is not left on the page
+                await self._close_secret_page(client)
             if build is not None:  # however the task ended, the project leaves the container
                 await self._return_build(client, task_id, build)
         if getattr(self.sandbox, "workspace_mounted", False):
@@ -1550,6 +1575,8 @@ class DesktopWorker:
                                     raise ValueError("finish needs a result")
                                 if "outcome" not in args:
                                     raise SandboxError("finish needs outcome: done, partial or blocked")
+                                if args.get("files") and await self._secret_live(run, client):
+                                    raise SandboxError(SECRET_LIVE)
                                 if run.guest:
                                     # Guest tasks may return ONLY verified screenshots captured by save_screenshot in this run.
                                     requested_files = [p for p in args.get("files", []) if p in run.screenshots][:2]
@@ -1705,7 +1732,7 @@ class DesktopWorker:
                 if name == "finish" and (note := self._redact(client, args["result"], run).strip()[:tools.RESULT_LIMIT]):
                     progress.note, progress.wrapped = note, True
                     progress.outcome = "blocked" if why == "loop" or (why != "early" and args.get("outcome") == "blocked") else "partial"
-                    wrap_files = [] if run.guest else args.get("files", [])
+                    wrap_files = [] if run.guest or await self._secret_live(run, client) else args.get("files", [])
                     allow_non_shots = True
                     if wrap_files and not run.is_own:
                         site = await self._browser_host(client) or ""
@@ -1739,8 +1766,12 @@ class DesktopWorker:
 
     async def _check_permission(
         self, run: Run, action: DesktopAction, site: str, detail: str, *, log_auto: bool = True,
+        allowance: str | None = None,
     ) -> str | None:
-        """Enforce an R4 desktop permission. Returns None if allowed, else a safe refusal string for the worker."""
+        """Enforce an R4 desktop permission. Returns None if allowed, else a safe refusal string for the worker. For an
+        action whose lasting yes is an allowance (`ALLOWANCE_ACTIONS`), `allowance` is its subject on this site: an
+        allowance the owner made skips the card, unless the action is set to Never, and the card's Allow always makes
+        one."""
         perms = self.app.desktop_permissions
         canonical = normalize_site(site) or site
         policy = await perms.resolve(action, canonical)
@@ -1760,6 +1791,15 @@ class DesktopWorker:
             )
             where = f" on {canonical}" if canonical else ""
             return f"Blocked: {action.replace('_', ' ')} is set to Never{where}."
+        kind = ALLOWANCE_ACTIONS.get(action)
+        # An allowance stands only for a run that has read no other site, whose pages could have steered it here.
+        if kind is not None and allowance is not None and not run.guest and canonical and run.sites <= {canonical, f"www.{canonical}"}:
+            if await self.app.store.pac_read(allowances.allowed, kind, allowance, canonical):
+                await perms.record_decision(
+                    action=action, site=canonical, detail=detail,
+                    status="auto_allowed", decided_via="allowance", task_id=run.task_id,
+                )
+                return None
         clock = asyncio.get_running_loop().time
         before = clock()
         if run.tool_limit is not None:
@@ -1776,6 +1816,7 @@ class DesktopWorker:
                 task_id=run.task_id,
                 container=self.container,
                 timeout_seconds=self.handoff_seconds,
+                allowance=(allowance, canonical) if kind is not None and allowance is not None and canonical else None,
             )
         finally:
             run.deadline += clock() - before
@@ -1883,52 +1924,14 @@ class DesktopWorker:
                     if err := await self._check_tab_origin(client, user_state, site, match_subdomains=match_subdomains):
                         return err
                     await vnc_type_text(client, username, clear=True, submit=False)
-            focused_pass = await client.focus_login_field("password", args.get("password_selector"))
-            if not focused_pass:
-                return "Could not find or focus a visible top-level password input on this page."
-            # S1: Single atomic /page/evaluate right before typing password, stamping the target element for S2.
-            pass_state = await client.verify_login_field("password", stamp=True)
-            if err := self._validate_login_eval(pass_state, "password", site, match_subdomains=match_subdomains):
+            if err := await self._type_password(
+                run, client, site, password, args.get("password_selector"), match_subdomains=match_subdomains,
+                action="fill_login", label=f"login #{login_id}", what=f"saved login #{login_id}",
+            ):
                 return err
-            if err := await self._check_tab_origin(client, pass_state, site, match_subdomains=match_subdomains):
-                return err
-            # Type password WITHOUT Enter first so we can verify focus wasn't stolen mid-typing (S2).
-            # From the first keystroke until the form is submitted (or cleared below) it is exposed: the
-            # `finally` clears it on every other exit, including errors and cancellation.
+            # From here until the form is submitted (or cleared below) the password sits in the field: the `finally`
+            # clears it on every other exit, including errors and cancellation.
             exposed = True
-            await vnc_type_text(client, password, clear=True, submit=False)
-            post = await client.check_login_target_after_typing()
-            post_ok = (
-                isinstance(post, dict)
-                and post.get("sameTarget") is True
-                and post.get("hasFocus") is True
-                and post.get("topLevel") is True
-                and host_matches_site(post.get("href"), site, match_subdomains=match_subdomains)
-            )
-            if not post_ok:
-                # S2: Focus was stolen mid-typing! Do NOT submit; clear active input + original target over VNC,
-                # and alert the owner DM with a security event.
-                await self._clear_login_field(client)
-                exposed = False
-                await perms.record_decision(
-                    action="fill_login",
-                    site=site,
-                    detail=f"Security alert: focus left password field mid-typing (login #{login_id})",
-                    status="blocked",
-                    decided_via="policy",
-                    task_id=run.task_id,
-                )
-                await self.app.store.record_owner_event(
-                    f"Security alert: aborted saved login #{login_id} on {site} because focus left the password field mid-typing."
-                )
-                try:
-                    await self._alert_owner(
-                        f"Security alert: aborted saved login #{login_id} on {site} because focus left the password "
-                        "field while typing. Typed input was cleared and the form was not submitted."
-                    )
-                except Exception:
-                    log.warning("could not send focus-theft security alert to owner DM")
-                return "Blocked: focus left the password field while typing; cleared input and aborted."
             # B2(a): Always submit: the model cannot leave the password sitting in the field.
             await vnc_type_text(client, "", clear=False, submit=True)
             exposed = False
@@ -1954,6 +1957,159 @@ class DesktopWorker:
             password = ""
         return f"Filled saved login #{login_id} for {site}."
 
+    async def _type_password(
+        self, run: Run, client: SandboxClient, site: str, value: str, selector: str | None, *,
+        match_subdomains: bool, action: DesktopAction, label: str, what: str,
+    ) -> str | None:
+        """Type `value` into a top-level password field of the HTTPS page on `site`, over VNC keystrokes only, without
+        pressing Enter: the step a saved login and a saved secret share. Focuses `selector` (else the page's password
+        field), checks the page's own claim and the tabs API right before typing (S1), and after typing that the field
+        never lost focus (S2). Returns a refusal, or None with the value in the field. Any exit between the first
+        keystroke and a passed check, cancellation included, clears the field. Raises ValueError for a bad selector."""
+        perms = self.app.desktop_permissions
+        if not await client.focus_login_field("password", selector):
+            return "Could not find or focus a visible top-level password input on this page."
+        # S1: Single atomic /page/evaluate right before typing, stamping the target element for S2.
+        state = await client.verify_login_field("password", stamp=True)
+        if err := self._validate_login_eval(state, "password", site, match_subdomains=match_subdomains):
+            return err
+        if err := await self._check_tab_origin(client, state, site, match_subdomains=match_subdomains):
+            return err
+        exposed = True
+        try:
+            await vnc_type_text(client, value, clear=True, submit=False)
+            post = await client.check_login_target_after_typing()
+            post_ok = (
+                isinstance(post, dict)
+                and post.get("sameTarget") is True
+                and post.get("hasFocus") is True
+                and post.get("topLevel") is True
+                and host_matches_site(post.get("href"), site, match_subdomains=match_subdomains)
+            )
+            if post_ok:
+                # The page's own claim passed; the tabs API, which no page can forge, must agree (else `finally` clears).
+                if err := await self._check_tab_origin(client, post, site, match_subdomains=match_subdomains):
+                    return err
+                exposed = False
+                return None
+            # S2: Focus was stolen mid-typing! Do NOT submit; clear active input + original target over VNC,
+            # and alert the owner DM with a security event.
+            await self._clear_login_field(client)
+            exposed = False
+            await perms.record_decision(
+                action=action,
+                site=site,
+                detail=f"Security alert: focus left password field mid-typing ({label})",
+                status="blocked",
+                decided_via="policy",
+                task_id=run.task_id,
+            )
+            await self.app.store.record_owner_event(
+                f"Security alert: aborted {what} on {site} because focus left the password field mid-typing."
+            )
+            try:
+                await self._alert_owner(
+                    f"Security alert: aborted {what} on {site} because focus left the password "
+                    "field while typing. Typed input was cleared and the form was not submitted."
+                )
+            except Exception:
+                log.warning("could not send focus-theft security alert to owner DM")
+            return "Blocked: focus left the password field while typing; cleared input and aborted."
+        finally:
+            if exposed:
+                # A failed check, an error or a cancel after the first keystroke: the model must not be able to
+                # reveal what was typed, so erase it over VNC first. Best effort.
+                try:
+                    await self._clear_login_field(client)
+                except Exception:
+                    log.warning("could not clear the password field after an aborted fill")
+
+    async def _type_secret(self, run: Run, client: SandboxClient, args: dict) -> str:
+        """Type one of the owner's saved secrets, by name, into a password field on the active HTTPS page (stage 5 §4.5):
+        the saved-login path without the submit. The value is read here, put in this run's redaction set before the
+        first keystroke, and goes nowhere but VNC. It needs a `site_secret` allowance for this secret on this site, or
+        an Allow on a card that names both. The owner's own tasks only. A desktop task reads outside pages by nature, so
+        the allowances rule against outside content is met differently here: the allowance names one site, and the site
+        is read from the browser's tabs API, which no page can forge, right before the first keystroke."""
+        if run.guest or run.is_own:  # whatever calls this: a chat's task and Dom's own work never get the owner's secrets
+            return "Blocked: only the owner's own desktop tasks can type a saved secret."
+        name = args["name"].strip()
+        # The names saved are not listed: nothing has been approved yet, and the brief names the one to type.
+        if name not in {row["key"] for row in await self.app.store.list_owner_secrets()}:
+            return f"No saved secret named {name!r}."
+        current = await self._browser_url(client)
+        site = normalize_site(current)
+        if site is None or not host_matches_site(current, site):
+            return "Blocked: the active browser tab must be an https:// page on a public site to type a saved secret."
+        refusal = await self._check_permission(run, "type_secret", site, f"Secret: {name}", allowance=name)
+        if refusal is not None:
+            return refusal
+        try:
+            payload = await self.app.secrets.get("owner_secret", name)
+        except (SecretStoreError, ValueError):
+            payload = None
+        value = payload.get("value") if isinstance(payload, dict) else None
+        if not isinstance(value, str) or not value:
+            return "Could not unlock the saved secret right now."
+        if len(value) < 4:  # redaction leaves shorter values alone
+            return f"Blocked: the saved secret {name!r} can't be typed: it is shorter than 4 characters."
+        if any(unicodedata.category(char) == "Cc" for char in value):  # a newline or tab would press Enter or Tab
+            return f"Blocked: the saved secret {name!r} can't be typed: it holds a line break, tab or control character."
+        run.redactions.add(value)
+        register_redaction(value)
+        # From the first keystroke: the run's end closes the page (or, if it cannot, the next owner task starts by
+        # closing it), and the secret is live on this page, as well as any it was typed on before, until `_secret_live`
+        # sees it gone.
+        await self.app.store.kv_set(SECRET_ON_PAGE_KEY, str(run.task_id))
+        run.typed_secret = True
+        pages = run.secret_pages = run.secret_pages if run.secret_pages is not None else set()
+        pages.add(current)
+        try:
+            if err := await self._type_password(
+                run, client, site, value, args.get("password_selector"), match_subdomains=False,
+                action="type_secret", label=f"secret {name}", what=f"saved secret {name!r}",
+            ):
+                return err
+            pages.add(await self._browser_url(client) or "")
+            try:
+                await client.forget_login_target()
+            except SandboxError:
+                log.warning("could not remove the typed field's stamp; the next field check removes it")
+        except ValueError:
+            return "Blocked: invalid field selector."
+        except SandboxError:
+            return "Could not type the saved secret into the browser."
+        finally:
+            value = ""
+        return f"Typed the secret {name!r} into the field on {site}. It was not submitted: save the form to keep it."
+
+    async def _secret_live(self, run: Run, client: SandboxClient) -> bool:
+        """Whether a secret typed in this run may still be in a field of a page. The field check runs on the active tab,
+        which cannot be told apart from the typed one, so it counts only while the browser has a single page tab: a
+        popup (or any other tab) keeps the secret live, as the typed tab may still hold it and the shell can read every
+        tab over Chrome's debugging port. With one tab and no password field holding a value, the secret is gone once
+        that tab has a password field (the typed one, emptied) or is on an address no secret was typed on. Anything
+        that cannot be read, a tab's address included, counts as live."""
+        if run.secret_pages is None:
+            return False
+        try:
+            async with asyncio.timeout(10):
+                state = await client.secret_field_state()
+                tabs = await client.browser_tabs()  # read after the field: a tab opened before it shows up here
+        except Exception:
+            return True
+        tabs = [tab for tab in tabs if isinstance(tab, dict) and tab.get("type", "page") == "page"] if isinstance(tabs, list) else []
+        if len(tabs) != 1 or tabs[0].get("is_active") is not True:
+            return True
+        if not isinstance(state, dict) or state.get("hasValue") is not False:
+            return True
+        url = tabs[0].get("url")
+        moved = isinstance(url, str) and bool(url) and "" not in run.secret_pages and url not in run.secret_pages
+        if moved or state.get("passwordField") is True:
+            run.secret_pages = None
+            return False
+        return True
+
     @staticmethod
     async def _browser_url(client: SandboxClient) -> str | None:
         reader = getattr(client, "current_url", None)
@@ -1968,8 +2124,12 @@ class DesktopWorker:
 
     async def _owner_tool(self, run: Run, client: SandboxClient, name: str, args: dict) -> object:
         """Owner-requested desktop tool wrapper enforcing R4 permissions and R5 saved-login isolation."""
-        if run.guest and name in ("saved_logins", "fill_saved_login", "upload_file", "handoff"):
-            return "Blocked: a task for a chat has no saved logins, no uploads and no handoff."
+        if run.guest and name in ("saved_logins", "fill_saved_login", "type_secret", "upload_file", "handoff"):
+            return "Blocked: a task for a chat has no saved logins, no saved secrets, no uploads and no handoff."
+        if name not in SECRET_LIVE_TOOLS and await self._secret_live(run, client):
+            return SECRET_LIVE
+        if name == "type_secret":
+            return await self._type_secret(run, client, args)
         if name == "saved_logins":
             return await self.app.desktop_permissions.list_logins(site=args.get("site"))
         if name == "fill_saved_login":
@@ -2095,6 +2255,28 @@ class DesktopWorker:
             await client.navigate("about:blank")
         except Exception:
             pass
+
+    async def _close_secret_page(self, client: SandboxClient) -> None:
+        """Close every page a saved secret may have been typed on: the other tabs (a popup may have taken the typed
+        one's place as the active tab) and the active one's page. Only once the browser is down to one blank tab is the
+        mark that says a secret may be there dropped."""
+        try:
+            async with asyncio.timeout(30):
+                tabs = await client.browser_tabs()
+                others = sorted(
+                    (tab["index"] for tab in (tabs if isinstance(tabs, list) else ())
+                     if isinstance(tab, dict) and tab.get("is_active") is not True and type(tab.get("index")) is int),
+                    reverse=True,  # the highest first, so closing one leaves the others' indexes as they were
+                )
+                for index in others:
+                    await client.close_tab(index)
+                await client.navigate("about:blank")
+                left = await client.browser_tabs()
+        except Exception as exc:
+            log.warning("could not close the page a saved secret was typed on (%s)", type(exc).__name__)
+            return
+        if isinstance(left, list) and len(left) == 1:
+            await self.app.store.kv_delete(SECRET_ON_PAGE_KEY)
 
     async def _tool(self, client: SandboxClient, name: str, args: dict) -> object:
         if name == "skill_view":

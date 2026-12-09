@@ -128,7 +128,7 @@ async def run_shadow(
         made.append(Replay.of(on, fallback_for(world)))
         return made[0]
 
-    shadow = await run_scenario(scenario, cast, workdir=workdir, mode="shadow", repeat=on.repeat, answerer=answerer, routes=routes, pings="shadow")
+    shadow = await run_scenario(scenario, cast, workdir=workdir, mode="shadow", repeat=on.repeat, answerer=answerer, routes=routes, shadow=True)
     return shadow, compare(on, shadow, made[0])
 
 

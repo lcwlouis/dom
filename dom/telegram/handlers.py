@@ -74,7 +74,7 @@ from dom.store import Store
 from dom.search import SearchClient, SearchRouter, routed_search_client
 from dom.guest_desktop import REVOKE_CALLBACK, GuestDesktop
 from dom.selfwork import SelfWork
-from dom.telegram import gate, owner
+from dom.telegram import gate, owner, side
 from dom.telegram.convert import to_incoming
 from dom.telegram.executor import command_reply_recording, edit_text, insert_command_reply, retry_telegram, send_text
 
@@ -146,6 +146,7 @@ class App:
     traces: TraceWriter | None = None  # the debug tracer (dom.tracer), opened by `dom run`
     pages: Any = None  # plugin pages on the apps origin (dom.web.plugin_pages.Pages), set while they're served
     talk_commands_running: int = 0  # active background dashboard commands (shown as typing in Talk)
+    bot_topics: bool = False  # getMe's has_topics_enabled: private chats have topics, so /side opens one there
 
     def __post_init__(self) -> None:
         def now() -> datetime:
@@ -816,6 +817,12 @@ async def handle_message(app: App, message: Message) -> None:
             if message.reply_to_message or any(e.type in ("mention", "text_mention") for e in entities):
                 handle = await app.store.person_handle(app.owner_id) if any(e.type == "mention" for e in entities) else ""
                 msg = to_incoming(message, owner_id=app.owner_id, owner_handle=handle).model_copy(update={"text": msg.text})
+        # The side thread it belongs to (dom.telegram.side): a reply into a chain joins it, and /side starts one.
+        starting = decision == "process" and not msg.is_bot and _command_name(msg.text, app.bot_username) == side.COMMAND
+        routed = await side.route(app, message, msg, side=starting)
+        if routed is None:
+            return
+        msg = routed
         await _record(app, msg, describe_media=decision == "process", notify=decision == "process")
     if decision == "hold":
         kind = "chat" if msg.chat_type == "private" else "group"
@@ -833,6 +840,8 @@ async def handle_edited_message(app: App, message: Message) -> None:
     if _is_own_message(app, msg) or _command_name(msg.text, app.bot_username) in ("/import", "/relay"):
         return  # an edit never relays, and an edited command is not a message to Dom either
     async with app.ingest_locks[msg.chat_id]:  # after the original's own decide + record has finished
+        if _command_name(msg.text, app.bot_username) == side.COMMAND and (msg := await side.edited(app, msg)) is None:
+            return
         edited = await app.store.record_message_edit(
             msg.chat_id, msg.msg_id, msg.text, dom_was_online_and_read=False,
         )
@@ -1410,7 +1419,7 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
         decision, _, payload = raw_chat_id.partition(":")
         raw_id, _, token = payload.partition(":")
         request_id = _item_id(raw_id)
-        if request_id is not None and decision in ("once", "always", "session", "reject") and token:
+        if request_id is not None and decision in ("once", "always", "session", "invites", "reject") and token:
             ok, label = await app.desktop_permissions.decide(request_id, decision, via="telegram", token=token)
             await _toast(app, query, label if ok else "already handled")
         return

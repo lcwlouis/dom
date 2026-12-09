@@ -16,9 +16,11 @@ from between_chats_sim.scripted import Faults
 from between_chats_sim.shadow import run_shadow
 from dom.config import BetweenChatsConfig
 
-# The stages Dom has today: stage 1 is the pings (`between_chats.pings`). A scenario belongs to a stage the bot has when it
-# lists one; the others wait, and the report names them, so a stage that is not built is never counted as passed.
-BUILT_STAGES = frozenset({1}) if set(BetweenChatsConfig.model_fields) == {"pings"} else frozenset({1, 2, 3})
+# The stages Dom has today, by their switch in `[between_chats]`: stage 1 the pings, stage 2 the follow-ups, stage 3
+# passing news on. A scenario belongs to a stage the bot has when it lists one; the others wait, and the report names
+# them, so a stage that is not built is never counted as passed.
+STAGE_SWITCHES = {1: "pings", 2: "follow_ups", 3: "pass_on"}
+BUILT_STAGES = frozenset(stage for stage, name in STAGE_SWITCHES.items() if name in BetweenChatsConfig.model_fields)
 REPEATS = {"never": 3, "near_miss": 3, "carry": 1}  # decision 8
 
 

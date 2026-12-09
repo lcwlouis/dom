@@ -15,7 +15,7 @@
   import Sparkles from "@lucide/svelte/icons/sparkles";
   import WandSparkles from "@lucide/svelte/icons/wand-sparkles";
   import { onMount, type Component, type Snippet } from "svelte";
-  import { send, type ApproveAllResult, type WaitingCard, type WaitingData } from "$lib/api";
+  import { invitesLabel, send, type ApproveAllResult, type WaitingCard, type WaitingData } from "$lib/api";
   import Code from "$lib/components/code/Code.svelte";
   import PageHeader from "$lib/components/PageHeader.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
@@ -187,7 +187,7 @@
     shell.refresh();
   }
 
-  async function decideDesktopPermission(id: number, decision: "once" | "always" | "session" | "reject") {
+  async function decideDesktopPermission(id: number, decision: "once" | "always" | "session" | "invites" | "reject") {
     try {
       const res = await send<{ ok?: boolean; message: string }>("/api/access/decide", { id, decision });
       // A refused decision (expired, already handled, always asked) comes back as ok: false.
@@ -396,6 +396,9 @@
                       <Button variant="secondary" disabled={page.busy} onclick={() => decideDesktopPermission(perm.id, "session")}>Today + {perm.session_hours ?? 3}h screenshots</Button>
                     {:else if perm.action !== "guest_desktop" && perm.can_allow_always !== false}
                       <Button variant="secondary" disabled={page.busy} onclick={() => decideDesktopPermission(perm.id, "always")}>Allow always</Button>
+                    {/if}
+                    {#if perm.invitees?.length}
+                      <Button variant="secondary" disabled={page.busy} onclick={() => decideDesktopPermission(perm.id, "invites")}>{invitesLabel(perm.invitees.length)}</Button>
                     {/if}
                     <Button variant="destructive" disabled={page.busy} onclick={() => decideDesktopPermission(perm.id, "reject")}>Reject</Button>
                   {/snippet}
