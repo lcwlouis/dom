@@ -52,9 +52,9 @@ The preview of an answer Dom is passing on also has **Don't do that**. It stops 
 late) and asks what to stop: **This chat** and **This person** make their next answers wait for your card, **Things
 like this** makes every answer wait for it until you remove the rule, and **Never mind** saves nothing.
 
-**Today → Between chats** lists your rules under **What you told Dom**, each with **Remove**. Each chat also has a
-switch there, **Things said here may be passed on**: off, that chat's pings always come as the fixed line and are
-never put in Dom's words.
+**Today → Between chats** lists your rules under **What you told Dom**, each with **Remove**. Each chat's newest row
+there also has a switch, **Things said in "<chat>" may be passed on**: off, that chat's pings always come as the fixed
+line and are never put in Dom's words.
 
 ## Follow-ups
 
