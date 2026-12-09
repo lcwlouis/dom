@@ -38,42 +38,11 @@ he should, and otherwise reacts or stays out. Being addressed always gets an ans
 ## When someone asks for you
 
 When someone in a group mentions you by your handle or replies to one of your messages, Dom sends you a short alert in
-your DM, and in a group or a friend's DM he can send you a note in his own words. With **Pings** set to **On** in
-**Settings → What Dom may do → When someone asks for you**, Dom also remembers each ask for a day: asked again in the same chat, he says he already
-told you instead of pinging you twice, and the ask closes when you write in that group yourself. He also notices an
-ask that does not name you ("anyone know if he's coming?"), in a group or a friend's DM, and lets a reply to you that
-only chats with you go by. The ping reads like a text from a friend ("Sam's asking in Trivia Night if you're still
-coming tonight"); asks within two minutes arrive as one message, asks that come while you said you are away wait for
-the time you gave, and an urgent one comes at once. To answer, reply to the ping (or just say the answer, if it is
-clear which ask it is for): Dom passes it back to that chat with the usual 30-second preview, and the ask closes. After it
-is sent the preview offers **Unsend** for 48 hours. The default,
-**Shadow**, keeps today's alert and only logs what Dom would have done. **Today → Between chats** lists every ask, where
-it came from and what became of it.
-
-Tell Dom what you want in your DM: "stop pinging me from the book club", "never ping me about Sam", or "don't ping me
-about polls". A plain rule (a chat or a person, never or ask me first) is kept exactly. One with reasons ("polls are
-never for me") is weighed when Jev judges whether someone is asking for you: a mention it may cover pings you only when
-Jev is sure someone still wants you. A rule about a chat or a person also holds for anything Dom drafts to them: he
-shows you a card first, and a "never" rule about everything there stops it. A rule you save while a message waits to go
-stops that message too. The preview of an answer Dom is passing on also has **Don't do that**: it stops that message
-(or says it is too late) and asks what to stop. **This chat** and **This person** make their next answers wait for your
-card; **Things like this** makes every answer wait for it, until you remove the rule; **Never mind** saves nothing. **Today → Between chats** lists your rules
-with **Remove**, and each chat has a switch, **Things said here may be passed on**: off, that chat's pings always come
-as the fixed line and are never put in Dom's words.
-
-**Follow-ups** (in the same settings) let Dom check back on something someone told him, like a friend would: "how did
-the half-marathon go?". In **Shadow** (the default) Dom notes what he would check back on and when, and **Today →
-Between chats** shows it; he sends nothing. **On**, he asks in his own words: in his reply when he is answering that
-very person there, or otherwise as a reply to their message at a quiet moment. Before he asks, Jev looks again at
-anything said since he decided. One that falls more than 6 hours behind while Dom was down or Jev could not answer
-is skipped; one only waiting for a quiet moment (your quiet hours, a busy chat, the day's budget) waits until it
-expires, 48 hours after it was due. He checks back only in the chat where it was said, never on something
-sensitive said in a group, once per person every 3 days, and never beyond the day's budget of
-4 messages he starts outside your DM, which openers to groups and friends share. On applies in every approved chat,
-whatever the openers' **Groups** and **Friends** switches say; to keep him from checking back in one chat, turn off
-**Dom may check back here** in that chat's info. "Stop checking in on Sam" in your DM makes a rule, like the ones for
-pings; for checking back only "never" is kept. Switching follow-ups back to **Shadow** or **Off**, or two failed daily
-checks of the classifier, settles anything he was about to ask as not sent.
+your DM, and in a group or a friend's DM he can send you a note in his own words. With **Pings** on, he also remembers
+each ask, notices one that doesn't name you, writes the ping like a friend would, and passes your answer back to that
+chat. With **Follow-ups** on, he checks back on something someone told him, in the chat where they said it. Both start
+in **Shadow**, where Dom only logs what he would have done on **Today → Between chats**. See
+[Between chats](between-chats.md) to switch them on, answer a ping, and tell Dom what not to pass on.
 
 ## Relays
 
