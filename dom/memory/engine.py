@@ -228,7 +228,8 @@ class Unit:
                      f"Moved to {entity['label']}'s page: {{text}}", reason)
 
     def confirm(self, fact_id: int, *, reason: str = "") -> None:
-        self._update(fact_id, "confirm", {"confirmed_by_owner": 1}, "Confirmed: {text}", reason)
+        self._update(fact_id, "confirm", {"confirmed_by_owner": 1, "last_used_at": db.now()}, "Confirmed: {text}",
+                     reason)  # confirming is using it: upkeep won't move it tonight
 
     def set_visibility(self, fact_id: int, override: str | None, *, reason: str = "") -> None:
         """The fact's own audience (None: back to the page's default). Widening is for the owner alone; the caller
@@ -547,7 +548,9 @@ def undo_unit(conn: sqlite3.Connection, unit_id: int, *, partial: bool = False, 
             continue
         _reverse(undo, event)
         if event["op"] == "demote" and actor not in ("owner", "undo") and event["fact_id"] is not None:
-            undo.set_policy(event["fact_id"], "ask", reason=KEEP_IN_MIND_REASON)
+            fact = db.fact_row(conn, event["fact_id"])
+            if fact is not None and fact["demote_policy"] != "locked":  # never lower a lock
+                undo.set_policy(event["fact_id"], "ask", reason=KEEP_IN_MIND_REASON)
     if not dirty:
         conn.execute("UPDATE memory_change_units SET undone_by_unit_id = ? WHERE id = ?", (undo.id, unit_id))
     return undo.id
@@ -646,7 +649,8 @@ def undo_demotion(conn: sqlite3.Connection, event_id: int) -> int:
         raise UndoConflict([event["fact_id"]])
     unit = open_unit(conn, "owner", "Kept in mind", reason=KEEP_IN_MIND_REASON)
     unit.set_layer(event["fact_id"], before["layer"], reason=KEEP_IN_MIND_REASON)
-    unit.set_policy(event["fact_id"], "ask", reason=KEEP_IN_MIND_REASON)
+    if fact["demote_policy"] != "locked":  # never lower a lock
+        unit.set_policy(event["fact_id"], "ask", reason=KEEP_IN_MIND_REASON)
     conn.execute("UPDATE memory_events SET undone_by_unit_id = ? WHERE id = ?", (unit.id, event_id))
     if not conn.execute(
         "SELECT 1 FROM memory_events WHERE unit_id = ? AND undone_by_unit_id IS NULL AND op != 'set_policy'",
