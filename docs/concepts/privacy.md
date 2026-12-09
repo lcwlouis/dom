@@ -653,7 +653,9 @@ beyond the models listed above.
   to another chat: shown to you in your DM for 30 seconds with Cancel and
   Don't do that (a card instead when the leak check does not clear it, or
   when sending without a card is off), and checked again as it goes out;
-  Unsend takes it back. Your "never" switch for either the group or the DM,
+  Unsend takes it back. When the waiting cards or sends, or the day's
+  limit for other chats, are full, it is dropped with that reason, not tried
+  again. Your "never" switch for either the group or the DM,
   or the group's "may pass on" switch, stops it. Nothing else is ever
   carried to another chat. An edited or deleted message drops its follow-up.
   Code then
@@ -665,8 +667,10 @@ beyond the models listed above.
   is for, and nothing from other chats; it goes through the same leak check as
   a reply, as a reply to the message it rests on (in the person's DM, about
   something said in a group, as a message of its own). While he is already talking
-  in that chat, a turn answering that very person (any turn in their DM) may
-  be offered the gist with their name, one at a time, and once his reply
+  in the chat it was said in, a turn answering that very person may be
+  offered the gist with their name, one at a time (never one carried from a
+  group to their DM: that goes only as a message of its own, through your
+  preview), and once his reply
   goes out it counts as done, asked or not, so it is never asked twice. If anyone wrote there since Jev decided, Jev is
   asked again before he asks or is offered it. A daily check runs 44 fixed
   cases past Jev (four of them also check that a test or lab result is rated

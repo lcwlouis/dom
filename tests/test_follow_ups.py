@@ -1448,23 +1448,40 @@ async def test_the_owners_never_switch_on_their_dm_stops_it_being_noted(make_app
     assert "the owner's rule" in items(app)[0]["drop_reason"]
 
 
-async def test_a_reply_in_their_dm_carries_a_job_interview_from_the_group(make_app):
-    app = make_app()
+async def test_a_reply_in_their_dm_never_weaves_in_a_job_interview_from_the_group_it_goes_by_preview(make_app):
+    app = make_app(contents=[ASKED_DM])
+    app.dispatch.jev = LeakJev(0.05)
     await setup(app, Jev(care="delicate"), mode="on")
     await noted(app, text=INTERVIEW, gist=INTERVIEW_GIST)
     await tick_at(app, at("2026-01-03T23:00"))  # quiet hours: decided, it waits
     [item] = items(app)
     assert (item["state"], item["target_chat_id"]) == ("acting", FRIEND)
-    await say(app, "can't sleep lol", msg_id=6, chat=FRIEND)
-    await say(app, "can't sleep either", msg_id=7, chat=GROUP)
-    assert await offered(app, GROUP, "group") == []  # never in the group, even to her
-    [offer] = await offered(app)
-    block = await app.dispatch.mind.block_for(FRIEND, "friend_dm", app.dispatch.now(), follow_ups=[offer])
-    assert INTERVIEW_GIST in block and "The Group" not in block and "told this chat" not in block
-    assert "Don't name the group" in block
-    await app.dispatch.follow_ups.woven(FRIEND, ["haha same. how did the interview go?"], [offer["id"]])
+    await say(app, "can't sleep lol", msg_id=6, chat=FRIEND)  # a reply turn in her DM: not a moment to weave it in
+    assert await offered(app) == [] and await offered(app, GROUP, "group") == []
+    await app.dispatch.follow_ups.woven(FRIEND, ["haha same. how did the interview go?"], [item["id"]])
     [item] = items(app)
-    assert item["state"] == "done" and item["why"].endswith("followed up in their DM, in a reply")
+    assert item["state"] == "acting"  # never settled by a reply either
+    await app.store.mark_chat_read(FRIEND, 6)
+    await tick_at(app, at("2026-01-04T04:00"))  # still quiet: it waits
+    await tick_at(app, at("2026-01-04T09:00"))  # it goes only the cross-chat way: the owner's preview first
+    await process_ready(app)
+    [row] = await app.store.cross_chat_items()
+    assert row["target_chat_id"] == FRIEND and items(app)[0]["state"] == "waiting"
+    assert len(previews(app)) == 1
+
+
+async def test_a_follow_up_for_their_dm_at_the_cross_chat_daily_cap_is_dropped_with_a_clear_reason(make_app):
+    app = make_app(contents=[ASKED_DM])
+    app.store._cross_chat_send_count = lambda day_start: 10  # the day's ten messages to other chats are spent
+    app.dispatch.jev = LeakJev(0.05)
+    await setup(app, Jev(care="delicate"), mode="on")
+    await noted(app, text=INTERVIEW, gist=INTERVIEW_GIST)
+    await tick_at(app, at("2026-01-03T18:00"))
+    [item] = items(app)
+    assert item["state"] == "dropped" and item["drop_reason"] == (
+        "not sent: the owner's queue for other chats was full (The daily limit for messages to other chats has been "
+        "reached.)")
+    assert await app.store.cross_chat_items() == [] and previews(app) == []
 
 
 async def test_once_in_three_days_counts_a_dm_follow_up_from_a_group(make_app):
@@ -1529,6 +1546,12 @@ def test_a_database_at_73_takes_delicate_and_keeps_its_items(tmp_path):
     (("ask how the scan results were",), "sensitive"),
     (("ask if the HIV test came back",), "sensitive"),
     (("ask about the lab results",), "sensitive"),
+    (("ask about the x-ray results",), "sensitive"),
+    (("ask about the PCR swab results",), "sensitive"),
+    (("ask about the results of my ECG",), "sensitive"),
+    (("ask how the EKG went",), "sensitive"),
+    (("ask how the colonoscopy went",), "sensitive"),
+    (("ask about the screening",), "sensitive"),
     (("ask how the tryouts went",), "plain"),
 ])
 def test_the_word_lists_read_every_kind_and_the_message_too(texts, care):
@@ -1606,6 +1629,20 @@ async def test_a_gist_for_their_dm_that_names_the_group_or_someone_else_in_it_is
     await say(app, INTERVIEW, msg_id=5)
     assert await notice(app, candidate(5, gist)) == []
     assert items(app)[-1]["drop_reason"] == "the gist names the group or someone in it"
+
+
+async def test_a_gist_jev_moves_to_their_dm_that_names_the_group_or_someone_in_it_is_dropped(make_app):
+    app = make_app()
+    await setup(app, Jev(care="delicate"))
+    await say_as(app, "good luck!!", msg_id=4, sender=333, name="Priya")
+    await say(app, "big day tomorrow!", msg_id=5)
+    gist = "ask how the big day went, the one Priya and The Group know about"
+    assert len(await notice(app, candidate(5, gist))) == 1  # plain: it stays in the group, which it may name
+    assert items(app)[0]["target_chat_id"] == GROUP
+    await app.store.mark_chat_read(GROUP, 5)
+    await tick_at(app, at("2026-01-03T18:00"))  # Jev calls it delicate: their DM, where it must not name them
+    [item] = items(app)
+    assert item["state"] == "dropped" and item["drop_reason"] == "the gist names the group or someone in it"
 
 
 async def test_a_gist_for_their_dm_may_name_them(make_app):

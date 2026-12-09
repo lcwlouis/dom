@@ -47,6 +47,7 @@ from dom.telegram import executor
 from dom.notice import send_notice
 from dom.openers import GROUP_QUIET_PERIOD, LAST_MESSAGE, QUIET_PERIOD, SENT_COUNT, STARTED, _timestamp as _stamp
 from dom.presence import read_habits
+from dom.store.store import CrossChatFull
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
 if TYPE_CHECKING:
@@ -127,16 +128,23 @@ SENSITIVE_WORDS = {
     "health_tests": (
         "biopsy", "hiv", "std", "sti", "lab", "labs", "bloodwork", "blood", "mri", "ct", "ultrasound", "mammogram",
         "xray", "smear", "diagnosis", "diagnosed", "tumour", "tumor", "lump", "symptoms", "miscarriage",
-        "abortion", "depression", "anxiety", "adhd", "autism", "diabetes", "operation", "ward", "icu",
+        "abortion", "depression", "anxiety", "adhd", "autism", "diabetes", "operation", "ward", "icu", "ecg", "ekg",
+        "pcr", "swab", "screening", "colonoscopy",
     ),
 }
+
+
+def _x_ray(text: str) -> bool:
+    """"x-ray" tokenises to "x" and "ray": the pair is a health test."""
+    words = tokens(text)
+    return any(first == "x" and second in ("ray", "rays") for first, second in zip(words, words[1:]))
 
 
 def care_of(*texts: str) -> str:
     """The care level the word lists give a gist and the message it rests on: `plain` when they say nothing (Jev may
     raise it). Every list counts, not the first that matches: any sensitive word makes it sensitive (an interview after
     a funeral is about the funeral), and only job or exam words alone make it delicate."""
-    if any(hits(text, words) for text in texts for words in SENSITIVE_WORDS.values()):
+    if any(_x_ray(text) or any(hits(text, words) for words in SENSITIVE_WORDS.values()) for text in texts):
         return "sensitive"
     if any(hits(text, SENSITIVE_KINDS["job_change"]) or DELICATE_WORDS & set(tokens(text)) for text in texts):
         return "delicate"
@@ -507,7 +515,12 @@ class FollowUps:
             await store.settle_follow_up(item["id"], at, state="dropped", why=why, drop_reason=why, care=care)
             return None
         moved = {**item, "target_chat_id": target}
-        if target != item["target_chat_id"] and (gone := await self._gone(moved)) is not None:  # its rules, its chat
+        gone = await self._gone(moved) if target != item["target_chat_id"] else None  # its rules, its chat
+        title = (await store.get_chat_auth_status(str(item["source_chat_id"])))["title"] or ""
+        if gone is None and target != item["source_chat_id"] and await self._names_the_group(
+                item["gist"], item["source_chat_id"], title, item["said_by"]):
+            gone = "the gist names the group or someone in it"  # carried out of the group: no trace of it (as `_take`)
+        if gone is not None:
             await store.settle_follow_up(item["id"], at, state="dropped", why=gone, drop_reason=gone, care=care)
             return None
         await store.settle_follow_up(item["id"], at, state="acting", why=verdict.why, care=care, target_chat_id=target)
@@ -697,6 +710,8 @@ class FollowUps:
             _, title = await cross.resolve_chat(chat)
             undo = config.cross_chat_undo_seconds if config.cross_chat_auto_send else None
             await cross._file(item["source_chat_id"], chat, title, text, reason, undo_seconds=undo, mind_id=item["id"])
+        except CrossChatFull as error:  # dropped, not retried: each try would compose it again
+            return f"not sent: the owner's queue for other chats was full ({error})"
         except ValueError as error:
             return f"not sent: {error}"
         turn_log.outcome("Shown to the owner first")
@@ -724,7 +739,8 @@ class FollowUps:
 
     async def offer(self, chat_id: int, scope: Scope, newest: StoredMessage | None) -> list[dict]:
         """The follow-up a reply turn in this chat may weave in, if any (§3.3, "a natural moment"): at most one, only
-        while follow-ups are live, only when the turn answers the person it is about (any turn in their DM), never
+        while follow-ups are live, only in the chat it was said in and only when the turn answers the person it is about
+        (never one carried from a group to their DM: that goes only by the owner's preview, `_send`), never
         within 3 days of checking back with them, never hours late, and checked again with Jev over anything said
         since it was decided. Never raises."""
         if newest is None or newest.role != "user" or newest.is_bot or newest.sender_user_id is None:
@@ -735,8 +751,8 @@ class FollowUps:
             at = self.now()
             for item in await self.store.live_mind_items(at):
                 if not (item["kind"] == "follow_up" and item["state"] == "acting" and not item["shadow"]
-                        and item["target_chat_id"] == chat_id):
-                    continue
+                        and item["target_chat_id"] == chat_id and item["source_chat_id"] == chat_id):
+                    continue  # one carried from a group to their DM goes only by the owner's preview (`_send`)
                 if scope == "group" and newest.sender_user_id != item["said_by"]:
                     continue
                 if (gone := await self._gone(item)) is not None:
@@ -766,7 +782,8 @@ class FollowUps:
                 return
             for item in await self.store.live_mind_items(self.now()):
                 if (item["id"] in offered and item["kind"] == "follow_up" and item["state"] == "acting"
-                        and not item["shadow"] and item["target_chat_id"] == chat_id):
+                        and not item["shadow"] and item["target_chat_id"] == chat_id
+                        and item["source_chat_id"] == chat_id):  # as `offer`: one carried to a DM goes by preview
                     at = self.now()
                     await self.store.settle_follow_up(
                         item["id"], at, state="done", why=f"followed up in {_where(item)}, in a reply", due_at=at,

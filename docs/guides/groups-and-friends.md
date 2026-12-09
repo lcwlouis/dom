@@ -70,7 +70,7 @@ is skipped; one only waiting for a quiet moment (your quiet hours, a busy chat, 
 expires, 48 hours after it was due. He checks back in the chat where it was said, with two exceptions for groups.
 Something one-to-one said in a group (a job interview, a job change or application, an exam, waiting on exam,
 interview or application results) he checks back on only in that person's own DM with him, if you have approved it,
-never in the group; if you haven't, he lets it go rather than keep it for later. There he says only the gist, never
+never in the group and never woven into a reply there; if you haven't, he lets it go rather than keep it for later. There he says only the gist, never
 the group's name or who else was in it, and like anything he carries between chats you see it first in your DM:
 "Sending this to Sam in 30 s" with **Cancel** and **Don't do that** (a card when the leak check does not clear it),
 then **Unsend** once it has gone. **Don't do that** asks what to stop: checking back in that DM, with that person,

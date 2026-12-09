@@ -662,6 +662,10 @@ def _fts_phrase_query(query: str) -> str:
     return " ".join('"' + tok.replace('"', '""') + '"' for tok in query.split())
 
 
+class CrossChatFull(ValueError):
+    """`create_cross_chat_card` at one of its caps (pending cards, sends about to go out, the day's limit)."""
+
+
 class OutdatedDatabase(ValueError):
     """A read-only open found state.db at an older schema than this release: reading it as if migrated could be wrong,
     and a read-only open never migrates."""
@@ -3980,13 +3984,13 @@ class Store:
                     "AND julianday(created_at) > julianday(?) - 2.0 / 24", (at,),
                 ).fetchone()[0]
                 if pending >= 3:
-                    raise ValueError("There are already three messages waiting for the owner's OK.")
+                    raise CrossChatFull("There are already three messages waiting for the owner's OK.")
                 if undo_seconds is not None and conn.execute(
                     "SELECT COUNT(*) FROM cross_chat WHERE status = 'queued' AND send_after IS NOT NULL",
                 ).fetchone()[0] >= MAX_PENDING_SENDS:
-                    raise ValueError("There are already three messages about to go out. Wait for them or let the owner cancel one.")
+                    raise CrossChatFull("There are already three messages about to go out. Wait for them or let the owner cancel one.")
                 if self._cross_chat_send_count(day_start) >= 10:
-                    raise ValueError("The daily limit for messages to other chats has been reached.")
+                    raise CrossChatFull("The daily limit for messages to other chats has been reached.")
                 if mind_id is not None and conn.execute(
                     "SELECT 1 FROM cross_chat WHERE mind_id = ? AND target_chat_id = ? AND status != 'dropped'",
                     (mind_id, target),
