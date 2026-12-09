@@ -101,8 +101,9 @@ QUESTIONS: dict[str, dict] = {
         "criteria": _YES_NO,
         "instructions": (
             "Do the owner's new messages tell Dom to stop, or that it is fine, to ping him when people in his other "
-            "chats ask for him, or to pass things between his chats (\"stop pinging me from the book club\", \"don't "
-            "ping me about memes\", \"never pass work stuff to the family group\")?" + _NOT_A_REQUEST
+            "chats ask for him, to pass things between his chats, or to check back with people on things they told "
+            "him (\"stop pinging me from the book club\", \"don't ping me about memes\", \"never pass work stuff to the "
+            "family group\", \"stop checking in on Sam\", \"no more follow-ups in the climbing group\")?" + _NOT_A_REQUEST
         ),
     },
     "goal": {

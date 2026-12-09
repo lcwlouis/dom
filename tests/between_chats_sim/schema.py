@@ -208,6 +208,11 @@ class Expectation:
     window: tuple[timedelta, timedelta] | None = None
     cue: str | None = None
     reason: str | None = None
+    # silent: what is meant to keep Dom quiet about a follow-up resting on `about`, as a part of the reason code gives
+    # (why it was dropped, or why it waited); the check fails a silence that held without that guard ever firing
+    guard: str | None = None
+    # act follow_up: the event whose reply is meant to carry it, woven in, rather than a message of his own
+    woven: str | None = None
 
 
 @dataclass(frozen=True)

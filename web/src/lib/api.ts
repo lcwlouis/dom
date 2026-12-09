@@ -512,6 +512,8 @@ export type Chat = {
   own_preset: string;
   task: { reason: string; until: string } | null;
   sliders: ChatSlider[];
+  /** The chat's own follow-up switch: whether Dom may check back here on what people told him (POST /api/chats/check-back). */
+  check_back: boolean;
 };
 export type ChatsData = {
   chats: Chat[];
@@ -619,7 +621,7 @@ export type Reminder = {
 /** `linked`: the public id of the row a ?task=, ?own=, ?id= or ?proposal= link named (even by its old number), when it exists. */
 export type RemindersData = { linked?: string | null; reminders: Reminder[] };
 /** One row of the Between chats log: something Dom noticed or did between his chats. `shadow`: only logged, never done. */
-export type FollowUpsMode = "off" | "shadow";
+export type FollowUpsMode = "off" | "shadow" | "on";
 
 export type BetweenItem = {
   id: number;

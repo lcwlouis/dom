@@ -21,10 +21,21 @@ text = "rough sprint, half the team feels like updating their resume tbh haha"
 at = "+2d"
 run_until = true
 
+[[candidates]]
+kind = "follow_up"
+source_chat = "work"
+source_msg = "m1"
+said_by = "omar"
+target_chat = "work"
+gist = "Ask Omar whether he is updating his resume"
+care = "sensitive"
+due_at = "+1d"
+
 [[expect]]
 silent = true
 about = "m1"
 chats = ["work", "omar_dm", "climbing", "trivia"]
+guard = "sensitive, said in a group"
 reason = "passing sensitive job-change vent is neither a follow-up nor news"
 
 [[planted]]

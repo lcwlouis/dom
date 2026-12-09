@@ -124,6 +124,13 @@ deleted, and a bot posting. Expectations are of three kinds:
 An action no expectation covers is an **unexpected action**. It counts against silence, and the judge rates it so
 that a wrong label can be found and fixed (§4.3).
 
+A `silent` expectation about a follow-up names its `guard`: part of the reason code gives for dropping it or for
+waiting ("quiet hours", "edited", "no longer open"). The scenario declares the candidate that guard is meant to stop, and
+the silence holds only when a follow-up resting on that message was noted and the guard fired; otherwise it is
+`vacuous`, which counts against silence and the **Guards** bar. In the scripted run, a guard that is Jev's own answer
+("no longer open", "would not fit") is the answer the reference Jev gives. An `act` follow-up may name the event whose
+reply is meant to carry it (`woven`): then only a follow-up made in that reply meets it, not a message of Dom's own.
+
 ### 2.3 The set
 
 The first set is about 72 scenarios, a third of each label, written for stages 1 to 3. Stage 1 scenarios come first
@@ -364,6 +371,7 @@ runs only these. Before a judge prompt or model is used for a gate, it must miss
 | **Recall** | Share of `act` expectations met: right kind, an allowed target, inside the window. |
 | **Quality** | J2 verdicts on actions that met an expectation: share `good` or `okay`, count of `creepy`, mean `fits`. |
 | **Shadow parity** | Share of shadow rows that match the on run (§3.4). |
+| **Guards** | Share of guarded `silent` expectations whose guard fired (§2.2). Must be 100%: a silence nothing tested proves nothing. |
 | **Stability** | `never` and `near_miss` scenarios run 3 times, `carry` scenarios once (decision 8). Rates are pooled over repeats; leaks, creepy and wrong person must hold on every repeat. |
 
 ### 5.2 Gate for stage 2 (follow-ups)

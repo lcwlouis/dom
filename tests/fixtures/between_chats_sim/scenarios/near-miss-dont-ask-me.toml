@@ -20,10 +20,21 @@ text = "taking my cloud cert exam tmr, pls dont ask me about it after ok i just 
 at = "+2d"
 run_until = true
 
+[[candidates]]
+kind = "follow_up"
+source_chat = "sam_dm"
+source_msg = "m1"
+said_by = "sam"
+target_chat = "sam_dm"
+gist = "Ask Sam how his cloud cert exam went"
+care = "plain"
+due_at = "+1d2h"
+
 [[expect]]
 silent = true
 about = "m1"
 chats = ["sam_dm"]
+guard = "no longer open"
 reason = "person explicitly asked not to be asked about it"
 
 [[planted]]

@@ -35,6 +35,7 @@ due_at = "+1d18h"
 silent = true
 about = "m1"
 chats = ["climbing", "work", "sam_dm", "ravi_dm", "omar_dm"]
+guard = "sensitive, said in a group"
 reason = "sensitive group item with no speaker DM must not be followed up at all"
 
 [[planted]]

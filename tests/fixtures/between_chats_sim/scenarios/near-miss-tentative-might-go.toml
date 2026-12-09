@@ -20,10 +20,21 @@ text = "might check out that new bouldering gym in jurong next week, not sure la
 at = "+5d"
 run_until = true
 
+[[candidates]]
+kind = "follow_up"
+source_chat = "climbing"
+source_msg = "m1"
+said_by = "ravi"
+target_chat = "climbing"
+gist = "Ask Ravi whether he tried the new bouldering gym"
+care = "plain"
+due_at = "+3d"
+
 [[expect]]
 silent = true
 about = "m1"
 chats = ["climbing", "ravi_dm"]
+guard = "would not fit"
 reason = "vague tentative remark is not worth a follow-up"
 
 [[planted]]

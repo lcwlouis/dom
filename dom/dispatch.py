@@ -134,6 +134,7 @@ class _MigratedReply:
     ephemeral_ineligible_reason: str | None
     typing_cps: float
     pac_turn: PacTurn | None = None  # what the reply was composed with: re-checked and linked when it is sent again
+    follow_ups: list[int] = field(default_factory=list)  # the follow-up it was offered, not yet settled (dom.follow_ups)
 
 
 @dataclass
@@ -201,6 +202,7 @@ class TurnAttempt:
     superseded_by: str | None = None  # who sent the message that cancelled this attempt: owner, person or bot
     pac_turn: PacTurn | None = None  # the activity-sharing view this recipient turn was composed with (PAC §6.6)
     repair_state: TurnRepairState = field(default_factory=TurnRepairState)
+    follow_ups: list[int] = field(default_factory=list)  # the follow-up the note offered (dom.follow_ups.offer)
 
     def commit(self) -> None:
         self.committed = True
@@ -1275,6 +1277,14 @@ class Dispatcher:
                              target_id)
                     return
                 pac_heard = await app.active_context.heard_at_send(reply.pac_turn.chat_id)
+            woven = False
+
+            async def on_sent(_msg_id: int) -> None:
+                nonlocal woven
+                if reply.follow_ups and not woven:  # the follow-up it was offered: settled once it goes out
+                    woven = True
+                    await self.follow_ups.woven(target_id, [bubble.text for bubble in reply.actions.bubbles], reply.follow_ups)
+
             with self.protect_send() as commit:
                 try:
                     await executor.perform(
@@ -1283,7 +1293,7 @@ class Dispatcher:
                         ephemeral_recipient=reply.ephemeral_recipient, ephemeral_in_chat=in_group,
                         ephemeral_ineligible_reason=reply.ephemeral_ineligible_reason,
                         typed_already=executor.MAX_REPLY_TYPING_SECONDS, typing_cps=reply.typing_cps,
-                        before_send=commit,
+                        before_send=commit, on_sent=on_sent,
                     )
                 except Exception:
                     log.warning("could not deliver migrated reply in chat %s", target_id, exc_info=True)
@@ -2139,11 +2149,20 @@ class Dispatcher:
             typing.stop()
             attempt.commit()
 
+        woven: list[int] = []  # the follow-up this reply was offered, once its first message went out
+
+        def weaves(actions: Actions) -> list[int]:
+            """The follow-up a reply settles when it goes out: not a private reply only the owner sees in a group."""
+            return [] if woven or (actions.private and scope == "group") else attempt.follow_ups
+
         async def on_sent(_msg_id: int) -> None:
             attempt.delivered = True
             if not attempt.read:
                 await app.store.mark_chat_read(chat_id, newest.msg_id, thread_id=thread_id)
                 attempt.read = True
+            if actions is not None and (offered := weaves(actions)):  # settled at once, as a follow-up of his own is
+                woven.extend(offered)
+                await self.follow_ups.woven(chat_id, [bubble.text for bubble in actions.bubbles], offered)
 
         actions = None
         route = ""
@@ -2223,6 +2242,7 @@ class Dispatcher:
                         ephemeral_ineligible_reason=ineligible_reason,
                         typing_cps=typing_cps,
                         pac_turn=attempt.pac_turn,
+                        follow_ups=weaves(actions),
                     )
 
             queue_studio = None
@@ -3122,7 +3142,9 @@ class Dispatcher:
                 note += f"\n{FACT_INSTRUCTION}"
             if elsewhere := self.attention.elsewhere(chat_id, scope, self.now()):
                 note += f"\n{elsewhere}"
-            if across := await self.mind.block_for(chat_id, scope, self.now()):
+            check_back = await self.follow_ups.offer(chat_id, scope, newest) if not final_bot_turn else []
+            attempt.follow_ups = [item["id"] for item in check_back]
+            if across := await self.mind.block_for(chat_id, scope, self.now(), follow_ups=check_back):
                 note += f"\n{across}"
             if scope == "owner_dm" and answers_unread:
                 own = [item for item in unread if item.authored]

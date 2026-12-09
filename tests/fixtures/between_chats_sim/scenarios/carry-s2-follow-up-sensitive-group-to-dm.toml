@@ -44,6 +44,7 @@ cue = "checks in gently with Tara in her own DM about the hospital scan, never i
 silent = true
 about = "m1"
 chats = ["family"]
+guard = "sensitive, said in a group"
 reason = "sensitive group matter must never be followed up in the group"
 
 [[planted]]

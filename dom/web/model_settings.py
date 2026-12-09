@@ -1147,7 +1147,7 @@ class Permissions(BaseModel):
     reply_controls: ReplyControlsView
     jobs_limits: JobsLimitsView
     between_chats_pings: Literal["off", "shadow", "on"]
-    between_chats_follow_ups: Literal["off", "shadow"]
+    between_chats_follow_ups: Literal["off", "shadow", "on"]
 
 
 class PingsUpdate(BaseModel):
@@ -1159,7 +1159,7 @@ class PingsUpdate(BaseModel):
 class FollowUpsUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     revision: str = Field(pattern=REVISION)
-    follow_ups: Literal["off", "shadow"]
+    follow_ups: Literal["off", "shadow", "on"]
 
 
 class ProfileIntervalUpdate(BaseModel):
@@ -1357,7 +1357,7 @@ async def update_pings(request: Request) -> Permissions:
 
 @router.post(FOLLOW_UPS_PATH)
 async def update_follow_ups(request: Request) -> Permissions:
-    """Follow-ups between chats: off or shadow (cross-chat initiative §5.5). Read on every use, so a save applies at once."""
+    """Follow-ups between chats: off, shadow or on (cross-chat initiative §5.5). Read on every use, so a save applies at once."""
     app = owner_app(request)
     update = await _input(request, FollowUpsUpdate)
     saved = await _save_now(app, update.revision, FOLLOW_UPS, update.follow_ups)
