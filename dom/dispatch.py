@@ -12,7 +12,6 @@ from dataclasses import asdict, dataclass, field, replace
 from functools import partial
 from datetime import datetime, timedelta
 from time import monotonic
-from urllib.parse import urlencode
 from collections.abc import AsyncIterator, Coroutine, Iterator
 from xml.sax.saxutils import escape, quoteattr
 from typing import TYPE_CHECKING, Any, AsyncContextManager, Awaitable, Callable, Literal, get_args
@@ -20,30 +19,26 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramMigrateToChat
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
-from pydantic import ValidationError
 
 from dom import (
     answers, asked_send, guard, intent, news, notice, preferred_name, projects, room_style, salvage, side_threads,
     turn_log, workspace,
 )
-from dom.secrets import redact_secrets
+from dom.secrets import redact_secrets  # noqa: F401  read from here by dom.desktop.reports, so patches here reach it
 from dom import window as chat_window
-from dom.actions import MAX_BUBBLES, SEEN, Actions, Bubble, SendFile, asks_for_media
+from dom.actions import SEEN, Actions, Bubble, SendFile, asks_for_media
 from dom.active_context.service import PacTurn
 from dom.attention import FACT_INSTRUCTION, Attention, Tier, filter_fact
 from dom.follow_ups import FollowUps
 from dom.pass_on import PassOn
 from dom.mind import Mind, ping_lessons
 from dom.cross_chat import CrossChat
-from dom.agent import NoFinalAnswer, TurnRepairState, execute_tool_call, malformed_shape, parse_actions, run_turn, tool_invocation
-from dom.desktop.receipts import (
-    SHORT_OF_DONE, STATUS_LABELS, describe_task, extension_note, record_task_receipt, report_footer, shown_status,
-)
+from dom.agent import NoFinalAnswer, TurnRepairState, execute_tool_call, parse_actions, run_turn, tool_invocation
+from dom.desktop.receipts import describe_task
+from dom.desktop.receipts import report_footer  # noqa: F401  read from here by dom.desktop.reports, likewise
+from dom.desktop.reports import DesktopReports
 from dom.desktop.sandbox import DEFAULT
-from dom.desktop.tools import (
-    OUTSIDE_RULE, _media_kind, history_carries_outside_content, unread_carries_outside_content, untrusted,
-)
+from dom.desktop.tools import OUTSIDE_RULE, _media_kind, history_carries_outside_content, unread_carries_outside_content
 from dom.escalation import MODEL_FAILURES, Escalation, EscalationTurn, RetryTask
 from dom.gifs import GIF_NOTE
 from dom.capabilities import live as live_capabilities, sheet as capability_sheet
@@ -55,7 +50,7 @@ from dom.model_lists import attach as attach_listed
 from dom.memory import prompt as memory_prompt, recall as memory_recall
 from dom.memory_pass import BATCH_SIZE as MEMORY_BATCH_SIZE
 from dom.memory_pass import MemoryPass
-from dom.notice import dashboard_url, first_sentence, shorten
+from dom.notice import shorten
 from dom.models import IncomingMessage, Scope, StoredMessage
 from dom.native_media import NativeMedia
 from dom.openers import Openers
@@ -268,6 +263,7 @@ class Dispatcher:
         self.media_nudges = NudgeGate(app.store, presence.rng)
         self.escalation = Escalation(app, self._spawn)
         self.reminders = Reminders(app)
+        self.desktop_reports = DesktopReports(self)
         self._born = monotonic()
         self._heartbeat: asyncio.Task | None = None
         self._debounces: dict[int, asyncio.Task] = {}
@@ -2519,6 +2515,29 @@ class Dispatcher:
         turn_log.event("leak_check", score=None, held=True, text=text, note=f"activity lines unscreened: {why}")
         await self.app.active_context.screen_miss()
         return True
+
+    async def desktop_handoff(
+        self, task_id: int, steps: int, chat_id: int, reason: str, host: str | None = None,
+        observed: datetime | None = None, container: str = DEFAULT,
+    ) -> None:
+        await self.desktop_reports.desktop_handoff(task_id, steps, chat_id, reason, host, observed, container)
+
+    async def desktop_budget_ask(
+        self, task_id: int, steps: int, chat_id: int, extra: int, token: str, container: str = DEFAULT,
+        for_chat: str | None = None, why: str = "steps",
+    ) -> bool:
+        return await self.desktop_reports.desktop_budget_ask(
+            task_id, steps, chat_id, extra, token, container, for_chat, why,
+        )
+
+    async def settle_handoff_card(self, task_id: int, label: str) -> None:
+        await self.desktop_reports.settle_handoff_card(task_id, label)
+
+    async def settle_budget_card(self, task_id: int, label: str) -> None:
+        await self.desktop_reports.settle_budget_card(task_id, label)
+
+    async def report_desktop_task(self, row: dict, files: tuple[SendFile, ...] = ()) -> None:
+        await self.desktop_reports.report_desktop_task(row, files)
 
     async def grumble_after_command(self, chat_id: int, name: str, args: str) -> None:
         """The owner woke Dom with a plugin command. Its result is already sent; add one in-character line.
