@@ -4467,11 +4467,13 @@ class Store:
     async def live_mind_items(self, now: datetime) -> list[dict[str, Any]]:
         """Unfinished, unexpired items, newest first, with only the newest `happening` line of each chat. An ask whose
         answer Dom passed on (and the owner did not take back) stays until it expires, marked `answered`, so the asking
-        chat knows."""
+        chat knows. An ask carries `told_at`, when the owner was last told of it (None until then)."""
         def select() -> list[dict[str, Any]]:
             rows = self._conn.execute(
                 "SELECT m.*, EXISTS (SELECT 1 FROM cross_chat c WHERE c.mind_id = m.id AND c.kind = 'message' "
-                "AND c.status = 'sent' AND c.unsent_at IS NULL) AS answered FROM mind m "
+                "AND c.status = 'sent' AND c.unsent_at IS NULL) AS answered, "
+                "(SELECT MAX(c.updated_at) FROM cross_chat c WHERE c.mind_id = m.id AND c.status = 'sent' "
+                "AND c.kind IN ('alert', 'owner_note')) AS told_at FROM mind m "
                 "WHERE (state NOT IN ('done', 'dropped') OR (kind = 'ask' AND state = 'done' AND EXISTS (SELECT 1 FROM "
                 "cross_chat c WHERE c.mind_id = m.id AND c.kind = 'message' AND c.status = 'sent' AND c.unsent_at IS NULL))) "
                 "AND expires_at > :now AND "
