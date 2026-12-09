@@ -32,6 +32,7 @@ from dom import window as chat_window
 from dom.actions import MAX_BUBBLES, SEEN, Actions, Bubble, SendFile, asks_for_media
 from dom.active_context.service import PacTurn
 from dom.attention import FACT_INSTRUCTION, Attention, Tier, filter_fact
+from dom.follow_ups import FollowUps
 from dom.mind import Mind, ping_lessons
 from dom.cross_chat import CrossChat
 from dom.agent import NoFinalAnswer, TurnRepairState, execute_tool_call, malformed_shape, parse_actions, run_turn, tool_invocation
@@ -243,6 +244,7 @@ class Dispatcher:
         self.attention = Attention(fast_lane=app.config.dispatch.fast_lane)
         self.mind = Mind(app.store)
         self.cross_chat = CrossChat(self)
+        self.follow_ups = FollowUps(self)
         self.sleep, self.now = sleep, now
         self.usage = Usage(app.store, now)
         self.native = NativeMedia(self)
@@ -254,6 +256,7 @@ class Dispatcher:
         self.jobs.register("t3-maintenance", lambda local, habits: True, self._maintain_t3)
         self.jobs.register("t3-update", self._t3_update_due, self._check_t3_update)
         self.jobs.register("active-context", lambda local, habits: local.hour >= 4, lambda: app.active_context.daily())
+        self.jobs.register("follow-up-canary", lambda local, habits: local.hour >= 4, lambda: self.follow_ups.daily_canary())
         self.openers = Openers(app, presence.rng)
         self.media_nudges = NudgeGate(app.store, presence.rng)
         self.escalation = Escalation(app, self._spawn)
@@ -965,6 +968,10 @@ class Dispatcher:
             log.exception("could not run activity sharing's upkeep")
         self._spawn(self.app.memory_import.tick())
         self._spawn(self.app.memory_doctor.tick())  # after the organizer's tick: it waits while that has work
+        try:
+            await self.follow_ups.tick(self.now())
+        except Exception:
+            log.exception("could not look at due follow-ups")
         await self.openers.maybe(self.now())
         await self.app.assistant.tick(self.now())
         if self._closing:

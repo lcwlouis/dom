@@ -84,6 +84,7 @@
   let replyControls = $state<Permissions["reply_controls"] | null>(null);
   let jobsLimits = $state<Permissions["jobs_limits"] | null>(null);
   let pings = $state<Permissions["between_chats_pings"] | null>(null);
+  let followUps = $state<Permissions["between_chats_follow_ups"]>("shadow");
   let profileEvery = $state<ProfileInterval>(14);
   // One revision for the whole page: both GETs hash the same config.toml, and every save moves it.
   let revision = $state("");
@@ -131,6 +132,7 @@
       replyControls = loadedPermissions.reply_controls;
       jobsLimits = loadedPermissions.jobs_limits;
       pings = loadedPermissions.between_chats_pings;
+      followUps = loadedPermissions.between_chats_follow_ups;
       profileEvery = loadedPermissions.profile_photo_every_days;
       revision = loadedModels.revision;
       failed = "";
@@ -328,7 +330,7 @@
       id: "messaging", label: "Messaging", icon: MessageCircle, panels: 2,
       summary: "When Dom starts a conversation, where he may answer privately, how he handles other bots, and pings between chats.",
       ids: ["openers", "openers_friends", "openers_groups", "ephemeral_replies", "bot_media"],
-      words: "triage jev confidence silent ignore react bot loop depth cap cooldown reply media voice photo between chats pings asks for you shadow",
+      words: "triage jev confidence silent ignore react bot loop depth cap cooldown reply media voice photo between chats pings asks for you shadow follow-ups check back",
     },
     {
       id: "assistant", label: "Assistant", icon: CalendarClock, panels: 1, ids: ["assistant"],
@@ -973,7 +975,15 @@
                 <ReplyControls bind:revision controls={replyControls} onsaved={(result) => (replyControls = result.reply_controls)} />
               {/if}
               {#if group.id === "messaging" && group.extras && pings}
-                <BetweenChatsPings bind:revision {pings} onsaved={(result) => (pings = result.between_chats_pings)} />
+                <BetweenChatsPings
+                  bind:revision
+                  {pings}
+                  {followUps}
+                  onsaved={(result) => {
+                    pings = result.between_chats_pings;
+                    followUps = result.between_chats_follow_ups;
+                  }}
+                />
               {/if}
               {#if group.id === "media" && group.extras}
                 <MediaLimits bind:revision />

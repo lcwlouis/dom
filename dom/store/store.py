@@ -4628,6 +4628,103 @@ class Store:
 
         return await self._run(select)
 
+    async def add_follow_up(
+        self, source_chat_id: int, at: datetime, item: dict[str, Any], *, drop_reason: str | None = None,
+    ) -> int | None:
+        """Note a follow-up (dom.follow_ups), open, or dropped with `drop_reason` when it may not be followed up, so
+        the log says why. None when a follow-up already rests on this message: one message, one follow-up."""
+        def insert() -> int | None:
+            with self._tx() as conn:
+                if conn.execute(
+                    "SELECT 1 FROM mind WHERE kind = 'follow_up' AND source_chat_id = ? AND source_msg_id = ?",
+                    (source_chat_id, item["source_msg_id"]),
+                ).fetchone():
+                    return None
+                return conn.execute(
+                    "INSERT INTO mind (kind, source_chat_id, source_scope, source_title, source_msg_id, said_by, gist, "
+                    "care, target_chat_id, due_at, state, why, drop_reason, shadow, created_at, updated_at, expires_at) "
+                    "VALUES ('follow_up', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                    (source_chat_id, item["source_scope"], item["source_title"], item["source_msg_id"], item["said_by"],
+                     item["gist"], item["care"], item["target_chat_id"], _iso(item["due_at"]),
+                     "dropped" if drop_reason else "open",
+                     item["why"] + (f"; not followed up: {drop_reason}" if drop_reason else ""), drop_reason,
+                     int(item["shadow"]), _iso(at), _iso(at), _iso(item["expires_at"])),
+                ).fetchone()[0]
+
+        return await self._run(insert)
+
+    async def due_follow_ups(self, now: datetime) -> list[dict[str, Any]]:
+        """Follow-ups whose time has come (open and due, or decided and waiting for a moment), soonest first. One past
+        its expiry is dropped here, so the log says it expired."""
+        def select() -> list[dict[str, Any]]:
+            with self._tx() as conn:
+                conn.execute(
+                    "UPDATE mind SET state = 'dropped', drop_reason = 'expired', updated_at = :now, "
+                    "why = substr(CASE WHEN why = '' THEN 'expired' ELSE why || '; expired' END, 1, 600) "
+                    "WHERE kind = 'follow_up' AND state IN ('open', 'acting') AND expires_at <= :now", {"now": _iso(now)},
+                )
+                return [dict(row) for row in conn.execute(
+                    "SELECT * FROM mind WHERE kind = 'follow_up' AND (state = 'acting' OR state = 'open' AND due_at <= ?) "
+                    "ORDER BY due_at, id", (_iso(now),),
+                )]
+
+        return await self._run(select)
+
+    async def settle_follow_up(
+        self, item_id: int, at: datetime, *, state: str, why: str, due_at: datetime | None = None,
+        care: str | None = None, drop_reason: str | None = None,
+    ) -> bool:
+        """Move an unfinished follow-up on: its state, one more step of its `why`, and, when given, its due time (once
+        acted on, when Dom did it) and its care level."""
+        def update() -> bool:
+            with self._tx() as conn:
+                return conn.execute(
+                    "UPDATE mind SET state = ?, updated_at = ?, due_at = COALESCE(?, due_at), care = COALESCE(?, care), "
+                    "drop_reason = COALESCE(?, drop_reason), "
+                    "why = substr(CASE WHEN why = '' THEN ? ELSE why || '; ' || ? END, 1, 600) "
+                    "WHERE id = ? AND kind = 'follow_up' AND state IN ('open', 'acting')",
+                    (state, _iso(at), _iso(due_at) if due_at else None, care, drop_reason, why, why, item_id),
+                ).rowcount == 1
+
+        return await self._run(update)
+
+    async def follow_ups_done(
+        self, since: datetime, *, shadow: bool, chat_id: int | None = None, person: int | None = None,
+        outside: int | None = None,
+    ) -> int:
+        """How many follow-ups Dom made (or, `shadow`, would have made) since a time: in one chat, with one person, or
+        anywhere but one chat (`outside`, the owner's DM)."""
+        def count() -> int:
+            return self._conn.execute(
+                "SELECT COUNT(*) FROM mind WHERE kind = 'follow_up' AND state = 'done' AND shadow = ? AND due_at >= ? "
+                "AND (? IS NULL OR target_chat_id = ?) AND (? IS NULL OR said_by = ?) AND (? IS NULL OR target_chat_id != ?)",
+                (int(shadow), _iso(since), chat_id, chat_id, person, person, outside, outside),
+            ).fetchone()[0]
+
+        return await self._run(count)
+
+    async def person_message_times(self, chat_id: int | str, since: datetime, limit: int = 2000) -> list[str]:
+        """When people (not Dom, not bots) wrote in a chat since a time, newest first, at most `limit`."""
+        def select() -> list[str]:
+            rows = self._conn.execute(
+                "SELECT created_at FROM messages WHERE chat_id = ? AND role = 'user' AND is_bot = 0 AND is_deleted = 0 "
+                "ORDER BY id DESC LIMIT ?", (str(chat_id), limit),
+            )
+            return [row[0] for row in rows if datetime.fromisoformat(row[0]) >= since]
+
+        return await self._run(select)
+
+    async def messages_after(self, chat_id: int | str, msg_id: int, limit: int) -> list[StoredMessage]:
+        """What people and Dom wrote in a chat after one message, oldest first: at most the newest `limit`."""
+        def select() -> list[StoredMessage]:
+            rows = self._conn.execute(
+                f"SELECT {_MESSAGE_COLUMNS} FROM messages WHERE chat_id = ? AND msg_id > ? AND is_deleted = 0 "
+                "AND role IN ('user', 'assistant') ORDER BY id DESC LIMIT ?", (str(chat_id), msg_id, max(0, limit)),
+            ).fetchall()
+            return [_row_to_message(row) for row in reversed(rows)]
+
+        return await self._run(select)
+
     async def prune_mind(self, before: datetime) -> None:
         await self._run(self._conn.execute, "DELETE FROM mind WHERE created_at < ?", (_iso(before),))
 

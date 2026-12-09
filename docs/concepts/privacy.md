@@ -612,6 +612,26 @@ beyond the models listed above.
   content cannot change the rules. Each chat's switch (**Things said here may be passed on**,
   on the Between chats page) keeps that chat's asks out of the ping writer:
   its pings go as the fixed line. Rules are listed and removed on that page.
+- **Follow-ups.** With `[between_chats] follow_ups` in shadow (the default),
+  the memory pass that already reads a chat may name at most two things a
+  friend would check back on, each with the message it rests on and when.
+  Code keeps one only when that message is a person's own words in that chat
+  (in your DM, only yours), its line has no link, handle or contact detail and
+  passes the private-text check, it is due within 14 days, and no rule of yours
+  covers that chat or person. Each is kept in `state.db` (table `mind`): the
+  chat, the message ID, who said it (Telegram ID), Dom's one-line gist and when
+  it is due. When it falls due, the pinned Jev reads the gist, that message and
+  what the chat said since, and only a confident yes (0.8) to "still open?"
+  and "would a friend bring it up now?" goes ahead; Jev also rates how
+  sensitive it is. A follow-up stays in the chat it was said in: something
+  sensitive (health, money, a job change and the like, by word list or by Jev)
+  said in a group is never followed up there, and nothing is ever carried to
+  another chat. An edited or deleted message drops its follow-up. Code then
+  waits for a natural moment: not in quiet hours or Dom's sleep, not while the
+  chat is busy or has unread messages, never twice in a row unanswered, within
+  the day's budget. In shadow nothing is sent: the Between chats page shows
+  what Dom would have done and when. A daily check runs 40 fixed cases past
+  Jev and tells you once if it gets them wrong two days running.
 - **Messages to other chats.** Text Dom drafts in the owner DM for another chat
   is shown to the owner on a card by default. Nothing is sent until the owner
   approves that exact text, and the card expires after two hours. For a group,

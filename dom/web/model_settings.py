@@ -102,13 +102,15 @@ REPLY_CONTROLS_PATH = PERMISSIONS_PATH + "/reply-controls"
 JOBS_LIMITS_PATH = PERMISSIONS_PATH + "/jobs"
 PINGS_PATH = PERMISSIONS_PATH + "/between-chats"
 PINGS = ("between_chats", "pings")
+FOLLOW_UPS_PATH = PINGS_PATH + "/follow-ups"
+FOLLOW_UPS = ("between_chats", "follow_ups")
 MAX_JOB_SPEND_USD = 100_000.0
 MAX_JOB_ACTIVE_LIMIT = 1_000
 # Serialises the dashboard's config.toml writes, which run in a thread.
 _CONFIG_WRITE = asyncio.Lock()
 JSON_POSTS = {
     API_PATH, API_PATH + "/test", PERMISSIONS_PATH, DESKTOP_STEPS_PATH, PROFILE_INTERVAL_PATH, REPLY_CONTROLS_PATH, PINGS_PATH,
-    JOBS_LIMITS_PATH,
+    JOBS_LIMITS_PATH, FOLLOW_UPS_PATH,
 }
 MAX_BODY = 32 * 1024
 MAX_FALLBACKS = 5
@@ -1145,12 +1147,19 @@ class Permissions(BaseModel):
     reply_controls: ReplyControlsView
     jobs_limits: JobsLimitsView
     between_chats_pings: Literal["off", "shadow", "on"]
+    between_chats_follow_ups: Literal["off", "shadow"]
 
 
 class PingsUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     revision: str = Field(pattern=REVISION)
     pings: Literal["off", "shadow", "on"]
+
+
+class FollowUpsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    revision: str = Field(pattern=REVISION)
+    follow_ups: Literal["off", "shadow"]
 
 
 class ProfileIntervalUpdate(BaseModel):
@@ -1267,6 +1276,7 @@ def _permissions(snapshot: Snapshot) -> Permissions:
             active_limit=config.jobs.active_limit,
         ),
         between_chats_pings=config.between_chats.pings,
+        between_chats_follow_ups=config.between_chats.follow_ups,
     )
 
 
@@ -1342,6 +1352,15 @@ async def update_pings(request: Request) -> Permissions:
     app = owner_app(request)
     update = await _input(request, PingsUpdate)
     saved = await _save_now(app, update.revision, PINGS, update.pings)
+    return await asyncio.to_thread(_permissions, saved)
+
+
+@router.post(FOLLOW_UPS_PATH)
+async def update_follow_ups(request: Request) -> Permissions:
+    """Follow-ups between chats: off or shadow (cross-chat initiative §5.5). Read on every use, so a save applies at once."""
+    app = owner_app(request)
+    update = await _input(request, FollowUpsUpdate)
+    saved = await _save_now(app, update.revision, FOLLOW_UPS, update.follow_ups)
     return await asyncio.to_thread(_permissions, saved)
 
 

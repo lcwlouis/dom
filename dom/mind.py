@@ -89,7 +89,7 @@ def describe_rule(rule: dict, names: dict) -> str:
         "person": names.get("person", "someone"),
         "pair": f'"{rule.get("chat_title") or rule["chat_id"]}" to "{rule.get("target_title") or rule["target_chat_id"]}"',
     }[rule["scope"]]
-    what = "pings and answers" if rule["kind"] == "ask" else "anything between chats"
+    what = {"ask": "pings and answers", "follow_up": "checking back"}.get(rule["kind"], "anything between chats")
     effect = {"never": "never", "ask": "ask him first", "free": "fine without asking"}[rule["effect"]]
     told = f': "{rule["description"]}"' if rule["description"] else ""
     return f"{what}, {where}: {effect}{told}"

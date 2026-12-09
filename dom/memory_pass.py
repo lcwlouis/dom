@@ -458,7 +458,7 @@ class MemoryPass:
                 {"role": "user", "content": "\n\n".join([
                     *self._files(home, offered, scope, chat_id), store.format_chat_window_xml(str(chat_id), batch, ZoneInfo(app.config.timezone)),
                     FORMAT_NOTE + (" " + DATED_QUESTION_FORMAT if held else ""), self._core_note(),
-                    *(_note_requests(messages, chat_id) if scope == "owner_dm" else ()),
+                    *(_note_requests(messages, chat_id) if scope == "owner_dm" else ()), *self.mind_note(scope),
                 ])},
             ]
         reply = await self._ask(chat_id, request)
@@ -466,6 +466,7 @@ class MemoryPass:
             return False
 
         parsed = _parse(reply)
+        await self.notice(chat_id, scope, reply)
         applied, refused, kept = [], [], []
         if parsed is None:
             self._discarded(chat_id, reply, "first")
@@ -514,6 +515,18 @@ class MemoryPass:
         if scope == "owner_dm" and (applied or kept):
             await self._tell_owner(applied, forget=_asks_forget(messages, chat_id), kept=kept)
         return True
+
+    def mind_note(self, scope: Scope) -> list[str]:
+        """The instruction for the reply's optional `mind` key (dom.follow_ups), while follow-ups are not off."""
+        note = self.app.dispatch.follow_ups.note_for_pass(scope)
+        return [note] if note else []
+
+    async def notice(self, chat_id: int, scope: Scope, reply: str) -> None:
+        """Hand the reply's follow-up candidates to dom.follow_ups, which checks each one in code. Never fails the pass."""
+        try:
+            await self.app.dispatch.follow_ups.notice(chat_id, scope, reply)
+        except Exception:
+            log.exception("could not take follow-ups from the memory pass in chat %s", chat_id)
 
     @staticmethod
     def _discarded(chat_id: int, reply: str, stage: str) -> None:

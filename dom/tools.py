@@ -1335,16 +1335,16 @@ BETWEEN_CHATS = Tool(
     name="between_chats",
     description=(
         "Save, list or remove the owner's rules about what you carry between his chats: pinging him in this DM when "
-        "someone elsewhere asks for him, and passing his answers back. Save one whenever he tells you to stop, or that "
-        "something is fine (\"stop pinging me from the book club\", \"don't ping me about memes\"), before you say you "
-        "will. Without a description a rule is a switch kept exactly; with one (\"memes\") it is a lesson you weigh."
+        "someone elsewhere asks for him, passing his answers back, and checking back on what people told you (follow-ups). "
+        "Save one whenever he tells you to stop, or that something is fine (\"stop pinging me from the book club\", "
+        "\"don't ping me about memes\", \"stop checking in on Sam\"), before you say you will. Without a description a rule is a switch kept exactly; with one (\"memes\") it is a lesson you weigh."
     ),
     schema={
         "type": "object",
         "properties": {
             "action": {"type": "string", "enum": ["add", "list", "remove"]},
             "effect": {"type": "string", "enum": ["never", "ask", "free"], "description": "add: never, ask him first, or fine"},
-            "about": {"type": "string", "enum": ["pings", "everything"], "description": "add: what it covers (default pings)"},
+            "about": {"type": "string", "enum": ["pings", "follow_ups", "everything"], "description": "add: what it covers (default pings)"},
             "chat": {"type": "string", "description": "add: the one chat it is about, by title or ID"},
             "person": {"type": "string", "description": "add: the one person it is about, by name or handle"},
             "description": {"type": "string", "maxLength": 300, "description": "add: what kind of thing, in his words"},
@@ -1538,7 +1538,8 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
         owner_only.extend((PROPOSE_MEMORY_EDIT_TOOL, MEMORY_CHECKUP_TOOL))
     if app.config.jobs.enabled:
         owner_only.extend((PROPOSE_JOB_TOOL, JOBS_TOOL))
-    if app.config.between_chats.pings != "off":  # a setting too: rules matter only while pings are watched
+    between = app.config.between_chats
+    if (between.pings, between.follow_ups) != ("off", "off"):  # a setting too: rules matter only while either is watched
         owner_only.append(BETWEEN_CHATS)
     if app.config.studio.event_day_max_multiplier > 1 and any(
         getattr(app.config.studio, switch) for switch in ("voice", "video_notes", "images", "special")

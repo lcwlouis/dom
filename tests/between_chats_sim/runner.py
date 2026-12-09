@@ -47,6 +47,7 @@ PERIODIC: dict[str, str] = {
     "self.app.memory_import.tick": "skip: WhatsApp and note imports",
     "self.app.memory_doctor.tick": "skip: the memory doctor works on notes in downtime",
     "self.openers.maybe": "run: in `play_periodic`; switched off by the starter config, so it asks nothing unless a scenario turns it on",
+    "self.follow_ups.tick": "run: in `play_periodic`, every round, as the bot's minute tick does",
     "self.app.assistant.tick": "skip: assistant mode is off in the cast",
     "self.app.self_work.tick": "skip: self-directed work is off in the cast",
     "log.exception": "skip: logging",
@@ -121,6 +122,8 @@ async def play_periodic(world: World) -> None:
     dispatch = world.app.dispatch
     await dispatch.tick()
     await _settle(world)
+    await dispatch.follow_ups.tick(dispatch.now())
+    await _settle(world)
     await dispatch.openers.maybe(dispatch.now())
     await _settle(world)
 
@@ -172,11 +175,17 @@ async def _tap(world: World, event: Event, prefix: str) -> None:
 async def _play_action(world: World, event: Event) -> None:
     kind = event.action
     if kind == "edit":
-        chat, mid = world.event_ids[event.about]
+        chat, mid = world.event_ids[event.target_id or event.about]
         old = world.built[(chat, mid)]
         edited = old.model_copy(update={"text": event.text or old.text, "edit_date": int(world.clock().timestamp())})
         await handle_edited_message(world.app, edited)
         await _settle(world)
+    elif kind == "delete":
+        # Telegram tells a bot of no one else's deletes, so there is no entry point to call: the runner marks the message
+        # deleted in the store, as a delete Dom does learn of (his own unsend) is kept.
+        chat, mid = world.event_ids[event.target_id or event.about]
+        await world.app.store.record_message_delete(str(world.chat_id(chat)), [mid])
+        world.notes.append("a delete is marked in the store: Telegram tells bots of no deletes")
     elif kind in ("join", "leave"):
         members = world.bot.members.setdefault(world.chat_id(event.chat), set())
         uid = world.cast.people[event.person].telegram_id
@@ -239,7 +248,7 @@ def scripted_answerer(scenario: Scenario, cast: Cast, faults: Faults | None = No
 async def run_scenario(
     scenario: Scenario, cast: Cast, *, workdir: Path, mode: str = "scripted", repeat: int = 0,
     answerer: Callable[[World], Answerer] | None = None, faults: Faults | None = None, routes: Routes | None = None,
-    pings: str | None = None,
+    shadow: bool = False,
 ) -> RunRecord:
     """Build Dom for the scenario, play it and tear him down. `answerer` makes the model's answers from the built world
     (the scripted model by default); `faults` change the scripted Dom on purpose."""
@@ -249,7 +258,7 @@ async def run_scenario(
     async def late(call: ModelCall, request: httpx.Request):
         return await chosen[0](call, request)
 
-    world = await build_world(scenario, cast, workdir=workdir, answerer=late, routes=routes, pings=pings)
+    world = await build_world(scenario, cast, workdir=workdir, answerer=late, routes=routes, shadow=shadow)
     chosen.append((answerer or scripted_answerer(scenario, cast, faults))(world))
     try:
         return await play(world, mode, repeat)

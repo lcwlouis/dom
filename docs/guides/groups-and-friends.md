@@ -61,6 +61,12 @@ card; **Things like this** makes every answer wait for it, until you remove the 
 with **Remove**, and each chat has a switch, **Things said here may be passed on**: off, that chat's pings always come
 as the fixed line and are never put in Dom's words.
 
+**Follow-ups** (in the same settings) let Dom check back on something someone told him, like a friend would: "how did
+the half-marathon go?". For now they run in **Shadow** only: Dom notes what he would check back on and when, and
+**Today → Between chats** shows it; he sends nothing. He checks back only in the chat where it was said, never on
+something sensitive said in a group, and never more than 4 started messages a day outside your DM. "Stop checking in
+on Sam" in your DM makes a rule, like the ones for pings.
+
 ## Relays
 
 Send `/relay <chat> <text>` in your DM using the approved group's exact title. With `cross_chat_auto_send` on and
