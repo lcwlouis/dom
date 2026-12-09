@@ -322,7 +322,8 @@ async def _govern(
 ) -> str:
     """The approval path every Google change takes: the policy, a card the owner can see in full, and a guard that
     rechecks the switch and the connection immediately before it runs. `always_ask`: a change other people see (an event with
-    guests not all allowed) gets the card even under Allow. `invitees`: the guests it emails, whom its card can allow."""
+    guests not all allowed) gets the card even under Allow. `invitees`: the guests its card can allow; none for a reply that read outside content, whose card
+    offers only Allow once and Reject."""
     ticket = await g.ticket(switch)
 
     async def run(background: bool) -> str:
@@ -622,7 +623,7 @@ async def _add_event(g: GoogleIntegration, args: dict, zone: ZoneInfo, calendar:
 
     return await _govern(
         g, "calendar_add", "calendar_write", Card(lines, f"{len(attendees)} attendees"), perform, tag=calendar["id"],
-        always_ask=await _guests_ask(g, attendees, outside), invitees=attendees,
+        always_ask=await _guests_ask(g, attendees, outside), invitees=() if outside else attendees,
     )
 
 
@@ -673,7 +674,7 @@ async def _move_event(
 
     return await _govern(
         g, "calendar_move", "calendar_write", Card(lines, f"{item['attendee_count']} attendees"), perform, tag=calendar["id"],
-        always_ask=await _guests_ask(g, item["attendees"], outside), invitees=item["attendees"],
+        always_ask=await _guests_ask(g, item["attendees"], outside), invitees=() if outside else item["attendees"],
     )
 
 
@@ -702,7 +703,7 @@ async def _delete_event(
 
     return await _govern(
         g, "calendar_delete", "calendar_write", Card(lines, f"{item['attendee_count']} attendees"), perform, tag=calendar["id"],
-        always_ask=await _guests_ask(g, item["attendees"], outside), invitees=item["attendees"],
+        always_ask=await _guests_ask(g, item["attendees"], outside), invitees=() if outside else item["attendees"],
     )
 
 

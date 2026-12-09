@@ -12,7 +12,9 @@ Keep private material in its intended scope and review approval cards before let
 An **allowance** is a lasting yes for one recipient, plugin or site, never a whole kind of action. Only you make
 one, from a card. A reply that read something from outside still gets the card. Settings → Access lists every
 allowance under Permissions, with when and how it was made, and **Remove** ends it at the next check. Deleting a
-stored secret removes its allowances, and disconnecting Google removes the invite ones.
+stored secret removes its allowances. Disconnecting Google removes the invite ones, and so does Google access running
+out (when Dom says it needs you to reconnect). A card from a reply that read something from outside offers only Allow
+once and Reject, never an allowance.
 
 ## Sandboxes
 

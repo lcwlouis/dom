@@ -251,6 +251,15 @@ def card_fits(lines: Sequence[str]) -> bool:
     return len(lines) <= CARD_LINES and all(len(" ".join(line.split())) <= CARD_LINE_LIMIT for line in lines)
 
 
+def _allowable_invite(address: str) -> bool:
+    """Whether an invite allowance could be made for this address: a card offers "Always allow invites" only then."""
+    try:
+        allowances.normalise("calendar_invite", "", address)
+    except ValueError:
+        return False
+    return True
+
+
 class DesktopPermissions:
     """R4 permission engine + R5 saved-login manager + E100 owner-DM approval cards."""
 
@@ -514,7 +523,7 @@ class DesktopPermissions:
             self._dashboard_only.add(request_id)
         if not offer_session:
             self._no_session.add(request_id)
-        if invitees and action in INVITE_ACTIONS:
+        if invitees and action in INVITE_ACTIONS and all(map(_allowable_invite, invitees)):
             self._invitees[request_id] = tuple(invitees)
         return _Request(request_id, token, future)
 
@@ -830,7 +839,7 @@ class DesktopPermissions:
         if outcome == "allowed_always" and not failed:
             await self.app.store.set_desktop_action_policy(action, "allow", self._now())
         if chosen and invitees and not failed:
-            await self._allow_invites(invitees)
+            await self._allow_invites(invitees, guard)
         await store.record_owner_event(f"{label} approved. " + desktop_tools.untrusted(result, limit=600))
         if failed:
             try:
@@ -838,7 +847,13 @@ class DesktopPermissions:
             except Exception:
                 log.warning("could not tell the owner that %s failed", action)
 
-    async def _allow_invites(self, invitees: Sequence[str]) -> None:
+    async def _allow_invites(self, invitees: Sequence[str], guard: Callable[[], Awaitable[str | None]]) -> None:
+        """Write the card's invite allowances once its change has run. Disconnecting Google clears them, so the guard is
+        checked again first: a disconnect while the change ran writes nothing."""
+        if (problem := await guard()) is not None:
+            await self.app.store.record_owner_event(f"Invites were not allowed: {problem.removeprefix('error: ')}"[:400])
+            return
+
         def write(conn) -> None:
             for address in invitees:
                 allowances.add(conn, "calendar_invite", "", address, via="card")
@@ -848,7 +863,9 @@ class DesktopPermissions:
         except ValueError:
             log.warning("could not allow invites: an address was malformed")
             return
-        await self.app.store.record_owner_event("Allowed invites from now on to: " + ", ".join(a.lower() for a in invitees))
+        await self.app.store.record_owner_event(
+            "Allowed invites from now on to: " + desktop_tools.untrusted(", ".join(a.lower() for a in invitees), limit=600)
+        )
 
     @staticmethod
     async def _declined(declined: Callable[[], Awaitable[None]] | None, action: str) -> None:

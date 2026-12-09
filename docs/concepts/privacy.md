@@ -779,9 +779,10 @@ Optional, owner-only, and off until the owner connects Google and turns a switch
   `private/NOTES.md`) and the nightly reflection keeps the owner DM in its private journal, so what Dom says about mail
   or events in the owner DM cannot reach notes that groups or friends read. The tool instructions also prohibit copying mail into notes or other chats.
 - **Drafts and events.** Adding, moving or deleting an event and saving a draft each need an approval card unless the
-  owner chose Allow always for that kind. An event with guests asks whatever that setting says, because Google
-  emails the guests, unless you allowed invites to every guest's address from an earlier card. Those allowances are
-  listed under Settings → Access, and a reply that read outside content still asks. Dom has no way to send mail.
+  owner chose Allow always for that kind. An event with guests asks whatever that setting says, because the change
+  shows on the guests' calendars (Dom tells Google not to email them about it), unless you allowed invites to every
+  guest's address from an earlier card. Those allowances are listed under Settings → Access, and a reply that read
+  outside content still asks. Dom has no way to send mail.
 - **Drive sees only what Dom made or was handed.** Dom's connection holds `drive.file` and nothing wider (never `drive`,
   `documents` or `spreadsheets`), so Google shares only files created in the **Dom** folder and files you select with Google Picker. Creating a file, adding to a Doc, adding rows to a Sheet and replacing cells
   each need an approval card that shows the file's name and the exact change, unless the owner chose Allow always for that

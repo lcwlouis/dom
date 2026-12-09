@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import pytest
 
-from dom import allowances
+from dom import allowances, google_tools
 from dom.desktop.permissions import ACTION_META
+from dom.desktop.tools import untrusted
 from dom.google_tools import _calendar
 from test_google import HEADERS, OWNER, event, owner_ctx, pending, ready, settle, setup, tap  # noqa: F401  (setup is a fixture)
 
@@ -174,3 +175,61 @@ async def test_the_invites_decision_needs_guests_on_the_card(setup):
 def test_the_access_page_says_allowed_guests_follow_the_policy(kind):
     text = ACTION_META[kind]["description"]
     assert "An event with guests asks unless you allowed invites to every guest's address." in text
+
+
+@pytest.mark.parametrize("action", ["add", "move", "delete"])
+async def test_a_tainted_card_offers_no_invites_allowance(setup, action):
+    """A reply that read outside content may have been steered to its guests: its card allows once or rejects, never
+    "Always allow invites"."""
+    app, fake, _ = await ready(setup, "calendar_write")
+    fake.events = [event("duo", "Duo", "2099-03-05T10:00:00+00:00", "2099-03-05T11:00:00+00:00", ["pat@example.org"])]
+    tainted = owner_ctx(app)
+    tainted.mark_untrusted()
+    args = {
+        "add": add_args("Lunch", "pat@example.org"),
+        "move": {"action": "move", "event_id": "duo", "start": "2099-03-06T14:00"},
+        "delete": {"action": "delete", "event_id": "duo"},
+    }[action]
+    await _calendar(args, tainted)
+    row = await pending(app)
+    assert row["invitees"] == []
+    assert not any(":invites:" in data for _, data in card_buttons(app))
+    ok, _ = await app.desktop_permissions.decide(row["id"], "invites", via="dashboard")
+    assert not ok and await app.desktop_permissions.pending_requests()
+    await tap(app, "reject")
+    assert await app.store.pac_read(allowances.list_all) == []
+
+
+async def test_invites_are_not_allowed_when_google_disconnected_while_it_ran(setup, monkeypatch):
+    """Disconnecting clears invite allowances; one written after the disconnect would outlive it."""
+    app, fake, _ = await ready(setup, "calendar_write")
+    original = google_tools.insert_event
+
+    async def insert_then_disconnect(g, *args, **kwargs):
+        problem = await original(g, *args, **kwargs)
+        await g.disconnect()
+        return problem
+
+    monkeypatch.setattr(google_tools, "insert_event", insert_then_disconnect)
+    await _calendar(add_args("Lunch", "pat@example.org"), owner_ctx(app))
+    await pending(app)
+    await tap(app, "invites")
+    assert len(fake.sent("POST", "/events")) == 1  # it ran
+    assert await app.store.pac_read(allowances.list_all) == []
+
+
+async def test_the_allowed_addresses_are_fenced_in_the_owner_history(setup):
+    app, fake, _ = await ready(setup, "calendar_write")
+    await _calendar(add_args("Lunch", "pat@example.org"), owner_ctx(app))
+    await pending(app)
+    await tap(app, "invites")
+    notes = [row[0] for row in app.store._conn.execute("SELECT text FROM messages WHERE chat_id = ? AND role = 'event'", (str(OWNER),))]
+    record = next(text for text in notes if "Allowed invites" in text)
+    assert untrusted("pat@example.org") in record
+
+
+async def test_a_card_with_an_address_that_cannot_be_allowed_offers_no_invites_allowance(setup):
+    app, fake, _ = await ready(setup, "calendar_write")
+    await _calendar(add_args("Lunch", "pat@example.org", "sam@Kelvin.example.org"), owner_ctx(app))
+    row = await pending(app)
+    assert row["invitees"] == [] and not any(":invites:" in data for _, data in card_buttons(app))
