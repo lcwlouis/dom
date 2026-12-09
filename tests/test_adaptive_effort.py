@@ -378,11 +378,11 @@ async def test_outside_a_turn_auto_sends_no_effort_and_fixed_levels_are_kept():
 
 
 def _refusing(field_word, sent, status=400):
-    """A server that refuses the first request naming a reasoning field, with an error naming `field_word`."""
+    """A server that refuses every request carrying a reasoning field, with an error naming `field_word`."""
     def handler(request):
         body = json.loads(request.content)
         sent.append(body)
-        if len(sent) == 1:
+        if "reasoning" in body or "thinking" in body:
             return httpx.Response(status, json={"error": {"message": f"Unsupported value for {field_word}: none"}})
         return httpx.Response(200, json=OK)
     return handler
@@ -399,9 +399,38 @@ async def test_a_refused_effort_at_auto_is_retried_once_without_it(word, caplog)
             with caplog.at_level("WARNING", logger="dom.llm"):
                 assert (await client.complete([], []))["content"] == "hi"
                 sent.clear()
-                await client.complete([], [])  # a later call refused the same way is retried without a second log line
-    assert "reasoning" not in sent[-1]
+                await client.complete([], [])  # a later call sends no effort, so it is not refused or logged again
+    assert len(sent) == 1 and "reasoning" not in sent[-1]
     assert len([record for record in caplog.records if "refused" in record.getMessage()]) == 1
+
+
+async def test_a_refused_effort_is_remembered_and_not_sent_again():
+    sent = []
+    entry = listed("x/thinker", efforts=("none", "low", "high"))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_refusing("reasoning.effort", sent))) as http:
+        with turn_effort(effort.settle(_verdict("off"), group=False)):
+            await _chat(http, OPENROUTER, "x/thinker", entry).complete([], [])
+            assert ["reasoning" in body for body in sent] == [True, False]
+            sent.clear()
+            # a later call, even through a rebuilt client (a settings save), sends no effort and makes one request
+            assert (await _chat(http, OPENROUTER, "x/thinker", entry).complete([], []))["content"] == "hi"
+    assert len(sent) == 1 and "reasoning" not in sent[0]
+
+
+async def test_a_refusal_is_remembered_only_for_its_model_and_value():
+    sent = []
+    entry = listed("x/thinker", efforts=("none", "low", "high"))
+    other = listed("x/other", efforts=("none", "low", "high"))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_refusing("reasoning.effort", sent))) as http:
+        with turn_effort(effort.settle(_verdict("off"), group=False)):
+            await _chat(http, OPENROUTER, "x/thinker", entry).complete([], [])
+            sent.clear()
+            await _chat(http, OPENROUTER, "x/other", other).complete([], [])  # another model is still tried
+            assert ["reasoning" in body for body in sent] == [True, False]
+            sent.clear()
+        with turn_effort(effort.settle(_verdict("deep"), group=False)):
+            await _chat(http, OPENROUTER, "x/thinker", entry).complete([], [])  # another value is still tried
+    assert ["reasoning" in body for body in sent] == [True, False]
 
 
 async def test_a_refused_fixed_effort_or_an_unrelated_400_is_not_retried():

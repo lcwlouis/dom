@@ -60,6 +60,11 @@ def current_effort() -> TurnEffort | None:
     return _turn_effort.get()
 
 
+# Mapped efforts a provider refused at auto, as (provider address, model, effort): later calls send none instead of
+# being refused and retried each time. Kept in memory only, so a restart tries each one once more.
+REFUSED_EFFORTS: set[tuple[str, str, str]] = set()
+
+
 def _effort_refused(response: httpx.Response) -> bool:
     """A 400 whose error names the effort, thinking or reasoning field."""
     if response.status_code != 400:
@@ -205,7 +210,6 @@ class ChatClient:
         # The model's cached list entry or measured levels, which an auto effort is mapped through; set by the
         # dispatcher before a turn (dom.model_lists.lookup). None: nothing is known, so auto sends no effort.
         self.listed: ListedModel | None = None
-        self._refused_efforts: set[str] = set()  # mapped efforts this model refused, logged once each
         url = httpx.URL(endpoint.base_url)
         self.host = url.host
         self.address = provider_address(url)
@@ -249,15 +253,18 @@ class ChatClient:
             if turn is not None and turn.source != "unknown_model":
                 level = turn.level
                 effort = self.adapter.turn_effort(level, self.listed, self.endpoint.model)
+        refusal = (self.address, self.endpoint.model, effort)
+        if level is not None and effort is not None and refusal in REFUSED_EFFORTS:
+            effort = None  # refused before: send without it rather than be refused and retried on every call
         try:
             return await self._send(messages, wire, tools, fallback, once, max_tokens, timeout, level, effort)
         except httpx.HTTPStatusError as exc:
             if level is None or effort is None or isinstance(exc, ProviderBudgetError) or not _effort_refused(exc.response):
                 raise
         # A mapped level the provider refused (adaptive effort §5): the same model once more without the field, before
-        # any fallback. Logged once per model, since every later turn at that level would be refused the same way.
-        if effort not in self._refused_efforts:
-            self._refused_efforts.add(effort)
+        # any fallback. Remembered for the life of the process, so later calls skip the refused value without a retry.
+        if refusal not in REFUSED_EFFORTS:
+            REFUSED_EFFORTS.add(refusal)
             log.warning("model %s refused effort %r at %s; sending it without one", self.endpoint.model, effort, level)
         turn_log.step(f"effort {effort} refused")
         return await self._send(messages, wire, tools, fallback, once, max_tokens, timeout, level, None)

@@ -108,6 +108,16 @@ def desktop_browser_guarded(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_remembered_effort_refusals():
+    """A provider's refused effort is remembered for the process (dom.llm.REFUSED_EFFORTS): no refusal outlives its test."""
+    from dom import llm
+
+    llm.REFUSED_EFFORTS.clear()
+    yield
+    llm.REFUSED_EFFORTS.clear()
+
+
+@pytest.fixture(autouse=True)
 def no_real_whatsapp(monkeypatch):
     """No test may find the reader's real folder: the fixed location points nowhere."""
     from dom.whatsapp import paths
