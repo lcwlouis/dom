@@ -126,7 +126,7 @@ def judge_answering(answers):
 
     def ask(model, system, text, schema):
         schemas.append(schema)
-        count = text.count("\nReply ")
+        count = text.count("\nMessage ")
         answer = answers[next(turn) % len(answers)]
         if answer is None:
             fit = {str(n): 3 for n in range(1, count + 1)}
@@ -174,7 +174,7 @@ def fake_judge(real_fit=5):
 
     def ask(model, system, text, schema):
         calls.append((model, text))
-        count = text.count("\nReply ")
+        count = text.count("\nMessage ")
         fit = {str(n): 3 for n in range(1, count + 1)}
         fit["1"] = 4
         return json.dumps({"fit": fit, "best": "1", "out_of_place": {}})
@@ -248,7 +248,7 @@ def test_the_judge_stops_cleanly_at_its_cap(tmp_path):
         asked.append(model)
         if len(asked) > 2:
             raise SpendCapReached("cap")
-        return json.dumps({"fit": {str(n): 3 for n in range(1, text.count("\nReply ") + 1)}, "best": "1"})
+        return json.dumps({"fit": {str(n): 3 for n in range(1, text.count("\nMessage ") + 1)}, "best": "1"})
 
     results = run(tmp_path, ask=ask)
     assert results["judge_stopped"] == "the spend cap" and results["judge"]["pairs"] <= 2
@@ -287,3 +287,9 @@ def test_a_round_with_dom_s_interests_measures_running_jokes_and_interest_mentio
         assert code[arm]["recycled_rate"] == 1
     plain = run(tmp_path / "again")["groups"]["g1"]["code"]
     assert "interest_rate" not in plain["A"] and plain["A"]["recycled_rate"] is not None
+
+
+def test_the_judge_is_not_told_who_wrote_the_candidates():
+    # a real member's next line is often not an answer to the newest message: labelled as Dom's reply, it scored low
+    prompt = replay.judge_prompt("p1: dinner fri?", ["im in", "lol"])
+    assert "from Dom" not in prompt and "need not answer" in prompt

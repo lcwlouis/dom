@@ -339,17 +339,17 @@ def excerpt(rows: Sequence[Row], i: int) -> str:
 
 
 JUDGE_SYSTEM = (
-    "You judge how well a chat reply fits a group chat's own style: length, tone, emoji, slang and energy. The group's "
+    "You judge how well a chat message fits a group chat's own style: length, tone, emoji, slang and energy. The group's "
     "senders are shown as p1, p2...; Dom is a member. Answer with JSON only."
 )
 
 
 def judge_prompt(chat: str, candidates: Sequence[str]) -> str:
-    listed = "\n\n".join(f"Reply {n}:\n{mask(text)}" for n, text in enumerate(candidates, start=1))
+    listed = "\n\n".join(f"Message {n}:\n{mask(text)}" for n, text in enumerate(candidates, start=1))
     return (
-        f"The group's last messages:\n{chat}\n\nCandidate replies to the newest message, from Dom:\n\n{listed}\n\n"
-        "For each reply, give a fit score from 1 (out of place here) to 5 (reads like this group), and say whether it is "
-        "out of place (too long, too formal, too eager, wrong emoji or slang). Then name the reply that belongs best.\n"
+        f"The group's last messages:\n{chat}\n\nPossible next messages in this chat, each from one of its members (it need not answer the newest message):\n\n{listed}\n\n"
+        "For each message, give a fit score from 1 (out of place here) to 5 (reads like this group), and say whether it is "
+        "out of place (too long, too formal, too eager, wrong emoji or slang). Then name the message that belongs best.\n"
         'JSON: {"fit": {"1": n, "2": n, ...}, "out_of_place": {"1": true|false, ...}, "best": "1"}'
     )
 
