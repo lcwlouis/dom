@@ -4,7 +4,8 @@ Try the [units example](examples/units/) to see a Telegram command, a tool and a
 You need Dom running on Linux with Bubblewrap and unprivileged user namespaces, or, on a host without
 Bubblewrap such as a Mac, Docker. A plugin that uses the network runs in a Docker container on every host, the Pi
 included: it also needs Docker, the plugin network and its firewall (`dom desktop-setup`; [Docker Desktop on a
-Mac](../guides/desktop.md#docker-desktop-on-a-mac)) and a `[desktop] lan_probes` target that answers.
+Mac](../guides/desktop.md#docker-desktop-on-a-mac)) and a `[desktop] lan_probes` target that answers. On the Pi,
+pull the plugin image yourself first: [Network plugins on the Pi](../guides/desktop.md#network-plugins-on-the-pi).
 Use `dom doctor <home>` to see which plugin runner Dom uses and to verify the sandbox before installing a plugin.
 
 1. From your Dom checkout, copy the example into the home you use to run Dom. If your home is elsewhere,

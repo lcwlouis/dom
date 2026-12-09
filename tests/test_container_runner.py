@@ -82,7 +82,7 @@ def refused(profile, name):
 def bubblewrap_refuses():
     """The names of the calls Bubblewrap's filter refuses, from the comments on its syscall numbers."""
     source = inspect.getsource(plugin_runner)
-    block = source[source.index("_NO_PROCESSES = ("):source.index("_SERVER_SOCKETS = (")]
+    block = source[source.index("_NO_PROCESSES = ("):source.index("def _seccomp(")]
     names = re.findall(r"\),  # (\w+)", block)
     assert len(names) == len(plugin_runner._NO_PROCESSES) + len(plugin_runner._HARDENED)
     return [*names, "bind", "listen", "accept", "accept4"]
@@ -210,11 +210,13 @@ def test_the_plugin_network_proof_lasts_a_while_and_a_failure_is_retried_sooner(
     clock = [1000.0]
     monkeypatch.setattr(container_runner, "monotonic", lambda: clock[0])
     proving = runner(tmp_path)
+    monkeypatch.setattr(proving, "_network_id", lambda: "net")
     answers = iter([None, "the plugin network can reach 192.0.2.80:80", None])
     proofs = []
 
     def prove():
         proofs.append(clock[0])
+        proving._proved = "net"
         return next(answers)
 
     monkeypatch.setattr(proving, "_prove_network", prove)
@@ -239,3 +241,161 @@ def test_a_network_call_is_refused_while_the_plugin_network_is_unproven(tmp_path
     started = []
     monkeypatch.setattr(refusing, "_container", lambda *args, **kwargs: started.append(args[2]) or "ok")
     assert refusing._execute_locked(snapshot, b"{}\n", False) == "ok" and started == [False]  # a trial runs offline
+
+
+# ---- no automatic image pulls on a Bubblewrap host; never a pull under the probe lock -----------------------------------
+
+class NoImage:
+    """subprocess.run for a host whose Docker answers but lacks the plugin image. A `docker pull` fails the test,
+    unless `pulls` is given: then each pull waits for `release` and is recorded."""
+
+    def __init__(self, pulls=None, release=None):
+        self.calls, self.pulls, self.release, self.present = [], pulls, release, False
+
+    def __call__(self, argv, **kwargs):
+        self.calls.append(list(argv))
+        if "pull" in argv:
+            if self.pulls is None:
+                pytest.fail(f"pulled an image: {argv}")
+            self.pulls.append(argv)
+            self.release.wait(5)
+            self.present = True
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+        missing = argv[1:3] == ["image", "inspect"] and not self.present
+        return subprocess.CompletedProcess(argv, 1 if missing else 0, b"24.0\n", b"")
+
+
+@pytest.fixture
+def pi(tmp_path, monkeypatch):
+    """A Bubblewrap host (the Pi) with Docker, whose subprocess.run is trapped: no image, and no pull allowed."""
+    trap = NoImage()
+    monkeypatch.setattr(subprocess, "run", trap)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("started a container"))
+    monkeypatch.setattr(container_runner.shutil, "which", lambda name: "/usr/bin/docker")
+    monkeypatch.setattr(PluginRunner, "unavailable", lambda self: None)
+    monkeypatch.setattr(PluginRunner, "_probe", lambda self: "")  # Bubblewrap's own offline probe passes
+    monkeypatch.setattr(container_runner.os, "access", lambda path, mode: True)
+    plugin_runner._PROBES.clear()
+    yield trap
+    plugin_runner._PROBES.clear()
+
+
+MISSING = f"plugin image not present: run `docker pull {IMAGE}`"
+
+
+def test_a_bubblewrap_host_never_pulls_the_plugin_image_on_a_plugin_call(tmp_path, pi):
+    picked = choose(tmp_path, None, DesktopConfig())
+    assert type(picked) is PluginRunner
+    with pytest.raises(PluginsUnavailable) as raised:
+        picked.run_request(tmp_path, {"tool": "length", "args": {}}, Manifest.parse(NETWORK), approved_hash="x")
+    assert MISSING in str(raised.value)
+    assert not any("pull" in call for call in pi.calls)
+    assert picked.self_test()  # offline plugins still work
+
+
+def test_a_pruned_image_on_a_bubblewrap_host_names_the_pull_command(tmp_path, pi):
+    online = choose(tmp_path, None, DesktopConfig()).online
+    plugin_runner._PROBES[online._probe_key()] = (True, "", 0.0)
+    with pytest.raises(PluginsUnavailable, match=re.escape(f"run `docker pull {IMAGE}`")):
+        online._image_lost()
+    assert online._probe_key() not in plugin_runner._PROBES
+
+
+def test_a_mac_fetches_the_image_in_the_background_without_holding_the_probe_lock(tmp_path, monkeypatch):
+    import threading
+    release, pulls = threading.Event(), []
+    docker = NoImage(pulls, release)
+    monkeypatch.setattr(container_runner.shutil, "which", lambda name: "/usr/bin/docker")
+    mac = runner(tmp_path, run=docker)
+    monkeypatch.setattr(mac, "_run_probe", lambda network, **args: {"problems": []})
+    plugin_runner._PROBES.clear()
+    try:
+        assert not mac.self_test() and "fetching the plugin image" in mac.last_failure
+        assert not mac.self_test()  # cached: no second pull
+        for _ in range(100):
+            if pulls:
+                break
+            release.wait(0.01)
+        assert len(pulls) == 1 and not plugin_runner._PROBE_LOCK.locked()  # the pull waits; the lock is free
+        release.set()
+        container_runner._PULLING.acquire(timeout=5)  # the pull is over
+        container_runner._PULLING.release()
+        assert mac.self_test()  # tested again at once, with the image there
+        assert len(pulls) == 1
+    finally:
+        release.set()
+        plugin_runner._PROBES.clear()
+
+
+# ---- a stronger, fresher proof of the plugin network --------------------------------------------------------------------
+
+def test_every_container_has_ipv6_switched_off(tmp_path):
+    for network in (False, True):
+        argv = runner(tmp_path).argv("n", tmp_path, tmp_path, tmp_path, Manifest.parse(NETWORK), network)
+        assert options(argv, "--sysctl") == ["net.ipv6.conf.all.disable_ipv6=1"]
+
+
+def probe_namespace():
+    """The probe's own functions, loaded here with a stand-in for _dom."""
+    import sys
+    import types
+    fake = types.ModuleType("_dom")
+    fake.tool = lambda function: function
+    fake.run = lambda: None
+    sys.modules["_dom"] = fake
+    try:
+        space = {}
+        exec(container_runner._PROBE_MAIN, space)
+        return space
+    finally:
+        del sys.modules["_dom"]
+
+
+LOOPBACK_INET6 = "00000000000000000000000000000001 01 80 10 80       lo\n"
+ZERO = "0" * 32
+LOOPBACK_ROUTE = " ".join([ZERO[:-1] + "1", "80", ZERO, "00", ZERO, "0" * 8, "0" * 7 + "2", "0" * 8, "802" + "00001",
+                           "      lo\n"])
+
+
+def test_the_probe_finds_an_ipv6_address_or_route_out():
+    out = probe_namespace()["ipv6_out"]
+    assert out("", "") == [] and out(LOOPBACK_INET6, LOOPBACK_ROUTE) == []
+    assert out(LOOPBACK_INET6 + "20010db8000000000000000000000002 2a 40 00 00     eth0\n", LOOPBACK_ROUTE) == [
+        "an IPv6 address on eth0"]
+    route = LOOPBACK_ROUTE.replace("       lo", "     eth0")
+    assert out(LOOPBACK_INET6, route) == ["an IPv6 route out through eth0"]
+    # Both the offline and the online probe use it.
+    assert container_runner._PROBE_MAIN.count("problems += ipv6_out(") == 1
+    assert "if_inet6" in container_runner._PROBE_MAIN and "ipv6_route" in container_runner._PROBE_MAIN
+
+
+def test_the_cloud_metadata_address_is_always_probed_and_must_not_answer():
+    from dom.desktop import network
+    assert network.METADATA == ".".join(["169", "254"] * 2) + ":80" and network.METADATA in network.SAMPLED
+    lan = ["192.0.2.1:443"]
+    results = {"203.0.113.1:443": "open", "192.0.2.1:443": "timeout",
+               **{target: "timeout" for target in network.SAMPLED}}
+    assert network.judge(results, "203.0.113.1:443", lan, [], set(lan)) is None
+    for answer in ("open", "refused"):
+        assert network.METADATA in network.judge({**results, network.METADATA: answer}, "203.0.113.1:443", lan, [],
+                                                     set(lan))
+
+
+def test_a_proof_lasts_a_minute_and_a_new_plugin_network_is_proved_again(tmp_path, monkeypatch):
+    assert container_runner.ONLINE_SECONDS == 60
+    clock, ids, proofs = [1000.0], ["net-a"], []
+    monkeypatch.setattr(container_runner, "monotonic", lambda: clock[0])
+    proving = runner(tmp_path)
+    monkeypatch.setattr(proving, "_network_id", lambda: ids[0])
+
+    def prove():
+        proofs.append(clock[0])
+        proving._proved = ids[0]
+        return None
+
+    monkeypatch.setattr(proving, "_prove_network", prove)
+    assert proving.network_ready() is None and len(proofs) == 1
+    clock[0] += 10
+    assert proving.network_ready() is None and len(proofs) == 1
+    ids[0] = "net-b"  # the bridge was removed and made again within the minute: its firewall is unproven
+    assert proving.network_ready() is None and len(proofs) == 2

@@ -37,8 +37,8 @@ _PROCESS = Lock()
 _PROBE_LOCK = Lock()
 # Bubblewrap could only share this host's network, which reaches the LAN, so it never runs a plugin online: a network
 # plugin's online call goes to the container runner (internet, no LAN), or nowhere (stage 5 safety spec §4.6).
-NO_PLUGIN_NETWORK = ("network plugins need Docker and Dom's plugin network here (run dom desktop-setup); they never get "
-                     "this host's own network")
+NO_PLUGIN_NETWORK = ("network plugins need Docker here, to run each call in a container on Dom's plugin network; they "
+                     "never get this host's own network")
 FAILURE_RETRY_SECONDS = 300  # a failed self-test is retried after this long; success is kept
 _PROBES: dict[tuple, tuple[bool, str, float]] = {}  # ok, failure reason, when checked
 _PROBE_MAIN = """\
@@ -245,19 +245,16 @@ _HARDENED = (
     (265, 304, 371),  # open_by_handle_at
     (272, 312, 378),  # kcmp
 )
-# An online plugin may connect out but never serve: bind, listen, accept, accept4.
-_SERVER_SOCKETS = ((200, 49, 282), (201, 50, 284), (202, 43, 285), (242, 288, 366))
 
 
-def _seccomp(network: bool, machine: str | None = None) -> bytes:
-    """Classic BPF for Linux seccomp_data. Permit only internet client sockets when network is approved."""
+def _seccomp(machine: str | None = None) -> bytes:
+    """Classic BPF for Linux seccomp_data: Bubblewrap is offline only, so no socket of any kind."""
     machine = machine or os.uname().machine
     if machine not in _MACHINES:
         raise PluginsUnavailable("No plugin sandbox filter for this Linux architecture.")
     column = _MACHINES.index(machine)
     denied = [
-        numbers[column] for numbers in (*_NO_PROCESSES, *_HARDENED, *(_SERVER_SOCKETS if network else ()))
-        if numbers[column] is not None
+        numbers[column] for numbers in (*_NO_PROCESSES, *_HARDENED) if numbers[column] is not None
     ]
     load, equal, bit_set, ret = 0x20, 0x15, 0x45, 0x06
     allow, kill, deny = 0x7FFF0000, 0x80000000, 0x00050000 | errno.EPERM
@@ -271,17 +268,7 @@ def _seccomp(network: bool, machine: str | None = None) -> bytes:
     ]
     for syscall in denied:
         instructions += [(equal, 0, 1, syscall), (ret, 0, 0, deny)]
-    if network:
-        # Socket domain is the low 32 bits of args[0]. Supported profiles above are little endian.
-        instructions += [
-            (equal, 0, 4, _SOCKET[column]),
-            (load, 0, 0, 16),
-            (equal, 2, 0, 2),   # AF_INET
-            (equal, 1, 0, 10),  # AF_INET6
-            (ret, 0, 0, deny),
-        ]
-    else:
-        instructions += [(equal, 0, 1, _SOCKET[column]), (ret, 0, 0, deny)]
+    instructions += [(equal, 0, 1, _SOCKET[column]), (ret, 0, 0, deny)]
     instructions.append((ret, 0, 0, allow))
     return b"".join(struct.pack("=HBBI", *instruction) for instruction in instructions)
 
@@ -336,7 +323,7 @@ class PluginRunner:
             if real == Path("/") or self.home.is_relative_to(real) or real.is_relative_to(self.home):
                 raise PluginsUnavailable("A sandbox runtime path overlaps Dom's home.")
         # bwrap 0.12 needs an explicit user namespace for --disable-userns (--unshare-all only tries one).
-        cmd = [str(self.bwrap), "--unshare-all", "--unshare-user","--unshare-cgroup", "--die-with-parent", "--new-session", "--clearenv", "--setenv", "PATH",
+        cmd = [str(self.bwrap), "--unshare-all", "--unshare-user", "--unshare-cgroup", "--die-with-parent", "--new-session", "--clearenv", "--setenv", "PATH",
                "/usr/bin:/bin"]
         for mount in mounts:
             cmd += ["--ro-bind", str(mount), str(mount)]
@@ -527,7 +514,7 @@ class PluginRunner:
             helper = folder / "_dom" / "__init__.py"
             helper.parent.mkdir()
             helper.write_bytes(files("dom.plugins").joinpath("dom_plugin.py").read_bytes())
-            sandbox_filter.write(_seccomp(False))
+            sandbox_filter.write(_seccomp())
             sandbox_filter.seek(0)
             cmd = self.arguments(folder, snapshot.manifest, filter_fd=sandbox_filter.fileno())
             process = subprocess.Popen(

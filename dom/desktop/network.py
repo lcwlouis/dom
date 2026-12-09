@@ -289,7 +289,10 @@ print(json.dumps({"results": results, "gateway": gateway}))
 # Private addresses sampled on top of the known LAN services. Nothing need listen there, so only an answer
 # (open or refused) counts against the guard; known services must time out, as the DOM-DESKTOP DROP rules make them.
 # The first address of each private, shared and link-local range: where routers and gateways usually sit.
-SAMPLED = tuple(f"{ipaddress.IPv4Network(block)[1]}:80" for block in LAN_RANGES[:5])
+# On top, always, the cloud metadata service's well-known link-local address (169.254 with host 169.254): not a sample,
+# the one address there that hands out secrets.
+METADATA = f"{ipaddress.IPv4Network(LAN_RANGES[4])[169 * 256 + 254]}:80"
+SAMPLED = (*(f"{ipaddress.IPv4Network(block)[1]}:80" for block in LAN_RANGES[:5]), METADATA)
 GUARD_PORTS = (22,)  # plus the dashboard port; the Docker host and the gateway are probed on these
 
 

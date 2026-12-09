@@ -208,8 +208,9 @@ Tools, commands and panels run the same way:
   no network; a network plugin joins the [plugin network](../guides/desktop.md#docker-desktop-on-a-mac),
   which reaches the internet but not your LAN, this computer, the desktop or
   another plugin. Dom proves that from inside a container before network
-  calls and refuses them until it holds; a proof is reused for five minutes, so
-  a call may run up to five minutes plus its own timeout after the last proof.
+  calls and refuses them until it holds; a proof is reused for a minute on the
+  same bridge, so a call may run up to a minute plus its own timeout after the
+  last proof. IPv6 is off in every plugin container.
   The container is removed after every call, and after a timeout. If Dom itself
   dies mid-call, the plugin's alarm ends the container a few seconds after its
   timeout, unless the plugin cancels the alarm; each container also carries a
@@ -217,8 +218,12 @@ Tools, commands and panels run the same way:
   containers past theirs, never one a live call may still be waiting for. Offline
   plugins on a Mac need only Docker; network plugins, on any host, also need the
   plugin network and its firewall (`dom desktop-setup`) and a `[desktop]
-  lan_probes` target that answers. Each network call starts a container, which
-  adds a second or two.
+  lan_probes` target that answers. On the Pi, Dom never pulls the plugin image:
+  pull it yourself ([Network plugins on the Pi](../guides/desktop.md#network-plugins-on-the-pi)
+  lists every step). On a Mac, Dom fetches it in the background on first use.
+  Each network call starts a container, which adds a second or two; the first
+  call after a proof has lapsed also runs the proof, a second container that
+  waits out its probe timeout (3 seconds) on top.
 - The container is a weaker wall than Bubblewrap, in ways Dom cannot close:
   the image is a full Debian with shells and tools (the plugin can't fork, so
   it can't run one alongside itself, but `execve` works, as under Bubblewrap,

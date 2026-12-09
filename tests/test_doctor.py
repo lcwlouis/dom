@@ -15,6 +15,7 @@ from dom.store.store import TARGET_VERSION, migrate_database
 
 BOT_TOKEN = "12345:test-telegram-secret"
 MODEL_KEY = "test-provider-secret"
+REAL_SELF_TEST = doctor.PluginRunner.self_test
 
 
 @pytest.fixture
@@ -225,7 +226,9 @@ def test_doctor_on_a_bubblewrap_host_names_where_network_plugins_run(home, monke
     assert main(["doctor", str(home)]) == 0
     out = capsys.readouterr().out
     assert "ok plugin runner: Bubblewrap for offline plugins; network plugins in containers" in out
-    assert "ok network plugins: The plugin network reaches the internet but not the LAN." in out
+    assert "ok network plugins: Last check from the plugin network: the public test address connects; the " \
+        "lan_probes services, this host, the bridge's gateway, sampled private addresses and the cloud metadata " \
+        "address do not answer." in out
     state["network"] = "the plugin network can reach 192.0.2.1:443"
     main(["doctor", str(home)])
     assert "warn network plugins: Off: the plugin network can reach 192.0.2.1:443. Offline plugins still work." in \
@@ -239,6 +242,34 @@ def test_doctor_on_a_bubblewrap_host_names_where_network_plugins_run(home, monke
     out = capsys.readouterr().out
     assert "ok plugin runner: Bubblewrap." in out
     assert "warn network plugins: Off: network plugins need Docker" in out and "never get this host's own network" in out
+    assert "desktop-setup" not in out.split("warn network plugins:")[1].splitlines()[0]  # no Docker: setup can't help
+
+
+def test_doctor_and_the_setup_status_never_pull_the_plugin_image_on_a_bubblewrap_host(home, monkeypatch, capsys):
+    from dom.plugins import container_runner, runner as plugin_runner
+    from test_container_runner import NoImage
+
+    trap = NoImage()  # a `docker pull` fails the test
+    monkeypatch.setattr(subprocess, "run", trap)
+    monkeypatch.setattr(doctor, "choose_runner", container_runner.choose)
+    monkeypatch.setattr(doctor.ContainerRunner, "self_test", REAL_SELF_TEST)
+    monkeypatch.setattr(container_runner.shutil, "which", lambda name: "/usr/bin/docker")
+    monkeypatch.setattr(doctor.PluginRunner, "unavailable", lambda self: None)
+    monkeypatch.setattr(container_runner.os, "access", lambda path, mode: True)
+    plugin_runner._PROBES.clear()
+    try:
+        command = f"docker pull {container_runner.IMAGE}"
+        main(["doctor", str(home)])
+        out = capsys.readouterr().out
+        assert "ok plugin runner: Bubblewrap for offline plugins" in out
+        assert f"warn network plugins: Off: plugin image not present: run `{command}`." in out
+        plugin_runner._PROBES.clear()
+        checks = doctor.collect(home, modules={"plugins"})  # what the setup status (dom.onboarding.status) runs
+        network, = [check for check in checks if check.name == "network plugins"]
+        assert network.status == "warn" and command in network.detail
+        assert not any("pull" in call for call in trap.calls)
+    finally:
+        plugin_runner._PROBES.clear()
 
 
 def test_remote_desktop_configuration_needs_isolation_confirmation(home, capsys):

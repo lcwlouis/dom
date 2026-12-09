@@ -44,6 +44,31 @@ host, a desktop container or another plugin. Both jumps sit at the top of `DOCKE
 first. The two subnets must not overlap. On a Pi set up by an older Dom, run `dom desktop-setup --yes` again to add
 the plugin bridge; until then network plugins are off and offline plugins run as before.
 
+### Network plugins on the Pi
+
+On a host with Bubblewrap (the Pi), network plugins stay off until all four of these hold. `dom doctor <home>` names
+the first one missing on its `network plugins` line.
+
+1. `[desktop] lan_probes` lists at least one LAN service that answers a TCP connect from the Pi itself, such as
+   your router's admin port: `lan_probes = ["192.0.2.1:443"]`. A device that is switched off proves nothing.
+2. The pinned plugin image is pulled on purpose. Dom never pulls it on the Pi, where a pull once crashed it; until
+   it is there, `dom doctor` says `plugin image not present: run docker pull <image>`. Run it when the Pi is
+   otherwise idle:
+
+   ```sh
+   docker pull python:3.12-slim-trixie@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
+   ```
+
+3. `sudo dom desktop-setup <home> --yes` has made the `dom-plugins` bridge and its `DOM-PLUGINS` chain.
+4. The rules survive a reboot: iptables rules do not persist on their own, so install the
+   [`dom-desktop-network.service`](#reapply-at-boot) unit. Without it, network plugins go off after a
+   reboot until setup runs again (Dom never trusts the rules: it proves them first).
+
+Before network calls Dom proves the cut from inside a container on the plugin bridge: the public test address connects,
+while every `lan_probes` service, this host and the bridge's gateway on Dom's ports, a sample of private addresses and
+the cloud metadata service's well-known link-local address do not answer, and the container has no IPv6 address or route (IPv6 is
+switched off in every plugin container). A proof holds for a minute, and only for the bridge it ran on.
+
 ## Docker Desktop on a Mac
 
 Docker Desktop runs containers in a Linux VM, and the firewall has to live in that VM: the Mac has no iptables, and
@@ -62,8 +87,8 @@ docker run -d --name dom-firewall --restart=always --privileged --net=host dom-f
 
 After a Dom upgrade that changes the rules, run `desktop-setup` again, rebuild the image and replace the container
 (`docker rm -f dom-firewall`, then the last two commands). Dom never trusts the script ran: the desktop proves the
-cut before every start, and network plugins before calls, reusing a proof for five minutes (so a call may end up to
-five minutes plus its own timeout after the last proof). Until the
+cut before every start, and network plugins before calls, reusing a proof for a minute on the same bridge (so a call
+may end up to a minute plus its own timeout after the last proof). Until the
 rules are in place, local desktop tasks and network plugins are off. On a Mac without Bubblewrap, plugins run in
 containers: offline plugins need only Docker, but with no Docker at all, no plugin runs, offline ones included.
 
