@@ -29,7 +29,7 @@ log = logging.getLogger(__name__)
 DesktopAction = Literal[
     "visit_site", "fill_login", "download", "upload", "background_work",
     "calendar_create", "calendar_add", "calendar_move", "calendar_delete", "gmail_draft", "booking_confirm", "guest_desktop",
-    "doc_create", "doc_append", "sheet_create", "sheet_append", "sheet_update",
+    "doc_create", "doc_append", "sheet_create", "sheet_append", "sheet_update", "build_night",
 ]
 PermissionPolicy = Literal["ask", "allow", "never"]
 ApprovalDecision = Literal["once", "always", "session", "reject"]
@@ -37,7 +37,7 @@ ApprovalDecision = Literal["once", "always", "session", "reject"]
 ACTIONS: tuple[DesktopAction, ...] = (
     "visit_site", "fill_login", "download", "upload", "background_work",
     "calendar_create", "calendar_add", "calendar_move", "calendar_delete", "gmail_draft", "booking_confirm", "guest_desktop",
-    "doc_create", "doc_append", "sheet_create", "sheet_append", "sheet_update",
+    "doc_create", "doc_append", "sheet_create", "sheet_append", "sheet_update", "build_night",
 )
 POLICIES: tuple[PermissionPolicy, ...] = ("ask", "allow", "never")
 SITE_SCOPED_ACTIONS: frozenset[str] = frozenset(("visit_site", "fill_login", "download", "upload"))
@@ -49,7 +49,8 @@ GOOGLE_ACTIONS: frozenset[str] = frozenset((
 # Making a new calendar, and a desktop task for a group or a friend, never offer Allow always (a chat's day pass is
 # the guest desktop's own, in dom/guest_desktop.py): no Allow
 # always, and Allow is not a policy for them. Never turns the guest desktop off.
-ASK_EVERY_TIME: frozenset[str] = frozenset(("calendar_create", "guest_desktop"))
+# A build night (one of Dom's own builds, overnight) is asked every time too: owner decision of 6 Dec.
+ASK_EVERY_TIME: frozenset[str] = frozenset(("calendar_create", "guest_desktop", "build_night"))
 # A booking card offers Allow once and Reject only: a friend's request is never approved for good from a tap. The owner can
 # still set the policy to Allow on the dashboard, which is the one way to book without a card.
 NO_ALLOW_ALWAYS: frozenset[str] = frozenset(("booking_confirm",))
@@ -78,6 +79,7 @@ DEFAULT_POLICIES: dict[DesktopAction, PermissionPolicy] = {
     "sheet_update": "ask",
     "booking_confirm": "ask",
     "guest_desktop": "ask",
+    "build_night": "ask",
 }
 
 ACTION_META: dict[DesktopAction, dict[str, str]] = {
@@ -151,6 +153,12 @@ ACTION_META: dict[DesktopAction, dict[str, str]] = {
         "description": "A group or a friend asked Dom to look something up on the web. It runs read-only on a desktop of its own with none of "
         "your logins. Allowing a chat's request gives it a day pass: more of them run without a card until midnight, unless you revoke it. "
         "Never turns it off.",
+    },
+    "build_night": {
+        "label": "Build nights",
+        "description": "A night Dom spends building one of his own small projects instead of reading. Each one is asked: the card "
+        "shows the project, its checks and the commands they run. It runs cut off from the internet and ends with a receipt "
+        "his code checked. Never turns build nights off.",
     },
 }
 

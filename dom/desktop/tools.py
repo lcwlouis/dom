@@ -125,7 +125,7 @@ OWN = (*BROWSER, "read_file", "write_file")
 GUEST = tuple(name for name in BROWSER if name not in ("save_screenshot", "look"))
 GUEST_WITH_SCREENSHOTS = (*GUEST, "save_screenshot")
 SEARCH_TEXT_LIMIT = 120
-_BLANK = ("about:blank", "chrome://newtab/", "chrome://new-tab-page/")
+BLANK = ("about:blank", "chrome://newtab/", "chrome://new-tab-page/")
 _SITE = re.compile(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]")
 _PRIVATE_SUFFIXES = (
     ".local", ".lan", ".home", ".internal", ".intranet", ".corp", ".arpa", ".localhost", ".test", ".invalid",
@@ -273,7 +273,7 @@ def on_plan(host: str | None, sites: tuple[str, ...] | None, found: Iterable[str
 
 
 def on_plan_url(url: object, sites: tuple[str, ...] | None, found: Iterable[str] = ()) -> bool:
-    return url in _BLANK or on_plan(own_host(url), sites, found)
+    return url in BLANK or on_plan(own_host(url), sites, found)
 
 
 def search_text(selector: str, text: str) -> bool:

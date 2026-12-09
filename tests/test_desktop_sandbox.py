@@ -14,7 +14,7 @@ from dom.config import Config, DesktopConfig, load_config
 from dom.desktop.client import SandboxClient, SandboxError, url_host
 from dom.desktop import network
 from dom.desktop.network import PROBE_SCRIPT as PROBE
-from dom.desktop.sandbox import WORKSPACE_PROBE, LocalSandbox, RemoteSandbox
+from dom.desktop.sandbox import WORKSPACE_PROBE, LocalSandbox, RemoteSandbox, write_probe
 from dom.desktop.tools import RESULT_LIMIT, invoke, untrusted
 from dom.desktop.worker import DesktopWorker
 from tghelpers import GROUP, OWNER
@@ -161,16 +161,25 @@ def test_local_containers_drop_every_capability_but_the_ones_the_image_needs():
     assert not added & {"NET_RAW", "MKNOD", "NET_BIND_SERVICE", "SETFCAP", "SETPCAP", "SYS_ADMIN", "NET_ADMIN"}
 
 
-async def test_self_work_and_guest_containers_get_no_projects_folder(tmp_path, monkeypatch):
+async def test_a_guest_container_gets_no_projects_folder_and_doms_own_gets_only_its_own_staging(tmp_path, monkeypatch):
+    """Dom's own container has no workspace; it gets its staging folder (own/ only, for build nights) once that folder
+    passes the write probe by itself. A guest's container never gets one."""
     monkeypatch.setattr("dom.desktop.sandbox.secrets.token_urlsafe", lambda _: "secret-key")
-    for name in ("self-work", "guest"):
+    for name, probe, mounted in (("guest", None, False), ("self-work", None, True), ("self-work", (1, b"1000\n"), False)):
         docker = FakeDocker()
+        docker.workspace_probe = probe
         async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"success": True, "data": None}))) as http:
             sandbox = LocalSandbox(local_config(tmp_path), run=docker, http=http, name=name)
             await sandbox.ensure_running()
             [started] = docker.started()
-            assert not any(str(arg).endswith(":/projects") for arg in started)
-            assert "--cap-drop" in started and not sandbox.projects_mounted
+            stage = f"{tmp_path}/home/projects/.building/{name}:/projects"
+            assert (stage in started) is mounted and sandbox.projects_mounted is mounted
+            assert not any(str(arg).endswith(":/workspace") for arg in started)  # never the owner's files
+            assert "--cap-drop" in started
+            probes = [call for call in docker.calls if "--entrypoint" in call]
+            assert [call[-1] for call in probes] == ([] if name == "guest" else [write_probe("/projects")])
+            if name == "self-work":
+                assert sorted(path.name for path in (tmp_path / "home/projects/.building/self-work").iterdir()) == ["own"]
             await sandbox.close()
 
 

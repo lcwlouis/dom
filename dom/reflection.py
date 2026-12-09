@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
-from dom import selfwork, world_change
+from dom import projects, selfwork, world_change
 from dom.agent import unfence
 from dom.desktop.receipts import LINK
 from dom.home import Home, PrivateAccessError
@@ -259,24 +259,40 @@ def _context(soul: str, notes: str, topics: list[str], messages: str, day: str =
 
 
 async def _last_reading(app: App, since: datetime) -> str:
-    """What Dom read on his own since the last run: each finished task's goal and a short takeaway from its result. The
-    result is a summary of web pages, and the public journal is public, so each is held to the checks a search query
-    gets (`SelfWork.query_refusal`) and left out when it is not cleared."""
+    """What Dom did on his own since the last run: each finished reading task's goal and a short takeaway from its
+    result, and a build night's goal, its receipt in one line of Dom's code's words and his own short account of it
+    (coding-agency design §7). A reading result is a summary of web pages and a build's account is the engine's words,
+    and the public journal is public, so each is held to the checks a search query gets (`SelfWork.query_refusal`) and
+    left out when it is not cleared."""
     finished = [
         row for row in await app.store.self_tasks("done")
         if row["result"] and row["finished_at"] and _instant(row["finished_at"]) > since
     ]
-    lines = []
+    read, built = [], []
     for row in finished[:selfwork.MAX_TASKS]:
         takeaway = " ".join(sentences(LINK.sub("[link removed]", row["result"]), limit=READING_CHARS))
+        receipt = None
+        if selfwork.is_build(row) and row.get("build_task_id"):
+            build = await app.store.get_desktop_task(app.owner_id, row["build_task_id"])
+            receipt = projects.receipt_of(build) if build is not None else None
+            if receipt is None:
+                continue  # an unchecked build says nothing about what was made
         text = f"{row['goal']}: {takeaway}"
         if reason := await app.self_work.query_refusal(text, _instant(row["announced_at"])):
             log.info("left a self-directed result out of the journal: %s", reason)
             continue
-        lines.append(f"- {escape(text)}")
-    if not lines:
-        return ""
-    return "\n".join(["<last_night_reading>", "Your own reading; unchecked web summaries.", *lines, "</last_night_reading>"])
+        if receipt is None:
+            read.append(f"- {escape(text)}")
+        else:
+            built.append(f"- {escape(row['goal'].rstrip('.!? '))}. {escape(selfwork.checks_line(receipt))} In your words: {escape(takeaway)}")
+    blocks = []
+    if read:
+        blocks.append("\n".join(["<last_night_reading>", "Your own reading; unchecked web summaries.", *read,
+                                  "</last_night_reading>"]))
+    if built:
+        blocks.append("\n".join(["<last_night_build>", "Your own build night; the checks are Dom's code, the rest your "
+                                  "own unchecked notes.", *built, "</last_night_build>"]))
+    return "\n".join(blocks)
 
 
 async def _day(app: App, home: Home, start: datetime, now: datetime) -> str:

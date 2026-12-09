@@ -7,6 +7,7 @@ and the check containers are processes here running the real check helper with t
 import asyncio
 import json
 import os
+import random
 import secrets
 import shutil
 import signal
@@ -262,7 +263,10 @@ class LocalBox:
 
 
 def free_port() -> int:
-    for port in range(4200, 5800):
+    """A free port a manifest accepts, tried in random order: other test runs on this machine (other worktrees) take
+    ports from the same range, and a fixed order would hand two of them the same port, so one's probe reads the
+    other's app."""
+    for port in random.sample(range(4200, 5800), 1600):
         with socket.socket() as probe:
             try:
                 probe.bind(("127.0.0.1", port))

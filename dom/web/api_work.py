@@ -213,7 +213,7 @@ async def _own(app, focus: int | None = None) -> dict:
             "sites": row["sites"], "minutes": row["minutes"], "steps_budget": row["steps_budget"], "steps": row["steps"],
             "announced": row["announced_local"], "starts": row["not_before_local"], "finished": row["finished_local"],
             "result": _short(row.get("result")), "error": _short(row.get("error")), "files": row["files"],
-            "announced_at": row["announced_at"], "finished_at": row.get("finished_at"),
+            "announced_at": row["announced_at"], "finished_at": row.get("finished_at"), "build": row["build"],
         } for row in state["rows"]],
         "skills": [{key: skill[key] for key in ("name", "description", "body", "hash", "retired")} for skill in (await _skills(app))["rows"]],
     }

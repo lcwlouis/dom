@@ -386,12 +386,13 @@ async def close(client: SandboxClient, build: Build) -> str | None:
 
 
 async def verify(
-    runner, build: Build, engine: str | None, *, is_secret, closed: str | None = None, plugins=None,
+    runner, build: Build, engine: str | None, *, is_secret, closed: str | None = None, plugins=None, keep=None,
 ) -> tuple[dict, tuple[SendFile, ...]]:
     """Dom's own checks, once the project is back on this machine: they make the receipt. `runner` starts the check
     containers (checks.Docker); `engine` is the outcome the engine claimed (None when it gave none); `closed` is why the
     commit in the container failed, if it did; `plugins` is the plugin runner a plugin build's trial runs in
-    (Bubblewrap, or the container runner where there is none).
+    (Bubblewrap, or the container runner where there is none); `keep`, if given, is handed the checked commit's tar once
+    every check ran (in a thread, before the tar is closed).
 
     The checks run on the commit alone, in containers Dom starts: a file the build left outside the commit (ignored,
     or put there by a filter) cannot reach them, and nothing the desktop container holds can change them. What failed
@@ -456,6 +457,8 @@ async def verify(
                 run["screenshot"] = f"build-{build.name}.png"
                 files = (SendFile(f"build-{build.name}.png", shot),)
             receipt["runs"] = run
+        if keep is not None:
+            await asyncio.to_thread(keep, archive)
     except _Stop:
         pass
     except checks.CheckError as error:
