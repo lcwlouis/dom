@@ -48,7 +48,9 @@ class Module:
             case "desktop":
                 return bool(ctx.config.desktop_hosts)
             case "plugins":
-                return doctor.bwrap_available(doctor.PluginRunner(home=ctx.home))
+                return doctor.choose_runner(
+                    ctx.home, None, ctx.config.desktop, ctx.config.web.port,
+                ).unavailable() is None
             case "t3":
                 return ctx.config.t3.enabled
             case "assistant":
