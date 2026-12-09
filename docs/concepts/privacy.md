@@ -29,6 +29,14 @@ compromised page on that matched origin (or a compromised sandbox container/shel
 during an owner task) could still capture the input, reveal it in an altered form or
 screenshot that verbatim redaction cannot match, or steal the resulting session cookies.
 
+A plugin you approved can read one of your saved secrets by name, when its `plugin.toml` declares it and you approved
+that exact version ([Saved secrets](../plugins/reference.md#saved-secrets)). Dom's own code reads the value and puts it
+in the plugin's request line only. It is never in a model request, a tool argument or the tool list, and Dom replaces
+it, raw and in its JSON-escaped, URL-encoded and base64 forms, with `[redacted]` in the plugin's result, its errors,
+its storage and Dom's log lines, so it reaches no turn log, debug trace or usage row either. Trials and checks get a
+fake value. Residual risk: the approved code holds the value while it runs, and could send it out in a form Dom does
+not recognise.
+
 General notes, habits and the public-safe journal live in `memory/`, with
 separate notes about people and chats. Owner preferences, personal notes and the
 private journal live in `private/`. Keep personal information out of `SOUL.md`

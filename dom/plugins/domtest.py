@@ -15,6 +15,9 @@ A network plugin is tested offline: `web` maps each URL it may open to a page sa
 dropped) or to text, and urllib.request.urlopen in the plugin's process serves only those, through unittest.mock;
 any other URL raises urllib.error.URLError.
 
+A plugin whose plugin.toml declares secrets gets TRIAL_SECRET for each name from `_dom.secret(name)`, as Dom's trials
+do: tests never see a real key.
+
 A plugin that reports an error raises domtest.PluginError with its message, and so does an answer Dom's sandbox would
 refuse (over 16 KB, not one JSON line of the right shape, storage that is not JSON within 64 KB). Standard library only.
 """
@@ -31,6 +34,7 @@ MAX_OUTPUT = 16 * 1024  # as Dom's sandbox: dom.plugins.runner
 MAX_STORAGE = 64 * 1024
 MAX_STORAGE_DEPTH = 100
 _NO_STORAGE = object()
+TRIAL_SECRET = "not-a-real-secret-dom-trial"  # as dom.plugins.secrets.TRIAL_SECRET
 _BOOT = ("import runpy, sys; sys.path.insert(0, {lib!r}); sys.path.append({folder!r}); {web}"
          "runpy.run_path({main!r}, run_name='__main__')")
 _WEB = """
@@ -138,8 +142,21 @@ def _run(boot, request, folder):
                           capture_output=True, timeout=SECONDS, cwd=folder, env={"PATH": "/usr/bin:/bin"})
 
 
+def _secrets(folder):
+    """The fake value for each saved secret plugin.toml declares, as a trial hands them."""
+    try:
+        import tomllib
+        with open(os.path.join(folder, "plugin.toml"), "rb") as file:
+            names = tomllib.load(file).get("secrets", [])
+    except (ImportError, OSError, ValueError):
+        return {}
+    return {name: TRIAL_SECRET for name in names if isinstance(name, str)} if isinstance(names, list) else {}
+
+
 def _exchange(request, folder, structured, storage, web=None):
     folder = os.path.abspath(folder)
+    if secrets := _secrets(folder):
+        request = {**request, "secrets": secrets}
     main = os.path.join(folder, "main.py")
     if not web:
         done = _run(_BOOT.format(lib=LIB, folder=folder, web="", main=main), request, folder)

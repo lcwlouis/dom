@@ -107,6 +107,25 @@ def remove_for_secret(conn: sqlite3.Connection, name: str) -> int:
     ).rowcount
 
 
+def grant_plugin(conn: sqlite3.Connection, plugin: str, names: tuple[str, ...] | list[str], *,
+                 now: datetime | None = None) -> None:
+    """Approving a plugin version: an allowance for each saved secret it declares, and none left for one it no longer
+    declares. One the owner removed comes back only with this new approval, which names it on its card."""
+    kept = [name.strip() for name in names]
+    marks = ", ".join("?" for _ in kept)
+    conn.execute(
+        "DELETE FROM allowances WHERE kind = 'plugin_secret' AND target = ?" + (f" AND subject NOT IN ({marks})" if kept else ""),
+        (plugin, *kept),
+    )
+    for name in kept:
+        add(conn, "plugin_secret", name, plugin, via="approval", now=now)
+
+
+def remove_for_plugin(conn: sqlite3.Connection, plugin: str) -> int:
+    """A deleted plugin takes its secret allowances with it."""
+    return conn.execute("DELETE FROM allowances WHERE kind = 'plugin_secret' AND target = ?", (plugin,)).rowcount
+
+
 def remove_kind(conn: sqlite3.Connection, kind: str) -> int:
     """Disconnecting Google removes every invite allowance."""
     if kind not in KINDS:

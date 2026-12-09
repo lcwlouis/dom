@@ -11,6 +11,7 @@ from dom.desktop.tools import untrusted
 from dom import guard, projects
 from dom.guard import check_local_private_text, check_url_private_text
 from dom.models import Scope
+from dom.plugins import secrets as plugin_secrets
 from dom.plugins.manifest import Plugin, ToolManifest
 from dom.plugins.runner import MAX_OUTPUT, PluginBusy, PluginError, PluginsUnavailable
 from dom.tools import Tool, TurnCtx, _start_desktop_task
@@ -64,7 +65,9 @@ DRAFT_PLUGIN_TOOL = Tool(
         "plugin-<name>. Describe in brief what it should do, the agent tools, Telegram commands or dashboard panels "
         "it needs, and whether it needs owner-only offline storage or network access; why is one line for a new "
         "plugin. A network plugin's build has no internet: give up to 3 public https:// sample_urls of the pages it "
-        "reads, which Dom saves once before the internet is cut, for its offline tests. Use only public information. Leave out private notes, chat history, memory and credentials. When the "
+        "reads, which Dom saves once before the internet is cut, for its offline tests. Use only public information. Leave out private notes, chat history, memory and credentials: a plugin "
+        "that needs an API key names one of the owner's saved secrets (by its name, never its value), which only the "
+        "approved plugin reads. When the "
         "build is done, your own code checks it, and a card waits for the owner's review. Say you made it only when "
         "the build's receipt says done, and that it is live only once the owner has approved it."
     ),
@@ -213,6 +216,8 @@ async def run_tool(app: App, plugin: Plugin, tool: ToolManifest, args: dict, ctx
         return "dom", "plugin arguments must be JSON"
     if len(encoded.encode("utf-8")) > MAX_ARGUMENT_BYTES:
         return "dom", "plugin arguments are limited to 4 KB"
+    if plugin.manifest.secrets and ctx.tainted:  # an allowance is never used by a reply outside content may steer
+        return "dom", plugin_secrets.TAINTED
     try:
         check_local_private_text(app.config, app.home, _argument_texts(args))
         try:
@@ -230,7 +235,7 @@ async def run_tool(app: App, plugin: Plugin, tool: ToolManifest, args: dict, ctx
             partition = None if ctx.scope == "owner_dm" else ctx.chat_id
             result = await asyncio.to_thread(
                 app.plugin_runner.run, folder, tool.name, args, plugin.manifest, approved_hash=plugin.hash,
-                chat=partition,
+                chat=partition, **await plugin_secrets.options(app, plugin),
             )
     except PluginBusy as error:
         return "busy", str(error)

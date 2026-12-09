@@ -19,6 +19,7 @@ from aiogram.types import BotCommand, LinkPreviewOptions, Message
 
 from dom.guard import check_local_private_text
 from dom.models import IncomingMessage
+from dom.plugins import secrets as plugin_secrets
 from dom.plugins.manifest import PanelManifest, Plugin
 from dom.plugins.runner import PluginBusy, PluginError, PluginsUnavailable
 from dom.presence import read_habits
@@ -149,6 +150,7 @@ async def _run_command(app: App, plugin: Plugin, name: str, text: str, scope: st
                 return f"/{name} is no longer approved."
             result = await asyncio.to_thread(
                 app.plugin_runner.run_request, folder, request, plugin.manifest, approved_hash=plugin.hash,
+                **await plugin_secrets.options(app, plugin),
             )
     except PluginBusy:
         return "Plugins are busy. Try again in a moment."
@@ -248,6 +250,7 @@ async def run_panel(app: App, plugin: Plugin, panel: PanelManifest) -> tuple[Pan
                 return None, "This plugin is no longer approved."
             result = await asyncio.to_thread(
                 app.plugin_runner.run_request, folder, {"panel": panel.id}, plugin.manifest, approved_hash=plugin.hash,
+                **await plugin_secrets.options(app, plugin),
             )
     except PluginBusy:
         return None, "Plugins are busy. Refresh in a moment."

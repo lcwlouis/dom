@@ -54,7 +54,7 @@ from dom.desktop import network as desktop_network
 from dom.plugins.manifest import Manifest, Plugin, read_plugin
 from dom.plugins.runner import (
     _PROBE_LOCK, _PROBES, _PROCESS, FILE_BYTES, OPEN_FILES, TMP_BYTES, PluginError, PluginRunner, PluginsUnavailable,
-    exchange,
+    exchange, for_log,
 )
 
 if TYPE_CHECKING:
@@ -567,7 +567,7 @@ class ContainerRunner(PluginRunner):
                     reader.join(1)
                 detail = bytes(errors).decode("utf-8", "replace").strip()
                 if detail:  # logged for the operator only; the model sees the plain error
-                    log.warning("plugin %s failed: %s (%s)", snapshot.manifest.name, error, detail)
+                    log.warning("plugin %s failed: %s (%s)", snapshot.manifest.name, for_log(str(error)), for_log(detail))
                 self._image_lost()
                 raise
             finally:

@@ -25,7 +25,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from dom import context_view, projects
-from dom.plugins import pages, surfaces, uploads
+from dom.plugins import pages, secrets as plugin_secrets, surfaces, uploads
 from dom.plugins.manifest import NETWORK_NOTICE, validate_name
 from dom.plugins.registry import LIVE_TRIES, update_note
 from dom.plugins.trial import STORAGE_NOTICE, test_run_detail
@@ -37,7 +37,8 @@ router = APIRouter()
 PREFIX = "/api/system"
 JSON_POSTS = {
     f"{PREFIX}/plugins/reviewed", f"{PREFIX}/plugins/decide", f"{PREFIX}/plugins/review-again", f"{PREFIX}/plugins/delete",
-    f"{PREFIX}/plugins/panel", f"{PREFIX}/plugins/live", f"{PREFIX}/plugins/fix", f"{PREFIX}/restart",
+    f"{PREFIX}/plugins/panel", f"{PREFIX}/plugins/live", f"{PREFIX}/plugins/fix", f"{PREFIX}/plugins/secret",
+    f"{PREFIX}/restart",
     f"{PREFIX}/plugins/page-link", f"{PREFIX}/plugins/stop-share", f"{PREFIX}/plugins/wipe-uploads",
 }
 log = logging.getLogger("dom.web")
@@ -56,6 +57,10 @@ class Strict(BaseModel):
 class Review(Strict):
     name: str = Field(max_length=64)
     digest: str = Field(max_length=128)
+
+
+class PluginSecret(Review):
+    secret: str = Field(max_length=64)
 
 
 class PluginDecision(Review):
@@ -119,8 +124,10 @@ async def _review(app, name: str, digest: str) -> dict:
     if review is None:
         raise HTTPException(404, "This version of the plugin is no longer on disk.")
     manifest = review["plugin"].manifest
+    saved = await plugin_secrets.saved(app)
     return {
         "name": manifest.name, "description": manifest.description, "status": review["status"],
+        "secrets": [{"name": name, "set": name in saved} for name in manifest.secrets],
         "hash": review["plugin"].hash, "network": manifest.network, "storage": manifest.storage,
         "surfaces_changed": review["surfaces_changed"], "reviewed": review["reviewed"],
         "test_run": _trial(review["test_run"]),
@@ -217,6 +224,23 @@ async def plugin_decide(request: Request) -> dict:
     if message not in ("Approved", "Rejected", "Disabled", "already handled"):
         raise HTTPException(409, message)
     return {"ok": message != "already handled", "message": message, **await _plugins(app)}
+
+
+@router.post(PREFIX + "/plugins/secret")
+async def plugin_secret(request: Request) -> dict:
+    """The secure entry card for a saved secret this plugin version declares and the owner has not saved yet."""
+    app = owner_app(request)
+    update = await _input(request, PluginSecret)
+    review = await _review(app, update.name, update.digest)
+    if not any(item["name"] == update.secret and not item["set"] for item in review["secrets"]):
+        raise HTTPException(409, "This plugin version does not use that secret, or it is saved already.")
+    try:
+        created = await plugin_secrets.ask_for(app, update.name, update.secret)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from None
+    message = ("The secure card is in your Telegram DM." if created["card_sent"]
+               else "The secure entry waits on the Waiting page.")
+    return {"ok": True, "message": message, "review": review}
 
 
 class PageLink(Strict):

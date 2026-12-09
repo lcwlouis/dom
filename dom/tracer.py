@@ -152,6 +152,23 @@ def secret_forms(secret: str) -> set[str]:
     return {form for form in forms if len(form) >= MIN_SECRET_CHARS}
 
 
+def value_redactor(values: Iterable[str]) -> Callable[[str], str]:
+    """A function that replaces each of `values` (each MIN_SECRET_CHARS or longer; shorter ones are ignored) in text
+    by [redacted], in every form `secret_forms` knows. For what comes back from code that held a value: a plugin's
+    result, error and storage (stage 5 safety spec §4.4). Credential shapes are left alone: that output is the
+    plugin's own text."""
+    found = sorted({form for value in values if len(value) >= MIN_SECRET_CHARS for form in secret_forms(value)},
+                   key=len, reverse=True)
+
+    def redact(text: str) -> str:
+        for form in found:
+            if form in text:
+                text = text.replace(form, REDACTED)
+        return text
+
+    return redact
+
+
 # --- encoding -----------------------------------------------------------------------------------------------------
 
 
