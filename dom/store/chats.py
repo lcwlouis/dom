@@ -1,0 +1,693 @@
+"""Chat migrations, chat authorization and pending turns. Part of `Store` (dom/store/store.py)."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from datetime import datetime, timezone
+from typing import Any
+
+from dom.active_context import control
+from dom.models import StoredMessage
+from dom.store.store import (
+    _CHAT_AUTH_COLUMNS,
+    _CHAT_AUTH_STATUSES,
+    _PRESENCE_COLUMNS,
+    _now,
+)
+
+
+class ChatsMixin:
+    # ---- chat migrations --------------------------------------------------
+
+    def _resolve_chat_id(self, chat_id: str) -> str:
+        """Follow any supergroup migration mapping from `chat_id` to the current chat id."""
+        current = str(chat_id)
+        seen = {current}
+        while True:
+            row = self._conn.execute(
+                "SELECT new_chat_id FROM chat_migrations WHERE old_chat_id = ?", (current,),
+            ).fetchone()
+            if row is None:
+                return current
+            nxt = row[0]
+            if nxt in seen:
+                return current
+            seen.add(nxt)
+            current = nxt
+
+    async def chat_id_aliases(self, chat_id: int | str) -> set[str]:
+        """A chat's id and every older id that migrated to it (a group that became a supergroup)."""
+        return await self._run(self._chat_id_aliases, str(chat_id))
+
+    def _chat_id_aliases(self, chat_id: str) -> set[str]:
+        """Return `chat_id` plus any old chat ids that migrated to it (for read-only history search)."""
+        canonical = self._resolve_chat_id(chat_id)
+        rows = self._conn.execute(
+            "SELECT old_chat_id FROM chat_migrations WHERE new_chat_id = ?", (canonical,),
+        ).fetchall()
+        return {str(chat_id), canonical, *(row[0] for row in rows)}
+
+    async def resolve_chat_id(self, chat_id: int | str) -> str:
+        """Return the current chat id for `chat_id`, following any recorded supergroup migration."""
+        return await self._run(self._resolve_chat_id, str(chat_id))
+
+    async def migrate_chat(
+        self, old_chat_id: int | str, new_chat_id: int | str, *, title: str = "",
+    ) -> tuple[str, str]:
+        """Record a group -> supergroup alias and carry approval/settings/presence to `new_chat_id` ONLY when
+        the destination is new/empty. Never rewrites message history or cursors.
+
+        Returns `(outcome, title)` where outcome is `'migrated'`, `'conflict'`, `'already'`, or `'unknown'`."""
+        return await self._run(self._migrate_chat, str(old_chat_id), str(new_chat_id), title)
+
+    def _migrate_chat(self, old_id: str, new_id: str, title: str) -> tuple[str, str]:
+        if old_id == new_id:
+            return "already", ""
+        now = _now()
+        with self._tx() as conn:
+            existing_map = conn.execute(
+                "SELECT new_chat_id FROM chat_migrations WHERE old_chat_id = ?", (old_id,),
+            ).fetchone()
+            if existing_map is not None:
+                return "already", ""
+
+            old_row = conn.execute("SELECT * FROM chats WHERE chat_id = ?", (old_id,)).fetchone()
+            if old_row is None:
+                return "unknown", ""
+
+            effective_title = title or old_row["title"] or new_id
+            new_row = conn.execute("SELECT * FROM chats WHERE chat_id = ?", (new_id,)).fetchone()
+            new_has_messages = (
+                conn.execute("SELECT 1 FROM messages WHERE chat_id = ? LIMIT 1", (new_id,)).fetchone() is not None
+            )
+            if new_row is not None or new_has_messages:
+                # Destination already exists (approved, pending, or has messages): refuse to merge and leave both intact.
+                return "conflict", effective_title
+
+            # Record the alias old -> new (and flatten any chain X -> old to X -> new).
+            conn.execute(
+                "INSERT INTO chat_migrations (old_chat_id, new_chat_id, migrated_at) VALUES (?, ?, ?)",
+                (old_id, new_id, now),
+            )
+            conn.execute(
+                "UPDATE chat_migrations SET new_chat_id = ?, migrated_at = ? WHERE new_chat_id = ? AND old_chat_id != ?",
+                (new_id, now, old_id, new_id),
+            )
+
+            # Create the new supergroup row carrying approval, settings, and presence, with a fresh window and cursors.
+            new_scope = self.visibility_for(new_id)
+            conn.execute(
+                """
+                INSERT INTO chats (
+                    chat_id, chat_type, visibility_scope, is_sleeping, sleep_until,
+                    is_offline, offline_until, online_until, last_read_msg_id, updated_at,
+                    authorization_status, title, invited_by_handle, approval_prompt_sent,
+                    traits_json, bot_depth, memory_cursor_msg_id, preset, group_no_answer_at,
+                    pac_on, pac_on_at, pac_members
+                ) VALUES (?, 'supergroup', ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)
+                """,
+                (
+                    new_id, new_scope, old_row["is_sleeping"], old_row["sleep_until"],
+                    old_row["is_offline"], old_row["offline_until"], old_row["online_until"], now,
+                    old_row["authorization_status"], effective_title, old_row["invited_by_handle"],
+                    old_row["approval_prompt_sent"], old_row["traits_json"], old_row["preset"],
+                    old_row["group_no_answer_at"], old_row["pac_on"], old_row["pac_on_at"], old_row["pac_members"],
+                ),
+            )
+            self._migrate_pac(conn, old_id, new_id, now)
+            # Mark the old group row left so background polling and approved chat lists follow the supergroup,
+            # while leaving old messages, cursors, and in-flight work on the old id completely untouched.
+            conn.execute(
+                "UPDATE chats SET authorization_status = 'left', updated_at = ? WHERE chat_id = ?",
+                (now, old_id),
+            )
+            self._rekey_cross_chat(conn, int(old_id), int(new_id), effective_title)
+            conn.execute("UPDATE mind SET source_chat_id = ? WHERE source_chat_id = ?", (int(new_id), int(old_id)))
+            conn.execute("UPDATE mind SET target_chat_id = ? WHERE target_chat_id = ?", (int(new_id), int(old_id)))
+            for table in ("video_fetches", "video_watched"):  # today's limit and what was watched follow the group
+                conn.execute(f"UPDATE OR REPLACE {table} SET chat_id = ? WHERE chat_id = ?", (new_id, old_id))
+            # Seed the new supergroup history with one event line noting the upgrade.
+            self._insert_message(
+                conn,
+                StoredMessage(
+                    chat_id=new_id,
+                    role="event",
+                    visibility_scope=new_scope,
+                    text=f"This group was upgraded to a supergroup (previous chat ID {old_id}).",
+                    created_at=now,
+                ),
+            )
+
+        self._append_transcript(new_id, "chat_migrated", old_chat_id=old_id, new_chat_id=new_id)
+        return "migrated", effective_title
+
+    @staticmethod
+    def _migrate_pac(conn: sqlite3.Connection, old_id: str, new_id: str, now: str) -> None:
+        """Retarget activity sharing's rows from the old chat id to the supergroup's, in the migration's transaction
+        (PAC §8). Reply links key on messages.id, which a migration doesn't change; the old id's open learning cards
+        are dismissed."""
+        old_key, new_key = f"chat:{old_id}", f"chat:{new_id}"
+        conn.execute("UPDATE chats SET pac_on = 0 WHERE chat_id = ?", (old_id,))
+        conn.execute("UPDATE OR REPLACE pac_slots SET target = ? WHERE target = ?", (new_key, old_key))
+        conn.execute("UPDATE OR REPLACE pac_levels SET audience = ? WHERE audience = ?", (new_key, old_key))
+        for row in conn.execute(
+            "SELECT proposal_id FROM pac_evidence WHERE chat_id = ? AND proposal_id IS NOT NULL", (int(old_id),),
+        ).fetchall():
+            conn.execute("UPDATE proposals SET status = 'rejected', decided_at = ? WHERE id = ? AND status = 'pending'",
+                         (now, row[0]))
+        conn.execute("UPDATE OR REPLACE pac_evidence SET chat_id = ?, proposal_id = NULL WHERE chat_id = ?",
+                     (int(new_id), int(old_id)))
+        conn.execute("UPDATE OR REPLACE pac_card_state SET chat_id = ? WHERE chat_id = ?", (int(new_id), int(old_id)))
+        conn.execute("UPDATE OR REPLACE pac_views SET chat_id = ? WHERE chat_id = ?", (int(new_id), int(old_id)))
+        conn.execute("UPDATE pac_heard SET chat_id = ? WHERE chat_id = ?", (int(new_id), int(old_id)))
+
+    # ---- chat authorization and pending turns ----------------------------
+
+    async def is_chat_approved(self, chat_id: int | str) -> bool:
+        """Read-only: unlike get_chat_auth_status, never creates a row for an unknown chat."""
+        return await self._run(self._is_chat_approved, str(chat_id))
+
+    def _is_chat_approved(self, chat_id: str) -> bool:
+        row = self._conn.execute("SELECT authorization_status FROM chats WHERE chat_id = ?", (chat_id,)).fetchone()
+        return self._is_owner_chat(chat_id) if row is None else row["authorization_status"] == "approved"
+
+    async def get_chat_auth_status(self, chat_id: str) -> dict[str, Any]:
+        return await self._run(self._get_chat_auth_status, str(chat_id))
+
+    def _get_chat_auth_status(self, chat_id: str) -> dict[str, Any]:
+        with self._tx() as conn:
+            self._ensure_chat(conn, chat_id)
+            return self._read_chat_auth(conn, chat_id)
+
+    def _read_chat_auth(self, conn: sqlite3.Connection, chat_id: str) -> dict[str, Any]:
+        row = dict(conn.execute(
+            f"SELECT {_CHAT_AUTH_COLUMNS} FROM chats WHERE chat_id = ?", (chat_id,)
+        ).fetchone())
+        row["approval_prompt_sent"] = bool(row["approval_prompt_sent"])
+        return row
+
+    async def set_chat_auth_status(
+        self,
+        chat_id: str,
+        status: str,
+        *,
+        title: str | None = None,
+        invited_by_handle: str | None = None,
+        approval_prompt_sent: bool | None = None,
+    ) -> dict[str, Any]:
+        if status not in _CHAT_AUTH_STATUSES:
+            raise ValueError(f"Unknown chat authorization status: {status!r}")
+        return await self._run(
+            self._set_chat_auth_status, str(chat_id), status, title, invited_by_handle, approval_prompt_sent
+        )
+
+    def _set_chat_auth_status(
+        self, chat_id: str, status: str, title: str | None, invited_by_handle: str | None,
+        approval_prompt_sent: bool | None,
+    ) -> dict[str, Any]:
+        with self._tx() as conn:
+            self._ensure_chat(conn, chat_id)
+            conn.execute(
+                """
+                UPDATE chats SET authorization_status = ?, title = COALESCE(?, title),
+                    invited_by_handle = COALESCE(?, invited_by_handle),
+                    approval_prompt_sent = COALESCE(?, approval_prompt_sent), updated_at = ?
+                WHERE chat_id = ?
+                """,
+                (status, title, invited_by_handle, approval_prompt_sent, now := _now(), chat_id),
+            )
+            if status != "approved":
+                # Unapproving, leaving, blocking or returning a chat to pending turns its activity sharing off in the
+                # same transaction, as a withdrawal like the owner's own turning off (PAC §2; owner decision Q1).
+                control.chat_off(conn, int(chat_id), "unapproved", datetime.fromisoformat(now), None)
+            return self._read_chat_auth(conn, chat_id)
+
+    async def set_chat_title(self, chat_id: int | str, title: str) -> None:
+        """Keep a known chat's title current (titles change, and imported chats arrive without one).
+        Never creates a row."""
+        if title:
+            await self._run(self._set_chat_title, str(chat_id), title)
+
+    def _set_chat_title(self, chat_id: str, title: str) -> None:
+        with self._tx() as conn:
+            conn.execute(
+                "UPDATE chats SET title = ? WHERE chat_id = ? AND title IS NOT ?", (title, chat_id, title)
+            )
+
+    async def adopt_chat_title(self, chat_id: str, title: str, key: str, entry: str) -> None:
+        """Keep a title looked up from Telegram, but never over one that is already there: a live message may have
+        written the chat's real title while the lookup was out. A chat with a row gets it only while its title is empty;
+        one with no row gets `entry` under the kv `key`, unless that already holds a title."""
+        await self._run(self._adopt_chat_title, str(chat_id), title, key, entry)
+
+    def _adopt_chat_title(self, chat_id: str, title: str, key: str, entry: str) -> None:
+        with self._tx() as conn:
+            if conn.execute("SELECT 1 FROM chats WHERE chat_id = ?", (chat_id,)).fetchone() is not None:
+                conn.execute(
+                    "UPDATE chats SET title = ? WHERE chat_id = ? AND (title IS NULL OR TRIM(title) = '')", (title, chat_id),
+                )
+                return
+            row = conn.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
+            try:
+                held = json.loads(row[0]) if row is not None else {}
+            except ValueError:
+                held = {}
+            if not (isinstance(held, dict) and held.get("title")):
+                self._write_kv(conn, {key: entry})
+
+    async def note_pending_chat(self, chat_id: str, title: str, invited_by: str) -> None:
+        """Remember who asked and what the chat is called. Never touches the authorization status."""
+        await self._run(self._note_pending_chat, str(chat_id), title, invited_by)
+
+    def _note_pending_chat(self, chat_id: str, title: str, invited_by: str) -> None:
+        with self._tx() as conn:
+            self._ensure_chat(conn, chat_id)
+            conn.execute(
+                "UPDATE chats SET title = ?, invited_by_handle = ?, updated_at = ? "
+                "WHERE chat_id = ? AND authorization_status = 'pending_approval'",
+                (title, invited_by, _now(), chat_id),
+            )
+
+    async def list_pending_chats(self) -> list[dict[str, Any]]:
+        return await self._run(self._list_pending_chats)
+
+    def _list_pending_chats(self) -> list[dict[str, Any]]:
+        return [dict(r) for r in self._conn.execute(
+            "SELECT c.chat_id, c.title, c.invited_by_handle, (SELECT m.text FROM messages m WHERE m.chat_id = c.chat_id "
+            "AND m.role = 'user' AND m.text IS NOT NULL AND m.text != '' ORDER BY m.id LIMIT 1) AS first_text FROM chats c "
+            "WHERE c.authorization_status = 'pending_approval' AND c.reachable = 1 AND c.hidden = 0 ORDER BY c.chat_id"
+        )]
+
+    async def release_approval_prompt(self, chat_id: int | str) -> None:
+        """Allow the owner prompt to be sent again after a definite delivery failure."""
+        await self._run(self._release_approval_prompt, str(chat_id))
+
+    def _release_approval_prompt(self, chat_id: str) -> None:
+        self._conn.execute(
+            "UPDATE chats SET approval_prompt_sent = 0 WHERE chat_id = ? AND authorization_status = 'pending_approval'",
+            (chat_id,),
+        )
+
+    async def resolve_pending_chat(self, chat_id: str, status: str) -> dict[str, Any] | None:
+        """Decide a chat only if it is still pending_approval. None means it was already decided."""
+        if status not in _CHAT_AUTH_STATUSES:
+            raise ValueError(f"Unknown chat authorization status: {status!r}")
+        return await self._run(self._resolve_pending_chat, str(chat_id), status)
+
+    def _resolve_pending_chat(self, chat_id: str, status: str) -> dict[str, Any] | None:
+        with self._tx() as conn:
+            cur = conn.execute(
+                "UPDATE chats SET authorization_status = ?, updated_at = ? "
+                "WHERE chat_id = ? AND authorization_status = 'pending_approval'",
+                (status, _now(), chat_id),
+            )
+            return self._read_chat_auth(conn, chat_id) if cur.rowcount == 1 else None
+
+    async def claim_approval_prompt(self, chat_id: int | str) -> bool:
+        """Atomically mark the owner prompt as sent. True for exactly one caller per pending chat."""
+        return await self._run(self._claim_approval_prompt, str(chat_id))
+
+    def _claim_approval_prompt(self, chat_id: str) -> bool:
+        with self._tx() as conn:
+            self._ensure_chat(conn, chat_id)
+            cur = conn.execute(
+                "UPDATE chats SET approval_prompt_sent = 1, updated_at = ? WHERE chat_id = ? "
+                "AND approval_prompt_sent = 0 AND authorization_status = 'pending_approval'",
+                (_now(), chat_id),
+            )
+            return cur.rowcount == 1
+
+    async def list_chats(self, status: str | None = None) -> list[dict[str, Any]]:
+        return await self._run(self._list_chats, status)
+
+    def _list_chats(self, status: str | None) -> list[dict[str, Any]]:
+        sql = (
+            "SELECT chat_id, chat_type, authorization_status, title, preset, is_sleeping, is_offline, last_read_msg_id, "
+            "reachable, unreachable_reason, unreachable_at, hidden, updated_at "
+            "FROM chats"
+        )
+        params = ()
+        if status is not None:
+            sql += " WHERE authorization_status = ?"
+            params = (status,)
+        chats = [dict(row) for row in self._conn.execute(sql + " ORDER BY chat_id", params)]
+        for chat in chats:
+            chat["is_sleeping"] = bool(chat["is_sleeping"])
+            chat["is_offline"] = bool(chat["is_offline"])
+            chat["reachable"] = bool(chat["reachable"])
+            chat["hidden"] = bool(chat["hidden"])
+        return chats
+
+    async def list_reachability_targets(self) -> list[dict[str, Any]]:
+        """Every chat Dom lists as current (approved, pending_approval, ignored) that has not been hidden."""
+        return await self._run(self._list_reachability_targets)
+
+    def _list_reachability_targets(self) -> list[dict[str, Any]]:
+        rows = [dict(row) for row in self._conn.execute(
+            "SELECT chat_id, chat_type, authorization_status, title, reachable FROM chats "
+            "WHERE authorization_status IN ('approved', 'pending_approval', 'ignored') AND hidden = 0 "
+            "ORDER BY chat_id"
+        )]
+        for row in rows:
+            row["reachable"] = bool(row["reachable"])
+        return rows
+
+    async def set_chat_reachable(self, chat_id: int | str, reachable: bool, reason: str = "") -> bool:
+        """Mark a known chat reachable or not, keeping its prior authorization_status for restore."""
+        return await self._run(self._set_chat_reachable, str(chat_id), reachable, reason)
+
+    def _set_chat_reachable(self, chat_id: str, reachable: bool, reason: str) -> bool:
+        now = _now()
+        with self._tx() as conn:
+            if reachable:
+                cur = conn.execute(
+                    "UPDATE chats SET reachable = 1, unreachable_reason = '', unreachable_at = NULL, "
+                    "hidden = 0, updated_at = ? WHERE chat_id = ? AND (reachable = 0 OR hidden = 1)",
+                    (now, chat_id),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE chats SET reachable = 0, unreachable_reason = ?, "
+                    "unreachable_at = COALESCE(unreachable_at, ?), updated_at = ? WHERE chat_id = ?",
+                    (reason[:160], now, now, chat_id),
+                )
+            return cur.rowcount == 1
+
+    async def list_unreachable_chats(self, *, include_hidden: bool = False) -> list[dict[str, Any]]:
+        """Chats the current bot can no longer reach, with their prior status and last activity."""
+        return await self._run(self._list_unreachable_chats, include_hidden)
+
+    def _list_unreachable_chats(self, include_hidden: bool) -> list[dict[str, Any]]:
+        where = "c.reachable = 0" + ("" if include_hidden else " AND c.hidden = 0")
+        rows = [dict(row) for row in self._conn.execute(
+            "SELECT c.chat_id, c.chat_type, c.authorization_status, c.title, c.unreachable_reason, "
+            "c.unreachable_at, c.hidden, "
+            "COALESCE((SELECT MAX(created_at) FROM messages m WHERE m.chat_id = c.chat_id), c.updated_at) "
+            "AS last_activity, "
+            "(SELECT sender_name FROM messages m WHERE m.chat_id = c.chat_id AND m.is_bot = 0 "
+            "AND m.sender_name != '' ORDER BY m.id DESC LIMIT 1) AS peer_name "
+            f"FROM chats c WHERE {where}"
+        )]
+        for row in rows:
+            row["hidden"] = bool(row["hidden"])
+        rows.sort(key=lambda chat: chat["last_activity"] or "", reverse=True)
+        return rows
+
+    async def hide_chat(self, chat_id: int | str, hidden: bool = True) -> bool:
+        """Hide (or unhide) a non-owner chat from dashboard and Telegram lists while keeping its history."""
+        return await self._run(self._hide_chat, str(chat_id), hidden)
+
+    def _hide_chat(self, chat_id: str, hidden: bool) -> bool:
+        if self._is_owner_chat(chat_id):
+            return False
+        with self._tx() as conn:
+            # Only chats the bot can no longer reach (or has left) may be hidden; restoring is always allowed.
+            cur = conn.execute(
+                "UPDATE chats SET hidden = ?, updated_at = ? WHERE chat_id = ?"
+                + (" AND (reachable = 0 OR authorization_status = 'left')" if hidden else ""),
+                (int(hidden), _now(), chat_id),
+            )
+            return cur.rowcount == 1
+
+    async def forget_chat(self, chat_id: int | str, *, delete_history: bool = False) -> bool:
+        """Remove a non-owner chat from Dom's chat lists. Keeps message history searchable by the owner
+        unless `delete_history` is True."""
+        return await self._run(self._forget_chat, str(chat_id), delete_history)
+
+    def _forget_chat(self, chat_id: str, delete_history: bool) -> bool:
+        if self._is_owner_chat(chat_id):
+            return False
+        with self._tx() as conn:
+            aliases = sorted(self._chat_id_aliases(chat_id))
+            cur = conn.execute(
+                "DELETE FROM chats WHERE chat_id = ? AND (reachable = 0 OR authorization_status = 'left')", (chat_id,),
+            )
+            if cur.rowcount == 0:
+                return False
+            conn.execute("DELETE FROM pending_turns WHERE chat_id = ?", (chat_id,))
+            conn.execute("DELETE FROM chat_topic_reads WHERE chat_id = ?", (chat_id,))
+            conn.execute("DELETE FROM booking_offers WHERE chat_id = ?", (chat_id,))
+            conn.execute("DELETE FROM video_watched WHERE chat_id = ?", (chat_id,))
+            # Plugin pages: the chat's storage partitions and shares go with it, under every id it had.
+            chats = ",".join("?" * len(aliases))
+            conn.execute(f"DELETE FROM plugin_chat_storage WHERE chat_id IN ({chats})", aliases)
+            conn.execute(f"DELETE FROM plugin_shares WHERE chat_id IN ({chats})", aliases)
+            conn.execute(f"DELETE FROM plugin_uploads WHERE chat_id IN ({chats})", aliases)  # files: uploads.sweep
+            # Activity sharing: the chat's heard rows and their reply links go; masked replies stay masked (PAC §8).
+            ids = [int(a) for a in aliases if re.fullmatch(r"-?\d+", a)]
+            if ids:
+                marks = ",".join("?" * len(ids))
+                conn.execute(
+                    f"DELETE FROM pac_reply_heard WHERE heard_id IN (SELECT id FROM pac_heard WHERE chat_id IN ({marks}))",
+                    ids,
+                )
+                conn.execute(f"DELETE FROM pac_heard WHERE chat_id IN ({marks})", ids)
+                conn.execute(  # what Dom noted about the chat, or meant to carry into it, goes with it
+                    f"DELETE FROM mind WHERE source_chat_id IN ({marks}) OR target_chat_id IN ({marks})", (*ids, *ids),
+                )
+                conn.execute(f"DELETE FROM pac_views WHERE chat_id IN ({marks})", ids)
+                conn.execute(f"DELETE FROM pac_evidence WHERE chat_id IN ({marks})", ids)
+                conn.execute(f"DELETE FROM pac_card_state WHERE chat_id IN ({marks})", ids)
+                conn.execute(
+                    f"DELETE FROM pac_levels WHERE audience IN ({','.join('?' * len(ids))})", [f"chat:{i}" for i in ids],
+                )
+                conn.execute(
+                    "DELETE FROM pac_history WHERE ended_at IS NOT NULL AND NOT EXISTS "
+                    "(SELECT 1 FROM pac_heard h WHERE h.history_id = pac_history.id)",
+                )
+            if delete_history:
+                marks = ",".join("?" * len(aliases))
+                self.drop_knowledge_messages(conn, f"chat_id IN ({marks})", tuple(aliases))
+                conn.execute(f"DELETE FROM messages WHERE chat_id IN ({marks})", aliases)
+                conn.execute(f"DELETE FROM side_threads WHERE chat_id IN ({marks})", aliases)
+                conn.execute(
+                    f"DELETE FROM chat_migrations WHERE old_chat_id IN ({marks}) OR new_chat_id IN ({marks})",
+                    (*aliases, *aliases),
+                )
+        if delete_history:
+            for alias in aliases:
+                if re.fullmatch(r"-?\d+", alias):
+                    (self.home / "transcripts" / f"{alias}.jsonl").unlink(missing_ok=True)
+        return True
+
+    async def get_chat_personality(self, chat_id: int | str) -> tuple[str, str]:
+        return await self._run(self._get_chat_personality, str(chat_id))
+
+    def _get_chat_personality(self, chat_id: str) -> tuple[str, str]:
+        row = self._conn.execute("SELECT preset, traits_json FROM chats WHERE chat_id = ?", (chat_id,)).fetchone()
+        return (row["preset"], row["traits_json"]) if row is not None else ("", "{}")
+
+    async def set_chat_preset(self, chat_id: int | str, preset: str) -> bool:
+        return await self._run(self._set_chat_preset, str(chat_id), preset)
+
+    def _set_chat_preset(self, chat_id: str, preset: str) -> bool:
+        return self._conn.execute(
+            "UPDATE chats SET preset = ?, updated_at = ? WHERE chat_id = ? AND authorization_status = 'approved'",
+            (preset, _now(), chat_id),
+        ).rowcount == 1
+
+    async def set_chat_traits(self, chat_id: int | str, traits: dict[str, float]) -> bool:
+        return await self._run(self._set_chat_traits, str(chat_id), traits)
+
+    def _set_chat_traits(self, chat_id: str, traits: dict[str, float]) -> bool:
+        return self._conn.execute(
+            "UPDATE chats SET traits_json = ?, updated_at = ? WHERE chat_id = ? AND authorization_status = 'approved'",
+            (json.dumps(traits), _now(), chat_id),
+        ).rowcount == 1
+
+    async def opener_candidates(
+        self, owner_id: int, after: str, limit: int, *, groups: bool, friends: bool,
+    ) -> list[dict[str, Any]]:
+        """A page of approved non-owner chats in stable chat-id order."""
+        return await self._run(self._opener_candidates, str(owner_id), after, limit, groups, friends)
+
+    def _opener_candidates(self, owner: str, after: str, limit: int, groups: bool, friends: bool) -> list[dict[str, Any]]:
+        return [dict(row) for row in self._conn.execute(
+            "SELECT chat_id, chat_type FROM chats WHERE chat_id > ? AND chat_id != ? "
+            "AND authorization_status = 'approved' AND reachable = 1 AND hidden = 0 "
+            "AND ((? AND chat_type IN ('group', 'supergroup')) OR (? AND chat_type = 'private')) "
+            "ORDER BY chat_id LIMIT ?",
+            (after, owner, groups, friends, limit),
+        )]
+
+    async def list_approved_chats(self) -> list[dict[str, Any]]:
+        """Read-only (never creates a row): every approved, reachable chat with its presence columns, when it last
+        saw a message and, for private chats, the other person's name. The owner's DM always comes first."""
+        return await self._run(self._list_approved_chats)
+
+    def _list_approved_chats(self) -> list[dict[str, Any]]:
+        columns = ", ".join(f"c.{name}" for name in _PRESENCE_COLUMNS)
+        chats = [dict(row) for row in self._conn.execute(
+            f"SELECT c.chat_id, c.title, {columns}, "
+            "COALESCE((SELECT MAX(created_at) FROM messages m WHERE m.chat_id = c.chat_id), c.updated_at) "
+            "AS last_activity, "
+            "(SELECT sender_name FROM messages m WHERE m.chat_id = c.chat_id AND m.is_bot = 0 "
+            "AND m.sender_name != '' ORDER BY m.id DESC LIMIT 1) AS peer_name "
+            "FROM chats c WHERE c.authorization_status = 'approved' AND c.reachable = 1 AND c.hidden = 0"
+        )]
+        chats.sort(key=lambda chat: chat["last_activity"] or "", reverse=True)
+        chats.sort(key=lambda chat: not self._is_owner_chat(chat["chat_id"]))
+        if self.owner_id is not None and not any(self._is_owner_chat(c["chat_id"]) for c in chats):
+            owner_row = self._conn.execute("SELECT 1 FROM chats WHERE chat_id = ?", (str(self.owner_id),)).fetchone()
+            if owner_row is None:
+                chats.insert(0, {  # approved by definition, but they have not written yet
+                    "chat_id": str(self.owner_id), "title": "", "is_sleeping": 0, "sleep_until": None,
+                    "is_offline": 0, "offline_until": None, "online_until": None, "last_activity": None, "peer_name": None,
+                })
+        return chats
+
+    async def get_presence(self, chat_id: int | str) -> dict[str, Any]:
+        return await self._run(self._get_presence, str(chat_id))
+
+    def _get_presence(self, chat_id: str) -> dict[str, Any]:
+        self._ensure_chat(self._conn, chat_id)
+        columns = ", ".join(_PRESENCE_COLUMNS)
+        return dict(self._conn.execute(f"SELECT {columns} FROM chats WHERE chat_id = ?", (chat_id,)).fetchone())
+
+    async def set_presence(
+        self, chat_id: int | str, *, observed_at: datetime | None = None, start_session: bool = False, **cols: Any,
+    ) -> None:
+        if cols.keys() - set(_PRESENCE_COLUMNS):
+            raise ValueError("unknown presence column")
+        if cols:
+            await self._run(self._set_presence, str(chat_id), cols, observed_at, start_session)
+
+    def _set_presence(
+        self, chat_id: str, cols: dict[str, Any], observed_at: datetime | None, start_session: bool,
+    ) -> None:
+        with self._tx() as conn:
+            self._ensure_chat(conn, chat_id)
+            if observed_at is not None and "online_until" in cols:
+                self._record_online_session(conn, chat_id, observed_at, cols["online_until"], start_session)
+            assignments = ", ".join(f"{col} = ?" for col in cols)
+            conn.execute(
+                f"UPDATE chats SET {assignments}, updated_at = ? WHERE chat_id = ?",
+                (*cols.values(), _now(), chat_id),
+            )
+
+    @staticmethod
+    def _record_online_session(
+        conn: sqlite3.Connection, chat_id: str, observed_at: datetime, deadline: str | None, start_session: bool,
+    ) -> None:
+        at = observed_at.astimezone(timezone.utc).isoformat()
+        ends = datetime.fromisoformat(deadline).astimezone(timezone.utc).isoformat() if deadline else None
+        previous = conn.execute("SELECT online_until FROM chats WHERE chat_id = ?", (chat_id,)).fetchone()[0]
+        try:
+            previous = datetime.fromisoformat(previous) if previous else None
+        except ValueError:
+            previous = None  # some older stores have no usable presence deadline
+        if previous is not None:
+            if previous.tzinfo is None:
+                previous = previous.replace(tzinfo=timezone.utc)
+            previous = previous.astimezone(timezone.utc).isoformat()
+            if ends is not None and not start_session:
+                new_end = ends
+            else:
+                new_end = min(previous, at)
+            conn.execute(
+                "UPDATE online_sessions SET ends_at = MAX(started_at, ?) WHERE id = "
+                "(SELECT id FROM online_sessions WHERE chat_id = ? AND ends_at = ? ORDER BY id DESC LIMIT 1)",
+                (new_end, chat_id, previous),
+            )
+        if start_session and ends is not None and ends > at:
+            conn.execute(
+                "INSERT INTO online_sessions (chat_id, started_at, ends_at) VALUES (?, ?, ?)",
+                (chat_id, at, ends),
+            )
+
+    async def online_sessions(
+        self, start: datetime, end: datetime, *, chat_id: int | None = None,
+    ) -> list[tuple[datetime, datetime]]:
+        bounds = (start.astimezone(timezone.utc).isoformat(), end.astimezone(timezone.utc).isoformat())
+        scope = " AND chat_id = ?" if chat_id is not None else ""
+        rows = await self._run(lambda: self._conn.execute(
+            "SELECT started_at, ends_at FROM online_sessions WHERE ends_at > ? AND started_at < ?"
+            f"{scope} ORDER BY started_at",
+            (*bounds, str(chat_id)) if chat_id is not None else bounds,
+        ).fetchall())
+        return [(datetime.fromisoformat(row[0]), datetime.fromisoformat(row[1])) for row in rows]
+
+    async def enqueue_pending_turn(self, chat_id: str, msg_id: int | None) -> None:
+        await self._run(self._enqueue_pending_turn, str(chat_id), msg_id)
+
+    def _enqueue_pending_turn(self, chat_id: str, msg_id: int | None) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO pending_turns (chat_id, first_queued_msg_id, last_queued_msg_id, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(chat_id) DO UPDATE SET
+                first_queued_msg_id = COALESCE(
+                    MIN(pending_turns.first_queued_msg_id, excluded.first_queued_msg_id),
+                    pending_turns.first_queued_msg_id, excluded.first_queued_msg_id
+                ),
+                last_queued_msg_id = COALESCE(
+                    MAX(pending_turns.last_queued_msg_id, excluded.last_queued_msg_id),
+                    pending_turns.last_queued_msg_id, excluded.last_queued_msg_id
+                ),
+                updated_at = excluded.updated_at
+            """,
+            (chat_id, msg_id, msg_id, _now()),
+        )
+
+    async def complete_pending_turn(self, chat_id: str) -> None:
+        await self._run(self._complete_pending_turn, str(chat_id))
+
+    def _complete_pending_turn(self, chat_id: str) -> None:
+        self._conn.execute("DELETE FROM pending_turns WHERE chat_id = ?", (chat_id,))
+
+    async def record_turn_failure(self, chat_id: str, error: str) -> int:
+        """Record a failed attempt. A missing or already completed turn returns zero."""
+        return await self._run(self._record_turn_failure, str(chat_id), error)
+
+    def _record_turn_failure(self, chat_id: str, error: str) -> int:
+        row = self._conn.execute(
+            "UPDATE pending_turns SET attempt_count = attempt_count + 1, last_error = ?, updated_at = ? "
+            "WHERE chat_id = ? RETURNING attempt_count",
+            (error, _now(), chat_id),
+        ).fetchone()
+        return row[0] if row is not None else 0
+
+    async def list_pending_turns(self, max_attempts: int = 5) -> list[dict[str, Any]]:
+        return await self._run(self._list_pending_turns, max_attempts)
+
+    def _list_pending_turns(self, max_attempts: int) -> list[dict[str, Any]]:
+        return [
+            dict(row) for row in self._conn.execute(
+                "SELECT * FROM pending_turns WHERE attempt_count < ? ORDER BY updated_at, chat_id",
+                (max_attempts,),
+            )
+        ]
+
+    async def get_bot_depth(self, chat_id: int | str) -> int:
+        return await self._run(self._get_bot_depth, str(chat_id))
+
+    def _get_bot_depth(self, chat_id: str) -> int:
+        row = self._conn.execute("SELECT bot_depth FROM chats WHERE chat_id = ?", (chat_id,)).fetchone()
+        return row["bot_depth"] if row is not None else 0
+
+    async def advance_bot_depth(self, chat_id: int | str, row_id: int, previous_depth: int) -> bool:
+        return await self._run(self._advance_bot_depth, str(chat_id), row_id, previous_depth)
+
+    def _advance_bot_depth(self, chat_id: str, row_id: int, previous_depth: int) -> bool:
+        # A human may have reset the depth during triage, even if the numeric value was zero.
+        cur = self._conn.execute(
+            "UPDATE chats SET bot_depth = bot_depth + 1 WHERE chat_id = ? "
+            "AND authorization_status = 'approved' AND bot_depth = ? "
+            "AND NOT EXISTS (SELECT 1 FROM messages WHERE chat_id = ? AND id > ? AND role = 'user' AND is_bot = 0)",
+            (chat_id, previous_depth, chat_id, row_id),
+        )
+        return cur.rowcount == 1
+
+    async def has_recent_bot_duplicate(self, msg: StoredMessage, since: datetime) -> bool:
+        return await self._run(self._has_recent_bot_duplicate, msg, since.isoformat())
+
+    def _has_recent_bot_duplicate(self, msg: StoredMessage, since: str) -> bool:
+        return self._conn.execute(
+            "SELECT 1 FROM messages JOIN chats USING (chat_id) "
+            "WHERE messages.chat_id = ? AND messages.id < ? AND sender_user_id = ? AND text = ? AND role = 'user' "
+            "AND is_bot = 1 AND is_deleted = 0 AND authorization_status = 'approved' "
+            "AND julianday(messages.created_at) > julianday(?) AND julianday(messages.created_at) <= julianday(?) LIMIT 1",
+            (msg.chat_id, msg.id, msg.sender_user_id, msg.text, since, msg.created_at),
+        ).fetchone() is not None
