@@ -1,4 +1,6 @@
-"""Plugins in a throwaway Docker container, for hosts without Bubblewrap (plugins-as-builds spec §1, decision 4).
+"""Plugins in a throwaway Docker container: every plugin on a host without Bubblewrap (plugins-as-builds spec §1,
+decision 4), and network plugins on a host with it (stage 5 safety spec §4.6), since Bubblewrap could only share the
+host's network, which reaches the LAN.
 
 Dominic Dev runs on macOS, which has no Bubblewrap, so there each plugin call starts a fresh `docker run --rm` from a
 pinned image: Python with nothing added. The approved bytes are copied to a temporary folder, hashed again, and mounted
@@ -11,7 +13,11 @@ socket pairs or io_uring, the same hardened calls refused, and on top the calls 
 no capability guards. An offline plugin may open no socket at all and gets `--network none`; a network plugin may open
 only internet sockets, never serve, and joins the plugin bridge, which reaches the internet but not the LAN, the
 desktop or another plugin (dom.desktop.network). That network is proven from inside before a network call, at most
-ONLINE_SECONDS earlier.
+ONLINE_SECONDS earlier and on the same bridge. IPv6 is switched off in every container.
+
+Dom never pulls the image on a Bubblewrap host (the Pi, where a pull once crashed it): the owner pulls it on purpose,
+and until then network plugins are off with the command to run. Where containers run every plugin (a Mac), Dom fetches
+it on first use, in the background, never holding the self-test's lock.
 
 With no fork, the container cannot kill itself with `timeout`, and `--init` (tini) needs fork too. Dom removes the
 container after every call, whatever happened. If Dom dies mid-call, two backstops remain: the bootstrap's alarm, with a
@@ -19,8 +25,8 @@ real handler because the plugin is PID 1 and the kernel drops a default-action s
 it), and a deadline label that the next call or self-test of any Dom process with this home acts on: it removes this
 home's containers whose deadline has passed, and only those, so a `dom doctor` never ends another process's live call.
 
-The protocol, the one-process lock, output and storage limits are PluginRunner's own. Dom picks this runner only when
-Bubblewrap is missing (`choose`).
+The protocol, the one-process lock, output and storage limits are PluginRunner's own. Dom picks this runner for every
+plugin when Bubblewrap is missing, and for network plugins' online calls when it is there (`choose`).
 """
 
 from __future__ import annotations
@@ -47,7 +53,7 @@ from dom.config import DesktopConfig
 from dom.desktop import network as desktop_network
 from dom.plugins.manifest import Manifest, Plugin, read_plugin
 from dom.plugins.runner import (
-    _PROBES, _PROCESS, FILE_BYTES, OPEN_FILES, TMP_BYTES, PluginError, PluginRunner, PluginsUnavailable,
+    _PROBE_LOCK, _PROBES, _PROCESS, FILE_BYTES, OPEN_FILES, TMP_BYTES, PluginError, PluginRunner, PluginsUnavailable,
     exchange,
 )
 
@@ -68,13 +74,13 @@ STDERR_KEPT = 500  # bytes of the plugin's stderr kept for the log
 LABEL = "dom.plugin"
 DEADLINE = "dom.deadline"  # a label: the Unix time after which no Dom is waiting for the container
 PROBE_SECONDS = desktop_network.PROBE_SECONDS
-ONLINE_SECONDS = 300  # how long a proof that the plugin network is cut off from the LAN lasts
+ONLINE_SECONDS = 60  # how long a proof that the plugin network is cut off from the LAN lasts, on the same bridge
 RETRY_SECONDS = 30  # how long a failed proof stands before a network call tries again
 # The docker CLI gets these from Dom's environment and nothing else: where the daemon is and how to reach it.
 DOCKER_ENV = ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY",
               "XDG_RUNTIME_DIR")
 
-# Bubblewrap's filter by name (runner._NO_PROCESSES, runner._HARDENED, runner._SERVER_SOCKETS).
+# Bubblewrap's filter by name (runner._NO_PROCESSES, runner._HARDENED), and the server calls an online plugin must not make.
 _NO_PROCESSES = ("clone", "clone3", "fork", "vfork", "socketpair", "socketcall", "io_uring_setup", "io_uring_enter",
                  "io_uring_register")
 _HARDENED = (
@@ -91,6 +97,7 @@ _HARDENED = (
 )
 _SERVER_SOCKETS = ("bind", "listen", "accept", "accept4")
 AF_INET, AF_INET6 = 2, 10
+_PULLING = threading.Lock()  # one background pull at a time, in this process
 
 
 def seccomp_profile(network: bool) -> str:
@@ -169,6 +176,23 @@ def connect_all(targets, seconds):
     return results
 
 
+def ipv6_out(addresses, routes):
+    \"\"\"An IPv6 address or route on anything but loopback, from /proc/net/if_inet6 and /proc/net/ipv6_route.\"\"\"
+    problems = [f"an IPv6 address on {line.split()[-1]}" for line in addresses.splitlines()
+                if line.split() and line.split()[-1] != "lo"]
+    problems += [f"an IPv6 route out through {line.split()[-1]}" for line in routes.splitlines()
+                 if line.split() and line.split()[-1] != "lo"]
+    return problems
+
+
+def read(path):
+    try:
+        with open(path) as file:
+            return file.read()
+    except FileNotFoundError:  # no IPv6 in this kernel at all
+        return ""
+
+
 def raw_refused():
     numbers = RAW.get(platform.machine())
     if numbers is None:
@@ -217,6 +241,7 @@ def probe(path, home, network, targets=(), seconds=3):
     if not denied(lambda: socket.socket(socket.AF_UNIX)):
         problems.append("unix sockets allowed")
     problems += raw_refused()
+    problems += ipv6_out(read("/proc/net/if_inet6"), read("/proc/net/ipv6_route"))
     results = {}
     if network:
         try:
@@ -284,14 +309,18 @@ class ContainerRunner(PluginRunner):
     kind = "container"
 
     def __init__(self, *, home: Path, store: Store | None = None, settings: DesktopConfig, web_port: int = 8080,
-                 docker: str | None = None, run: Callable[..., subprocess.CompletedProcess] = subprocess.run):
+                 docker: str | None = None, run: Callable[..., subprocess.CompletedProcess] | None = None,
+                 pull: bool = True):
         super().__init__(home=home, store=store)
         self.settings = settings
         self.web_port = web_port  # the dashboard's port: the plugin network must not reach it on this host
         self.docker = docker or shutil.which("docker") or "docker"
-        self._run = run
+        self._run = run or subprocess.run
+        self.pull = pull  # whether Dom may fetch the image itself; never on a Bubblewrap host (choose)
         self.label = f"{LABEL}={hashlib.sha256(str(self.home).encode()).hexdigest()[:16]}"  # this home's containers
         self._online: tuple[float, str | None] | None = None  # when the plugin network was last checked, and why not
+        self._proved: str | None = None  # the id of the bridge the last proof ran on
+        self.online = self  # network plugins run here too
 
     def unavailable(self) -> str | None:
         if shutil.which(self.docker) is None:
@@ -317,12 +346,39 @@ class ContainerRunner(PluginRunner):
         if self._docker("version", "--format", "{{.Server.Version}}").returncode:
             return "Docker is not answering"
         if self._docker("image", "inspect", "--format", "{{.Id}}", IMAGE).returncode:
-            log.info("pulling the plugin image %s", IMAGE)
-            if self._docker("pull", "--quiet", IMAGE, seconds=PULL_SECONDS).returncode:
-                return f"could not pull the plugin image {IMAGE}"
+            return self._missing_image()
         with _PROCESS:
             found = self._run_probe(False)
         return f"offline probe: {'; '.join(found['problems'])}" if found["problems"] else ""
+
+    def _missing_image(self) -> str:
+        """Why plugins wait for the image. Called under _PROBE_LOCK, so it never pulls itself: on a Bubblewrap host it
+        names the owner's command, and elsewhere it starts one background pull, whose end forgets this answer."""
+        if not self.pull:
+            return f"plugin image not present: run docker pull {IMAGE}"
+        if _PULLING.acquire(blocking=False):
+            threading.Thread(target=self._fetch, name="dom-plugin-image-pull", daemon=True).start()
+        return "fetching the plugin image; plugins work once it is here"
+
+    def _fetch(self) -> None:
+        """Pull the image (holding _PULLING, released here), then drop the cached self-test so the next one runs at
+        once. One dict write is atomic: no _PROBE_LOCK needed, and a self-test can go on meanwhile."""
+        key = self._probe_key()
+        try:
+            with _PROBE_LOCK:  # the self-test that started this has stored its answer; the pull itself is lock-free
+                pass
+            log.info("pulling the plugin image %s", IMAGE)
+            try:
+                failed = self._docker("pull", "--quiet", IMAGE, seconds=PULL_SECONDS).returncode != 0
+            except (PluginError, OSError):
+                failed = True
+            if failed:
+                log.warning("could not pull the plugin image %s", IMAGE)
+                _PROBES[key] = (False, f"could not pull the plugin image {IMAGE}", monotonic())
+            else:
+                _PROBES.pop(key, None)
+        finally:
+            _PULLING.release()
 
     def _sweep(self) -> None:
         """Remove this home's containers whose deadline has passed: left by a Dom process that died mid-call. A live
@@ -363,12 +419,25 @@ class ContainerRunner(PluginRunner):
         with _PROCESS:
             return self._network_locked()
 
+    def _network_id(self) -> str | None:
+        try:
+            found = self._docker("network", "inspect", "--format", "{{.Id}}", self.settings.plugin_network)
+        except PluginError:
+            return None
+        if found.returncode:
+            return None
+        return found.stdout.decode(errors="replace").strip() or None
+
     def _network_locked(self) -> str | None:
         now = monotonic()
         if self._online is not None:
             checked, reason = self._online
-            if now - checked < (RETRY_SECONDS if reason else ONLINE_SECONDS):
+            if reason and now - checked < RETRY_SECONDS:
                 return reason
+            # A proof holds for a minute, and only for the bridge it ran on: one made again has no firewall proven.
+            if not reason and now - checked < ONLINE_SECONDS and (found := self._network_id()) and found == self._proved:
+                return None
+        self._proved = None
         try:
             reason = self._prove_network()
         except (PluginError, OSError, ValueError) as error:
@@ -391,6 +460,7 @@ class ContainerRunner(PluginRunner):
             details = json.loads(inspect.stdout)[0]
             desktop_network.verify_network(details, settings.plugin_subnet, isolated=True)
             gateway = desktop_network.gateway(details, settings.plugin_subnet)
+            self._proved = details.get("Id")
         except (ValueError, LookupError, TypeError):
             return (f"the plugin network {settings.plugin_network!r} is missing or not as configured; run dom "
                     "desktop-setup (docs/guides/desktop.md)")
@@ -431,6 +501,7 @@ class ContainerRunner(PluginRunner):
         return [
             self.docker, "run", "--rm", "-i", "--name", name, "--pull=never",
             "--network", self.settings.plugin_network if online else "none",
+            "--sysctl", "net.ipv6.conf.all.disable_ipv6=1",
             "--read-only", "--user", USER, "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--security-opt", f"seccomp={profile}",
             "--pids-limit", str(PROCESSES), "--memory", memory, "--memory-swap", memory, "--cpus", "1",
@@ -508,7 +579,7 @@ class ContainerRunner(PluginRunner):
 
     def _image_lost(self) -> None:
         """When the pinned image is gone (pruned since the self-test passed), forget that pass, so the next call tests
-        again, which pulls it, instead of failing until Dom restarts."""
+        again (which fetches it, or names the command on a Bubblewrap host) instead of failing until Dom restarts."""
         try:
             missing = self._docker("image", "inspect", "--format", "{{.Id}}", IMAGE).returncode != 0
         except PluginError:
@@ -517,6 +588,9 @@ class ContainerRunner(PluginRunner):
             # Not under _PROBE_LOCK: a self-test holds that while it waits for _PROCESS, which this call holds. One
             # dict pop is atomic.
             _PROBES.pop(self._probe_key(), None)
+            if not self.pull:
+                raise PluginsUnavailable(
+                    f"Network plugins are unavailable: plugin image not present: run docker pull {IMAGE}.")
             raise PluginsUnavailable("The plugin image is missing; Dom fetches it again on the next call.")
 
     def remove(self, name: str) -> None:
@@ -528,18 +602,18 @@ class ContainerRunner(PluginRunner):
             log.warning("could not remove plugin container %s (%s)", name, error)
 
 
-def uses_containers(home: Path) -> bool:
-    """Whether plugins here would run in containers: there is no usable Bubblewrap (a Mac). The plugin bridge is only
-    needed then."""
-    runner = PluginRunner(home=home)
-    return not (runner.unavailable() is None and os.access(runner.bwrap, os.X_OK))
-
-
 def choose(home: Path, store: Store | None, settings: DesktopConfig, web_port: int = 8080) -> PluginRunner:
-    """Bubblewrap where it exists (the Pi); else the container runner when Docker is here (a Mac); else Bubblewrap's
-    runner, whose self-test says why plugins are unavailable."""
+    """Bubblewrap where it exists (the Pi), with the container runner for network plugins when Docker is here; else the
+    container runner for every plugin when Docker is here (a Mac); else Bubblewrap's runner, whose self-test says why
+    plugins are unavailable. A network plugin with no container runner is unavailable: never on the host network."""
     runner = PluginRunner(home=home, store=store)
-    if not uses_containers(home):
-        return runner
     container = ContainerRunner(home=home, store=store, settings=settings, web_port=web_port)
-    return container if container.unavailable() is None else runner
+    docker = container.unavailable() is None
+    # Dom fetches the image itself only into Docker Desktop's VM (a Mac). On Linux, Bubblewrap or not, the owner pulls
+    # it on purpose: a pull once crashed the Pi.
+    container.pull = desktop_network.in_vm()
+    if runner.unavailable() is None and os.access(runner.bwrap, os.X_OK):
+        container.pull = False
+        runner.online = container if docker else None
+        return runner
+    return container if docker else runner

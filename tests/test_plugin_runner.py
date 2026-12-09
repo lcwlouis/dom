@@ -17,8 +17,7 @@ from test_plugins import MANIFEST, write_plugin
 BOOTSTRAP = 'import runpy, sys; sys.path.append("/plugin"); runpy.run_path("/plugin/main.py", run_name="__main__")'
 
 
-@pytest.mark.parametrize("network", [False, True])
-def test_exact_arguments(monkeypatch, network):
+def test_exact_arguments(monkeypatch):
     prefix = Path("/home/example/.local/share/uv/python/cpython-3.12")
     executable = prefix / "bin/python3.12"
     venv = Path("/home/example/dom/releases/example/.venv/bin/python")
@@ -26,20 +25,14 @@ def test_exact_arguments(monkeypatch, network):
     monkeypatch.setattr(sys, "executable", str(venv))
     monkeypatch.setattr(sys, "base_prefix", str(prefix))
     monkeypatch.setattr(Path, "exists", lambda path: True)
-    manifest = Manifest.parse(MANIFEST.replace('version = "1"', f'version = "1"\nnetwork = {str(network).lower()}'))
-    command = PluginRunner(home=Path("/srv/dom-home")).arguments(Path("/sample/convert"), manifest, filter_fd=3, network=network)
-    expected = ["/usr/bin/bwrap", "--unshare-all", "--unshare-user"]
-    if network:
-        expected += ["--share-net"]
-    expected += [
+    manifest = Manifest.parse(MANIFEST)
+    command = PluginRunner(home=Path("/srv/dom-home")).arguments(Path("/sample/convert"), manifest, filter_fd=3)
+    expected = [
+        "/usr/bin/bwrap", "--unshare-all", "--unshare-user",
         "--unshare-cgroup", "--die-with-parent", "--new-session", "--clearenv", "--setenv", "PATH", "/usr/bin:/bin",
         "--ro-bind", "/usr", "/usr", "--ro-bind", "/lib", "/lib",
         "--ro-bind", "/lib64", "/lib64", "--ro-bind", "/bin", "/bin",
         "--ro-bind", "/etc/alternatives", "/etc/alternatives",
-    ]
-    if network:
-        expected += ["--ro-bind", "/etc/ssl/certs", "/etc/ssl/certs", "--ro-bind", "/etc/resolv.conf", "/etc/resolv.conf"]
-    expected += [
         "--ro-bind", str(prefix), str(prefix), "--ro-bind", "/sample/convert", "/plugin",
         "--size", str(8 * 1024 * 1024), "--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev", "--chdir", "/plugin",
         "--disable-userns", "--assert-userns-disabled", "--cap-drop", "ALL", "--seccomp", "3", "--",
@@ -187,7 +180,7 @@ def test_unsupported_host_reports_why(monkeypatch, tmp_path):
     assert "Linux" in instance.last_failure and "bubblewrap" in instance.last_failure
 
 
-def test_probe_checks_offline_then_online(monkeypatch, tmp_path):
+def test_probe_checks_offline_only(monkeypatch, tmp_path):
     calls = []
 
     def execute(self, snapshot, request, network, structured=False):
@@ -196,11 +189,78 @@ def test_probe_checks_offline_then_online(monkeypatch, tmp_path):
 
     monkeypatch.setattr(PluginRunner, "_execute", execute)
     assert PluginRunner(home=tmp_path)._probe() == ""
-    assert calls == [(False, False, False), (True, True, True)]
-    monkeypatch.setattr(PluginRunner, "_execute", lambda self, s, r, network: "bind allowed" if network else "ok")
-    assert PluginRunner(home=tmp_path)._probe() == "network probe: bind allowed"
+    assert calls == [(False, False, False)]  # Bubblewrap never runs online, so there is no online probe
     monkeypatch.setattr(PluginRunner, "_execute", lambda self, s, r, network: "fork allowed")
     assert PluginRunner(home=tmp_path)._probe() == "offline probe: fork allowed"
+
+
+class Online(PluginRunner):
+    """The container runner's place on a Bubblewrap host: records what it is handed."""
+
+    def __init__(self, home, ready=True):
+        super().__init__(home=home)
+        self.online = self
+        self.ready = ready
+        self.calls = []
+
+    def self_test(self):
+        self.last_failure = None if self.ready else "the plugin network reaches the LAN"
+        return self.ready
+
+    def run_request(self, plugin_dir, request, manifest, *, approved_hash, chat=None):
+        self.calls.append(("run", request, manifest.name, approved_hash, chat))
+        return "online"
+
+    def trial(self, snapshot, sample, *, network=False):
+        self.calls.append(("trial", sample, network))
+        return {"online": True}
+
+
+def test_a_network_plugin_runs_in_the_online_runner_and_an_offline_one_in_bubblewrap(monkeypatch, tmp_path):
+    offline_folder = write_plugin(tmp_path / "offline")
+    offline = read_plugin(offline_folder)
+    network_folder = write_plugin(tmp_path / "network", MANIFEST.replace('version = "1"', 'version = "1"\nnetwork = true'))
+    network = read_plugin(network_folder)
+    bubblewrap = []
+    monkeypatch.setattr(PluginRunner, "self_test", lambda self: True)
+    monkeypatch.setattr(PluginRunner, "_execute_locked",
+                        lambda self, snapshot, request, net, structured=False: bubblewrap.append(net) or "bubblewrap")
+    instance = PluginRunner(home=tmp_path)
+    instance.online = Online(tmp_path)
+    assert instance.run(offline_folder, "length", {}, offline.manifest, approved_hash=offline.hash) == "bubblewrap"
+    assert instance.run(network_folder, "length", {"a": 1}, network.manifest, approved_hash=network.hash,
+                        chat=-5) == "online"
+    assert instance.trial(network, {"tool": "length", "args": {}}, network=True) == {"online": True}
+    # A network plugin's offline trial is no network call: it stays in Bubblewrap, offline.
+    monkeypatch.setattr(PluginRunner, "_execute_locked",
+                        lambda self, snapshot, request, net, structured=False: bubblewrap.append(net) or {"ok": 1})
+    assert instance.trial(network, {"tool": "length", "args": {}}) == {"ok": 1}
+    assert bubblewrap == [False, False]
+    assert instance.online.calls == [
+        ("run", {"tool": "length", "args": {"a": 1}}, network.manifest.name, network.hash, -5),
+        ("trial", {"tool": "length", "args": {}}, True),
+    ]
+
+
+def test_without_an_online_runner_a_network_plugin_is_unavailable_never_on_the_host_network(monkeypatch, tmp_path):
+    folder = write_plugin(tmp_path, MANIFEST.replace('version = "1"', 'version = "1"\nnetwork = true'))
+    plugin = read_plugin(folder)
+    monkeypatch.setattr(PluginRunner, "self_test", lambda self: True)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("ran on the host network"))
+    instance = PluginRunner(home=tmp_path)
+    assert instance.online is None
+    for call in (lambda: instance.run(folder, "length", {}, plugin.manifest, approved_hash=plugin.hash),
+                 lambda: instance.trial(plugin, {"tool": "length", "args": {}}, network=True)):
+        with pytest.raises(PluginsUnavailable, match="Docker") as raised:
+            call()
+        assert "Network plugins" in str(raised.value)
+    instance.online = Online(tmp_path, ready=False)
+    with pytest.raises(PluginsUnavailable, match="reaches the LAN"):
+        instance.run(folder, "length", {}, plugin.manifest, approved_hash=plugin.hash)
+    assert instance.online.calls == []
+    # Bubblewrap itself refuses an online call, whoever asks: it has no network of its own to give.
+    with pytest.raises(PluginsUnavailable, match="Network plugins"):
+        instance._execute(plugin, b"{}\n", True)
 
 
 def test_run_only_passes_requested_arguments_and_revalidates_pin(monkeypatch, tmp_path):
@@ -223,7 +283,7 @@ def test_run_only_passes_requested_arguments_and_revalidates_pin(monkeypatch, tm
 
 
 def test_the_approved_hash_and_home_are_required(monkeypatch, tmp_path):
-    folder = write_plugin(tmp_path, MANIFEST.replace('version = "1"', 'version = "1"\nnetwork = true'))
+    folder = write_plugin(tmp_path)
     plugin = read_plugin(folder)
     monkeypatch.setattr(PluginRunner, "self_test", lambda self: True)
     monkeypatch.setattr(PluginRunner, "_execute_locked", lambda self, snapshot, request, net, structured=False: str(net))
@@ -234,7 +294,7 @@ def test_the_approved_hash_and_home_are_required(monkeypatch, tmp_path):
         PluginRunner()
     with pytest.raises(PluginError, match="changed"):
         instance.run(folder, "length", {}, plugin.manifest, approved_hash="0" * 64)
-    assert instance.run(folder, "length", {}, plugin.manifest, approved_hash=plugin.hash) == "True"
+    assert instance.run(folder, "length", {}, plugin.manifest, approved_hash=plugin.hash) == "False"
 
 
 @pytest.mark.skipif(

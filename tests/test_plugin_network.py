@@ -372,6 +372,7 @@ def test_only_a_network_plugins_live_trial_goes_online(monkeypatch, tmp_path):
     from dom.plugins.manifest import validate_plugin
 
     sandbox = plugin_runner.PluginRunner(home=tmp_path)
+    sandbox.online = sandbox  # a runner that runs network plugins itself, as the container runner does
     asked = []
     monkeypatch.setattr(sandbox, "self_test", lambda: True)
     monkeypatch.setattr(sandbox, "_invoke", lambda plugin, request, network, **_: asked.append(network) or {"output": "x", "self_test": True})

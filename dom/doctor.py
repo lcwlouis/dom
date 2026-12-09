@@ -34,7 +34,7 @@ from dom.jev import JevClient, JevUnavailable
 from dom.adapters import adapter_for
 from dom.llm import MissingProviderKey
 from dom.plugins.container_runner import ContainerRunner, choose as choose_runner
-from dom.plugins.runner import PluginRunner
+from dom.plugins.runner import NO_PLUGIN_NETWORK, PluginRunner
 from dom.search import SearchClient, search_provider_available, search_provider_kind
 from dom.selfwork import GUARD_KEY
 from dom.secret_patterns import API_KEY, BEARER_TOKEN, TELEGRAM_BOT_TOKEN
@@ -58,23 +58,35 @@ class Check:
 
 
 def _plugin_runner(runner: PluginRunner) -> list[Check]:
-    """Which runner plugins use here (container_runner.choose), and whether its isolation self-test passes."""
+    """Which runner plugins use here (container_runner.choose), whether its isolation self-test passes, and where network
+    plugins run: the container runner's plugin network, which must reach the internet and not the LAN, or nowhere."""
     if reason := runner.unavailable():
         return [Check("warn", "plugin runner", "bwrap", "plugins", f"{reason} Install bubblewrap on Linux, or Docker, to enable plugins."),
                 Check("warn", "plugin sandbox", "plugin.sandbox", "plugins", "Install a plugin runner before the isolation self-test.")]
     if isinstance(runner, ContainerRunner):
         found = Check("ok", "plugin runner", "bwrap", "plugins", "Containers: no Bubblewrap here, so each plugin call runs in a fresh, "
                       "locked-down Docker container from a pinned image.")
+    elif runner.online is not None:
+        found = Check("ok", "plugin runner", "bwrap", "plugins", "Bubblewrap for offline plugins; network plugins in containers, "
+                      "each call a fresh, locked-down Docker container on the plugin network.")
     else:
         found = Check("ok", "plugin runner", "bwrap", "plugins", "Bubblewrap.")
     if not runner.self_test():
         return [found, Check("warn", "plugin sandbox", "plugin.sandbox", "plugins", f"Isolation self-test failed ({runner.kind}): {runner.last_failure}")]
     checks = [found, Check("ok", "plugin sandbox", "plugin.sandbox", "plugins", f"Isolation self-test passed ({runner.kind}).")]
-    if isinstance(runner, ContainerRunner):  # Bubblewrap's self-test already covers the network
-        if reason := runner.network_ready():
-            checks.append(Check("warn", "network plugins", "plugin.sandbox", "plugins", f"Off: {reason}. Offline plugins still work."))
-        else:
-            checks.append(Check("ok", "network plugins", "plugin.sandbox", "plugins", "The plugin network reaches the internet but not the LAN."))
+    online = runner.online
+    if online is None:
+        reason = NO_PLUGIN_NETWORK
+    elif online is not runner and not online.self_test():
+        reason = online.last_failure
+    else:
+        reason = online.network_ready()
+    if reason:
+        checks.append(Check("warn", "network plugins", "plugin.sandbox", "plugins", f"Off: {reason}. Offline plugins still work."))
+    else:
+        checks.append(Check("ok", "network plugins", "plugin.sandbox", "plugins", "Last check from the plugin network: the public test address connects; the lan_probes services, "
+                            "this host, the bridge's gateway, sampled private addresses and the cloud metadata address do not "
+                            "answer."))
     return checks
 
 

@@ -489,7 +489,7 @@ async def test_network_notice_is_shown_wherever_a_plugin_is_listed(make_app, bro
     network = MANIFEST.replace('version = "1"', 'version = "1"\nnetwork = true')
     await draft(app, manifest=network)
     row = await status(app)
-    notice = "This plugin can reach the internet and your local network"
+    notice = "This plugin can reach the internet"
     sent, = app.bot.of("send", OWNER)
     assert notice in sent[2]
     async with browser(app) as client:
@@ -626,3 +626,21 @@ def test_trial_preview_neutralises_links_commands_hashtags_and_cashtags():
     text = _preview(f"see https://example.com /start #tag $ABC {mention} t.me/x\nNetwork off")
     for token in ("https:", ".com", "/start", "#tag", "$ABC", mention, "t.me", "\n"):
         assert token not in text
+
+
+async def test_why_plugins_are_unavailable_reaches_only_the_owner(make_app, browser, monkeypatch, caplog):
+    # A network plugin's tools are the owner's DM only; this guards every other path a reason could take to a guest.
+    app = make_app()
+    shared = MANIFEST.replace('parameters = {type = "object"}', 'parameters = {type = "object"}\nscopes = ["owner_dm", "group"]')
+    tool = await approved_tool(app, browser, monkeypatch, shared)
+    detail = "the plugin network can reach 192.0.2.10:22 on this host"
+
+    def unavailable(*args, **kwargs):
+        raise runner.PluginsUnavailable(f"Network plugins are unavailable: {detail}.")
+
+    monkeypatch.setattr(app.plugin_runner, "run", unavailable)
+    assert detail in await tool.handler({}, ctx(app))  # the owner's DM keeps the detail
+    caplog.clear()
+    answer = await tool.handler({}, ctx(app, "group", GROUP))
+    assert "192.0.2.10" not in answer and "plugins are unavailable right now" in answer
+    assert detail in caplog.text  # the log keeps it

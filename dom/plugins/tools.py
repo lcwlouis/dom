@@ -12,7 +12,7 @@ from dom import guard, projects
 from dom.guard import check_local_private_text, check_url_private_text
 from dom.models import Scope
 from dom.plugins.manifest import Plugin, ToolManifest
-from dom.plugins.runner import MAX_OUTPUT, PluginBusy, PluginError
+from dom.plugins.runner import MAX_OUTPUT, PluginBusy, PluginError, PluginsUnavailable
 from dom.tools import Tool, TurnCtx, _start_desktop_task
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
@@ -234,6 +234,13 @@ async def run_tool(app: App, plugin: Plugin, tool: ToolManifest, args: dict, ctx
             )
     except PluginBusy as error:
         return "busy", str(error)
+    except PluginsUnavailable as error:
+        # Why can name this host's LAN addresses: the owner's DM and the log only (stage 5 safety spec §4.6).
+        log.warning("plugin %s is unavailable: %s", plugin.manifest.name, error)
+        if ctx.scope == "owner_dm":
+            return "dom", str(error)
+        return "dom", ("network plugins are unavailable right now" if plugin.manifest.network
+                       else "plugins are unavailable right now")
     except PluginError as error:
         return "plugin", str(error)
     except (OSError, ValueError, RuntimeError):

@@ -35,6 +35,10 @@ OPEN_FILES = 32  # RLIMIT_NOFILE; no clone, so no process limit is needed
 _BOOTSTRAP = 'import runpy, sys; sys.path.append("/plugin"); runpy.run_path("/plugin/main.py", run_name="__main__")'
 _PROCESS = Lock()
 _PROBE_LOCK = Lock()
+# Bubblewrap could only share this host's network, which reaches the LAN, so it never runs a plugin online: a network
+# plugin's online call goes to the container runner (internet, no LAN), or nowhere (stage 5 safety spec §4.6).
+NO_PLUGIN_NETWORK = ("network plugins need Docker here, to run each call in a container on Dom's plugin network; they "
+                     "never get this host's own network")
 FAILURE_RETRY_SECONDS = 300  # a failed self-test is retried after this long; success is kept
 _PROBES: dict[tuple, tuple[bool, str, float]] = {}  # ok, failure reason, when checked
 _PROBE_MAIN = """\
@@ -76,16 +80,7 @@ def probe(path, home, network):
         problems.append("/plugin is writable")
     if not denied(lambda: socket.socket(socket.AF_UNIX)):
         problems.append("unix sockets allowed")
-    if network:
-        try:
-            internet = socket.socket(socket.AF_INET)
-        except OSError:
-            problems.append("internet sockets unavailable")
-        else:
-            with internet:
-                if not denied(lambda: internet.bind(("127.0.0.1", 0))):
-                    problems.append("bind allowed")
-    elif not denied(lambda: socket.socket(socket.AF_INET)):
+    if not denied(lambda: socket.socket(socket.AF_INET)):
         problems.append("internet sockets allowed")
     return "; ".join(problems) or "ok"
 
@@ -250,19 +245,16 @@ _HARDENED = (
     (265, 304, 371),  # open_by_handle_at
     (272, 312, 378),  # kcmp
 )
-# An online plugin may connect out but never serve: bind, listen, accept, accept4.
-_SERVER_SOCKETS = ((200, 49, 282), (201, 50, 284), (202, 43, 285), (242, 288, 366))
 
 
-def _seccomp(network: bool, machine: str | None = None) -> bytes:
-    """Classic BPF for Linux seccomp_data. Permit only internet client sockets when network is approved."""
+def _seccomp(machine: str | None = None) -> bytes:
+    """Classic BPF for Linux seccomp_data: Bubblewrap is offline only, so no socket of any kind."""
     machine = machine or os.uname().machine
     if machine not in _MACHINES:
         raise PluginsUnavailable("No plugin sandbox filter for this Linux architecture.")
     column = _MACHINES.index(machine)
     denied = [
-        numbers[column] for numbers in (*_NO_PROCESSES, *_HARDENED, *(_SERVER_SOCKETS if network else ()))
-        if numbers[column] is not None
+        numbers[column] for numbers in (*_NO_PROCESSES, *_HARDENED) if numbers[column] is not None
     ]
     load, equal, bit_set, ret = 0x20, 0x15, 0x45, 0x06
     allow, kill, deny = 0x7FFF0000, 0x80000000, 0x00050000 | errno.EPERM
@@ -276,23 +268,14 @@ def _seccomp(network: bool, machine: str | None = None) -> bytes:
     ]
     for syscall in denied:
         instructions += [(equal, 0, 1, syscall), (ret, 0, 0, deny)]
-    if network:
-        # Socket domain is the low 32 bits of args[0]. Supported profiles above are little endian.
-        instructions += [
-            (equal, 0, 4, _SOCKET[column]),
-            (load, 0, 0, 16),
-            (equal, 2, 0, 2),   # AF_INET
-            (equal, 1, 0, 10),  # AF_INET6
-            (ret, 0, 0, deny),
-        ]
-    else:
-        instructions += [(equal, 0, 1, _SOCKET[column]), (ret, 0, 0, deny)]
+    instructions += [(equal, 0, 1, _SOCKET[column]), (ret, 0, 0, deny)]
     instructions.append((ret, 0, 0, allow))
     return b"".join(struct.pack("=HBBI", *instruction) for instruction in instructions)
 
 
 class PluginRunner:
-    """Plugins in Bubblewrap with a seccomp filter, on a Linux host that has it (the Pi)."""
+    """Plugins in Bubblewrap with a seccomp filter, on a Linux host that has it (the Pi). Offline only: a network
+    plugin's online call goes to `online`, the container runner where Docker is (container_runner.choose)."""
 
     kind = "Bubblewrap"
 
@@ -303,6 +286,7 @@ class PluginRunner:
         self.last_failure: str | None = None  # why the last self-test failed, for self_inspect
         self._active_lock = Lock()
         self._active: dict[str, int] = {}
+        self.online: PluginRunner | None = None  # where network plugins run online; None: nowhere here
 
     @contextmanager
     def active(self, name: str):
@@ -323,19 +307,15 @@ class PluginRunner:
         with self._active_lock:
             return self._active.get(name, 0) > 0
 
-    def arguments(self, folder: Path, manifest: Manifest, *, filter_fd: int, network: bool = False) -> list[str]:
+    def arguments(self, folder: Path, manifest: Manifest, *, filter_fd: int) -> list[str]:
         executable = Path(sys.executable).resolve()
         prefix = Path(sys.base_prefix).resolve()
         if not executable.is_relative_to(prefix):
             raise PluginsUnavailable("The real Python interpreter is outside its base prefix.")
         # Debian's loader can use /lib or /lib64, including on merged-/usr installations.
-        # Alternatives may be symlink targets. Only public CA certs and DNS settings are
-        # needed when online, so /etc/ssl/private and the rest of /etc stay outside.
+        # Alternatives may be symlink targets. The rest of /etc stays outside.
         mounts = [Path("/usr"), Path("/lib")]
         mounts += [path for path in map(Path, ("/lib64", "/bin", "/etc/alternatives")) if path.exists()]
-        network = network and manifest.network
-        if network:
-            mounts += [path for path in map(Path, ("/etc/ssl/certs", "/etc/resolv.conf")) if path.exists()]
         if not any(prefix.is_relative_to(path.resolve()) for path in mounts):
             mounts.append(prefix)
         for mount in mounts:
@@ -343,10 +323,8 @@ class PluginRunner:
             if real == Path("/") or self.home.is_relative_to(real) or real.is_relative_to(self.home):
                 raise PluginsUnavailable("A sandbox runtime path overlaps Dom's home.")
         # bwrap 0.12 needs an explicit user namespace for --disable-userns (--unshare-all only tries one).
-        cmd = [str(self.bwrap), "--unshare-all", "--unshare-user"]
-        if network:
-            cmd.append("--share-net")
-        cmd += ["--unshare-cgroup", "--die-with-parent", "--new-session", "--clearenv", "--setenv", "PATH", "/usr/bin:/bin"]
+        cmd = [str(self.bwrap), "--unshare-all", "--unshare-user", "--unshare-cgroup", "--die-with-parent", "--new-session", "--clearenv", "--setenv", "PATH",
+               "/usr/bin:/bin"]
         for mount in mounts:
             cmd += ["--ro-bind", str(mount), str(mount)]
         return cmd + [
@@ -387,17 +365,20 @@ class PluginRunner:
         return cached[0]
 
     def _probe(self) -> str:
-        """Run the isolation probes offline and online. Return why the sandbox is unsafe, or an empty string."""
-        for network in (False, True):
-            result = self._probe_once(network)
-            if result != "ok":
-                return f"{'network' if network else 'offline'} probe: {result}"
-        return ""
-
-    def _probe_once(self, network: bool) -> str:
+        """Run the isolation probe, offline: Bubblewrap never runs online. Return why the sandbox is unsafe, or ""."""
         with TemporaryDirectory(prefix="dom-plugin-probe-") as directory:
-            plugin, payload = self._probe_plugin(Path(directory), network, _PROBE_MAIN)
-            return self._execute(plugin, payload, network)
+            plugin, payload = self._probe_plugin(Path(directory), False, _PROBE_MAIN)
+            result = self._execute(plugin, payload, False)
+        return "" if result == "ok" else f"offline probe: {result}"
+
+    def _online_runner(self) -> PluginRunner:
+        """The runner for a network plugin's online call, tested; PluginsUnavailable with the reason when there is
+        none that works. Never this host's own network."""
+        if self.online is None:
+            raise PluginsUnavailable(f"Network plugins are unavailable: {NO_PLUGIN_NETWORK}.")
+        if not self.online.self_test():
+            raise PluginsUnavailable(f"Network plugins are unavailable: {self.online.last_failure}.")
+        return self.online
 
     def _probe_plugin(self, root: Path, network: bool, main: str, **args: object) -> tuple[Plugin, bytes]:
         """The probe as a plugin in `root`, and its request: the probe tool gets a sentinel file's path and Dom's home,
@@ -426,6 +407,10 @@ class PluginRunner:
                     chat: int | None = None) -> str | dict:
         """Send one request: {"tool", "args"}, {"command", "args", "scope"} or {"panel"}. Panels return an object.
         A storage plugin gets the storage of `chat`, or the owner's (his DM and panels) when it is None."""
+        if manifest.network and self.online is not self:
+            online = self._online_runner()
+            with self.active(manifest.name):
+                return online.run_request(plugin_dir, request, manifest, approved_hash=approved_hash, chat=chat)
         if not self.self_test():
             raise PluginsUnavailable("Plugins are unavailable because the sandbox could not be verified.")
         if not _PROCESS.acquire(blocking=False):
@@ -463,6 +448,8 @@ class PluginRunner:
         """Run staged bytes offline with synthetic arguments and disposable empty state. `network` is the owner's live
         check of a reviewed network plugin (dom.plugins.registry.live_check): its self-test, online, with the same
         limits and network guard as a live call."""
+        if network and snapshot.manifest.network and self.online is not self:
+            return self._online_runner().trial(snapshot, sample, network=True)
         if not self.self_test():
             raise PluginsUnavailable("Plugins are unavailable because the sandbox could not be verified.")
         if not _PROCESS.acquire(blocking=False):
@@ -514,6 +501,8 @@ class PluginRunner:
         self, snapshot: Plugin, request: bytes, network: bool, *, structured: bool = False,
         save_storage: Callable[[str], None] | None = None,
     ) -> str | dict:
+        if network and snapshot.manifest.network:  # run_request and trial send these to self.online
+            raise PluginsUnavailable(f"Network plugins are unavailable: {NO_PLUGIN_NETWORK}.")
         # Materialize only the bytes we hashed. Edits to the live plugin cannot change this bind.
         with TemporaryDirectory(prefix="dom-plugin-") as directory, TemporaryFile() as sandbox_filter, \
                 TemporaryFile() as errors:
@@ -525,9 +514,9 @@ class PluginRunner:
             helper = folder / "_dom" / "__init__.py"
             helper.parent.mkdir()
             helper.write_bytes(files("dom.plugins").joinpath("dom_plugin.py").read_bytes())
-            sandbox_filter.write(_seccomp(network))
+            sandbox_filter.write(_seccomp())
             sandbox_filter.seek(0)
-            cmd = self.arguments(folder, snapshot.manifest, filter_fd=sandbox_filter.fileno(), network=network)
+            cmd = self.arguments(folder, snapshot.manifest, filter_fd=sandbox_filter.fileno())
             process = subprocess.Popen(
                 cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
                 env={}, start_new_session=True, pass_fds=(sandbox_filter.fileno(),),

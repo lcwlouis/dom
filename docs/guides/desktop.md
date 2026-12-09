@@ -36,13 +36,38 @@ both parent chains and moves it back to rule 1 if another tool displaced it, so 
 rerun after Docker restarts is always safe. Rules from an older Dom that sit
 directly in `DOCKER-USER` or `INPUT` are redundant and can be deleted.
 
-On a host without Bubblewrap, such as a Mac, where [plugins](../plugins/reference.md#limits-shared-by-every-surface)
-run in containers, setup also makes a second bridge: `dom-plugins`, subnet `172.30.1.0/24` (`[desktop] plugin_network` and `plugin_subnet`), created
+Setup also makes a second bridge, for [network plugins](../plugins/reference.md#limits-shared-by-every-surface),
+which run in containers on every host (and, on a host without Bubblewrap such as a Mac, every plugin does): `dom-plugins`, subnet `172.30.1.0/24` (`[desktop] plugin_network` and `plugin_subnet`), created
 with `com.docker.network.bridge.enable_icc=false` so containers on it cannot reach each other. Its own chain,
 `DOM-PLUGINS`, holds the same rules for its subnet, so a network plugin reaches the internet but not your LAN, this
 host, a desktop container or another plugin. Both jumps sit at the top of `DOCKER-USER` and `INPUT`, the desktop's
-first. The two subnets must not overlap. A host with Bubblewrap (the Pi) gets neither the bridge nor the chain, so
-`plugin_subnet` does not matter there.
+first. The two subnets must not overlap. On a Pi set up by an older Dom, run `sudo dom desktop-setup <home> --yes` again to add
+the plugin bridge; until then network plugins are off and offline plugins run as before.
+
+### Network plugins on the Pi
+
+On a host with Bubblewrap (the Pi), network plugins stay off until all four of these hold. `dom doctor <home>` names
+the first one missing on its `network plugins` line.
+
+1. The pinned plugin image is pulled on purpose. Dom never pulls it on the Pi, where a pull once crashed it; until
+   it is there, `dom doctor` says `plugin image not present: run docker pull <image>`. Run it when the Pi is
+   otherwise idle. A running Dom notices it within five minutes; `dom doctor` sees it at once:
+
+   ```sh
+   docker pull python:3.12-slim-trixie@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
+   ```
+
+2. `sudo dom desktop-setup <home> --yes` has made the `dom-plugins` bridge and its `DOM-PLUGINS` chain.
+3. `[desktop] lan_probes` lists at least one LAN service that answers a TCP connect from the Pi itself, such as
+   your router's admin port: `lan_probes = ["192.0.2.1:443"]`. A device that is switched off proves nothing.
+4. The rules survive a reboot: iptables rules do not persist on their own, so install the
+   [`dom-desktop-network.service`](#reapply-at-boot) unit. Without it, network plugins go off after a
+   reboot until setup runs again (Dom never trusts the rules: it proves them first).
+
+Before network calls Dom proves the cut from inside a container on the plugin bridge: the public test address connects,
+while every `lan_probes` service, this host and the bridge's gateway on Dom's ports, a sample of private addresses and
+the cloud metadata service's well-known link-local address do not answer, and the container has no IPv6 address or route (IPv6 is
+switched off in every plugin container). A proof holds for a minute, and only for the bridge it ran on.
 
 ## Docker Desktop on a Mac
 
@@ -62,8 +87,8 @@ docker run -d --name dom-firewall --restart=always --privileged --net=host dom-f
 
 After a Dom upgrade that changes the rules, run `desktop-setup` again, rebuild the image and replace the container
 (`docker rm -f dom-firewall`, then the last two commands). Dom never trusts the script ran: the desktop proves the
-cut before every start, and network plugins before calls, reusing a proof for five minutes (so a call may end up to
-five minutes plus its own timeout after the last proof). Until the
+cut before every start, and network plugins before calls, reusing a proof for a minute on the same bridge (so a call
+may end up to a minute plus its own timeout after the last proof). Until the
 rules are in place, local desktop tasks and network plugins are off. On a Mac without Bubblewrap, plugins run in
 containers: offline plugins need only Docker, but with no Docker at all, no plugin runs, offline ones included.
 

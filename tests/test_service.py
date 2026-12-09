@@ -156,8 +156,7 @@ def test_desktop_setup_requires_yes_to_apply(tmp_path, monkeypatch, capsys):
     init_home(home, "UTC")
     calls = []
     monkeypatch.setattr("dom.cli.desktop_network.in_vm", lambda: False)
-    monkeypatch.setattr("dom.plugins.container_runner.uses_containers", lambda home: True)
-    monkeypatch.setattr("dom.cli.desktop_network.setup", lambda config, plugins: calls.append(config.home))
+    monkeypatch.setattr("dom.cli.desktop_network.setup", lambda config: calls.append(config.home))
     assert main(["desktop-setup", str(home)]) == 0
     assert calls == []
     out = capsys.readouterr().out

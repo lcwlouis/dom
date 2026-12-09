@@ -64,7 +64,7 @@ async def _note_failure(app: App, chat_id: int, what: str, error: Exception) -> 
     """Tell Dom in the affected chat that a plugin run failed, without copying plugin output into history."""
     if _hint(error):
         why = ", because it tried to save a file"
-    elif str(error) == "sandbox unavailable":
+    elif isinstance(error, PluginsUnavailable) or str(error) == "sandbox unavailable":
         why = ", because the plugin sandbox was unavailable"
     elif isinstance(error, ValueError):
         why = ", because the plugin returned invalid data"
@@ -152,9 +152,9 @@ async def _run_command(app: App, plugin: Plugin, name: str, text: str, scope: st
             )
     except PluginBusy:
         return "Plugins are busy. Try again in a moment."
-    except PluginsUnavailable:
-        await _note_failure(app, chat_id, f"/{name} from plugin {plugin.manifest.name}", RuntimeError("sandbox unavailable"))
-        return "Plugins are unavailable right now." if not owner else "Plugins are unavailable: the sandbox check failed."
+    except PluginsUnavailable as error:
+        await _note_failure(app, chat_id, f"/{name} from plugin {plugin.manifest.name}", error)
+        return _plain(str(error)) if owner else "Plugins are unavailable right now."
     except PluginError as error:
         await _note_failure(app, chat_id, f"/{name} from plugin {plugin.manifest.name}", error)
         return _plain(f"/{name} failed: {error}{_hint(error)}") if owner else f"/{name} didn't work this time."

@@ -15,6 +15,7 @@ from dom.store.store import TARGET_VERSION, migrate_database
 
 BOT_TOKEN = "12345:test-telegram-secret"
 MODEL_KEY = "test-provider-secret"
+REAL_SELF_TEST = doctor.PluginRunner.self_test
 
 
 @pytest.fixture
@@ -206,6 +207,69 @@ def test_doctor_names_the_container_runner_where_there_is_no_bubblewrap(home, mo
     assert main(["doctor", str(home)]) == 0
     assert "warn network plugins: Off: the plugin network 'dom-plugins' is missing. Offline plugins still work." in \
         capsys.readouterr().out
+
+
+def test_doctor_on_a_bubblewrap_host_names_where_network_plugins_run(home, monkeypatch, capsys):
+    state = {"self_test": True, "network": None}
+
+    def pi(home, store, settings, port):
+        runner = bubblewrap(home)
+        online = doctor.ContainerRunner(home=home, store=store, settings=settings, web_port=port, docker="/usr/bin/docker")
+        online.unavailable = lambda: None
+        online.self_test = lambda: state["self_test"]
+        online.last_failure = "could not pull the plugin image"
+        online.network_ready = lambda: state["network"]
+        runner.online = online
+        return runner
+
+    monkeypatch.setattr(doctor, "choose_runner", pi)
+    assert main(["doctor", str(home)]) == 0
+    out = capsys.readouterr().out
+    assert "ok plugin runner: Bubblewrap for offline plugins; network plugins in containers" in out
+    assert "ok network plugins: Last check from the plugin network: the public test address connects; the " \
+        "lan_probes services, this host, the bridge's gateway, sampled private addresses and the cloud metadata " \
+        "address do not answer." in out
+    state["network"] = "the plugin network can reach 192.0.2.1:443"
+    main(["doctor", str(home)])
+    assert "warn network plugins: Off: the plugin network can reach 192.0.2.1:443. Offline plugins still work." in \
+        capsys.readouterr().out
+    state["self_test"] = False
+    main(["doctor", str(home)])
+    assert "warn network plugins: Off: could not pull the plugin image. Offline plugins still work." in \
+        capsys.readouterr().out
+    monkeypatch.setattr(doctor, "choose_runner", lambda home, store, settings, port: bubblewrap(home))
+    main(["doctor", str(home)])
+    out = capsys.readouterr().out
+    assert "ok plugin runner: Bubblewrap." in out
+    assert "warn network plugins: Off: network plugins need Docker" in out and "never get this host's own network" in out
+    assert "desktop-setup" not in out.split("warn network plugins:")[1].splitlines()[0]  # no Docker: setup can't help
+
+
+def test_doctor_and_the_setup_status_never_pull_the_plugin_image_on_a_bubblewrap_host(home, monkeypatch, capsys):
+    from dom.plugins import container_runner, runner as plugin_runner
+    from test_container_runner import NoImage
+
+    trap = NoImage()  # a `docker pull` fails the test
+    monkeypatch.setattr(subprocess, "run", trap)
+    monkeypatch.setattr(doctor, "choose_runner", container_runner.choose)
+    monkeypatch.setattr(doctor.ContainerRunner, "self_test", REAL_SELF_TEST)
+    monkeypatch.setattr(container_runner.shutil, "which", lambda name: "/usr/bin/docker")
+    monkeypatch.setattr(doctor.PluginRunner, "unavailable", lambda self: None)
+    monkeypatch.setattr(container_runner.os, "access", lambda path, mode: True)
+    plugin_runner._PROBES.clear()
+    try:
+        command = f"docker pull {container_runner.IMAGE}"
+        main(["doctor", str(home)])
+        out = capsys.readouterr().out
+        assert "ok plugin runner: Bubblewrap for offline plugins" in out
+        assert f"warn network plugins: Off: plugin image not present: run {command}." in out
+        plugin_runner._PROBES.clear()
+        checks = doctor.collect(home, modules={"plugins"})  # what the setup status (dom.onboarding.status) runs
+        network, = [check for check in checks if check.name == "network plugins"]
+        assert network.status == "warn" and command in network.detail
+        assert not any("pull" in call for call in trap.calls)
+    finally:
+        plugin_runner._PROBES.clear()
 
 
 def test_remote_desktop_configuration_needs_isolation_confirmation(home, capsys):

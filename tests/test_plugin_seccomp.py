@@ -16,38 +16,26 @@ AF_UNIX, AF_INET, AF_INET6, AF_NETLINK, AF_PACKET = 1, 2, 10, 16, 17
 EPERM = errno.EPERM
 
 
-def verdict(machine, network, name, *args):
+def verdict(machine, name, *args):
     """errno for a denied call, otherwise the raw seccomp action."""
-    action = sim.run(runner._seccomp(network, machine), machine, SOCKETS[machine][name], args)
+    action = sim.run(runner._seccomp(machine), machine, SOCKETS[machine][name], args)
     return sim.errno_of(action) or action
 
 
 @pytest.mark.parametrize("machine", SOCKETS)
 def test_offline_filter_refuses_every_socket(machine):
-    for domain in (AF_UNIX, AF_INET, AF_INET6, AF_NETLINK):
-        assert verdict(machine, False, "socket", domain) == EPERM
-    assert verdict(machine, False, "read") == sim.RET_ALLOW
-
-
-@pytest.mark.parametrize("machine", SOCKETS)
-def test_network_filter_allows_only_internet_clients(machine):
-    for domain in (AF_INET, AF_INET6):
-        assert verdict(machine, True, "socket", domain) == sim.RET_ALLOW
-    for domain in (AF_UNIX, AF_NETLINK, AF_PACKET):
-        assert verdict(machine, True, "socket", domain) == EPERM
-    assert verdict(machine, True, "connect") == sim.RET_ALLOW
-    assert verdict(machine, True, "read") == sim.RET_ALLOW
-    for server_call in ("bind", "listen", "accept", "accept4"):
-        assert verdict(machine, True, server_call) == EPERM
+    for domain in (AF_UNIX, AF_INET, AF_INET6, AF_NETLINK, AF_PACKET):
+        assert verdict(machine, "socket", domain) == EPERM
+    assert verdict(machine, "read") == sim.RET_ALLOW
 
 
 def test_unknown_architecture_has_no_filter():
     with pytest.raises(runner.PluginsUnavailable):
-        runner._seccomp(False, "riscv64")
+        runner._seccomp("riscv64")
 
 
 def test_foreign_architecture_is_killed():
-    program = runner._seccomp(True, "aarch64")
+    program = runner._seccomp("aarch64")
     assert sim.run(program, "x86_64", 0) == sim.RET_KILL
 
 
@@ -71,10 +59,9 @@ ORDINARY = {
 }
 
 
-@pytest.mark.parametrize("network", [False, True])
 @pytest.mark.parametrize("machine", SOCKETS)
-def test_dangerous_syscalls_are_denied(machine, network):
-    program = runner._seccomp(network, machine)
+def test_dangerous_syscalls_are_denied(machine):
+    program = runner._seccomp(machine)
     column = list(SOCKETS).index(machine)
     for name, numbers in HARDENED.items():
         action = sim.run(program, machine, numbers[column])
@@ -87,4 +74,4 @@ def test_dangerous_syscalls_are_denied(machine, network):
 
 @pytest.mark.parametrize("machine", SOCKETS)
 def test_x32_calls_are_denied(machine):
-    assert sim.errno_of(sim.run(runner._seccomp(True, machine), machine, 0x40000000 | 1)) == EPERM
+    assert sim.errno_of(sim.run(runner._seccomp(machine), machine, 0x40000000 | 1)) == EPERM
