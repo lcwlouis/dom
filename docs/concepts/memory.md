@@ -453,6 +453,14 @@ Layered memory replaces the capped note files with facts in the database. Each f
   - The note files are no longer written.
 - **Imports.** Approved imported facts are filed on your page, *Only your DM*. A fact that looks like a password, PIN, code or key is held back, and its words are kept nowhere: not in its Inbox card, and not in the import queue's records.
 
+**On the dashboard.** With layered memory on and the notes moved, the Memory page (`/app/memory`) shows the layers instead of the note files:
+- **Memory** shows *Always in mind* with its budget meter, the pages, and *Recent changes*. Each change has its own **Undo**.
+- **A page** lists its facts by layer. Its *Who can see its facts* setting applies to every fact on the page that has no setting of its own, including the ones already there. On a person's page, *Anywhere this person is* lets their group facts follow them into other chats they are in. On a place, project, goal or topic page, *Every chat, for facts said in a group* lets those facts reach every chat. Facts said in a DM stay where they were said either way.
+- **Clicking a fact** opens it. You can reword it, mark it *It's right* (confirmed), mark it *No longer true*, move it to another layer or page, set who can see it, choose whether Dom may move it on his own, read its history, or **Forget** it. Forget asks first. Showing a fact to more chats than where it was said is your choice alone. The dashboard refuses any widening of a fact shaped like a password, PIN, code or key, whether it comes from the fact's own setting, its page's setting, moving it to another page, or rewording it.
+- **Inbox** holds what Dom couldn't place on his own: facts with no clear page, changes to facts you confirmed, and the facts he'd like to move out of mind. You answer each card in place.
+- **Dom's life** replaces the World tab, and its old address leads there. It shows his feelings about people (kept here, never on anyone's page), his interests (you can only remove a line), his world, and his recent journal. Nothing in the journal is filed by itself: **Copy to my page**, on any journal line, files it on yours, *Only your DM*. The World conversation is one link away.
+- The note files, the soul file and imports are still one click away.
+
 **Moving over.** `dom memory migrate <home> --dry-run` prints how many lines would go where, with counts only.
 
 On the first start with `layered = true` (or with `--apply`, which also needs `layered = true`), Dom first finishes any interrupted note change. If a note still waits for your look on the dashboard, he waits too. He then copies every note file, untouched, into `memory/_pre_redesign_backup/<time>/`, with your private notes going to `private/_pre_redesign_backup/<time>/`, and moves the notes over once.

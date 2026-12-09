@@ -21,7 +21,8 @@
   import type { Destination, Tab } from "$lib/nav";
   import { toast } from "$lib/toast.svelte";
 
-  let { destination, tab }: { destination: Destination; tab: Tab } = $props();
+  // `embedded`: shown inside Dom's own life (layered memory, M5), under that page's own header and tabs.
+  let { destination, tab, embedded = false }: { destination: Destination; tab: Tab; embedded?: boolean } = $props();
 
   let world = $state<WorldData | null>(null);
   let failed = $state("");
@@ -116,6 +117,7 @@
   const day = (iso: string) => new Date(iso + "T12:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 </script>
 
+{#if !embedded}
 <PageHeader kicker={destination.label} title={tab.label} subtitle={tab.blurb}>
   {#snippet aside()}
     <!-- The same conversation as SOUL.md's (E117), opened on WORLD.md; its Back returns here. -->
@@ -125,6 +127,7 @@
   {/snippet}
 </PageHeader>
 <PageTabs {destination} {tab} />
+{/if}
 
 {#if world === null && failed}
   <StatusNote tone="error" title="Couldn't load Dom's world" detail={`Dom's dashboard answered: ${failed}.`}>

@@ -49,7 +49,7 @@ def test_past_plans_age_out_as_one_unit(store):
     assert (row(store, old)["status"], row(store, old)["layer"]) == ("past", "warm")
     assert row(store, future)["status"] == "current"
     reason = store._conn.execute("SELECT reason FROM memory_events WHERE op = 'age_out'").fetchone()[0]
-    assert reason == "Date passed (2026-12-01); moved to Past plans"
+    assert reason == "Date passed (2026-12-01); moved to In the past"
     assert tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW))["aged"] == 0
 
 

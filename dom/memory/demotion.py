@@ -67,7 +67,7 @@ def age_plans(conn: sqlite3.Connection, today: date) -> int:
         return 0
     unit = engine.open_unit(conn, "date_age", "Plans whose day has passed")
     for fact_id, until in due:
-        unit.age_out(fact_id, reason=f"Date passed ({until}); moved to Past plans")
+        unit.age_out(fact_id, reason=f"Date passed ({until}); moved to In the past")
     engine.drop_if_empty(unit)
     return len(due)
 

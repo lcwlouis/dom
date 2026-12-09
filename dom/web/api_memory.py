@@ -26,6 +26,7 @@ from dom.memory.service import export_extra
 from dom.proposals import APPROVE_ALL_MAX, soul_edit_lines
 from dom.reminders import reminder_proposal_view
 from dom.telegram import owner
+from dom.web import api_layered
 from dom.web.model_settings import _input
 from dom.web.shared import (
     ARCHIVE,
@@ -56,12 +57,12 @@ def _today(app) -> date:
     return app.dispatch.now().astimezone(ZoneInfo(app.config.timezone)).date()
 router = APIRouter()
 PREFIX = "/api/memory"
-GUARDED_GETS = {f"{PREFIX}/export", f"{PREFIX}/index/estimate", f"{PREFIX}/index/progress"}
+GUARDED_GETS = {f"{PREFIX}/export", f"{PREFIX}/index/estimate", f"{PREFIX}/index/progress"} | api_layered.GUARDED_GETS
 JSON_POSTS = {
     f"{PREFIX}/save", f"{PREFIX}/soul", f"{PREFIX}/import", f"{PREFIX}/import-preview", f"{PREFIX}/import-review", f"{PREFIX}/proposal",
     f"{PREFIX}/index/confirm", f"{PREFIX}/index/cancel", f"{PREFIX}/organize-retry",
     f"{PREFIX}/organize-disputed", f"{PREFIX}/doctor-run", f"{PREFIX}/preferred-name",
-}
+} | api_layered.JSON_POSTS  # layered memory's pages (dom/web/api_layered.py), mounted below
 MAX_SAVE = 1024 * 1024 + 4096  # a 1 MB file with JSON around it
 MAX_IMPORT = memory_import.MAX_DOCUMENT_BYTES * 4 // 3 + 4096  # the document as base64 with JSON around it
 EDIT_KINDS = ("soul_edit", "memory_edit", "reminder")  # imports are decided in batches, through /import-review
@@ -413,3 +414,6 @@ async def export_memory(request: Request) -> Response:
     await owner.record_event(app, "Downloaded a memory export from the dashboard")
     name = memory_export.export_name(app.dispatch.now())
     return Response(data, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+router.routes.extend(api_layered.router.routes)  # layered memory's pages, when it is on

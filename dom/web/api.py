@@ -300,8 +300,11 @@ async def shell_api(request: Request) -> dict:
             + len(await app.secret_requests.pending_list())
         )
         now = await status(app, waiting_count)
+    from dom.memory.service import ready as memory_layered
+
     return {
         "waiting": waiting_count,
+        "memory_layered": app.owner_id is not None and await memory_layered(app),
         "status": now,
         "version": await asyncio.to_thread(running_version),
     }

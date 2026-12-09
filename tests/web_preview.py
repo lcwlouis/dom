@@ -1094,7 +1094,58 @@ async def seed_jobs(app: handlers.App) -> None:
     store._conn.commit()
 
 
-async def main(port: int) -> None:
+async def seed_layered(app: handlers.App) -> None:
+    """Layered memory (--layered): the seeded notes moved to pages, then a few made-up facts on each kind of page, an
+    owner's correction and one overnight move in Recent changes, an Inbox card of every kind, Dom's feelings about
+    Alex (his own page only) and his interests. Every stamp is fixed to the preview's clock, so the screens hold."""
+    from dom.memory import db as mdb, engine, service
+
+    app.config = app.config.model_copy(update={"memory": app.config.memory.model_copy(update={"layered": True})})
+    for stale in (app.home.root / "memory/places").glob("*.unsettled-*.json"):
+        stale.unlink()  # an unsettled edit holds the move back (migrate.settle); the preview's is only for the doctor
+    await service.start(app)
+    if not await service.ready(app):
+        raise SystemExit("layered memory didn't start in the preview")
+    app.home._write_regular("memory/INTERESTS.md", "# Interests\n- Picture books with no words\n- Bouldering\n- Night trains\n")
+    with app.store._tx() as conn:
+        me = mdb.owner_entity(conn, OWNER)
+        alex = mdb.person_entity(conn, OWNER, ALEX, "Alex")
+        crew = mdb.group_entity(conn, OWNER, CREW, "Weekend crew")
+        unit = engine.open_unit(conn, "owner", "Added by you")
+        ids = {
+            "peanuts": unit.add(me, "Allergic to peanuts", voice="said", source_kind="owner", layer="hot", confirmed=True),
+            "tea": unit.add(me, "Takes tea with no sugar", voice="said", source_kind="owner", layer="hot"),
+            "sister": unit.add(me, "Has a sister called Noor in Lisbon", voice="said", source_kind="owner"),
+            "night": unit.add(alex, "Works the night shift at the station", voice="said", source_kind="owner", layer="hot",
+                              confirmed=True),
+            "cat": unit.add(alex, "Has a grey cat called Pixel", voice="said", source_kind="owner", layer="hot"),
+            "trip": unit.add(crew, "Plans a trip to the coast on 2026-12-12", voice="said", source_kind="owner", kind="plan",
+                             override=f"chat:{CREW}", valid_until="2026-12-12"),
+            "old": unit.add(alex, "Lived by the old harbour", voice="said", source_kind="owner", layer="cold", status="past"),
+        }
+        fix = engine.open_unit(conn, "owner", "Corrected by you", reason="Wording fixed in the dashboard")
+        fix.correct(ids["sister"], "Has a sister called Noor who lives in Lisbon")
+        night = engine.open_unit(conn, "auto_demote", "Overnight: kept Always in mind short",
+                                 reason="Always in mind was over its budget")
+        night.set_layer(ids["cat"], "warm", reason="Not mentioned in six weeks")
+        cards = engine.open_unit(conn, "memory_pass", "Placed from the crew's chat")
+        cards.inbox_create("disputed", "Works the day shift at the station now",
+                           "Someone in Weekend crew said something different from what you confirmed",
+                           target_fact_id=ids["night"], payload='{"op": "update"}')
+        cards.inbox_create("unfiled", "Is learning the accordion", "Dom couldn't tell who this is about")
+        cards.inbox_create("demote_ask", "Takes tea with no sugar", "Not mentioned in a month; move it to Recalled when needed?",
+                           target_fact_id=ids["tea"])
+        conn.execute("INSERT INTO dom_reflections (about_entity_id, text, journal_date, created_at) VALUES (?, ?, ?, ?)",
+                     (alex, "I worry Alex doesn't sleep enough on night shifts.", "2026-11-21", NOW.isoformat()))
+        stamp = (NOW - timedelta(hours=3)).isoformat()
+        for table, columns in (("memory_entities", ("created_at", "updated_at")), ("memory_facts", ("created_at", "updated_at")),
+                               ("memory_fact_sources", ("noted_at",)), ("memory_change_units", ("created_at",)),
+                               ("memory_events", ("created_at",)), ("memory_inbox", ("created_at", "updated_at"))):
+            conn.execute(f"UPDATE {table} SET " + ", ".join(f"{c} = ?" for c in columns), (stamp,) * len(columns))
+        conn.execute("UPDATE memory_facts SET last_used_at = ? WHERE last_used_at IS NOT NULL", (stamp,))
+
+
+async def main(port: int, layered: bool = False) -> None:
     os.environ[TOKEN_ENV] = TOKEN
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp) / "dom-home"  # guest desktop pictures are kept beside the home: inside the temp folder, not beside it
@@ -1105,6 +1156,8 @@ async def main(port: int) -> None:
         await seed_talk(app)
         await seed_activities(app)
         await seed_jobs(app)
+        if layered:
+            await seed_layered(app)
         # The seeded rows stand for rows that existed before v0.9.2, so the screens' `?task=2` style links also
         # exercise the plain-number form of an old link (the public-id form has its own test in app.spec.ts).
         # Their public ids are fixed too (a kind letter and the number in hex), so the screens that show one never change.
@@ -1128,4 +1181,6 @@ async def main(port: int) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, default=8765)
-    asyncio.run(main(parser.parse_args().port))
+    parser.add_argument("--layered", action="store_true", help="move the notes to layered memory (the Memory screens)")
+    arguments = parser.parse_args()
+    asyncio.run(main(arguments.port, arguments.layered))

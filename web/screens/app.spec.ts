@@ -3652,6 +3652,14 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
+  test("with layered memory off, the Inbox's and Dom's life's addresses open the Memory page", async ({ page }) => {
+    for (const path of ["/app/memory/inbox", "/app/memory/dom"]) {
+      await page.goto(path);
+      await expect(page).toHaveURL(/\/app\/memory$/);
+      await expect(page.getByRole("heading", { level: 1, name: "Memory" })).toBeVisible();
+    }
+  });
+
   test("v0.9.0: a native select leaves room for its chevron inside the box", async ({ page }) => {
     const problems = await watch(page);
     await page.goto("/app/waiting");

@@ -1,6 +1,6 @@
 import { defineConfig } from "@playwright/test";
 
-import { PREVIEW_PORT as PORT, PREVIEW_TOKEN as TOKEN } from "./screens/preview";
+import { LAYERED_PORT, PREVIEW_PORT as PORT, PREVIEW_TOKEN as TOKEN } from "./screens/preview";
 
 // Screens run against tests/web_preview.py: the real dashboard app (auth, CSP) with a fictional Dom.
 
@@ -17,11 +17,21 @@ export default defineConfig({
     timezoneId: "UTC",
   },
   expect: { toHaveScreenshot: { animations: "disabled", caret: "hide", maxDiffPixelRatio: 0.01 } },
-  webServer: {
-    command: `uv run python tests/web_preview.py --port ${PORT}`,
-    cwd: "..",
-    url: `http://127.0.0.1:${PORT}/app`,
-    reuseExistingServer: !process.env.CI,
-    timeout: 60_000,
-  },
+  webServer: [
+    {
+      command: `uv run python tests/web_preview.py --port ${PORT}`,
+      cwd: "..",
+      url: `http://127.0.0.1:${PORT}/app`,
+      reuseExistingServer: !process.env.CI,
+      timeout: 60_000,
+    },
+    {
+      // Layered memory's pages (screens/memory.spec.ts): the same Dom, his notes moved to pages.
+      command: `uv run python tests/web_preview.py --port ${LAYERED_PORT} --layered`,
+      cwd: "..",
+      url: `http://127.0.0.1:${LAYERED_PORT}/app`,
+      reuseExistingServer: !process.env.CI,
+      timeout: 60_000,
+    },
+  ],
 });

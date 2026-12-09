@@ -1,0 +1,109 @@
+<script lang="ts">
+  import FolderOpen from "@lucide/svelte/icons/folder-open";
+  import { untrack } from "svelte";
+  import DomLifeView from "$lib/components/memory/layered/DomLife.svelte";
+  import FactDrawer from "$lib/components/memory/layered/FactDrawer.svelte";
+  import InboxView from "$lib/components/memory/layered/InboxView.svelte";
+  import OverviewView from "$lib/components/memory/layered/Overview.svelte";
+  import PageViewView from "$lib/components/memory/layered/PageView.svelte";
+  import PageHeader from "$lib/components/PageHeader.svelte";
+  import PageTabs from "$lib/components/PageTabs.svelte";
+  import StatusNote from "$lib/components/StatusNote.svelte";
+  import { buttonVariants } from "$lib/components/ui/button";
+  import { memory, type DomLife, type Fact, type Inbox, type Overview, type PageView } from "$lib/memory-api";
+  import type { Destination, Tab } from "$lib/nav";
+  import { route } from "$lib/router.svelte";
+  import { shell } from "$lib/shell.svelte";
+  import Memory from "./Memory.svelte";
+  import World from "./World.svelte";
+
+  // Memory in layered mode (spec §9): the overview and each page on the Memory tab (?page=<id> opens one, &fact=<id>
+  // one of its facts), the Inbox, and Dom's own life with his World folded in (M5). The notes' files (his soul file,
+  // imports, the talk about SOUL.md or WORLD.md) stay on the file view, ?files=1, and every link into it still works.
+  let { destination, tab }: { destination: Destination; tab: Tab } = $props();
+
+  const asked = $derived(new URLSearchParams(route.search));
+  const files = $derived(tab.id === "notes" && (asked.has("files") || asked.has("talk")));
+  const pageId = $derived(tab.id === "notes" && asked.get("page") ? Number(asked.get("page")) : null);
+  const view = $derived(tab.id === "inbox" ? "inbox" : tab.id === "dom-life" ? "dom" : pageId ? "page" : "overview");
+
+  let overview = $state<Overview | null>(null);
+  let page = $state<PageView | null>(null);
+  let inbox = $state<Inbox | null>(null);
+  let life = $state<DomLife | null>(null);
+  let failed = $state("");
+  let factId = $state<number | null>(null);
+
+  async function load() {
+    try {
+      if (view === "overview") {
+        overview = await memory.overview();
+        shell.inbox = overview.inbox;
+      } else if (view === "page" && pageId) {
+        page = await memory.page(pageId);
+      } else if (view === "inbox") {
+        inbox = await memory.inbox();
+        shell.inbox = inbox.items.filter((item) => item.state !== "refused").length;
+      } else if (view === "dom") {
+        life = await memory.dom();
+      }
+      failed = "";
+    } catch (error) {
+      failed = error instanceof Error ? error.message : "Unknown error";
+    }
+  }
+  $effect(() => {
+    if (files) return;
+    void view;
+    void pageId;
+    untrack(load);
+  });
+
+  // ?fact=<id> (a search hit) opens that fact's drawer over its page.
+  const askedFact = $derived(view === "page" && asked.get("fact") ? Number(asked.get("fact")) : null);
+  $effect(() => {
+    if (askedFact) untrack(() => (factId = askedFact));
+  });
+
+  const open = (fact: Fact) => (factId = fact.id);
+  const loaded = $derived(
+    view === "overview" ? overview : view === "page" ? (page?.page.id === pageId ? page : null) : view === "inbox" ? inbox : life,
+  );
+</script>
+
+{#if files}
+  <Memory {destination} {tab} />
+{:else}
+  <PageHeader kicker={destination.label} title={view === "dom" ? "Dom's own life" : tab.label} subtitle={tab.blurb}>
+    {#snippet aside()}
+      {#if view === "overview"}
+        <a href="/app/memory?files=1" class={buttonVariants({ variant: "secondary" })}><FolderOpen aria-hidden="true" />Soul file and imports</a>
+      {/if}
+    {/snippet}
+  </PageHeader>
+  <PageTabs {destination} {tab} />
+
+  {#if loaded === null && failed}
+    <StatusNote tone="error" title="Couldn't load Dom's memory" detail={`Dom's dashboard answered: ${failed}.`} />
+  {:else if loaded === null}
+    <div class="h-40 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
+  {:else if view === "overview" && overview}
+    <OverviewView data={overview} onopen={open} onchanged={load} />
+  {:else if view === "page" && page}
+    <PageViewView data={page} onopen={open} onchanged={load} />
+  {:else if view === "inbox" && inbox}
+    <InboxView data={inbox} onopen={open} onchanged={load} />
+  {:else if view === "dom" && life}
+    <div class="grid gap-10">
+      <DomLifeView data={life} onchanged={load} />
+      <section aria-labelledby="dom-world">
+        <div class="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+          <h2 id="dom-world" class="text-xl font-semibold">His world</h2>
+          <a href="/app/memory?talk=world&from=world" class="text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline">Talk to Dom about his world</a>
+        </div>
+        <World {destination} {tab} embedded />
+      </section>
+    </div>
+  {/if}
+  <FactDrawer bind:factId onchanged={load} />
+{/if}

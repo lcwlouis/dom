@@ -250,7 +250,7 @@ class Unit:
         changes: dict[str, Any] = {"status": "past"}
         if fact["layer"] == "hot":
             changes["layer"] = "warm"
-        self._update(fact_id, "age_out", changes, "Moved to Past plans: {text}", reason)
+        self._update(fact_id, "age_out", changes, "Moved to In the past: {text}", reason)
 
     def retire(self, fact_id: int, *, reason: str = "") -> None:
         """No longer true: Past, and Archive only. Kept, never deleted (Forget is the owner's alone)."""

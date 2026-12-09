@@ -12,6 +12,12 @@ class Shell {
   carried = $state(false);
   /** What Library → Review holds for the owner, shown as its tab's badge on every Memory page. */
   review = $state(0);
+  /** Layered memory is on and the notes have moved: Library shows pages, the Inbox and Dom's own life. */
+  layered = $state(false);
+  /** The shell has answered at least once, so `layered` is known rather than its starting value. */
+  known = $state(false);
+  /** Layered memory's Inbox cards waiting for the owner, its tab's badge. */
+  inbox = $state(0);
 
   async refresh(): Promise<void> {
     try {
@@ -19,6 +25,8 @@ class Shell {
       this.waiting = answer.waiting;
       this.version = answer.version;
       this.status = answer.status;
+      this.layered = answer.memory_layered ?? false;
+      this.known = true;
     } catch {
       // the pages say when Dom can't be reached; the dot just keeps its last answer
     }
