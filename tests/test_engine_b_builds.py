@@ -5,17 +5,19 @@ subscription is used."""
 import asyncio
 import json
 import sys
+import threading
+from types import SimpleNamespace
 
 import pytest
 
 from dom import acp, projects
-from dom.desktop import build as building, subscription
+from dom.desktop import build as building, subscription, worker as worker_module
 from dom.desktop.client import SandboxError
 from dom.desktop.worker import DesktopWorker
 from dom.tools import TurnCtx, core_tools
 from dom.turn_ledger import HELD_SUBSCRIPTION_RESULT, HELD_TASK_RESULT, TurnLedger
 from test_build_fixtures import LocalBox
-from test_desktop_worker import adopt, task_row, worker_for
+from test_desktop_worker import adopt, call, task_row, worker_for
 from test_engine_b import FIXTURES, AGENT, calls, lines
 from tghelpers import OWNER
 
@@ -309,6 +311,7 @@ async def test_a_restart_removes_the_sandboxes_a_build_left_and_only_those(make_
     sbx_log, _ = switch(app, tmp_path, "leftovers")
     mine = leave(app, sbx_log, "d9")
     await app.desktop_worker.recover()
+    await settled(app)
     removed = [args[2] for args in calls(sbx_log) if args[0] == "rm"]
     assert removed == mine
 
@@ -318,6 +321,7 @@ async def test_a_restart_that_cannot_list_sandboxes_tells_the_owner(make_app, tm
     await worker_for(app, INVALID)
     switch(app, tmp_path, "ls_fails")
     await app.desktop_worker.recover()
+    await settled(app)
     assert owner_events(app, "could not read the list of Docker sandboxes")
     assert "could not read the list of Docker sandboxes" in str(app.bot.calls)
 
@@ -328,6 +332,7 @@ async def test_a_lone_worker_sweeps_sandboxes_when_it_starts(make_app, tmp_path)
     sbx_log, _ = switch(app, tmp_path, "leftovers")
     mine = leave(app, sbx_log, "d9")
     await worker.recover()
+    await settled(app)
     assert [args[2] for args in calls(sbx_log) if args[0] == "rm"] == mine
 
 
@@ -362,6 +367,7 @@ async def test_a_restart_that_cannot_list_sandboxes_quarantines_a_staged_subscri
     switch(app, tmp_path, "ls_fails", enabled=enabled)  # switched off after the crash: still never sent home
     await crashed(app)
     await app.desktop_worker.recover()
+    await settled(app)
     assert not home_of(app).exists() and quarantined(app)
     assert "projects/.quarantine" in str(app.bot.calls)
 
@@ -375,6 +381,7 @@ async def test_a_restart_with_engine_b_switched_off_still_removes_its_sandbox_be
     ref = (await task_row(app, task_id))["public_id"]
     mine = leave(app, sbx_log, ref)
     await app.desktop_worker.recover()
+    await settled(app)
     assert [args[2] for args in calls(sbx_log) if args[0] == "rm"] == mine
     assert home_of(app).is_dir() and not quarantined(app)
 
@@ -385,6 +392,7 @@ async def test_an_engine_a_build_without_sbx_goes_home_after_a_restart_with_no_a
     switch(app, tmp_path, enabled=False, sbx=str(tmp_path / "no-sbx"))
     await crashed(app, engine="dom")
     await app.desktop_worker.recover()
+    await settled(app)
     assert home_of(app).is_dir() and not quarantined(app)
     assert "sandbox" not in str(app.bot.calls)
 
@@ -405,10 +413,12 @@ async def test_a_project_that_could_not_be_quarantined_is_held_until_its_sandbox
     assert staged.is_dir() and not home_of(app).exists()
     # A restart that still cannot prove the sandbox gone keeps it held.
     await app.desktop_worker.recover()
+    await settled(app)
     assert staged.is_dir() and not home_of(app).exists() and projects.held(app.home.root, "default")
     # One that removes it releases the project, which goes home.
     switch(app, tmp_path, "ok")
     await app.desktop_worker.recover()
+    await settled(app)
     assert home_of(app).is_dir() and not projects.held(app.home.root, "default")
 
 
@@ -485,3 +495,135 @@ async def test_a_build_row_without_the_recorded_tap_never_starts_a_sandbox(make_
     row, receipt, app, sbx_log, _ = await engine_b_build(make_app, tmp_path)
     assert row["status"] == "failed" and "owner's tap" in row["error"]
     assert not any(args[0] == "create" for args in calls(sbx_log))
+
+
+# ---- hold hardening (9 Dec, second re-check of #346) -------------------------------------------------------------------
+
+
+async def settled(app):
+    """The startup sweep runs in the background: wait for it, and the staging folders it clears, to finish."""
+    await worker_module.sweep_settled(app)
+
+
+def listing(sbx_log, *names):
+    sbx_log.with_name(sbx_log.name + ".state").write_text(json.dumps(list(names)))
+
+
+async def test_a_hold_stays_while_the_sandbox_it_names_is_listed_even_under_another_home(make_app, tmp_path):
+    app = make_app()
+    await worker_for(app, INVALID)
+    sbx_log, _ = switch(app, tmp_path)
+    await crashed(app)
+    old = subscription.prefix(tmp_path / "old-home") + "d9"  # Dom's home folder moved: its prefix changed
+    listing(sbx_log, old)
+    projects.hold(app.home.root, "default", "owner/hello may still be mounted", sandbox=old)
+    await app.desktop_worker.recover()
+    await settled(app)
+    assert not home_of(app).exists() and projects.held(app.home.root, "default")
+    assert old in str(app.bot.calls) and owner_events(app, old)
+    listing(sbx_log)  # the owner removed it
+    await app.desktop_worker.recover()
+    await settled(app)
+    assert home_of(app).is_dir() and not projects.held(app.home.root, "default")
+
+
+async def test_a_cancel_during_the_quarantine_still_leaves_the_project_held(make_app, monkeypatch):
+    app = make_app()
+    worker = await worker_for(app, INVALID)
+    started, go = threading.Event(), threading.Event()
+
+    def slow(*args):
+        started.set()
+        go.wait(10)
+        return False
+
+    monkeypatch.setattr(projects, "quarantine", slow)
+    build = SimpleNamespace(home=app.home.root, kind="owner", name="hello", ref="d1", project="owner/hello")
+    task = asyncio.create_task(worker._keep_out(build))
+    await asyncio.to_thread(started.wait, 10)
+    task.cancel()  # a second cancel, while the project is being quarantined
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    go.set()
+    assert worker._held() is not None
+
+
+async def broken_store(app, monkeypatch):
+    async def broken(container):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(app.store, "last_container_build", broken)
+
+
+async def test_a_store_that_cannot_be_read_holds_only_a_folder_with_a_project_and_says_why(make_app, tmp_path, monkeypatch):
+    app = make_app()
+    await worker_for(app, INVALID)
+    switch(app, tmp_path, "ls_fails", enabled=False)
+    await crashed(app)
+    projects.stage(app.home.root, "work")  # nothing staged there: nothing can go home from it
+    await broken_store(app, monkeypatch)
+    await app.desktop_worker.recover()
+    await settled(app)
+    assert projects.held(app.home.root, "default") and not projects.held(app.home.root, "work")
+    assert not home_of(app).exists()
+    assert "could not read its record of builds" in str(app.bot.calls)
+
+
+async def test_an_engine_a_user_with_nothing_staged_is_not_held_when_the_store_cannot_be_read(make_app, tmp_path, monkeypatch):
+    app = make_app()
+    await worker_for(app, INVALID)
+    switch(app, tmp_path, enabled=False, sbx=str(tmp_path / "no-sbx"))
+    projects.stage(app.home.root, "default")
+    await broken_store(app, monkeypatch)
+    await app.desktop_worker.recover()
+    await settled(app)
+    assert not projects.held(app.home.root, "default") and "sandbox" not in str(app.bot.calls)
+
+
+async def test_startup_does_not_wait_for_the_sweep_and_nothing_goes_home_before_it_ends(make_app, tmp_path, monkeypatch):
+    app = make_app()
+    worker = await worker_for(app, call("finish", result="Done."), INVALID)
+    switch(app, tmp_path, enabled=False)
+    await crashed(app)
+    gate = asyncio.Event()
+    original = subscription.listed
+
+    async def slow(settings):
+        await gate.wait()
+        return await original(settings)
+
+    monkeypatch.setattr(subscription, "listed", slow)
+    await asyncio.wait_for(app.desktop_worker.recover(), 5)  # returns with the sweep still running
+    assert not home_of(app).exists()
+    with pytest.raises(ValueError, match="still checking"):
+        await app.desktop_worker.enqueue(OWNER, "Look something else up")
+    gate.set()
+    await settled(app)
+    assert home_of(app).is_dir()
+    assert await app.desktop_worker.enqueue(OWNER, "Look something up")  # held no longer
+    await asyncio.wait_for(asyncio.shield(worker._job), 30)
+
+
+async def test_a_task_restarted_while_the_sweep_runs_waits_for_it_instead_of_failing(make_app, tmp_path, monkeypatch):
+    app = make_app()
+    worker = await worker_for(app, call("finish", result="Done."), INVALID)
+    switch(app, tmp_path, enabled=False)
+    crash = await crashed(app, engine="dom")
+    await app.store.update_desktop_task(crash, OWNER, ("running",), "failed", error="crashed")
+    queued = await app.store.enqueue_desktop_task(OWNER, "Look something up", "default")
+    gate = asyncio.Event()
+    original = subscription.listed
+
+    async def slow(settings):
+        await gate.wait()
+        return await original(settings)
+
+    monkeypatch.setattr(subscription, "listed", slow)
+    await asyncio.wait_for(app.desktop_worker.recover(), 5)
+    await asyncio.sleep(0.2)
+    assert not home_of(app).exists() and not worker._job.done()  # the restarted task waits on the sweep
+    gate.set()
+    await asyncio.wait_for(asyncio.shield(worker._job), 30)
+    row = await task_row(app, queued)
+    assert "held" not in (row["error"] or "") and "checking" not in (row["error"] or "")
+    assert home_of(app).is_dir()  # cleared once the sweep ended, before the task touched /projects

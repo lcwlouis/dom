@@ -16,7 +16,7 @@ import re
 import unicodedata
 import secrets
 import shlex
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from contextvars import Context
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -185,29 +185,119 @@ ENDED_SHORT = {
 NOT_RUN = "Not run: the task is being wrapped up."
 
 
+SWEEP_PENDING = ("Dom is still checking for Docker sandboxes a build may have left before it restarted; try again in "
+                 "a moment")
+SWEEP_FAILED = ("Dom's check for Docker sandboxes a build may have left did not finish, so no project leaves its staging "
+                "folder; restart Dom")
+
+
+def start_sweep(app, workers: Callable[[], Iterable[DesktopWorker]]) -> asyncio.Event:
+    """After a restart: sweep engine B's sandboxes (`sweep_sandboxes`), then clear each staging folder, in the
+    background, so startup never waits on sbx. Until it has ended, every desktop counts as held (`sweep_holds`) and
+    every task waits for it before it touches /projects (`sweep_settled`), so no project goes home before the sweep has
+    said its sandbox is gone. The staging folders are cleared only once the returned event is set: the caller sets it
+    when every stray desktop container is stopped. `workers` gives the live workers, whose in-memory holds count."""
+    ready = asyncio.Event()
+    app.sandbox_sweep = asyncio.create_task(_sweep_then_clear(app, workers, ready), context=Context())
+    return ready
+
+
+def sweep_holds(app) -> str | None:
+    """Why no project may leave a staging folder yet, the restart's sweep not having ended well, or None."""
+    task = getattr(app, "sandbox_sweep", None)
+    if task is None:
+        return None
+    if not task.done():
+        return SWEEP_PENDING
+    if task.cancelled() or task.exception() is not None:
+        return SWEEP_FAILED
+    return None
+
+
+async def sweep_settled(app) -> None:
+    """Wait for the restart's sweep (`start_sweep`) to end, without cancelling it. SandboxError when it did not end
+    well, so nothing goes home on a sweep that never finished."""
+    task = getattr(app, "sandbox_sweep", None)
+    if task is None:
+        return
+    if not task.done():
+        await asyncio.wait({task})
+    if (reason := sweep_holds(app)) is not None:
+        raise SandboxError(reason)
+
+
+async def stop_sweep(app) -> None:
+    """Cancel a sweep still running at shutdown; afterwards every desktop counts as held until the next start."""
+    task = getattr(app, "sandbox_sweep", None)
+    if task is not None and not task.done():
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def _sweep_then_clear(app, workers: Callable[[], Iterable[DesktopWorker]], ready: asyncio.Event) -> None:
+    await sweep_sandboxes(app)  # never raises; if it did, the task's error keeps every desktop held
+    await ready.wait()
+    live = {worker.container: worker for worker in workers()}
+    for container in await asyncio.to_thread(_staging_containers, app.home.root):
+        worker = live.get(container)
+        if worker is not None and worker._hold is not None:
+            continue
+        try:
+            await clear_staging(app, container)
+        except Exception as exc:
+            log.warning("the %s staging folder was not cleared (%s)", container, type(exc).__name__)
+
+
+async def clear_staging(app, container: str) -> None:
+    """Clear a container's projects staging folder: the project its latest build named goes back to its folder (owner/,
+    or own/ for Dom's own container), anything else is quarantined (dom.projects.recover). Only where a staging folder
+    exists (a local container), never a held one (dom.projects.hold), and only when no build is running there."""
+    home = app.home.root
+    if projects.held(home, container) is not None:
+        return
+    if not (projects.projects_dir(home) / projects.BUILDING / container).is_dir():
+        return
+    row = await app.store.last_container_build(container)
+    keep = None
+    if row is not None:
+        try:
+            keep = json.loads(row["build_json"])["name"]
+        except (KeyError, TypeError, ValueError):
+            keep = None
+    projects.recover(home, container, keep)
+
+
 async def sweep_sandboxes(app) -> None:
     """After a restart, before any project leaves a staging folder: remove every engine B sandbox this Dom's builds
-    left (dom.desktop.subscription.sweep), whether engine B is still on or not. With none left, every held staging
-    folder is released (dom.projects.release). Otherwise a sandbox may still mount the project a crashed engine B build
-    had staged, so that project never goes home: it is quarantined, or held where it is when it cannot be moved, and
-    the owner is told. Never raises."""
+    left (dom.desktop.subscription.sweep), whether engine B is still on or not. Each held staging folder whose sandbox
+    the listing shows gone is released (dom.projects.release); one still waiting is named to the owner. When a sandbox
+    of this Dom's may be left, the project a crashed engine B build had staged never goes home: it is quarantined, or
+    held where it is when it cannot be moved, and the owner is told. Never raises."""
     settings, home = app.config.desktop.builds.subscription, app.home.root
-    problem = await subscription.sweep(settings, home)
-    if problem is None:
-        await asyncio.to_thread(projects.release, home)
+    swept = await subscription.sweep(settings, home)
+    waiting: list[str] = []
+    if swept.names is not None:
+        _, kept = await asyncio.to_thread(projects.release, home, swept.names, subscription.NAME_PREFIX)
+        waiting = [_still_held(container, sandbox) for container, sandbox in kept]
+    problem, done = swept.problem, []
+    if problem is not None:
+        try:
+            done = await _keep_out_staged(app)
+        except Exception as exc:  # a store that cannot be read: every folder with a project in it is held instead
+            log.error("could not find the projects crashed engine B builds left (%s)", type(exc).__name__)
+            problem += (", and Dom could not read its record of builds to tell which staged project was an engine B "
+                        "build's")
+            containers = await asyncio.to_thread(_staging_containers, home)
+            done = [f"held the {name} staging folder" for name in containers
+                    if await asyncio.to_thread(_has_project, home, name)
+                    and projects.hold(home, name, f"after a restart, {problem}")]
+        if not settings.enabled and not done:
+            log.info("engine B is off and its sandboxes could not be checked (%s); no project waits on one", problem)
+            problem = None
+    if problem is None and not waiting:
         return
-    kept = []
-    try:
-        kept = await _keep_out_staged(app)
-    except Exception as exc:  # a store that cannot be read: every container is held instead
-        log.error("could not find the projects crashed engine B builds left (%s)", type(exc).__name__)
-        containers = await asyncio.to_thread(_staging_containers, home)
-        kept = [f"held the {name} staging folder" for name in containers
-                if projects.hold(home, name, f"after a restart, {problem}")]
-    if not settings.enabled and not kept:
-        log.info("engine B is off and its sandboxes could not be checked (%s); no project waits on one", problem)
-        return
-    text = f"After Dom restarted: {problem}." + (f" So Dom {'; '.join(kept)}." if kept else "")
+    parts = [f"After Dom restarted: {problem}." + (f" So Dom {'; '.join(done)}." if done else "")] if problem else []
+    text = " ".join([*parts, *waiting])
     log.warning("engine B sandboxes after a restart: %s", text)
     try:
         await app.store.record_owner_event(text)
@@ -220,16 +310,39 @@ async def sweep_sandboxes(app) -> None:
             log.warning("could not tell the owner about the sandboxes left after a restart (%s)", type(exc).__name__)
 
 
+def _still_held(container: str, sandbox: str | None) -> str:
+    """For the owner: a held staging folder the sweep could not release, and what releases it."""
+    if sandbox is not None:
+        return (f"The {container} desktop stays held: the Docker sandbox {sandbox} that may still mount its project is "
+                f"still there. Remove it (sbx rm --force {sandbox}), then restart Dom or delete "
+                f"projects/{projects.HELD}/{container}.")
+    return (f"The {container} desktop stays held: a build's Docker sandbox ({subscription.NAME_PREFIX}…) is still "
+            "listed and Dom cannot tell whether its project is mounted in it. Remove the ones no build is using (sbx ls, "
+            f"then sbx rm --force <name>), then restart Dom or delete projects/{projects.HELD}/{container}.")
+
+
 def _staging_containers(home) -> list[str]:
     try:
-        return sorted(os.listdir(projects.projects_dir(home) / projects.BUILDING))
+        names = os.listdir(projects.projects_dir(home) / projects.BUILDING)
     except OSError:
         return []
+    return sorted(name for name in names if projects.CONTAINER.fullmatch(name))
+
+
+def _has_project(home, container: str) -> bool:
+    """Whether a staging folder holds anything beyond its empty kind folder. Unreadable: True."""
+    folder = projects.projects_dir(home) / projects.BUILDING / container
+    kind = projects.kind_for(container)
+    try:
+        entries = os.listdir(folder)
+        return any(entry != kind for entry in entries) or (kind in entries and bool(os.listdir(folder / kind)))
+    except OSError:
+        return True
 
 
 async def _keep_out_staged(app) -> list[str]:
-    """Each project a crashed engine B build left in a staging folder: quarantined, or its folder held when it cannot
-    be moved. What was done, for the owner."""
+    """Each project a crashed engine B build left in a staging folder: quarantined, or its folder held (on the sandbox
+    that build ran in) when it cannot be moved. What was done, for the owner."""
     home, done = app.home.root, []
     for container in await asyncio.to_thread(_staging_containers, home):
         row = await app.store.last_container_build(container)
@@ -243,9 +356,11 @@ async def _keep_out_staged(app) -> list[str]:
         if not os.path.lexists(projects.projects_dir(home).joinpath(*projects.staged(container, kind, name))):
             continue
         project = projects.rel(kind, name)
+        ref = row.get("public_id")
+        sandbox = subscription.sandbox_name(home, ref) if isinstance(ref, str) and ref else None
         if await asyncio.to_thread(projects.quarantine, home, container, kind, name):
             done.append(f"moved {project} to projects/{projects.QUARANTINE} instead of home")
-        elif projects.hold(home, container, f"{project} may still be mounted by a build's Docker sandbox"):
+        elif projects.hold(home, container, f"{project} may still be mounted by a build's Docker sandbox", sandbox):
             done.append(f"held {project} in its staging folder (projects/{projects.BUILDING}/{container}); delete "
                         f"projects/{projects.HELD}/{container} once the sandbox is gone, or restart Dom")
     return done
@@ -670,26 +785,17 @@ class DesktopWorker:
             return task_id
 
     async def _recover_staging(self) -> None:
-        """Clear this container's projects staging folder: the project its latest build named goes back to its folder
-        (owner/, or own/ for Dom's own container), anything else is quarantined (dom.projects.recover). Only where a
-        staging folder exists (a local container), and only when no build is running here. A held staging folder
-        (dom.projects.hold) is never cleared: SandboxError says why."""
+        """Clear this container's projects staging folder (`clear_staging`), once the restart's sweep has ended
+        (`sweep_settled`). A held staging folder (dom.projects.hold) is never cleared: SandboxError says why."""
+        await sweep_settled(self.app)
         if reason := self._held():
             raise SandboxError(reason)
-        home = self.app.home.root
-        if not (projects.projects_dir(home) / projects.BUILDING / self.container).is_dir():
-            return
-        row = await self.app.store.last_container_build(self.container)
-        keep = None
-        if row is not None:
-            try:
-                keep = json.loads(row["build_json"])["name"]
-            except (KeyError, TypeError, ValueError):
-                keep = None
-        projects.recover(home, self.container, keep)
+        await clear_staging(self.app, self.container)
 
     def _held(self) -> str | None:
         """Why this container takes no task now, its staging folder held (dom.projects.hold), or None."""
+        if (waiting := sweep_holds(self.app)) is not None:
+            return f"the {self.container} desktop is held: {waiting}"
         why = projects.held(self.app.home.root, self.container) or self._hold
         if why is None:
             return None
@@ -714,12 +820,9 @@ class DesktopWorker:
                 stray = True
             else:
                 self.screen_reset()  # a build's cut of the container went with it
-        if rows is None:  # a worker on its own (DesktopFleet sweeps once for all of them before recovering each)
-            await sweep_sandboxes(self.app)
-        try:
-            await self._recover_staging()  # a build the previous process never finished gives its project back
-        except SandboxError as exc:
-            log.warning("the %s staging folder was not cleared (%s)", self.container, exc)
+        if rows is None:  # a worker on its own (DesktopFleet starts one sweep for all of them before recovering each)
+            # In the background; it gives back the project a build the previous process never finished, once safe.
+            start_sweep(self.app, lambda: (self,)).set()
         chat_id = self.app.owner_id
         if rows is None:
             rows = await self.app.store.desktop_tasks(chat_id, active=True, container=self.container) if chat_id is not None else []
@@ -749,6 +852,7 @@ class DesktopWorker:
             await self._finish_handoff()
 
     async def close(self) -> None:
+        await stop_sweep(self.app)
         if self._job is not None:
             self._job.cancel()
             await asyncio.gather(self._job, return_exceptions=True)
@@ -1309,12 +1413,14 @@ class DesktopWorker:
         """A project an engine B sandbox may still mount: to projects/.quarantine, or, when it cannot be moved, held in
         the staging folder (dom.projects.hold), so no later task or restart sends it home while the sandbox may live;
         the owner is told. Never raises."""
-        if await asyncio.to_thread(projects.quarantine, build.home, self.container, build.kind, build.name):
-            return
         name = subscription.sandbox_name(build.home, build.ref)
         why = f"{build.project} may still be mounted by the Docker sandbox {name} of build {build.ref}"
-        if not projects.hold(build.home, self.container, why):
-            self._hold = why  # held for as long as this process runs, at least
+        self._hold = why  # before the first await: a cancel during the move still leaves the project held
+        if await asyncio.to_thread(projects.quarantine, build.home, self.container, build.kind, build.name):
+            self._hold = None
+            return
+        if projects.hold(build.home, self.container, why, name):
+            self._hold = None  # the marker holds it now, across restarts too
         text = (f"Dom could not move {build.project} to projects/.quarantine either, so it is held in its staging "
                 f"folder (projects/{projects.BUILDING}/{self.container}) and that desktop takes no task until it is "
                 f"cleared. Once the sandbox is gone (sbx rm --force {name}), restart Dom, or delete "

@@ -40,6 +40,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic
+from typing import NamedTuple
 
 from dom import acp
 from dom.config import SubscriptionBuildsConfig
@@ -272,22 +273,32 @@ async def discard(settings: SubscriptionBuildsConfig, name: str) -> bool:
     return False
 
 
-async def sweep(settings: SubscriptionBuildsConfig, home: Path) -> str | None:
+class Swept(NamedTuple):
+    """What a sweep left: why a sandbox of this Dom's may remain (None: none does), and the machine's sandboxes still
+    listed after it (None: they could not be listed)."""
+
+    problem: str | None
+    names: list[str] | None
+
+
+async def sweep(settings: SubscriptionBuildsConfig, home: Path) -> Swept:
     """Remove every sandbox this Dom named (`prefix(home)`), which only a build that never ended (a crash, a restart)
-    leaves: None when none is left, else why not, fit for the owner. Whether or not engine B is on now (it may have
-    been switched off after the crash), so a None means no sandbox of this Dom's is left. Never raises."""
+    leaves: no problem when none is left, else why not, fit for the owner; and the sandboxes still listed after it, so a
+    hold can be released by the name it records (dom.projects.release). Whether or not engine B is on now (it may have
+    been switched off after the crash), so no problem means no sandbox of this Dom's is left. Never raises."""
     names = await listed(settings)
     if names is None:
-        return "Dom could not read the list of Docker sandboxes (sbx ls), so a build's sandbox may be left"
+        return Swept("Dom could not read the list of Docker sandboxes (sbx ls), so a build's sandbox may be left", None)
     mine = prefix(home)
     left = [name for name in names if name.startswith(mine)]
     failed = [name for name in left if not await discard(settings, name)]
+    remaining = [name for name in names if name not in left or name in failed]
     if left:
         log.warning("removed sandboxes a previous build left: %s", ", ".join(name for name in left if name not in failed))
     if failed:
-        return (f"Dom could not remove the Docker sandbox{'es' if len(failed) > 1 else ''} {', '.join(failed)} that a "
-                "build left; remove it with sbx rm --force")
-    return None
+        return Swept(f"Dom could not remove the Docker sandbox{'es' if len(failed) > 1 else ''} {', '.join(failed)} "
+                     "that a build left; remove it with sbx rm --force", remaining)
+    return Swept(None, remaining)
 
 
 async def network(settings: SubscriptionBuildsConfig, name: str) -> dict:

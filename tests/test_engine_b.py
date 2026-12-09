@@ -107,7 +107,7 @@ async def test_a_sweep_removes_only_this_doms_sandboxes(tmp_path):
     settings, sbx_log, _ = fake_sbx(tmp_path)
     mine, other = subscription.prefix(tmp_path / "dom"), subscription.prefix(tmp_path / "dom-dev")
     (tmp_path / "sbx.jsonl.state").write_text(json.dumps([mine + "d9", other + "d9", "dom-build-d9", "someone-else"]))
-    assert await subscription.sweep(settings, tmp_path / "dom") is None
+    assert (await subscription.sweep(settings, tmp_path / "dom")).problem is None
     assert [args[2] for args in calls(sbx_log) if args[0] == "rm"] == [mine + "d9"]
 
 
@@ -115,7 +115,7 @@ async def test_a_sweep_runs_with_engine_b_switched_off(tmp_path):
     settings, sbx_log, _ = fake_sbx(tmp_path)
     mine = subscription.prefix(tmp_path)
     (tmp_path / "sbx.jsonl.state").write_text(json.dumps([mine + "d9"]))
-    assert await subscription.sweep(settings.model_copy(update={"enabled": False}), tmp_path) is None
+    assert (await subscription.sweep(settings.model_copy(update={"enabled": False}), tmp_path)).problem is None
     assert [args[2] for args in calls(sbx_log) if args[0] == "rm"] == [mine + "d9"]
 
 
@@ -397,3 +397,66 @@ async def test_a_cancelled_run_leaves_no_agent_behind(tmp_path):
         await subscription.drive(settings, subscription.launch(settings, "dom-build-d1", folder), "go", str(folder),
                                  seconds=20, max_steps=50, on_step=step)
     assert await wait_gone(lines(agent_log, "start")[0]["pid"])
+
+
+# ---- hold hardening (9 Dec, second re-check of #346) -------------------------------------------------------------------
+
+
+def test_a_sweep_reports_the_sandboxes_still_listed_after_it(tmp_path):
+    settings, _, _ = fake_sbx(tmp_path)
+    mine, other = subscription.prefix(tmp_path / "dom"), subscription.prefix(tmp_path / "moved")
+    (tmp_path / "sbx.jsonl.state").write_text(json.dumps([mine + "d9", other + "d9", "someone-else"]))
+    swept = asyncio.run(subscription.sweep(settings, tmp_path / "dom"))
+    assert swept.problem is None and swept.names == [other + "d9", "someone-else"]  # the removed one is gone
+
+
+def test_an_unreadable_listing_is_no_listing(tmp_path):
+    settings, _, _ = fake_sbx(tmp_path, "ls_fails")
+    swept = asyncio.run(subscription.sweep(settings, tmp_path))
+    assert swept.problem and swept.names is None
+
+
+def test_a_hold_is_released_only_once_its_own_sandbox_is_gone(tmp_path):
+    from dom import projects
+
+    projects.hold(tmp_path, "default", "a reason", sandbox="dom-build-aaaa-d1")
+    projects.hold(tmp_path, "work", "another", sandbox="dom-build-bbbb-d2")
+    assert projects.held(tmp_path, "default") == "a reason"
+    released, kept = projects.release(tmp_path, ["dom-build-bbbb-d2", "dom-build-cccc-d3"], "dom-build-")
+    assert released == ["default"] and kept == [("work", "dom-build-bbbb-d2")]
+    assert projects.held(tmp_path, "default") is None and projects.held(tmp_path, "work") == "another"
+
+
+def test_a_hold_with_no_sandbox_name_waits_until_no_build_sandbox_is_listed(tmp_path):
+    from dom import projects
+
+    held = projects.projects_dir(tmp_path) / projects.HELD
+    projects.hold(tmp_path, "default", "new style, no name")
+    (held / "work").write_text("written before the name was recorded\n")  # a marker from before
+    assert projects.release(tmp_path, ["dom-build-zzzz-d1", "someone-else"], "dom-build-") == (
+        [], [("default", None), ("work", None)])
+    assert projects.release(tmp_path, ["someone-else"], "dom-build-") == (["default", "work"], [])
+    assert not list(held.iterdir())
+
+
+@pytest.mark.parametrize("name", ["../x", "x/../../y", "", ".", "..", "Default", "a" * 64, "-x"])
+def test_a_hold_refuses_a_container_name_the_staging_folder_would_refuse(tmp_path, name):
+    from dom import projects
+
+    with pytest.raises(projects.ProjectError):
+        projects.hold(tmp_path, name, "why")
+    with pytest.raises(projects.ProjectError):
+        projects.held(tmp_path, name)
+    assert not (tmp_path / "projects" / "x").exists() and not (tmp_path / "x").exists()
+
+
+def test_a_release_never_follows_a_linked_held_folder(tmp_path):
+    from dom import projects
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "precious").write_text("keep me")
+    projects.ensure_projects(tmp_path)
+    os.symlink(elsewhere, projects.projects_dir(tmp_path) / projects.HELD)
+    assert projects.release(tmp_path, [], "dom-build-") == ([], [])
+    assert (elsewhere / "precious").read_text() == "keep me"

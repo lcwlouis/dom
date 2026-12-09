@@ -703,14 +703,24 @@ removing it afterwards. A sandbox whose making fails or times out is removed by 
 that still cannot be removed may hold the project and the agent's processes, so Dom moves the project to
 `projects/.quarantine` instead of back home, does not check it, tells you, and the build is not done: remove the
 sandbox with `sbx rm --force <name>`, then move the project back if you want it. If even that move fails, the project
-stays in its staging folder and that desktop is held (a marker in `projects/.held/<container>`): it takes no task, and
-nothing sends the project home, until Dom next starts and finds the sandbox gone, or you delete the marker.
+stays in its staging folder and that desktop is held (a marker in `projects/.held/<container>`, which names the
+sandbox): it takes no task, and nothing sends the project home, until Dom next starts and `sbx ls` no longer lists that
+sandbox, or you delete the marker. A marker that names no sandbox (one from before markers named them) is released only
+once `sbx ls` lists no `dom-build-` sandbox at all. A hold Dom cannot release is named to you at each start.
 
 Sandboxes are named `dom-build-<id>-<task>`, where `<id>` is a short hash of Dom's home folder, so a Dev instance and
 the real Dom on one machine never share or remove each other's. When Dom starts, it removes any sandbox of its own a
 build left (a crash, a restart) before any project leaves its staging folder, even with engine B switched off since. If
 it cannot (`sbx ls` fails, or a sandbox will not go), the project a crashed engine B build had staged goes to
-`projects/.quarantine` (or is held, as above) instead of home, and Dom tells you.
+`projects/.quarantine` (or is held, as above) instead of home, and Dom tells you. This check runs in the background,
+so Dom starts without waiting for `sbx`; until it ends, desktop tasks wait (a new one is refused with "still checking")
+and no project leaves its staging folder.
+
+**Moving Dom's home folder.** The `<id>` in a sandbox's name comes from the home folder's path, so after a move (or a
+new symlink or mount point) Dom no longer recognises the sandboxes its builds made from the old path and will not
+remove them. Before moving it, check that no build is running; after, list the sandboxes (`sbx ls`) and remove any
+`dom-build-` one left from the old path yourself (`sbx rm --force <name>`). A held desktop stays held until the sandbox
+its marker names is gone.
 
 **The agent.** It runs over ACP with `sbx exec -i` (one process per run, no terminal), with its web tools off
 (Claude: no WebFetch or WebSearch, no MCP servers, no settings or `CLAUDE.md` files; Codex: web search off and no

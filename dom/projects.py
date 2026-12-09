@@ -39,6 +39,7 @@ import time
 import tomllib
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
+from collections.abc import Collection
 from typing import IO
 from urllib.parse import urlsplit
 
@@ -351,12 +352,19 @@ def kind_for(container: str) -> str:
     return OWN if container == OWN_CONTAINER else OWNER
 
 
+CONTAINER = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")  # a container name the projects folder can use
+
+
+def _check_container(container: str) -> None:
+    if not isinstance(container, str) or not CONTAINER.fullmatch(container):
+        raise ProjectError("a container name the projects folder can use is lowercase letters, digits and hyphens")
+
+
 def stage(home: Path, container: str) -> Path:
     """The folder a local container sees at /projects (`projects/.building/<container>`), made if missing, with the
     one kind folder its builds use in it (`kind_for`). Empty except during a build. A link anywhere on the way is
     refused."""
-    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", container):
-        raise ProjectError("a container name the projects folder can use is lowercase letters, digits and hyphens")
+    _check_container(container)
     root = os.open(ensure_projects(home), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         building = _subdir(root, BUILDING, 0o700)
@@ -1212,13 +1220,20 @@ def quarantine(home: Path, container: str, kind: str, name: str) -> bool:
 
 
 HELD = ".held"  # projects/.held/<container>: a staging folder Dom must not clear, its reason inside
+SANDBOX_LINE = "sandbox: "  # the marker's line naming the sandbox that caused the hold
+_SANDBOX = re.compile(r"[a-z0-9][a-z0-9.-]{0,127}")
 
 
-def hold(home: Path, container: str, why: str) -> bool:
+def hold(home: Path, container: str, why: str, sandbox: str | None = None) -> bool:
     """Mark a container's staging folder held: a project in it may still be mounted by an engine B sandbox that could
-    not be removed, and could not be quarantined either. Nothing clears or builds in that folder until `release` (Dom
-    finds no sandbox of its own left at a start) or the owner deletes the marker. Whether it was written. Never
-    raises."""
+    not be removed, and could not be quarantined either. `sandbox` is that sandbox's name, recorded in the marker so
+    that only its absence releases the hold (`release`). Nothing clears or builds in that folder until then, or until
+    the owner deletes the marker. Whether it was written. ProjectError for a container name `stage` would refuse;
+    otherwise never raises."""
+    _check_container(container)
+    text = why.strip().replace("\n", " ") + "\n"
+    if sandbox is not None and _SANDBOX.fullmatch(sandbox):
+        text += f"{SANDBOX_LINE}{sandbox}\n"
     try:
         root = os.open(ensure_projects(home), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
@@ -1226,7 +1241,7 @@ def hold(home: Path, container: str, why: str) -> bool:
             try:
                 fd = os.open(container, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600, dir_fd=folder)
                 with os.fdopen(fd, "w") as handle:
-                    handle.write(why.strip() + "\n")
+                    handle.write(text)
             finally:
                 os.close(folder)
         finally:
@@ -1238,36 +1253,78 @@ def hold(home: Path, container: str, why: str) -> bool:
     return True
 
 
+def _marker(folder: int, name: str) -> list[str]:
+    """The lines of one hold marker, read without following a link. OSError when it cannot be read."""
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=folder)
+    with os.fdopen(fd, "r", errors="replace") as handle:
+        return handle.read(4096).splitlines()
+
+
+def _held_folder(home: Path) -> int:
+    """A descriptor for projects/.held, with no link followed on the way. OSError when it is missing or a link."""
+    root = os.open(projects_dir(home), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        return os.open(HELD, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
+    finally:
+        os.close(root)
+
+
 def held(home: Path, container: str) -> str | None:
-    """Why a container's staging folder is held, or None. Anything at the marker's place counts, unreadable or not."""
-    path = projects_dir(home) / HELD / container
-    if not os.path.lexists(path):
+    """Why a container's staging folder is held, or None. Anything at the marker's place counts, unreadable or not.
+    ProjectError for a container name `stage` would refuse."""
+    _check_container(container)
+    if not os.path.lexists(projects_dir(home) / HELD / container):
         return None
     try:
-        return path.read_text(errors="replace").strip() or "it was marked held"
+        folder = _held_folder(home)
+        try:
+            lines = _marker(folder, container)
+        finally:
+            os.close(folder)
     except OSError:
         return "it was marked held"
+    return (lines[0].strip() if lines else "") or "it was marked held"
 
 
-def release(home: Path) -> list[str]:
-    """Clear every hold (`hold`), once Dom has found no engine B sandbox of its own left: the containers released.
-    Never raises."""
-    folder = projects_dir(home) / HELD
-    released = []
+def release(home: Path, listed: Collection[str], family: str) -> tuple[list[str], list[tuple[str, str | None]]]:
+    """Clear each hold (`hold`) whose sandbox is gone, given the machine's sandboxes as `sbx ls` listed them after a
+    sweep: a marker naming its sandbox is cleared once that name is not listed; one naming none (written before names
+    were recorded) only once no sandbox of the `family` (any Dom's builds) is listed. The containers released, and
+    those kept with the sandbox each waits on (None: unnamed). The .held folder and its markers are opened without
+    following a link. Never raises."""
+    released: list[str] = []
+    kept: list[tuple[str, str | None]] = []
+    present = set(listed)
+    any_build = any(name.startswith(family) for name in present)
     try:
-        names = sorted(os.listdir(folder))
+        folder = _held_folder(home)
     except OSError:
-        return released
-    for name in names:
-        try:
-            os.unlink(folder / name)
-        except OSError as error:
-            log.warning("the hold on the %s staging folder could not be cleared (%s)", name, type(error).__name__)
-            continue
-        released.append(name)
+        return released, kept
+    try:
+        for name in sorted(os.listdir(folder)):
+            try:
+                lines = _marker(folder, name)
+            except OSError:
+                lines = []
+            named = [line[len(SANDBOX_LINE):].strip() for line in lines[1:] if line.startswith(SANDBOX_LINE)]
+            sandbox = named[0] if named else None
+            if (sandbox in present) if sandbox is not None else any_build:
+                kept.append((name, sandbox))
+                continue
+            try:
+                os.unlink(name, dir_fd=folder)
+            except OSError as error:
+                log.warning("the hold on the %s staging folder could not be cleared (%s)", name, type(error).__name__)
+                kept.append((name, sandbox))
+                continue
+            released.append(name)
+    except OSError as error:
+        log.warning("the held staging folders could not be read (%s)", type(error).__name__)
+    finally:
+        os.close(folder)
     if released:
         log.warning("released the held staging folder%s of %s", "s" if len(released) > 1 else "", ", ".join(released))
-    return released
+    return released, kept
 
 
 def rechecked(receipt: dict) -> bool:

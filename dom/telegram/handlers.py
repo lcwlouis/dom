@@ -119,6 +119,7 @@ class App:
     world: World = field(init=False)  # the weather line and life sheet in the turn note; the forecast is fetched in the background
     place_photos: PlacePhotos = field(init=False)  # the owner's reference photos of Dom's known places
     desktop_worker: DesktopFleet | None = field(init=False, default=None)  # every desktop container's worker
+    sandbox_sweep: asyncio.Task | None = field(init=False, default=None)  # the restart's sweep (dom.desktop.worker)
     t3: Bridge | None = field(init=False, default=None)
     dispatch: Dispatcher = field(init=False)
     active_context: ActiveContext = field(init=False)  # what chats the owner turned on may know (PAC)

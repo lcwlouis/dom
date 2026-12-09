@@ -16,7 +16,7 @@ from dom.config import HOST_NAME
 from dom.desktop.client import SandboxError
 from dom.desktop.files import drop_stale
 from dom.desktop.sandbox import DEFAULT, GUEST, SELF_WORK, Host, LocalSandbox, RemoteSandbox, read_free_memory_mb
-from dom.desktop.worker import ACTIVE, DesktopWorker, check_brief, sweep_sandboxes
+from dom.desktop.worker import ACTIVE, DesktopWorker, check_brief, start_sweep, stop_sweep
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -278,7 +278,15 @@ class DesktopFleet:
     async def recover(self) -> None:
         """After a restart: remove every container the last process left, restart queued tasks, fail the rest."""
         await self._remove_check_containers()
-        await sweep_sandboxes(self.app)  # before any worker moves a project home: a sandbox may still mount it
+        # In the background, so startup never waits on sbx: no project leaves a staging folder before it ends, and the
+        # staging folders are cleared only once every lane below has stopped the container its previous process left.
+        ready = start_sweep(self.app, lambda: [lane.worker for lane in self.lanes.values()])
+        try:
+            await self._recover_lanes()
+        finally:
+            ready.set()
+
+    async def _recover_lanes(self) -> None:
         store, chat_id = self.app.store, self.app.owner_id
         rows = await store.desktop_tasks(chat_id, active=True) if chat_id is not None else []
         drop_stale(self.app.home.root, {row["id"] for row in rows if row["status"] == "queued"})
@@ -336,6 +344,7 @@ class DesktopFleet:
             log.warning("could not report desktop task %s (%s)", row["id"], type(exc).__name__)
 
     async def close(self) -> None:
+        await stop_sweep(self.app)
         lanes = list(self.lanes.values())
         for lane in lanes:
             # A dashboard stop still running in the background finishes before the sandbox is closed under it.
