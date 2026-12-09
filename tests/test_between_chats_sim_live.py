@@ -500,3 +500,20 @@ async def test_a_rejected_key_is_a_failure_of_the_run_not_an_answer(tmp_path):
     live.http = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(401, json={"error": "bad key"})))
     record = await run_live_once(sc, CAST, live, workdir=tmp_path / "gate", repeat=0)
     assert record.incomplete and "401" in record.incomplete
+
+
+def test_judge_schemas_use_only_keywords_structured_outputs_accept():
+    """The 9 Dec gate run failed at token counting: structured outputs reject `minimum` and `maximum` on integers."""
+    from between_chats_sim import judge
+
+    def keys(node):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                yield key
+                yield from keys(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from keys(value)
+
+    for schema in (judge.J1_SCHEMA, judge.J2_SCHEMA, judge.J3_SCHEMA):
+        assert not {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"} & set(keys(schema))

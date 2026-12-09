@@ -98,3 +98,14 @@ def test_a_transport_error_keeps_no_trace_of_the_request():
         with pytest.raises(JudgeError) as caught:
             client.ask("claude-haiku-5-5", "sys", "hi")
     assert caught.value.__context__ is None and caught.value.__cause__ is None
+
+
+def test_a_schema_asks_for_structured_output_and_none_leaves_the_body_plain():
+    seen = []
+    schema = {"type": "object", "properties": {"x": {"type": "integer"}}, "required": ["x"], "additionalProperties": False}
+    with JudgeClient(api_key=KEY, transport=transport(seen)) as client:
+        client.ask("claude-haiku-5-5", "sys", "hi", schema=schema)
+        client.ask("claude-haiku-5-5", "sys", "hi")
+    with_schema, plain = (json.loads(request.content) for request in seen)
+    assert with_schema["output_config"] == {"format": {"type": "json_schema", "schema": schema}}
+    assert "output_config" not in plain
