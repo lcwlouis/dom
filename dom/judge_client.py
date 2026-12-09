@@ -10,7 +10,7 @@ import os
 
 import httpx
 
-from dom.anthropic_api import ANTHROPIC_VERSION, canonical_model
+from dom.anthropic_api import ANTHROPIC_VERSION, canonical_model, thinking_off
 from dom.usage import anthropic_cost
 
 KEY_ENV = "ANTHROPIC_API_KEY"
@@ -85,6 +85,8 @@ class JudgeClient:
             "model": model, "max_tokens": max_tokens, "system": system,
             "messages": [{"role": "user", "content": prompt}],
         }
+        if (off := thinking_off(model)) is not None:  # a judge answers, it doesn't think: thinking ate the whole budget
+            body["thinking"] = off
         if schema is not None:
             body["output_config"] = {"format": {"type": "json_schema", "schema": schema}}
         headers = {"x-api-key": self.__key, "anthropic-version": ANTHROPIC_VERSION, "content-type": "application/json"}
