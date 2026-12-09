@@ -171,7 +171,7 @@ async def test_a_candidate_resting_on_a_friends_message_is_noted_in_shadow(make_
     ({"due": "2025-12-31T18:00"}, "no time to check back, or more than 14 days out"),
     ({"due": "soon"}, "no time to check back, or more than 14 days out"),
     ({"gist": f"trying out for the team, {TRIP}"}, "the gist quotes the message"),
-    ({"gist": "ask how her chemo went"}, "sensitive, said in a group: only their own DM may hear it"),
+    ({"gist": "ask how her chemo went"}, "sensitive, said in a group: never followed up"),
 ])
 async def test_a_candidate_code_refuses_is_logged_dropped(make_app, change, reason):
     app = make_app()
@@ -277,7 +277,7 @@ async def test_jev_finding_a_group_item_sensitive_drops_it(make_app):
     await noted(app)
     await tick_at(app, at("2026-01-03T18:00"))
     [item] = items(app)
-    assert item["state"] == "dropped" and item["care"] == "sensitive" and "only their own DM" in item["drop_reason"]
+    assert item["state"] == "dropped" and item["care"] == "sensitive" and "never followed up" in item["drop_reason"]
 
 
 async def test_the_owners_words_reach_jev_and_a_yes_drops_the_item(make_app):
@@ -1218,3 +1218,181 @@ async def test_a_reply_resent_after_the_group_upgraded_settles_its_follow_up(mak
     assert [text for _, _, text, _ in app.bot.of("send", new)] == ["same lol. how did the tryouts go?"]
     [item] = items(app)
     assert item["target_chat_id"] == new and item["state"] == "done" and item["why"].endswith("in a reply")
+
+
+# ---- 9 Dec: a job interview said in a group is checked back on only in that person's own DM ----------------------
+
+
+INTERVIEW = "final round job interview on friday, wish me luck"
+INTERVIEW_GIST = "ask how the job interview went"
+ASKED_DM = '{"bubbles":["hey, how did the interview go?"]}'
+
+
+def test_a_delicate_group_one_goes_only_to_their_own_dm_and_a_sensitive_one_nowhere():
+    assert target_for("group", GROUP, "delicate", dm=FRIEND) == FRIEND
+    assert target_for("group", GROUP, "delicate") is None  # no DM with them: not at all
+    assert target_for("group", GROUP, "sensitive", dm=FRIEND) is None  # health, money...: not even their DM
+    assert target_for("group", GROUP, "personal", dm=FRIEND) == GROUP
+    assert target_for("group", GROUP, "plain", dm=FRIEND) == GROUP
+    assert target_for("friend_dm", FRIEND, "delicate") == FRIEND
+
+
+async def test_a_job_interview_said_in_a_group_is_noted_for_their_own_dm_and_health_for_nowhere(make_app):
+    app = make_app()
+    await setup(app)
+    await say(app, INTERVIEW, msg_id=5)
+    await say(app, "seeing the doctor about my back on friday", msg_id=6)
+    assert len(await notice(app, candidate(5, INTERVIEW_GIST), candidate(6, "ask how the doctor visit went"))) == 1
+    interview, health = items(app)
+    assert (interview["care"], interview["target_chat_id"], interview["state"]) == ("delicate", FRIEND, "open")
+    assert (health["care"], health["target_chat_id"], health["state"]) == ("sensitive", None, "dropped")
+    assert health["drop_reason"].startswith("sensitive, said in a group")
+
+
+@pytest.mark.parametrize("dm", ["none", "pending"])
+async def test_with_no_approved_dm_a_job_interview_said_in_a_group_is_not_followed_up(make_app, dm):
+    app = make_app()
+    use(app)
+    await approve_chat(app, GROUP, "The Group")
+    if dm == "pending":
+        await say(app, "hi dom", msg_id=1, chat=FRIEND)  # a DM that was never approved
+    await say(app, INTERVIEW, msg_id=5)
+    assert await notice(app, candidate(5, INTERVIEW_GIST)) == []
+    [item] = items(app)
+    assert (item["care"], item["state"]) == ("delicate", "dropped") and "their own DM" in item["drop_reason"]
+
+
+async def test_jev_can_move_a_group_follow_up_to_their_dm_and_words_keep_it_there(make_app):
+    app = make_app()
+    await setup(app, Jev(care="delicate"))
+    await say(app, "big exam on friday, pray for me", msg_id=5)
+    await notice(app, candidate(5, "ask how the exam went"))
+    assert items(app)[0]["target_chat_id"] == GROUP  # nothing in the words: the group, until Jev says otherwise
+    await app.store.mark_chat_read(GROUP, 5)
+    await tick_at(app, at("2026-01-03T18:00"))
+    [item] = items(app)
+    assert (item["care"], item["target_chat_id"], item["state"]) == ("delicate", FRIEND, "done")
+    assert item["why"].endswith("would have followed up in their DM")
+
+
+async def test_jev_calling_a_job_interview_plain_never_brings_it_back_to_the_group(make_app):
+    app = make_app()
+    await setup(app, Jev(care="plain"))
+    await noted(app, text=INTERVIEW, gist=INTERVIEW_GIST)
+    await tick_at(app, at("2026-01-03T18:00"))
+    [item] = items(app)
+    assert (item["care"], item["target_chat_id"]) == ("delicate", FRIEND)
+
+
+async def test_on_a_job_interview_from_a_group_is_asked_in_their_dm_without_naming_the_group(make_app, monkeypatch):
+    app = make_app(contents=[ASKED_DM])
+    held = []
+
+    async def leak_check(self, chat, scope, actions, source):
+        held.append((chat, scope))
+        return False
+
+    monkeypatch.setattr(type(app.dispatch), "_hold_for_leak_check", leak_check)
+    await setup(app, Jev(care="delicate"), mode="on")
+    await noted(app, text=INTERVIEW, gist=INTERVIEW_GIST)
+    await tick_at(app, at("2026-01-03T18:00"))
+    assert app.bot.of("send", GROUP) == [] or all("interview" not in text for _, _, text, _ in app.bot.of("send", GROUP))
+    [(_, _, text, kw)] = app.bot.of("send", FRIEND)
+    assert text == "hey, how did the interview go?" and kw.get("reply_parameters") is None  # never a reply to the group
+    assert held == [(FRIEND, "friend_dm")]  # the leak check still runs, as for any DM
+    request = json.dumps(app.script.requests[-1])
+    assert INTERVIEW_GIST in request and "The Group" not in request and INTERVIEW not in request
+    [item] = items(app)
+    assert item["state"] == "done" and item["why"].endswith("followed up in their DM")
+    assert await app.store.kv_get(STARTED) == "2026-01-03/1"
+    assert await app.store.kv_get(f"{SENT_COUNT}:{FRIEND}") == "2026-01-03/1"
+    assert await app.store.kv_get(f"{SENT_COUNT}:{GROUP}") is None
+
+
+@pytest.mark.parametrize("where", ["dm", "group"])
+async def test_the_owners_never_switch_on_either_their_dm_or_the_group_stops_it(make_app, where):
+    app = make_app(contents=[ASKED_DM])
+    await setup(app, Jev(care="delicate"), mode="on")
+    await noted(app, text=INTERVIEW, gist=INTERVIEW_GIST)
+    await app.store.add_mind_rule(app.dispatch.now(), scope="chat", effect="never", kind="follow_up",
+                                  chat_id=FRIEND if where == "dm" else GROUP, source="dashboard")
+    await tick_at(app, at("2026-01-03T18:00"))
+    [item] = items(app)
+    assert item["state"] == "dropped" and "the owner's rule" in item["drop_reason"]
+    assert app.bot.of("send", FRIEND) == []
+
+
+async def test_the_owners_never_switch_on_their_dm_stops_it_being_noted(make_app):
+    app = make_app()
+    await setup(app)
+    await app.store.add_mind_rule(app.dispatch.now(), scope="chat", effect="never", kind="follow_up", chat_id=FRIEND,
+                                  source="dashboard")
+    await say(app, INTERVIEW, msg_id=5)
+    assert await notice(app, candidate(5, INTERVIEW_GIST)) == []
+    assert "the owner's rule" in items(app)[0]["drop_reason"]
+
+
+async def test_a_reply_in_their_dm_carries_a_job_interview_from_the_group(make_app):
+    app = make_app()
+    await setup(app, Jev(care="delicate"), mode="on")
+    await noted(app, text=INTERVIEW, gist=INTERVIEW_GIST)
+    await tick_at(app, at("2026-01-03T23:00"))  # quiet hours: decided, it waits
+    [item] = items(app)
+    assert (item["state"], item["target_chat_id"]) == ("acting", FRIEND)
+    await say(app, "can't sleep lol", msg_id=6, chat=FRIEND)
+    await say(app, "can't sleep either", msg_id=7, chat=GROUP)
+    assert await offered(app, GROUP, "group") == []  # never in the group, even to her
+    [offer] = await offered(app)
+    block = await app.dispatch.mind.block_for(FRIEND, "friend_dm", app.dispatch.now(), follow_ups=[offer])
+    assert INTERVIEW_GIST in block and "The Group" not in block and "told this chat" not in block
+    assert "Don't name the group" in block
+    await app.dispatch.follow_ups.woven(FRIEND, ["haha same. how did the interview go?"], [offer["id"]])
+    [item] = items(app)
+    assert item["state"] == "done" and item["why"].endswith("followed up in their DM, in a reply")
+
+
+async def test_once_in_three_days_counts_a_dm_follow_up_from_a_group(make_app):
+    app = make_app(contents=[ASKED_DM])
+    await setup(app, Jev(care="delicate"), mode="on")
+    await noted(app, text=INTERVIEW, gist=INTERVIEW_GIST)
+    await tick_at(app, at("2026-01-03T18:00"))
+    assert items(app)[0]["state"] == "done"
+    [first] = items(app)  # something else she said in the group, a day later: not within 3 days of the DM one
+    other = {**first, "id": first["id"] + 1, "target_chat_id": GROUP, "care": "plain", "state": "acting"}
+    assert await app.dispatch.follow_ups.wait_reason(other, at("2026-01-04T18:00")) == (
+        "he checked back with them in the last 3 days")
+
+
+def test_a_database_at_73_takes_delicate_and_keeps_its_items(tmp_path):
+    import sqlite3
+
+    from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, TARGET_VERSION, migrate_database
+
+    db = tmp_path / "dom.db"
+    conn = sqlite3.connect(db, isolation_level=None)
+    for version, name in MIGRATIONS:
+        if version > 73:
+            break
+        conn.executescript((MIGRATIONS_DIR / name).read_text())
+    row = ("follow_up", GROUP, "group", "The Group", 5, FRIEND, "ask how it went", "personal", GROUP, "d", "acting",
+           "noted", "c", "u", "e", 1, "w")
+    insert = ("INSERT INTO mind (kind, source_chat_id, source_scope, source_title, source_msg_id, said_by, gist, care, "
+              "target_chat_id, due_at, state, why, created_at, updated_at, expires_at, shadow, waited_at) "
+              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    conn.execute(insert, row)
+    conn.execute(insert, row)
+    conn.execute("DELETE FROM mind WHERE id = 2")
+    conn.close()
+    assert [(v, n) for v, n in MIGRATIONS if v > 73][0] == (74, "0073_mind_delicate.sql")
+    assert migrate_database(db) == TARGET_VERSION
+    conn = sqlite3.connect(db, isolation_level=None)
+    [kept] = conn.execute("SELECT id, kind, care, target_chat_id, shadow, waited_at FROM mind").fetchall()
+    assert kept == (1, "follow_up", "personal", GROUP, 1, "w")
+    assert conn.execute(insert, (*row[:7], "delicate", *row[8:])).lastrowid == 3  # a deleted id is never given again
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(insert, (*row[:7], "secret", *row[8:]))
+    assert "REFERENCES mind(id)" in conn.execute("SELECT sql FROM sqlite_master WHERE name = 'cross_chat'").fetchone()[0]
+    assert {r[1] for r in conn.execute("PRAGMA index_list(mind)")} >= {"idx_mind_open", "idx_mind_source"}
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    conn.close()
+    assert migrate_database(db) == TARGET_VERSION

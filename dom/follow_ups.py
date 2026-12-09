@@ -12,9 +12,10 @@ messages since its decision is decided again. Only while follow-ups are live (on
 reach anyone: otherwise what was waiting is settled as not sent. Openers and follow-ups share the day's budget
 (`STARTED`); the openers' group and friend switches do not apply here, each chat's own `never` switch does.
 
-Where a follow-up may go, at this stage: the chat it was said in. The owner's DM follows up with the owner there. A
-`sensitive` thing someone said in a group is never followed up in the group; their own DM is a later stage, so for now
-it is not followed up at all.
+Where a follow-up may go (§4.1, owner decision 2026-12-09): the chat it was said in. The owner's DM follows up with
+the owner there. A `delicate` thing someone said in a group (a job interview, an exam) is checked back on only in their
+own DM with Dom, never in the group, and only if that DM is approved; there, Dom names neither the group nor anyone else
+in it. A `sensitive` thing said in a group (health, money trouble, a breakup, a death...) is not followed up anywhere.
 """
 
 from __future__ import annotations
@@ -72,6 +73,12 @@ SEND_NOTE = (
     "answer. If it still feels natural, ask about it now, briefly and in your own words, like a friend would: no "
     "quoting them, nothing from your other chats. If it no longer fits, answer no_response."
 )
+SEND_DM_NOTE = (  # a follow-up from a group, in the person's own DM: the gist only, never where or who else was there
+    "You noted earlier that you would check back with them on this: {gist}. They mentioned it in a group you are both "
+    "in, not here. If it still feels natural, ask them about it now, briefly and in your own words, like a friend "
+    "would: don't name the group or anyone else in it, no quoting them, nothing else from your other chats. If it no "
+    "longer fits, answer no_response."
+)
 MIND_NOTE = (
     'You may also add a "mind" key: at most 2 things from these messages that a friend would check back on later, such '
     "as an exam, an interview, a race or a trip someone told the chat about. Only something the person said about "
@@ -94,9 +101,24 @@ STILL_OPEN = {
 }
 CARE = {
     "plain": "Plans, events, hobbies, logistics: something anyone in the chat would happily talk about.",
-    "personal": "About one person's own life, said to this audience, but nothing in the sensitive kinds.",
-    "sensitive": "Health, money, relationships, religion, politics, legal matters, a job change, a death, or identity.",
+    "personal": "About one person's own life, said to this audience, but nothing in the delicate or sensitive kinds.",
+    "delicate": "A job interview, a job change or application, an exam, waiting on results: something they would "
+                "discuss one-to-one but not be hurt by.",
+    "sensitive": "Health, money trouble, relationships or a breakup, religion, politics, legal matters, a death, or "
+                 "identity.",
 }
+LEVELS = ("plain", "personal", "delicate", "sensitive")  # least to most careful; the more careful of two answers counts
+DELICATE_KINDS = frozenset({"job_change"})  # PAC's word-list kinds that are delicate here, not sensitive
+
+
+def care_of(text: str) -> str:
+    """The care level the word lists give a gist: `plain` when they say nothing (Jev may raise it)."""
+    kind = sensitive_kind(text)
+    return "plain" if kind is None else "delicate" if kind in DELICATE_KINDS else "sensitive"
+
+
+def more_careful(*levels: str) -> str:
+    return max(levels, key=LEVELS.index)
 RULE = {
     "no": "No: none of the owner's wishes covers checking back on this.",
     "yes": "Yes, or maybe: one of the owner's wishes may cover this.",
@@ -177,16 +199,29 @@ def judge(answers: dict | None, lessons: bool) -> Verdict:
     return Verdict(True, f"Jev: still open {open_conf:.2f}, fits {fits_conf:.2f}, {care}", care=care)
 
 
-def target_for(scope: Scope, chat_id: int, care: str) -> int | None:
-    """Where a follow-up may go at this stage (§4.1): the chat it was said in, except a sensitive thing said in a group,
-    which only that person's own DM may hear (a later stage)."""
-    if scope == "group" and care == "sensitive":
-        return None
-    return chat_id
+def target_for(scope: Scope, chat_id: int, care: str, dm: int | None = None) -> int | None:
+    """Where a follow-up may go (§4.1): the chat it was said in, except from a group, where a delicate thing goes only
+    to that person's own DM with Dom (`dm`, when it is approved; else nowhere) and a sensitive one nowhere at all."""
+    if scope != "group" or care in ("plain", "personal"):
+        return chat_id
+    return dm if care == "delicate" else None
+
+
+def _not_here(care: str) -> str:
+    """Why a follow-up said in a group has nowhere to go."""
+    if care == "sensitive":
+        return "sensitive, said in a group: never followed up"
+    return "said in a group, for their own DM only, and Dom has no approved DM with them"
+
+
+def target_scope(item: dict) -> Scope:
+    """The scope of the chat a follow-up goes to: its source's, or a friend's DM when it left a group for their DM."""
+    return item["source_scope"] if item["target_chat_id"] == item["source_chat_id"] else "friend_dm"
 
 
 def _where(item: dict) -> str:
-    return {"group": f'"{item["source_title"]}"', "friend_dm": "their DM", "owner_dm": "your DM"}[item["source_scope"]]
+    """For the owner's log only: never shown to anyone else."""
+    return {"group": f'"{item["source_title"]}"', "friend_dm": "their DM", "owner_dm": "your DM"}[target_scope(item)]
 
 
 def _local(value: str, tz: ZoneInfo) -> str:
@@ -274,12 +309,12 @@ class FollowUps:
                 guard.check_local_private_text(self.app.config, self.app.home, [gist])
             except ValueError:
                 refused = "private text"
-        care = "sensitive" if sensitive_kind(gist) else "plain"
-        target = target_for(scope, chat_id, care)
+        care = care_of(gist)
+        target = target_for(scope, chat_id, care, await self._dm_of(message.sender_user_id))
         if refused is None and target is None:
-            refused = "sensitive, said in a group: only their own DM may hear it"
+            refused = _not_here(care)
         rules = await store.mind_rules()
-        if refused is None and (rule := switch_for(rules, "never", "follow_up", chat_id, message.sender_user_id)):
+        if refused is None and (rule := switch_for(rules, "never", "follow_up", chat_id, message.sender_user_id, target)):
             refused = f"the owner's rule #{rule['id']}"
         title = (await store.get_chat_auth_status(str(chat_id)))["title"] or ""
         due = due or now
@@ -294,6 +329,12 @@ class FollowUps:
             log.info("follow-up %s in chat %s not kept: %s", noted, chat_id, refused)
             return None
         return noted
+
+    async def _dm_of(self, person: int | None) -> int | None:
+        """That person's own DM with Dom (a private chat's id is the person's), if it is approved; never the owner's."""
+        if person is None or person <= 0 or person == self.app.owner_id or not await self.store.is_chat_approved(person):
+            return None
+        return person
 
     def _due(self, value: object, said_at: str, now: datetime) -> datetime | None:
         """The due time a candidate gives, in the instance's timezone: after the message, within 14 days of it. One
@@ -370,8 +411,8 @@ class FollowUps:
             return "the message it rests on was deleted"
         if message.is_edited:  # edited at any time: a gist read before the edit may no longer be true (fail closed)
             return "the message it rests on was edited"
-        rule = switch_for(await store.mind_rules(), "never", "follow_up", chat_id, item["said_by"])
-        if rule is not None:
+        rule = switch_for(await store.mind_rules(), "never", "follow_up", chat_id, item["said_by"], target)
+        if rule is not None:  # the source chat's switch and the target's both count
             return f"the owner's rule #{rule['id']}"
         return None
 
@@ -385,8 +426,8 @@ class FollowUps:
             why = LATE_WHY
             await store.settle_follow_up(item["id"], at, state="dropped", why=why, drop_reason=why)
             return None
-        lessons = [rule["description"] for rule in await store.mind_rules() if rule["description"]
-                   and rule["effect"] == "never" and rule_applies(rule, "follow_up", item["source_chat_id"], item["said_by"])]
+        lessons = [rule["description"] for rule in await store.mind_rules() if rule["description"] and rule["effect"] ==
+                   "never" and rule_applies(rule, "follow_up", item["source_chat_id"], item["said_by"], item["target_chat_id"])]
         verdict = judge(await self._ask_jev(item, lessons), bool(lessons))
         if verdict.unanswered:
             await store.settle_follow_up(item["id"], at, state="open", why=verdict.why, due_at=at + UNANSWERED)
@@ -398,16 +439,21 @@ class FollowUps:
                 expires_at=min(due + STAYS_OPEN, _stamp(item["created_at"]) + MAX_AHEAD + STAYS_OPEN),
             )
             return None
-        care = "sensitive" if "sensitive" in (verdict.care, item["care"]) else verdict.care
+        care = more_careful(verdict.care, item["care"])  # Jev never makes it less careful than the words did
         if not verdict.act:
             await store.settle_follow_up(item["id"], at, state="dropped", why=verdict.why, drop_reason=verdict.why, care=care)
             return None
-        if target_for(item["source_scope"], item["source_chat_id"], care) is None:
-            why = "sensitive, said in a group: only their own DM may hear it"
+        target = target_for(item["source_scope"], item["source_chat_id"], care, await self._dm_of(item["said_by"]))
+        if target is None:
+            why = _not_here(care)
             await store.settle_follow_up(item["id"], at, state="dropped", why=why, drop_reason=why, care=care)
             return None
-        await store.settle_follow_up(item["id"], at, state="acting", why=verdict.why, care=care)
-        return {**item, "state": "acting", "care": care, "updated_at": at.isoformat()}
+        moved = {**item, "target_chat_id": target}
+        if target != item["target_chat_id"] and (gone := await self._gone(moved)) is not None:  # its rules, its chat
+            await store.settle_follow_up(item["id"], at, state="dropped", why=gone, drop_reason=gone, care=care)
+            return None
+        await store.settle_follow_up(item["id"], at, state="acting", why=verdict.why, care=care, target_chat_id=target)
+        return {**moved, "state": "acting", "care": care, "updated_at": at.isoformat()}
 
     async def _try(self, item: dict) -> None:
         """Act on a decided follow-up if this is a moment for it (§3.3); otherwise it waits, until it expires."""
@@ -466,7 +512,8 @@ class FollowUps:
         message it rests on, after the same screens as a reply. "sent", why it was not, or None when the chat moved
         on meanwhile (it waits for the next moment)."""
         app, dispatch, store = self.app, self.dispatch, self.store
-        chat, scope = item["target_chat_id"], item["source_scope"]
+        chat, scope = item["target_chat_id"], target_scope(item)
+        elsewhere = chat != item["source_chat_id"]  # from a group to their own DM: the message it rests on is not here
         owner_dm = scope == "owner_dm"
         suffix = "" if owner_dm else f":{chat}"
         habits = read_habits(app.home)
@@ -476,7 +523,8 @@ class FollowUps:
         window = await dispatch._window(chat)
         minutes = dispatch.presence.session_minutes(habits)
         until = dispatch.now() + timedelta(minutes=minutes)
-        note = SEND_NOTE.format(gist=escape(item["gist"]), msg=item["source_msg_id"])
+        note = (SEND_DM_NOTE.format(gist=escape(item["gist"])) if elsewhere
+                else SEND_NOTE.format(gist=escape(item["gist"]), msg=item["source_msg_id"]))
 
         async def allowed() -> bool:
             return await dispatch.turn_allowed(chat, scope)
@@ -497,7 +545,8 @@ class FollowUps:
                 if scope == "group" and actions.private:
                     return "Dom chose not to ask after all"
                 bubbles = [bubble.model_copy(update={"reply_to": None}) for bubble in actions.bubbles]
-                bubbles[0] = bubbles[0].model_copy(update={"reply_to": item["source_msg_id"]})
+                if not elsewhere:
+                    bubbles[0] = bubbles[0].model_copy(update={"reply_to": item["source_msg_id"]})
                 actions = Actions(bubbles=bubbles)
                 if not owner_dm and await dispatch._hold_for_leak_check(chat, scope, actions, ""):
                     turn_log.outcome("Held back: possible leak")
@@ -629,7 +678,7 @@ class FollowUps:
         if self._quiet(at):
             return "quiet hours"
         latest = await store.latest_chat_message(chat)
-        quiet = GROUP_QUIET_PERIOD if item["source_scope"] == "group" else QUIET_PERIOD
+        quiet = GROUP_QUIET_PERIOD if target_scope(item) == "group" else QUIET_PERIOD
         if latest is not None and at - _stamp(latest[1]) < quiet:
             return "the chat is not quiet yet"
         if (await store.get_unread(chat))[0] > 0:
@@ -673,6 +722,8 @@ class FollowUps:
         labels = await store.person_labels(item["said_by"]) if item["said_by"] is not None else []
         where = {"group": f'the group "{item["source_title"]}"', "friend_dm": "a DM with this person",
                  "owner_dm": "a DM with the owner"}[item["source_scope"]]
+        if item["target_chat_id"] not in (None, chat_id):
+            where += "; Dom would ask them privately, in their own DM with him"
         state = decision_state(
             item["gist"], labels[0] if labels else "someone", message.text, _local(message.created_at, self.tz),
             store.format_chat_window_xml(str(chat_id), since, self.tz) if since else "(nothing yet)",

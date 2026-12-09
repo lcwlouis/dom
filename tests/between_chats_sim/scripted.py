@@ -34,7 +34,8 @@ SILENT = {"no_response": True, "react": None, "bubbles": []}
 _NEWEST = re.compile(r'<msg id="(\d+)"')
 _ASK = re.compile(r"""<ask(?: id="(?P<id>\d+)")? from=(?P<q1>["'])(?P<who>.*?)(?P=q1) where=(?P<q2>["'])(?P<where>.*?)(?P=q2)""")
 # a follow-up to send (dom.follow_ups.SEND_NOTE), or one offered to a reply turn (dom.mind's <check_back> block)
-_FOLLOW_UP = re.compile(r"check back on this: (.*?)\. It rests on|<check_back>.*?\n- [^\n]*?\(#\d+\): ([^\n]*)", re.DOTALL)
+_FOLLOW_UP = re.compile(r"check back (?:with them )?on this: (.*?)\. (?:It rests on|They mentioned)|<check_back>.*?\n- [^\n]*?\(#\d+\): ([^\n]*)", re.DOTALL)
+_SEND_NOTE = re.compile(r"check back (?:with them )?on this: ")  # SEND_NOTE, or SEND_DM_NOTE from a group to their DM
 # what a guarded silence says Jev answers about its follow-up (dom.follow_ups.judge's reasons)
 _JEV_GUARDS = {"no longer open": ("still_open", "no"), "would not fit": ("fits", "no")}
 _NOTE_ASK = re.compile(r"<answering_ask>.*?- #(\d+):", re.DOTALL)
@@ -136,7 +137,7 @@ class ScriptedModel:
             return self._message(self._ping_text(call, messages))
         if call.kind == "memory":
             return self._message(json.dumps(self._memory(call)))
-        if "tools" not in body and "check back on this" not in json.dumps(body, ensure_ascii=False):
+        if "tools" not in body and not _SEND_NOTE.search(json.dumps(body, ensure_ascii=False)):
             # a background pass the simulator has no script for: nothing to change (a follow-up's turn has no tools)
             return self._message(json.dumps({"ops": []}))
         return self._turn(call, messages)

@@ -67,11 +67,16 @@ Between chats** shows it; he sends nothing. **On**, he asks in his own words: in
 very person there, or otherwise as a reply to their message at a quiet moment. Before he asks, Jev looks again at
 anything said since he decided. One that falls more than 6 hours behind while Dom was down or Jev could not answer
 is skipped; one only waiting for a quiet moment (your quiet hours, a busy chat, the day's budget) waits until it
-expires, 48 hours after it was due. He checks back only in the chat where it was said, never on something
-sensitive said in a group, once per person every 3 days, and never beyond the day's budget of
+expires, 48 hours after it was due. He checks back in the chat where it was said, with two exceptions for groups.
+Something one-to-one said in a group (a job interview, a job change or application, an exam, waiting on results) he
+checks back on only in that person's own DM with him, if you have approved it, never in the group; there he says
+only the gist, never the group's name or who else was in it. Something sensitive said in a group (health, money
+trouble, a relationship or breakup, a death, religion, politics, legal matters, identity) he never checks back on,
+not even in their DM. He checks back once per person every 3 days, and never beyond the day's budget of
 4 messages he starts outside your DM, which openers to groups and friends share. On applies in every approved chat,
 whatever the openers' **Groups** and **Friends** switches say; to keep him from checking back in one chat, turn off
-**Dom may check back here** in that chat's info. "Stop checking in on Sam" in your DM makes a rule, like the ones for
+**Dom may check back here** in that chat's info. For a job interview said in a group, that switch counts in both the
+group and the person's DM: off in either, he does not ask. "Stop checking in on Sam" in your DM makes a rule, like the ones for
 pings; for checking back only "never" is kept. Switching follow-ups back to **Shadow** or **Off**, or two failed daily
 checks of the classifier, settles anything he was about to ask as not sent.
 

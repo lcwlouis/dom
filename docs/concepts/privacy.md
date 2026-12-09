@@ -635,17 +635,27 @@ beyond the models listed above.
   it is due. When it falls due, the pinned Jev reads the gist, that message and
   what the chat said since, and only a confident yes (0.8) to "still open?"
   and "would a friend bring it up now?" goes ahead; Jev also rates how
-  sensitive it is. A follow-up stays in the chat it was said in: something
-  sensitive (health, money, a job change and the like, by word list or by Jev)
-  said in a group is never followed up there, and nothing is ever carried to
-  another chat. An edited or deleted message drops its follow-up. Code then
+  sensitive it is (by word list and by Jev; the more careful of the two
+  counts). A follow-up stays in the chat it was said in, except from a group:
+  something sensitive (health, money trouble, a relationship or breakup, a
+  death, religion, politics, legal matters, identity) said in a group is never
+  followed up anywhere, and something one-to-one but not hurtful (a job
+  interview, a job change or application, an exam, waiting on results) said
+  in a group is followed up only in that person's own DM with Dom, if it is
+  approved, never in the group. That DM turn sees only Dom's one-line gist
+  and that it was said in a group, never the group's name, who else was
+  there or the message itself; the message goes through the same leak check
+  as any reply in that DM. Your "never" switch for either the group or the
+  DM stops it. Nothing else is ever carried to another chat. An edited or
+  deleted message drops its follow-up. Code then
   waits for a natural moment: not in quiet hours or Dom's sleep, not while the
   chat is busy or has unread messages, never twice in a row unanswered, within
   the day's budget. In shadow nothing is sent: the Between chats page shows
   what Dom would have done and when. With follow-ups on, Dom writes the
   question himself in a turn that has no tools, sees the gist and the chat it
   is for, and nothing from other chats; it goes through the same leak check as
-  a reply, as a reply to the message it rests on. While he is already talking
+  a reply, as a reply to the message it rests on (in the person's DM, about
+  something said in a group, as a message of its own). While he is already talking
   in that chat, a turn answering that very person (any turn in their DM) may
   be offered the gist with their name, one at a time, and once his reply
   goes out it counts as done, asked or not, so it is never asked twice. If anyone wrote there since Jev decided, Jev is

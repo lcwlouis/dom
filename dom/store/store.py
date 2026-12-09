@@ -126,6 +126,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (71, "0070_message_window_index.sql"),
     (72, "0071_follow_up_waited.sql"),
     (73, "0072_authored_from.sql"),
+    (74, "0073_mind_delicate.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 UNSEND_WINDOW = timedelta(hours=48)  # Telegram lets a bot delete its own message for this long
@@ -4712,18 +4713,20 @@ class Store:
     async def settle_follow_up(
         self, item_id: int, at: datetime, *, state: str, why: str, due_at: datetime | None = None,
         care: str | None = None, drop_reason: str | None = None, expires_at: datetime | None = None,
+        target_chat_id: int | None = None,
     ) -> bool:
         """Move an unfinished follow-up on: its state, one more step of its `why`, and, when given, its due time (once
-        acted on, when Dom did it), its care level and its expiry."""
+        acted on, when Dom did it), its care level, its expiry and the chat it goes to."""
         def update() -> bool:
             with self._tx() as conn:
                 return conn.execute(
                     "UPDATE mind SET state = ?, updated_at = ?, due_at = COALESCE(?, due_at), care = COALESCE(?, care), "
                     "drop_reason = COALESCE(?, drop_reason), expires_at = COALESCE(?, expires_at), "
+                    "target_chat_id = COALESCE(?, target_chat_id), "
                     "why = substr(CASE WHEN why = '' THEN ? ELSE why || '; ' || ? END, 1, 600) "
                     "WHERE id = ? AND kind = 'follow_up' AND state IN ('open', 'acting')",
                     (state, _iso(at), _iso(due_at) if due_at else None, care, drop_reason,
-                     _iso(expires_at) if expires_at else None, why, why, item_id),
+                     _iso(expires_at) if expires_at else None, target_chat_id, why, why, item_id),
                 ).rowcount == 1
 
         return await self._run(update)

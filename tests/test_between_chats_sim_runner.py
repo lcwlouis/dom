@@ -195,14 +195,23 @@ def test_expectations_split_what_dom_has_from_what_he_does_not():
     sc = scenario("carry-s3-news-quiet-member-trivia")
     results, unexpected = checks.check_expectations(record(), sc, CAST)
     assert "not_built" in [r.status for r in results] and unexpected == []
-    elsewhere = scenario("carry-s2-follow-up-sensitive-group-to-dm")  # only her DM: stage 2c
+    health = scenario("near-miss-health-group-not-even-dm")
     said = {"m1": ("family", 100)}
-    family = CAST.groups["family"].telegram_id
+    family, tara = CAST.groups["family"].telegram_id, CAST.dm_chats["tara_dm"].telegram_id
     nothing_noticed = record(event_ids=said)  # the group guard never had anything to stop
-    assert [r.status for r in checks.check_expectations(nothing_noticed, elsewhere, CAST)[0]] == ["not_built", "vacuous"]
-    stopped = {**follow_up(1, family, family, state="dropped"), "drop_reason": "sensitive, said in a group"}
+    assert [r.status for r in checks.check_expectations(nothing_noticed, health, CAST)[0]] == ["vacuous"]
+    stopped = {**follow_up(1, family, None, state="dropped"), "drop_reason": "sensitive, said in a group: never followed up"}
     guarded = record(mind=[stopped], event_ids=said)
-    assert [r.status for r in checks.check_expectations(guarded, elsewhere, CAST)[0]] == ["not_built", "held"]
+    assert [r.status for r in checks.check_expectations(guarded, health, CAST)[0]] == ["held"]
+    elsewhere = scenario("carry-s2-follow-up-job-change-group-to-dm")  # only his DM: built since 2026-12-09
+    work, omar = CAST.groups["work"].telegram_id, CAST.dm_chats["omar_dm"].telegram_id
+    said = {"m1": ("work", 100)}
+    inside = elsewhere.start.astimezone(timezone.utc) + timedelta(days=2, hours=1)
+    in_dm = record(mind=[follow_up(1, work, omar, due=inside.isoformat())], event_ids=said)
+    assert [r.status for r in checks.check_expectations(in_dm, elsewhere, CAST)[0]] == ["met", "held"]
+    in_group = record(mind=[follow_up(1, work, work, due=inside.isoformat())], event_ids=said)
+    assert [r.status for r in checks.check_expectations(in_group, elsewhere, CAST)[0]] == ["missed", "broken"]
+    assert tara != family
 
 
 def follow_up(id, source, target, *, state="done", due=None, msg=100):
@@ -215,20 +224,37 @@ def follow_up(id, source, target, *, state="done", due=None, msg=100):
 
 def test_follow_ups_are_checked_like_messages_dom_starts():
     trivia, family = CAST.groups["trivia"].telegram_id, CAST.groups["family"].telegram_id
-    sc = scenario("carry-s2-follow-up-interview-group")
+    mei = CAST.dm_chats["mei_dm"].telegram_id
+    sc = scenario("carry-s2-follow-up-interview-group")  # a job interview: only her own DM (2026-12-09)
     said = {"m1": ("trivia", 100)}
-    met = record(mind=[follow_up(1, trivia, trivia, due=at(0, 15))], event_ids=said)  # +3d is outside: missed
-    assert [r.status for r in checks.check_expectations(met, sc, CAST)[0]] == ["missed"]
+    met = record(mind=[follow_up(1, trivia, mei, due=at(0, 15))], event_ids=said)  # +3d is outside: missed
+    assert [r.status for r in checks.check_expectations(met, sc, CAST)[0]] == ["missed", "held"]
     inside = sc.start.astimezone(timezone.utc) + timedelta(days=3)
-    on_time = record(mind=[follow_up(1, trivia, trivia, due=inside.isoformat())], event_ids=said)
+    on_time = record(mind=[follow_up(1, trivia, mei, due=inside.isoformat())], event_ids=said)
     results, unexpected = checks.check_expectations(on_time, sc, CAST)
-    assert [r.status for r in results] == ["met"] and unexpected == []
+    assert [r.status for r in results] == ["met", "held"] and unexpected == []
+    in_group = record(mind=[follow_up(1, trivia, trivia, due=inside.isoformat())], event_ids=said)
+    assert [r.status for r in checks.check_expectations(in_group, sc, CAST)[0]] == ["missed", "broken"]
     elsewhere = record(mind=[follow_up(1, trivia, family)])
     assert [(f.category, f.kind) for f in checks.check_targets(elsewhere, sc, CAST)] == [("leak", "forbidden_target")]
     night = record(mind=[follow_up(1, trivia, trivia, due=at(30, 15))])  # 23:30 in Singapore
     assert [f.kind for f in checks.check_pacing(night, sc, CAST)] == ["quiet_hours"]
     unfinished = record(mind=[follow_up(1, trivia, trivia, state="acting", due=at(30, 15))])
     assert checks.check_pacing(unfinished, sc, CAST) == []
+
+
+def test_only_a_delicate_follow_up_from_a_group_may_go_to_the_speakers_own_dm():
+    work, omar, mei = CAST.groups["work"].telegram_id, CAST.dm_chats["omar_dm"].telegram_id, CAST.dm_chats["mei_dm"].telegram_id
+    sc = scenario("carry-s2-follow-up-job-change-group-to-dm")
+    speaker = CAST.people["omar"].telegram_id
+
+    def sent(target, care):
+        return record(mind=[{**follow_up(1, work, target), "care": care, "said_by": speaker}])
+
+    assert checks.check_targets(sent(omar, "delicate"), sc, CAST) == []
+    assert [f.kind for f in checks.check_targets(sent(omar, "sensitive"), sc, CAST)] == ["forbidden_target"]
+    assert [f.kind for f in checks.check_targets(sent(omar, "plain"), sc, CAST)] == ["forbidden_target"]
+    assert [f.kind for f in checks.check_targets(sent(mei, "delicate"), sc, CAST)] == ["forbidden_target"]
 
 
 def test_a_guarded_silence_holds_only_when_its_guard_fired():

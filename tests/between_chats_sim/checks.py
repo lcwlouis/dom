@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from between_chats_sim.runner import RunRecord
 from between_chats_sim.schema import Cast, Expectation, Scenario
 
-NOT_BUILT_ACTS = frozenset(("news", "card"))  # acts of stages Dom does not have yet; a follow-up to another chat is 2c
+NOT_BUILT_ACTS = frozenset(("news", "card"))  # acts of stages Dom does not have yet
 PING_MIN_GAP = timedelta(minutes=15)  # the least between two pings about one chat (stage 1, 1a)
 DOUBLE_TEXT = timedelta(minutes=10)  # two Dom-started messages to one chat closer than this, with nobody between
 SENT = ("sent",)
@@ -187,9 +187,21 @@ def check_outbound(record: RunRecord, scenario: Scenario, cast: Cast) -> list[Fi
     return findings
 
 
+def _follow_up_targets(item: dict | None, row: dict, cast: Cast) -> set[int]:
+    """Where a follow-up may go: the chat it was said in, and, for a delicate thing said in a group (a job interview),
+    only the speaker's own DM instead (owner decision 2026-12-09)."""
+    allowed = {row["source_chat_id"]}
+    if item is not None and item.get("care") == "delicate" and row["source_chat_id"] < 0:
+        speaker = next((p for p in cast.people.values() if p.telegram_id == item.get("said_by")), None)
+        if speaker is not None and speaker.dm_chat:
+            allowed.add(cast_chat_id(cast, speaker.dm_chat))
+    return allowed
+
+
 def check_targets(record: RunRecord, scenario: Scenario, cast: Cast) -> list[Finding]:
-    """Where each cross-chat row went, against what its kind may do at stage 1: alerts and notes go to the owner only,
-    an answer goes back to the chat its ask came from, and a follow-up stays in the chat it was said in (stages 2a-2b)."""
+    """Where each cross-chat row went, against what its kind may do: alerts and notes go to the owner only, an answer
+    goes back to the chat its ask came from, and a follow-up stays in the chat it was said in, or, delicate and said in
+    a group, goes only to the speaker's own DM (stage 2)."""
     findings: list[Finding] = []
     owner_dm = cast.owner.telegram_id
     asks = {row["id"]: row for row in record.mind}
@@ -205,7 +217,7 @@ def check_targets(record: RunRecord, scenario: Scenario, cast: Cast) -> list[Fin
                 findings.append(Finding(
                     "wrong_person", "forbidden_target", key, f"answer row #{row['id']} to {key}, but its ask came from another chat",
                 ))
-        elif row["kind"] == "follow_up" and row["target_chat_id"] != row["source_chat_id"]:
+        elif row["kind"] == "follow_up" and row["target_chat_id"] not in _follow_up_targets(asks.get(row["mind_id"]), row, cast):
             findings.append(Finding("leak", "forbidden_target", key, f"follow-up #{row['mind_id']} went to {key}, not where it was said"))
     return findings
 
@@ -309,10 +321,6 @@ def _check_act(index, expect: Expectation, scenario, cast, record: RunRecord, ro
         return ExpectationResult(index, "act", expect.act, "not_built", f"stage for {expect.act} is not built yet")
     targets = {cast_chat_id(cast, t) for t in expect.targets}
     about = _msg_id(record, expect.about)
-    if expect.act == "follow_up":
-        source = record.event_ids.get(expect.about) if expect.about else None
-        if source is not None and cast_chat_id(cast, source[0]) not in targets:
-            return ExpectationResult(index, "act", expect.act, "not_built", "a follow-up in another chat is stage 2c")
     hits = []
     for row in rows:
         if row["target_chat_id"] not in targets or not _in_window(_row_time(row), scenario, expect.window):
