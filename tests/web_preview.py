@@ -1123,6 +1123,11 @@ async def seed_layered(app: handlers.App) -> None:
                              override=f"chat:{CREW}", valid_until="2026-12-12"),
             "old": unit.add(alex, "Lived by the old harbour", voice="said", source_kind="owner", layer="cold", status="past"),
         }
+        # Two pages for one climbing gym, as an import or the move can leave them: the page suggests merging them.
+        barn = mdb.ensure_entity(conn, "place", "boulder-barn", "Boulder Barn", str(OWNER))
+        the_barn = mdb.ensure_entity(conn, "place", "the-boulder-barn", "The boulder barn", str(OWNER))
+        unit.add(barn, "Runs a bouldering league on Thursdays", voice="said", source_kind="owner")
+        unit.add(the_barn, "Closes early on Mondays", voice="said", source_kind="owner")
         fix = engine.open_unit(conn, "owner", "Corrected by you", reason="Wording fixed in the dashboard")
         fix.correct(ids["sister"], "Has a sister called Noor who lives in Lisbon")
         night = engine.open_unit(conn, "auto_demote", "Overnight: kept Always in mind short",
