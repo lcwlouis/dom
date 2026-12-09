@@ -23,8 +23,14 @@ export type Unit = {
 export type PageSummary = { id: number; kind: string; label: string; default_visibility: string; facts: number; always_in_mind: number };
 export type Overview = { budget: number; used: number; always_in_mind: Fact[]; pages: PageSummary[]; inbox: number; recent: Unit[] };
 
+// `stays`: merging this page in keeps it and folds the current page into it (it is tied to a Telegram account)
+export type PageRef = { id: number; label: string; stays: boolean };
 export type PageView = {
-  page: { id: number; kind: string; label: string; default_visibility: string; defaults: { value: string; label: string }[] };
+  page: {
+    id: number; kind: string; label: string; default_visibility: string; defaults: { value: string; label: string }[];
+    /** Pages this one can take in (same kind), and the near-twins among them ("Harbour Café", "The harbour cafe"). */
+    merge: { pages: PageRef[]; suggested: PageRef[] };
+  };
   layers: Record<Layer, Fact[]>; past: Fact[]; replaced: Fact[]; linked: Fact[];
 };
 
@@ -59,6 +65,8 @@ export const memory = {
   inbox: () => getJSON<Inbox>(`${LAYERED}/inbox`),
   dom: () => getJSON<DomLife>(`${LAYERED}/dom`),
   act: (id: number, action: string, value: string | number | null = null) => send<{ unit: number }>(`${LAYERED}/fact`, { id, action, value }),
+  addFact: (id: number, text: string, layer: Layer) => send<{ unit: number }>(`${LAYERED}/page/add`, { id, text, layer }),
+  merge: (id: number, other: number) => send<{ unit: number; page: number }>(`${LAYERED}/page/merge`, { id, other }),
   pageDefault: (id: number, value: string) => send<{ unit: number }>(`${LAYERED}/page`, { id, default_visibility: value }),
   forget: (id: number, excludeMessages: boolean) => send<{ unit: number }>(`${LAYERED}/forget`, { id, exclude_messages: excludeMessages }),
   undo: (unit: number, partial = false) => send<{ unit: number }>(`${LAYERED}/undo`, { unit, partial }),
