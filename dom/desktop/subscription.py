@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -113,9 +114,20 @@ class Result:
                 "network": self.network, **({"error": self.error} if self.error else {})}
 
 
-def sandbox_name(ref: str) -> str:
-    """The sandbox one build runs in, named for its task."""
-    return NAME_PREFIX + re.sub(r"[^a-z0-9-]", "-", ref.lower())[:40]
+def instance(home: Path) -> str:
+    """A short id for one Dom on this machine (its home folder), so two of them (the real Dom and a Dev instance)
+    never share a sandbox name or sweep each other's sandboxes."""
+    return hashlib.sha256(str(Path(home).resolve()).encode()).hexdigest()[:8]
+
+
+def prefix(home: Path) -> str:
+    """The start of every sandbox name this Dom makes, and the only ones its sweep removes."""
+    return f"{NAME_PREFIX}{instance(home)}-"
+
+
+def sandbox_name(home: Path, ref: str) -> str:
+    """The sandbox one build runs in, named for this Dom and the build's task."""
+    return prefix(home) + re.sub(r"[^a-z0-9-]", "-", ref.lower())[:40]
 
 
 def environment() -> dict[str, str]:
@@ -187,12 +199,12 @@ DECISIONS = {"allowed": True, "allow": True, "denied": False, "deny": False}
 
 async def _allowed(settings: SubscriptionBuildsConfig, name: str, host: str) -> bool:
     """`sbx policy check network --json`: True only for an explicit allowed decision with exit 0, False only for an
-    explicit denied one with exit 0 or 1 (a denial exits 1). Anything else, an unreadable answer, a missing decision or
-    any other exit, is an EngineError, and the build does not start. The docs do not name the JSON decision field, so
+    explicit denied one with exit 1 (a denial exits 1). Anything else, an unreadable answer, a missing decision, a
+    decision its exit code does not match or any other exit, is an EngineError, and the build does not start. The docs do not name the JSON decision field, so
     it is read from `decision`, `result` or `status` (allowed / denied) or a boolean `allowed`, and nothing else."""
     code, out, err = await sbx(settings, "policy", "check", "network", "--json", "--sandbox", name, host)
     decision = _decision(out) if code in (0, 1) else None
-    if decision is True and code == 0 or decision is False:
+    if (decision, code) in ((True, 0), (False, 1)):
         return decision
     log.warning("sbx policy check for %s gave no clear decision (exit %s): %s %s", host, code, out.strip()[-300:],
                 err.strip()[-300:])
@@ -260,15 +272,15 @@ async def discard(settings: SubscriptionBuildsConfig, name: str) -> bool:
     return False
 
 
-async def sweep(settings: SubscriptionBuildsConfig) -> str | None:
-    """Remove every sandbox named dom-build-…, which only a build that never ended (a crash, a restart) leaves: None
-    when none is left, else why not, fit for the owner. Only while engine B is on; never raises."""
-    if not settings.enabled:
-        return None
+async def sweep(settings: SubscriptionBuildsConfig, home: Path) -> str | None:
+    """Remove every sandbox this Dom named (`prefix(home)`), which only a build that never ended (a crash, a restart)
+    leaves: None when none is left, else why not, fit for the owner. Whether or not engine B is on now (it may have
+    been switched off after the crash), so a None means no sandbox of this Dom's is left. Never raises."""
     names = await listed(settings)
     if names is None:
         return "Dom could not read the list of Docker sandboxes (sbx ls), so a build's sandbox may be left"
-    left = [name for name in names if name.startswith(NAME_PREFIX)]
+    mine = prefix(home)
+    left = [name for name in names if name.startswith(mine)]
     failed = [name for name in left if not await discard(settings, name)]
     if left:
         log.warning("removed sandboxes a previous build left: %s", ", ".join(name for name in left if name not in failed))
@@ -299,7 +311,7 @@ async def network(settings: SubscriptionBuildsConfig, name: str) -> dict:
     for kind, found in counted.items():
         for entry in data[kind]:
             host = entry.get("host") if isinstance(entry, dict) else None
-            count = entry.get("count", 1) if isinstance(entry, dict) else None
+            count = entry.get("count") if isinstance(entry, dict) else None
             if not isinstance(host, str) or not host.strip() or type(count) is not int or count < 0:
                 return {"error": f"the policy log has an {kind} entry Dom does not recognise"}
             found[host] = found.get(host, 0) + count

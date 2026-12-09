@@ -93,9 +93,54 @@ def test_the_sbx_cli_gets_no_ssh_agent_and_no_dom_secret(monkeypatch):
     assert set(env) <= set(subscription.ENV_PASSTHROUGH)
 
 
-def test_a_sandbox_is_named_for_its_task():
-    assert subscription.sandbox_name("D12") == "dom-build-d12"
-    assert subscription.sandbox_name("d1/../x") == "dom-build-d1----x"
+def test_a_sandbox_is_named_for_its_dom_and_its_task(tmp_path):
+    one, two = tmp_path / "dom", tmp_path / "dom-dev"
+    mine = subscription.instance(one)
+    assert len(mine) == 8 and mine != subscription.instance(two) and mine == subscription.instance(one)
+    assert subscription.sandbox_name(one, "D12") == f"dom-build-{mine}-d12"
+    assert subscription.sandbox_name(one, "d1/../x") == f"dom-build-{mine}-d1----x"
+    assert subscription.sandbox_name(one, "d1") != subscription.sandbox_name(two, "d1")  # Dev and Dom never collide
+    assert subscription.sandbox_name(one, "d1").startswith(subscription.prefix(one))
+
+
+async def test_a_sweep_removes_only_this_doms_sandboxes(tmp_path):
+    settings, sbx_log, _ = fake_sbx(tmp_path)
+    mine, other = subscription.prefix(tmp_path / "dom"), subscription.prefix(tmp_path / "dom-dev")
+    (tmp_path / "sbx.jsonl.state").write_text(json.dumps([mine + "d9", other + "d9", "dom-build-d9", "someone-else"]))
+    assert await subscription.sweep(settings, tmp_path / "dom") is None
+    assert [args[2] for args in calls(sbx_log) if args[0] == "rm"] == [mine + "d9"]
+
+
+async def test_a_sweep_runs_with_engine_b_switched_off(tmp_path):
+    settings, sbx_log, _ = fake_sbx(tmp_path)
+    mine = subscription.prefix(tmp_path)
+    (tmp_path / "sbx.jsonl.state").write_text(json.dumps([mine + "d9"]))
+    assert await subscription.sweep(settings.model_copy(update={"enabled": False}), tmp_path) is None
+    assert [args[2] for args in calls(sbx_log) if args[0] == "rm"] == [mine + "d9"]
+
+
+@pytest.mark.parametrize(("code", "out"), [
+    (1, {"decision": "Allowed"}),  # allowed, but the command failed
+    (0, {"decision": "Denied"}),  # denied, but exit 0
+    (2, {"decision": "Denied"}),
+])
+async def test_a_policy_check_whose_exit_does_not_match_its_decision_is_an_error(monkeypatch, code, out):
+    async def fake(settings, *args, timeout=0):
+        return code, json.dumps(out), ""
+
+    monkeypatch.setattr(subscription, "sbx", fake)
+    with pytest.raises(EngineError, match="could not be checked"):
+        await subscription._allowed(SubscriptionBuildsConfig(), "dom-build-x-d1", "api.anthropic.com")
+
+
+async def test_a_policy_log_entry_without_a_count_is_an_error(monkeypatch):
+    log = {"updated_at": "x", "allowed": [{"host": "api.anthropic.com:443"}], "blocked": []}
+
+    async def fake(settings, *args, timeout=0):
+        return 0, json.dumps(log), ""
+
+    monkeypatch.setattr(subscription, "sbx", fake)
+    assert "error" in await subscription.network(SubscriptionBuildsConfig(), "dom-build-x-d1")
 
 
 # ---- opening the sandbox -----------------------------------------------------------------------------------------------

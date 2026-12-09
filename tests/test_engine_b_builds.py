@@ -10,6 +10,7 @@ import pytest
 
 from dom import acp, projects
 from dom.desktop import build as building, subscription
+from dom.desktop.client import SandboxError
 from dom.desktop.worker import DesktopWorker
 from dom.tools import TurnCtx, core_tools
 from dom.turn_ledger import HELD_SUBSCRIPTION_RESULT, HELD_TASK_RESULT, TurnLedger
@@ -294,13 +295,22 @@ def test_done_needs_a_positively_read_network_log():
         assert projects.sandbox_unproven({"sandbox": found}) is True
 
 
+def leave(app, sbx_log, *refs):
+    """Sandboxes a crashed build left: this Dom's (by task), the Dev instance's, and one not Dom's."""
+    mine = [subscription.sandbox_name(app.home.root, ref) for ref in refs]
+    other = subscription.prefix(app.home.root / "elsewhere") + "d9"
+    sbx_log.with_name(sbx_log.name + ".state").write_text(json.dumps([*mine, other, "someone-else"]))
+    return mine
+
+
 async def test_a_restart_removes_the_sandboxes_a_build_left_and_only_those(make_app, tmp_path):
     app = make_app()
     await worker_for(app, INVALID)
     sbx_log, _ = switch(app, tmp_path, "leftovers")
+    mine = leave(app, sbx_log, "d9")
     await app.desktop_worker.recover()
     removed = [args[2] for args in calls(sbx_log) if args[0] == "rm"]
-    assert removed == ["dom-build-d9"]
+    assert removed == mine
 
 
 async def test_a_restart_that_cannot_list_sandboxes_tells_the_owner(make_app, tmp_path):
@@ -316,8 +326,127 @@ async def test_a_lone_worker_sweeps_sandboxes_when_it_starts(make_app, tmp_path)
     app = make_app()
     worker = await worker_for(app, INVALID)
     sbx_log, _ = switch(app, tmp_path, "leftovers")
+    mine = leave(app, sbx_log, "d9")
     await worker.recover()
-    assert [args[2] for args in calls(sbx_log) if args[0] == "rm"] == ["dom-build-d9"]
+    assert [args[2] for args in calls(sbx_log) if args[0] == "rm"] == mine
+
+
+# ---- re-check fixes (9 Dec): a project never goes home while its sandbox may live ---------------------------------------
+
+
+async def crashed(app, engine=projects.SUBSCRIPTION):
+    """A build that was running when Dom stopped: its row, and its project still in the staging folder."""
+    args = {**ARGS, "limits": LIMITS} if engine == projects.SUBSCRIPTION else {
+        key: value for key, value in ARGS.items() if key != "engine"}
+    spec = projects.build_spec(args)
+    snapshot = projects.prepare(app.home.root, {**spec, "approved": True})
+    task_id = await app.store.enqueue_desktop_task(OWNER, "Go", "default", build=snapshot)
+    await app.store.update_desktop_task(task_id, OWNER, ("queued",), "running")
+    projects.check_out(app.home.root, "default", "owner", "hello")
+    return task_id
+
+
+def home_of(app):
+    return projects.projects_dir(app.home.root) / "owner" / "hello"
+
+
+def quarantined(app):
+    folder = projects.projects_dir(app.home.root) / projects.QUARANTINE
+    return folder.is_dir() and any(path.name.endswith("hello") for path in folder.iterdir())
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_a_restart_that_cannot_list_sandboxes_quarantines_a_staged_subscription_project(make_app, tmp_path, enabled):
+    app = make_app()
+    await worker_for(app, INVALID)
+    switch(app, tmp_path, "ls_fails", enabled=enabled)  # switched off after the crash: still never sent home
+    await crashed(app)
+    await app.desktop_worker.recover()
+    assert not home_of(app).exists() and quarantined(app)
+    assert "projects/.quarantine" in str(app.bot.calls)
+
+
+async def test_a_restart_with_engine_b_switched_off_still_removes_its_sandbox_before_the_project_goes_home(
+        make_app, tmp_path):
+    app = make_app()
+    await worker_for(app, INVALID)
+    sbx_log, _ = switch(app, tmp_path, "leftovers", enabled=False)
+    task_id = await crashed(app)
+    ref = (await task_row(app, task_id))["public_id"]
+    mine = leave(app, sbx_log, ref)
+    await app.desktop_worker.recover()
+    assert [args[2] for args in calls(sbx_log) if args[0] == "rm"] == mine
+    assert home_of(app).is_dir() and not quarantined(app)
+
+
+async def test_an_engine_a_build_without_sbx_goes_home_after_a_restart_with_no_alert(make_app, tmp_path):
+    app = make_app()
+    await worker_for(app, INVALID)
+    switch(app, tmp_path, enabled=False, sbx=str(tmp_path / "no-sbx"))
+    await crashed(app, engine="dom")
+    await app.desktop_worker.recover()
+    assert home_of(app).is_dir() and not quarantined(app)
+    assert "sandbox" not in str(app.bot.calls)
+
+
+async def test_a_project_that_could_not_be_quarantined_is_held_until_its_sandbox_is_gone(make_app, tmp_path, monkeypatch):
+    monkeypatch.setattr(subscription, "REMOVE_PAUSE", 0)
+    monkeypatch.setattr(projects, "quarantine", lambda *args: False)
+    row, receipt, app, sbx_log, _ = await engine_b_build(make_app, tmp_path, mode="rm_fails")
+    staged = projects.stage(app.home.root, "default") / "owner" / "hello"
+    assert row["status"] == "failed" and staged.is_dir() and not home_of(app).exists()
+    assert "held in its staging folder" in row["error"] and projects.held(app.home.root, "default")
+    assert "held" in str(app.bot.calls) and owner_events(app, "held")
+    worker = app.desktop_worker.lanes[app.desktop_worker.default].worker
+    with pytest.raises(ValueError, match="held"):  # the next task never clears the staging folder under it
+        await app.desktop_worker.enqueue(OWNER, "Look at something")
+    with pytest.raises(SandboxError, match="held"):
+        await worker._recover_staging()
+    assert staged.is_dir() and not home_of(app).exists()
+    # A restart that still cannot prove the sandbox gone keeps it held.
+    await app.desktop_worker.recover()
+    assert staged.is_dir() and not home_of(app).exists() and projects.held(app.home.root, "default")
+    # One that removes it releases the project, which goes home.
+    switch(app, tmp_path, "ok")
+    await app.desktop_worker.recover()
+    assert home_of(app).is_dir() and not projects.held(app.home.root, "default")
+
+
+async def test_a_cancel_while_the_sandbox_is_being_removed_never_sends_the_project_home(make_app, tmp_path, monkeypatch):
+    original = subscription.discard
+    removing = asyncio.Event()
+
+    async def slow(settings, name):
+        removing.set()
+        await asyncio.sleep(1)
+        return await original(settings, name)
+
+    monkeypatch.setattr(subscription, "discard", slow)
+    app = make_app()
+    switch(app, tmp_path)
+    spec = projects.build_spec({**ARGS, "limits": LIMITS})
+    projects.prepare(app.home.root, spec)
+    box = LocalBox(projects.stage(app.home.root, "default"))
+    app.sandbox = box
+    worker = adopt(app, DesktopWorker(app, box))
+    app.client.usage = Usage()
+    await app.desktop_worker.enqueue(OWNER, ARGS["brief"], build={**spec, "create": None}, claim=lambda: asyncio.sleep(0))
+    await asyncio.wait_for(removing.wait(), 60)
+    await worker.close()  # cancels the build while its sandbox is still being removed
+    assert not home_of(app).exists() and quarantined(app)
+
+
+def test_no_return_inside_a_finally_in_the_desktop_worker():
+    import ast
+    import inspect
+
+    from dom.desktop import worker as module
+
+    tree = ast.parse(inspect.getsource(module))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Try):
+            for inner in node.finalbody:
+                assert not any(isinstance(n, ast.Return) for n in ast.walk(inner)), "a return in a finally"
 
 
 async def test_a_subscription_card_after_outside_content_keeps_both_warnings(make_app, tmp_path):

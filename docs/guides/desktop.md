@@ -702,9 +702,15 @@ Making the sandbox and proving its network have one time limit together (3 minut
 removing it afterwards. A sandbox whose making fails or times out is removed by name. Removal is retried; a sandbox
 that still cannot be removed may hold the project and the agent's processes, so Dom moves the project to
 `projects/.quarantine` instead of back home, does not check it, tells you, and the build is not done: remove the
-sandbox with `sbx rm --force <name>`, then move the project back if you want it. When Dom starts, it removes any
-`dom-build-` sandbox a build left (a crash, a restart) before any project leaves its staging folder, and tells you if it
-cannot.
+sandbox with `sbx rm --force <name>`, then move the project back if you want it. If even that move fails, the project
+stays in its staging folder and that desktop is held (a marker in `projects/.held/<container>`): it takes no task, and
+nothing sends the project home, until Dom next starts and finds the sandbox gone, or you delete the marker.
+
+Sandboxes are named `dom-build-<id>-<task>`, where `<id>` is a short hash of Dom's home folder, so a Dev instance and
+the real Dom on one machine never share or remove each other's. When Dom starts, it removes any sandbox of its own a
+build left (a crash, a restart) before any project leaves its staging folder, even with engine B switched off since. If
+it cannot (`sbx ls` fails, or a sandbox will not go), the project a crashed engine B build had staged goes to
+`projects/.quarantine` (or is held, as above) instead of home, and Dom tells you.
 
 **The agent.** It runs over ACP with `sbx exec -i` (one process per run, no terminal), with its web tools off
 (Claude: no WebFetch or WebSearch, no MCP servers, no settings or `CLAUDE.md` files; Codex: web search off and no

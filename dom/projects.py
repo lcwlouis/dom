@@ -1211,6 +1211,65 @@ def quarantine(home: Path, container: str, kind: str, name: str) -> bool:
     return True
 
 
+HELD = ".held"  # projects/.held/<container>: a staging folder Dom must not clear, its reason inside
+
+
+def hold(home: Path, container: str, why: str) -> bool:
+    """Mark a container's staging folder held: a project in it may still be mounted by an engine B sandbox that could
+    not be removed, and could not be quarantined either. Nothing clears or builds in that folder until `release` (Dom
+    finds no sandbox of its own left at a start) or the owner deletes the marker. Whether it was written. Never
+    raises."""
+    try:
+        root = os.open(ensure_projects(home), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            folder = _subdir(root, HELD, 0o700)
+            try:
+                fd = os.open(container, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+                with os.fdopen(fd, "w") as handle:
+                    handle.write(why.strip() + "\n")
+            finally:
+                os.close(folder)
+        finally:
+            os.close(root)
+    except (OSError, ProjectError) as error:
+        log.error("the %s staging folder could not be marked held (%s)", container, type(error).__name__)
+        return False
+    log.warning("held the %s staging folder: %s", container, why)
+    return True
+
+
+def held(home: Path, container: str) -> str | None:
+    """Why a container's staging folder is held, or None. Anything at the marker's place counts, unreadable or not."""
+    path = projects_dir(home) / HELD / container
+    if not os.path.lexists(path):
+        return None
+    try:
+        return path.read_text(errors="replace").strip() or "it was marked held"
+    except OSError:
+        return "it was marked held"
+
+
+def release(home: Path) -> list[str]:
+    """Clear every hold (`hold`), once Dom has found no engine B sandbox of its own left: the containers released.
+    Never raises."""
+    folder = projects_dir(home) / HELD
+    released = []
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return released
+    for name in names:
+        try:
+            os.unlink(folder / name)
+        except OSError as error:
+            log.warning("the hold on the %s staging folder could not be cleared (%s)", name, type(error).__name__)
+            continue
+        released.append(name)
+    if released:
+        log.warning("released the held staging folder%s of %s", "s" if len(released) > 1 else "", ", ".join(released))
+    return released
+
+
 def rechecked(receipt: dict) -> bool:
     """Whether a second run of the checks, where one ran (a build night's), matched the first. None ran: True."""
     again = receipt.get("recheck")
