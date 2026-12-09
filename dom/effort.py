@@ -39,6 +39,8 @@ class TurnEffort:
     confidence: float | None = None
     floor: Floor | None = None
     logged: bool = False
+    think_more: bool = False  # Jev chose now_then_more: a quick answer at light, then a deep second look (§3.6)
+    phase: Literal[1, 2] = 1  # 2 for that second look (dom.think_more)
 
     def floor_at_light(self, reason: Floor) -> None:
         if self.level == "off":
@@ -49,7 +51,7 @@ class TurnEffort:
         if self.logged:
             return
         self.logged = True
-        turn_log.event("effort", level=self.level, source=self.source, floor=self.floor, phase=1)
+        turn_log.event("effort", level=self.level, source=self.source, floor=self.floor, phase=self.phase)
         if self.source == "fixed":
             return
         detail = self.source if self.confidence is None else f"{self.source} {self.confidence:.2f}"
@@ -58,9 +60,11 @@ class TurnEffort:
 
 def settle(verdict: Triage | None, *, group: bool) -> TurnEffort:
     """The turn's level from Jev's verdict (None when the turn wasn't judged or Jev failed): light by default, off lifted
-    to light when Jev picked a skill or judged the task long, deep capped at light in a group."""
+    to light when Jev picked a skill or judged the task long, deep capped at light in a group. now_then_more answers at
+    light in every chat, and marks the turn for a second look (dom.think_more)."""
     level = verdict.effort_level if verdict is not None else None
     turn = TurnEffort(level or "light", "jev" if level else "default", verdict.effort_confidence if level else None)
+    turn.think_more = verdict is not None and verdict.think_more
     if verdict is not None and verdict.skill:
         turn.floor_at_light("skill")
     elif verdict is not None and verdict.likely_long:

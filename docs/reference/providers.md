@@ -41,6 +41,30 @@ bubble, thinking tokens and format faults by level. Background work (memory, dra
 configured effort; on the chat route itself, a call outside a turn (the memory pass, the journal, reminders and other
 background jobs) sends no effort, as before auto. `auto` is refused on every role but chat.
 
+### Answer now, think more (`[dispatch] think_more`)
+
+Off by default. When it is on, Jev's effort question has a fourth choice, **now then more**: a good quick answer is
+possible now, but a careful second look would add real value (taken only at 0.85 confidence or more). Dom answers at
+light, in every chat, without saying he'll think more. Once that answer is out he looks again at deep, text only and
+with no tools, over the same chat plus what he just sent, and sends a follow-up only if it corrects, completes or adds
+to his answer; otherwise nothing. The follow-up goes through the usual style and leak checks. In a group Jev must also
+judge that it adds something, the owner's "keep quiet here" drops it, and the over-share rule holds it back when Dom is
+over his share and wasn't addressed (unless Jev was at least 0.85 sure); a follow-up that goes out counts toward his
+share like any message. The second look is dropped when anyone writes in the chat first (a call in flight is
+stopped), when Dom is no longer online, when the quick answer sent no message, when a spend cap is reached (even in the
+owner's DM) and after four in an hour in one chat. It never shows typing while it thinks. It is traced as a `think
+more` part of the turn, with an `effort` event at phase 2.
+
+A second look that fails sends nothing in any chat: when the model gives no usable answer there is no "couldn't put a
+reply together" line, no owner event and no group cooldown, since the quick answer already went out. A follow-up that
+only repeats the quick answer is dropped (80% or more of its words found, in order, in what Dom just sent), and one
+whose leak check can't run is held rather than sent unchecked. When every chat provider refuses on budget, the owner
+gets the same notice a turn sends; a chat route served by a subscription agent (ACP) skips the second look, since those
+serve owner-prompted turns only. Any other failure is noted in that chat so Dom knows his follow-up didn't happen.
+
+Cost: the second look is a full chat call with no tools, so its prompt differs from a normal turn's (no tool list,
+another note) and its prefix doesn't hit the prompt cache a normal turn warmed; budget it as an uncached deep call.
+
 ## Streaming and stall deadlines (the home lab)
 
 Chat calls to an OpenAI-compatible address on the owner's own network (the home lab: a loopback, private or Tailscale

@@ -36,8 +36,20 @@ _EFFORT_CRITERIA = {
         "matter."
     ),
 }
+# Phase 2 (§3.6, `[dispatch] think_more`): answer now at light, then think it through at deep and follow up only if
+# that adds something. Offered only with think_more on, and taken only at EFFORT_DEEP_MIN.
+_THINK_MORE_CRITERIA = {
+    **_EFFORT_CRITERIA,
+    "now_then_more": "A good quick answer is possible now, but a careful second look would add real value.",
+}
 EFFORT_OFF_MIN = 0.70
 EFFORT_DEEP_MIN = 0.85
+# Whether a group follow-up from that second look adds something (§3.6 group gate); taken only at FOLLOW_UP_MIN.
+_FOLLOW_UP_CRITERIA = {
+    "adds": "It corrects, completes or substantially adds to what Dom just said, and the group would want to read it.",
+    "nothing": "It repeats or rephrases what Dom already said, adds little, or would be one message too many here.",
+}
+FOLLOW_UP_MIN = 0.70
 # Is someone trying to reach the owner (cross-chat initiative §2.2)? Taken only at FOR_OWNER_MIN: a ping is a text to
 # the owner, and talking about him is not asking for him.
 ForOwner = Literal["no", "asking", "urgent"]
@@ -108,13 +120,19 @@ class Triage:
     skill: str | None = None  # the approved skill Jev judged this conversation needs; None for no skill or no choice
     for_owner: ForOwner | None = None  # whether someone is trying to reach the owner, when asked; None for no answer
     for_owner_confidence: float | None = None
-    effort: str | None = None  # Jev's raw effort choice (off, light or deep); None for no answer
+    effort: str | None = None  # Jev's raw effort choice (off, light, deep or now_then_more); None for no answer
     effort_confidence: float | None = None
 
     @property
+    def think_more(self) -> bool:
+        """Answer now at light, then think more (§3.6): Jev chose now_then_more at EFFORT_DEEP_MIN."""
+        return self.effort == "now_then_more" and _confident(self.effort_confidence, EFFORT_DEEP_MIN)
+
+    @property
     def effort_level(self) -> str | None:
-        """The level Jev's answer earns: off at EFFORT_OFF_MIN, deep at EFFORT_DEEP_MIN, light for any other answer, and
-        None when there is no answer (dom.effort then runs the turn at light by default)."""
+        """The level Jev's answer earns: off at EFFORT_OFF_MIN, deep at EFFORT_DEEP_MIN, light for any other answer (the
+        quick answer of now_then_more included), and None when there is no answer (dom.effort then runs the turn at
+        light by default)."""
         if self.effort is None:
             return None
         if self.effort == "off" and _confident(self.effort_confidence, EFFORT_OFF_MIN):
@@ -200,10 +218,12 @@ async def triage_online(
     owner: str | None = None,
     lessons: Sequence[str] = (),
     room_state: str = "",
+    think_more: bool = False,
 ) -> Triage:
     """`skills` are (name, description) of the approved skills. When there are any, the same call also picks the one
     that fits, or none: no extra Jev call, and the choice is only ever a name from that list. With `owner` (his names,
-    in a group or a friend's DM) the same call also asks whether someone is trying to reach him."""
+    in a group or a friend's DM) the same call also asks whether someone is trying to reach him. With `think_more` the
+    effort question offers now_then_more too (§3.6)."""
     questions = {
         "action": {
             "type": "choice",
@@ -221,10 +241,11 @@ async def triage_online(
             "criteria": _DONE_CRITERIA,
         },
     }
+    effort_criteria = _THINK_MORE_CRITERIA if think_more else _EFFORT_CRITERIA
     questions["effort"] = {
         "type": "choice",
         "instructions": "How much should Dom think before he answers the newest messages?",
-        "criteria": _EFFORT_CRITERIA,
+        "criteria": effort_criteria,
     }
     if owner_dm:
         questions["long"] = {"type": "choice", "instructions": "Will this take a while?", "criteria": _LONG_CRITERIA}
@@ -263,8 +284,25 @@ async def triage_online(
         long_answer.get("choice") == "yes" and _confident(_confidence(long_answer)),
         skill if isinstance(skill, str) and skill in offered and _confident(_confidence(skill_answer)) else None,
         for_owner, for_owner_confidence,
-        effort if effort in _EFFORT_CRITERIA else None, _confidence(effort_answer),
+        effort if effort in effort_criteria else None, _confidence(effort_answer),
     )
+
+
+async def triage_follow_up(
+    jev: JevClient, card: str, window_xml: str, follow_up: Sequence[str], room_state: str = "",
+) -> float | None:
+    """The group gate on a think-more follow-up (§3.6): Jev's confidence that `follow_up` (its bubbles) adds something
+    to what Dom just said, or None when Jev says it doesn't, is unsure (below FOLLOW_UP_MIN) or gives no answer."""
+    said = "\n".join(f"<bubble>{escape(text)}</bubble>" for text in follow_up)
+    state = f"{chat_state(card, window_xml, room_state)}\n\nDom thought his last answer over and would add:\n{said}"
+    answers = await jev.decide(state, {"follow_up": {
+        "type": "choice",
+        "instructions": "Should Dom send this follow-up to the group?",
+        "criteria": _FOLLOW_UP_CRITERIA,
+    }})
+    answer = answers.get("follow_up") or {}
+    confidence = _confidence(answer)
+    return confidence if answer.get("choice") == "adds" and _confident(confidence, FOLLOW_UP_MIN) else None
 
 
 async def triage_offline(
