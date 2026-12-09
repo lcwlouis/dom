@@ -1,1 +1,1 @@
-- Studies: the offline judge turns thinking off, so Haiku answers instead of spending its whole budget thinking.
+- **Studies:** the offline judge turns thinking off, so Haiku answers instead of spending its whole budget thinking.
