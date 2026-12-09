@@ -2273,6 +2273,8 @@ class Dispatcher:
             if sent:  # Dom has answered, so media he saw as it was won't be attached again: describe it for later turns
                 self.native.describe_aged(chat_id, window)
                 await app.assistant.delivered(chat_id, scope, [bubble.text for bubble in actions.bubbles])
+                if not (actions.private and scope == "group"):  # a private reply only the owner saw asks nobody
+                    await self.follow_ups.woven(chat_id, [bubble.text for bubble in actions.bubbles])
             if sent.flood_limited:
                 log.warning("reply in chat %s hit Telegram flood-wait budget (%d sent)", chat_id, len(sent))
                 turn_log.outcome(

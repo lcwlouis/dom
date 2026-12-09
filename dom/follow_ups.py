@@ -32,7 +32,10 @@ from dom.agent import unfence
 from dom.attention import filter_fact
 from dom.jev import JevUnavailable
 from dom.mind import rule_applies, switch_for
+from dom.actions import Actions
 from dom.models import Scope
+from dom.notes import same_topic, topic_words
+from dom.telegram import executor
 from dom.notice import send_notice
 from dom.openers import GROUP_QUIET_PERIOD, LAST_MESSAGE, QUIET_PERIOD, SENT_COUNT, _timestamp as _stamp
 from dom.presence import read_habits
@@ -59,6 +62,11 @@ PER_PERSON = timedelta(days=3)  # one follow-up per person in this long
 ACTIVE_HOURS_SPAN = timedelta(days=30)
 ACTIVE_HOURS_HISTORY = 20  # with this much history, never write at an hour nobody has written at
 
+SEND_NOTE = (
+    "You noted earlier that you would check back on this: {gist}. It rests on message {msg}, which your reply will "
+    "answer. If it still feels natural, ask about it now, briefly and in your own words, like a friend would: no "
+    "quoting them, nothing from your other chats. If it no longer fits, answer no_response."
+)
 MIND_NOTE = (
     'You may also add a "mind" key: at most 2 things from these messages that a friend would check back on later, such '
     "as an exam, an interview, a race or a trip someone told the chat about. Only something the person said about "
@@ -170,6 +178,10 @@ def target_for(scope: Scope, chat_id: int, care: str) -> int | None:
     if scope == "group" and care == "sensitive":
         return None
     return chat_id
+
+
+def _where(item: dict) -> str:
+    return {"group": f'"{item["source_title"]}"', "friend_dm": "their DM", "owner_dm": "your DM"}[item["source_scope"]]
 
 
 def _local(value: str, tz: ZoneInfo) -> str:
@@ -364,9 +376,101 @@ class FollowUps:
         await self.act(item, at)
 
     async def act(self, item: dict, at: datetime) -> None:
-        """Follow up. At this stage every follow-up is in shadow: the log says Dom would have, and when."""
-        where = {"group": f'"{item["source_title"]}"', "friend_dm": "their DM", "owner_dm": "your DM"}[item["source_scope"]]
-        await self.store.settle_follow_up(item["id"], at, state="done", why=f"would have followed up in {where}", due_at=at)
+        """Follow up: in shadow (or while the canary says Jev cannot be trusted) only log that Dom would have, and
+        when; otherwise ask, as a message of his own."""
+        where = _where(item)
+        if item["shadow"] or self.mode != "on" or await self.degraded():
+            await self.store.settle_follow_up(item["id"], at, state="done", why=f"would have followed up in {where}", due_at=at)
+            return
+        outcome = await self._send(item)
+        if outcome == "sent":
+            await self.store.settle_follow_up(item["id"], self.now(), state="done", why=f"followed up in {where}", due_at=self.now())
+        elif outcome is not None:  # he looked at it and chose not to, or it was held: no second try
+            await self.store.settle_follow_up(item["id"], self.now(), state="dropped", why=outcome, drop_reason=outcome)
+
+    async def _send(self, item: dict) -> str | None:
+        """Compose and send the follow-up in its chat, as an opener with a reason: Dom's own words, a reply to the
+        message it rests on, after the same screens as a reply. "sent", why it was not, or None when the chat moved
+        on meanwhile (it waits for the next moment)."""
+        app, dispatch, store = self.app, self.dispatch, self.store
+        chat, scope = item["target_chat_id"], item["source_scope"]
+        owner_dm = scope == "owner_dm"
+        suffix = "" if owner_dm else f":{chat}"
+        habits = read_habits(app.home)
+        latest = await store.latest_chat_message(chat)
+        if scope == "group" and not await dispatch.openers._group_can_send(chat):
+            return "Dom can't write in the group"
+        window = await dispatch._window(chat)
+        minutes = dispatch.presence.session_minutes(habits)
+        until = dispatch.now() + timedelta(minutes=minutes)
+        note = SEND_NOTE.format(gist=escape(item["gist"]), msg=item["source_msg_id"])
+
+        async def allowed() -> bool:
+            return await dispatch.turn_allowed(chat, scope)
+
+        with dispatch.protect_send() as commit:
+            async with turn_log.capture(store, dispatch.now(), chat, scope):
+                try:
+                    with model_request("chat", chat, allowed, unprompted=True):
+                        await check_model_allowed()
+                        actions = await dispatch._compose_turn(
+                            chat, scope, None, None, window, until, 0, False, habits, extra_note=note, tool_free=True,
+                            allow_media=False,
+                        )
+                except ModelCallSkipped:
+                    return None
+                if actions.no_response or not actions.bubbles:
+                    return "Dom chose not to ask after all"
+                if scope == "group" and actions.private:
+                    return "Dom chose not to ask after all"
+                bubbles = [bubble.model_copy(update={"reply_to": None}) for bubble in actions.bubbles]
+                bubbles[0] = bubbles[0].model_copy(update={"reply_to": item["source_msg_id"]})
+                actions = Actions(bubbles=bubbles)
+                if not owner_dm and await dispatch._hold_for_leak_check(chat, scope, actions, ""):
+                    turn_log.outcome("Held back: possible leak")
+                    return "held back: possible leak"
+                async with dispatch._dispatch_slot(chat, wait_media=False):
+                    if await store.latest_chat_message(chat) != latest or await self.wait_reason(item, self.now()):
+                        return None
+                    await dispatch.presence.go_online(chat, habits, minutes)
+                    first = True
+
+                    async def on_sent(msg_id: int) -> None:
+                        nonlocal first
+                        day = self.now().astimezone(self.tz).date().isoformat()
+                        values = {LAST_MESSAGE + suffix: str(msg_id)}
+                        if first:
+                            first = False
+                            keys = [SENT_COUNT + suffix] + ([] if owner_dm else [STARTED])
+                            for key in keys:
+                                values[key] = f"{day}/{await dispatch.openers._sent_today(day, key) + 1}"
+                        await store.kv_set_many(values)
+
+                    sent = await executor.perform(
+                        app.bot, store, chat, None, actions, sleep=app.sleep, now=dispatch.now, on_sent=on_sent,
+                        before_send=commit,
+                    )
+                if not sent:
+                    return "the message did not go out"
+                turn_log.outcome("Checked back")
+                return "sent"
+
+    async def woven(self, chat_id: int, texts: list[str]) -> None:
+        """After a reply in a chat: a follow-up its turn was offered counts as done once the reply mentions it (the
+        check casual reminders use). Never raises."""
+        if self.mode != "on" or not texts:
+            return
+        try:
+            said = topic_words(" ".join(texts))
+            for item in await self.store.live_mind_items(self.now()):
+                if (item["kind"] == "follow_up" and item["state"] == "acting" and not item["shadow"]
+                        and item["target_chat_id"] == chat_id and same_topic(topic_words(item["gist"]), said)):
+                    at = self.now()
+                    await self.store.settle_follow_up(
+                        item["id"], at, state="done", why=f"followed up in {_where(item)}, in a reply", due_at=at,
+                    )
+        except Exception:
+            log.exception("could not check the reply in chat %s for follow-ups", chat_id)
 
     # ---- pacing (§3.3), all in code ------------------------------------------------------------------------------
 

@@ -25,6 +25,11 @@
       label: "Shadow",
       detail: "Dom notes what he would check back on, and when; Between chats shows it. He sends nothing.",
     },
+    {
+      value: "on",
+      label: "On",
+      detail: "Dom checks back in the chat where it was said: in a reply when he is already talking there, or at a quiet moment.",
+    },
   ];
   const MODES: { value: Permissions["between_chats_pings"]; label: string; detail: string }[] = [
     { value: "off", label: "Off", detail: "Only the short alert when someone mentions you or replies to you." },

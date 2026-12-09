@@ -38,6 +38,8 @@ def may_hear(item: dict, chat_id: int, scope: Scope) -> bool:
     """Whether a turn in this chat may be shown the item. Filter what goes in, never what comes out (§2.3)."""
     if item.get("shadow"):
         return False
+    if item["kind"] == "follow_up":  # one Dom means to check back on, in the chat it is for (dom.follow_ups)
+        return item["state"] == "acting" and item["target_chat_id"] == chat_id
     if scope == "owner_dm":
         return item["source_scope"] != "owner_dm" and item["source_chat_id"] != chat_id
     return item["kind"] == "ask" and item["source_chat_id"] == chat_id and item["source_scope"] == scope
@@ -164,6 +166,11 @@ class Mind:
 
     async def _line(self, item: dict, scope: Scope, now: datetime) -> str:
         age = _age(now, item["created_at"])
+        if item["kind"] == "follow_up":
+            return (
+                f"- You meant to check back on this (#{item['id']}): {escape(item['gist'])}. If it fits what you are "
+                "saying now, ask about it in passing, in your own words; otherwise leave it."
+            )
         if item["kind"] != "ask":
             return (
                 f'- {age} in "{escape(item["source_title"], _QUOTES)}" ({item["source_scope"]}, #{item["id"]}): '

@@ -539,7 +539,7 @@ What Dom does across his chats on his own. Each part starts in `shadow`: Dom log
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `between_chats.pings` | `"shadow"` | When someone in a group or a friend's DM asks for you, Dom tells you in your DM and, in that chat, knows he did, so a second ask gets "I told him" instead of a second ping. off: only today's short alert when you are mentioned by your handle or replied to. shadow: the same alert, and Dom only logs what he would have done on the Between chats page. on: Dom does it. |
-| `between_chats.follow_ups` | `"shadow"` | Dom checks back on something a person told him, at a sensible time, in the chat where they said it ("so how did the interview go?"). off: never. shadow: Dom notices what he would check back on and when, decides whether he would, and only logs it on the Between chats page as "would have"; he sends nothing. |
+| `between_chats.follow_ups` | `"shadow"` | Dom checks back on something a person told him, at a sensible time, in the chat where they said it ("so how did the interview go?"). off: never. shadow: Dom notices what he would check back on and when, decides whether he would, and only logs it on the Between chats page as "would have"; he sends nothing. on: he asks, in his own words, in a reply when he is already talking there or as a message of his own at a quiet moment. |
 | `between_chats.daily_budget` | `4` | At most this many messages a day that Dom starts on his own outside your DM (one per chat, and one follow-up per person every 3 days). An opener in a chat counts toward its one. |
 | `between_chats.quiet_hours` | `"22:00-08:00"` | Local hours (HH:MM-HH:MM) in which Dom starts nothing on his own: no follow-ups. |
 

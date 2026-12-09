@@ -630,8 +630,14 @@ beyond the models listed above.
   waits for a natural moment: not in quiet hours or Dom's sleep, not while the
   chat is busy or has unread messages, never twice in a row unanswered, within
   the day's budget. In shadow nothing is sent: the Between chats page shows
-  what Dom would have done and when. A daily check runs 40 fixed cases past
-  Jev and tells you once if it gets them wrong two days running.
+  what Dom would have done and when. With follow-ups on, Dom writes the
+  question himself in a turn that has no tools, sees the gist and the chat it
+  is for, and nothing from other chats; it goes through the same leak check as
+  a reply, as a reply to the message it rests on. While he is already talking
+  in that chat, only that chat's turn is offered the line, and it counts as
+  done once his reply mentions it. A daily check runs 40 fixed cases past Jev
+  and tells you once if it gets them wrong two days running; until a run
+  passes again, follow-ups go back to the log only.
 - **Messages to other chats.** Text Dom drafts in the owner DM for another chat
   is shown to the owner on a card by default. Nothing is sent until the owner
   approves that exact text, and the card expires after two hours. For a group,

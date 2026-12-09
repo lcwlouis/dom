@@ -1318,10 +1318,12 @@ class BetweenChatsConfig(BaseModel):
         "alert when you are mentioned by your handle or replied to. shadow: the same alert, and Dom only logs what he "
         "would have done on the Between chats page. on: Dom does it.",
     )
-    follow_ups: Literal["off", "shadow"] = Field(
+    follow_ups: Literal["off", "shadow", "on"] = Field(
         "shadow", description="Dom checks back on something a person told him, at a sensible time, in the chat where "
         "they said it (\"so how did the interview go?\"). off: never. shadow: Dom notices what he would check back on and "
-        "when, decides whether he would, and only logs it on the Between chats page as \"would have\"; he sends nothing.",
+        "when, decides whether he would, and only logs it on the Between chats page as \"would have\"; he sends nothing. "
+        "on: he asks, in his own words, in a reply when he is already talking there or as a message of his own at a quiet "
+        "moment.",
     )
     daily_budget: int = Field(
         4, ge=0, le=20, description="At most this many messages a day that Dom starts on his own outside your DM (one per "

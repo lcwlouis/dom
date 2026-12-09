@@ -95,8 +95,9 @@ def at(text):
 def test_follow_ups_start_in_shadow_with_the_spec_limits():
     between = Config(home="/tmp/x").between_chats
     assert (between.follow_ups, between.daily_budget, between.quiet_hours) == ("shadow", 4, "22:00-08:00")
+    assert BetweenChatsConfig(follow_ups="on").follow_ups == "on"
     with pytest.raises(ValueError):
-        BetweenChatsConfig(follow_ups="on")  # 2a has no way to send
+        BetweenChatsConfig(follow_ups="loud")
 
 
 @pytest.mark.parametrize(("answers", "lessons", "expected"), [
@@ -520,3 +521,123 @@ async def test_the_owner_can_stop_follow_ups_about_one_person_in_words(make_app)
     assert await notice(app, candidate(5)) == [] and items(app)[0]["state"] == "dropped"
     app.config = app.config.model_copy(update={"between_chats": Between(pings="off", follow_ups="off")})
     assert "between_chats" not in {tool.name for tool in await enabled_tools(app, "owner_dm")}
+
+
+# ---- 2b: on -----------------------------------------------------------------------------------------------------
+
+
+ASKED = '{"bubbles":["so how did the tryouts go??"]}'
+
+
+async def on_acting(app, **noted_args):
+    """A follow-up noted with follow-ups on, decided, and now at a quiet moment."""
+    await setup(app, Jev(), mode="on")
+    await noted(app, **noted_args)
+    await tick_at(app, at("2026-01-03T18:00"))
+
+
+async def test_on_dom_asks_in_his_own_words_as_a_reply_to_the_message(make_app, monkeypatch):
+    app = make_app(contents=[ASKED])
+    monkeypatch.setattr(type(app.dispatch.openers), "_group_can_send", lambda self, chat: _true())
+    await on_acting(app)
+    [(_, _, text, kw)] = app.bot.of("send", GROUP)
+    assert text == "so how did the tryouts go??" and kw["reply_parameters"].message_id == 5
+    [item] = items(app)
+    assert item["shadow"] == 0 and item["state"] == "done" and item["why"].endswith('followed up in "The Group"')
+    assert "ask how the tryouts went" in json.dumps(app.script.requests[-1])
+    assert "tools" not in app.script.requests[-1]  # nothing can run while he writes it
+    assert await app.store.kv_get(STARTED) == "2026-01-03/1"
+    assert await app.store.kv_get(f"{SENT_COUNT}:{GROUP}") == "2026-01-03/1"
+
+
+async def _true():
+    return True
+
+
+async def test_on_in_a_dm_the_budgets_and_double_texting_count_what_he_sent(make_app):
+    app = make_app(contents=[ASKED])
+    await on_acting(app, chat=FRIEND, scope="friend_dm")
+    [item] = items(app)
+    assert item["state"] == "done" and item["why"].endswith("followed up in their DM")
+    assert len(app.bot.of("send", FRIEND)) == 1
+    latest = await app.store.latest_chat_message(FRIEND)
+    assert await app.store.kv_get(f"{LAST_MESSAGE}:{FRIEND}") == str(latest[0])  # his, so no double text next
+    assert await app.store.kv_get(STARTED) == "2026-01-03/1"
+
+
+async def test_on_a_no_response_drops_it_and_sends_nothing(make_app):
+    app = make_app(contents=['{"no_response":true}'])
+    await on_acting(app, chat=FRIEND, scope="friend_dm")
+    [item] = items(app)
+    assert item["state"] == "dropped" and item["drop_reason"] == "Dom chose not to ask after all"
+    assert app.bot.of("send", FRIEND) == []
+
+
+async def test_a_failing_canary_keeps_follow_ups_to_the_log(make_app):
+    app = make_app(contents=[ASKED])
+    await app.store.kv_set(fu.CANARY_STREAK, "2")
+    await on_acting(app, chat=FRIEND, scope="friend_dm")
+    [item] = items(app)
+    assert item["state"] == "done" and item["why"].endswith("would have followed up in their DM")
+    assert app.bot.of("send", FRIEND) == []
+
+
+async def test_one_noted_in_shadow_stays_in_shadow_when_switched_on(make_app):
+    app = make_app(contents=[ASKED])
+    await setup(app, Jev())
+    await noted(app, chat=FRIEND, scope="friend_dm")
+    use(app, Jev(), mode="on")
+    await tick_at(app, at("2026-01-03T18:00"))
+    assert items(app)[0]["why"].endswith("would have followed up in their DM") and app.bot.of("send", FRIEND) == []
+
+
+async def test_a_reply_while_the_chat_is_busy_weaves_it_in(make_app):
+    app = make_app()
+    await setup(app, Jev(), mode="on")
+    await noted(app, chat=FRIEND, scope="friend_dm")
+    app.dispatch.now.advance(seconds=(at("2026-01-03T17:50") - app.dispatch.now()).total_seconds())
+    await say(app, "back from practice, so tired", msg_id=6, chat=FRIEND)
+    await tick_at(app, at("2026-01-03T18:00"))
+    [item] = items(app)
+    assert item["state"] == "acting"  # the chat is busy: no message of his own
+    now = app.dispatch.now()
+    block = await app.dispatch.mind.block_for(FRIEND, "friend_dm", now)
+    assert f"You meant to check back on this (#{item['id']}): ask how the tryouts went." in block
+    assert await app.dispatch.mind.block_for(GROUP, "group", now) == ""  # only the chat it is for
+    assert "check back" not in await app.dispatch.mind.block_for(OWNER, "owner_dm", now)
+    await app.dispatch.follow_ups.woven(FRIEND, ["rest up! wait how did the tryouts go?"])
+    [item] = items(app)
+    assert item["state"] == "done" and item["why"].endswith("followed up in their DM, in a reply")
+    assert app.bot.of("send", FRIEND) == []
+
+
+async def test_a_reply_about_something_else_leaves_it_waiting_and_shadow_items_are_never_shown(make_app):
+    app = make_app()
+    await setup(app, Jev(), mode="on")
+    await noted(app, chat=FRIEND, scope="friend_dm")
+    app.dispatch.now.advance(seconds=(at("2026-01-03T17:50") - app.dispatch.now()).total_seconds())
+    await say(app, "back from practice, so tired", msg_id=6, chat=FRIEND)
+    await tick_at(app, at("2026-01-03T18:00"))
+    await app.dispatch.follow_ups.woven(FRIEND, ["rest up, get some sleep"])
+    assert items(app)[0]["state"] == "acting"
+    app.store._conn.execute("UPDATE mind SET shadow = 1")
+    assert await app.dispatch.mind.block_for(FRIEND, "friend_dm", app.dispatch.now()) == ""
+
+
+async def test_a_reply_turn_is_offered_the_follow_up_and_mentioning_it_is_the_follow_up(make_app):
+    from dom.presence import parse_habits
+    from tghelpers import turn_requests
+
+    app = make_app(contents=['{"bubbles":["ha same. wait how did the tryouts go?"]}'])
+    await setup(app, Jev(), mode="on")
+    await noted(app, chat=FRIEND, scope="friend_dm")
+    await tick_at(app, at("2026-01-03T23:00"))  # due, decided, but quiet hours: it waits
+    assert items(app)[0]["state"] == "acting" and app.bot.of("send", FRIEND) == []
+    await app.dispatch.presence.go_online(FRIEND, parse_habits(""))
+    await say(app, "can't sleep lol", msg_id=6, chat=FRIEND)
+    [turn] = turn_requests(app)
+    assert "You meant to check back on this" in json.dumps(turn)
+    [(_, _, text, _)] = app.bot.of("send", FRIEND)
+    assert "tryouts" in text
+    [item] = items(app)
+    assert item["state"] == "done" and item["why"].endswith("in a reply")

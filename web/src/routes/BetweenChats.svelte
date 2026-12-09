@@ -26,6 +26,7 @@
   const FOLLOW_UPS: Record<string, string> = {
     off: "Follow-ups are off.",
     shadow: "Follow-ups are in shadow: Dom only shows here what he would have checked back on.",
+    on: "Follow-ups are on.",
   };
   const tone = (row: BetweenItem) =>
     row.shadow ? "outline" : row.state === "dropped" || row.state === "expired" ? "destructive" : row.state === "done" ? "secondary" : "default";

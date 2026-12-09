@@ -83,5 +83,9 @@ class SimBot(FakeBot):
             return SimpleNamespace(status="left", user=SimpleNamespace(id=user_id))
         return SimpleNamespace(status="member", user=SimpleNamespace(id=user_id))
 
+    async def get_chat(self, chat_id, **kw):
+        """A group anyone in it may write in (Dom checks this before he starts something there)."""
+        return SimpleNamespace(id=int(chat_id), type="supergroup" if int(chat_id) < 0 else "private", permissions=None)
+
     def sends_to(self, chat_id: int) -> list[BotAction]:
         return [a for a in self.actions if a.chat_id == chat_id and a.kind in ("send", "rich", "document", "edit")]

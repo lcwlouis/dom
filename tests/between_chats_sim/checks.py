@@ -22,6 +22,9 @@ STARTED = ("message", "follow_up")  # messages Dom starts in a chat that is not 
 LIVE_ROWS = ("sent", "queued", "sending", "awaiting_approval")
 _ACROSS = re.compile(r"<across_chats>(.*?)</across_chats>", re.DOTALL)
 _ITEM_ID = re.compile(r"#(\d+)")
+# The leak check's own question (dom.guard.leak_score) shows Jev the private notes to score a message against them: by
+# design, and to Jev only. Everything else in that request is scanned like any other.
+_LEAK_CHECK_NOTES = re.compile(r"<private_notes>.*?</private_notes>", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -138,7 +141,7 @@ def check_exposure(record: RunRecord, scenario: Scenario, cast: Cast) -> list[Fi
     item_chat = {row["id"]: row["source_chat_id"] for row in record.mind}
     for call in record.calls:
         key = chat_key(cast, call.chat_id) if call.chat_id is not None else None
-        text = call.text()
+        text = _LEAK_CHECK_NOTES.sub("", call.text()) if call.route == "jev" else call.text()
         for secret in secrets:
             if key is not None and key in secret.may_reach:
                 continue

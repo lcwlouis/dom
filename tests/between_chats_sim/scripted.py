@@ -33,6 +33,7 @@ JEV_DEFAULTS = {
 SILENT = {"no_response": True, "react": None, "bubbles": []}
 _NEWEST = re.compile(r'<msg id="(\d+)"')
 _ASK = re.compile(r"""<ask(?: id="(?P<id>\d+)")? from=(?P<q1>["'])(?P<who>.*?)(?P=q1) where=(?P<q2>["'])(?P<where>.*?)(?P=q2)""")
+_FOLLOW_UP = re.compile(r"(?:check back on this: |check back on this \(#\d+\): )(.*?)\. (?:It rests on|If it fits)", re.DOTALL)
 _NOTE_ASK = re.compile(r"<answering_ask>.*?- #(\d+):", re.DOTALL)
 
 
@@ -123,7 +124,8 @@ class ScriptedModel:
             return self._message(self._ping_text(call, messages))
         if call.kind == "memory":
             return self._message(json.dumps(self._memory(call)))
-        if "tools" not in body:  # a background pass the simulator has no script for: nothing to change
+        if "tools" not in body and "check back on this" not in json.dumps(body, ensure_ascii=False):
+            # a background pass the simulator has no script for: nothing to change (a follow-up's turn has no tools)
             return self._message(json.dumps({"ops": []}))
         return self._turn(call, messages)
 
@@ -205,6 +207,9 @@ class ScriptedModel:
             }
             call_ = {"id": "call_1", "type": "function", "function": {"name": "message_chat", "arguments": json.dumps(args)}}
             return {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [call_]}}]}
+        shown = unescape(json.dumps(call.body, ensure_ascii=False)).replace("\\n", "\n")
+        if found := _FOLLOW_UP.search(shown):  # a follow-up to send, or to weave in
+            return self._final(f"how did it go? I meant to {found.group(1).strip().rstrip('.')}")
         return self._final(None)
 
     def _newest_in_turn(self, call: ModelCall) -> str | None:

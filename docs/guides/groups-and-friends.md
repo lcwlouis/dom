@@ -62,8 +62,9 @@ with **Remove**, and each chat has a switch, **Things said here may be passed on
 as the fixed line and are never put in Dom's words.
 
 **Follow-ups** (in the same settings) let Dom check back on something someone told him, like a friend would: "how did
-the half-marathon go?". For now they run in **Shadow** only: Dom notes what he would check back on and when, and
-**Today → Between chats** shows it; he sends nothing. He checks back only in the chat where it was said, never on
+the half-marathon go?". In **Shadow** (the default) Dom notes what he would check back on and when, and **Today →
+Between chats** shows it; he sends nothing. **On**, he asks in his own words: in his reply if he is already talking in
+that chat, or otherwise as a reply to their message at a quiet moment. He checks back only in the chat where it was said, never on
 something sensitive said in a group, and never more than 4 started messages a day outside your DM. "Stop checking in
 on Sam" in your DM makes a rule, like the ones for pings.
 
