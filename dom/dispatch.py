@@ -45,7 +45,9 @@ from dom.gifs import GIF_NOTE
 from dom.capabilities import live as live_capabilities, sheet as capability_sheet
 from dom.jev import JevClient, JevUnavailable
 from dom.jobs import DailyJobs
-from dom.llm import ChatBudgetExhausted
+from dom.effort import settle as settle_effort
+from dom.llm import ChatBudgetExhausted, current_effort, turn_effort
+from dom.model_lists import attach as attach_listed
 from dom.memory import prompt as memory_prompt, recall as memory_recall
 from dom.memory_pass import BATCH_SIZE as MEMORY_BATCH_SIZE
 from dom.memory_pass import MemoryPass
@@ -535,6 +537,8 @@ class Dispatcher:
         turn_log.step(f"Jev done={verdict.done} confidence={verdict.done_confidence}")
         if verdict.skill:
             turn_log.step(f"Jev skill={verdict.skill}")
+        if verdict.effort is not None:
+            turn_log.step(f"Jev effort={verdict.effort} confidence={verdict.effort_confidence}")
 
     async def _skill_choices(self) -> list[tuple[str, str]]:
         """(name, description) of the approved skills Jev may pick from: the same list skills_list gives the model,
@@ -1924,7 +1928,16 @@ class Dispatcher:
                 verdict is not None and verdict.confident and verdict.action == "reply"
             ):
                 tier = "next"
-        with model_request("chat", chat_id, partial(self.model_allowed, chat_id)):
+        # One reasoning level for the whole turn (adaptive effort §3.2): Jev's choice when this turn was judged, else light.
+        with model_request("chat", chat_id, partial(self.model_allowed, chat_id)), \
+                turn_effort(settle_effort(triage, group=scope == "group")):
+            try:
+                known = await attach_listed(store, self.app.client)
+            except Exception:  # a failed read never fails the turn: the models count as unknown, and no effort is sent
+                log.warning("reading the chat models' effort levels failed in chat %s", chat_id, exc_info=True)
+                known = "unknown"
+            if known != "known":
+                current_effort().source = "fixed" if known == "fixed" else "unknown_model"
             answered, flood_limited = await self._run_turn(
                 chat_id, scope, newest, live, window, until, count if catch_up else 0, final_bot_turn, habits,
                 attempt, arrival, followup, picked, waits, tier=tier,
@@ -3165,6 +3178,12 @@ class Dispatcher:
             required_tool = ("set_preferred_name", preferred_name.NAME_REQUEST)
         elif in_owner_dm and keep_word:
             required_tool = intent.required_lookup(unread, offered)
+        if (turn_level := current_effort()) is not None:  # floors known before the first chat call (adaptive effort §3.2)
+            if required_tool is not None:
+                turn_level.floor_at_light("tool")
+            elif attachments or (newest is not None and newest.media_json):
+                turn_level.floor_at_light("media")
+            turn_level.log()
         # A turn that answers someone is held to the room's style (D24 b): its bubbles, its length and worn bits, against
         # every unread human message it answers. The owner DM is exempt from the length check in task mode, and when
         # he asks a question the note's own facts (agenda, reminders, goals) may answer at length.

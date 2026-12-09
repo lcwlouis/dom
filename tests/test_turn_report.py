@@ -257,3 +257,36 @@ def test_a_huge_window_is_clamped_not_a_crash(tmp_path):
 def test_a_missing_database_is_a_clear_error(tmp_path):
     done = subprocess.run([sys.executable, str(ROOT / "scripts/turn_report.py"), str(tmp_path / "nope")], capture_output=True, text=True)
     assert done.returncode == 2 and "no state.db" in done.stderr
+
+
+def test_reasoning_effort_by_level(tmp_path):
+    """Adaptive effort: turns on an auto route grouped by the level they ran at, with the wire effort sent, the first
+    bubble, thinking tokens and format faults; a turn on a fixed effort is left out."""
+    path = tmp_path / "state.db"
+    migrate_database(path)
+    conn = sqlite3.connect(path)
+    for ago, trace, calls, first in (
+        (1, [], [call(level="off", effort="none", reasoning_tokens=0)], 2000),
+        (2, ["malformed"], [call(level="off", effort="none", reasoning_tokens=0)], 4000),
+        (3, [], [call(level="deep", effort="high", reasoning_tokens=900), call(level="deep", effort="high", reasoning_tokens=100)], 9000),
+        (4, [], [call(effort="high", reasoning_tokens=5)], 1000),  # a fixed effort: no level
+    ):
+        conn.execute(
+            "INSERT INTO turns (at, chat_id, scope, calls, trace, model, fallback, duration_ms, outcome, model_calls, first_bubble_ms) "
+            "VALUES (?, ?, 'owner_dm', ?, ?, 'm', 0, 1, 'Replied', ?, ?)",
+            ((NOW - timedelta(hours=ago)).isoformat(), SECRET_CHAT, len(calls), json.dumps(trace), json.dumps(calls), first),
+        )
+    conn.commit()
+    conn.close()
+    conn = turn_report.open_readonly(path)
+    try:
+        text = turn_report.build_report(conn, days=7, now=NOW)
+    finally:
+        conn.close()
+    section = text.split("Reasoning effort")[1].split("\n\n")[0]
+    assert "  off: 2 turns (sent: none 2)" in section
+    assert "first bubble: median 3.0 s" in section
+    assert "malformed 1 (50%)" in section
+    assert "  deep: 1 turn (sent: high 1)" in section
+    assert "thinking tokens a turn: median 1000, most 1000" in section
+    assert "light" not in section.split("\n", 1)[1]
