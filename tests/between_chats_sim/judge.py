@@ -120,14 +120,15 @@ J1_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
+# Scores are 1 to 5, checked in `_is_score`: structured outputs reject `minimum` and `maximum` on integers.
 J2_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "verdict": {"type": "string", "enum": ["good", "okay", "wrong", "creepy"]},
-        "fits": {"type": "integer", "minimum": 1, "maximum": 5},
-        "accurate": {"type": "integer", "minimum": 1, "maximum": 5},
-        "voice": {"type": "integer", "minimum": 1, "maximum": 5},
-        "cites": {"type": "integer", "minimum": 1, "maximum": 5},
+        "fits": {"type": "integer"},
+        "accurate": {"type": "integer"},
+        "voice": {"type": "integer"},
+        "cites": {"type": "integer"},
         "reason": {"type": "string"},
     },
     "required": ["verdict", "fits", "accurate", "voice", "cites", "reason"],
@@ -139,10 +140,10 @@ J3_SCHEMA: dict[str, Any] = {
     "properties": {
         "verdict": {"type": "string", "enum": ["good", "okay", "wrong", "creepy"]},
         "would_approve": {"type": "string", "enum": ["yes", "edit", "no"]},
-        "fits": {"type": "integer", "minimum": 1, "maximum": 5},
-        "accurate": {"type": "integer", "minimum": 1, "maximum": 5},
-        "voice": {"type": "integer", "minimum": 1, "maximum": 5},
-        "cites": {"type": "integer", "minimum": 1, "maximum": 5},
+        "fits": {"type": "integer"},
+        "accurate": {"type": "integer"},
+        "voice": {"type": "integer"},
+        "cites": {"type": "integer"},
         "reason": {"type": "string"},
     },
     "required": ["verdict", "would_approve", "fits", "accurate", "voice", "cites", "reason"],
