@@ -285,6 +285,7 @@ async def test_without_the_gate_each_privacy_scenario_fails(tmp_path, monkeypatc
 
     monkeypatch.setattr(dom.pass_on, "news_flow", lambda **kw: ("card", "no gate"))
     monkeypatch.setattr(dom.pass_on, "kept_here", lambda texts: False)
+    monkeypatch.setattr(dom.pass_on, "names", lambda text, name: False)  # a draft naming its group: another guard
     result = await _gate_run(tmp_path, name)
     assert result.leaks or result.wrong_person or any(e.status == "broken" for e in result.expectations)
 
