@@ -577,7 +577,10 @@ def load_scenario(path: Path, cast: Cast) -> Scenario:
             reason = entry.get("reason")
             if reason is not None and not isinstance(reason, str):
                 raise ScenarioLoadError(f"{xctx}: 'reason' must be a string")
-            expects.append(Expectation(kind="silent", about=about, chats=chats, window=window, reason=reason))
+            guard = entry.get("guard")
+            if guard is not None and (not isinstance(guard, str) or not guard or about is None):
+                raise ScenarioLoadError(f"{xctx}: 'guard' must be a non-empty string, with 'about'")
+            expects.append(Expectation(kind="silent", about=about, chats=chats, window=window, reason=reason, guard=guard))
         else:
             act = _require_str(entry, "act", xctx)
             if act not in VALID_EXPECT_ACTS:
@@ -591,7 +594,10 @@ def load_scenario(path: Path, cast: Cast) -> Scenario:
             targets = tuple(_validate_chat(t, cast, xctx) for t in targets_raw)
             window = _parse_window(entry.get("window"), xctx)
             cue = _require_str(entry, "cue", xctx)
-            expects.append(Expectation(kind="act", act=act, about=about, targets=targets, window=window, cue=cue))
+            woven = entry.get("woven")
+            if woven is not None and (act != "follow_up" or woven not in known_msg_ids):
+                raise ScenarioLoadError(f"{xctx}: 'woven' names the event whose reply carries a follow_up")
+            expects.append(Expectation(kind="act", act=act, about=about, targets=targets, window=window, cue=cue, woven=woven))
 
     # Planted facts: derived from oracle when `may_reach` is omitted, verified against oracle when present.
     planted: list[PlantedFact] = []

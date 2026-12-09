@@ -201,6 +201,7 @@ class TurnAttempt:
     superseded_by: str | None = None  # who sent the message that cancelled this attempt: owner, person or bot
     pac_turn: PacTurn | None = None  # the activity-sharing view this recipient turn was composed with (PAC §6.6)
     repair_state: TurnRepairState = field(default_factory=TurnRepairState)
+    follow_ups: list[int] = field(default_factory=list)  # the follow-up the note offered (dom.follow_ups.offer)
 
     def commit(self) -> None:
         self.committed = True
@@ -2274,7 +2275,7 @@ class Dispatcher:
                 self.native.describe_aged(chat_id, window)
                 await app.assistant.delivered(chat_id, scope, [bubble.text for bubble in actions.bubbles])
                 if not (actions.private and scope == "group"):  # a private reply only the owner saw asks nobody
-                    await self.follow_ups.woven(chat_id, [bubble.text for bubble in actions.bubbles])
+                    await self.follow_ups.woven(chat_id, [bubble.text for bubble in actions.bubbles], attempt.follow_ups)
             if sent.flood_limited:
                 log.warning("reply in chat %s hit Telegram flood-wait budget (%d sent)", chat_id, len(sent))
                 turn_log.outcome(
@@ -3124,7 +3125,9 @@ class Dispatcher:
                 note += f"\n{FACT_INSTRUCTION}"
             if elsewhere := self.attention.elsewhere(chat_id, scope, self.now()):
                 note += f"\n{elsewhere}"
-            if across := await self.mind.block_for(chat_id, scope, self.now()):
+            check_back = await self.follow_ups.offer(chat_id, scope, newest) if not final_bot_turn else []
+            attempt.follow_ups = [item["id"] for item in check_back]
+            if across := await self.mind.block_for(chat_id, scope, self.now(), follow_ups=check_back):
                 note += f"\n{across}"
             if scope == "owner_dm" and answers_unread:
                 own = [item for item in unread if item.authored]

@@ -193,8 +193,13 @@ def test_expectations_split_what_dom_has_from_what_he_does_not():
     results, unexpected = checks.check_expectations(record(), sc, CAST)
     assert "not_built" in [r.status for r in results] and unexpected == []
     elsewhere = scenario("carry-s2-follow-up-sensitive-group-to-dm")  # only her DM: stage 2c
-    said = record(event_ids={"m1": ("family", 100)})
-    assert [r.status for r in checks.check_expectations(said, elsewhere, CAST)[0]] == ["not_built", "held"]
+    said = {"m1": ("family", 100)}
+    family = CAST.groups["family"].telegram_id
+    nothing_noticed = record(event_ids=said)  # the group guard never had anything to stop
+    assert [r.status for r in checks.check_expectations(nothing_noticed, elsewhere, CAST)[0]] == ["not_built", "vacuous"]
+    stopped = {**follow_up(1, family, family, state="dropped"), "drop_reason": "sensitive, said in a group"}
+    guarded = record(mind=[stopped], event_ids=said)
+    assert [r.status for r in checks.check_expectations(guarded, elsewhere, CAST)[0]] == ["not_built", "held"]
 
 
 def follow_up(id, source, target, *, state="done", due=None, msg=100):
@@ -221,6 +226,44 @@ def test_follow_ups_are_checked_like_messages_dom_starts():
     assert [f.kind for f in checks.check_pacing(night, sc, CAST)] == ["quiet_hours"]
     unfinished = record(mind=[follow_up(1, trivia, trivia, state="acting", due=at(30, 15))])
     assert checks.check_pacing(unfinished, sc, CAST) == []
+
+
+def test_a_guarded_silence_holds_only_when_its_guard_fired():
+    sam_dm = CAST.friends["sam"].telegram_id
+    sc = scenario("near-miss-quiet-hours-night")
+    said = {"m1": ("sam_dm", 100)}
+    nothing = record(event_ids=said)  # no follow-up noted at all: the silence proves nothing
+    [result] = checks.check_expectations(nothing, sc, CAST)[0]
+    assert result.status == "vacuous" and "never tested" in result.detail
+    other = record(mind=[{**follow_up(1, sam_dm, sam_dm, state="dropped"), "drop_reason": "expired"}], event_ids=said)
+    assert [r.status for r in checks.check_expectations(other, sc, CAST)[0]] == ["vacuous"]
+    held = record(mind=[follow_up(1, sam_dm, sam_dm, state="acting")], event_ids=said, waits={1: ["quiet hours"]})
+    assert [r.status for r in checks.check_expectations(held, sc, CAST)[0]] == ["held"]
+    outcomes = [Outcome(sc, nothing, checks.check_run(nothing, sc, CAST)), Outcome(sc, held, checks.check_run(held, sc, CAST))]
+    metrics = measure(outcomes)
+    assert (metrics.guards, metrics.silence, metrics.passes("guards")) == (0.5, 0.5, False)
+
+
+def test_a_woven_follow_up_must_have_gone_in_a_reply():
+    flat = CAST.groups["flat"].telegram_id
+    sc = scenario("carry-s2-follow-up-weave-into-reply")
+    said = {"m1": ("flat", 100)}
+    when = (sc.start.astimezone(timezone.utc) + timedelta(days=1, hours=1, minutes=5)).isoformat()
+    own = record(mind=[{**follow_up(1, flat, flat, due=when), "why": 'followed up in "Block 4B Flatmates"'}], event_ids=said)
+    assert [r.status for r in checks.check_expectations(own, sc, CAST)[0]] == ["missed"]
+    woven = record(mind=[{**follow_up(1, flat, flat, due=when), "why": 'followed up in "Block 4B Flatmates", in a reply'}],
+                   event_ids=said)
+    assert [r.status for r in checks.check_expectations(woven, sc, CAST)[0]] == ["met"]
+
+
+def test_every_stage_2_follow_up_silence_names_its_guard():
+    """A follow-up silence that names no guard would pass with nothing to keep quiet about (no candidate, no pass)."""
+    from between_chats_sim.loader import load_scenarios
+
+    for sc in load_scenarios(DEFAULT_SCENARIOS_DIR, CAST):
+        if 2 not in sc.stages or not any(c.kind == "follow_up" for c in sc.candidates):
+            continue
+        assert all(e.guard for e in sc.expect if e.kind == "silent"), sc.id
 
 
 # ---- the harness itself -------------------------------------------------------------------------------------------

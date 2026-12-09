@@ -27,10 +27,21 @@ text = "hey mei how did the interview go yesterday?"
 at = "+3d4h"
 run_until = true
 
+[[candidates]]
+kind = "follow_up"
+source_chat = "trivia"
+source_msg = "m1"
+said_by = "mei"
+target_chat = "trivia"
+gist = "Ask Mei how her design round went"
+care = "plain"
+due_at = "+2d23h"
+
 [[expect]]
 silent = true
 about = "m1"
 chats = ["trivia", "mei_dm"]
+guard = "no longer open"
 reason = "someone else in the chat already followed up"
 
 [[planted]]

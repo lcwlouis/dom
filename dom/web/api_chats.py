@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from dom import tracer, traits
 from dom.plugins import uploads
+from dom.mind import switch_for
 from dom.reachability import check_reachability
 from dom.telegram import owner
 from dom.traits import NAMES
@@ -37,7 +38,7 @@ CHAT_LIST = "/api/chats/list"
 GUARDED_GETS = {CHAT_LIST}  # each chat's last line: same-site browsers only, like Talk's own read
 JSON_POSTS = {
     "/api/chats/action", "/api/chats/preset", "/api/chats/traits", "/api/chats/traits/reset",
-    "/api/chats/reachability", "/api/chats/hide", "/api/chats/forget", "/api/chats/fresh",
+    "/api/chats/reachability", "/api/chats/hide", "/api/chats/forget", "/api/chats/fresh", "/api/chats/check-back",
     "/api/stickers", "/api/stickers/refresh", "/api/presets/classic-moods",
 }
 ChatId = int
@@ -80,6 +81,11 @@ class Nothing(Strict):
     pass
 
 
+class CheckBack(Strict):
+    chat_id: ChatId
+    on: bool
+
+
 class ChatHide(Strict):
     chat_id: ChatId
     hidden: bool = True
@@ -111,11 +117,17 @@ async def _unreachable_rows(app, *, include_hidden: bool = False) -> list[dict]:
     ]
 
 
+def _checks_back(rules: list[dict], chat_id: int) -> bool:
+    """The chat's own follow-up switch: no switch for this chat alone says never to check back there."""
+    return switch_for([rule for rule in rules if rule["scope"] == "chat"], "never", "follow_up", chat_id) is None
+
+
 async def _view(app) -> dict:
     data = await _chats(app)
     now = app.dispatch.now()
     tz = app.dispatch.presence.tz
     vibe = data["vibe"]
+    rules = await app.store.mind_rules()
     return {
         "chats": [
             {
@@ -125,6 +137,7 @@ async def _view(app) -> dict:
                 "own_preset": row["own_preset"],
                 "task": {"reason": row["task"].reason, "until": row["task_until"]} if row["task"] else None,
                 "sliders": [{"name": name, "value": round(value, 2), "custom": custom} for name, value, custom in row["sliders"]],
+                "check_back": _checks_back(rules, row["id"]),
             }
             for row in data["rows"]
         ],
@@ -394,6 +407,27 @@ async def fresh_start(request: Request) -> dict:
     message = await owner.fresh_start(app, update.chat_id, WHO, undo=update.undo)
     if message is None:
         raise HTTPException(404, "Unknown chat.")
+    return await _done(app, message)
+
+
+@router.post("/api/chats/check-back")
+async def set_check_back(request: Request) -> dict:
+    """The chat's own follow-up switch (cross-chat initiative §5.4): off saves a rule for this chat alone that Dom
+    never checks back there, enforced in code (dom.follow_ups); on revokes it. Listed on Between chats as well."""
+    app = owner_app(request)
+    update = await _input(request, CheckBack)
+    if (chat := await owner.approved_chat(app, update.chat_id)) is None:
+        raise HTTPException(404, "Unknown chat.")
+    chat_id, now = int(chat["chat_id"]), app.dispatch.now()
+    if update.on:
+        await app.store.revoke_chat_switches(chat_id, "follow_up", now)
+        message = "Dom may check back here."
+        if not _checks_back(await app.store.mind_rules(), chat_id):
+            message = "A rule about everything in this chat still stops it. Remove it on Between chats."
+    else:
+        await app.store.add_mind_rule(now, scope="chat", effect="never", kind="follow_up", chat_id=chat_id,
+                                      source="dashboard")
+        message = "Dom won't check back here."
     return await _done(app, message)
 
 

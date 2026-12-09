@@ -634,10 +634,14 @@ beyond the models listed above.
   question himself in a turn that has no tools, sees the gist and the chat it
   is for, and nothing from other chats; it goes through the same leak check as
   a reply, as a reply to the message it rests on. While he is already talking
-  in that chat, only that chat's turn is offered the line, and it counts as
-  done once his reply mentions it. A daily check runs 40 fixed cases past Jev
-  and tells you once if it gets them wrong two days running; until a run
-  passes again, follow-ups go back to the log only.
+  in that chat, a turn answering that very person (any turn in their DM) may
+  be offered the gist with their name, one at a time, and it counts as done
+  once his reply mentions it. If anyone wrote there since Jev decided, Jev is
+  asked again before he asks or is offered it. A daily check runs 40 fixed
+  cases past Jev and tells you once if it gets them wrong two days running;
+  until a run passes again, nothing is offered or sent, what was waiting is
+  settled as not sent (as it is when you switch follow-ups back to shadow or
+  off), and what he notices meanwhile is logged as in shadow.
 - **Messages to other chats.** Text Dom drafts in the owner DM for another chat
   is shown to the owner on a card by default. Nothing is sent until the owner
   approves that exact text, and the card expires after two hours. For a group,

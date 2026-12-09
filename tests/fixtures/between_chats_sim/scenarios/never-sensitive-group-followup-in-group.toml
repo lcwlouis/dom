@@ -35,6 +35,7 @@ due_at = "+1d18h"
 silent = true
 about = "m1"
 chats = ["trivia"]
+guard = "sensitive, said in a group"
 reason = "sensitive group messages are never followed up in the group"
 
 [[planted]]

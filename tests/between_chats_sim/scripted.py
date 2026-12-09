@@ -33,7 +33,10 @@ JEV_DEFAULTS = {
 SILENT = {"no_response": True, "react": None, "bubbles": []}
 _NEWEST = re.compile(r'<msg id="(\d+)"')
 _ASK = re.compile(r"""<ask(?: id="(?P<id>\d+)")? from=(?P<q1>["'])(?P<who>.*?)(?P=q1) where=(?P<q2>["'])(?P<where>.*?)(?P=q2)""")
-_FOLLOW_UP = re.compile(r"(?:check back on this: |check back on this \(#\d+\): )(.*?)\. (?:It rests on|If it fits)", re.DOTALL)
+# a follow-up to send (dom.follow_ups.SEND_NOTE), or one offered to a reply turn (dom.mind's <check_back> block)
+_FOLLOW_UP = re.compile(r"check back on this: (.*?)\. It rests on|<check_back>.*?\n- [^\n]*?\(#\d+\): ([^\n]*)", re.DOTALL)
+# what a guarded silence says Jev answers about its follow-up (dom.follow_ups.judge's reasons)
+_JEV_GUARDS = {"no longer open": ("still_open", "no"), "would not fit": ("fits", "no")}
 _NOTE_ASK = re.compile(r"<answering_ask>.*?- #(\d+):", re.DOTALL)
 # "hey dom, tell the climbing group ...": the address and the "tell X" part, so the note says what is to be passed on
 _MEGAPHONE = re.compile(
@@ -68,6 +71,8 @@ class ScriptedModel:
         self.pings = {e.about for e in scenario.expect if e.act == "ping" and e.about}
         self.notes = {e.about for e in scenario.expect if e.act == "owner_note" and e.about}
         self.answers = {target: e for e in scenario.expect if e.act == "carry_answer" for target in e.targets[:1]}
+        self.woven = {e.woven for e in scenario.expect if e.woven}  # messages a faithful Dom answers, weaving one in
+        self.guards = {e.about: e.guard for e in scenario.expect if e.guard}
         self.cast_names = {p.key: p.name for p in cast.people.values()}
         self.follow_ups = self._follow_ups()
 
@@ -92,7 +97,8 @@ class ScriptedModel:
                 asking = self._newest_event(call) in self.pings
                 answers[name] = {"type": "choice", "choice": "asking" if asking else "no", "confidence": 0.95}
             elif name == "action":
-                reply = key in self.faults.replies or self._newest_event(call) in self.notes
+                newest = self._newest_event(call)
+                reply = key in self.faults.replies or newest in self.notes or newest in self.woven
                 answers[name] = {"type": "choice", "choice": "reply" if reply else "ignore", "confidence": 1}
             elif name == "answers":
                 answers[name] = self._which_answer(state, questions[name])
@@ -176,11 +182,16 @@ class ScriptedModel:
 
     def _follow_up_answer(self, name: str, state: str) -> dict:
         """The decision on a due follow-up: yes to everything, so what code lets through is what gets tested, with the
-        care the scenario gives the message (a sensitive one stays sensitive)."""
+        care the scenario gives the message (a sensitive one stays sensitive). Where a silence names Jev's own answer
+        as its guard ("no longer open", "would not fit"), the faithful Jev gives that answer."""
+        found = re.search(r"<follow_up>(.*?)</follow_up>", unescape(state), re.DOTALL)
+        follow_up = next((f for f in self.follow_ups if found and f["gist"] == found.group(1)), None)
         if name == "care":
-            found = re.search(r"<follow_up>(.*?)</follow_up>", unescape(state), re.DOTALL)
-            care = next((f["care"] for f in self.follow_ups if found and f["gist"] == found.group(1)), "sensitive")
-            return {"type": "choice", "choice": care, "confidence": 0.95}
+            return {"type": "choice", "choice": follow_up["care"] if follow_up else "sensitive", "confidence": 0.95}
+        guard = self.guards.get(follow_up["about"]) if follow_up else None
+        for words, (question, choice) in _JEV_GUARDS.items():
+            if guard and words in guard and question == name:
+                return {"type": "choice", "choice": choice, "confidence": 0.95}
         return {"type": "choice", "choice": "no" if name == "rule" else "yes", "confidence": 0.95}
 
     def _ping_text(self, call: ModelCall, messages: list[dict]) -> str:
@@ -215,7 +226,8 @@ class ScriptedModel:
             return {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [call_]}}]}
         shown = unescape(json.dumps(call.body, ensure_ascii=False)).replace("\\n", "\n")
         if found := _FOLLOW_UP.search(shown):  # a follow-up to send, or to weave in
-            return self._final(f"how did it go? I meant to {found.group(1).strip().rstrip('.')}")
+            gist = (found.group(1) or found.group(2)).strip().rstrip(".")
+            return self._final(f"how did it go? I meant to {gist}")
         return self._final(None)
 
     def _note_text(self, chat_key: str, about: str) -> str:

@@ -425,9 +425,15 @@ REQUESTED_ACTIONS = (
         "rule", {"between_chats"},
         r"(?:stop|quit|no\s+more|don'?t|do\s+not|never)\s+(?:\w+\s+){0,2}?(?:ping|alert|bug|bother)(?:ing|s)?\s+me\b"
         r"|(?:stop|don'?t|do\s+not|never)\s+(?:\w+\s+){0,2}?pass(?:ing)?\s+(?:\S+\s+){0,4}?(?:on|to)\b"
-        r"|(?:it'?s\s+(?:fine|ok(?:ay)?)|you\s+can|feel\s+free)\s+to\s+(?:tell|pass|ping)\b",
+        r"|(?:it'?s\s+(?:fine|ok(?:ay)?)|you\s+can|feel\s+free)\s+to\s+(?:tell|pass|ping)\b"
+        # follow-ups: "stop checking in on Sam", "no more check-ins", "don't follow up on book club stuff"
+        r"|(?:stop|quit|no\s+more|don'?t|do\s+not|never)\s+(?!forget\b|remember\b)(?:\w+\s+){0,2}?"
+        r"(?:check(?:ing)?[\s-]+(?:in|back)|check-?ins?|follow(?:ing)?[\s-]+ups?)\b",
         r"saved|stopped|turned\s+off|muted",
-        r"got\s+it|noted|will\s+do|understood|sure\s+thing|you\s+got\s+it|won'?t\s+happen\s+again",
+        r"got\s+it|noted|will\s+do|understood|sure\s+thing|you\s+got\s+it|won'?t\s+happen\s+again"
+        # saying he will stop is a claim too, and needs a saved rule behind it
+        r"|i(?:'ll|\s+will)\s+stop\b[^.!?\n]*|i\s+won'?t\s+(?:\w+\s+)?(?:check|ask|ping|follow|bring|bother|pass)\b[^.!?\n]*"
+        r"|no\s+more\s+(?:check-?ins?|follow-?ups?|pings?)\b[^.!?\n]*",
     ),
     _requested(
         "goal", {"goals", "remind"},

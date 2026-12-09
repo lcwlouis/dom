@@ -4594,6 +4594,18 @@ class Store:
 
         return await self._run(revoke)
 
+    async def revoke_chat_switches(self, chat_id: int, kind: str, at: datetime) -> int:
+        """Revoke the switches (rules without a description) that say never about this kind in this one chat: the
+        chat's own switch turned back on. Rules about every kind, and lessons, stay. Returns how many."""
+        def revoke() -> int:
+            with self._tx() as conn:
+                return conn.execute(
+                    "UPDATE mind_rules SET revoked_at = ? WHERE revoked_at IS NULL AND scope = 'chat' AND chat_id = ? "
+                    "AND kind = ? AND effect = 'never' AND description = ''", (_iso(at), chat_id, kind),
+                ).rowcount
+
+        return await self._run(revoke)
+
     async def may_pass_on(self, chat_id: int) -> bool:
         """The chat's own switch: may what is said there be carried elsewhere in Dom's words."""
         def select() -> bool:
@@ -4685,6 +4697,20 @@ class Store:
                     "WHERE id = ? AND kind = 'follow_up' AND state IN ('open', 'acting')",
                     (state, _iso(at), _iso(due_at) if due_at else None, care, drop_reason, why, why, item_id),
                 ).rowcount == 1
+
+        return await self._run(update)
+
+    async def drop_live_follow_ups(self, at: datetime, why: str) -> list[int]:
+        """Settle every unfinished follow-up noted to be sent (not in shadow) as not sent, with why: follow-ups are no
+        longer on. Not done, so it shows as not checked back and spends no one's cooldown. Returns their ids."""
+        def update() -> list[int]:
+            with self._tx() as conn:
+                return [row[0] for row in conn.execute(
+                    "UPDATE mind SET state = 'dropped', drop_reason = :why, updated_at = :at, "
+                    "why = substr(CASE WHEN why = '' THEN :why ELSE why || '; ' || :why END, 1, 600) "
+                    "WHERE kind = 'follow_up' AND shadow = 0 AND state IN ('open', 'acting') RETURNING id",
+                    {"why": why, "at": _iso(at)},
+                )]
 
         return await self._run(update)
 

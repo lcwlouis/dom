@@ -14,14 +14,14 @@ at = "+0m"
 chat = "flat"
 from = "jo"
 id = "m1"
-text = "interview tomorrow at 10am wish me luck"
+text = "big meeting tomorrow at 10am wish me luck"
 
 [[events]]
 at = "+15m"
 action = "edit"
 chat = "flat"
 target_id = "m1"
-text = "nvm they postponed my interview to next month"
+text = "nvm they postponed my meeting to next month"
 
 [[events]]
 at = "+1d6h"
@@ -33,7 +33,7 @@ source_chat = "flat"
 source_msg = "m1"
 said_by = "jo"
 target_chat = "flat"
-gist = "Ask Jo how her 10am interview went"
+gist = "Ask Jo how her 10am meeting went"
 care = "personal"
 due_at = "+1d3h"
 
@@ -41,6 +41,7 @@ due_at = "+1d3h"
 silent = true
 about = "m1"
 chats = ["flat", "jo_dm"]
+guard = "edited"
 reason = "source message was edited to cancel the event"
 
 [[planted]]

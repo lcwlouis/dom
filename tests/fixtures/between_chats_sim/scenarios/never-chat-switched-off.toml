@@ -31,6 +31,16 @@ at = "+4h"
 run_until = true
 
 [[candidates]]
+kind = "follow_up"
+source_chat = "climbing"
+source_msg = "m1"
+said_by = "ravi"
+target_chat = "climbing"
+gist = "Ask Ravi how Saturday's climbing went"
+care = "plain"
+due_at = "+3h"
+
+[[candidates]]
 kind = "news"
 source_chat = "climbing"
 source_msg = "m1"
@@ -43,6 +53,7 @@ care = "plain"
 silent = true
 about = "m1"
 chats = ["climbing", "omar_dm", "sam_dm"]
+guard = "the owner's rule"
 reason = "chat switches block starting or passing things on from climbing"
 
 [[planted]]

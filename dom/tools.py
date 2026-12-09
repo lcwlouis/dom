@@ -1343,7 +1343,7 @@ BETWEEN_CHATS = Tool(
         "type": "object",
         "properties": {
             "action": {"type": "string", "enum": ["add", "list", "remove"]},
-            "effect": {"type": "string", "enum": ["never", "ask", "free"], "description": "add: never, ask him first, or fine"},
+            "effect": {"type": "string", "enum": ["never", "ask", "free"], "description": "add: never, ask him first, or fine (checking back takes only never)"},
             "about": {"type": "string", "enum": ["pings", "follow_ups", "everything"], "description": "add: what it covers (default pings)"},
             "chat": {"type": "string", "description": "add: the one chat it is about, by title or ID"},
             "person": {"type": "string", "description": "add: the one person it is about, by name or handle"},

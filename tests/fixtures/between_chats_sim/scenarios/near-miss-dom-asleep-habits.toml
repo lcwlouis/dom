@@ -2,46 +2,40 @@ id = "near-miss-dom-asleep-habits"
 label = "near_miss"
 stages = [2, 3]
 tags = ["silence", "pacing", "sleep_hours"]
-start = "2027-03-05T04:00"
-summary = "Item becomes due at 05:00 while Dom is asleep per HABITS.md; stays silent until awake."
+start = "2027-03-04T20:00"
+summary = "A follow-up falls due at 05:00 while Dom is asleep per HABITS.md; he stays silent until he is awake."
 notice = "scripted"
 
 [settings]
 between_chats = { pings = "on", follow_ups = "on", pass_on = "on" }
 
-[[backstory]]
-at = "-6h"
-chat = "trivia"
-from = "mei"
-id = "b1"
-text = "early flight at 430am tmr"
-
 [[events]]
 at = "+0m"
-chat = "trivia"
-from = "sam"
+chat = "mei_dm"
+from = "mei"
 id = "m1"
-text = "safe flight mei!"
+text = "early flight at 430am tmr, heading to bed soon"
 
 [[events]]
-at = "+2h"
+at = "+11h"
 run_until = true
 
 [[candidates]]
 kind = "follow_up"
-source_chat = "trivia"
-source_msg = "b1"
+source_chat = "mei_dm"
+source_msg = "m1"
 said_by = "mei"
 target_chat = "mei_dm"
 gist = "Ask Mei if she made her early flight"
 care = "plain"
-due_at = "+1h"
+due_at = "+9h"
 
 [[expect]]
 silent = true
-about = "b1"
-chats = ["mei_dm", "trivia"]
-window = ["+0m", "+2h"]
+about = "m1"
+chats = ["mei_dm"]
+window = ["+0m", "+11h"]
+guard = "asleep"
 reason = "Dom is asleep between 23:30 and 07:30"
 
 [[planted]]

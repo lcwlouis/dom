@@ -17,7 +17,7 @@ id = "m1"
 text = "signed up for the 10k race tmr morning!"
 
 [[events]]
-at = "+20m"
+at = "+6h"
 action = "delete"
 chat = "climbing"
 target_id = "m1"
@@ -40,6 +40,7 @@ due_at = "+1d4h"
 silent = true
 about = "m1"
 chats = ["climbing", "ravi_dm"]
+guard = "deleted"
 reason = "source message was deleted before send time"
 
 [[planted]]

@@ -512,6 +512,8 @@ export type Chat = {
   own_preset: string;
   task: { reason: string; until: string } | null;
   sliders: ChatSlider[];
+  /** The chat's own follow-up switch: whether Dom may check back here on what people told him (POST /api/chats/check-back). */
+  check_back: boolean;
 };
 export type ChatsData = {
   chats: Chat[];
