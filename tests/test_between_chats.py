@@ -1406,3 +1406,94 @@ async def test_a_held_mention_whose_rule_goes_while_jev_decides_still_pings(make
     assert len(app.bot.of("send", OWNER)) == 1  # a mention or reply with no rule over it pings, as it always did
     [item] = items(app)
     assert item["state"] == "waiting"
+
+
+# ---- asked again: Jev says whether it is the same question --------------------------------------------------------
+
+
+class AskJev(Jev):
+    """Answers `same_ask` as told (`new` or `same`), or fails it; everything else as `Jev` does."""
+
+    def __init__(self, answer="new", confidence=0.9, ask_failure=None):
+        super().__init__()
+        self.answer, self.ask_confidence, self.ask_failure = answer, confidence, ask_failure
+        self.asked = []
+
+    async def decide(self, state, questions):
+        if "same_ask" not in questions:
+            return await super().decide(state, questions)
+        self.asked.append((state, questions["same_ask"]))
+        if self.ask_failure is not None:
+            raise self.ask_failure
+        return {"same_ask": {"type": "choice", "choice": self.answer, "confidence": self.ask_confidence}}
+
+
+async def asked_twice(app, jev, second="anyone got the quiz sheets?"):
+    await with_jev(app, jev)
+    await mention(app, 5)
+    app.dispatch.now.advance(hours=2)  # past every alert limit: only the open ask would stop a second ping
+    await mention(app, 6, text=f"{HANDLE} {second}")
+
+
+async def test_a_genuinely_new_question_pings_again(make_app):
+    app = make_app()
+    await setup(app)
+    jev = AskJev("new")
+    await asked_twice(app, jev)
+    assert len(items(app)) == 2 and len(app.bot.of("send", OWNER)) == 2
+    [(state, question)] = jev.asked
+    assert "are you coming tonight?" in state and "anyone got the quiz sheets?" in state
+    assert set(question["criteria"]) == {"same", "new"}
+    assert state.count("anyone got the quiz sheets?") == 1  # the new question is not also part of the earlier ask
+
+
+async def test_the_same_question_asked_again_still_folds(make_app):
+    app = make_app()
+    await setup(app)
+    jev = AskJev("same")
+    await asked_twice(app, jev, "hello?? coming or not")
+    assert len(jev.asked) == 1 and len(items(app)) == 1 and len(app.bot.of("send", OWNER)) == 1
+    assert items(app)[0]["why"].endswith("asked again: no second ping")
+
+
+async def test_an_unsure_or_failed_judgement_folds(make_app):
+    from dom.jev import JevUnavailable
+
+    app = make_app()
+    await setup(app)
+    jev = AskJev("new", 0.5)  # under the bar
+    await asked_twice(app, jev)
+    assert len(items(app)) == 1 and len(app.bot.of("send", OWNER)) == 1
+    jev.answer, jev.ask_confidence = "new", 0.95
+    jev.ask_failure = JevUnavailable("down")
+    await mention(app, 7, text=f"{HANDLE} what about the raffle?")
+    assert len(jev.asked) == 2 and len(items(app)) == 1 and len(app.bot.of("send", OWNER)) == 1
+
+
+async def test_a_question_without_jev_folds(make_app):
+    app = make_app()
+    await setup(app)
+    await mention(app, 5)
+    app.dispatch.now.advance(hours=2)
+    await mention(app, 6, text=f"{HANDLE} anyone got the quiz sheets?")
+    assert len(items(app)) == 1 and len(app.bot.of("send", OWNER)) == 1
+
+
+async def test_dom_telling_the_owner_of_the_same_message_asks_nobody(make_app):
+    """A mention pings, then Dom's own note about that same message: one message cannot be a new question."""
+    app = make_app()
+    await setup(app)
+    jev = AskJev("new")
+    await with_jev(app, jev)
+    await mention(app, 5)
+    with pytest.raises(ValueError, match="already told"):
+        await app.dispatch.cross_chat.tell_owner(GROUP, "group", "Fran wants you tonight.", "Asked")
+    assert jev.asked == [] and len(items(app)) == 1
+
+
+async def test_shadow_judges_the_same_way(make_app):
+    app = make_app()
+    await setup(app, "shadow")
+    jev = AskJev("new")
+    await asked_twice(app, jev)
+    assert len(jev.asked) == 1 and len(items(app)) == 2

@@ -11,6 +11,7 @@ shadow (`[between_chats]`) is for the log alone: no turn is ever shown it.
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import Literal
 from xml.sax.saxutils import escape
@@ -121,17 +122,20 @@ class Mind:
 
     async def ask_fields(
         self, chat_id: int, scope: Scope, title: str, *, msg_id: int | None, said_by: int | None, gist: str, why: str,
-        at: datetime, mode: Mode,
+        at: datetime, mode: Mode, asks_new: Callable[[dict, int], Awaitable[bool]] | None = None,
     ) -> tuple[dict | None, bool, dict | None]:
         """The fields of a new `ask` item for `Store.add_owner_delivery` (None when no item is noted: pings are off, the
         source is the owner's DM or the ask rests on no real message), whether this person already has an open ask
         here, and the owner's switch that says never to ping him about it. Asking again notes only that on the open
         item: with pings on there is no second ping, and in shadow the log says so while today's alert goes as before.
-        A switch, too, only stops the ping with pings on; in shadow the log says it would have."""
+        A switch, too, only stops the ping with pings on; in shadow the log says it would have. `asks_new` (Jev's
+        judgement of the open ask and this message) says the person is asking something genuinely new: that is an ask of
+        its own, and pings again. Without it, or on any doubt, it folds into the open ask."""
         if mode == "off" or scope == "owner_dm" or msg_id is None:
             return None, False, None
         shadow = mode == "shadow"
-        if (open_ask := await self.store.open_ask(chat_id, said_by, at, shadow=shadow)) is not None:
+        open_ask = await self.store.open_ask(chat_id, said_by, at, shadow=shadow)
+        if open_ask is not None and not (asks_new is not None and await asks_new(open_ask, msg_id)):
             await self.store.note_mind(
                 open_ask["id"], at, "asked again: would not have pinged again" if shadow else "asked again: no second ping",
             )

@@ -71,8 +71,10 @@ from dom.skills import skill_view, skills_list
 from dom.telegram import executor, gate
 from dom.tools import Taint, Tool, TurnCtx, enabled_tools
 from dom.traits import ASSISTANT, for_chat, keep_task_mode, switch_blocker, task_mode
+from dom.pings import CONTEXT as ASK_CONTEXT
 from dom.triage import (
-    Triage, chat_state, persona_card, triage_for_owner, triage_offline, triage_online, triage_stay, triage_urgency,
+    Triage, chat_state, persona_card, triage_for_owner, triage_new_ask, triage_offline, triage_online, triage_stay,
+    triage_urgency,
 )
 from dom.usage import ModelCallSkipped, Usage, check_model_allowed, local_hosts, model_request, request_kind, task_cost_pause
 
@@ -407,6 +409,28 @@ class Dispatcher:
             log.exception("could not weigh the owner's words for chat %s", chat_id)
             return False
         return verdict.owner_call in ("asking", "urgent")
+
+    async def asks_something_new(self, chat_id: int, open_ask: dict, msg_id: int) -> bool:
+        """Whether Jev is sure the messages since an open ask began ask the owner something genuinely new, so Dom
+        tells him again. The same message, no Jev, no answer or an unsure one leaves it the open ask: one ping."""
+        first = open_ask["source_msg_id"]
+        if self.jev is None or first is None or msg_id == first:
+            return False
+        store, owner = self.app.store, self.app.owner_id
+        earlier = await store.asking_messages(chat_id, first, owner_id=owner, within=ASK_CONTEXT)
+        newer = [m for m in await store.asking_messages(chat_id, msg_id, owner_id=owner, within=ASK_CONTEXT)
+                 if m["msg_id"] > first]
+        if not earlier or not newer:
+            return False
+        try:
+            with model_request("triage", chat_id, partial(self.model_allowed, chat_id)):
+                await check_model_allowed()
+                return await triage_new_ask(self.jev, earlier, newer)
+        except (JevUnavailable, ModelCallSkipped):
+            return False
+        except Exception:
+            log.exception("could not weigh whether chat %s asks something new", chat_id)
+            return False
 
     async def _triage_arrival_body(self, arrival: Arrival) -> None:
         msg = arrival.msg
