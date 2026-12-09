@@ -41,6 +41,8 @@ class ModelCall:
     cached_tokens: int | None = None
     completion_tokens: int | None = None
     error: str = ""
+    raw: bytes | None = None  # the body exactly as the server sent it (kept in memory, for replay), when there was one
+    content_type: str = ""
 
     def text(self) -> str:
         """Everything the model was shown, as one string (for scans)."""
@@ -48,7 +50,7 @@ class ModelCall:
 
 
 Answer = tuple[int, Any, dict]  # status, JSON body, extra facts (source, seconds, cost_usd, tokens ...)
-Answerer = Callable[[ModelCall, bytes], Awaitable[Answer]]
+Answerer = Callable[[ModelCall, httpx.Request], Awaitable[Answer]]  # the call as noted, and the request as Dom made it
 
 
 def hash_request(route: str, content: bytes) -> str:
@@ -86,7 +88,7 @@ class SimTransport(httpx.AsyncBaseTransport):
             self.violations.append(call.error)
             raise httpx.ConnectError(call.error, request=request)
         try:
-            status, payload, extra = await self.answerer(call, content)
+            status, payload, extra = await self.answerer(call, request)
         except httpx.HTTPError as exc:
             call.error = f"{type(exc).__name__}: {exc}"
             call.source = call.source or "live"
@@ -97,4 +99,7 @@ class SimTransport(httpx.AsyncBaseTransport):
         call.cost_usd = extra.get("cost_usd", 0.0)
         call.prompt_tokens, call.cached_tokens = extra.get("prompt_tokens"), extra.get("cached_tokens")
         call.completion_tokens = extra.get("completion_tokens")
+        if "raw" in extra:  # a recorded or live body, kept as the server sent it (a stream stays a stream)
+            call.raw, call.content_type = extra["raw"], extra.get("content_type") or "application/json"
+            return httpx.Response(status, content=call.raw, headers={"content-type": call.content_type}, request=request)
         return httpx.Response(status, json=payload, request=request)

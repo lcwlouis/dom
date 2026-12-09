@@ -14,6 +14,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import httpx
+
 from between_chats_sim.runner import RunRecord, run_scenario
 from between_chats_sim.schema import Cast, Scenario
 from between_chats_sim.transport import Answer, Answerer, ModelCall
@@ -33,14 +35,20 @@ class Replay:
 
     @classmethod
     def of(cls, record: RunRecord, fallback: Answerer) -> Replay:
-        return cls({c.request_hash: (c.status or 200, c.answer, {"source": "replay"}) for c in record.calls if c.answer is not None}, fallback)
+        def answer(call: ModelCall) -> Answer:
+            extra = {"source": "replay"}
+            if call.raw is not None:
+                extra.update(raw=call.raw, content_type=call.content_type)
+            return call.status or 200, call.answer, extra
 
-    async def __call__(self, call: ModelCall, content: bytes) -> Answer:
+        return cls({c.request_hash: answer(c) for c in record.calls if c.answer is not None}, fallback)
+
+    async def __call__(self, call: ModelCall, request: httpx.Request) -> Answer:
         found = self.answers.get(call.request_hash)
         if found is not None:
             return found
         self.extra.append(f"request #{call.seq} ({call.route}, chat {call.chat_id}) was not in the on run")
-        return await self.fallback(call, content)
+        return await self.fallback(call, request)
 
 
 @dataclass

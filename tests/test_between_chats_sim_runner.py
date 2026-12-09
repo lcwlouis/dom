@@ -291,7 +291,7 @@ async def test_the_sim_bot_knows_the_cast_and_logs_with_times():
 
 
 async def test_a_host_outside_the_routes_is_refused_and_noted():
-    async def never(call, content):
+    async def never(call, request):
         raise AssertionError("not asked")
 
     transport = SimTransport({"home-model": "chat"}, never, lambda: datetime(2027, 3, 2, tzinfo=timezone.utc))

@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from collections.abc import Callable
 
+import httpx
 from aiogram.types import CallbackQuery, User
 
 from between_chats_sim.schema import Cast, Event, Scenario
@@ -245,8 +246,8 @@ async def run_scenario(
     workdir.mkdir(parents=True, exist_ok=True)
     chosen: list[Answerer] = []
 
-    async def late(call: ModelCall, content: bytes):
-        return await chosen[0](call, content)
+    async def late(call: ModelCall, request: httpx.Request):
+        return await chosen[0](call, request)
 
     world = await build_world(scenario, cast, workdir=workdir, answerer=late, routes=routes, pings=pings)
     chosen.append((answerer or scripted_answerer(scenario, cast, faults))(world))
