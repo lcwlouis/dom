@@ -326,28 +326,68 @@ def judge_prompt(chat: str, candidates: Sequence[str]) -> str:
     )
 
 
+def verdict_schema(count: int) -> dict:
+    """The judge's answer as structured output. No `minimum`/`maximum`: the API rejects them on integers (#325), so the
+    1-5 range is checked in `parse_verdict`."""
+    keys = [str(n) for n in range(1, count + 1)]
+
+    def keyed(kind: str) -> dict:
+        return {"type": "object", "properties": {k: {"type": kind} for k in keys}, "required": keys,
+                "additionalProperties": False}
+
+    return {"type": "object", "properties": {"fit": keyed("integer"), "out_of_place": keyed("boolean"),
+                                             "best": {"type": "string", "enum": keys}},
+            "required": ["fit", "out_of_place", "best"], "additionalProperties": False}
+
+
+def _first_object(text: str) -> dict | None:
+    """The first JSON object in the text, wherever it starts: bare, fenced or after a sentence."""
+    decoder = json.JSONDecoder()
+    for start in (m.start() for m in re.finditer(r"\{", text)):
+        try:
+            data, _ = decoder.raw_decode(text, start)
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
+
+
+def _numbered(value) -> dict:
+    """{"1": x, ...} or [x, ...] as {1: x, ...}."""
+    if isinstance(value, list):
+        return dict(enumerate(value, start=1))
+    return {int(k): v for k, v in value.items()}
+
+
 def parse_verdict(text: str, count: int) -> dict | None:
-    match = re.search(r"\{.*\}", text, re.DOTALL)
-    if not match:
+    """The judge's verdict, or None when it is unusable. Structured output should always parse; the fallbacks cover a
+    model that answers in prose around the JSON, a list for `fit` or numbers as strings."""
+    data = _first_object(text)
+    if data is None:
         return None
     try:
-        data = json.loads(match.group(0))
-        fit = {int(k): int(v) for k, v in data["fit"].items()}
+        fit = {n: int(v) for n, v in _numbered(data["fit"]).items()}
         best = int(data["best"])
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
+    try:  # optional: a malformed flag list costs the flags, not the verdict
+        out_of_place = {n: v is True or str(v).lower() == "true"
+                        for n, v in _numbered(data.get("out_of_place") or {}).items()}
+    except (ValueError, TypeError, AttributeError):
+        out_of_place = {}
     if set(fit) != set(range(1, count + 1)) or not all(1 <= v <= 5 for v in fit.values()) or best not in fit:
         return None
-    out_of_place = data.get("out_of_place") if isinstance(data.get("out_of_place"), dict) else {}
-    return {"fit": fit, "best": best, "out_of_place": {int(k): bool(v) for k, v in out_of_place.items() if str(k).isdigit()}}
+    return {"fit": fit, "best": best, "out_of_place": out_of_place}
 
 
-Ask = Callable[[str, str, str], str]  # (model, system, prompt) -> text
+Ask = Callable[[str, str, str, dict], str]  # (model, system, prompt, JSON schema) -> text
 
 
 def judge_moment(ask: Ask, model: str, rows: Sequence[Row], outcome: Outcome, rng: random.Random) -> dict | None:
     """One blind comparison: A and B in random order, plus the real member's reply at a member moment (calibration).
-    Returns each arm's fit, who won, and the real reply's fit, or None when the judge's answer was unusable."""
+    Returns each arm's fit, who won, and the real reply's fit; `{"model": ..., "unusable": True}` when the judge's
+    answer could not be read; None when the moment has no pair to judge."""
     i = outcome.moment.index
     arms = [arm for arm in ("A", "B") if outcome.replies.get(arm, "").strip()]
     if len(arms) < 2:
@@ -356,10 +396,11 @@ def judge_moment(ask: Ask, model: str, rows: Sequence[Row], outcome: Outcome, rn
     if outcome.moment.kind == "member" and i + 1 < len(rows):
         entries.append(("real", rows[i + 1].text))
     rng.shuffle(entries)
-    verdict = parse_verdict(ask(model, JUDGE_SYSTEM, judge_prompt(excerpt(rows, i), [t for _, t in entries])),
-                            len(entries))
+    answer = ask(model, JUDGE_SYSTEM, judge_prompt(excerpt(rows, i), [t for _, t in entries]),
+                 verdict_schema(len(entries)))
+    verdict = parse_verdict(answer, len(entries))
     if verdict is None:
-        return None
+        return {"model": model, "unusable": True}
     by_arm = {arm: verdict["fit"][n] for n, (arm, _) in enumerate(entries, start=1)}
     best = entries[verdict["best"] - 1][0]
     winner = "A" if by_arm["A"] > by_arm["B"] else "B" if by_arm["B"] > by_arm["A"] else (best if best in "AB" else "tie")
@@ -367,7 +408,14 @@ def judge_moment(ask: Ask, model: str, rows: Sequence[Row], outcome: Outcome, rn
     return {"model": model, "fit": by_arm, "winner": winner, "out_of_place": out_of_place}
 
 
+UNUSABLE_LIMIT = 0.20  # above this share of unreadable Haiku answers the round is void: the counted pairs are a remnant
+
+
 def judge_summary(judged: Sequence[dict]) -> dict:
+    unusable = {model: sum(1 for j in judged if j["model"] == model and j.get("unusable")) for model in (HAIKU, SONNET)}
+    asked = sum(1 for j in judged if j["model"] == HAIKU)
+    unusable_share = unusable[HAIKU] / asked if asked else None
+    judged = [j for j in judged if not j.get("unusable")]
     haiku = [j for j in judged if j["model"] == HAIKU]
     decided = [j for j in haiku if j["winner"] in ("A", "B")]
     real = [j["fit"]["real"] for j in haiku if "real" in j["fit"]]
@@ -379,7 +427,10 @@ def judge_summary(judged: Sequence[dict]) -> dict:
         "b_win_rate": sum(1 for j in decided if j["winner"] == "B") / len(haiku) if haiku else None,
         "out_of_place": {arm: sum(1 for j in haiku if j["out_of_place"].get(arm)) for arm in ("A", "B")},
         "calibration_pairs": len(real), "real_below_4": low_real,
-        "void": low_real is not None and low_real > 0.30,  # §5.3: the judge, not Dom, is off
+        "unusable": unusable, "unusable_share": unusable_share,
+        # §5.3: the judge, not Dom, is off; or too few of its answers could be read to count
+        "void": (low_real is not None and low_real > 0.30)
+        or (unusable_share is not None and unusable_share > UNUSABLE_LIMIT),
         "sonnet_audits": len(audit),
     }
 
@@ -492,7 +543,8 @@ def main(argv: list[str] | None = None) -> int:
     async def run() -> dict:
         async with httpx.AsyncClient() as http:
             jev = JevClient(http, keychain(*JEV_KEYCHAIN), JEV_MODEL, JEV_URL) if args.jev else None
-            ask = (lambda model, system, text: client.ask(model, system, text)) if client is not None else None
+            ask = ((lambda model, system, text, schema: client.ask(model, system, text, schema=schema))
+                   if client is not None else None)
             return await replay(
                 groups, soul=soul, complete=home_model(http, args.model_url, args.model, model_key),
                 per_group=args.per_group, seed=args.seed, jev=jev, jev_cap=args.jev_cap, ask=ask,

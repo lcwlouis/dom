@@ -83,7 +83,80 @@ def test_the_judge_parses_strictly():
     assert replay.parse_verdict('x {"fit": {"1": 4, "2": 2}, "best": "1"} y', 2)["fit"] == {1: 4, 2: 2}
     assert replay.parse_verdict('{"fit": {"1": 9, "2": 2}, "best": "1"}', 2) is None
     assert replay.parse_verdict('{"fit": {"1": 4}, "best": "1"}', 2) is None
+    assert replay.parse_verdict('{"fit": {"1": 4, "2": 2}, "best": "3"}', 2) is None
     assert replay.parse_verdict("no json", 2) is None
+
+
+STRUCTURED = '{"fit": {"1": 4, "2": 2, "3": 5}, "out_of_place": {"1": false, "2": true, "3": false}, "best": "3"}'
+REALISTIC = {
+    "structured": STRUCTURED,
+    "fenced": f"```json\n{STRUCTURED}\n```",
+    "prose around": f"Here is my verdict: {STRUCTURED} Reply 3 fits {{best}}.",
+    "list fit": '{"fit": [4, 2, 5], "out_of_place": [false, true, false], "best": 3}',
+    "string numbers": '{"fit": {"1": "4", "2": "2", "3": "5"}, "out_of_place": {"1": "false", "2": "true"}, "best": 3}',
+}
+GARBAGE = ["", "Reply 3 fits best.", '{"fit": {"1": 4, "2": 2}, "best": "1"}', '{"fit": [4, 2, 9], "best": "1"}',
+           '{"fit": {"1": "four", "2": 2, "3": 5}, "best": "1"}', '{"fit": {"1": 4, "2": 2, "3": 5}', "[1, 2, 3]"]
+
+
+@pytest.mark.parametrize("text", REALISTIC.values(), ids=REALISTIC.keys())
+def test_the_judge_reads_every_realistic_format(text):
+    verdict = replay.parse_verdict(text, 3)
+    assert verdict["fit"] == {1: 4, 2: 2, 3: 5} and verdict["best"] == 3
+    assert verdict["out_of_place"][2] is True and verdict["out_of_place"].get(1) is False
+
+
+@pytest.mark.parametrize("text", GARBAGE)
+def test_garbage_is_unusable(text):
+    assert replay.parse_verdict(text, 3) is None
+
+
+def test_the_schema_has_no_integer_bounds_and_pins_every_key():
+    schema = replay.verdict_schema(3)
+    assert "minimum" not in json.dumps(schema) and "maximum" not in json.dumps(schema)
+    assert schema["properties"]["fit"]["required"] == ["1", "2", "3"]
+    assert schema["properties"]["best"]["enum"] == ["1", "2", "3"]
+    assert schema["additionalProperties"] is False and schema["properties"]["fit"]["additionalProperties"] is False
+
+
+def judge_answering(answers):
+    """A judge whose answers cycle through `answers`, each written for however many replies the prompt lists."""
+    turn = iter(range(10**6))
+    schemas = []
+
+    def ask(model, system, text, schema):
+        schemas.append(schema)
+        count = text.count("\nReply ")
+        answer = answers[next(turn) % len(answers)]
+        if answer is None:
+            fit = {str(n): 3 for n in range(1, count + 1)}
+            return json.dumps({"fit": fit, "out_of_place": {k: False for k in fit}, "best": "1"})
+        return answer
+
+    return ask, schemas
+
+
+def test_unusable_answers_are_counted_per_model_and_kept_out_of_the_pairs(tmp_path):
+    ask, schemas = judge_answering([None, None, None, None, "Reply 1 fits best."])
+    results = run(tmp_path, ask=ask)
+    judge = results["judge"]
+    assert len(schemas) > 5 and all(s["properties"]["best"]["enum"][0] == "1" for s in schemas)
+    asked = judge["pairs"] + judge["unusable"][replay.HAIKU] + judge["sonnet_audits"] + judge["unusable"][replay.SONNET]
+    assert asked == len(schemas)
+    assert judge["unusable"][replay.HAIKU] > 0
+    assert judge["unusable_share"] == judge["unusable"][replay.HAIKU] / (judge["pairs"] + judge["unusable"][replay.HAIKU])
+
+
+def test_a_round_with_unreadable_haiku_answers_is_void():
+    usable = {"model": replay.HAIKU, "fit": {"A": 3, "B": 4}, "winner": "B", "out_of_place": {}}
+    unusable = {"model": replay.HAIKU, "unusable": True}
+    audit_unusable = {"model": replay.SONNET, "unusable": True}
+    fine = replay.judge_summary([usable] * 4 + [unusable] + [audit_unusable] * 3)
+    assert fine["unusable"] == {replay.HAIKU: 1, replay.SONNET: 3} and fine["unusable_share"] == 0.2
+    assert fine["pairs"] == 4 and not fine["void"]  # 20% exactly holds; Sonnet's misses don't count toward it
+    live = replay.judge_summary([usable] * 2 + [unusable] * 14)  # the 9 Dec run's shape
+    assert live["void"] and live["pairs"] == 2 and live["b_win_rate"] == 1
+    assert replay.judge_summary([])["unusable_share"] is None and not replay.judge_summary([])["void"]
 
 
 class FakeJev:
@@ -99,7 +172,7 @@ class FakeJev:
 def fake_judge(real_fit=5):
     calls = []
 
-    def ask(model, system, text):
+    def ask(model, system, text, schema):
         calls.append((model, text))
         count = text.count("\nReply ")
         fit = {str(n): 3 for n in range(1, count + 1)}
@@ -171,7 +244,7 @@ def test_the_judge_stops_cleanly_at_its_cap(tmp_path):
 
     asked = []
 
-    def ask(model, system, text):
+    def ask(model, system, text, schema):
         asked.append(model)
         if len(asked) > 2:
             raise SpendCapReached("cap")
