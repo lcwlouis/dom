@@ -790,7 +790,8 @@ export type DesktopAction =
   | "sheet_append"
   | "sheet_update"
   | "guest_desktop"
-  | "build_night";
+  | "build_night"
+  | "type_secret";
 export type PermissionPolicy = "ask" | "allow" | "never";
 export type SavedLogin = {
   id: number;
