@@ -64,6 +64,20 @@ _SHADOW_FOLLOW_UP_STATES = {
     "done": "Would have checked back",
     "dropped": "Would not have checked back",
 }
+_NEWS_STATES = {
+    "open": "Weighing it up",
+    "acting": "Will ask you on a card",
+    "waiting": "Waiting for your OK",
+    "done": "Passed on",
+    "dropped": "Not passed on",
+}
+_SHADOW_NEWS_STATES = {
+    "open": "Would weigh it up",
+    "acting": "Would ask you on a card",
+    "waiting": "Would ask you on a card",
+    "done": "Would have asked you on a card",
+    "dropped": "Would not have passed it on",
+}
 
 
 def _local(value: str | None, tz: ZoneInfo) -> str | None:
@@ -75,13 +89,16 @@ async def _row(app, item: dict, tz: ZoneInfo, now: datetime) -> dict:
     expired = item["state"] in ("open", "acting", "waiting") and datetime.fromisoformat(item["expires_at"]) <= now
     state = "expired" if expired else item["state"]
     follow_up = item["kind"] == "follow_up"
-    labels_for = (_SHADOW_FOLLOW_UP_STATES if item["shadow"] else _FOLLOW_UP_STATES) if follow_up else (
-        _SHADOW_STATES if item["shadow"] else _STATES)
+    news = item["kind"] == "news"
+    labels_for = {
+        "follow_up": (_FOLLOW_UP_STATES, _SHADOW_FOLLOW_UP_STATES), "news": (_NEWS_STATES, _SHADOW_NEWS_STATES),
+    }.get(item["kind"], (_STATES, _SHADOW_STATES))[bool(item["shadow"])]
     label = labels_for.get(item["state"], item["state"])
     carried = [delivery for delivery in item["deliveries"] if delivery["kind"] == "message"]
-    answers = [] if follow_up else carried  # a follow-up's message to their DM is Dom's own, not the owner's answer
+    # a follow-up's message to their DM is Dom's own, and news is not an answer: neither is the owner's answer
+    answers = [] if follow_up or news else carried
     if expired:
-        label = ("Would have expired" if item["shadow"] else "Expired without an answer") if not follow_up else "Expired"
+        label = ("Would have expired" if item["shadow"] else "Expired without an answer") if item["kind"] == "ask" else "Expired"
     elif follow_up and any(delivery["unsent_at"] is not None for delivery in carried):
         label = "Checked back, then you unsent it"
     elif any(delivery["status"] == "sent" and delivery["unsent_at"] is None for delivery in answers):
@@ -121,7 +138,7 @@ async def _row(app, item: dict, tz: ZoneInfo, now: datetime) -> dict:
 
 
 async def _target(app, item: dict) -> str:
-    """Where a follow-up goes: the chat it was said in, by its title; the owner's DM is "Your DM"."""
+    """Where a follow-up or news goes: the chat by its title (a friend's DM by their name); the owner's DM is "Your DM"."""
     target = item.get("target_chat_id")
     if target is None:
         return ""
@@ -129,7 +146,10 @@ async def _target(app, item: dict) -> str:
         return "Your DM"
     if target == item["source_chat_id"]:
         return "the same chat"
-    return (await app.store.get_chat_auth_status(str(target)))["title"] or ""
+    if title := (await app.store.get_chat_auth_status(str(target)))["title"]:
+        return title
+    labels = await app.store.person_labels(target) if target > 0 else []
+    return f"{labels[0]}'s DM" if labels else ""
 
 
 async def _view(app) -> dict:
@@ -145,6 +165,7 @@ async def _view(app) -> dict:
     return {
         "pings": app.config.between_chats.pings,
         "follow_ups": app.config.between_chats.follow_ups,
+        "pass_on": app.config.between_chats.pass_on,
         "rules": rules,
         "items": [await _row(app, item, tz, now) for item in await app.store.mind_log()],
     }

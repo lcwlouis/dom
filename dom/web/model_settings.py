@@ -104,13 +104,15 @@ PINGS_PATH = PERMISSIONS_PATH + "/between-chats"
 PINGS = ("between_chats", "pings")
 FOLLOW_UPS_PATH = PINGS_PATH + "/follow-ups"
 FOLLOW_UPS = ("between_chats", "follow_ups")
+PASS_ON_PATH = PINGS_PATH + "/pass-on"
+PASS_ON = ("between_chats", "pass_on")
 MAX_JOB_SPEND_USD = 100_000.0
 MAX_JOB_ACTIVE_LIMIT = 1_000
 # Serialises the dashboard's config.toml writes, which run in a thread.
 _CONFIG_WRITE = asyncio.Lock()
 JSON_POSTS = {
     API_PATH, API_PATH + "/test", PERMISSIONS_PATH, DESKTOP_STEPS_PATH, PROFILE_INTERVAL_PATH, REPLY_CONTROLS_PATH, PINGS_PATH,
-    JOBS_LIMITS_PATH, FOLLOW_UPS_PATH,
+    JOBS_LIMITS_PATH, FOLLOW_UPS_PATH, PASS_ON_PATH,
 }
 MAX_BODY = 32 * 1024
 MAX_FALLBACKS = 5
@@ -1148,6 +1150,7 @@ class Permissions(BaseModel):
     jobs_limits: JobsLimitsView
     between_chats_pings: Literal["off", "shadow", "on"]
     between_chats_follow_ups: Literal["off", "shadow", "on"]
+    between_chats_pass_on: Literal["off", "shadow"]
 
 
 class PingsUpdate(BaseModel):
@@ -1160,6 +1163,12 @@ class FollowUpsUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     revision: str = Field(pattern=REVISION)
     follow_ups: Literal["off", "shadow", "on"]
+
+
+class PassOnUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    revision: str = Field(pattern=REVISION)
+    pass_on: Literal["off", "shadow"]
 
 
 class ProfileIntervalUpdate(BaseModel):
@@ -1277,6 +1286,7 @@ def _permissions(snapshot: Snapshot) -> Permissions:
         ),
         between_chats_pings=config.between_chats.pings,
         between_chats_follow_ups=config.between_chats.follow_ups,
+        between_chats_pass_on=config.between_chats.pass_on,
     )
 
 
@@ -1361,6 +1371,16 @@ async def update_follow_ups(request: Request) -> Permissions:
     app = owner_app(request)
     update = await _input(request, FollowUpsUpdate)
     saved = await _save_now(app, update.revision, FOLLOW_UPS, update.follow_ups)
+    return await asyncio.to_thread(_permissions, saved)
+
+
+@router.post(PASS_ON_PATH)
+async def update_pass_on(request: Request) -> Permissions:
+    """Passing news between chats: off or shadow (cross-chat initiative §5.5). Read on every use, so a save applies at
+    once."""
+    app = owner_app(request)
+    update = await _input(request, PassOnUpdate)
+    saved = await _save_now(app, update.revision, PASS_ON, update.pass_on)
     return await asyncio.to_thread(_permissions, saved)
 
 

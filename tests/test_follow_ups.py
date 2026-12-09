@@ -41,7 +41,7 @@ class Jev:
 
 
 def use(app, jev=None, mode="shadow"):
-    app.config = app.config.model_copy(update={"between_chats": BetweenChatsConfig(follow_ups=mode)})
+    app.config = app.config.model_copy(update={"between_chats": BetweenChatsConfig(follow_ups=mode, pass_on="off")})
     app.dispatch.follow_ups.jev = lambda: jev
     return jev
 
@@ -532,7 +532,7 @@ async def test_the_owner_can_stop_follow_ups_about_one_person_in_words(make_app)
     assert saved.endswith("checking back, Fran: never")
     await say(app, f"trying out for the team, {TRIP}", msg_id=5)
     assert await notice(app, candidate(5)) == [] and items(app)[0]["state"] == "dropped"
-    app.config = app.config.model_copy(update={"between_chats": Between(pings="off", follow_ups="off")})
+    app.config = app.config.model_copy(update={"between_chats": Between(pings="off", follow_ups="off", pass_on="off")})
     assert "between_chats" not in {tool.name for tool in await enabled_tools(app, "owner_dm")}
 
 

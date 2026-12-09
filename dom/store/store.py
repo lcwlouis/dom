@@ -4715,42 +4715,47 @@ class Store:
 
     async def add_follow_up(
         self, source_chat_id: int, at: datetime, item: dict[str, Any], *, drop_reason: str | None = None,
+        kind: str = "follow_up",
     ) -> int | None:
-        """Note a follow-up (dom.follow_ups), open, or dropped with `drop_reason` when it may not be followed up, so
-        the log says why. None when a follow-up already rests on this message: one message, one follow-up."""
+        """Note a follow-up (dom.follow_ups) or, `kind` news, something to pass on (dom.pass_on): open, or dropped with
+        `drop_reason` when it may not go anywhere, so the log says why. None when an item of this kind already rests
+        on this message: one message, one follow-up, one piece of news."""
+        not_kept = "not followed up" if kind == "follow_up" else "not passed on"
+
         def insert() -> int | None:
             with self._tx() as conn:
                 if conn.execute(
-                    "SELECT 1 FROM mind WHERE kind = 'follow_up' AND source_chat_id = ? AND source_msg_id = ?",
-                    (source_chat_id, item["source_msg_id"]),
+                    "SELECT 1 FROM mind WHERE kind = ? AND source_chat_id = ? AND source_msg_id = ?",
+                    (kind, source_chat_id, item["source_msg_id"]),
                 ).fetchone():
                     return None
                 return conn.execute(
                     "INSERT INTO mind (kind, source_chat_id, source_scope, source_title, source_msg_id, said_by, gist, "
                     "care, target_chat_id, due_at, state, why, drop_reason, shadow, created_at, updated_at, expires_at) "
-                    "VALUES ('follow_up', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-                    (source_chat_id, item["source_scope"], item["source_title"], item["source_msg_id"], item["said_by"],
-                     item["gist"], item["care"], item["target_chat_id"], _iso(item["due_at"]),
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                    (kind, source_chat_id, item["source_scope"], item["source_title"], item["source_msg_id"],
+                     item["said_by"], item["gist"], item["care"], item["target_chat_id"], _iso(item["due_at"]),
                      "dropped" if drop_reason else "open",
-                     item["why"] + (f"; not followed up: {drop_reason}" if drop_reason else ""), drop_reason,
+                     item["why"] + (f"; {not_kept}: {drop_reason}" if drop_reason else ""), drop_reason,
                      int(item["shadow"]), _iso(at), _iso(at), _iso(item["expires_at"])),
                 ).fetchone()[0]
 
         return await self._run(insert)
 
-    async def due_follow_ups(self, now: datetime) -> list[dict[str, Any]]:
-        """Follow-ups whose time has come (open and due, or decided and waiting for a moment), soonest first. One past
-        its expiry is dropped here, so the log says it expired."""
+    async def due_follow_ups(self, now: datetime, *, kind: str = "follow_up") -> list[dict[str, Any]]:
+        """Follow-ups (or, `kind`, news) whose time has come (open and due, or decided and waiting for a moment),
+        soonest first. One past its expiry is dropped here, so the log says it expired."""
         def select() -> list[dict[str, Any]]:
             with self._tx() as conn:
                 conn.execute(
                     "UPDATE mind SET state = 'dropped', drop_reason = 'expired', updated_at = :now, "
                     "why = substr(CASE WHEN why = '' THEN 'expired' ELSE why || '; expired' END, 1, 600) "
-                    "WHERE kind = 'follow_up' AND state IN ('open', 'acting') AND expires_at <= :now", {"now": _iso(now)},
+                    "WHERE kind = :kind AND state IN ('open', 'acting') AND expires_at <= :now",
+                    {"now": _iso(now), "kind": kind},
                 )
                 return [dict(row) for row in conn.execute(
-                    "SELECT * FROM mind WHERE kind = 'follow_up' AND (state = 'acting' OR state = 'open' AND due_at <= ?) "
-                    "ORDER BY due_at, id", (_iso(now),),
+                    "SELECT * FROM mind WHERE kind = ? AND (state = 'acting' OR state = 'open' AND due_at <= ?) "
+                    "ORDER BY due_at, id", (kind, _iso(now)),
                 )]
 
         return await self._run(select)
@@ -4758,10 +4763,10 @@ class Store:
     async def settle_follow_up(
         self, item_id: int, at: datetime, *, state: str, why: str, due_at: datetime | None = None,
         care: str | None = None, drop_reason: str | None = None, expires_at: datetime | None = None,
-        target_chat_id: int | None = None,
+        target_chat_id: int | None = None, kind: str = "follow_up",
     ) -> bool:
-        """Move an unfinished follow-up on: its state, one more step of its `why`, and, when given, its due time (once
-        acted on, when Dom did it), its care level, its expiry and the chat it goes to."""
+        """Move an unfinished follow-up (or, `kind`, news) on: its state, one more step of its `why`, and, when given,
+        its due time (once acted on, when Dom did it), its care level, its expiry and where it goes."""
         def update() -> bool:
             with self._tx() as conn:
                 return conn.execute(
@@ -4769,9 +4774,9 @@ class Store:
                     "drop_reason = COALESCE(?, drop_reason), expires_at = COALESCE(?, expires_at), "
                     "target_chat_id = COALESCE(?, target_chat_id), "
                     "why = substr(CASE WHEN why = '' THEN ? ELSE why || '; ' || ? END, 1, 600) "
-                    "WHERE id = ? AND kind = 'follow_up' AND state IN ('open', 'acting')",
+                    "WHERE id = ? AND kind = ? AND state IN ('open', 'acting')",
                     (state, _iso(at), _iso(due_at) if due_at else None, care, drop_reason,
-                     _iso(expires_at) if expires_at else None, target_chat_id, why, why, item_id),
+                     _iso(expires_at) if expires_at else None, target_chat_id, why, why, item_id, kind),
                 ).rowcount == 1
 
         return await self._run(update)
@@ -4803,15 +4808,17 @@ class Store:
 
     async def follow_ups_done(
         self, since: datetime, *, shadow: bool, chat_id: int | None = None, person: int | None = None,
-        outside: int | None = None,
+        outside: int | None = None, kind: str = "follow_up",
     ) -> int:
         """How many follow-ups Dom made (or, `shadow`, would have made) since a time: in one chat, with one person, or
-        anywhere but one chat (`outside`, the owner's DM)."""
+        anywhere but one chat (`outside`, the owner's DM). With `kind` news: how many cards he made (or would have),
+        done or still waiting for the owner."""
         def count() -> int:
             return self._conn.execute(
-                "SELECT COUNT(*) FROM mind WHERE kind = 'follow_up' AND state = 'done' AND shadow = ? AND due_at >= ? "
+                "SELECT COUNT(*) FROM mind WHERE kind = ? AND (state = 'done' OR kind = 'news' AND state = 'waiting') "
+                "AND shadow = ? AND due_at >= ? AND target_chat_id IS NOT NULL "
                 "AND (? IS NULL OR target_chat_id = ?) AND (? IS NULL OR said_by = ?) AND (? IS NULL OR target_chat_id != ?)",
-                (int(shadow), _iso(since), chat_id, chat_id, person, person, outside, outside),
+                (kind, int(shadow), _iso(since), chat_id, chat_id, person, person, outside, outside),
             ).fetchone()[0]
 
         return await self._run(count)
@@ -4847,6 +4854,28 @@ class Store:
                 "AND role IN ('user', 'assistant') ORDER BY id DESC LIMIT ?", (str(chat_id), msg_id, max(0, limit)),
             ).fetchall()
             return [_row_to_message(row) for row in reversed(rows)]
+
+        return await self._run(select)
+
+    async def speakers_around(self, chat_id: int, msg_id: int) -> dict[int, tuple[bool, bool]]:
+        """Who wrote in a chat, for the "was there" check (dom.pass_on): each person (not a bot) with whether they wrote at
+        or before one message and whether they wrote at or after it (and so saw it)."""
+        def select() -> dict[int, tuple[bool, bool]]:
+            return {int(row[0]): (bool(row[1]), bool(row[2])) for row in self._conn.execute(
+                "SELECT sender_user_id, MIN(msg_id) <= :msg, MAX(msg_id) >= :msg FROM messages WHERE chat_id = :chat "
+                "AND role = 'user' AND is_bot = 0 AND is_deleted = 0 AND msg_id > 0 AND sender_user_id IS NOT NULL "
+                "GROUP BY sender_user_id", {"chat": str(chat_id), "msg": msg_id},
+            )}
+
+        return await self._run(select)
+
+    async def delivered_here(self, chat_id: int, msg_id: int) -> bool:
+        """Whether a message of Dom's in this chat carried something from another chat (a cross-chat delivery)."""
+        def select() -> bool:
+            return self._conn.execute(
+                "SELECT 1 FROM cross_chat WHERE target_chat_id = ? AND sent_msg_id = ? AND status = 'sent'",
+                (chat_id, msg_id),
+            ).fetchone() is not None
 
         return await self._run(select)
 

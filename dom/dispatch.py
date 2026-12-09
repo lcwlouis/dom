@@ -33,6 +33,7 @@ from dom.actions import MAX_BUBBLES, SEEN, Actions, Bubble, SendFile, asks_for_m
 from dom.active_context.service import PacTurn
 from dom.attention import FACT_INSTRUCTION, Attention, Tier, filter_fact
 from dom.follow_ups import FollowUps
+from dom.pass_on import PassOn
 from dom.mind import Mind, ping_lessons
 from dom.cross_chat import CrossChat
 from dom.agent import NoFinalAnswer, TurnRepairState, execute_tool_call, malformed_shape, parse_actions, run_turn, tool_invocation
@@ -251,6 +252,7 @@ class Dispatcher:
         self.mind = Mind(app.store)
         self.cross_chat = CrossChat(self)
         self.follow_ups = FollowUps(self)
+        self.pass_on = PassOn(self)
         self.sleep, self.now = sleep, now
         self.usage = Usage(app.store, now)
         self.native = NativeMedia(self)
@@ -981,6 +983,10 @@ class Dispatcher:
             await self.follow_ups.tick(self.now())
         except Exception:
             log.exception("could not look at due follow-ups")
+        try:
+            await self.pass_on.tick(self.now())
+        except Exception:
+            log.exception("could not look at news to pass on")
         await self.openers.maybe(self.now())
         await self.app.assistant.tick(self.now())
         if self._closing:

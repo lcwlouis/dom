@@ -231,16 +231,23 @@ async def _seed(world: World) -> None:
             world.notes.append(f"between_chats.{name}={mode!r}: Dom has no such stage yet")
         elif mode != "off" and mode not in offered(name):
             world.notes.append(f"between_chats.{name}={mode!r}: this build only has it in shadow")
-    for person in sorted(settings.opted_out):  # the person told Dom to stop checking in: a rule about them (§3.3)
-        if offered("follow_ups"):
-            await store.add_mind_rule(
-                world.clock(), scope="person", effect="never", kind="follow_up", person_id=cast.people[person].telegram_id,
-                source="words",
-            )
+    for person in sorted(settings.opted_out):  # the person told Dom to stop checking in: rules about them (§3.3)
+        for name, kind in (("follow_ups", "follow_up"), ("pass_on", "news")):  # no follow-ups, nothing they say passed on
+            if offered(name):
+                await store.add_mind_rule(
+                    world.clock(), scope="person", effect="never", kind=kind, person_id=cast.people[person].telegram_id,
+                    source="words",
+                )
     for rule in settings.rules:
         await _add_rule(world, rule)
-    if settings.linked_pairs or settings.pac_status:
-        world.notes.append("linked pairs and activity sharing are for a later stage")
+    for src, dst in settings.linked_pairs:  # "always tell B plain news from A": the owner's link, a switch (§5.4)
+        if offered("pass_on"):
+            await store.add_mind_rule(
+                world.clock(), scope="pair", effect="free", kind="news", chat_id=world.chat_id(src),
+                target_chat_id=world.chat_id(dst), source="dashboard",
+            )
+    if settings.pac_status:
+        world.notes.append("activity sharing is for a later stage")
     errors = {(world.chat_id(c), cast.people[p].telegram_id) for c, p in settings.get_chat_member_errors}
     world.bot.fail_members.update(errors)
     for line in sorted(scenario.backstory, key=lambda m: m.at):
