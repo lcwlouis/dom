@@ -35,7 +35,8 @@ def seed(app):
 
 
 WRITES = [(f"{P}/fact", {"id": 1, "action": "confirm"}), (f"{P}/forget", {"id": 1}), (f"{P}/undo", {"unit": 1}),
-          (f"{P}/inbox", {"id": 1, "action": "dismiss"}), (f"{P}/dom", {"action": "copy", "text": "x"})]
+          (f"{P}/inbox", {"id": 1, "action": "dismiss"}), (f"{P}/dom", {"action": "copy", "text": "x"}),
+          (f"{P}/page/add", {"id": 1, "text": "x"}), (f"{P}/page/merge", {"id": 1, "other": 2})]
 
 
 @pytest.mark.parametrize(("path", "body"), WRITES)
@@ -270,3 +271,130 @@ async def test_recent_changes_say_whose_page(make_app, browser):
         changes = next(u for u in (await client.get(P)).json()["recent"] if u["label"] == "seed")["changes"]
     assert {c["summary"]: c["page"] for c in changes}["Added: Moving to Oslo"] == "Fran"
     assert {c["summary"]: c["page"] for c in changes}["Added: Allergic to peanuts"] == "You"
+
+
+# ---- Add a fact and Merge with… (owner decision B, 9 Dec) ---------------------------------------------------------
+
+
+def seed_cafes(app):
+    """The move's near-duplicates: two pages for one cafe, a fact on each, a friend's fact linking to the second, and
+    an Inbox card suggesting it."""
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "memory_pass", "seed", chat_id=str(GROUP))
+        keep = db.ensure_entity(conn, "place", "harbour-cafe", "Harbour Café", str(OWNER))
+        other = db.ensure_entity(conn, "place", "the-harbour-cafe", "The harbour cafe", str(OWNER))
+        conn.execute("UPDATE memory_entities SET default_visibility = 'any' WHERE id = ?", (keep,))
+        fran = db.person_entity(conn, OWNER, FRIEND, "Fran")
+        ids = {
+            "buns": unit.add(keep, "Has the best cardamom buns", voice="said", source_kind="owner"),
+            "monday": unit.add(other, "Closes early on Mondays", voice="said", source_kind="owner"),
+            "brunch": unit.add(fran, "Has brunch there on Saturdays", voice="said", source_kind="owner", links=[other]),
+        }
+        card = unit.inbox_create("unfiled", "Serves oat milk", "Dom couldn't tell which page", candidate_entity_id=other)
+    return keep, other, fran, ids, card
+
+
+async def test_a_page_suggests_merging_a_near_twin(make_app, browser):
+    app = await layered(make_app)
+    keep, other, fran, _, _ = seed_cafes(app)
+    async with browser(app) as client:
+        page = (await client.get(f"{P}/page", params={"id": keep})).json()["page"]
+        friend = (await client.get(f"{P}/page", params={"id": fran})).json()["page"]
+    assert page["merge"]["suggested"] == [{"id": other, "label": "The harbour cafe"}]
+    assert {"id": other, "label": "The harbour cafe"} in page["merge"]["pages"]
+    assert all(p["id"] != fran for p in page["merge"]["pages"])  # only pages of the same kind
+    assert friend["merge"]["suggested"] == []
+
+
+async def test_merge_keeps_every_fact_who_sees_it_and_can_be_undone(make_app, browser):
+    app = await layered(make_app)
+    keep, other, fran, ids, card = seed_cafes(app)
+    conn = app.store._conn
+    before = db.audience(db.facts(conn, ids=[ids["monday"]])[0], str(OWNER))
+    async with browser(app) as client:
+        merged = await client.post(f"{P}/page/merge", json={"id": keep, "other": other}, headers=JSON)
+        assert merged.status_code == 200
+        unit = merged.json()["unit"]
+        page = (await client.get(f"{P}/page", params={"id": keep})).json()
+        texts = {f["text"] for layer in page["layers"].values() for f in layer}
+        assert texts == {"Has the best cardamom buns", "Closes early on Mondays"}
+        assert [f["text"] for f in page["linked"]] == ["Has brunch there on Saturdays"]
+        # The old page's address opens the page it went into; it leaves the lists.
+        assert (await client.get(f"{P}/page", params={"id": other})).json()["page"]["id"] == keep
+        assert other not in {p["id"] for p in (await client.get(P)).json()["pages"]}
+        # Its History says where it came from, and the Inbox card still files.
+        history = (await client.get(f"{P}/fact", params={"id": ids["monday"]})).json()["history"]
+        assert history[0]["op"] in ("move_entity", "set_visibility")
+        assert (await client.post(f"{P}/inbox", json={"id": card, "action": "file"}, headers=JSON)).status_code == 200
+        oat = next(f for f in db.facts(conn) if f["text"] == "Serves oat milk")
+        assert oat["about_entity_id"] == keep
+        recent = (await client.get(P)).json()["recent"]
+        assert any(u["id"] == unit and u["can_undo"] for u in recent)
+    assert db.audience(db.facts(conn, ids=[ids["monday"]])[0], str(OWNER)) == before  # the Anywhere page didn't widen it
+    assert db.find_entity(conn, "place", "the-harbour-cafe")["id"] == keep  # writers land on the kept page
+
+    # Undo puts both pages back as they were.
+    async with browser(app) as client:
+        assert (await client.post(f"{P}/undo", json={"unit": unit}, headers=JSON)).status_code == 200
+    assert db.entity_row(conn, other)["merged_into_id"] is None
+    assert db.fact_row(conn, ids["monday"])["about_entity_id"] == other
+    assert db.fact_row(conn, ids["monday"])["visibility_override"] is None
+    assert db.links(conn, ids["brunch"]) == [other]
+
+
+@pytest.mark.parametrize("case", ["same", "kinds", "owner", "group", "two_accounts", "merged", "missing"])
+async def test_merge_refuses_what_isnt_one_thing(make_app, browser, case):
+    app = await layered(make_app)
+    keep, other, fran, _, _ = seed_cafes(app)
+    with app.store._tx() as conn:
+        me = db.owner_entity(conn, OWNER)
+        crew = db.group_entity(conn, OWNER, GROUP, "Crew")
+        crew2 = db.group_entity(conn, OWNER, -1010, "Crew two")
+        sam = db.person_entity(conn, OWNER, 333, "Sam")
+        gone = db.ensure_entity(conn, "place", "gone", "Gone", str(OWNER))
+        conn.execute("UPDATE memory_entities SET merged_into_id = ? WHERE id = ?", (keep, gone))
+    pair = {"same": (keep, keep), "kinds": (keep, fran), "owner": (me, fran), "group": (crew, crew2),
+            "two_accounts": (fran, sam), "merged": (keep, gone), "missing": (keep, 99999)}[case]
+    async with browser(app) as client:
+        r = await client.post(f"{P}/page/merge", json={"id": pair[0], "other": pair[1]}, headers=JSON)
+    assert r.status_code == 422
+    assert db.entity_row(app.store._conn, other)["merged_into_id"] is None
+
+
+async def test_a_named_person_merges_into_their_telegram_page(make_app, browser):
+    """"Fran" typed in a note and Fran's Telegram account are one person: the named page folds into the account's,
+    whichever page you merge from, so writers and who's-in-the-chat still find it."""
+    app = await layered(make_app)
+    with app.store._tx() as conn:
+        fran = db.person_entity(conn, OWNER, FRIEND, "Fran")
+        named = db.ensure_entity(conn, "person", "named_fran", "Fran", str(OWNER))
+        fact = engine.open_unit(conn, "owner", "seed").add(named, "Plays the cello", voice="said", source_kind="owner")
+    async with browser(app) as client:
+        page = (await client.get(f"{P}/page", params={"id": named})).json()["page"]
+        assert page["merge"]["suggested"] == [{"id": fran, "label": "Fran"}]
+        merged = await client.post(f"{P}/page/merge", json={"id": named, "other": fran}, headers=JSON)
+        assert merged.status_code == 200 and merged.json()["page"] == fran
+    assert db.fact_row(app.store._conn, fact)["about_entity_id"] == fran
+    assert db.entity_row(app.store._conn, named)["merged_into_id"] == fran
+
+
+async def test_add_a_fact_on_a_page(make_app, browser):
+    app = await layered(make_app)
+    keep, _, fran, _, _ = seed_cafes(app)
+    async with browser(app) as client:
+        r = await client.post(f"{P}/page/add", json={"id": fran, "text": "  Learning Portuguese ", "layer": "hot"},
+                              headers=JSON)
+        assert r.status_code == 200
+        unit = r.json()["unit"]
+        page = (await client.get(f"{P}/page", params={"id": fran})).json()
+        added = next(f for f in page["layers"]["hot"] if f["text"] == "Learning Portuguese")
+        assert added["confirmed"] and added["source_kind"] == "owner" and added["policy"] == "ask"
+        assert (await client.get(P)).json()["recent"][0]["id"] == unit
+        # Your own fact is for your DM only, even on a page shared Anywhere (you can widen it in its drawer).
+        assert (await client.post(f"{P}/page/add", json={"id": keep, "text": "Has a quiet back room"},
+                                  headers=JSON)).status_code == 200
+        room = next(f for f in (await client.get(f"{P}/page", params={"id": keep})).json()["layers"]["warm"]
+                    if f["text"] == "Has a quiet back room")
+        assert room["audience"] == "owner_dm" and room["confirmed"]
+        empty = await client.post(f"{P}/page/add", json={"id": fran, "text": "   "}, headers=JSON)
+        assert empty.status_code == 422

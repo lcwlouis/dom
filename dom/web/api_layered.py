@@ -23,13 +23,17 @@ from dom.web.shared import owner_app
 router = APIRouter()
 PREFIX = "/api/memory/layered"
 GUARDED_GETS = {PREFIX, f"{PREFIX}/page", f"{PREFIX}/fact", f"{PREFIX}/inbox", f"{PREFIX}/dom"}
-JSON_POSTS = {f"{PREFIX}/fact", f"{PREFIX}/page", f"{PREFIX}/forget", f"{PREFIX}/undo", f"{PREFIX}/keep",
-              f"{PREFIX}/inbox", f"{PREFIX}/dom"}
+JSON_POSTS = {f"{PREFIX}/fact", f"{PREFIX}/page", f"{PREFIX}/page/add", f"{PREFIX}/page/merge", f"{PREFIX}/forget",
+              f"{PREFIX}/undo", f"{PREFIX}/keep", f"{PREFIX}/inbox", f"{PREFIX}/dom"}
 REFUSALS = {
     "looks_secret": "That looks like a password or key, so it can't be shared wider.",
     "widen_needs_owner": "Only you can let more chats see this.",
     "no_such_fact": "That fact is gone.", "no_such_page": "That page is gone.", "not_open": "That card is settled.",
     "nothing_to_file": "There's nothing to file on this card.",
+    "bad_text": "Write the fact in a line or two (up to 1,000 characters).",
+    "same_page": "That's this page.", "different_kinds": "Only pages of the same kind can be merged.",
+    "not_mergeable": "You and your groups each have one page; they can't be merged.",
+    "two_accounts": "These are two different Telegram accounts, so two people.",
 }
 
 
@@ -46,6 +50,17 @@ class FactAction(Strict):
 class PageDefault(Strict):
     id: int
     default_visibility: Literal["owner_dm", "source_chat", "this_group", "any"]
+
+
+class PageAdd(Strict):
+    id: int
+    text: str = Field(max_length=2000)
+    layer: Literal["hot", "warm"] = "warm"
+
+
+class PageMerge(Strict):
+    id: int  # the page that stays
+    other: int  # the page merged into it
 
 
 class Forget(Strict):
@@ -133,6 +148,24 @@ async def set_page(request: Request) -> dict:
                        write=True)
     await owner.record_event(app, "Changed who can see a memory page in the dashboard")
     return {"unit": unit}
+
+
+@router.post(PREFIX + "/page/add")
+async def add_fact(request: Request) -> dict:
+    app = await _ready(request)
+    body = await _input(request, PageAdd, 4096)
+    unit = await _call(app, dashboard.add_fact, _owner(app), body.id, body.text, body.layer, app.config, write=True)
+    await owner.record_event(app, "Added a memory fact in the dashboard")
+    return {"unit": unit, "message": "Added."}
+
+
+@router.post(PREFIX + "/page/merge")
+async def merge_pages(request: Request) -> dict:
+    app = await _ready(request)
+    body = await _input(request, PageMerge, 1024)
+    unit, kept = await _call(app, dashboard.merge_pages, _owner(app), body.id, body.other, write=True)
+    await owner.record_event(app, "Merged two memory pages in the dashboard")
+    return {"unit": unit, "page": kept, "message": "Merged."}
 
 
 @router.post(PREFIX + "/forget")

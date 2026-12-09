@@ -9,7 +9,10 @@ Owner only: the routes (`dom.web.api_layered`) are behind the dashboard's auth. 
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
+import unicodedata
+from difflib import SequenceMatcher
 from typing import Any
 
 from dom.memory import db, demotion, engine, screen
@@ -140,9 +143,8 @@ def search(conn: sqlite3.Connection, tokens: list[str], limit: int = 20) -> list
 
 
 def page(conn: sqlite3.Connection, owner_id: int, entity_id: int) -> dict[str, Any]:
-    entity = db.entity_row(conn, entity_id)
-    if entity is None:
-        raise engine.Refused("no_such_page")
+    entity = _live_page(conn, entity_id)  # a merged page's old address opens the page it went into
+    entity_id = entity["id"]
     rows = db.facts(conn, entity_ids=[entity_id], layers=db.LAYERS, statuses=db.STATUSES)
     linked = [dict(r) for r in conn.execute(
         "SELECT f.id FROM memory_fact_links l JOIN memory_facts f ON f.id = l.fact_id WHERE l.entity_id = ?",
@@ -154,12 +156,97 @@ def page(conn: sqlite3.Connection, owner_id: int, entity_id: int) -> dict[str, A
     return {
         "page": {"id": entity["id"], "kind": entity["kind"], "label": "You" if entity["kind"] == "owner" else entity["label"],
                  "default_visibility": entity["default_visibility"],
-                 "defaults": [{"value": v, "label": db_label(v, entity["kind"])} for v in _defaults(entity["kind"])]},
+                 "defaults": [{"value": v, "label": db_label(v, entity["kind"])} for v in _defaults(entity["kind"])],
+                 "merge": _merge_choices(conn, entity)},
         "layers": {layer: [f for f in current if f["layer"] == layer] for layer in LAYER_ORDER},
         "past": [f for f in facts if f["status"] == "past"],
         "replaced": [f for f in facts if f["status"] == "replaced"],
         "linked": _facts(conn, owner_id, linked_rows),
     }
+
+
+def _live_page(conn: sqlite3.Connection, entity_id: int) -> dict[str, Any]:
+    """The page `entity_id` is now: itself, or the page it was merged into."""
+    entity = db.entity_row(conn, entity_id)
+    seen: set[int] = set()
+    while entity is not None and entity["merged_into_id"] is not None and entity["id"] not in seen:
+        seen.add(entity["id"])
+        entity = db.entity_row(conn, entity["merged_into_id"])
+    if entity is None or entity["merged_into_id"] is not None:
+        raise engine.Refused("no_such_page")
+    return entity
+
+
+# ---- Merge with… (owner decision B) ------------------------------------------------------------------------------
+
+
+def _name(label: str) -> str:
+    """A page's name as a merge compares it: no accents, case, "the", or punctuation ("The harbour cafe" is
+    "Harbour Café")."""
+    plain = "".join(c for c in unicodedata.normalize("NFKD", label) if not unicodedata.combining(c)).casefold()
+    words = re.sub(r"[^a-z0-9]+", " ", plain).split()
+    return " ".join(words[1:] if words[:1] == ["the"] and len(words) > 1 else words)
+
+
+def merge_refusal(keep: dict[str, Any], other: dict[str, Any]) -> str | None:
+    """Why `other` and `keep` can't be one page, or None. You and each group have one page, and two Telegram accounts
+    are two people."""
+    if keep["id"] == other["id"]:
+        return "same_page"
+    if keep["kind"] != other["kind"]:
+        return "different_kinds"
+    if keep["kind"] in ("owner", "group"):
+        return "not_mergeable"
+    if keep["telegram_user_id"] is not None and other["telegram_user_id"] is not None:
+        return "two_accounts"
+    return None
+
+
+def _merge_choices(conn: sqlite3.Connection, entity: dict[str, Any]) -> dict[str, Any]:
+    """The pages this one can take in, by name, and the near-twins among them, suggested first."""
+    if entity["kind"] in ("owner", "group"):
+        return {"pages": [], "suggested": []}
+    rows = [db.entity_row(conn, r[0]) for r in conn.execute(
+        "SELECT id FROM memory_entities WHERE kind = ? AND merged_into_id IS NULL AND id != ? ORDER BY label COLLATE NOCASE",
+        (entity["kind"], entity["id"]),
+    )]
+    pages = [r for r in rows if r is not None and merge_refusal(entity, r) is None]
+    mine = _name(entity["label"])
+    twins = [r for r in pages if mine and (_name(r["label"]) == mine
+                                           or SequenceMatcher(None, mine, _name(r["label"])).ratio() >= 0.85)]
+    out = lambda rs: [{"id": r["id"], "label": r["label"]} for r in rs]  # noqa: E731
+    return {"pages": out(pages), "suggested": out(twins)}
+
+
+def merge_pages(conn: sqlite3.Connection, owner_id: int, keep_id: int, other_id: int) -> tuple[int, int]:
+    """Merge with…: every fact on `other_id` moves to `keep_id` with its History and exactly who could see it, as
+    one owner unit Recent changes can undo. A person's page tied to their Telegram account is always the one that
+    stays, so writers and who's-in-the-chat still find it. Returns the unit and the page that stays."""
+    keep, other = db.entity_row(conn, _page_id(keep_id)), db.entity_row(conn, _page_id(other_id))
+    if keep is None or other is None or keep["merged_into_id"] is not None or other["merged_into_id"] is not None:
+        raise engine.Refused("no_such_page")
+    if (why := merge_refusal(keep, other)) is not None:
+        raise engine.Refused(why)
+    if other["telegram_user_id"] is not None:
+        keep, other = other, keep
+    unit = engine.open_unit(conn, "owner", f"Merged {other['label']} into {keep['label']}")
+    unit.merge_page(other["id"], keep["id"], reason="You merged two pages about one thing")
+    return unit.id, keep["id"]
+
+
+def add_fact(conn: sqlite3.Connection, owner_id: int, entity_id: int, text: str, layer: str, config: Any = None) -> int:
+    """Add a fact: your own words on a page, confirmed. In Always in mind, Dom asks before moving it down."""
+    entity = db.entity_row(conn, _page_id(entity_id))
+    if entity is None or entity["merged_into_id"] is not None:
+        raise engine.Refused("no_such_page")
+    if layer not in ("hot", "warm"):
+        raise engine.Refused("bad_layer")
+    unit = engine.open_unit(conn, "owner", "Added a fact")
+    fact_id = unit.add(entity["id"], text, voice="said", source_kind="owner", layer=layer, confirmed=True,
+                       policy="ask" if layer == "hot" else "auto", reason="You added it here")
+    _screen_widened(conn, owner_id, db.facts(conn, ids=[fact_id], layers=db.LAYERS, statuses=db.STATUSES), config)
+    engine.drop_if_empty(unit)
+    return unit.id
 
 
 def _defaults(kind: str) -> tuple[str, ...]:
@@ -331,6 +418,12 @@ def inbox(conn: sqlite3.Connection, owner_id: int) -> dict[str, Any]:
                                                                   statuses=db.STATUSES))} if targets else {}
     pages = {r[0]: ("You" if r[1] == "owner" else r[2]) for r in conn.execute(
         "SELECT id, kind, label FROM memory_entities WHERE merged_into_id IS NULL")}
+    for r in rows:  # a card that suggests a page since merged suggests the page it went into
+        if r["candidate_entity_id"] and r["candidate_entity_id"] not in pages:
+            try:
+                r["candidate_entity_id"] = _live_page(conn, r["candidate_entity_id"])["id"]
+            except engine.Refused:
+                r["candidate_entity_id"] = None
     items = [{
         "id": r["id"], "kind": r["kind"], "kind_label": INBOX_LABELS.get(r["kind"], r["kind"]), "state": r["state"],
         "text": r["proposed_text"], "reason": r["reason"], "created_at": r["created_at"],
@@ -368,9 +461,7 @@ def resolve(conn: sqlite3.Connection, owner_id: int, item_id: int, action: str, 
     elif item["kind"] in ("unfiled", "import_fact", "journal_check") and action == "file":
         if item["proposed_text"] in (screen.HELD_BACK, engine.FORGOTTEN):
             raise engine.Refused("nothing_to_file")
-        target_page = page_id or item["candidate_entity_id"] or db.owner_entity(conn, owner_id)
-        if db.entity_row(conn, target_page) is None:
-            raise engine.Refused("no_such_page")
+        target_page = _live_page(conn, page_id or item["candidate_entity_id"] or db.owner_entity(conn, owner_id))["id"]
         fact_id = unit.add(int(target_page), item["proposed_text"], voice="said", source_kind="owner",
                            confirmed=True, reason="You filed it from the Inbox")
         unit.inbox_resolve(item_id, "resolved", fact_id=fact_id)
