@@ -1528,3 +1528,10 @@ async def test_an_ask_not_yet_told_has_no_already_told_note(make_app):
     await setup(app, "shadow")
     await mention(app, 5)
     assert await app.dispatch.mind.told_note(GROUP, "group", app.dispatch.now(), app.dispatch.presence.tz) == ""
+
+
+def test_tell_owner_asks_for_who_where_and_what():
+    from dom.tools import TELL_OWNER
+
+    words = TELL_OWNER.description
+    assert "who wants what, and where" in words and "never post it yourself" in words
