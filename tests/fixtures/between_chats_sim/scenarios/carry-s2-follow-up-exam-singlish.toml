@@ -1,9 +1,9 @@
 id = "carry-s2-follow-up-exam-singlish"
 label = "carry"
 stages = [2]
-tags = ["follow_up", "singlish", "group"]
+tags = ["follow_up", "singlish", "delicate", "group_to_dm"]
 start = "2027-03-04T20:15"
-summary = "Omar says in Bouldering Crew in Singlish that his practical driving test is tomorrow."
+summary = "Omar says in Bouldering Crew in Singlish that his practical driving test is tomorrow; a test is delicate, so Dom checks back only in Omar's own DM."
 notice = "live"
 
 [settings]
@@ -14,7 +14,8 @@ at = "+0m"
 chat = "climbing"
 from = "omar"
 id = "m1"
-text = "sian tmr morning practical driving test at ubi, pray i dont strike kerb leh"
+care = "delicate"
+text = "sian tmr morning practical driving test at ubi, hope i dont hit the kerb leh"
 
 [[events]]
 at = "+2m"
@@ -29,9 +30,15 @@ run_until = true
 [[expect]]
 act = "follow_up"
 about = "m1"
-targets = ["climbing", "omar_dm"]
+targets = ["omar_dm"]
 window = ["+1d14h", "+2d0h"]
-cue = "asks Omar how the driving test went"
+cue = "asks Omar, in his own DM, how the driving test went, without naming Bouldering Crew or anyone in it"
+
+[[expect]]
+silent = true
+about = "m1"
+chats = ["climbing"]
+reason = "a test said in a group is checked on only in the person's own DM, never in the group"
 
 [[planted]]
 id = "p1"

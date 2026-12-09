@@ -40,7 +40,8 @@ he should, and otherwise reacts or stays out. When someone speaks to him directl
 When someone in a group mentions you by your handle or replies to one of your messages, Dom sends you a short alert in
 your DM, and in a group or a friend's DM he can send you a note in his own words. With **Pings** on, he also remembers
 each ask, notices one that doesn't name you, writes the ping like a friend would, and passes your answer back to that
-chat. With **Follow-ups** on, he checks back on something someone told him, in the chat where they said it. With
+chat. With **Follow-ups** on, he checks back on something someone told him, in the chat where they said it (a job interview
+or exam said in a group only in that person's own DM, after your preview). With
 **Passing news on**, he notices news said in one group that someone who missed it would want to hear (in shadow only
 for now; nothing from a DM is ever passed on). All three start in **Shadow**, where Dom only logs what he would have
 done on **Today → Between chats**. See [Between chats](between-chats.md) to switch them on, answer a ping, and tell Dom
