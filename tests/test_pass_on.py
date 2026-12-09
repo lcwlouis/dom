@@ -845,3 +845,77 @@ async def test_a_switched_off_chat_keeps_no_gist_of_what_was_dropped(make_app):
     await notice(app, {"msg": 5, "gist": NEWS})
     await tick(app)
     assert NEWS not in items(app)[0]["gist"]
+
+
+async def test_the_draft_turn_is_not_told_the_group_it_was_heard_in(make_app):
+    app = make_app(contents=[TOLD])
+    await carded(app)
+    request = json.dumps(app.script.requests[-1])
+    assert "The Group" not in request  # the card shows it to the owner; the draft never needs it
+
+
+@pytest.mark.parametrize("draft", ["heads up, the group moved quiz to friday", "THE GROUP says quiz is friday now"])
+async def test_a_draft_naming_the_group_it_was_heard_in_gets_no_card(make_app, draft):
+    app = make_app(contents=[json.dumps({"bubbles": [draft]})])
+    await setup(app, Jev(), mode="on")
+    await noted(app)
+    await tick(app)
+    assert await app.proposals.pending() == []
+    [item] = items(app)
+    assert item["state"] == "dropped" and "names the group" in item["drop_reason"]
+
+
+async def test_a_one_letter_group_name_does_not_stop_every_draft(make_app):
+    app = make_app(contents=[TOLD])
+    await setup(app, Jev(), mode="on")
+    await approve_chat(app, GROUP, "Q")
+    await noted(app)
+    await tick(app)
+    assert len(await app.proposals.pending()) == 1
+
+
+async def test_the_owners_words_saved_while_dom_drafts_it_mean_it_never_goes(make_app, monkeypatch):
+    from test_cross_chat import process_ready
+
+    app = make_app(contents=[TOLD])
+    await setup(app, Jev(), mode="on")
+    await noted(app)
+    compose = app.dispatch._compose_turn
+
+    async def drafting(*args, **kwargs):
+        app.dispatch.now.advance(seconds=5)
+        await app.store.add_mind_rule(
+            app.dispatch.now(), scope="chat", chat_id=GROUP, kind="news", effect="never", description="quiz stuff",
+        )
+        app.dispatch.now.advance(seconds=5)
+        return await compose(*args, **kwargs)
+
+    monkeypatch.setattr(app.dispatch, "_compose_turn", drafting)
+    await tick(app)
+    for card in await app.proposals.pending():
+        await app.proposals.decide(card["id"], True)
+    await process_ready(app)
+    assert app.bot.of("send", PAL) == []
+    [item] = items(app)
+    assert item["state"] == "dropped" and "the owner's words" in item["drop_reason"]
+
+
+async def test_a_card_counts_the_owners_words_from_before_its_draft(make_app):
+    """The send's look at the owner's words starts from before the draft, not from when the card was filed."""
+    app = make_app(contents=[TOLD])
+    await setup(app, Jev(), mode="on")
+    await noted(app)
+    compose = app.dispatch._compose_turn
+    started = []
+
+    async def drafting(*args, **kwargs):
+        started.append(app.dispatch.now())
+        app.dispatch.now.advance(seconds=30)
+        return await compose(*args, **kwargs)
+
+    app.dispatch._compose_turn = drafting
+    await tick(app)
+    [item] = items(app)
+    assert item["state"] == "waiting"
+    from datetime import datetime
+    assert datetime.fromisoformat(item["updated_at"]) <= started[0]

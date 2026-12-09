@@ -696,9 +696,12 @@ beyond the models listed above.
   no card is filed: the Between chats page shows "would have asked you on a
   card to tell <chat>", at most two a day, and why. With passing on on, Dom
   writes it himself in a turn that has no tools, sees the gist (as data),
-  where he heard it and the chat it is for, and nothing else from other chats;
-  people are named there by their Telegram names, never a name you set for
-  them. It goes through the same leak check as a reply, and a draft whose
+  who said it and the chat it is for, and nothing else from other chats, not
+  even the name of the group he heard it in; a draft that names that group
+  anyway gets no card. People are named there by their Telegram names, never a
+  name you set for them. Your words are checked again once the draft is
+  written, so a "don't pass that on" said while he wrote it still stops it. It
+  goes through the same leak check as a reply, and a draft whose
   check could not run is held, never waved through; the card shows the leak
   score, or that the check could not run. Then it goes onto a card for you
   that says where he heard it and from whom, at most two cards a day
