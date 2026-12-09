@@ -143,6 +143,11 @@ def _confident(value: float | None, threshold: float = 0.70) -> bool:
 
 def persona_card(home: Home) -> str:
     _, body = home.scoped(allow_private=False).soul()
+    return card_from_soul(body)
+
+
+def card_from_soul(body: str) -> str:
+    """The persona card Jev sees: the public SOUL.md's first section, at most 600 characters."""
     first = re.search(r"^##\s", body, re.MULTILINE)
     if first:
         following = re.search(r"^#{1,2}\s", body[first.end():], re.MULTILINE)
@@ -151,8 +156,11 @@ def persona_card(home: Home) -> str:
     return body.strip()[:600]
 
 
-def chat_state(card: str, window_xml: str) -> str:
-    return f"Dom's persona:\n{card}\n\nRecent messages:\n{window_xml}"
+def chat_state(card: str, window_xml: str, room_state: str = "") -> str:
+    """Jev's state: the persona card, the recent messages and, in a group, one line on how much of the talking Dom does
+    and how lively the room is (room style §4.2)."""
+    state = f"Dom's persona:\n{card}\n\nRecent messages:\n{window_xml}"
+    return f"{state}\n\nThis group: {room_state}" if room_state else state
 
 
 async def triage_online(
@@ -165,6 +173,7 @@ async def triage_online(
     min_confidence: float = DEFAULT_ACTION_CONFIDENCE,
     owner: str | None = None,
     lessons: Sequence[str] = (),
+    room_state: str = "",
 ) -> Triage:
     """`skills` are (name, description) of the approved skills. When there are any, the same call also picks the one
     that fits, or none: no extra Jev call, and the choice is only ever a name from that list. With `owner` (his names,
@@ -200,7 +209,7 @@ async def triage_online(
         }
     if owner:
         questions["for_owner"] = for_owner_question(owner, lessons)
-    answers = await jev.decide(chat_state(card, window_xml), questions)
+    answers = await jev.decide(chat_state(card, window_xml, room_state), questions)
     for_owner, for_owner_confidence = _for_owner(answers)
     skill_answer = answers.get("skill") or {}
     skill = skill_answer.get("choice")
