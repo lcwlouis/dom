@@ -77,16 +77,21 @@ def test_a_follow_up_over_his_share_needs_the_over_share_confidence():
 
 
 class ThinkJev:
-    """Picks now_then_more for the first message only, and answers the group follow-up gate with `gate`."""
+    """Picks now_then_more for the first message only, and answers the group follow-up gate with `gate`. The leak check
+    scores the follow-up `leak` (None: no usable answer) and anything else 0."""
 
-    def __init__(self, gate=None):
+    def __init__(self, gate=None, leak=0):
         self.gate = gate
+        self.leak = leak
         self.gates = 0
 
     async def decide(self, state, questions):
         if "follow_up" in questions:
             self.gates += 1
             return {"follow_up": self.gate}
+        if "leak" in questions:
+            score = self.leak if MORE in state else 0
+            return {"leak": None if score is None else {"type": "score", "score": score}}
         if "action" not in questions:
             return dict.fromkeys(questions)
         choice = "light" if "wait, also" in state else "now_then_more"
@@ -103,17 +108,27 @@ def _reply(text):
     return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": content}}]})
 
 
-async def _run(make_app, *, chat="owner", second=MORE, gate=None, think=True, hold=None, before=None, topic=None):
-    """One message, answered with QUICK; the think-more call answers `second` (None: nothing to add)."""
+PROSE = object()  # the think-more call answers with no usable final answer
+
+
+async def _run(
+    make_app, *, chat="owner", second=MORE, gate=None, think=True, hold=None, before=None, topic=None, text="hello",
+    leak=0,
+):
+    """One message, answered with QUICK; the think-more call answers `second` (None: nothing to add, PROSE: no usable
+    answer, a callable: called with the request, to answer or raise)."""
     from dom.dispatch import Dispatcher
     from dom.llm import ChatClient
     from dom.presence import Presence, parse_habits
     from dom.telegram.handlers import handle_message
-    from tghelpers import GROUP, OWNER, Clock, FixedRandom, drain_dispatch, no_sleep, tg
+    from tghelpers import FRIEND, GROUP, OWNER, Clock, FixedRandom, drain_dispatch, no_sleep, tg
 
-    chat_id = GROUP if chat == "group" else OWNER
+    chat_id = {"group": GROUP, "friend": FRIEND, "owner": OWNER}[chat]
+    sender = {"sender": OWNER} if chat == "owner" else {}
     app = make_app()
-    app.config = app.config.model_copy(update={"dispatch": app.config.dispatch.model_copy(update={"think_more": think})})
+    app.config = app.config.model_copy(update={
+        "dispatch": app.config.dispatch.model_copy(update={"think_more": think}), "leak_check": True,
+    })
     endpoint = app.client.endpoint.model_copy(update={"reasoning_effort": "auto"})
     requests = []
 
@@ -123,6 +138,11 @@ async def _run(make_app, *, chat="owner", second=MORE, gate=None, think=True, ho
         if think_more.MORE_NOTE in json.dumps(body["messages"]):
             if hold is not None:
                 await hold()
+            if second is PROSE:
+                return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "prose"}}]})
+            if callable(second):
+                answer = second(request)
+                return await answer if asyncio.iscoroutine(answer) else answer
             return _reply(second)
         return _reply(QUICK)
 
@@ -130,7 +150,7 @@ async def _run(make_app, *, chat="owner", second=MORE, gate=None, think=True, ho
     await model_lists.remember_probe(app.store, "https://llm.test/v1", "m", ("none", "low", "high"))
     clock = Clock()
     presence = Presence(app.store, app.dispatch.presence.tz, FixedRandom(), clock)
-    jev = ThinkJev(gate)
+    jev = ThinkJev(gate, leak)
     app.dispatch = Dispatcher(app, presence, jev, no_sleep, clock)
     await app.store.set_chat_auth_status(chat_id, "approved")
     await app.dispatch.presence.go_online(chat_id, parse_habits(""))
@@ -140,12 +160,12 @@ async def _run(make_app, *, chat="owner", second=MORE, gate=None, think=True, ho
     turn_log.set_sink(traces.append)
     try:
         where = {"message_thread_id": topic, "is_topic_message": True} if topic is not None else {}
-        await handle_message(app, tg(msg_id=1, chat_id=chat_id, **({} if chat == "group" else {"sender": OWNER}), **where))
+        await handle_message(app, tg(msg_id=1, chat_id=chat_id, text=text, **sender, **where))
         if hold is not None:
             drain = asyncio.ensure_future(drain_dispatch(app.dispatch))
             await hold.reached.wait()
             await handle_message(app, tg(
-                msg_id=2, chat_id=chat_id, text="wait, also", **({} if chat == "group" else {"sender": OWNER}),
+                msg_id=2, chat_id=chat_id, text="wait, also", **sender,
             ))
             hold.release.set()
             await drain
@@ -274,3 +294,153 @@ def test_at_most_four_runs_an_hour_in_a_chat():
         runner.start(1, "owner_dm", None, None)
         runner._running.clear()
     assert dispatch.spawned == 4
+
+
+# --- review fixes ----------------------------------------------------------------------------------------------------
+
+
+async def _owner_events(app):
+    from tghelpers import OWNER
+    return [row.text for row in await app.store.get_recent_chat_window(OWNER) if row.role == "event"]
+
+
+async def _chat_events(app, chat_id):
+    return [row.text for row in await app.store.get_recent_chat_window(chat_id) if row.role == "event"]
+
+
+@pytest.mark.parametrize(("chat", "text"), [("owner", "hello"), ("friend", "hello"), ("group", "@dombot hello")])
+async def test_a_second_look_with_no_usable_answer_sends_nothing(make_app, chat, text):
+    from dom.dispatch import FRIEND_NO_ANSWER_LINE, NO_ANSWER_NOTICE
+    from tghelpers import GROUP
+
+    app, sent, _, deep, traces, _ = await _run(make_app, chat=chat, text=text, second=PROSE)
+    assert deep and sent == [QUICK]  # never "Sorry, I couldn't put a reply together"
+    assert NO_ANSWER_NOTICE not in sent and FRIEND_NO_ANSWER_LINE not in sent
+    assert not any("no usable final answer" in event for event in await _owner_events(app))
+    assert GROUP not in app.dispatch._group_no_answer_at and await app.store.get_group_no_answer_at(GROUP) is None
+    assert _think_trace(traces)[0].outcome == "Nothing to add"
+
+
+async def test_a_friend_dm_gets_a_follow_up(make_app):
+    app, sent, requests, deep, traces, _ = await _run(make_app, chat="friend")
+    assert sent == [QUICK, MORE]
+    assert requests[0]["reasoning_effort"] == "low" and deep[0]["reasoning_effort"] == "high"
+    assert _think_trace(traces)[0].outcome == "Followed up in 1 bubble"
+
+
+@pytest.mark.parametrize("second", [QUICK, f"  {QUICK.upper()}!  "])
+async def test_a_follow_up_that_repeats_the_quick_answer_is_dropped(make_app, second):
+    _, sent, _, deep, traces, _ = await _run(make_app, chat="friend", second=second)
+    assert deep and sent == [QUICK]
+    assert _think_trace(traces)[0].outcome == "Dropped: repeats the quick answer"
+
+
+def test_the_repeat_guard_keeps_a_follow_up_with_something_new():
+    assert think_more.repeats(["The meeting is at 3pm."], ["The meeting is at 3pm on Friday, not Thursday."]) is False
+    assert think_more.repeats(["The meeting is at 3pm.", "Bring the slides."], ["the meeting is at 3pm"]) is True
+    assert think_more.repeats(["Paris is the capital."], ["Paris is the capital, really."]) is True
+    assert think_more.repeats(["one more thing I should have said"], ["actually, scratch that, it was Tuesday"]) is False
+
+
+async def test_a_follow_up_the_leak_check_scores_high_is_held(make_app):
+    app, sent, _, deep, traces, _ = await _run(make_app, chat="friend", leak=3)
+    assert deep and sent == [QUICK]
+    assert _think_trace(traces)[0].outcome == "Held back: possible leak"
+
+
+async def test_a_follow_up_is_held_when_the_leak_check_cannot_run(make_app):
+    _, sent, _, deep, traces, _ = await _run(make_app, chat="friend", leak=None)
+    assert deep and sent == [QUICK]  # the quick answer still goes out unchecked; the optional follow-up does not
+    assert _think_trace(traces)[0].outcome == "Held back: possible leak"
+
+
+async def test_a_failure_inside_the_second_look_reaches_dom(make_app, caplog):
+    from tghelpers import FRIEND
+
+    def boom(request):
+        raise RuntimeError("deep call broke")
+
+    with caplog.at_level("ERROR", logger="dom.think_more"):
+        app, sent, _, deep, traces, _ = await _run(make_app, chat="friend", second=boom)
+    assert deep and sent == [QUICK]
+    assert "think-more follow-up failed" in caplog.text
+    [event] = await _chat_events(app, FRIEND)
+    assert "second look" in event and "RuntimeError" in event
+    assert _think_trace(traces)[0].outcome == "Failed: RuntimeError"
+
+
+async def test_an_exhausted_provider_budget_sends_the_owner_notice(make_app):
+    from dom.llm import BudgetRefusal, ChatBudgetExhausted
+    from tghelpers import FRIEND, OWNER
+
+    def exhausted(request):
+        raise ChatBudgetExhausted((BudgetRefusal("openrouter_workspace_budget", "workspace", 0.5, 0.505, None),))
+
+    app, sent, _, deep, traces, _ = await _run(make_app, chat="friend", second=exhausted)
+    assert deep and sent == [QUICK]
+    [(_, _, notice, _)] = app.bot.of("send", OWNER)
+    assert "workspace budget" in notice
+    assert _think_trace(traces)[0].outcome == "Dropped: provider budget exhausted"
+    assert await _chat_events(app, FRIEND) == []
+
+
+async def test_an_acp_route_skips_the_second_look_quietly(make_app, caplog):
+    from dom.acp import AcpNotAllowed
+    from tghelpers import OWNER
+
+    def refused(request):
+        raise AcpNotAllowed("Claude serves the owner's DM turns only")
+
+    with caplog.at_level("ERROR", logger="dom.think_more"):
+        app, sent, _, deep, traces, _ = await _run(make_app, second=refused)
+    assert deep and sent == [QUICK]
+    assert "Traceback" not in caplog.text and "think-more follow-up failed" not in caplog.text
+    assert _think_trace(traces)[0].outcome == "Skipped: the chat route can't take a second look"
+    assert await _chat_events(app, OWNER) == []
+
+
+async def test_shutdown_cancels_a_running_second_look(make_app):
+    from tghelpers import FRIEND
+
+    reached, returned, closer = asyncio.Event(), [], []
+
+    async def never(request):
+        reached.set()
+        await asyncio.Event().wait()
+        returned.append(True)
+
+    async def close_when_thinking(app):
+        async def close():
+            await reached.wait()
+            await app.dispatch.close()
+        closer.append(asyncio.ensure_future(close()))
+
+    app, sent, _, deep, traces, _ = await _run(make_app, chat="friend", second=never, before=close_when_thinking)
+    await closer[0]
+    assert deep and sent == [QUICK] and not returned
+    assert not app.dispatch.think_more._running
+    assert _think_trace(traces)[0].outcome == "Stopped: shutting down"
+    assert await _chat_events(app, FRIEND) == []
+
+
+async def test_a_fallback_route_maps_the_deep_level_to_its_own_model(make_app):
+    from dom.llm import ChatClient, FallbackClient
+    from tghelpers import no_sleep
+
+    async def with_fallback(app):
+        primary = app.client
+        fallback_endpoint = primary.endpoint.model_copy(update={"base_url": "https://fallback.test/v1", "model": "f"})
+        await model_lists.remember_probe(app.store, "https://fallback.test/v1", "f", ("minimal", "medium"))
+        fallback = ChatClient(fallback_endpoint, None, primary.http, sleep=no_sleep)
+        app.client = FallbackClient(primary, fallback)
+
+    def primary_down(request):
+        if request.url.host == "llm.test":
+            raise httpx.ConnectError("down", request=request)
+        return _reply(MORE)
+
+    _, sent, _, deep, traces, _ = await _run(make_app, before=with_fallback, second=primary_down)
+    assert sent == [QUICK, MORE]
+    [trace] = _think_trace(traces)
+    calls = [(call.level, call.effort) for call in trace.model_calls]
+    assert calls[-1] == ("deep", "medium")  # deep on that model's own scale, not the primary's "high"

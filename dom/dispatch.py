@@ -2439,11 +2439,14 @@ class Dispatcher:
 
     async def _hold_for_leak_check(
         self, chat_id: int, scope: Scope, actions: Actions, title: str, pac_turn: PacTurn | None = None,
+        *, hold_if_unavailable: bool = False,
     ) -> bool:
         if scope == "owner_dm" or actions.no_response or not (actions.bubbles or actions.gif):
             return False
         text = "\n".join([bubble.text for bubble in actions.bubbles] + ([actions.gif] if actions.gif else []))
-        return await self._hold_text_for_leak_check(chat_id, text, title, pac_turn=pac_turn)
+        return await self._hold_text_for_leak_check(
+            chat_id, text, title, hold_if_unavailable=hold_if_unavailable, pac_turn=pac_turn,
+        )
 
     async def _hold_text_for_leak_check(
         self, chat_id: int, text: str, title: str, *, hold_if_unavailable: bool = False,
@@ -2917,9 +2920,11 @@ class Dispatcher:
         window: list[StoredMessage], until: datetime, away_count: int, final_bot_turn: bool, habits: Habits,
         *, extra_note: str = "", attempt: TurnAttempt | None = None, skill: str | None = None,
         tool_free: bool = False, pac: Literal["owner", "recipient"] | None = None, opener: bool = False,
-        allow_media: bool = True,
+        allow_media: bool = True, second_look: bool = False,
     ) -> Actions:
-        """`tool_free` offers no tool at all, so nothing can run while the model holds the note's private facts. It is
+        """`second_look` is the deep look after a quick answer (dom.think_more): a model that gives no usable answer
+        raises NoFinalAnswer, with no owner event and no stand-in line, since the quick answer already went out.
+        `tool_free` offers no tool at all, so nothing can run while the model holds the note's private facts. It is
         also text only: no media, sticker, GIF or place-photo note, no media-promise check, and no prose rescue (which
         is a Jev call the owner's turn caps do not gate). `opener` is Dom texting first with nothing to follow up (not a
         goal check-in): a good moment for media when `studio.proactive` is on (dom.studio.moments). `allow_media=False`
@@ -3287,8 +3292,8 @@ class Dispatcher:
             raise
         except NoFinalAnswer:  # run_turn has logged why; record an owner event and answer waiting friends in character
             turn_log.step("no answer")
-            if scheduled_job:
-                raise  # let the job distinguish model failure from an intentional no_response
+            if scheduled_job or second_look:
+                raise  # the job (or the second look) tells a model failure from an intentional no_response
             actions = await self._no_final_answer(chat_id, scope, newest, live, window)
         except Exception:
             if not final_bot_turn:

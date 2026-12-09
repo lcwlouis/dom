@@ -55,6 +55,16 @@ stopped), when Dom is no longer online, when the quick answer sent no message, w
 owner's DM) and after four in an hour in one chat. It never shows typing while it thinks. It is traced as a `think
 more` part of the turn, with an `effort` event at phase 2.
 
+A second look that fails sends nothing in any chat: when the model gives no usable answer there is no "couldn't put a
+reply together" line, no owner event and no group cooldown, since the quick answer already went out. A follow-up that
+only repeats the quick answer is dropped (80% or more of its words found, in order, in what Dom just sent), and one
+whose leak check can't run is held rather than sent unchecked. When every chat provider refuses on budget, the owner
+gets the same notice a turn sends; a chat route served by a subscription agent (ACP) skips the second look, since those
+serve owner-prompted turns only. Any other failure is noted in that chat so Dom knows his follow-up didn't happen.
+
+Cost: the second look is a full chat call with no tools, so its prompt differs from a normal turn's (no tool list,
+another note) and its prefix doesn't hit the prompt cache a normal turn warmed; budget it as an uncached deep call.
+
 ## Streaming and stall deadlines (the home lab)
 
 Chat calls to an OpenAI-compatible address on the owner's own network (the home lab: a loopback, private or Tailscale

@@ -10,19 +10,25 @@ holds it back like any reply, and the owner's "keep quiet here" drops it.
 It is dropped when anyone writes in the chat before it is sent (`cancel`, from Dispatcher.notify), when Dom is no
 longer online, when the quick answer sent no message (a reaction, a private reply in a group), at the spend cap or
 when the chat can't take a turn, and after RUNS_PER_HOUR runs in a chat. It is never shown as typing while it thinks.
+A model that gives no usable answer, or a follow-up that only repeats the quick answer (`repeats`), sends nothing; a
+follow-up whose leak check can't run is held. Any other failure is noted in the chat for Dom (Dispatcher._note_failure).
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import timedelta
+from difflib import SequenceMatcher
 from functools import partial
 from typing import TYPE_CHECKING
 
 from dom import room_style, turn_log
 from dom import window as chat_window
+from dom.acp import AcpNotAllowed
 from dom.actions import Actions
+from dom.agent import NoFinalAnswer
 from dom.effort import TurnEffort
 from dom.jev import JevUnavailable
 from dom.llm import ChatBudgetExhausted, turn_effort
@@ -47,6 +53,23 @@ MORE_NOTE = (
 )
 RUNS_PER_HOUR = 4  # per chat
 RUN_WINDOW = timedelta(hours=1)
+# A follow-up is a repeat when at least this share of its words appear, in order, in the quick answer: a reworded
+# repeat with a word or two added still counts, while a correction ("Friday, not Thursday") adds enough new words.
+REPEAT_SHARE = 0.8
+
+
+def _words(texts: list[str]) -> list[str]:
+    return re.findall(r"\w+", " ".join(texts).casefold())
+
+
+def repeats(quick: list[str], follow_up: list[str]) -> bool:
+    """Whether the follow-up's bubbles say what the quick answer's already said: the same text once case, spacing and
+    punctuation are set aside, or REPEAT_SHARE of its words matched in order (difflib's matching blocks over words)."""
+    new, said = _words(follow_up), _words(quick)
+    if not new:
+        return True
+    matched = sum(block.size for block in SequenceMatcher(None, new, said, autojunk=False).get_matching_blocks())
+    return matched / len(new) >= REPEAT_SHARE
 
 
 class ThinkMore:
@@ -98,17 +121,34 @@ class ThinkMore:
         )
 
     async def _run(self, chat_id: int, scope: Scope, newest: StoredMessage, row_id: int | None) -> None:
+        dispatch = self.dispatch
         try:
             with turn_log.follow_up("think more", chat_id, scope, turn_id=row_id):
                 try:
                     await self._think(chat_id, scope, newest)
                 except asyncio.CancelledError:
-                    turn_log.outcome("Dropped: someone wrote")
+                    turn_log.outcome("Stopped: shutting down" if dispatch._closing else "Dropped: someone wrote")
                     raise
-                except (ModelCallSkipped, ChatBudgetExhausted, JevUnavailable):
+                except (ModelCallSkipped, JevUnavailable):
                     turn_log.outcome("Dropped: no spend for a second look")
+                except ChatBudgetExhausted as exc:  # the owner hears about it as from any turn
+                    turn_log.outcome("Dropped: provider budget exhausted")
+                    notice = dispatch._spawn(
+                        dispatch._provider_budget_notice(dispatch._chat_route_id(), exc), committed=True,
+                    )
+                    await asyncio.shield(notice)
+                except AcpNotAllowed:  # a subscription agent serves owner-prompted turns only: nothing went wrong
+                    turn_log.outcome("Skipped: the chat route can't take a second look")
+                except Exception as exc:
+                    turn_log.outcome(f"Failed: {type(exc).__name__}")
+                    log.exception("think-more follow-up failed in chat %s", chat_id)
+                    await dispatch._note_failure(
+                        chat_id, "think-more",
+                        f"Your second look at your last answer failed ({type(exc).__name__}), so no follow-up was sent.",
+                        thread_id=newest.thread_id,
+                    )
         except asyncio.CancelledError:
-            if not self.dispatch._closing:
+            if not dispatch._closing:
                 return  # dropped on purpose: the cancel was ours
             raise
         except Exception:
@@ -137,15 +177,23 @@ class ThinkMore:
                 level.source = "fixed" if known == "fixed" else "unknown_model"
             # Text only, with no tool: the quick answer already ran what it needed, and a second look must never repeat
             # a reminder or a message it sent.
-            actions = await dispatch._compose_turn(
-                chat_id, scope, newest, None, window, until, 0, False, habits, extra_note=MORE_NOTE, tool_free=True,
-            )
+            try:
+                actions = await dispatch._compose_turn(
+                    chat_id, scope, newest, None, window, until, 0, False, habits, extra_note=MORE_NOTE,
+                    tool_free=True, second_look=True,
+                )
+            except NoFinalAnswer:  # no stand-in line: the quick answer already went out
+                actions = Actions(no_response=True)
         bubbles = [bubble for bubble in actions.bubbles if bubble.text.strip()]
         if actions.no_response or not bubbles or (scope == "group" and actions.private):
             turn_log.outcome("Nothing to add")
             return
+        if repeats([row.text or "" for row in answered], [bubble.text for bubble in bubbles]):
+            turn_log.outcome("Dropped: repeats the quick answer")
+            return
         actions = Actions(bubbles=bubbles, private=actions.private and scope != "group")
-        if await dispatch._hold_for_leak_check(chat_id, scope, actions, ""):
+        # Optional text: held, not sent, when the check can't run (a turn's own reply still goes out then).
+        if await dispatch._hold_for_leak_check(chat_id, scope, actions, "", hold_if_unavailable=True):
             turn_log.outcome("Held back: possible leak")
             return
         if scope == "group" and not await self._group_wants(chat_id, scope, newest, window, bubbles):
