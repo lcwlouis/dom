@@ -65,7 +65,7 @@ as the fixed line and are never put in Dom's words.
 the half-marathon go?". In **Shadow** (the default) Dom notes what he would check back on and when, and **Today →
 Between chats** shows it; he sends nothing. **On**, he asks in his own words: in his reply when he is answering that
 very person there, or otherwise as a reply to their message at a quiet moment. Before he asks, Jev looks again at
-anything said since he decided, and one that is hours overdue is skipped. He checks back only in the chat where it was
+anything said since he decided, and one hours past when it was planned for is skipped. He checks back only in the chat where it was
 said, never on something sensitive said in a group, once per person every 3 days, and never beyond the day's budget of
 4 messages he starts outside your DM, which openers to groups and friends share. On applies in every approved chat,
 whatever the openers' **Groups** and **Friends** switches say; to keep him from checking back in one chat, turn off

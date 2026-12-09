@@ -3830,8 +3830,9 @@ class Store:
 
         return await self._run(select)
 
-    async def person_labels(self, user_id: int) -> list[str]:
-        """What one person goes by now: the name they go by, their display name and their handle (with the @), those they have."""
+    async def person_labels(self, user_id: int, *, preferred: bool = True) -> list[str]:
+        """What one person goes by now: the name they go by, their display name and their handle (with the @), those they
+        have. `preferred=False` leaves out the name the owner set for them, which only his DM knows them by."""
         def select() -> list[str]:
             row = self._conn.execute(
                 "SELECT preferred_name, display_name, current_handle FROM people_identities WHERE telegram_user_id = ?",
@@ -3839,8 +3840,9 @@ class Store:
             ).fetchone()
             if row is None:
                 return []
-            preferred, display, handle = row
-            return [name for name in (preferred, display, f"@{handle.lstrip('@')}" if handle else "") if name]
+            name_set, display, handle = row
+            return [name for name in (name_set if preferred else "", display, f"@{handle.lstrip('@')}" if handle else "")
+                    if name]
 
         return await self._run(select)
 
@@ -4684,18 +4686,19 @@ class Store:
 
     async def settle_follow_up(
         self, item_id: int, at: datetime, *, state: str, why: str, due_at: datetime | None = None,
-        care: str | None = None, drop_reason: str | None = None,
+        care: str | None = None, drop_reason: str | None = None, expires_at: datetime | None = None,
     ) -> bool:
         """Move an unfinished follow-up on: its state, one more step of its `why`, and, when given, its due time (once
-        acted on, when Dom did it) and its care level."""
+        acted on, when Dom did it), its care level and its expiry."""
         def update() -> bool:
             with self._tx() as conn:
                 return conn.execute(
                     "UPDATE mind SET state = ?, updated_at = ?, due_at = COALESCE(?, due_at), care = COALESCE(?, care), "
-                    "drop_reason = COALESCE(?, drop_reason), "
+                    "drop_reason = COALESCE(?, drop_reason), expires_at = COALESCE(?, expires_at), "
                     "why = substr(CASE WHEN why = '' THEN ? ELSE why || '; ' || ? END, 1, 600) "
                     "WHERE id = ? AND kind = 'follow_up' AND state IN ('open', 'acting')",
-                    (state, _iso(at), _iso(due_at) if due_at else None, care, drop_reason, why, why, item_id),
+                    (state, _iso(at), _iso(due_at) if due_at else None, care, drop_reason,
+                     _iso(expires_at) if expires_at else None, why, why, item_id),
                 ).rowcount == 1
 
         return await self._run(update)

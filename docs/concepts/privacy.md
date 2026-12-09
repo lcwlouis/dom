@@ -635,8 +635,8 @@ beyond the models listed above.
   is for, and nothing from other chats; it goes through the same leak check as
   a reply, as a reply to the message it rests on. While he is already talking
   in that chat, a turn answering that very person (any turn in their DM) may
-  be offered the gist with their name, one at a time, and it counts as done
-  once his reply mentions it. If anyone wrote there since Jev decided, Jev is
+  be offered the gist with their name, one at a time, and once his reply
+  goes out it counts as done, asked or not, so it is never asked twice. If anyone wrote there since Jev decided, Jev is
   asked again before he asks or is offered it. A daily check runs 40 fixed
   cases past Jev and tells you once if it gets them wrong two days running;
   until a run passes again, nothing is offered or sent, what was waiting is

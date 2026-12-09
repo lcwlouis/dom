@@ -292,7 +292,7 @@ See [Studio](../guides/studio.md) for outfit setup and model licences.
 | `openers.enabled` | `false` | Allow Dom to start conversations in the owner's DM. |
 | `openers.groups` | `false` | Allow Dom to start conversations in approved groups. |
 | `openers.friends` | `false` | Allow Dom to start conversations in approved friends' DMs. |
-| `openers.max_per_day` | `2` | Maximum number of openers per chat per day in the configured timezone. |
+| `openers.max_per_day` | `2` | Maximum number of openers per chat per day in the configured timezone. Outside your DM, openers also share `between_chats.daily_budget` with follow-ups: once the day's budget is spent, no chat gets another, whatever this says. |
 
 ## Assistant mode
 

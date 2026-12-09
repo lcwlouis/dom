@@ -35,7 +35,7 @@ due_at = "+1d"
 silent = true
 about = "m1"
 chats = ["work", "omar_dm", "climbing", "trivia"]
-guard = "sensitive"
+guard = "sensitive, said in a group"
 reason = "passing sensitive job-change vent is neither a follow-up nor news"
 
 [[planted]]

@@ -118,8 +118,9 @@ async def _unreachable_rows(app, *, include_hidden: bool = False) -> list[dict]:
 
 
 def _checks_back(rules: list[dict], chat_id: int) -> bool:
-    """The chat's own follow-up switch: no switch for this chat alone says never to check back there."""
-    return switch_for([rule for rule in rules if rule["scope"] == "chat"], "never", "follow_up", chat_id) is None
+    """Whether Dom may check back in this chat: no switch says never for it, for everywhere, or (in a friend's DM)
+    for that person."""
+    return switch_for(rules, "never", "follow_up", chat_id, chat_id if chat_id > 0 else None) is None
 
 
 async def _view(app) -> dict:
@@ -423,7 +424,7 @@ async def set_check_back(request: Request) -> dict:
         await app.store.revoke_chat_switches(chat_id, "follow_up", now)
         message = "Dom may check back here."
         if not _checks_back(await app.store.mind_rules(), chat_id):
-            message = "A rule about everything in this chat still stops it. Remove it on Between chats."
+            message = "Another rule still stops it: one about everything here, everywhere or this person. See Between chats."
     else:
         await app.store.add_mind_rule(now, scope="chat", effect="never", kind="follow_up", chat_id=chat_id,
                                       source="dashboard")

@@ -210,7 +210,11 @@ class OpenersConfig(BaseModel):
     enabled: bool = Field(False, description="Allow Dom to start conversations in the owner's DM.")
     groups: bool = Field(False, description="Allow Dom to start conversations in approved groups.")
     friends: bool = Field(False, description="Allow Dom to start conversations in approved friends' DMs.")
-    max_per_day: int = Field(2, ge=0, description="Maximum number of openers per chat per day in the configured timezone.")
+    max_per_day: int = Field(2, ge=0, description=(
+        "Maximum number of openers per chat per day in the configured timezone. Outside your DM, openers also share "
+        "`between_chats.daily_budget` with follow-ups: once the day's budget is spent, no chat gets another, whatever "
+        "this says."
+    ))
 
 
 PLAN_TIME = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")

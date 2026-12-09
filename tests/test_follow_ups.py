@@ -251,6 +251,7 @@ async def test_jev_saying_later_or_nothing_looks_again_and_no_drops_it(make_app)
     await tick_at(app, at("2026-01-03T18:00"))
     [item] = items(app)
     assert item["state"] == "open" and item["due_at"] == "2026-01-04T00:00:00+00:00"
+    assert item["expires_at"] == "2026-01-06T00:00:00+00:00"  # "later" is a new plan: lateness counts from it
     jev.failure = RuntimeError("down")
     await tick_at(app, at("2026-01-04T00:00"))
     [item] = items(app)
@@ -613,18 +614,18 @@ async def test_a_reply_while_the_chat_is_busy_weaves_it_in(make_app):
     assert app.bot.of("send", FRIEND) == []
 
 
-async def test_a_reply_about_something_else_leaves_it_waiting_and_shadow_items_are_never_shown(make_app):
+async def test_a_reply_it_was_offered_to_settles_it_and_shadow_items_are_never_shown(make_app):
     app = make_app()
     await setup(app, Jev(), mode="on")
     await noted(app, chat=FRIEND, scope="friend_dm")
     app.dispatch.now.advance(seconds=(at("2026-01-03T17:50") - app.dispatch.now()).total_seconds())
     await say(app, "back from practice, so tired", msg_id=6, chat=FRIEND)
     await tick_at(app, at("2026-01-03T18:00"))
-    await app.dispatch.follow_ups.woven(FRIEND, ["rest up, get some sleep"], [items(app)[0]["id"]])
-    assert items(app)[0]["state"] == "acting"
     await app.dispatch.follow_ups.woven(FRIEND, ["wait how did the tryouts go?"], [])  # not offered: not counted
     assert items(app)[0]["state"] == "acting"
-    app.store._conn.execute("UPDATE mind SET shadow = 1")
+    await app.dispatch.follow_ups.woven(FRIEND, ["rest up, get some sleep"], [items(app)[0]["id"]])
+    assert items(app)[0]["state"] == "done"  # offered and answered her: never asked twice, even if he let it go
+    app.store._conn.execute("UPDATE mind SET shadow = 1, state = 'acting'")
     assert await offered(app) == []
 
 
@@ -949,3 +950,121 @@ async def test_a_fresh_decision_is_not_asked_again_at_once(make_app):
     await app.store.mark_chat_read(FRIEND, 6)
     await tick_at(app, at("2026-01-03T18:00"))
     assert len(jev.calls) == 1 and items(app)[0]["state"] == "done"
+
+
+# ---- 2b re-check: lateness, woven, guards, a flip mid-compose -------------------------------------------------------
+
+
+async def test_backing_off_for_hours_does_not_hide_that_it_is_late(make_app):
+    app = make_app(contents=[ASKED])
+    jev = Jev(failure=RuntimeError("down"))
+    await setup(app, jev, mode="on")
+    await noted(app, chat=FRIEND, scope="friend_dm")
+    for hours in range(22):  # Jev fails hourly from 18:00 until 15:00 the next day
+        await tick_at(app, at("2026-01-03T18:00") + timedelta(hours=hours))
+    jev.failure = None
+    await tick_at(app, at("2026-01-04T15:00"))
+    [item] = items(app)
+    assert item["state"] == "dropped" and "late" in item["drop_reason"] and app.bot.of("send", FRIEND) == []
+
+
+async def test_a_reply_that_asks_in_other_words_is_the_follow_up(make_app):
+    from dom.presence import parse_habits
+
+    app = make_app(contents=['{"bubbles":["ha same. how did it go yesterday?"]}', ASKED])
+    await setup(app, Jev(), mode="on")
+    await noted(app, chat=FRIEND, scope="friend_dm")
+    await tick_at(app, at("2026-01-03T23:00"))
+    await app.dispatch.presence.go_online(FRIEND, parse_habits(""))
+    await say(app, "can't sleep lol", msg_id=6, chat=FRIEND)
+    [(_, _, text, _)] = app.bot.of("send", FRIEND)
+    assert text == "ha same. how did it go yesterday?"
+    [item] = items(app)
+    assert item["state"] == "done" and item["why"].endswith("in a reply")
+    await tick_at(app, at("2026-01-04T00:30"))
+    assert len(app.bot.of("send", FRIEND)) == 1  # never asked a second time
+
+
+async def test_a_spent_shared_budget_alone_stops_a_second_opener(make_app, monkeypatch):
+    from dom.config import OpenersConfig
+
+    app = make_app(contents=['{"bubbles":["yo"]}', '{"bubbles":["hey you"]}'])
+    for chat in (FRIEND, OTHER):
+        await approve_chat(app, chat)
+        await say(app, "hi", msg_id=5, chat=chat, sender=chat)
+        await app.store.mark_chat_read(chat, 5)
+    app.config = app.config.model_copy(update={
+        "openers": OpenersConfig(friends=True, max_per_day=3), "between_chats": BetweenChatsConfig(daily_budget=1),
+    })
+    monkeypatch.setattr(app.dispatch.openers.rng, "random", lambda: 0.0)
+    app.dispatch.now.advance(seconds=4 * 3600)
+    await app.dispatch.openers.maybe(app.dispatch.now())
+    await drain_dispatch(app.dispatch)
+    first = [chat for chat in (FRIEND, OTHER) if app.bot.of("send", chat)]
+    assert len(first) == 1
+    app.dispatch.now.advance(seconds=4 * 3600)
+    for _ in range(2):  # the other chat too: nothing else stops it
+        await app.dispatch.openers.maybe(app.dispatch.now())
+        await drain_dispatch(app.dispatch)
+    assert [chat for chat in (FRIEND, OTHER) if app.bot.of("send", chat)] == first
+
+
+async def test_turning_check_back_off_after_it_was_noted_sends_nothing(make_app):
+    app = make_app(contents=[ASKED])
+    await setup(app, Jev(), mode="on")
+    await noted(app, chat=FRIEND, scope="friend_dm")
+    app.dispatch.now.advance(seconds=(at("2026-01-03T17:50") - app.dispatch.now()).total_seconds())
+    await say(app, "back from practice", msg_id=6, chat=FRIEND)
+    await app.store.mark_chat_read(FRIEND, 6)
+    await tick_at(app, at("2026-01-03T18:00"))
+    assert items(app)[0]["state"] == "acting"  # decided; the chat is not quiet yet
+    await app.store.add_mind_rule(app.dispatch.now(), scope="chat", effect="never", kind="follow_up", chat_id=FRIEND,
+                                  source="dashboard")
+    await tick_at(app, at("2026-01-03T19:00"))
+    [item] = items(app)
+    assert item["state"] == "dropped" and "the owner's rule" in item["drop_reason"]
+    assert app.bot.of("send", FRIEND) == []
+
+
+async def test_switching_away_from_on_while_he_writes_it_sends_nothing(make_app, monkeypatch):
+    app = make_app(contents=[ASKED])
+    await setup(app, Jev(), mode="on")
+    await noted(app, chat=FRIEND, scope="friend_dm")
+    real = type(app.dispatch)._compose_turn
+
+    async def compose(self, *args, **kw):
+        actions = await real(self, *args, **kw)
+        use(app, Jev(), mode="shadow")  # the owner flips it while the model writes
+        return actions
+
+    monkeypatch.setattr(type(app.dispatch), "_compose_turn", compose)
+    await tick_at(app, at("2026-01-03T18:00"))
+    [item] = items(app)
+    assert app.bot.of("send", FRIEND) == []
+    assert item["state"] == "dropped" and item["drop_reason"].startswith("not sent")
+
+
+async def test_in_a_group_the_name_is_the_one_the_group_sees(make_app, monkeypatch):
+    app = make_app()
+    monkeypatch.setattr(type(app.dispatch.openers), "_group_can_send", lambda self, chat: _true())
+    await app.store.resolve_person(FRIEND, "@fran", "Fran")
+    await app.store.set_preferred_name(FRIEND, "Frannie")
+    await acting_in(app, chat=GROUP, scope="group")
+    await say(app, "can't sleep either", msg_id=7, chat=GROUP)
+    [item] = await offered(app, GROUP, "group")
+    block = await app.dispatch.mind.block_for(GROUP, "group", app.dispatch.now(), follow_ups=[item])
+    assert "- Fran (#" in block and "Frannie" not in block
+    assert "- Frannie (#" in await app.dispatch.mind.block_for(FRIEND, "friend_dm", app.dispatch.now(), follow_ups=[item])
+
+
+async def test_the_chat_switch_shows_a_rule_for_everywhere_or_the_person(make_app, browser):
+    app = make_app()
+    await setup(app, Jev(), mode="on")
+    now = app.dispatch.now()
+    async with browser(app) as client:
+        await app.store.add_mind_rule(now, scope="person", effect="never", kind="follow_up", person_id=FRIEND)
+        chats = {c["id"]: c for c in (await client.get("/api/chats")).json()["chats"]}
+        assert chats[FRIEND]["check_back"] is False and chats[GROUP]["check_back"] is True
+        await app.store.add_mind_rule(now, scope="all", effect="never", kind="follow_up")
+        chats = {c["id"]: c for c in (await client.get("/api/chats")).json()["chats"]}
+        assert chats[GROUP]["check_back"] is False

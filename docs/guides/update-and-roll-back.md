@@ -58,7 +58,9 @@ release, then repoint `app`, using the folder name `dom deploy` reported as kept
 From v0.8.3 the dashboard can save any reasoning effort a provider lists, such as
 `high`. v0.8.2 and older accept only `low` and `medium`, and refuse to start with
 any other `reasoning_effort` in `config.toml`. So when rolling back past v0.8.3,
-check the config **before** starting the old release. (Older releases ignore
+check the config **before** starting the old release. The same goes for
+`[between_chats] follow_ups = "on"`: releases from before follow-ups could be on
+accept only `off` and `shadow`. (Older releases ignore
 `[providers.<name>]` tables, so those can stay.)
 
 ```sh
@@ -70,6 +72,11 @@ grep -n 'reasoning_effort' "$home/config.toml"
 # or delete the line. (config.toml.bak is the file before the most recent dashboard save and
 # config.toml.orig the file before the first; either may already hold a newer effort, so check
 # whichever you restore with the same grep.)
+grep -n 'follow_ups' "$home/config.toml"
+# If it says follow_ups = "on" and the release you roll back to is older than the one that added "on",
+# change it to "shadow" (that release refuses to start with "on"). Dom is stopped, so edit the file.
+# Better, before stopping him: set Settings > What Dom may do > Follow-ups to shadow and wait a minute,
+# so what he was about to ask is settled as not sent.
 ln -s "releases/<previous>" "$root/app.next"
 mv -Tf "$root/app.next" "$root/app"
 systemctl --user start dom.service

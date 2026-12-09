@@ -38,7 +38,6 @@ from dom.jev import JevUnavailable
 from dom.mind import rule_applies, switch_for
 from dom.actions import Actions
 from dom.models import Scope
-from dom.notes import same_topic, topic_words
 from dom.telegram import executor
 from dom.notice import send_notice
 from dom.openers import GROUP_QUIET_PERIOD, LAST_MESSAGE, QUIET_PERIOD, SENT_COUNT, STARTED, _timestamp as _stamp
@@ -388,9 +387,15 @@ class FollowUps:
         lessons = [rule["description"] for rule in await store.mind_rules() if rule["description"]
                    and rule["effect"] == "never" and rule_applies(rule, "follow_up", item["source_chat_id"], item["said_by"])]
         verdict = judge(await self._ask_jev(item, lessons), bool(lessons))
-        if verdict.unanswered or verdict.later:
-            wait = LATER if verdict.later else UNANSWERED
-            await store.settle_follow_up(item["id"], at, state="open", why=verdict.why, due_at=at + wait)
+        if verdict.unanswered:
+            await store.settle_follow_up(item["id"], at, state="open", why=verdict.why, due_at=at + UNANSWERED)
+            return None
+        if verdict.later:  # a new plan: lateness counts from it, and it stays open as long after it, within bounds
+            due = at + LATER
+            await store.settle_follow_up(
+                item["id"], at, state="open", why=verdict.why, due_at=due,
+                expires_at=min(due + STAYS_OPEN, _stamp(item["created_at"]) + MAX_AHEAD + STAYS_OPEN),
+            )
             return None
         care = "sensitive" if "sensitive" in (verdict.care, item["care"]) else verdict.care
         if not verdict.act:
@@ -432,7 +437,9 @@ class FollowUps:
             await self.store.settle_follow_up(item["id"], self.now(), state="dropped", why=outcome, drop_reason=outcome)
 
     def _late(self, item: dict, at: datetime) -> bool:
-        return at - _stamp(item["due_at"]) > LATE
+        """Hours past when it was planned for: its due time as noted, or as Jev moved it ("later"). Never the due time
+        a failure or an unanswered question pushed back, or a long outage would keep it on time."""
+        return at - (_stamp(item["expires_at"]) - STAYS_OPEN) > LATE
 
     async def _current(self, item: dict) -> dict | None:
         """The decided item as it stands now, or None when it is no longer to be acted on: hours late is skipped (§6),
@@ -488,6 +495,8 @@ class FollowUps:
                     turn_log.outcome("Held back: possible leak")
                     return "held back: possible leak"
                 async with dispatch._dispatch_slot(chat, wait_media=False):
+                    if not await self.live():  # switched away from on, or the canary failed, while he wrote it
+                        return await self._not_live_why()
                     if await store.latest_chat_message(chat) != latest or await self.wait_reason(item, self.now()):
                         return None
                     await dispatch.presence.go_online(chat, habits, minutes)
@@ -548,18 +557,18 @@ class FollowUps:
         return []
 
     async def woven(self, chat_id: int, texts: list[str], offered: list[int]) -> None:
-        """After a reply in a chat: the follow-up its turn was offered counts as done once the reply mentions it (the
-        check casual reminders use). Only while follow-ups are live. Never raises."""
+        """After a reply in a chat: the follow-up its turn was offered counts as done once that reply went out. The
+        turn answered the person it is about (`offer`), so whether he asked in other words or let the moment pass, it
+        is not asked again: a missed follow-up is better than asking twice. Only while follow-ups are live. Never
+        raises."""
         if not offered or not texts:
             return
         try:
             if not await self.live():
                 return
-            said = topic_words(" ".join(texts))
             for item in await self.store.live_mind_items(self.now()):
                 if (item["id"] in offered and item["kind"] == "follow_up" and item["state"] == "acting"
-                        and not item["shadow"] and item["target_chat_id"] == chat_id
-                        and same_topic(topic_words(item["gist"]), said)):
+                        and not item["shadow"] and item["target_chat_id"] == chat_id):
                     at = self.now()
                     await self.store.settle_follow_up(
                         item["id"], at, state="done", why=f"followed up in {_where(item)}, in a reply", due_at=at,
