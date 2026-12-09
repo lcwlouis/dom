@@ -3371,23 +3371,24 @@ test.describe("interactions under the CSP", () => {
     const before = await strip().evaluate((list) => list.scrollLeft);
     // Record every scroll position the new strip shows from its first frame, to catch a jump or a slide.
     await page.evaluate(() => {
-      const seen: number[] = [];
-      (window as unknown as { seen: number[] }).seen = seen;
+      const record = { seen: [] as number[], frames: 0 };
+      (window as unknown as { record: typeof record }).record = record;
       new MutationObserver(() => {
         const list = document.querySelector<HTMLElement>('nav[aria-label="Settings pages"] ul');
-        if (list) seen.push(list.scrollLeft);
+        if (list) record.seen.push(list.scrollLeft);
       }).observe(document.body, { childList: true, subtree: true });
       const frame = () => {
         const list = document.querySelector<HTMLElement>('nav[aria-label="Settings pages"] ul');
-        if (list) seen.push(list.scrollLeft);
-        if (seen.length < 40) requestAnimationFrame(frame);
+        if (list) record.seen.push(list.scrollLeft);
+        if (++record.frames < 40) requestAnimationFrame(frame);
       };
       requestAnimationFrame(frame);
     });
     await strip().getByRole("link", { name: "Spend" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "Spend" })).toBeVisible();
-    await page.waitForTimeout(400);
-    const seen = await page.evaluate(() => (window as unknown as { seen: number[] }).seen);
+    // Wait for all 40 frames to be recorded, however slow the machine paints them, rather than a fixed time.
+    await expect.poll(() => page.evaluate(() => (window as unknown as { record: { frames: number } }).record.frames)).toBe(40);
+    const { seen } = await page.evaluate(() => (window as unknown as { record: { seen: number[] } }).record);
     expect(new Set(seen.slice(-30))).toEqual(new Set([before]));
     expect(await strip().evaluate((list) => list.scrollLeft)).toBe(before);
     // A tab out of view on arrival is brought in at once, before the page shows.
@@ -3409,10 +3410,11 @@ test.describe("interactions under the CSP", () => {
     // A classic scrollbar appearing once the page grows taller (desktop Linux, Windows) narrows the strip after the
     // tab was placed; the tab must be brought back into view.
     await page.setViewportSize({ width: viewports.phone.width - 30, height: viewports.phone.height });
-    await page.waitForTimeout(200);
-    const [box, tab] = [await strip.boundingBox(), await strip.getByRole("link", { name: "Turn log" }).boundingBox()];
-    expect(tab!.x + tab!.width).toBeLessThanOrEqual(box!.x + box!.width + 1);
-    expect(tab!.x).toBeGreaterThanOrEqual(box!.x - 1);
+    // The strip's ResizeObserver brings the tab back on its own schedule: wait for it to be in view, not a fixed time.
+    await expect.poll(async () => {
+      const [box, tab] = [await strip.boundingBox(), await strip.getByRole("link", { name: "Turn log" }).boundingBox()];
+      return tab!.x >= box!.x - 1 && tab!.x + tab!.width <= box!.x + box!.width + 1;
+    }).toBe(true);
     expect(problems).toEqual([]);
   });
 
