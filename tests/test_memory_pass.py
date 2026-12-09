@@ -121,6 +121,57 @@ async def test_a_change_the_owner_asks_for_updates_the_dated_plan(make_app, tmp_
     assert DATED_PLAN_RULE not in app.script.requests[0]["messages"][0]["content"]
 
 
+DENTIST = "- Dentist on 18 Dec (until 2026-12-18)"
+
+
+@pytest.mark.parametrize("asked", [
+    "note that my dentist is on 20 Dec", "please note that the dentist moved, it's 20 Dec",
+    "jot down that my dentist is on 20 Dec", "jot it down: dentist on 20 Dec",
+])
+async def test_the_owners_note_replaces_a_dated_plan_it_contradicts(make_app, tmp_path, asked):
+    """Owner decision 9 Dec: a note the owner asks for replaces the dated plan it contradicts, and the old line is kept in
+    the note's history like any replaced line."""
+    app = make_app(contents=(ops({"file": "NOTES.md", "op": "replace", "old": DENTIST[2:],
+                                  "text": "Dentist on 20 Dec (until 2026-12-20)"}),))
+    doctor_on(app)
+    files(tmp_path, "private/NOTES.md", DENTIST)
+    await put(app, OWNER, 1, asked, sender=OWNER, authored=True)
+
+    assert await MemoryPass(app).run(OWNER)
+    assert "Dentist on 20 Dec" in files(tmp_path, "private/NOTES.md")
+    assert "Dentist on 18 Dec (until 2026-12-18)" in files(tmp_path, "private/NOTES.former.md")
+    assert DATED_PLAN_RULE not in app.script.requests[0]["messages"][0]["content"]
+
+
+@pytest.mark.parametrize(("said", "sender", "authored"), [
+    ("my dentist is on 20 Dec I think", OWNER, True),  # inferred: no note asked for
+    ("note that my dentist is on 20 Dec", FRIEND, False),  # not the owner's own words
+    ("note that my dentist is on 20 Dec", OWNER, False),  # forwarded, not written by the owner
+])
+async def test_only_the_owners_own_note_request_replaces_a_dated_plan(make_app, tmp_path, said, sender, authored):
+    app = make_app(contents=(ops({"file": "NOTES.md", "op": "replace", "old": DENTIST[2:],
+                                  "text": "Dentist on 20 Dec (until 2026-12-20)"}),))
+    doctor_on(app)
+    files(tmp_path, "private/NOTES.md", DENTIST)
+    await put(app, OWNER, 1, said, sender=sender, authored=authored)
+
+    assert await MemoryPass(app).run(OWNER)
+    assert files(tmp_path, "private/NOTES.md") == DENTIST
+    assert DATED_PLAN_RULE in app.script.requests[0]["messages"][0]["content"]
+
+
+async def test_a_note_request_in_a_group_never_changes_the_owners_dated_plan(make_app, tmp_path):
+    app = make_app(contents=(ops({"file": "NOTES.md", "op": "replace", "old": DENTIST[2:],
+                                  "text": "Dentist on 20 Dec (until 2026-12-20)"}),))
+    doctor_on(app)
+    await approve(app, GROUP)
+    files(tmp_path, "private/NOTES.md", DENTIST)
+    await put(app, GROUP, 1, "note that my dentist is on 20 Dec", sender=OWNER, authored=True)
+
+    assert await MemoryPass(app).run(GROUP)
+    assert files(tmp_path, "private/NOTES.md") == DENTIST
+
+
 async def test_with_the_memory_doctor_off_nothing_is_held(make_app, tmp_path):
     app = make_app(contents=(ops({"file": "NOTES.md", "op": "replace", "old": "5 Dec", "text": "28 Nov"}),))
     files(tmp_path, "private/NOTES.md", PLAN)

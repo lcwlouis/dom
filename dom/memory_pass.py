@@ -312,8 +312,8 @@ DATED_PLAN_RULE = (
     "place. Do not add the competing version or replace or remove the existing line. "
 )
 # The owner asking for a plan to change ("move the dentist to Friday", "the next check-in is now Friday",
-# "dinner with a friend moved to Sunday"): the pass updates the note as usual. A contradiction such as
-# "nope, that was last sat" is held for a question.
+# "dinner with a friend moved to Sunday"), or to note something ("note that my dentist is on 20 Dec"): the pass
+# updates the note as usual. A contradiction such as "nope, that was last sat" is held for a question.
 _SCHEDULE_TARGET = (
     rf"[ \t]+(?:(?:for|on|this|next)[ \t]+)*(?:{notes.CALENDAR_DATE_PATTERN}|{notes.CALENDAR_DAY_PATTERN}|"
     rf"(?:at[ \t]+)?{notes.CLOCK_TIME_PATTERN}|at[ \t]+{notes.CLOCK_HOUR_PATTERN}|{notes.RELATIVE_TIME_PATTERN}|noon|midnight)\b"
@@ -347,10 +347,12 @@ def _note_requests(messages: list[StoredMessage], owner_id: int) -> list[str]:
 
 
 def asks_for_a_change(messages: list[StoredMessage], owner_id: int) -> bool:
-    """Whether the owner's own messages in the batch ask for a plan to change."""
+    """Whether the owner's own messages in the batch ask for a plan to change: in so many words, or by asking Dom to
+    note something (owner decision, 9 Dec 2026: his note replaces a dated plan it contradicts)."""
     return any(
-        m.role == "user" and m.sender_user_id == owner_id and m.authored
-        and _CHANGE_REQUEST.search((m.text or "").replace("\u2019", "'")) for m in messages
+        _CHANGE_REQUEST.search((m.text or "").replace("\u2019", "'"))
+        or any(note_request(text) == "keep" for text in _said(m))
+        for m in _own_messages(messages, owner_id)
     )
 DATED_QUESTION_FORMAT = (
     'For a dated plan the owner contradicts, use {"op": "question", "file": <note name>, '

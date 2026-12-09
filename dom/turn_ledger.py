@@ -363,7 +363,7 @@ def _reminder_claim(text: str, entries: list[Receipt], ctx) -> bool | None:
 
 _TASK_REQUEST = re.compile(r"\b(?:stop|abort|cancel|kill|check)\b[^.!?\n]{0,45}\b(?:task|that|it)\b", re.I)
 _MEMORY_REQUEST = re.compile(
-    r"^\s*(?:please\s+)?(?:forget\s+|note\s+that\b|remember\s+|"
+    r"^\s*(?:please\s+)?(?:forget\s+|note\s+(?:that|down)\b|jot\s+(?:(?:it|that|this)\s+)?down\b|remember\s+|"
     r"(?:save|remove|delete|drop)\s+[^.!?\n]*\b(?:notes?|memory)\b)", re.I,
 )
 _NOTE_REMOVAL = re.compile(r"^\s*(?:please\s+)?(?:forget|remove|delete|drop)\b", re.I)

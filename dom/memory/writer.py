@@ -13,8 +13,8 @@ What the model may do, and what code enforces whatever it says:
   it was shown, or, in the owner's DM, a person Dom already has a page for. Never the owner (his page is "owner").
 - **update** or mark **outdated** only a fact this chat was shown (so only one it may see), and only on a message a
   person wrote here. A fact the owner confirmed, or a dated plan, is changed only from his own words in his DM (a plan
-  only when he asks for the change, `asks_for_a_change`); anywhere else the change becomes a Disputed card in the
-  Inbox, one per fact, and the fact stays as it is. **dispute** always asks him. An update keeps the fact's lock, dates
+  only when he asks for the change or asks Dom to note it, `asks_for_a_change`); anywhere else the change becomes a
+  Disputed card in the Inbox, one per fact, and the fact stays as it is. **dispute** always asks him. An update keeps the fact's lock, dates
   and kind, and never lets more chats see it than before.
 - One op can never cost the rest: each runs in its own savepoint, and at most MAX_OPS run per pass.
 - PAC §11: a window holding a reply Dom composed under the owner's status may only add to this chat's own page, and
