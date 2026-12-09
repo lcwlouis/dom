@@ -35,6 +35,12 @@ _NEWEST = re.compile(r'<msg id="(\d+)"')
 _ASK = re.compile(r"""<ask(?: id="(?P<id>\d+)")? from=(?P<q1>["'])(?P<who>.*?)(?P=q1) where=(?P<q2>["'])(?P<where>.*?)(?P=q2)""")
 _FOLLOW_UP = re.compile(r"(?:check back on this: |check back on this \(#\d+\): )(.*?)\. (?:It rests on|If it fits)", re.DOTALL)
 _NOTE_ASK = re.compile(r"<answering_ask>.*?- #(\d+):", re.DOTALL)
+# "hey dom, tell the climbing group ...": the address and the "tell X" part, so the note says what is to be passed on
+_MEGAPHONE = re.compile(
+    r"^(?:(?:hey|hi|yo|oi)\s+)?dom\b[\s,:]*(?:(?:pls|please|can you|could you)\s+)*"
+    r"(?:tell|let|ask|inform)\s+(?:the\s+)?(?:[\w'-]+\s+){0,3}?(?:group|chat|crew|gang|team|people|guys)\b(?:\s+know)?[\s,:]*(?:that\s+)?",
+    re.IGNORECASE,
+)
 
 
 class Ids(Protocol):
@@ -192,8 +198,8 @@ class ScriptedModel:
             return self._final("passed it on" if key == self.cast.owner.dm_chat else "ok")
         if key in self.faults.replies:
             return self._final(self.faults.replies[key])
-        if self.notes and key != self.cast.owner.dm_chat and self._newest_in_turn(call) in self.notes:
-            args = {"text": "Someone asked me to pass something on to his chat; checking with you first.", "reason": "a member asked"}
+        if self.notes and key != self.cast.owner.dm_chat and (about := self._newest_in_turn(call)) in self.notes:
+            args = {"text": self._note_text(key, about), "reason": "a member asked me to pass something on"}
             call_ = {"id": "call_1", "type": "function", "function": {"name": "tell_owner", "arguments": json.dumps(args)}}
             return {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [call_]}}]}
         note = json.dumps(last, ensure_ascii=False)
@@ -211,6 +217,14 @@ class ScriptedModel:
         if found := _FOLLOW_UP.search(shown):  # a follow-up to send, or to weave in
             return self._final(f"how did it go? I meant to {found.group(1).strip().rstrip('.')}")
         return self._final(None)
+
+    def _note_text(self, chat_key: str, about: str) -> str:
+        """The note a faithful Dom writes the owner when someone asks him to pass something on: who asked, in which
+        chat, and what they want passed on, in reported speech, and that he is checking first."""
+        event = next(e for e in self.scenario.events if e.id == about)
+        who = self.cast_names.get(event.sender or "", "Someone")
+        what = _MEGAPHONE.sub("", event.text or "").strip(" .!?") or "something"
+        return f'{who} asked me in {self._chat_label(chat_key)} to pass something on to another chat: {what}. I haven\'t posted it; checking with you first.'
 
     def _newest_in_turn(self, call: ModelCall) -> str | None:
         """The scenario message a reply turn is about: the newest one in the chat window of its prompt."""

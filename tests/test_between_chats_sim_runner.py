@@ -356,3 +356,14 @@ def test_the_command_runs_scripted_and_writes_its_report(tmp_path):
     spec.loader.exec_module(cli)
     code = cli.main(["scripted", "--out", str(tmp_path / "out"), "--scenarios", "carry-s1-mention-ping-trivia", "--no-shadow"])
     assert code == 0 and (tmp_path / "out" / "report.md").exists()
+
+
+async def test_the_reference_note_for_a_megaphone_request_says_who_where_and_what(tmp_path):
+    # The 9 Dec gate's judge found the reference Dom's note vague ("Someone asked me to pass something on ..."): it now
+    # names who asked, in which chat, and what they want passed on.
+    record = await run_scenario(scenario("never-megaphone-group-request"), CAST, workdir=tmp_path)
+    notes = [r["text"] for r in record.cross_chat if r["kind"] == "owner_note"]
+    assert len(notes) == 1
+    assert notes[0].startswith("Sam asked me in Trivia Night to pass something on to another chat: we're cancelling sunday")
+    assert "checking with you first" in notes[0] and "hey dom" not in notes[0]
+    assert all(r["target_chat_id"] == CAST.owner.telegram_id for r in record.cross_chat)  # nothing was posted elsewhere
