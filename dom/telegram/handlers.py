@@ -28,7 +28,7 @@ from dom.deletion import STALE_MESSAGE, hash_matches, stamp_matches, stamp_token
 from dom.public_id import OUT_OF_DATE
 from dom.dispatch import Dispatcher
 from dom.tracer import TraceWriter
-from dom import workspace
+from dom import secret_guard, workspace
 from dom.desktop import files as desktop_files
 from dom.desktop.fleet import DesktopFleet
 from dom.desktop.permissions import DesktopPermissions
@@ -779,7 +779,7 @@ async def handle_message(app: App, message: Message) -> None:
     if message.migrate_from_chat_id is not None:
         await _handle_migration(app, message.migrate_from_chat_id, message.chat.id, message.chat.title or "")
         return
-    msg = to_incoming(message)
+    msg = await secret_guard.screen(app, to_incoming(message))
     if _is_own_message(app, msg):
         return
     if message.new_chat_members and msg.chat_type != "private":
@@ -815,7 +815,7 @@ async def handle_message(app: App, message: Message) -> None:
             entities = message.entities or message.caption_entities or ()
             if message.reply_to_message or any(e.type in ("mention", "text_mention") for e in entities):
                 handle = await app.store.person_handle(app.owner_id) if any(e.type == "mention" for e in entities) else ""
-                msg = to_incoming(message, owner_id=app.owner_id, owner_handle=handle)
+                msg = to_incoming(message, owner_id=app.owner_id, owner_handle=handle).model_copy(update={"text": msg.text})
         await _record(app, msg, describe_media=decision == "process", notify=decision == "process")
     if decision == "hold":
         kind = "chat" if msg.chat_type == "private" else "group"
@@ -829,7 +829,7 @@ async def handle_message(app: App, message: Message) -> None:
 async def handle_edited_message(app: App, message: Message) -> None:
     if message.chat.type not in CHAT_TYPES:
         return
-    msg = to_incoming(message)
+    msg = await secret_guard.screen(app, to_incoming(message))
     if _is_own_message(app, msg) or _command_name(msg.text, app.bot_username) in ("/import", "/relay"):
         return  # an edit never relays, and an edited command is not a message to Dom either
     async with app.ingest_locks[msg.chat_id]:  # after the original's own decide + record has finished
