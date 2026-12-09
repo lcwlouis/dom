@@ -892,6 +892,8 @@ class CrossChat:
             return "Too late to stop this one: it has gone out or is going now. What should I stop doing?"
         item = await self.store.mind_item(row["mind_id"])
         at = self.now()
+        if item is not None and item["kind"] == "follow_up":
+            return await self._dont_follow_up(item, row, message_id, choice, at)
         if choice == "chat":
             rule = await self.store.add_mind_rule(
                 at, scope="chat", chat_id=row["target_chat_id"], kind="ask", effect="ask", source="button",
@@ -915,6 +917,32 @@ class CrossChat:
         if rule is None:
             return "Nothing saved." if choice == "none" else "I don't know who that was, so nothing was saved."
         return f"Got it: I'll ask you first next time (rule #{rule}). Remove it on the Between chats page."
+
+    async def _dont_follow_up(self, item: dict, row: dict, message_id: int | None, choice: str, at: datetime) -> str:
+        """Don't do that, on a follow-up carried to someone's DM: checking back keeps only never rules, so each choice
+        stops checking back there, with them, or on things like it (the gist, for Jev to weigh)."""
+        if choice == "chat":
+            rule = await self.store.add_mind_rule(
+                at, scope="chat", chat_id=row["target_chat_id"], kind="follow_up", effect="never", source="button",
+            )
+        elif choice == "person" and item["said_by"] is not None:
+            rule = await self.store.add_mind_rule(
+                at, scope="person", person_id=item["said_by"], kind="follow_up", effect="never", source="button",
+            )
+        elif choice == "like":
+            rule = await self.store.add_mind_rule(
+                at, scope="all", kind="follow_up", effect="never", description=f"things like: {item['gist']}"[:300],
+                source="button",
+            )
+        elif choice in ("none", "person"):
+            rule = None
+        else:
+            return "Already handled."
+        label = "Nothing saved" if rule is None else f"I won't check back like this (rule #{rule})"
+        await self._set_buttons(message_id, [[InlineKeyboardButton(text=label, callback_data="noop")]])
+        if rule is None:
+            return "Nothing saved." if choice == "none" else "I don't know who that was, so nothing was saved."
+        return f"Got it: I won't check back like that again (rule #{rule}). Remove it on the Between chats page."
 
     async def _set_buttons(self, message_id: int | None, keyboard: list[list[InlineKeyboardButton]]) -> None:
         if message_id is None:
@@ -962,11 +990,18 @@ class CrossChat:
                 )
                 if not claimed:
                     return row["kind"] == "message"
+                item = await self.store.mind_item(row["mind_id"]) if row.get("mind_id") is not None else None
+                follow_up = row["kind"] == "message" and item is not None and item["kind"] == "follow_up"
+
                 async def authorize_message() -> None:
                     if self.expired(row):
                         raise DeliveryRefused("expired")
                     if not await self.store.is_chat_approved(target):
                         raise DeliveryRefused("chat gone")
+                    if follow_up:  # checked again as a follow-up: still live, still allowed, still its moment
+                        if (why := await self.dispatch.follow_ups.still_wanted(row["mind_id"])) is not None:
+                            raise DeliveryRefused(why)
+                        return
                     if row["kind"] == "message" and row.get("mind_id") is not None:
                         await self._answer_still_due(row["mind_id"], body)
                     if row["kind"] == "message" and not body.get("relay"):  # a rule saved since it was drafted
@@ -1020,6 +1055,7 @@ class CrossChat:
                             sleep=self.app.sleep, now=self.now, record=row["kind"] != "alert",
                             disable_notification=silent, link_previews=False, retry_refused=True,
                             authorize_message=authorize_message,
+                            on_sent=partial(self.dispatch.follow_ups.delivered, item) if follow_up else None,
                         )
                 except TelegramMigrateToChat as error:
                     # An explicit migration rejection means Telegram never accepted this send.

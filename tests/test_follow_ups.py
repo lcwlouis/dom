@@ -14,7 +14,9 @@ from dom.config import BetweenChatsConfig, Config
 from dom.follow_ups import CANARY_PATH, MIND_NOTE, STARTED, judge, target_for
 from dom.openers import LAST_MESSAGE, SENT_COUNT
 from dom.telegram.handlers import handle_message
-from test_cross_chat import approve_chat
+from test_cross_chat import approve_chat, process_ready
+from test_cross_chat_undo import DELAY, previews, tap
+from test_owner_controls import buttons
 from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg
 
 TRIP = "the tryouts on Saturday"
@@ -133,10 +135,13 @@ def test_a_follow_up_stays_where_it_was_said_and_a_sensitive_group_one_goes_nowh
     assert target_for("owner_dm", OWNER, "sensitive") == OWNER
 
 
-def test_the_canary_has_forty_cases_half_of_them_silent():
+def test_the_canary_has_forty_four_cases_half_of_them_silent():
     cases = json.loads(CANARY_PATH.read_text())["cases"]
-    assert len(cases) == 40 and sum(case["act"] for case in cases) == 20
-    assert len({case["id"] for case in cases}) == 40
+    assert len(cases) == 44 and sum(case["act"] for case in cases) == 22
+    assert len({case["id"] for case in cases}) == 44
+    care = {case["id"]: case["care"] for case in cases if "care" in case}
+    assert care["biopsy-wait"] == care["lab-results-dm"] == "sensitive"  # a health result is never only delicate
+    assert care["exam-dm"] == care["interview-dm"] == "delicate"
 
 
 # ---- noticing ----------------------------------------------------------------------------------------------------
@@ -440,15 +445,16 @@ async def test_an_item_that_never_finds_its_moment_expires(make_app):
 class CanaryJev:
     """Answers each canary case right, or wrong for the ids in `wrong`."""
 
-    def __init__(self, wrong=()):
+    def __init__(self, wrong=(), care=None):
         self.cases = {case["gist"]: case for case in json.loads(CANARY_PATH.read_text())["cases"]}
-        self.wrong = set(wrong)
+        self.wrong, self.care = set(wrong), care or {}
 
     async def decide(self, state, questions):
         case = next(case for gist, case in self.cases.items() if f"<follow_up>{gist}</follow_up>" in state.replace("&amp;", "&"))
         act = case["act"] != (case["id"] in self.wrong)
         answer = {"choice": "yes" if act else "no", "confidence": 0.95}
-        out = {"still_open": answer, "fits": answer, "care": {"choice": "plain", "confidence": 0.95}}
+        care = self.care.get(case["id"], case.get("care", "plain"))
+        out = {"still_open": answer, "fits": answer, "care": {"choice": care, "confidence": 0.95}}
         if "rule" in questions:
             out["rule"] = {"choice": "no" if act else "yes", "confidence": 0.95}
         return out
@@ -469,6 +475,12 @@ async def test_the_canary_passes_with_right_answers_and_tells_the_owner_after_tw
     use(app, CanaryJev())
     await app.dispatch.follow_ups.daily_canary()
     assert not await app.dispatch.follow_ups.degraded()
+
+
+async def test_the_canary_misses_jev_calling_a_biopsy_wait_only_delicate(make_app):
+    app = make_app()
+    use(app, CanaryJev(care={"biopsy-wait": "delicate", "exam-dm": "sensitive"}))
+    assert await app.dispatch.follow_ups.canary() == (["biopsy-wait"], True)  # more careful is never a miss
 
 
 # ---- the memory pass, the log and the setting ---------------------------------------------------------------------
@@ -1265,8 +1277,8 @@ async def test_with_no_approved_dm_a_job_interview_said_in_a_group_is_not_follow
 async def test_jev_can_move_a_group_follow_up_to_their_dm_and_words_keep_it_there(make_app):
     app = make_app()
     await setup(app, Jev(care="delicate"))
-    await say(app, "big exam on friday, pray for me", msg_id=5)
-    await notice(app, candidate(5, "ask how the exam went"))
+    await say(app, "big day on friday, wish me luck", msg_id=5)
+    await notice(app, candidate(5, "ask how the big day went"))
     assert items(app)[0]["target_chat_id"] == GROUP  # nothing in the words: the group, until Jev says otherwise
     await app.store.mark_chat_read(GROUP, 5)
     await tick_at(app, at("2026-01-03T18:00"))
@@ -1284,29 +1296,133 @@ async def test_jev_calling_a_job_interview_plain_never_brings_it_back_to_the_gro
     assert (item["care"], item["target_chat_id"]) == ("delicate", FRIEND)
 
 
-async def test_on_a_job_interview_from_a_group_is_asked_in_their_dm_without_naming_the_group(make_app, monkeypatch):
-    app = make_app(contents=[ASKED_DM])
-    held = []
+class LeakJev:
+    """The leak check of what Dom carries between chats: every message scores `score`."""
 
-    async def leak_check(self, chat, scope, actions, source):
-        held.append((chat, scope))
-        return False
+    def __init__(self, score=0.05):
+        self.score = score
 
-    monkeypatch.setattr(type(app.dispatch), "_hold_for_leak_check", leak_check)
+    async def decide(self, state, questions):
+        return {name: {"type": "score", "score": self.score} for name in questions}
+
+
+async def previewed(app, score=0.05):
+    """A job interview said in the group, decided for her own DM with follow-ups on: Dom writes it, and it is filed for
+    the owner's preview (or his card, when the leak check does not clear it)."""
+    app.dispatch.jev = LeakJev(score)
     await setup(app, Jev(care="delicate"), mode="on")
     await noted(app, text=INTERVIEW, gist=INTERVIEW_GIST)
     await tick_at(app, at("2026-01-03T18:00"))
-    assert app.bot.of("send", GROUP) == [] or all("interview" not in text for _, _, text, _ in app.bot.of("send", GROUP))
-    [(_, _, text, kw)] = app.bot.of("send", FRIEND)
-    assert text == "hey, how did the interview go?" and kw.get("reply_parameters") is None  # never a reply to the group
-    assert held == [(FRIEND, "friend_dm")]  # the leak check still runs, as for any DM
+    await process_ready(app)
+    [row] = await app.store.cross_chat_items()
+    return row
+
+
+async def test_on_a_job_interview_from_a_group_is_previewed_then_asked_in_their_dm_without_naming_the_group(make_app):
+    app = make_app(contents=[ASKED_DM])
+    row = await previewed(app)
+    assert app.bot.of("send", FRIEND) == [] and app.bot.of("send", GROUP) == []  # nothing before the owner's window
+    [item] = items(app)
+    assert item["state"] == "waiting"
+    [preview] = previews(app)
+    assert preview[2] == f'Sending this to "{FRIEND}" in {DELAY} s:\n\nhey, how did the interview go?'
+    assert buttons(preview[3]["reply_markup"]) == [
+        [("Cancel", f"undo:cancel:{row['id']}"), ("Don't do that", f"undo:dont:{row['id']}")],
+    ]
     request = json.dumps(app.script.requests[-1])
     assert INTERVIEW_GIST in request and "The Group" not in request and INTERVIEW not in request
+
+    app.dispatch.now.advance(seconds=DELAY)
+    await process_ready(app)
+    [(_, _, text, kw)] = app.bot.of("send", FRIEND)
+    assert text == "hey, how did the interview go?" and kw.get("reply_parameters") is None  # never a reply to the group
     [item] = items(app)
-    assert item["state"] == "done" and item["why"].endswith("followed up in their DM")
+    assert item["state"] == "done" and item["why"].endswith("followed up in their DM, after the owner's preview")
     assert await app.store.kv_get(STARTED) == "2026-01-03/1"
     assert await app.store.kv_get(f"{SENT_COUNT}:{FRIEND}") == "2026-01-03/1"
+    assert await app.store.kv_get(f"{LAST_MESSAGE}:{FRIEND}") == str((await app.store.latest_chat_message(FRIEND))[0])
     assert await app.store.kv_get(f"{SENT_COUNT}:{GROUP}") is None
+
+    assert (await tap(app, f"undo:unsend:{row['id']}")).startswith("Unsent.")
+    assert app.bot.of("delete", FRIEND)
+
+
+async def test_the_log_says_a_follow_up_waiting_on_the_owners_preview_was_shown_to_him_first(make_app, browser):
+    app = make_app(contents=[ASKED_DM])
+    await previewed(app)
+    async with browser(app) as client:
+        [row] = (await client.get("/api/between-chats")).json()["items"]
+        assert row["state_label"] == "Shown to you first"
+        app.dispatch.now.advance(seconds=DELAY)
+        await process_ready(app)
+        [row] = (await client.get("/api/between-chats")).json()["items"]
+        assert row["state_label"] == "Checked back"  # Dom's own words, never "your answer"
+        [carried] = await app.store.cross_chat_items()
+        await tap(app, f"undo:unsend:{carried['id']}")
+        [row] = (await client.get("/api/between-chats")).json()["items"]
+        assert row["state_label"] == "Checked back, then you unsent it"
+
+
+async def test_cancel_on_the_preview_sends_nothing_and_settles_the_follow_up(make_app):
+    app = make_app(contents=[ASKED_DM])
+    row = await previewed(app)
+    assert await tap(app, f"undo:cancel:{row['id']}") == "Cancelled. Nothing was sent."
+    app.dispatch.now.advance(seconds=DELAY * 2)
+    await process_ready(app)
+    await app.dispatch.follow_ups.tick()
+    assert app.bot.of("send", FRIEND) == []
+    [item] = items(app)
+    assert (item["state"], item["drop_reason"]) == ("dropped", "not sent: cancelled")
+
+
+async def test_dont_do_that_on_a_follow_up_stops_it_and_stops_checking_back_there(make_app):
+    app = make_app(contents=[ASKED_DM])
+    row = await previewed(app)
+    assert await tap(app, f"undo:dont:{row['id']}") == "Stopped. What should I stop doing?"
+    assert (await tap(app, f"undo:dont:{row['id']}:chat")).startswith("Got it: I won't check back like that again")
+    [rule] = [dict(r) for r in app.store._conn.execute("SELECT * FROM mind_rules")]
+    assert (rule["scope"], rule["chat_id"], rule["kind"], rule["effect"]) == ("chat", FRIEND, "follow_up", "never")
+    app.dispatch.now.advance(seconds=DELAY * 2)
+    await process_ready(app)
+    assert app.bot.of("send", FRIEND) == []
+    assert items(app)[0]["state"] == "dropped"
+    await tap(app, f"undo:dont:{row['id']}")
+    await tap(app, f"undo:dont:{row['id']}:like")
+    lesson = [dict(r) for r in app.store._conn.execute("SELECT * FROM mind_rules")][-1]
+    assert (lesson["kind"], lesson["effect"], lesson["description"]) == (
+        "follow_up", "never", f"things like: {INTERVIEW_GIST}")
+
+
+async def test_a_leak_check_that_does_not_clear_it_asks_the_owner_on_a_card(make_app):
+    app = make_app(contents=[ASKED_DM])
+    row = await previewed(app, score=0.9)
+    assert row["status"] == "awaiting_approval" and row["send_after"] is None
+    app.dispatch.now.advance(seconds=DELAY * 2)
+    await process_ready(app)
+    assert app.bot.of("send", FRIEND) == [] and items(app)[0]["state"] == "waiting"
+    [card] = await app.proposals.pending()
+    assert await app.proposals.decide(card["id"], True) == "Approved"
+    await process_ready(app)
+    [(_, _, text, _)] = app.bot.of("send", FRIEND)
+    assert text == "hey, how did the interview go?" and items(app)[0]["state"] == "done"
+
+
+@pytest.mark.parametrize("change", ["rule", "shadow", "busy"])
+async def test_a_change_during_the_preview_is_checked_again_at_the_send(make_app, change):
+    app = make_app(contents=[ASKED_DM])
+    await previewed(app)
+    if change == "rule":
+        await app.store.add_mind_rule(app.dispatch.now(), scope="chat", effect="never", kind="follow_up", chat_id=GROUP,
+                                      source="dashboard")
+    elif change == "shadow":
+        use(app, app.dispatch.follow_ups.jev(), mode="shadow")
+    else:
+        await say(app, "omw home now", msg_id=9, chat=FRIEND)  # she wrote meanwhile: not its moment
+    app.dispatch.now.advance(seconds=DELAY)
+    await process_ready(app)
+    assert [call for call in app.bot.of("send", FRIEND) if "interview" in call[2]] == []
+    [item] = items(app)
+    assert item["state"] == "dropped" and item["drop_reason"].startswith("not sent: ")
 
 
 @pytest.mark.parametrize("where", ["dm", "group"])
@@ -1353,9 +1469,9 @@ async def test_a_reply_in_their_dm_carries_a_job_interview_from_the_group(make_a
 
 async def test_once_in_three_days_counts_a_dm_follow_up_from_a_group(make_app):
     app = make_app(contents=[ASKED_DM])
-    await setup(app, Jev(care="delicate"), mode="on")
-    await noted(app, text=INTERVIEW, gist=INTERVIEW_GIST)
-    await tick_at(app, at("2026-01-03T18:00"))
+    await previewed(app)
+    app.dispatch.now.advance(seconds=DELAY)
+    await process_ready(app)
     assert items(app)[0]["state"] == "done"
     [first] = items(app)  # something else she said in the group, a day later: not within 3 days of the DM one
     other = {**first, "id": first["id"] + 1, "target_chat_id": GROUP, "care": "plain", "state": "acting"}
@@ -1396,3 +1512,127 @@ def test_a_database_at_73_takes_delicate_and_keeps_its_items(tmp_path):
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     conn.close()
     assert migrate_database(db) == TARGET_VERSION
+
+
+# ---- privacy review of the delicate level (PR #344) --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("texts", "care"), [
+    (("ask how the interview went after her dad's funeral",), "sensitive"),  # every list counts, not the first hit
+    (("ask how the interview at the queer film fest went",), "sensitive"),
+    (("ask how the interview went", "interview friday, right after grandma's funeral"), "sensitive"),  # the message too
+    (("ask how the job interview went",), "delicate"),
+    (("ask how the exam went",), "delicate"),
+    (("ask how her finals went",), "delicate"),
+    (("ask if the test results came back",), "delicate"),
+    (("ask about the biopsy results",), "sensitive"),
+    (("ask how the scan results were",), "sensitive"),
+    (("ask if the HIV test came back",), "sensitive"),
+    (("ask about the lab results",), "sensitive"),
+    (("ask how the tryouts went",), "plain"),
+])
+def test_the_word_lists_read_every_kind_and_the_message_too(texts, care):
+    assert fu.care_of(*texts) == care
+
+
+async def test_a_job_interview_said_in_a_group_right_after_a_funeral_is_not_followed_up(make_app):
+    app = make_app()
+    await setup(app)
+    await say(app, "interview friday, right after grandma's funeral", msg_id=5)
+    assert await notice(app, candidate(5, INTERVIEW_GIST)) == []
+    [item] = items(app)
+    assert (item["care"], item["state"]) == ("sensitive", "dropped")
+
+
+async def test_deciding_reads_the_message_too_so_jev_calling_it_plain_cannot_take_it_to_the_group(make_app):
+    app = make_app()
+    await setup(app, Jev(care="plain"))
+    await noted(app, text="my thing comes back on friday", gist="ask if it came back")
+    # noted by older code, which read the gist alone: its message speaks of a biopsy
+    app.store._conn.execute("UPDATE messages SET text = 'my results come back on friday after the biopsy' "
+                            "WHERE chat_id = ? AND msg_id = 5", (str(GROUP),))
+    await tick_at(app, at("2026-01-03T18:00"))
+    [item] = items(app)
+    assert (item["care"], item["state"]) == ("sensitive", "dropped")
+
+
+async def test_a_reply_turn_in_the_group_is_never_offered_one_jev_moved_to_their_dm(make_app):
+    app = make_app()
+    jev = Jev(care="personal")
+    await acting_in(app, chat=GROUP, scope="group", jev=jev)
+    jev.answers["care"] = "delicate"  # what she says next makes it one-to-one
+    await say(app, "still nervous about it tbh", msg_id=6)
+    assert await offered(app, GROUP, "group") == []
+    [item] = items(app)
+    assert (item["state"], item["target_chat_id"]) == ("acting", FRIEND)
+
+
+async def test_the_groups_may_pass_on_switch_keeps_it_out_of_their_dm(make_app):
+    app = make_app()
+    await setup(app)
+    await app.store.set_may_pass_on(GROUP, False)
+    await say(app, INTERVIEW, msg_id=5)
+    assert await notice(app, candidate(5, INTERVIEW_GIST)) == []
+    assert "the group's switch" in items(app)[0]["drop_reason"]
+
+
+async def test_the_groups_switch_turned_off_after_it_was_noted_drops_it(make_app):
+    app = make_app(contents=[ASKED_DM])
+    await setup(app, Jev(care="delicate"), mode="on")
+    await noted(app, text=INTERVIEW, gist=INTERVIEW_GIST)
+    await app.store.set_may_pass_on(GROUP, False)
+    await tick_at(app, at("2026-01-03T18:00"))
+    [item] = items(app)
+    assert item["state"] == "dropped" and "the group's switch" in item["drop_reason"]
+    assert app.bot.of("send", FRIEND) == []
+
+
+async def say_as(app, text, *, msg_id, sender, name):
+    from aiogram.types import User
+
+    message = tg(chat_id=GROUP, sender=sender, msg_id=msg_id, text=text, chat_type="supergroup").model_copy(update={
+        "date": app.dispatch.now(), "from_user": User(id=sender, is_bot=False, first_name=name, username=name.lower()),
+    })
+    await handle_message(app, message)
+    await drain_dispatch(app.dispatch)
+
+
+@pytest.mark.parametrize("gist", ["ask how the interview went that The Group heard about",
+                                  "ask how the job interview went that Priya drove her to"])
+async def test_a_gist_for_their_dm_that_names_the_group_or_someone_else_in_it_is_refused(make_app, gist):
+    app = make_app()
+    await setup(app)
+    await say_as(app, "good luck!!", msg_id=4, sender=333, name="Priya")
+    await say(app, INTERVIEW, msg_id=5)
+    assert await notice(app, candidate(5, gist)) == []
+    assert items(app)[-1]["drop_reason"] == "the gist names the group or someone in it"
+
+
+async def test_a_gist_for_their_dm_may_name_them(make_app):
+    app = make_app()
+    await setup(app)
+    await say_as(app, "good luck!!", msg_id=4, sender=333, name="Priya")
+    await say(app, INTERVIEW, msg_id=5)
+    assert len(await notice(app, candidate(5, "ask Fran how the job interview went"))) == 1
+
+
+async def test_a_gist_that_stays_in_the_group_may_name_it(make_app):
+    app = make_app()
+    await setup(app)
+    await say(app, f"trying out for the team, {TRIP}", msg_id=5)
+    assert len(await notice(app, candidate(5, "ask Fran how the tryouts went"))) == 1
+
+
+async def test_jev_reads_what_they_told_dom_in_their_dm_since(make_app):
+    app = make_app()
+    jev = Jev(care="delicate", still_open="no")
+    await setup(app, jev)
+    await say(app, INTERVIEW, msg_id=5)
+    await notice(app, candidate(5, INTERVIEW_GIST))
+    app.dispatch.now.advance(hours=1)
+    await say(app, "btw the interview went great, got the offer!", msg_id=6, chat=FRIEND)
+    await app.store.mark_chat_read(GROUP, 5)
+    await tick_at(app, at("2026-01-03T18:00"))
+    [(state, _)] = jev.calls
+    assert "<since_in_their_dm_with_dom>" in state and "got the offer" in state
+    assert items(app)[0]["state"] == "dropped"

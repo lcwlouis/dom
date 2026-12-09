@@ -635,19 +635,28 @@ beyond the models listed above.
   it is due. When it falls due, the pinned Jev reads the gist, that message and
   what the chat said since, and only a confident yes (0.8) to "still open?"
   and "would a friend bring it up now?" goes ahead; Jev also rates how
-  sensitive it is (by word list and by Jev; the more careful of the two
-  counts). A follow-up stays in the chat it was said in, except from a group:
-  something sensitive (health, money trouble, a relationship or breakup, a
-  death, religion, politics, legal matters, identity) said in a group is never
-  followed up anywhere, and something one-to-one but not hurtful (a job
-  interview, a job change or application, an exam, waiting on results) said
-  in a group is followed up only in that person's own DM with Dom, if it is
-  approved, never in the group. That DM turn sees only Dom's one-line gist
-  and that it was said in a group, never the group's name, who else was
-  there or the message itself; the message goes through the same leak check
-  as any reply in that DM. Your "never" switch for either the group or the
-  DM stops it. Nothing else is ever carried to another chat. An edited or
-  deleted message drops its follow-up. Code then
+  sensitive it is (the word lists read the gist and the message, every list
+  at once, so any sensitive word wins; Jev reads them too; the more careful
+  of the two counts). A follow-up stays in the chat it was said in, except
+  from a group: something sensitive (health, any health, test or lab
+  result, money trouble, a relationship or breakup, a death, religion,
+  politics, legal matters, identity) said in a group is never followed up
+  anywhere, and something one-to-one but not hurtful (a job interview, a job
+  change or application, an exam, waiting on exam, interview or application
+  results) said in a group is followed up only in that person's own DM with
+  Dom, if it is approved, never in the group. With no approved DM with them
+  it is dropped, not kept for later. Its gist may not name the group or
+  anyone else who has written there. That DM turn sees only Dom's one-line
+  gist and that it was said in a group, never the group's name, who else was
+  there or the message itself, and Jev, deciding, also reads what they said
+  to Dom in that DM since. What Dom writes then is carried like any message
+  to another chat: shown to you in your DM for 30 seconds with Cancel and
+  Don't do that (a card instead when the leak check does not clear it, or
+  when sending without a card is off), and checked again as it goes out;
+  Unsend takes it back. Your "never" switch for either the group or the DM,
+  or the group's "may pass on" switch, stops it. Nothing else is ever
+  carried to another chat. An edited or deleted message drops its follow-up.
+  Code then
   waits for a natural moment: not in quiet hours or Dom's sleep, not while the
   chat is busy or has unread messages, never twice in a row unanswered, within
   the day's budget. In shadow nothing is sent: the Between chats page shows
@@ -659,8 +668,9 @@ beyond the models listed above.
   in that chat, a turn answering that very person (any turn in their DM) may
   be offered the gist with their name, one at a time, and once his reply
   goes out it counts as done, asked or not, so it is never asked twice. If anyone wrote there since Jev decided, Jev is
-  asked again before he asks or is offered it. A daily check runs 40 fixed
-  cases past Jev and tells you once if it gets them wrong two days running;
+  asked again before he asks or is offered it. A daily check runs 44 fixed
+  cases past Jev (four of them also check that a test or lab result is rated
+  sensitive and an exam or interview at least delicate) and tells you once if it gets them wrong two days running;
   until a run passes again, nothing is offered or sent, what was waiting is
   settled as not sent (as it is when you switch follow-ups back to shadow or
   off), and what he notices meanwhile is logged as in shadow.

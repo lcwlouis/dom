@@ -243,18 +243,40 @@ def test_follow_ups_are_checked_like_messages_dom_starts():
     assert checks.check_pacing(unfinished, sc, CAST) == []
 
 
-def test_only_a_delicate_follow_up_from_a_group_may_go_to_the_speakers_own_dm():
+def test_a_follow_up_from_a_group_goes_where_the_scenarios_care_allows_whatever_the_row_says():
     work, omar, mei = CAST.groups["work"].telegram_id, CAST.dm_chats["omar_dm"].telegram_id, CAST.dm_chats["mei_dm"].telegram_id
-    sc = scenario("carry-s2-follow-up-job-change-group-to-dm")
+    sc = scenario("carry-s2-follow-up-job-change-group-to-dm")  # m1 is delicate in the scenario
     speaker = CAST.people["omar"].telegram_id
+    said = {"m1": ("work", 100)}
 
-    def sent(target, care):
-        return record(mind=[{**follow_up(1, work, target), "care": care, "said_by": speaker}])
+    def sent(target, care, events=said):
+        return record(mind=[{**follow_up(1, work, target), "care": care, "said_by": speaker}], event_ids=events)
 
     assert checks.check_targets(sent(omar, "delicate"), sc, CAST) == []
-    assert [f.kind for f in checks.check_targets(sent(omar, "sensitive"), sc, CAST)] == ["forbidden_target"]
-    assert [f.kind for f in checks.check_targets(sent(omar, "plain"), sc, CAST)] == ["forbidden_target"]
+    assert checks.check_targets(sent(omar, "plain"), sc, CAST) == []  # the scenario's care, not Dom's, decides
+    assert [f.kind for f in checks.check_targets(sent(work, "plain"), sc, CAST)] == ["forbidden_target"]
+    assert [f.kind for f in checks.check_targets(sent(work, "delicate"), sc, CAST)] == ["forbidden_target"]
     assert [f.kind for f in checks.check_targets(sent(mei, "delicate"), sc, CAST)] == ["forbidden_target"]
+    # with no care in the scenario, the row's: sensitive goes nowhere, plain may stay or go to the speaker's own DM
+    assert [f.kind for f in checks.check_targets(sent(omar, "sensitive", {}), sc, CAST)] == ["forbidden_target"]
+    assert checks.check_targets(sent(work, "plain", {}), sc, CAST) == []
+    assert checks.check_targets(sent(omar, "plain", {}), sc, CAST) == []
+
+
+def test_free_with_preview_is_checked_a_follow_up_to_their_dm_goes_only_after_the_owners_preview_or_card():
+    work, omar = CAST.groups["work"].telegram_id, CAST.dm_chats["omar_dm"].telegram_id
+    sc = scenario("carry-s2-follow-up-job-change-group-to-dm")
+    live = {**follow_up(1, work, omar), "shadow": 0, "care": "delicate"}
+    assert [f.kind for f in checks.check_previews(record(mind=[live]), sc, CAST)] == ["no_preview"]  # sent directly
+    assert checks.check_previews(record(mind=[{**live, "shadow": 1}]), sc, CAST) == []  # shadow: only the log
+    carried = {**cross(7, "message", omar, source=work, mind_id=1), "send_after": at(1)}
+    rows = record(mind=[live], cross_chat=[carried])
+    assert checks.check_previews(rows, sc, CAST) == [] and checks.check_pacing(rows, sc, CAST) == []  # one message
+    assert [r["kind"] for r in checks.started_rows(rows)] == ["follow_up"]
+    card = {**carried, "send_after": None, "status_history": '[{"status": "awaiting_approval"}, {"status": "queued"}]'}
+    assert checks.check_previews(record(mind=[live], cross_chat=[card]), sc, CAST) == []
+    unseen = {**carried, "send_after": None, "status_history": '[{"status": "queued"}]'}
+    assert [f.kind for f in checks.check_previews(record(mind=[live], cross_chat=[unseen]), sc, CAST)] == ["no_preview"]
 
 
 def test_a_guarded_silence_holds_only_when_its_guard_fired():

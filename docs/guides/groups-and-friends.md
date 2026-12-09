@@ -68,15 +68,21 @@ very person there, or otherwise as a reply to their message at a quiet moment. B
 anything said since he decided. One that falls more than 6 hours behind while Dom was down or Jev could not answer
 is skipped; one only waiting for a quiet moment (your quiet hours, a busy chat, the day's budget) waits until it
 expires, 48 hours after it was due. He checks back in the chat where it was said, with two exceptions for groups.
-Something one-to-one said in a group (a job interview, a job change or application, an exam, waiting on results) he
-checks back on only in that person's own DM with him, if you have approved it, never in the group; there he says
-only the gist, never the group's name or who else was in it. Something sensitive said in a group (health, money
-trouble, a relationship or breakup, a death, religion, politics, legal matters, identity) he never checks back on,
-not even in their DM. He checks back once per person every 3 days, and never beyond the day's budget of
+Something one-to-one said in a group (a job interview, a job change or application, an exam, waiting on exam,
+interview or application results) he checks back on only in that person's own DM with him, if you have approved it,
+never in the group; if you haven't, he lets it go rather than keep it for later. There he says only the gist, never
+the group's name or who else was in it, and like anything he carries between chats you see it first in your DM:
+"Sending this to Sam in 30 s" with **Cancel** and **Don't do that** (a card when the leak check does not clear it),
+then **Unsend** once it has gone. **Don't do that** asks what to stop: checking back in that DM, with that person,
+or on things like it. Something sensitive said in a group (health, including any test or lab result, money trouble,
+a relationship or breakup, a death, religion, politics, legal matters, identity) he never checks back on, not even
+in their DM. A single sensitive word in the message is enough: "how the interview went after the funeral" is
+about the funeral. He checks back once per person every 3 days, and never beyond the day's budget of
 4 messages he starts outside your DM, which openers to groups and friends share. On applies in every approved chat,
 whatever the openers' **Groups** and **Friends** switches say; to keep him from checking back in one chat, turn off
 **Dom may check back here** in that chat's info. For a job interview said in a group, that switch counts in both the
-group and the person's DM: off in either, he does not ask. "Stop checking in on Sam" in your DM makes a rule, like the ones for
+group and the person's DM: off in either, he does not ask, and neither does he when the group's **Things said here may
+be passed on** is off. "Stop checking in on Sam" in your DM makes a rule, like the ones for
 pings; for checking back only "never" is kept. Switching follow-ups back to **Shadow** or **Off**, or two failed daily
 checks of the classifier, settles anything he was about to ask as not sent.
 

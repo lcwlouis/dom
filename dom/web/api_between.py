@@ -54,6 +54,7 @@ _SHADOW_STATES = {
 _FOLLOW_UP_STATES = {
     "open": "Will check back",
     "acting": "Checking back soon",
+    "waiting": "Shown to you first",  # carried to their DM: its preview or card in your DM
     "done": "Checked back",
     "dropped": "Not checking back",
 }
@@ -77,9 +78,12 @@ async def _row(app, item: dict, tz: ZoneInfo, now: datetime) -> dict:
     labels_for = (_SHADOW_FOLLOW_UP_STATES if item["shadow"] else _FOLLOW_UP_STATES) if follow_up else (
         _SHADOW_STATES if item["shadow"] else _STATES)
     label = labels_for.get(item["state"], item["state"])
-    answers = [delivery for delivery in item["deliveries"] if delivery["kind"] == "message"]
+    carried = [delivery for delivery in item["deliveries"] if delivery["kind"] == "message"]
+    answers = [] if follow_up else carried  # a follow-up's message to their DM is Dom's own, not the owner's answer
     if expired:
         label = ("Would have expired" if item["shadow"] else "Expired without an answer") if not follow_up else "Expired"
+    elif follow_up and any(delivery["unsent_at"] is not None for delivery in carried):
+        label = "Checked back, then you unsent it"
     elif any(delivery["status"] == "sent" and delivery["unsent_at"] is None for delivery in answers):
         label = "Passed your answer on"
     elif any(delivery["unsent_at"] is not None for delivery in answers):
