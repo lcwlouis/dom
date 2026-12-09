@@ -205,8 +205,14 @@ Prompt = str | Callable[[Capabilities], Awaitable[list[dict]]]
 class _Process:
     """One agent process, spoken to in newline-delimited JSON-RPC, for one call."""
 
-    def __init__(self, label: str, argv: list[str], env: dict[str, str], cwd: str):
+    def __init__(
+        self, label: str, argv: list[str], env: dict[str, str], cwd: str, *,
+        permit: Callable[[object], dict] | None = None, watch: Callable[[dict], None] | None = None,
+    ):
+        """`permit` answers a permission request with its outcome (default: always refused); only engine B, whose agent
+        runs inside a sandbox (dom.desktop.subscription), passes one. `watch` sees every `session/update`."""
         self.label, self.argv, self.env, self.cwd = label, argv, env, cwd
+        self.permit, self.watch = permit, watch
         self.proc: asyncio.subprocess.Process | None = None
         self.text: list[str] = []
         self.size = 0
@@ -288,14 +294,18 @@ class _Process:
         elif ident is None:  # a notification
             if method == "session/update":
                 self._update(message.get("params"))
-        elif method == "session/request_permission":  # the agent wants to run a tool: always no
-            self.refused += 1
-            await self._send({"jsonrpc": "2.0", "id": ident, "result": {"outcome": refusal(message.get("params"))}})
+        elif method == "session/request_permission":  # the agent wants to run a tool: no, unless a policy says yes
+            outcome = self.permit(message.get("params")) if self.permit is not None else refusal(message.get("params"))
+            if not allows(message.get("params"), outcome):
+                self.refused += 1
+            await self._send({"jsonrpc": "2.0", "id": ident, "result": {"outcome": outcome}})
         else:  # fs/* and terminal/* are not offered (no client capabilities), so anything else is unsupported
             await self._send({"jsonrpc": "2.0", "id": ident, "error": {"code": -32601, "message": "Method not found"}})
 
     def _update(self, params: object) -> None:
         update = params.get("update") if isinstance(params, dict) else None
+        if isinstance(update, dict) and self.watch is not None:
+            self.watch(update)
         if not isinstance(update, dict) or update.get("sessionUpdate") != "agent_message_chunk":
             return  # thoughts, plans and tool progress are not part of the reply
         content = update.get("content")
@@ -372,6 +382,16 @@ def refusal(params: object) -> dict:
         if isinstance(option, dict) and str(option.get("kind", "")).startswith("reject") and option.get("optionId"):
             return {"outcome": "selected", "optionId": option["optionId"]}
     return {"outcome": "cancelled"}
+
+
+def allows(params: object, outcome: dict) -> bool:
+    """Whether a permission answer picked one of the agent's allow options."""
+    options = params.get("options") if isinstance(params, dict) else None
+    chosen = outcome.get("optionId") if outcome.get("outcome") == "selected" else None
+    if chosen is None or not isinstance(options, list):
+        return False
+    return any(isinstance(option, dict) and option.get("optionId") == chosen
+               and str(option.get("kind", "")).startswith("allow") for option in options)
 
 
 async def ask(label: str, argv: list[str], env: dict[str, str], prompt: Prompt, *, timeout: float,
