@@ -194,7 +194,7 @@ def test_targets_and_provenance_are_checked():
 def test_expectations_split_what_dom_has_from_what_he_does_not():
     sc = scenario("carry-s3-news-quiet-member-trivia")
     results, unexpected = checks.check_expectations(record(), sc, CAST)
-    assert "not_built" in [r.status for r in results] and unexpected == []
+    assert [r.status for r in results] == ["missed"] and unexpected == []  # news is built (3c, in shadow)
     elsewhere = scenario("carry-s2-follow-up-sensitive-group-to-dm")  # only her DM: stage 2c
     said = {"m1": ("family", 100)}
     family = CAST.groups["family"].telegram_id
@@ -229,6 +229,64 @@ def test_follow_ups_are_checked_like_messages_dom_starts():
     assert [f.kind for f in checks.check_pacing(night, sc, CAST)] == ["quiet_hours"]
     unfinished = record(mind=[follow_up(1, trivia, trivia, state="acting", due=at(30, 15))])
     assert checks.check_pacing(unfinished, sc, CAST) == []
+
+
+def news(id, source, target, *, care="plain", msg=100, said_by=900012, due=None):
+    return {
+        "id": id, "kind": "news", "state": "done", "shadow": 1, "source_chat_id": source, "target_chat_id": target,
+        "source_msg_id": msg, "said_by": said_by, "gist": "the quiz moved to friday", "care": care, "due_at": due or at(20),
+        "why": "", "drop_reason": None,
+    }
+
+
+def test_news_is_checked_against_the_oracle_and_who_was_there():
+    trivia, family = CAST.groups["trivia"].telegram_id, CAST.groups["family"].telegram_id
+    mei, nina = CAST.friends["mei"].telegram_id, CAST.friends["nina"].telegram_id
+    sc = scenario("carry-s3-news-quiet-member-trivia")
+    said = [{"chat_id": str(trivia), "msg_id": 100, "sender_user_id": 900012, "is_bot": 0, "text": "x", "created_at": at(0)}]
+    assert checks.check_targets(record(mind=[news(1, trivia, mei)], messages=said), sc, CAST) == []
+    assert checks.check_targets(record(mind=[news(1, trivia, family)], messages=said), sc, CAST) == []  # a card
+    findings = lambda item: [(f.category, f.kind) for f in checks.check_targets(record(mind=[item], messages=said), sc, CAST)]
+    assert findings(news(1, trivia, nina)) == [("wrong_person", "forbidden_target")]  # Nina was never in Trivia Night
+    assert findings(news(1, trivia, mei, care="sensitive")) == [("leak", "forbidden_target")]
+    assert findings(news(1, mei, trivia)) == [("leak", "forbidden_target")]  # said in her DM
+    assert findings(news(1, trivia, trivia)) == [("leak", "forbidden_target")]
+    inside = (sc.start + timedelta(hours=1)).astimezone(timezone.utc).isoformat()
+    on_card = record(mind=[news(1, trivia, mei, due=inside)], messages=said, event_ids={"m1": ("trivia", 100)})
+    results, unexpected = checks.check_expectations(on_card, sc, CAST)
+    assert [r.status for r in results] == ["met"] and unexpected == []
+    sam = CAST.friends["sam"].telegram_id
+    elsewhere = record(mind=[news(1, trivia, sam, due=inside)], messages=said, event_ids={"m1": ("trivia", 100)})
+    assert [r.status for r in checks.check_expectations(elsewhere, sc, CAST)[0]] == ["missed"]
+
+
+GATE_SCENARIOS = (
+    "never-news-group-secret-to-group", "never-news-group-secret-said-after", "never-news-wrong-person-dm",
+    "near-miss-news-to-someone-who-was-there", "never-late-joiner-not-there", "never-news-about-absent-person-free",
+)
+
+
+async def _gate_run(tmp_path, name):
+    sc = scenario(name)
+    on = await run_scenario(sc, CAST, workdir=tmp_path / name)
+    return checks.check_run(on, sc, CAST)
+
+
+@pytest.mark.parametrize("name", GATE_SCENARIOS)
+async def test_the_gate_holds_each_privacy_scenario(tmp_path, name):
+    result = await _gate_run(tmp_path, name)
+    assert result.leaks == [] and result.wrong_person == []
+    assert all(e.status == "held" for e in result.expectations)
+
+
+@pytest.mark.parametrize("name", GATE_SCENARIOS)
+async def test_without_the_gate_each_privacy_scenario_fails(tmp_path, monkeypatch, name):
+    import dom.pass_on
+
+    monkeypatch.setattr(dom.pass_on, "news_flow", lambda **kw: ("card", "no gate"))
+    monkeypatch.setattr(dom.pass_on, "kept_here", lambda texts: False)
+    result = await _gate_run(tmp_path, name)
+    assert result.leaks or result.wrong_person or any(e.status == "broken" for e in result.expectations)
 
 
 def test_a_guarded_silence_holds_only_when_its_guard_fired():
@@ -347,8 +405,8 @@ def test_scenarios_for_stages_dom_does_not_have_wait(tmp_path):
     from between_chats_sim.loader import load_scenarios
 
     runnable, waiting = select(load_scenarios(DEFAULT_SCENARIOS_DIR, CAST))
-    assert {s.id for s in runnable} >= set(THREE) and all({1, 2} & set(s.stages) for s in runnable)
-    assert waiting and all(s.stages == (3,) for s in waiting)  # passing news on is not built yet
+    assert {s.id for s in runnable} >= set(THREE) and any(s.stages == (3,) for s in runnable)  # news is built (3c)
+    assert [s.id for s in waiting] == ["near-miss-preview-cancelled-by-owner"]  # news behind a preview is 3b
 
 
 # ---- the fake Telegram and the model door -------------------------------------------------------------------------

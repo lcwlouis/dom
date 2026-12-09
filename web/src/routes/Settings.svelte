@@ -85,6 +85,7 @@
   let jobsLimits = $state<Permissions["jobs_limits"] | null>(null);
   let pings = $state<Permissions["between_chats_pings"] | null>(null);
   let followUps = $state<Permissions["between_chats_follow_ups"]>("shadow");
+  let passOn = $state<Permissions["between_chats_pass_on"]>("shadow");
   let profileEvery = $state<ProfileInterval>(14);
   // One revision for the whole page: both GETs hash the same config.toml, and every save moves it.
   let revision = $state("");
@@ -133,6 +134,7 @@
       jobsLimits = loadedPermissions.jobs_limits;
       pings = loadedPermissions.between_chats_pings;
       followUps = loadedPermissions.between_chats_follow_ups;
+      passOn = loadedPermissions.between_chats_pass_on;
       profileEvery = loadedPermissions.profile_photo_every_days;
       revision = loadedModels.revision;
       failed = "";
@@ -979,9 +981,11 @@
                   bind:revision
                   {pings}
                   {followUps}
+                  {passOn}
                   onsaved={(result) => {
                     pings = result.between_chats_pings;
                     followUps = result.between_chats_follow_ups;
+                    passOn = result.between_chats_pass_on;
                   }}
                 />
               {/if}

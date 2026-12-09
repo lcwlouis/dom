@@ -48,6 +48,7 @@ PERIODIC: dict[str, str] = {
     "self.app.memory_doctor.tick": "skip: the memory doctor works on notes in downtime",
     "self.openers.maybe": "run: in `play_periodic`; switched off by the starter config, so it asks nothing unless a scenario turns it on",
     "self.follow_ups.tick": "run: in `play_periodic`, every round, as the bot's minute tick does",
+    "self.pass_on.tick": "run: in `play_periodic`, every round, as the bot's minute tick does",
     "self.app.assistant.tick": "skip: assistant mode is off in the cast",
     "self.app.self_work.tick": "skip: self-directed work is off in the cast",
     "log.exception": "skip: logging",
@@ -124,6 +125,8 @@ async def play_periodic(world: World) -> None:
     await dispatch.tick()
     await _settle(world)
     await dispatch.follow_ups.tick(dispatch.now())
+    await _settle(world)
+    await dispatch.pass_on.tick(dispatch.now())
     await _settle(world)
     await dispatch.openers.maybe(dispatch.now())
     await _settle(world)

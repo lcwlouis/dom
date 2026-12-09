@@ -287,6 +287,7 @@ export type Permissions = {
   jobs_limits: JobsLimits;
   between_chats_pings: "off" | "shadow" | "on";
   between_chats_follow_ups: FollowUpsMode;
+  between_chats_pass_on: PassOnMode;
 };
 
 /** GET/POST /api/studio/limits (dom/web/studio_settings.py): `[studio.limits]` and what is left in the owner's DM. */
@@ -622,6 +623,8 @@ export type Reminder = {
 export type RemindersData = { linked?: string | null; reminders: Reminder[] };
 /** One row of the Between chats log: something Dom noticed or did between his chats. `shadow`: only logged, never done. */
 export type FollowUpsMode = "off" | "shadow" | "on";
+/** Passing news between chats: shadow only logs what Dom would have put on a card for you. */
+export type PassOnMode = "off" | "shadow";
 
 export type BetweenItem = {
   id: number;
@@ -654,7 +657,13 @@ export type BetweenItem = {
   }[];
 };
 export type BetweenRule = { id: number; text: string; source: "words" | "button" | "dashboard"; at: string };
-export type BetweenChatsData = { pings: "off" | "shadow" | "on"; follow_ups: FollowUpsMode; rules: BetweenRule[]; items: BetweenItem[] };
+export type BetweenChatsData = {
+  pings: "off" | "shadow" | "on";
+  follow_ups: FollowUpsMode;
+  pass_on: PassOnMode;
+  rules: BetweenRule[];
+  items: BetweenItem[];
+};
 export type JobRunState =
   | "generating"
   | "deferred"

@@ -519,16 +519,19 @@ class MemoryPass:
         return True
 
     def mind_note(self, scope: Scope) -> list[str]:
-        """The instruction for the reply's optional `mind` key (dom.follow_ups), while follow-ups are not off."""
-        note = self.app.dispatch.follow_ups.note_for_pass(scope)
-        return [note] if note else []
+        """The instructions for the reply's optional `mind` key (dom.follow_ups) and `news` key (dom.pass_on), each while
+        its stage is not off."""
+        dispatch = self.app.dispatch
+        return [note for note in (dispatch.follow_ups.note_for_pass(scope), dispatch.pass_on.note_for_pass(scope)) if note]
 
     async def notice(self, chat_id: int, scope: Scope, reply: str) -> None:
-        """Hand the reply's follow-up candidates to dom.follow_ups, which checks each one in code. Never fails the pass."""
-        try:
-            await self.app.dispatch.follow_ups.notice(chat_id, scope, reply)
-        except Exception:
-            log.exception("could not take follow-ups from the memory pass in chat %s", chat_id)
+        """Hand the reply's follow-up and news candidates to dom.follow_ups and dom.pass_on, which check each one in code.
+        Never fails the pass."""
+        for stage in (self.app.dispatch.follow_ups, self.app.dispatch.pass_on):
+            try:
+                await stage.notice(chat_id, scope, reply)
+            except Exception:
+                log.exception("could not take candidates from the memory pass in chat %s", chat_id)
 
     @staticmethod
     def _discarded(chat_id: int, reply: str, stage: str) -> None:
