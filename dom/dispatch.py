@@ -45,6 +45,7 @@ from dom.capabilities import live as live_capabilities, sheet as capability_shee
 from dom.jev import JevClient, JevUnavailable
 from dom.jobs import DailyJobs
 from dom.llm import ChatBudgetExhausted
+from dom.memory import prompt as memory_prompt, recall as memory_recall
 from dom.memory_pass import BATCH_SIZE as MEMORY_BATCH_SIZE
 from dom.memory_pass import MemoryPass
 from dom.notice import dashboard_url, first_sentence, shorten
@@ -2969,8 +2970,10 @@ class Dispatcher:
             attempt.assistant = preset is not None and preset.name == ASSISTANT
         if newest is not None and self.now() - datetime.fromisoformat(newest.created_at) > LATE_REPLY:
             note += "\nyou are answering late. If it fits, you can give a reason from your life in your own words."
+        layered = await memory_prompt.views(app, scope, chat_id, participants)  # None: the Markdown notes
         snap = self.prompt_cache.snapshot(
             app.home, scope, chat_id, participants, self.now(), trim_seq=self._trim_seq.get(chat_id, 0),
+            layered=layered,
         )
         note += f"\n{online_window_note(minutes)}"
         offered = {tool.name for tool in tools if scope in tool.scopes}
@@ -3005,6 +3008,10 @@ class Dispatcher:
                         note += f"\n{answers.note(asks)}"
                 except Exception:
                     log.exception("could not check whether the owner answered an ask")
+            if recalled := await memory_recall.block_for_turn(
+                app, chat_id, scope, participants, [item.text for item in unread], layered,
+            ):
+                note += f"\n{recalled}"
         attachments, media_notes = [], {}
         if not scheduled_job:
             try:
