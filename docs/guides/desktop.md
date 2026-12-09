@@ -705,7 +705,8 @@ that still cannot be removed may hold the project and the agent's processes, so 
 sandbox with `sbx rm --force <name>`, then move the project back if you want it. If even that move fails, the project
 stays in its staging folder and that desktop is held (a marker in `projects/.held/<container>`, which names the
 sandbox): it takes no task, and nothing sends the project home, until Dom next starts and `sbx ls` no longer lists that
-sandbox, or you delete the marker. A marker that names no sandbox (one from before markers named them) is released only
+sandbox, or you delete the marker. If the marker itself cannot be written, the desktop is held in memory until Dom
+restarts. A marker that names no sandbox (one from before markers named them) is released only
 once `sbx ls` lists no `dom-build-` sandbox at all. A hold Dom cannot release is named to you at each start.
 
 Sandboxes are named `dom-build-<id>-<task>`, where `<id>` is a short hash of Dom's home folder, so a Dev instance and
@@ -714,7 +715,8 @@ build left (a crash, a restart) before any project leaves its staging folder, ev
 it cannot (`sbx ls` fails, or a sandbox will not go), the project a crashed engine B build had staged goes to
 `projects/.quarantine` (or is held, as above) instead of home, and Dom tells you. This check runs in the background,
 so Dom starts without waiting for `sbx`; until it ends, desktop tasks wait (a new one is refused with "still checking")
-and no project leaves its staging folder.
+and no project leaves its staging folder. If the check fails or is cut short, every desktop stays held until Dom
+restarts, and Dom tells you so once.
 
 **Moving Dom's home folder.** The `<id>` in a sandbox's name comes from the home folder's path, so after a move (or a
 new symlink or mount point) Dom no longer recognises the sandboxes its builds made from the old path and will not

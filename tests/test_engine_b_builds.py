@@ -501,8 +501,16 @@ async def test_a_build_row_without_the_recorded_tap_never_starts_a_sandbox(make_
 
 
 async def settled(app):
-    """The startup sweep runs in the background: wait for it, and the staging folders it clears, to finish."""
+    """The startup sweep runs in the background: wait for it, the staging folders it clears, and its alert to finish."""
     await worker_module.sweep_settled(app)
+    await alerted(app)
+
+
+async def alerted(app):
+    """The owner alert a sweep sends once it has ended, apart from the sweep itself."""
+    await asyncio.sleep(0)  # the sweep's done callback starts the alert
+    if (alert := app.sandbox_alert) is not None:
+        await asyncio.wait_for(asyncio.gather(alert, return_exceptions=True), 30)
 
 
 def listing(sbx_log, *names):
@@ -627,3 +635,152 @@ async def test_a_task_restarted_while_the_sweep_runs_waits_for_it_instead_of_fai
     row = await task_row(app, queued)
     assert "held" not in (row["error"] or "") and "checking" not in (row["error"] or "")
     assert home_of(app).is_dir()  # cleared once the sweep ended, before the task touched /projects
+
+
+# ---- hold hardening review (9 Dec, #356): a hold no marker could record, and a sweep that never ended well --------------
+
+
+def unmovable(monkeypatch):
+    """Neither the quarantine nor the hold marker can be written."""
+    monkeypatch.setattr(projects, "quarantine", lambda *args: False)
+    monkeypatch.setattr(projects, "hold", lambda *args, **kwargs: False)
+
+
+async def refuses(app):
+    """Every desktop is held: no task is queued, and the staging folder is never cleared."""
+    worker = app.desktop_worker.lanes[app.desktop_worker.default].worker
+    with pytest.raises(ValueError, match="held"):
+        await app.desktop_worker.enqueue(OWNER, "Look something up")
+    with pytest.raises(SandboxError):
+        await worker._recover_staging()
+    assert not home_of(app).exists()
+
+
+async def test_a_startup_hold_whose_marker_failed_still_keeps_the_project_from_home(make_app, tmp_path, monkeypatch):
+    app = make_app()
+    await worker_for(app, INVALID)
+    switch(app, tmp_path, "ls_fails")
+    await crashed(app)
+    unmovable(monkeypatch)
+    await app.desktop_worker.recover()
+    await settled(app)
+    await refuses(app)
+    assert "held" in str(app.bot.calls)
+
+
+async def test_a_startup_hold_whose_marker_failed_with_the_store_unread_still_keeps_the_project_from_home(
+        make_app, tmp_path, monkeypatch):
+    app = make_app()
+    await worker_for(app, INVALID)
+    switch(app, tmp_path, "ls_fails")
+    await crashed(app)
+    await broken_store(app, monkeypatch)
+    unmovable(monkeypatch)
+    await app.desktop_worker.recover()
+    await settled(app)
+    monkeypatch.undo()  # the store reads again; the hold still stands
+    await refuses(app)
+
+
+async def test_a_hold_in_memory_outlives_its_idle_container(make_app, monkeypatch):
+    app = make_app()
+    await worker_for(app, INVALID)
+    fleet = app.desktop_worker
+    unmovable(monkeypatch)
+    lane = fleet.lane("work")
+    build = SimpleNamespace(home=app.home.root, kind="owner", name="hello", ref="d1", project="owner/hello")
+    await lane.worker._keep_out(build)
+    lane.sandbox = SimpleNamespace(status=lambda: "stopped")  # its container stopped: an idle lane, dropped
+    await fleet.drop_idle()
+    assert "work" not in fleet.lanes
+    assert fleet.lane("work").worker._held() is not None
+
+
+async def gated_sweep(app, tmp_path, monkeypatch):
+    """A restart whose sandbox sweep waits on the returned gate."""
+    await worker_for(app, INVALID)
+    switch(app, tmp_path, enabled=False)
+    await crashed(app)
+    gate = asyncio.Event()
+    original = subscription.listed
+
+    async def slow(settings):
+        await gate.wait()
+        return await original(settings)
+
+    monkeypatch.setattr(subscription, "listed", slow)
+    return gate
+
+
+async def test_a_cancelled_sweep_holds_every_desktop_and_tells_the_owner_once(make_app, tmp_path, monkeypatch, caplog):
+    app = make_app()
+    await gated_sweep(app, tmp_path, monkeypatch)
+    await app.desktop_worker.recover()
+    app.sandbox_sweep.cancel()
+    await asyncio.gather(app.sandbox_sweep, return_exceptions=True)
+    await alerted(app)
+    await refuses(app)
+    assert [r for r in caplog.records if r.levelname == "ERROR" and "sweep" in r.getMessage()]
+    assert str(app.bot.calls).count("held until Dom restarts") == 1
+
+
+async def test_a_failed_sweep_holds_every_desktop_and_tells_the_owner(make_app, tmp_path, monkeypatch, caplog):
+    app = make_app()
+    await worker_for(app, INVALID)
+    switch(app, tmp_path, enabled=False)
+    await crashed(app)
+
+    async def broken(*args):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(worker_module, "sweep_sandboxes", broken)
+    await app.desktop_worker.recover()
+    await asyncio.gather(app.sandbox_sweep, return_exceptions=True)
+    await alerted(app)
+    await refuses(app)
+    assert [r for r in caplog.records if r.levelname == "ERROR" and "RuntimeError" in r.getMessage()]
+    assert "held until Dom restarts" in str(app.bot.calls)
+
+
+async def test_a_sweep_stopped_at_shutdown_holds_every_desktop_without_an_alert(make_app, tmp_path, monkeypatch):
+    app = make_app()
+    await gated_sweep(app, tmp_path, monkeypatch)
+    await app.desktop_worker.recover()
+    await worker_module.stop_sweep(app)
+    await alerted(app)
+    await refuses(app)
+    assert "held until Dom restarts" not in str(app.bot.calls)
+
+
+async def test_a_recovery_that_fails_partway_leaves_every_desktop_held(make_app, tmp_path, monkeypatch):
+    app = make_app()
+    await gated_sweep(app, tmp_path, monkeypatch)
+
+    async def broken():
+        raise RuntimeError("docker went away")
+
+    monkeypatch.setattr(app.desktop_worker, "_recover_lanes", broken)
+    with pytest.raises(RuntimeError):
+        await app.desktop_worker.recover()
+    await asyncio.gather(app.sandbox_sweep, return_exceptions=True)
+    await alerted(app)
+    await refuses(app)
+    assert "held until Dom restarts" in str(app.bot.calls)
+
+
+async def test_a_stalled_owner_alert_never_keeps_the_desktops_checking(make_app, tmp_path, monkeypatch):
+    app = make_app()
+    await worker_for(app, call("finish", result="Done."), INVALID)
+    switch(app, tmp_path, "ls_fails", enabled=False)
+    projects.stage(app.home.root, "default")
+    stalled = asyncio.Event()
+
+    async def stall(*args, **kwargs):
+        await stalled.wait()
+
+    monkeypatch.setattr(worker_module, "send_text", stall)
+    await app.desktop_worker.recover()
+    await asyncio.wait_for(worker_module.sweep_settled(app), 5)  # the sweep ends though its alert hangs
+    assert worker_module.sweep_holds(app) is None
+    stalled.set()
+    await alerted(app)

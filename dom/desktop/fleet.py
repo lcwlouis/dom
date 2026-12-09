@@ -280,11 +280,15 @@ class DesktopFleet:
         await self._remove_check_containers()
         # In the background, so startup never waits on sbx: no project leaves a staging folder before it ends, and the
         # staging folders are cleared only once every lane below has stopped the container its previous process left.
-        ready = start_sweep(self.app, lambda: [lane.worker for lane in self.lanes.values()])
+        # When that fails partway, a lane's container may still be running: the sweep is cancelled instead, so every
+        # desktop stays held until the next restart.
+        ready = start_sweep(self.app)
         try:
             await self._recover_lanes()
-        finally:
-            ready.set()
+        except BaseException:
+            self.app.sandbox_sweep.cancel()
+            raise
+        ready.set()
 
     async def _recover_lanes(self) -> None:
         store, chat_id = self.app.store, self.app.owner_id

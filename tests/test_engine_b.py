@@ -360,11 +360,12 @@ async def test_the_size_cap_is_checked_while_the_agent_is_quiet(tmp_path, monkey
     monkeypatch.setattr(subscription, "CHECK_SECONDS", 0.2)
     checked = []
 
+    settings, _, agent_log = fake_sbx(tmp_path, "ok", "hang")
+
     async def check():
         checked.append(1)
-        return "project grew past 200 MB" if len(checked) >= 2 else None
-
-    settings, _, agent_log = fake_sbx(tmp_path, "ok", "hang")
+        # Only once the agent has started (a loaded machine may be slow to start it), so its process can be checked.
+        return "project grew past 200 MB" if len(checked) >= 2 and lines(agent_log, "start") else None
     folder = tmp_path / "proj"
     folder.mkdir()
 

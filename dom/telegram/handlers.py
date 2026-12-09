@@ -120,6 +120,9 @@ class App:
     place_photos: PlacePhotos = field(init=False)  # the owner's reference photos of Dom's known places
     desktop_worker: DesktopFleet | None = field(init=False, default=None)  # every desktop container's worker
     sandbox_sweep: asyncio.Task | None = field(init=False, default=None)  # the restart's sweep (dom.desktop.worker)
+    sandbox_alert: asyncio.Task | None = field(init=False, default=None)  # the owner alert sent once it ended
+    # Staging folders held where no marker could be written (dom.desktop.worker): until Dom restarts, whatever lane.
+    staging_holds: dict[str, str] = field(init=False, default_factory=dict)
     t3: Bridge | None = field(init=False, default=None)
     dispatch: Dispatcher = field(init=False)
     active_context: ActiveContext = field(init=False)  # what chats the owner turned on may know (PAC)
