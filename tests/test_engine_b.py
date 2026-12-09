@@ -161,9 +161,14 @@ async def test_a_missing_sbx_is_a_plain_error(tmp_path):
         await subscription.open_sandbox(settings, "dom-build-d1", tmp_path)
 
 
-async def test_removal_never_raises(tmp_path):
-    settings, _, _ = fake_sbx(tmp_path, "rm_fails")
+async def test_removal_never_raises_and_says_whether_the_sandbox_is_gone(tmp_path):
+    settings, _, _ = fake_sbx(tmp_path, "ls_fails")  # rm fails and the list cannot be read: not known gone
+    assert await subscription.remove(settings, "dom-build-d9") is False
+    (tmp_path / "a").mkdir()
+    settings, _, _ = fake_sbx(tmp_path / "a", "rm_fails")  # rm fails, the list still shows it
+    await subscription.open_sandbox(settings, "dom-build-d1", tmp_path)
     assert await subscription.remove(settings, "dom-build-d1") is False
+    assert await subscription.remove(settings, "dom-build-gone") is True  # rm fails, but it is not there
     assert await subscription.remove(SubscriptionBuildsConfig(sbx=str(tmp_path / "nowhere")), "x") is False
 
 

@@ -48,6 +48,10 @@ log = logging.getLogger(__name__)
 
 NAME_PREFIX = "dom-build-"
 SBX_SECONDS = 180  # one housekeeping command: making a sandbox can take a while
+# The whole of setting a sandbox up (making it and proving its network) and of tearing it down (reading its log and
+# removing it, with retries): each is held to one limit, so a stuck sbx cannot hold a build past its deadline.
+SETUP_SECONDS = TEARDOWN_SECONDS = SBX_SECONDS
+REMOVE_TRIES, REMOVE_PAUSE = 3, 2.0
 # Hosts a sandbox must not reach: a Balanced preset or an agent kit would open them. One answering "allowed" means the
 # machine's sbx policy is broader than the vendor, and the build does not start.
 PROBES = ("github.com", "registry.npmjs.org", "pypi.org", "example.com")
@@ -130,11 +134,13 @@ async def sbx(settings: SubscriptionBuildsConfig, *args: str, timeout: float = S
     try:
         async with asyncio.timeout(timeout):
             out, err = await proc.communicate()
-    except TimeoutError:
+    except BaseException as exc:  # its own limit, or a caller's (setup and teardown have one each): never left running
         with contextlib.suppress(ProcessLookupError):
             proc.kill()
-        await proc.wait()
-        raise EngineError(f"sbx {args[0]} did not finish within {timeout:g} s") from None
+        await asyncio.shield(proc.wait())
+        if isinstance(exc, TimeoutError):
+            raise EngineError(f"sbx {args[0]} did not finish within {timeout:g} s") from None
+        raise
     return proc.returncode or 0, out.decode(errors="replace"), err.decode(errors="replace")
 
 
@@ -210,15 +216,66 @@ def _decision(out: str) -> bool | None:
 
 
 async def remove(settings: SubscriptionBuildsConfig, name: str) -> bool:
-    """Remove the build's sandbox, its processes and its scoped rules. Never raises."""
+    """Remove the build's sandbox, its processes and its scoped rules: whether it is gone. When `sbx rm` fails, the
+    sandbox list decides (one already gone counts as removed; a list that cannot be read does not). Never raises."""
     try:
         code, _, err = await sbx(settings, "rm", "--force", name)
     except EngineError as exc:
-        log.warning("sandbox %s could not be removed (%s)", name, exc)
-        return False
-    if code != 0:
-        log.warning("sandbox %s could not be removed (sbx exit %s): %s", name, code, err.strip()[-300:])
-    return code == 0
+        code, err = None, str(exc)
+    if code == 0:
+        return True
+    names = await listed(settings)
+    if names is not None and name not in names:
+        return True
+    log.warning("sandbox %s could not be removed (sbx exit %s): %s", name, code, err.strip()[-300:])
+    return False
+
+
+async def listed(settings: SubscriptionBuildsConfig) -> list[str] | None:
+    """The names of the machine's sandboxes (`sbx ls --json`, an array of rows with `name`), or None when they cannot
+    be read. Never raises."""
+    try:
+        code, out, _ = await sbx(settings, "ls", "--json")
+        data = json.loads(out) if code == 0 else None
+    except (EngineError, ValueError):
+        return None
+    if isinstance(data, dict):  # the older shape, {"sandboxes": [...]}
+        data = data.get("sandboxes")
+    if not isinstance(data, list) or not all(isinstance(row, dict) and isinstance(row.get("name"), str) for row in data):
+        return None
+    return [row["name"] for row in data]
+
+
+async def discard(settings: SubscriptionBuildsConfig, name: str) -> bool:
+    """`remove`, tried REMOVE_TRIES times within TEARDOWN_SECONDS in all: whether the sandbox is gone. Never raises."""
+    try:
+        async with asyncio.timeout(TEARDOWN_SECONDS):
+            for attempt in range(REMOVE_TRIES):
+                if attempt:
+                    await asyncio.sleep(REMOVE_PAUSE)
+                if await remove(settings, name):
+                    return True
+    except TimeoutError:
+        log.warning("sandbox %s was not removed within %s s", name, TEARDOWN_SECONDS)
+    return False
+
+
+async def sweep(settings: SubscriptionBuildsConfig) -> str | None:
+    """Remove every sandbox named dom-build-…, which only a build that never ended (a crash, a restart) leaves: None
+    when none is left, else why not, fit for the owner. Only while engine B is on; never raises."""
+    if not settings.enabled:
+        return None
+    names = await listed(settings)
+    if names is None:
+        return "Dom could not read the list of Docker sandboxes (sbx ls), so a build's sandbox may be left"
+    left = [name for name in names if name.startswith(NAME_PREFIX)]
+    failed = [name for name in left if not await discard(settings, name)]
+    if left:
+        log.warning("removed sandboxes a previous build left: %s", ", ".join(name for name in left if name not in failed))
+    if failed:
+        return (f"Dom could not remove the Docker sandbox{'es' if len(failed) > 1 else ''} {', '.join(failed)} that a "
+                "build left; remove it with sbx rm --force")
+    return None
 
 
 async def network(settings: SubscriptionBuildsConfig, name: str) -> dict:

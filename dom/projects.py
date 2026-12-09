@@ -842,7 +842,8 @@ def prepare(home: Path, spec: dict, approved: Manifest | None = None) -> dict:
         raise ProjectError(problem)
     snapshot = {"kind": kind, "name": name, "checks": spec["checks"], "manifest": manifest.as_dict(), "created": created}
     if spec.get("engine") == SUBSCRIPTION:
-        snapshot |= {"engine": SUBSCRIPTION, "limits": check_limits(spec.get("limits"))}
+        snapshot |= {"engine": SUBSCRIPTION, "limits": check_limits(spec.get("limits")),
+                     "approved": spec.get("approved") is True}
     return snapshot | ({"samples": spec["samples"]} if spec.get("samples") else {})
 
 
@@ -1182,11 +1183,32 @@ def offline_held(receipt: dict) -> bool:
     return not isinstance(found, dict) or found.get("held") is True
 
 
-def sandbox_left(receipt: dict) -> bool:
-    """Whether an engine B build's sandbox reached a host beyond the agent's vendor, as its policy log showed."""
-    found = receipt.get("sandbox")
-    network = found.get("network") if isinstance(found, dict) else None
-    return isinstance(network, dict) and bool(network.get("outside"))
+def sandbox_unproven(receipt: dict) -> bool:
+    """Whether an engine B build's sandbox keeps it from being done: it was not removed, its policy log was not read
+    in full (an error, or no log), or the log shows a host beyond the agent's vendor. Not an engine B build: False."""
+    if "sandbox" not in receipt:
+        return False
+    found = receipt["sandbox"]
+    if not isinstance(found, dict) or found.get("removed") is False:
+        return True
+    network = found.get("network")
+    if (not isinstance(network, dict) or "error" in network or not isinstance(network.get("hosts"), dict)
+            or not isinstance(network.get("outside"), list)):
+        return True
+    return bool(network["outside"])
+
+
+def quarantine(home: Path, container: str, kind: str, name: str) -> bool:
+    """Move a staged project into projects/.quarantine/ instead of back home, when something may still be writing to
+    it (an engine B sandbox that could not be removed still mounts it). Whether it moved. Never raises."""
+    try:
+        _quarantine(home, (BUILDING, container, kind), name, container)
+    except (OSError, ProjectError) as error:
+        log.warning("project %s/%s could not be quarantined from the %s staging folder (%s)", kind, name, container,
+                    type(error).__name__)
+        return False
+    log.warning("moved project %s/%s from the %s staging folder to projects/%s", kind, name, container, QUARANTINE)
+    return True
 
 
 def rechecked(receipt: dict) -> bool:
@@ -1210,7 +1232,7 @@ def outcome(receipt: dict, engine: str | None) -> str:
     checks = CHECKS.get(receipt.get("checks"), ("built", "tests", "runs"))
     seen = passed(receipt)
     rigged = receipt.get("git_settings_changed") or receipt.get("tests_changed_between") or not offline_held(receipt)
-    rigged = rigged or not rechecked(receipt) or sandbox_left(receipt)
+    rigged = rigged or not rechecked(receipt) or sandbox_unproven(receipt)
     if all(seen[check] for check in checks) and engine == "done" and not rigged:
         return "done"
     return "blocked" if engine == "blocked" else "partial"
@@ -1460,8 +1482,11 @@ def sandbox_lines(found: object) -> list[str]:
     elif isinstance(network, dict) and isinstance(network.get("hosts"), dict):
         reached = ", ".join(sorted(network["hosts"])) or "nothing"
         lines.append(f"Network: it reached {reached} and nothing else ({network.get('blocked', 0)} requests blocked).")
-    elif isinstance(network, dict):
-        lines.append("Network: the sandbox's log could not be read.")
+    else:
+        lines.append("Network: the sandbox's log could not be read in full, so this build is not done.")
+    if found.get("removed") is False:
+        lines.append("Sandbox: it could not be removed, so its project was quarantined (projects/.quarantine) and not "
+                     "checked; this build is not done.")
     return lines
 
 
@@ -1491,6 +1516,7 @@ CHECK_ERRORS = {
     "export": "the commit could not be read out cleanly for the checks.",
     "checks": "the checks stopped before they finished.",
     "runner": "Dom could not start its check container on this computer.",
+    "sandbox": "the build's sandbox could not be removed, so its project was quarantined instead of checked.",
 }
 
 

@@ -9,7 +9,7 @@ import sys
 import pytest
 
 from dom import acp, projects
-from dom.desktop import build as building
+from dom.desktop import build as building, subscription
 from dom.desktop.worker import DesktopWorker
 from dom.tools import TurnCtx, core_tools
 from dom.turn_ledger import HELD_SUBSCRIPTION_RESULT, HELD_TASK_RESULT, TurnLedger
@@ -238,4 +238,121 @@ async def test_a_build_switched_off_after_its_tap_never_starts_a_sandbox(make_ap
     monkeypatch.setattr(DesktopWorker, "_engine_b", switched_off)
     row, receipt, app, sbx_log, _ = await engine_b_build(make_app, tmp_path)
     assert row["status"] == "failed" and "turned off" in row["error"]
+    assert not any(args[0] == "create" for args in calls(sbx_log))
+
+
+# ---- security review fixes (9 Dec) -------------------------------------------------------------------------------------
+
+
+def owner_events(app, fragment):
+    return [row["text"] for row in app.store._conn.execute("SELECT chat_id, text FROM messages WHERE role = 'event'")
+            if row["chat_id"] == str(OWNER) and fragment in row["text"]]
+
+
+async def test_a_sandbox_that_will_not_go_quarantines_the_project_and_is_never_done(make_app, tmp_path, monkeypatch):
+    monkeypatch.setattr(subscription, "REMOVE_PAUSE", 0)
+    row, receipt, app, sbx_log, _ = await engine_b_build(make_app, tmp_path, mode="rm_fails")
+    removals = [args for args in calls(sbx_log) if args[0] == "rm"]
+    assert len(removals) == subscription.REMOVE_TRIES  # retried
+    assert row["status"] == "failed" and "quarantined" in row["error"] and row["outcome"] != "done"
+    assert receipt["sandbox"]["removed"] is False and receipt["outcome"] != "done" and receipt["error"] == "sandbox"
+    assert "built" not in receipt or receipt["built"] is False  # not committed or checked
+    home = projects.projects_dir(app.home.root)
+    assert not (home / "owner" / "hello").exists()  # not moved home while the sandbox may hold it
+    assert any(path.name.endswith("hello") for path in (home / projects.QUARANTINE).iterdir())
+    assert "could not remove its Docker sandbox" in str(app.bot.calls)
+    assert owner_events(app, "could not remove its Docker sandbox")
+    assert any("quarantined" in line for line in projects.receipt_lines(receipt))
+
+
+async def test_a_teardown_that_hangs_is_cut_off_and_treated_as_not_removed(make_app, tmp_path, monkeypatch):
+    monkeypatch.setattr(subscription, "TEARDOWN_SECONDS", 1)
+    row, receipt, app, sbx_log, _ = await engine_b_build(make_app, tmp_path, mode="rm_hangs")
+    assert receipt["sandbox"]["removed"] is False and row["outcome"] != "done"
+
+
+async def test_a_setup_that_hangs_is_cut_off_and_the_sandbox_removed(make_app, tmp_path, monkeypatch):
+    monkeypatch.setattr(subscription, "SETUP_SECONDS", 1)
+    row, receipt, app, sbx_log, agent_log = await engine_b_build(make_app, tmp_path, mode="create_hangs")
+    assert row["status"] == "failed" and "not ready within 1 s" in row["error"]
+    assert calls(sbx_log)[-1][:2] == ["rm", "--force"] and not lines(agent_log)
+
+
+@pytest.mark.parametrize("mode", ["no_log", "odd_log"])
+async def test_a_build_whose_network_log_was_not_read_in_full_is_never_done(make_app, tmp_path, mode):
+    row, receipt, *_ = await engine_b_build(make_app, tmp_path, mode=mode)
+    assert receipt["tests"]["exit"] == 0 and "error" in receipt["sandbox"]["network"]
+    assert row["outcome"] == "partial" and receipt["outcome"] == "partial"
+    assert any("could not be read in full, so this build is not done" in line for line in projects.receipt_lines(receipt))
+
+
+def test_done_needs_a_positively_read_network_log():
+    clean = {"sandbox": {"removed": True, "network": {"hosts": {"api.anthropic.com:443": 1}, "outside": [], "blocked": 0}}}
+    assert projects.sandbox_unproven(clean) is False
+    assert projects.sandbox_unproven({}) is False  # engine A
+    for found in ({"network": {"error": "x"}}, {"network": {}}, {}, None, {**clean["sandbox"], "removed": False}):
+        assert projects.sandbox_unproven({"sandbox": found}) is True
+
+
+async def test_a_restart_removes_the_sandboxes_a_build_left_and_only_those(make_app, tmp_path):
+    app = make_app()
+    await worker_for(app, INVALID)
+    sbx_log, _ = switch(app, tmp_path, "leftovers")
+    await app.desktop_worker.recover()
+    removed = [args[2] for args in calls(sbx_log) if args[0] == "rm"]
+    assert removed == ["dom-build-d9"]
+
+
+async def test_a_restart_that_cannot_list_sandboxes_tells_the_owner(make_app, tmp_path):
+    app = make_app()
+    await worker_for(app, INVALID)
+    switch(app, tmp_path, "ls_fails")
+    await app.desktop_worker.recover()
+    assert owner_events(app, "could not read the list of Docker sandboxes")
+    assert "could not read the list of Docker sandboxes" in str(app.bot.calls)
+
+
+async def test_a_lone_worker_sweeps_sandboxes_when_it_starts(make_app, tmp_path):
+    app = make_app()
+    worker = await worker_for(app, INVALID)
+    sbx_log, _ = switch(app, tmp_path, "leftovers")
+    await worker.recover()
+    assert [args[2] for args in calls(sbx_log) if args[0] == "rm"] == ["dom-build-d9"]
+
+
+async def test_a_subscription_card_after_outside_content_keeps_both_warnings(make_app, tmp_path):
+    from dom.web.shared import _proposals
+
+    app = make_app()
+    await worker_for(app, INVALID)
+    switch(app, tmp_path)
+    held = await start_tool(app).handler(dict(ARGS), owner_ctx(app, tainted=True))
+    assert held == HELD_SUBSCRIPTION_RESULT
+    sent = str(app.bot.calls)
+    assert "every run waits for your OK" in sent and "Dom read outside content before asking for this" in sent
+    [card] = (await _proposals(app, "desktop_task"))["cards"]
+    assert card["label"].endswith("drafted after Dom read outside content")
+
+
+async def test_the_desktop_itself_refuses_a_subscription_build_without_the_owners_tap(make_app, tmp_path):
+    app = make_app()
+    worker = await worker_for(app, INVALID)
+    switch(app, tmp_path)
+    spec = projects.build_spec({**ARGS, "limits": LIMITS})
+    with pytest.raises(ValueError, match="owner's tap on its card"):
+        await worker.enqueue(OWNER, "Go", build=spec)  # straight to the worker, past the fleet's gate
+    assert not (projects.projects_dir(app.home.root) / "owner" / "hello").exists() or worker.busy() is False
+
+
+async def test_a_build_row_without_the_recorded_tap_never_starts_a_sandbox(make_app, tmp_path, monkeypatch):
+    original = building.Build.from_row
+
+    def untapped(row, *args, **kwargs):
+        build = original(row, *args, **kwargs)
+        build.approved = False
+        return build
+
+    monkeypatch.setattr(building.Build, "from_row", staticmethod(untapped))
+    row, receipt, app, sbx_log, _ = await engine_b_build(make_app, tmp_path)
+    assert row["status"] == "failed" and "owner's tap" in row["error"]
     assert not any(args[0] == "create" for args in calls(sbx_log))

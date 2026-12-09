@@ -145,6 +145,7 @@ class Build:
     # Engine B (dom.desktop.subscription): the limits the owner's card showed, and what Dom saw of its run.
     engine: str = "dom"
     limits: dict = field(default_factory=dict)
+    approved: bool = False  # engine B: the owner's tap was taken for this run (recorded by DesktopFleet.enqueue)
     sandbox: dict = field(default_factory=dict)
 
     @classmethod
@@ -156,6 +157,7 @@ class Build:
                     samples=samples[:projects.SAMPLES])
         if snapshot.get("engine") == projects.SUBSCRIPTION:
             build.engine, build.limits = projects.SUBSCRIPTION, projects.check_limits(snapshot.get("limits"))
+            build.approved = snapshot.get("approved") is True
         return build
 
     @property

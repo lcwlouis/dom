@@ -721,7 +721,7 @@ async def _start_desktop_task(args: dict, ctx: TurnCtx) -> str:
                     "([desktop.builds.subscription] enabled = false). Tell the owner.")
         # Every run asks the owner first (owner decision, 2026-12-06), on a card with the brief and these limits.
         build["limits"] = {"minutes": settings.minutes, "steps": settings.max_steps}
-        return await _hold_desktop_task(args, ctx, build, held=HELD_SUBSCRIPTION_RESULT)
+        return await _hold_desktop_task(args, ctx, build, held=HELD_SUBSCRIPTION_RESULT, outside=ctx.tainted)
     if ctx.tainted:  # outside content may have asked for this task: it waits for the owner's Approve
         return await _hold_desktop_task(args, ctx, build)
     drift = None  # read before the build starts changing the project
@@ -739,10 +739,14 @@ async def _start_desktop_task(args: dict, ctx: TurnCtx) -> str:
     return json.dumps(started)
 
 
-async def _hold_desktop_task(args: dict, ctx: TurnCtx, build: dict | None = None, held: str = HELD_TASK_RESULT) -> str:
+async def _hold_desktop_task(
+    args: dict, ctx: TurnCtx, build: dict | None = None, held: str = HELD_TASK_RESULT, outside: bool = True,
+) -> str:
     if ctx.app is None:
         return "error: Not started and not queued: it needs the owner's OK and no card could be made."
     body = {"brief": args.get("brief"), "container": args.get("container")}
+    if outside and held != HELD_TASK_RESULT:  # held for another reason, after the turn read outside content too
+        body["outside_content"] = True
     if build is not None:
         if not build.get("create"):  # the card shows the commands it will run: the ones the last build used
             rows = await ctx.app.store.project_builds(projects.rel(build["kind"], build["name"]))

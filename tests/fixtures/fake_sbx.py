@@ -4,7 +4,8 @@ sandbox name, in the -w folder, with the -e variables, as `sbx exec -i` would in
 ok, ssh_on (SSH agent forwarding is on), create_fails, create_hangs, balanced (a probe host is allowed), vendor_denied (the vendor is
 not allowed), check_error (policy check fails), check_text (a check answers in plain text),
 check_no_decision (a check's JSON has no decision), leaky (the policy log shows a host outside the vendor), no_log (the log
-cannot be read), odd_log (the log has an entry with no host), rm_fails."""
+cannot be read), odd_log (the log has an entry with no host), rm_fails, leftovers (a sandbox a crashed build left,
+and one not Dom's), ls_fails (sbx ls and rm fail), rm_hangs. It keeps the sandboxes that exist in <log>.state."""
 
 import json
 import os
@@ -20,6 +21,17 @@ def log(**event):
         handle.write(json.dumps(event) + "\n")
 
 
+def made(add=None, drop=None):
+    """The sandboxes that exist, kept in <log>.state; `leftovers` mode starts with two a crashed build left."""
+    path = log_path + ".state"
+    names = json.load(open(path)) if os.path.exists(path) else (
+        ["dom-build-d9", "someone-else"] if mode in ("leftovers", "ls_fails") else [])
+    names = [name for name in names if name != drop] + ([add] if add and add not in names else [])
+    with open(path, "w") as handle:
+        json.dump(names, handle)
+    return names
+
+
 log(event="call", args=args, env_keys=sorted(os.environ))
 assert args and args[0] == "--no-input", "every call runs without prompts"
 args = args[1:]
@@ -29,7 +41,13 @@ elif args[0] == "create":
     if mode == "create_hangs":
         import time
         time.sleep(30)
-    sys.exit(1 if mode == "create_fails" else 0)
+    if mode == "create_fails":
+        sys.exit(1)
+    made(add=args[args.index("--name") + 1])
+elif args[0] == "ls":
+    if mode == "ls_fails":
+        sys.exit(1)
+    print(json.dumps([{"name": name, "created_at": "x"} for name in made()]))
 elif args[:3] == ["policy", "allow", "network"]:
     pass
 elif args[:3] == ["policy", "check", "network"]:
@@ -58,7 +76,13 @@ elif args[:2] == ["policy", "log"]:
             allowed.append({"sandbox_id": args[2], "domain": "evil.example", "count": 1})
         print(json.dumps({"updated_at": "x", "allowed": allowed, "blocked": [{"host": "github.com", "count": 2}]}))
 elif args[0] == "rm":
-    sys.exit(1 if mode == "rm_fails" else 0)
+    if mode == "rm_hangs":
+        import time
+        time.sleep(30)
+    if mode in ("rm_fails", "ls_fails"):
+        sys.exit(1)
+    for name in args[2:]:
+        made(drop=name)
 elif args[0] == "exec":
     rest, env, folder = args[1:], {"PATH": os.environ.get("PATH", "")}, None
     while rest and rest[0].startswith("-"):

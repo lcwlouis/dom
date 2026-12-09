@@ -244,6 +244,8 @@ async def _proposals(app: App, kind: str = "", source: str = "", linked: int | N
             row["label"] += proposals.job_outside_label(row["body"]["outside_content"])
         if row["kind"] == "desktop_task" and proposals.subscription_build(row["body"]):
             row["label"] = "Build on your subscription, asked for every run"
+            if row["body"].get("outside_content"):
+                row["label"] += ", drafted after Dom read outside content"
         if row["kind"] == "plugin":
             row["review_path"] = proposals.plugin_review_path(row["body"])
         if row["kind"] == "skill" and row["body"]["old"]:
