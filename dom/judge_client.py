@@ -74,8 +74,10 @@ class JudgeClient:
         tokens = (len(system) + len(prompt)) // CHARS_PER_TOKEN + 50
         return anthropic_cost(model, {"input_tokens": tokens, "output_tokens": max_tokens})[0]
 
-    def ask(self, model: str, system: str, prompt: str, *, max_tokens: int = 400) -> str:
-        """The model's text answer. Raises SpendCapReached before a call that could pass the cap."""
+    def ask(self, model: str, system: str, prompt: str, *, max_tokens: int = 400, schema: dict | None = None) -> str:
+        """The model's text answer. Raises SpendCapReached before a call that could pass the cap. With `schema` the
+        answer is constrained to JSON matching it (structured outputs; the API rejects `minimum`/`maximum`, so ranges
+        are the caller's to check)."""
         model = check_model(model)
         if self.spent + self.worst_case(model, system, prompt, max_tokens) > self.cap:
             raise SpendCapReached(f"stopped at ${self.spent:.4f} of the ${self.cap:.2f} cap after {self.calls} calls")
@@ -83,6 +85,8 @@ class JudgeClient:
             "model": model, "max_tokens": max_tokens, "system": system,
             "messages": [{"role": "user", "content": prompt}],
         }
+        if schema is not None:
+            body["output_config"] = {"format": {"type": "json_schema", "schema": schema}}
         headers = {"x-api-key": self.__key, "anthropic-version": ANTHROPIC_VERSION, "content-type": "application/json"}
         failure = None
         try:
