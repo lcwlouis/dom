@@ -11,12 +11,12 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING
 
-from dom import workspace
+from dom import projects, workspace
 from dom.config import HOST_NAME
 from dom.desktop.client import SandboxError
 from dom.desktop.files import drop_stale
 from dom.desktop.sandbox import DEFAULT, GUEST, SELF_WORK, Host, LocalSandbox, RemoteSandbox, read_free_memory_mb
-from dom.desktop.worker import ACTIVE, DesktopWorker, check_brief
+from dom.desktop.worker import ACTIVE, DesktopWorker, check_brief, sweep_sandboxes
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -230,11 +230,24 @@ class DesktopFleet:
             raise ValueError(GUEST_ONLY)
         if build is not None and (lane.host.config.mode != "local" or lane.name == SELF_WORK):
             raise ValueError(BUILDS_LOCAL)
+        if build is not None and build.get("engine") == projects.SUBSCRIPTION:
+            if not self.app.config.desktop.builds.subscription.enabled:
+                raise ValueError("builds on the subscription are turned off ([desktop.builds.subscription] enabled = false)")
+            if claim is None:  # every run is the owner's tap on its own card (owner decision, 2026-12-06)
+                raise ValueError("a build on the subscription starts only from the owner's tap on its card")
+
+        if build is not None:
+            build = dict(build)
+            build.pop("approved", None)  # only the claim below records the owner's tap
 
         async def admit() -> str | None:
             if reason := await self._refusal(lane):
                 return reason
-            return await claim() if claim is not None else None
+            if claim is None:
+                return None
+            if (reason := await claim()) is None and build is not None:
+                build["approved"] = True  # the tap was taken: recorded in the task's snapshot (dom.projects.prepare)
+            return reason
 
         try:
             return await lane.worker.enqueue(chat_id, brief, admit=admit, build=build)
@@ -265,6 +278,7 @@ class DesktopFleet:
     async def recover(self) -> None:
         """After a restart: remove every container the last process left, restart queued tasks, fail the rest."""
         await self._remove_check_containers()
+        await sweep_sandboxes(self.app)  # before any worker moves a project home: a sandbox may still mount it
         store, chat_id = self.app.store, self.app.owner_id
         rows = await store.desktop_tasks(chat_id, active=True) if chat_id is not None else []
         drop_stale(self.app.home.root, {row["id"] for row in rows if row["status"] == "queued"})

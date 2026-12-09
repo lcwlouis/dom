@@ -74,6 +74,10 @@ CHECKS = {
 CHECK_WORDS = {"build_test": "build and test", "build_run": "build and run", "build_test_run": "build, test and run",
                "build_plugin": "build, test and check the plugin"}
 PLUGIN_CHECKS = "build_plugin"
+# Who types a build (coding-agency design §1): Dom's own hands (engine A, the default) or the owner's subscription
+# coding agent in a Docker sandbox (engine B, dom.desktop.subscription), which every run asks the owner for first.
+SUBSCRIPTION = "subscription"
+ENGINES = ("dom", SUBSCRIPTION)
 # A plugin project's test command, fixed by Dom: stdlib unittest on tests/, with Dom's `domtest` on the path.
 PLUGIN_TEST = "python3 -m unittest discover -s tests"
 PLUGIN_PREFIX = "plugin-"
@@ -837,6 +841,9 @@ def prepare(home: Path, spec: dict, approved: Manifest | None = None) -> dict:
     if problem := missing_checks(manifest, spec["checks"]):
         raise ProjectError(problem)
     snapshot = {"kind": kind, "name": name, "checks": spec["checks"], "manifest": manifest.as_dict(), "created": created}
+    if spec.get("engine") == SUBSCRIPTION:
+        snapshot |= {"engine": SUBSCRIPTION, "limits": check_limits(spec.get("limits")),
+                     "approved": spec.get("approved") is True}
     return snapshot | ({"samples": spec["samples"]} if spec.get("samples") else {})
 
 
@@ -891,7 +898,8 @@ def build_spec(args: dict) -> dict | None:
             name = expected
         elif name != expected:
             raise ProjectError(f"the plugin {plugin} is built in the project {expected}")
-    extras = [key for key in ("why", "test_command", "run_command", "port", "checks") if args.get(key) not in (None, "")]
+    extras = [key for key in ("why", "test_command", "run_command", "port", "checks", "engine")
+              if args.get(key) not in (None, "")]
     if name in (None, ""):
         if extras:
             raise ProjectError(f"{extras[0]} only goes with project")
@@ -911,8 +919,26 @@ def build_spec(args: dict) -> dict | None:
             "name": name, "why": args.get("why"), "test": args.get("test_command"), "run": args.get("run_command"),
             "port": args.get("port"), "plugin": plugin,
         }).as_dict()
+    engine = args.get("engine") or "dom"
+    if engine not in ENGINES:
+        raise ProjectError(f"engine must be one of {', '.join(ENGINES)}")
+    if engine == SUBSCRIPTION and plugin:
+        raise ProjectError("a plugin is built by Dom's own hands, never on the subscription")
     spec = {"kind": OWNER, "name": name, "checks": checks, "create": create}
+    if engine == SUBSCRIPTION:
+        spec["engine"] = SUBSCRIPTION
+        if "limits" in args:  # what the owner's card showed: the run is held to it (dom.desktop.subscription)
+            spec["limits"] = check_limits(args["limits"])
     return spec | ({"samples": samples} if samples else {})
+
+
+def check_limits(limits: object) -> dict:
+    """A subscription build's limits as its card showed them: whole minutes (1-60) and steps (5-200)."""
+    if (not isinstance(limits, dict) or set(limits) != {"minutes", "steps"}
+            or type(limits["minutes"]) is not int or not 1 <= limits["minutes"] <= 60
+            or type(limits["steps"]) is not int or not 5 <= limits["steps"] <= 200):
+        raise ProjectError("a subscription build's limits are whole minutes (1-60) and steps (5-200)")
+    return {"minutes": limits["minutes"], "steps": limits["steps"]}
 
 
 def own_build_spec(item: object) -> dict:
@@ -973,7 +999,10 @@ def check_spec(spec: object) -> dict:
     create = spec.get("create")
     if create is not None and not isinstance(create, dict):
         raise ProjectError("the new project's details are not readable")
-    fields = {"project": spec.get("name"), "checks": spec.get("checks"), "sample_urls": spec.get("samples")}
+    fields = {"project": spec.get("name"), "checks": spec.get("checks"), "sample_urls": spec.get("samples"),
+              "engine": spec.get("engine")}
+    if spec.get("engine") == SUBSCRIPTION:
+        fields["limits"] = spec.get("limits")
     if create:
         fields |= {"why": create.get("why"), "test_command": create.get("test"), "run_command": create.get("run"),
                    "port": create.get("port"), "plugin": create.get("plugin")}
@@ -1010,6 +1039,10 @@ def spec_detail(spec: dict) -> str:
         lines.append(f"Plugin: {commands['plugin']}")
     if spec.get("samples"):
         lines.append(f"Sample URLs, fetched once before the internet is cut: {', '.join(spec['samples'])}")
+    if spec.get("engine") == SUBSCRIPTION and isinstance(limits := spec.get("limits"), dict):
+        lines.append(
+            f"Engine: your subscription coding agent, in a Docker sandbox holding only this project; up to "
+            f"{limits['minutes']} minutes and {limits['steps']} tool calls, then Dom stops it")
     if isinstance(commands, dict):
         lines.append(f"Test command: {commands.get('test') or '(none)'}")
         run = commands.get("run")
@@ -1150,6 +1183,93 @@ def offline_held(receipt: dict) -> bool:
     return not isinstance(found, dict) or found.get("held") is True
 
 
+def sandbox_unproven(receipt: dict) -> bool:
+    """Whether an engine B build's sandbox keeps it from being done: it was not removed, its policy log was not read
+    in full (an error, or no log), or the log shows a host beyond the agent's vendor. Not an engine B build: False."""
+    if "sandbox" not in receipt:
+        return False
+    found = receipt["sandbox"]
+    if not isinstance(found, dict) or found.get("removed") is False:
+        return True
+    network = found.get("network")
+    if (not isinstance(network, dict) or "error" in network or not isinstance(network.get("hosts"), dict)
+            or not isinstance(network.get("outside"), list)):
+        return True
+    return bool(network["outside"])
+
+
+def quarantine(home: Path, container: str, kind: str, name: str) -> bool:
+    """Move a staged project into projects/.quarantine/ instead of back home, when something may still be writing to
+    it (an engine B sandbox that could not be removed still mounts it). Whether it moved. Never raises."""
+    try:
+        _quarantine(home, (BUILDING, container, kind), name, container)
+    except (OSError, ProjectError) as error:
+        log.warning("project %s/%s could not be quarantined from the %s staging folder (%s)", kind, name, container,
+                    type(error).__name__)
+        return False
+    log.warning("moved project %s/%s from the %s staging folder to projects/%s", kind, name, container, QUARANTINE)
+    return True
+
+
+HELD = ".held"  # projects/.held/<container>: a staging folder Dom must not clear, its reason inside
+
+
+def hold(home: Path, container: str, why: str) -> bool:
+    """Mark a container's staging folder held: a project in it may still be mounted by an engine B sandbox that could
+    not be removed, and could not be quarantined either. Nothing clears or builds in that folder until `release` (Dom
+    finds no sandbox of its own left at a start) or the owner deletes the marker. Whether it was written. Never
+    raises."""
+    try:
+        root = os.open(ensure_projects(home), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            folder = _subdir(root, HELD, 0o700)
+            try:
+                fd = os.open(container, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+                with os.fdopen(fd, "w") as handle:
+                    handle.write(why.strip() + "\n")
+            finally:
+                os.close(folder)
+        finally:
+            os.close(root)
+    except (OSError, ProjectError) as error:
+        log.error("the %s staging folder could not be marked held (%s)", container, type(error).__name__)
+        return False
+    log.warning("held the %s staging folder: %s", container, why)
+    return True
+
+
+def held(home: Path, container: str) -> str | None:
+    """Why a container's staging folder is held, or None. Anything at the marker's place counts, unreadable or not."""
+    path = projects_dir(home) / HELD / container
+    if not os.path.lexists(path):
+        return None
+    try:
+        return path.read_text(errors="replace").strip() or "it was marked held"
+    except OSError:
+        return "it was marked held"
+
+
+def release(home: Path) -> list[str]:
+    """Clear every hold (`hold`), once Dom has found no engine B sandbox of its own left: the containers released.
+    Never raises."""
+    folder = projects_dir(home) / HELD
+    released = []
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return released
+    for name in names:
+        try:
+            os.unlink(folder / name)
+        except OSError as error:
+            log.warning("the hold on the %s staging folder could not be cleared (%s)", name, type(error).__name__)
+            continue
+        released.append(name)
+    if released:
+        log.warning("released the held staging folder%s of %s", "s" if len(released) > 1 else "", ", ".join(released))
+    return released
+
+
 def rechecked(receipt: dict) -> bool:
     """Whether a second run of the checks, where one ran (a build night's), matched the first. None ran: True."""
     again = receipt.get("recheck")
@@ -1171,7 +1291,7 @@ def outcome(receipt: dict, engine: str | None) -> str:
     checks = CHECKS.get(receipt.get("checks"), ("built", "tests", "runs"))
     seen = passed(receipt)
     rigged = receipt.get("git_settings_changed") or receipt.get("tests_changed_between") or not offline_held(receipt)
-    rigged = rigged or not rechecked(receipt)
+    rigged = rigged or not rechecked(receipt) or sandbox_unproven(receipt)
     if all(seen[check] for check in checks) and engine == "done" and not rigged:
         return "done"
     return "blocked" if engine == "blocked" else "partial"
@@ -1239,6 +1359,7 @@ def receipt_lines(receipt: dict, *, names: bool = True) -> list[str]:
     if receipt.get("git_settings_changed"):
         lines.append("The build changed the repo's own git settings (.git/config or .git/info), so it is not done.")
     lines.extend(offline_lines(receipt.get("offline")))
+    lines.extend(sandbox_lines(receipt.get("sandbox")))
     if isinstance(again := receipt.get("recheck"), dict):
         lines.append("Re-checked: a second run of the checks on the same commit agreed." if again.get("matches")
                      else "Re-checked: the second run of the checks did not finish, so this build is not done."
@@ -1400,6 +1521,34 @@ def _host(url: object) -> str:
         return "?"
 
 
+SANDBOX_STOPS = {"steps": "it used every tool call it was given", "time": "its time ran out",
+                 "loop": "it kept making the same call", "size": "the project grew past its size cap"}
+
+
+def sandbox_lines(found: object) -> list[str]:
+    """An engine B build's run, as Dom's code saw it: steps and minutes, why Dom stopped it, and its network."""
+    if not isinstance(found, dict):
+        return []
+    lines = [f"Typed by: {found.get('agent') or 'the subscription agent'} on your subscription, in a Docker sandbox "
+             f"holding only this project ({found.get('steps', 0)} tool calls, {-(-int(found.get('seconds') or 0) // 60)} min)."]
+    if found.get("stopped") in SANDBOX_STOPS:
+        lines.append(f"Stopped by Dom: {SANDBOX_STOPS[found['stopped']]}.")
+    if found.get("refused"):
+        lines.append(f"Refused: {found['refused']} of its requests (the web, or outside the project).")
+    network = found.get("network")
+    if isinstance(network, dict) and network.get("outside"):
+        lines.append(f"Network: it reached {', '.join(network['outside'][:5])}, beyond its vendor, so this build is not done.")
+    elif isinstance(network, dict) and isinstance(network.get("hosts"), dict):
+        reached = ", ".join(sorted(network["hosts"])) or "nothing"
+        lines.append(f"Network: it reached {reached} and nothing else ({network.get('blocked', 0)} requests blocked).")
+    else:
+        lines.append("Network: the sandbox's log could not be read in full, so this build is not done.")
+    if found.get("removed") is False:
+        lines.append("Sandbox: it could not be removed, so its project was quarantined (projects/.quarantine) and not "
+                     "checked; this build is not done.")
+    return lines
+
+
 def offline_lines(found: object) -> list[str]:
     """The build container's internet, as Dom's code checked it (dom.desktop.offline)."""
     if not isinstance(found, dict) or not found.get("cut"):
@@ -1426,6 +1575,7 @@ CHECK_ERRORS = {
     "export": "the commit could not be read out cleanly for the checks.",
     "checks": "the checks stopped before they finished.",
     "runner": "Dom could not start its check container on this computer.",
+    "sandbox": "the build's sandbox could not be removed, so its project was quarantined instead of checked.",
 }
 
 

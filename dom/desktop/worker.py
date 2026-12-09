@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
 import logging
 import math
+import os
 import posixpath
 import re
 import unicodedata
@@ -20,14 +22,14 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NoReturn
 from urllib.parse import urlsplit
 
 import httpx
 
 from dom.actions import SendFile
 from dom.agent import _well_formed
-from dom.desktop import build as building, checks, guest_files, network, offline, samples, tools
+from dom.desktop import build as building, checks, guest_files, network, offline, samples, subscription, tools
 from dom.desktop.client import DEFAULT_RESOLUTION, PHONE_RESOLUTION, SandboxClient, SandboxError, url_host
 from dom.desktop.receipts import record_task_receipt
 from dom.desktop.files import (
@@ -181,6 +183,72 @@ ENDED_SHORT = {
     "cost": "It used up its spending limit before it finished.",
 }
 NOT_RUN = "Not run: the task is being wrapped up."
+
+
+async def sweep_sandboxes(app) -> None:
+    """After a restart, before any project leaves a staging folder: remove every engine B sandbox this Dom's builds
+    left (dom.desktop.subscription.sweep), whether engine B is still on or not. With none left, every held staging
+    folder is released (dom.projects.release). Otherwise a sandbox may still mount the project a crashed engine B build
+    had staged, so that project never goes home: it is quarantined, or held where it is when it cannot be moved, and
+    the owner is told. Never raises."""
+    settings, home = app.config.desktop.builds.subscription, app.home.root
+    problem = await subscription.sweep(settings, home)
+    if problem is None:
+        await asyncio.to_thread(projects.release, home)
+        return
+    kept = []
+    try:
+        kept = await _keep_out_staged(app)
+    except Exception as exc:  # a store that cannot be read: every container is held instead
+        log.error("could not find the projects crashed engine B builds left (%s)", type(exc).__name__)
+        containers = await asyncio.to_thread(_staging_containers, home)
+        kept = [f"held the {name} staging folder" for name in containers
+                if projects.hold(home, name, f"after a restart, {problem}")]
+    if not settings.enabled and not kept:
+        log.info("engine B is off and its sandboxes could not be checked (%s); no project waits on one", problem)
+        return
+    text = f"After Dom restarted: {problem}." + (f" So Dom {'; '.join(kept)}." if kept else "")
+    log.warning("engine B sandboxes after a restart: %s", text)
+    try:
+        await app.store.record_owner_event(text)
+    except Exception as exc:
+        log.warning("could not record the sandboxes left after a restart (%s)", type(exc).__name__)
+    if (owner := app.owner_id) is not None:
+        try:
+            await send_text(app.bot, owner, text, sleep=app.sleep, literal=True)
+        except Exception as exc:
+            log.warning("could not tell the owner about the sandboxes left after a restart (%s)", type(exc).__name__)
+
+
+def _staging_containers(home) -> list[str]:
+    try:
+        return sorted(os.listdir(projects.projects_dir(home) / projects.BUILDING))
+    except OSError:
+        return []
+
+
+async def _keep_out_staged(app) -> list[str]:
+    """Each project a crashed engine B build left in a staging folder: quarantined, or its folder held when it cannot
+    be moved. What was done, for the owner."""
+    home, done = app.home.root, []
+    for container in await asyncio.to_thread(_staging_containers, home):
+        row = await app.store.last_container_build(container)
+        try:
+            snapshot = json.loads(row["build_json"]) if row is not None else {}
+            kind, name = snapshot["kind"], snapshot["name"]
+        except (KeyError, TypeError, ValueError):
+            continue
+        if snapshot.get("engine") != projects.SUBSCRIPTION:
+            continue
+        if not os.path.lexists(projects.projects_dir(home).joinpath(*projects.staged(container, kind, name))):
+            continue
+        project = projects.rel(kind, name)
+        if await asyncio.to_thread(projects.quarantine, home, container, kind, name):
+            done.append(f"moved {project} to projects/{projects.QUARANTINE} instead of home")
+        elif projects.hold(home, container, f"{project} may still be mounted by a build's Docker sandbox"):
+            done.append(f"held {project} in its staging folder (projects/{projects.BUILDING}/{container}); delete "
+                        f"projects/{projects.HELD}/{container} once the sandbox is gone, or restart Dom")
+    return done
 
 
 class LimitReached(SandboxError):
@@ -403,6 +471,7 @@ class DesktopWorker:
         # reuse a deleted task's id; two pauses can share a count), so only the token says which card was tapped.
         self._budget_ask: tuple[int, int, str, asyncio.Future[bool]] | None = None
         self._chores: set[asyncio.Task] = set()  # card edits left to finish outside `control`
+        self._hold: str | None = None  # why the staging folder is held, when its marker could not be written
         self.handoff_host: str | None = None  # the page the owner is asked to log in on
         self.handoff_reason: str | None = None
         self.handoff_ref = ""  # the public id of the task the handoff is for
@@ -565,6 +634,8 @@ class DesktopWorker:
                 raise ValueError(f"I'm already on something{self._where}")
             if self._stopping:
                 raise ValueError("I'm shutting down the desktop; try again in a moment")
+            if reason := self._held():
+                raise ValueError(reason)
             await self._unblock()
             snapshot = approved = None
             if build is not None:
@@ -582,6 +653,9 @@ class DesktopWorker:
                 raise ValueError(reason)
             if build is not None:
                 snapshot = await asyncio.to_thread(projects.prepare, self.app.home.root, build, approved)
+                if snapshot.get("engine") == projects.SUBSCRIPTION and snapshot.get("approved") is not True:
+                    # Defence in depth: the fleet records the owner's tap (its claim) in the snapshot.
+                    raise ValueError("a build on the subscription starts only from the owner's tap on its card")
             task_id = await self.app.store.enqueue_desktop_task(chat_id, brief.strip(), self.container, build=snapshot)
             if task_id is None:
                 if snapshot is not None:
@@ -598,7 +672,10 @@ class DesktopWorker:
     async def _recover_staging(self) -> None:
         """Clear this container's projects staging folder: the project its latest build named goes back to its folder
         (owner/, or own/ for Dom's own container), anything else is quarantined (dom.projects.recover). Only where a
-        staging folder exists (a local container), and only when no build is running here."""
+        staging folder exists (a local container), and only when no build is running here. A held staging folder
+        (dom.projects.hold) is never cleared: SandboxError says why."""
+        if reason := self._held():
+            raise SandboxError(reason)
         home = self.app.home.root
         if not (projects.projects_dir(home) / projects.BUILDING / self.container).is_dir():
             return
@@ -610,6 +687,14 @@ class DesktopWorker:
             except (KeyError, TypeError, ValueError):
                 keep = None
         projects.recover(home, self.container, keep)
+
+    def _held(self) -> str | None:
+        """Why this container takes no task now, its staging folder held (dom.projects.hold), or None."""
+        why = projects.held(self.app.home.root, self.container) or self._hold
+        if why is None:
+            return None
+        return (f"the {self.container} desktop is held: {why}. Remove the sandbox (sbx rm --force), then delete "
+                f"projects/{projects.HELD}/{self.container} or restart Dom")
 
     def _launch(self, task_id: int, chat_id: int, *, guest: bool = False) -> None:
         # Do not inherit the caller's chat request or turn-log context.
@@ -629,7 +714,12 @@ class DesktopWorker:
                 stray = True
             else:
                 self.screen_reset()  # a build's cut of the container went with it
-        await self._recover_staging()  # a build the previous process never finished gives its project back
+        if rows is None:  # a worker on its own (DesktopFleet sweeps once for all of them before recovering each)
+            await sweep_sandboxes(self.app)
+        try:
+            await self._recover_staging()  # a build the previous process never finished gives its project back
+        except SandboxError as exc:
+            log.warning("the %s staging folder was not cleared (%s)", self.container, exc)
         chat_id = self.app.owner_id
         if rows is None:
             rows = await self.app.store.desktop_tasks(chat_id, active=True, container=self.container) if chat_id is not None else []
@@ -1075,6 +1165,8 @@ class DesktopWorker:
         system_prompt = WORKER_SYSTEM_PROMPT + REPOSITORY_NOTE.format(url=self.app.config.update.repo_url)
         if getattr(self.sandbox, "workspace_mounted", False):
             system_prompt += WORKSPACE_NOTE.format(mount=WORKSPACE_MOUNT)
+        if build is not None and build.engine == projects.SUBSCRIPTION:
+            return await self._engine_b(client, row, build, progress)
         if build is not None:
             system_prompt += build.note()
         if skills := skills_list(self.app.home):
@@ -1106,6 +1198,158 @@ class DesktopWorker:
         if getattr(self.sandbox, "workspace_mounted", False):
             await workspace.check_cap(self.app, fresh=True)  # a task that ends with the folder full tells the owner once
         return outcome
+
+    async def _engine_b(
+        self, client: SandboxClient, row: dict, build: building.Build, progress: Progress,
+    ) -> tuple[str, tuple[SendFile, ...], Skill | None]:
+        """A build typed by the owner's subscription agent in a Docker sandbox of its own (dom.desktop.subscription),
+        in place of Dom's tool loop. The desktop container still starts and closes the build (its git, the manifest
+        restore) and is removed after it; Dom's own checks make the receipt, as for any build. Setting the sandbox up
+        and tearing it down each have one time limit. The sandbox is removed however the run ends (retried); if it
+        cannot be, it may still mount the project, so the project is quarantined, not checked or moved home, the
+        owner is told, and the build is not done."""
+        task_id, chat_id = row["id"], row["chat_id"]
+        settings, builds = self.app.config.desktop.builds.subscription, self.app.config.desktop.builds
+        minutes = min(build.limits["minutes"], settings.minutes)
+        run = Run(task_id, chat_id, row["started_at"], "", row["brief"], frozenset(),
+                  min(build.limits["steps"], settings.max_steps),
+                  asyncio.get_running_loop().time() + minutes * 60 + subscription.SETUP_SECONDS
+                  + subscription.TEARDOWN_SECONDS * 2,
+                  step=lambda steps, until: self._step(task_id, chat_id, steps, until), tool=self._tool, build=build)
+        result: subscription.Result | None = None
+        try:
+            if not settings.enabled:  # switched off after the card was tapped
+                raise SandboxError("builds on the subscription are turned off ([desktop.builds.subscription] enabled = false)")
+            if not build.approved:  # defence in depth: the fleet records the owner's tap in the snapshot
+                raise SandboxError("a build on the subscription starts only from the owner's tap on its card")
+            folder = projects.projects_dir(build.home).joinpath(*build.parts)
+            name = subscription.sandbox_name(build.home, build.ref)
+            await self.app.store.set_desktop_budget(task_id, run.max_steps)
+
+            async def too_big() -> str | None:
+                return await asyncio.to_thread(
+                    projects.size_problem, build.home, build.kind, build.name, project_mb=builds.project_mb,
+                    total_mb=builds.total_mb, container=build.container)
+
+            async def on_step(steps: int) -> str | None:
+                progress.steps = steps
+                await run.step(steps, run.deadline)
+                return await too_big()
+
+            removed = False
+            try:
+                try:
+                    async with asyncio.timeout(subscription.SETUP_SECONDS):
+                        await subscription.open_sandbox(settings, name, folder)
+                except TimeoutError:
+                    raise SandboxError(
+                        f"the sandbox was not ready within {subscription.SETUP_SECONDS} s") from None
+                text = subscription.prompt(str(folder), build.name, build.manifest,
+                                           projects.CHECK_WORDS[build.checks], row["brief"])
+                try:
+                    result = await subscription.drive(
+                        settings, subscription.launch(settings, name, folder), text, str(folder), seconds=minutes * 60,
+                        max_steps=run.max_steps, on_step=on_step, check=too_big)
+                finally:
+                    await self._record_subscription(chat_id, settings.agent)
+                try:
+                    async with asyncio.timeout(subscription.TEARDOWN_SECONDS):
+                        result.network = await subscription.network(settings, name)
+                except TimeoutError:
+                    result.network = {"error": "the policy log was not read in time"}
+            finally:
+                # Not removed until sbx says so: a cancel while it is being removed leaves the project out of home.
+                build.sandbox = {**build.sandbox, "removed": False}
+                try:
+                    removed = await asyncio.shield(subscription.discard(settings, name))
+                finally:
+                    if removed:
+                        build.sandbox["removed"] = True
+                    else:
+                        await self._report_sandbox_not_removed(build, name)
+            if not removed:
+                return await self._hold_engine_b(client, run, progress, name)
+            assert result is not None
+            build.sandbox = {"agent": subscription.LABELS[settings.agent], **result.as_dict(), "removed": True}
+            words = self._redact(client, result.text, run).strip()
+            if result.error and result.stopped is None:
+                error = self._redact(client, result.error, run)
+                words = f"The subscription agent stopped with an error: {error}\n{words}".strip()
+            progress.note = words[:tools.RESULT_LIMIT]
+            if result.stopped is not None:
+                progress.outcome = "blocked" if result.stopped == "loop" else "partial"
+            else:
+                progress.outcome = result.claim or ""
+            files = await self._close_build(client, run, progress)
+        finally:
+            await self._return_build(client, task_id, build)
+        if result.stopped in ("steps", "time", "loop"):
+            progress.wrapped, progress.files = True, files
+            raise LimitReached(result.stopped)
+        if result.stopped == "size":
+            raise SandboxError(result.error)
+        return progress.note or "The subscription agent gave no account of its work.", files, None
+
+    async def _hold_engine_b(self, client: SandboxClient, run: Run, progress: Progress, name: str) -> NoReturn:
+        """An engine B sandbox that could not be removed may still mount the project and run the agent's processes:
+        nothing in the project can be trusted to stand still. It is not committed or checked, and it does not go
+        home: `_return_build` quarantines it. The receipt says so, and the task fails, never done."""
+        build = run.build
+        assert build is not None
+        await self._return_build(client, run.task_id, build)
+        receipt, _ = await building.verify(None, build, None, is_secret=lambda _: False, closed="sandbox")
+        await self.app.store.set_desktop_receipt(run.task_id, json.dumps(receipt, ensure_ascii=False))
+        progress.outcome = receipt["outcome"]
+        where = ("held in its staging folder" if self._held() is not None
+                 else f"quarantined (projects/{projects.QUARANTINE})")
+        raise SandboxError(f"the build's sandbox ({name}) could not be removed, so its project was {where} and not "
+                           "checked")
+
+    async def _keep_out(self, build: building.Build) -> None:
+        """A project an engine B sandbox may still mount: to projects/.quarantine, or, when it cannot be moved, held in
+        the staging folder (dom.projects.hold), so no later task or restart sends it home while the sandbox may live;
+        the owner is told. Never raises."""
+        if await asyncio.to_thread(projects.quarantine, build.home, self.container, build.kind, build.name):
+            return
+        name = subscription.sandbox_name(build.home, build.ref)
+        why = f"{build.project} may still be mounted by the Docker sandbox {name} of build {build.ref}"
+        if not projects.hold(build.home, self.container, why):
+            self._hold = why  # held for as long as this process runs, at least
+        text = (f"Dom could not move {build.project} to projects/.quarantine either, so it is held in its staging "
+                f"folder (projects/{projects.BUILDING}/{self.container}) and that desktop takes no task until it is "
+                f"cleared. Once the sandbox is gone (sbx rm --force {name}), restart Dom, or delete "
+                f"projects/{projects.HELD}/{self.container}.")
+        try:
+            await self.app.store.record_owner_event(text)
+        except Exception as exc:
+            log.warning("could not record a held project (%s)", type(exc).__name__)
+        try:
+            await self._alert_owner(text)
+        except Exception as exc:
+            log.warning("could not tell the owner about a held project (%s)", type(exc).__name__)
+
+    async def _report_sandbox_not_removed(self, build: building.Build, name: str) -> None:
+        text = (f"After build {build.ref}, Dom could not remove its Docker sandbox {name}, which may still hold the "
+                f"project {build.project} and the agent's processes. The project goes to projects/.quarantine "
+                "instead of back home, and is not checked. Remove the sandbox with sbx rm --force " + name +
+                ", then move the project back if you want it. Dom also tries to remove it when it next starts.")
+        try:
+            await self.app.store.record_owner_event(text)
+        except Exception as exc:
+            log.warning("could not record a sandbox that was not removed (%s)", type(exc).__name__)
+        try:
+            await self._alert_owner(text)
+        except Exception as exc:
+            log.warning("could not tell the owner about a sandbox that was not removed (%s)", type(exc).__name__)
+
+    async def _record_subscription(self, chat_id: int, agent: str) -> None:
+        """One subscription usage row per engine B run (no dollar cost: the owner's plan pays). Never raises."""
+        usage = getattr(self.app.client, "usage", None)
+        if usage is None:
+            return
+        with contextlib.suppress(Exception):
+            await usage.record("subscription", f"{subscription.LABELS[agent]} subscription (build)", f"sbx:{agent}",
+                               None, chat_id=chat_id)
 
     async def _open_build(self, client: SandboxClient, row: dict) -> building.Build | None:
         """The build a task is, ready to work on, or None for a plain task. A build needs the projects folder in this
@@ -1213,8 +1457,11 @@ class DesktopWorker:
                 if not removed:
                     await self._reap(client, build)
             finally:
-                projects.check_in(build.home, self.container, build.kind, build.name)
-        if projects.staged_in(build.home, build.kind, build.name) is not None:
+                if build.sandbox.get("removed") is False:  # an engine B sandbox may still mount it: never home
+                    await self._keep_out(build)
+                else:
+                    projects.check_in(build.home, self.container, build.kind, build.name)
+        if build.sandbox.get("removed") is False or projects.staged_in(build.home, build.kind, build.name) is not None:
             return
         end = await asyncio.to_thread(projects.fingerprint, build.home, build.home_parts)
         await self.app.store.set_build_end(task_id, json.dumps({"tests": end}))
