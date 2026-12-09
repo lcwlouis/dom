@@ -34,6 +34,7 @@ REFUSALS = {
     "same_page": "That's this page.", "different_kinds": "Only pages of the same kind can be merged.",
     "not_mergeable": "You and your groups each have one page; they can't be merged.",
     "two_accounts": "These are two different Telegram accounts, so two people.",
+    "already_there": "This page already says that.",
 }
 
 

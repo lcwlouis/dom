@@ -182,10 +182,21 @@ def _live_page(conn: sqlite3.Connection, entity_id: int) -> dict[str, Any]:
 
 def _name(label: str) -> str:
     """A page's name as a merge compares it: no accents, case, "the", or punctuation ("The harbour cafe" is
-    "Harbour Café")."""
+    "Harbour Café"). Letters of every script count."""
     plain = "".join(c for c in unicodedata.normalize("NFKD", label) if not unicodedata.combining(c)).casefold()
-    words = re.sub(r"[^a-z0-9]+", " ", plain).split()
+    words = re.sub(r"[\W_]+", " ", plain).split()
     return " ".join(words[1:] if words[:1] == ["the"] and len(words) > 1 else words)
+
+
+def _twins(a: str, b: str) -> bool:
+    """Two names that look like one thing: the same once tidied, or near enough when both are long and carry the same
+    numbers ("Room 10" and "Room 11", or "Sam" and "Sami", are not twins)."""
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    return (min(len(a), len(b)) >= 6 and re.findall(r"\d+", a) == re.findall(r"\d+", b)
+            and SequenceMatcher(None, a, b).ratio() >= 0.85)
 
 
 def merge_refusal(keep: dict[str, Any], other: dict[str, Any]) -> str | None:
@@ -212,9 +223,10 @@ def _merge_choices(conn: sqlite3.Connection, entity: dict[str, Any]) -> dict[str
     )]
     pages = [r for r in rows if r is not None and merge_refusal(entity, r) is None]
     mine = _name(entity["label"])
-    twins = [r for r in pages if mine and (_name(r["label"]) == mine
-                                           or SequenceMatcher(None, mine, _name(r["label"])).ratio() >= 0.85)]
-    out = lambda rs: [{"id": r["id"], "label": r["label"]} for r in rs]  # noqa: E731
+    twins = [r for r in pages if _twins(mine, _name(r["label"]))]
+    # `stays`: that page, not this one, is what is left (it is tied to a Telegram account; see `merge_pages`)
+    out = lambda rs: [{"id": r["id"], "label": r["label"], "stays": r["telegram_user_id"] is not None}  # noqa: E731
+                      for r in rs]
     return {"pages": out(pages), "suggested": out(twins)}
 
 
@@ -244,8 +256,9 @@ def add_fact(conn: sqlite3.Connection, owner_id: int, entity_id: int, text: str,
     unit = engine.open_unit(conn, "owner", "Added a fact")
     fact_id = unit.add(entity["id"], text, voice="said", source_kind="owner", layer=layer, confirmed=True,
                        policy="ask" if layer == "hot" else "auto", reason="You added it here")
+    if unit.seq == 0:  # the page already says exactly this
+        raise engine.Refused("already_there")
     _screen_widened(conn, owner_id, db.facts(conn, ids=[fact_id], layers=db.LAYERS, statuses=db.STATUSES), config)
-    engine.drop_if_empty(unit)
     return unit.id
 
 

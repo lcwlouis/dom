@@ -26,7 +26,10 @@
   let other = $state<number | null>(null);
   const merge = $derived(data.page.merge);
   const twin = $derived(merge.suggested[0] ?? null);
-  const otherLabel = $derived(merge.pages.find((page) => page.id === other)?.label ?? "");
+  const chosen = $derived(merge.pages.find((page) => page.id === other) ?? null);
+  // A page tied to a Telegram account is the one that stays, whichever side you start from
+  const keptLabel = $derived(chosen?.stays ? chosen.label : data.page.label);
+  const goneLabel = $derived(chosen?.stays ? data.page.label : (chosen?.label ?? ""));
 
   function startMerge(id: number | null) {
     other = id ?? merge.suggested[0]?.id ?? null;
@@ -164,10 +167,11 @@
 <AlertDialog.Root bind:open={merging}>
   <AlertDialog.Content>
     <AlertDialog.Header>
-      <AlertDialog.Title>Merge into {data.page.label}?</AlertDialog.Title>
+      <AlertDialog.Title>Merge into {keptLabel}?</AlertDialog.Title>
       <AlertDialog.Description>
-        Every fact on the other page moves here with its history, and who can see each one stays as it is. Links to it
-        and anything Dom learns about it later land here too. You can undo it from Recent changes.
+        Every fact on {goneLabel || "the other page"} moves to {keptLabel} with its history, and no fact reaches more
+        chats than before. Links to it and anything Dom learns about it later land on {keptLabel} too. You can undo it
+        from Recent changes.
       </AlertDialog.Description>
     </AlertDialog.Header>
     <div class="grid gap-1.5">
@@ -180,7 +184,7 @@
     </div>
     <AlertDialog.Footer>
       <AlertDialog.Cancel>Cancel</AlertDialog.Cancel>
-      <AlertDialog.Action class={buttonVariants()} disabled={busy || other === null} onclick={mergeNow}>Merge{otherLabel ? ` ${otherLabel}` : ""}</AlertDialog.Action>
+      <AlertDialog.Action class={buttonVariants()} disabled={busy || other === null} onclick={mergeNow}>Merge{goneLabel ? ` ${goneLabel}` : ""}</AlertDialog.Action>
     </AlertDialog.Footer>
   </AlertDialog.Content>
 </AlertDialog.Root>
