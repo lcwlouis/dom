@@ -746,6 +746,78 @@ class DesktopHost(BaseModel):
 MIN_DESKTOP_STEPS, MAX_DESKTOP_STEPS = 10, 100
 
 
+# The sandbox Dom starts for engine B is reached only through Docker's `sbx` CLI (Docker Sandboxes): a microVM per
+# build with its own kernel, whose network is deny-by-default and whose model credentials the host-side proxy adds.
+SubscriptionAgent = Literal["claude", "codex"]
+SUBSCRIPTION_HOSTS: dict[str, tuple[str, ...]] = {  # the vendor endpoints each agent may reach, and nothing else
+    "claude": ("api.anthropic.com",),
+    "codex": ("api.openai.com",),
+}
+_HOST = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
+
+
+class SubscriptionBuildsConfig(BaseModel):
+    """Engine B (coding-agency design §1): a build typed by Claude Code or Codex on the owner's subscription, with its
+    tools on, inside a Docker Sandboxes microVM that holds only that project. Every run waits for the owner's tap."""
+
+    model_config = ConfigDict(frozen=True)
+
+    enabled: bool = Field(
+        False,
+        description="Let Dom offer a build typed by your subscription coding agent (engine B). Every run asks you first, "
+        "on a card with the brief and its limits. It runs in a Docker Sandboxes microVM (the `sbx` CLI) that holds "
+        "only that project, reaches only the agent's vendor, and never sees Dom's home, keys or your login. Off: "
+        "start_desktop_task refuses engine = subscription, and a card tapped later does not start one.",
+    )
+    agent: SubscriptionAgent = Field(
+        "claude", description="The coding agent: claude (Claude Code, through claude-agent-acp) or codex (through codex-acp).",
+    )
+    sbx: str = Field("sbx", min_length=1, description="Docker's Sandboxes CLI, by name on PATH or as a full path.")
+    command: list[str] = Field(
+        default_factory=list,
+        description="The agent's ACP adapter inside the sandbox, as a command and its arguments. Empty: claude-agent-acp "
+        "for claude, codex-acp for codex. The sandbox installs nothing, so its template must already hold it.",
+    )
+    template: str = Field(
+        "", description="The sandbox template image (`sbx create --template`). Empty: the agent's own image.",
+    )
+    hosts: list[str] = Field(
+        default_factory=list,
+        description="The only hosts the sandbox may reach. Empty: api.anthropic.com for claude, api.openai.com for "
+        "codex. Before each run Dom checks that these are allowed and that common other hosts are denied.",
+    )
+    minutes: int = Field(20, ge=1, le=60, description="Wall-clock minutes one run may take; then it is stopped.")
+    max_steps: int = Field(
+        50, ge=5, le=200, description="Tool calls the agent may make in one run (counted from its updates); then it is stopped.",
+    )
+    cpus: int = Field(2, ge=1, le=16, description="CPUs the sandbox gets.")
+    memory_gb: int = Field(4, ge=1, le=32, description="Memory the sandbox gets, in GiB.")
+
+    @field_validator("hosts")
+    @classmethod
+    def _hosts(cls, value: list[str]) -> list[str]:
+        for host in value:
+            if not _HOST.fullmatch(host):
+                raise ValueError(f"{host!r} is not a plain host name: no scheme, port, path or wildcard")
+        return value
+
+    @field_validator("command")
+    @classmethod
+    def _command(cls, value: list[str]) -> list[str]:
+        if value and (not value[0] or value[0].startswith("-")):
+            raise ValueError("command must start with the adapter's name, not an option")
+        return value
+
+    def allowed_hosts(self) -> tuple[str, ...]:
+        return tuple(self.hosts) or SUBSCRIPTION_HOSTS[self.agent]
+
+    def adapter(self) -> list[str]:
+        if self.command:
+            return list(self.command)
+        default, args = ACP_COMMANDS[self.agent]
+        return [default, *args]
+
+
 class BuildsConfig(BaseModel):
     """Builds: desktop tasks on a project in `<home>/projects/`, with Dom's own checks afterwards (owner DM only)."""
 
@@ -777,6 +849,13 @@ class BuildsConfig(BaseModel):
         description="Megabytes all projects may hold together, dependency folders included. A build that passes it stops. "
         "Backups keep at most 2,000 MB of projects, newest files first, and never their dependency folders.",
     )
+    subscription: SubscriptionBuildsConfig = Field(
+        default_factory=SubscriptionBuildsConfig,
+        description="Engine B: builds typed by a subscription coding agent in a Docker sandbox, as a "
+        "[desktop.builds.subscription] table.",
+    )
+
+
 
 
 class GuestDesktopConfig(BaseModel):

@@ -6,6 +6,7 @@ import re
 import struct
 import time
 import zlib
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -193,8 +194,8 @@ def test_delete_one_picture_then_the_task_and_an_empty_task_disappears(home):
 # ---- time ---------------------------------------------------------------------------------------------------------
 
 
-def age(home, token, days, name="1-old.png"):
-    old = time.time() - days * 86400
+def age(home, token, days, name="1-old.png", now=None):
+    old = (time.time() if now is None else now) - days * 86400
     os.utime(guest_files.root(home) / token / name, (old, old))
 
 
@@ -482,7 +483,26 @@ async def test_the_dashboard_lists_serves_and_deletes_guest_screenshots_apart_fr
 async def test_an_expired_picture_is_refused_by_the_dashboard_before_any_sweep(make_app, browser):
     app = make_app()
     guest_files.save(app.home.root, TOKEN, [SendFile("old.png", SHOT)], keep_days=14)
-    age(app.home.root, TOKEN, 15)
+    age(app.home.root, TOKEN, 15, now=app.dispatch.now().timestamp())  # the dashboard ages pictures on Dom's clock
     async with browser(app) as client:
         refused = await client.get("/api/guest-files/raw", params={"token": TOKEN, "name": "1-old.png"})
         assert refused.status_code == 404
+
+
+async def test_the_dashboard_ages_guest_screenshots_on_dom_s_clock_not_the_machine_s(make_app, browser):
+    # The screenshot preview pins Dom's clock to a fixed day and dates its pictures from it: they must stay listed and
+    # served while that clock says they are fresh, however far the real date has moved on.
+    app = make_app()
+    await app.store.set_chat_auth_status(GROUP, "approved", title="Book club")
+    guest_files.save(app.home.root, TOKEN, [SendFile("front.png", SHOT)], keep_days=14)
+    taken = (app.dispatch.now() - timedelta(hours=5)).timestamp()
+    assert taken < time.time() - 30 * 86400  # Dom's clock is far behind the real one
+    for path in (guest_files.root(app.home.root) / TOKEN).iterdir():
+        os.utime(path, (taken, taken))
+    async with browser(app) as client:
+        assert [item["token"] for item in (await client.get("/api/guest-files/list")).json()["tasks"]] == [TOKEN]
+        assert (await client.get("/api/guest-files/raw", params={"token": TOKEN, "name": "1-front.png"})).content == SHOT
+        # Fourteen days on by Dom's clock, they are past their time.
+        app.dispatch.now.advance(days=14)
+        assert (await client.get("/api/guest-files/raw", params={"token": TOKEN, "name": "1-front.png"})).status_code == 404
+        assert (await client.get("/api/guest-files/list")).json()["tasks"] == []
