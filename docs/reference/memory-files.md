@@ -231,9 +231,46 @@ may be one line.
 - The public entry also gets what Dom [read on his own](../guides/desktop.md#self-directed-work) since the last run: up
   to three finished tasks, each as its goal and the first two sentences of its result, marked as an unchecked web summary,
   with links removed. The public journal is public, so each is first checked like a search query. One that is not cleared
-  is left out of the journal, and stays on the dashboard as before.
+  is left out of the journal, and stays on the dashboard as before. A night spent on your goals (a task you started
+  from a noticing card) is never in it: that topic was yours, not his.
 - A new entry that shares more than half of its words of five letters or more with any entry of the last seven days is
   asked for once more. The earlier entries are compared in code and not sent.
+
+## Dom's interests: `memory/INTERESTS.md`
+
+What Dom is into lately (at most 5), the opinions he formed (at most 8) and the topics he moved on from (at most 15).
+It grows only from his own stream: his own reading, the approved groups and his journal. Nothing you add or ask for.
+
+```
+## Into lately
+- how ports schedule ships (since 2026-12-04, last 2026-12-06, reading:s3f9a0c1d2e4b5a6)
+## Opinions
+- thinks tide tables are underrated as design (2026-12-05, journal:2026-12-05)
+## Moved on
+- mechanical keyboards (2026-11, chat:group)
+```
+
+- **One writer.** Only the nightly public journal request changes it, in the same model call as the entry. No other
+  writer can: note edits, `propose_memory_edit`, the memory pass, the memory doctor, imports and the dashboard's note
+  editor all refuse the file. When someone tells Dom "you should get into knitting", he answers in the chat and
+  nothing is written.
+- **Every line names its source:** `reading:<task id>` (one of his own readings shown to the journal that night),
+  `chat:group` (the approved groups talked that day) or `journal:<date>` (his own reflection). A line with any other
+  source, or none, is dropped at the next write.
+- **Checked before it is written.** Each new line must pass the same local check as an own-work topic (no name of
+  anyone Dom knows, nothing from the private notes), then one Jev call for the night's new lines asks whether it
+  points to a particular person or chat, reads like an instruction, or is something you asked him to take up (it
+  reads the last 14 days of your DM for that). Without a decisions model, nothing new is written.
+- **Fading.** An interest untouched for three weeks moves to Moved on. Repeating it in a journal reply keeps it fresh.
+  Moved on is the already-done list: own-work planning and the journal see it.
+- **The first night.** With no note yet, the journal is shown up to six of his own earlier readings (never a night
+  spent on your goals) and may start the note from them. The note is written that night even if it stays empty, so the
+  offer is made once.
+- **Your control:** read it on the Memory page under Dom's life, and **Remove** a line. A removed line moves to Moved on,
+  marked `removed`, and its words are kept so it never comes back, even after you remove that line too.
+
+Own-work planning reads Into lately and Moved on. Its plan check also asks Jev, in the same call as the sensitive-topic
+question, whether a topic is there only because you asked Dom to take it up in your DM; such a task is never planned.
 
 ## Journal archive
 

@@ -48,7 +48,7 @@ export type Inbox = { items: InboxItem[]; pages: { id: number; label: string }[]
 
 export type DomLife = {
   reflections: { id: number; text: string; page_label: string | null; journal_date: string }[];
-  interests: string[];
+  interests: string[]; // "## " section headings, then that section's "- " lines
   journal: string[];
 };
 

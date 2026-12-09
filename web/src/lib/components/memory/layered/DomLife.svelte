@@ -56,16 +56,20 @@
   <Card.Root>
     <Card.Header>
       <Card.Title class="flex items-center gap-2 text-lg"><Sparkles class="size-5" aria-hidden="true" />His interests</Card.Title>
-      <Card.Description>What Dom is into. He keeps this list himself; you can only remove a line.</Card.Description>
+      <Card.Description>What Dom is into, from his own reading, chats and journal. He keeps this list himself; you can only remove a line, and it won't come back.</Card.Description>
     </Card.Header>
     <Card.Content>
       {#if data.interests.length}
         <ul class="grid gap-1">
           {#each data.interests as line, i (i)}
-            <li class="flex items-center gap-2 rounded-lg px-2 py-1 hover:bg-raised">
-              <span class="min-w-0 flex-1 text-sm">{line.replace(/^-\s*/, "")}</span>
-              <IconButton label={`Remove ${line.replace(/^-\s*/, "")}`} icon={Trash} disabled={busy} onclick={() => act("remove_interest", { text: line }, "Removed.")} />
-            </li>
+            {#if line.startsWith("## ")}
+              <li class="px-2 pt-2 text-meta font-medium text-muted-foreground">{line.slice(3)}</li>
+            {:else}
+              <li class="flex items-center gap-2 rounded-lg px-2 py-1 hover:bg-raised">
+                <span class="min-w-0 flex-1 text-sm">{line.replace(/^-\s*/, "")}</span>
+                <IconButton label={`Remove ${line.replace(/^-\s*/, "")}`} icon={Trash} disabled={busy} onclick={() => act("remove_interest", { text: line }, "Removed.")} />
+              </li>
+            {/if}
           {/each}
         </ul>
       {:else}
