@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from dom import allowances
 from dom.desktop import tools as desktop_tools
 from dom.desktop.sandbox import DEFAULT
 from dom.notice import REVIEW_LABEL, link_button, send_notice
@@ -32,7 +33,7 @@ DesktopAction = Literal[
     "doc_create", "doc_append", "sheet_create", "sheet_append", "sheet_update", "build_night",
 ]
 PermissionPolicy = Literal["ask", "allow", "never"]
-ApprovalDecision = Literal["once", "always", "session", "reject"]
+ApprovalDecision = Literal["once", "always", "session", "invites", "reject"]
 
 ACTIONS: tuple[DesktopAction, ...] = (
     "visit_site", "fill_login", "download", "upload", "background_work",
@@ -54,6 +55,8 @@ ASK_EVERY_TIME: frozenset[str] = frozenset(("calendar_create", "guest_desktop", 
 # A booking card offers Allow once and Reject only: a friend's request is never approved for good from a tap. The owner can
 # still set the policy to Allow on the dashboard, which is the one way to book without a card.
 NO_ALLOW_ALWAYS: frozenset[str] = frozenset(("booking_confirm",))
+# A change to an event with guests emails them: its card can allow invites to those addresses from now on.
+INVITE_ACTIONS: frozenset[str] = frozenset(("calendar_add", "calendar_move", "calendar_delete"))
 GLOBAL_ACTIONS: frozenset[str] = frozenset(("background_work", *(GOOGLE_ACTIONS - ASK_EVERY_TIME)))
 APPROVAL_TIMEOUT = 900.0
 CARD_LINES = 8  # lines on a Google approval card; the card never cuts a material detail, it goes dashboard-only instead
@@ -109,15 +112,15 @@ ACTION_META: dict[DesktopAction, dict[str, str]] = {
     },
     "calendar_add": {
         "label": "Add a calendar event",
-        "description": "Dom adds an event to one of his own calendars. The card shows the title, time and attendees. An event with guests always asks.",
+        "description": "Dom adds an event to one of his own calendars. The card shows the title, time and attendees. An event with guests asks unless you allowed invites to every guest's address.",
     },
     "calendar_move": {
         "label": "Move a calendar event",
-        "description": "Dom changes the time of an event on one of his own calendars. The card shows the old and new time. An event with guests always asks.",
+        "description": "Dom changes the time of an event on one of his own calendars. The card shows the old and new time. An event with guests asks unless you allowed invites to every guest's address.",
     },
     "calendar_delete": {
         "label": "Delete a calendar event",
-        "description": "Dom deletes an event from one of his own calendars. The card shows what will be removed. An event with guests always asks.",
+        "description": "Dom deletes an event from one of his own calendars. The card shows what will be removed. An event with guests asks unless you allowed invites to every guest's address.",
     },
     "booking_confirm": {
         "label": "Confirm a booking",
@@ -166,6 +169,7 @@ _DECISION_STATUS = {
     "once": "allowed_once",
     "always": "allowed_always",
     "session": "allowed_session",
+    "invites": "allowed_once",  # this change once, and from now on invites to the card's guests (an allowance)
     "reject": "rejected",
 }
 _SETTLED_LABELS = {
@@ -237,6 +241,11 @@ def _detail_limit(action: str) -> int:
     return GOOGLE_DETAIL_LIMIT if action in GOOGLE_ACTIONS or action == "build_night" else DETAIL_LIMIT
 
 
+def invites_label(count: int) -> str:
+    """The guest card's button that makes `calendar_invite` allowances (stage 5 safety §4.3)."""
+    return "Always allow invites to this address" if count == 1 else f"Always allow invites to these {count} addresses"
+
+
 def card_fits(lines: Sequence[str]) -> bool:
     """Whether a Telegram card shows every line whole; one that would cut a line is approved on the dashboard."""
     return len(lines) <= CARD_LINES and all(len(" ".join(line.split())) <= CARD_LINE_LIMIT for line in lines)
@@ -254,6 +263,9 @@ class DesktopPermissions:
         self._no_session: set[int] = set()  # guest desktop requests that offer no timed session (an owner-started run)
         # Requests that belong to something a later change can take away (a calendar being removed): request id -> tag.
         self._tags: dict[int, str] = {}
+        # Google requests whose change emails guests: request id -> their addresses, for "Always allow invites".
+        self._invitees: dict[int, tuple[str, ...]] = {}
+        self._invites_chosen: set[int] = set()  # of those, the ones the owner answered with it
 
     def _now(self) -> str:
         return self.app.dispatch.now().astimezone(timezone.utc).isoformat()
@@ -482,6 +494,7 @@ class DesktopPermissions:
     async def open_request(
         self, *, action: DesktopAction, site: str, detail: str, task_id: int | None = None,
         self_task_id: int | None = None, dashboard_only: bool = False, offer_session: bool = True,
+        invitees: Sequence[str] = (),
     ) -> _Request:
         """Register an approval request: its row, its waiter, its dashboard-only flag and, for a guest desktop request,
         whether it offers a timed session. Nothing is sent yet. Callers that act later register first, so a cancel can
@@ -501,6 +514,8 @@ class DesktopPermissions:
             self._dashboard_only.add(request_id)
         if not offer_session:
             self._no_session.add(request_id)
+        if invitees and action in INVITE_ACTIONS:
+            self._invitees[request_id] = tuple(invitees)
         return _Request(request_id, token, future)
 
     async def request_approval(
@@ -616,6 +631,9 @@ class DesktopPermissions:
             elif action not in NO_ALLOW_ALWAYS and (action in GLOBAL_ACTIONS or normalize_site(site) is not None):
                 buttons.append(InlineKeyboardButton(text="Allow always", callback_data=f"dperm:always:{request_id}:{token}"))
         buttons.append(InlineKeyboardButton(text="Reject", callback_data=f"dperm:reject:{request_id}:{token}"))
+        rows = []
+        if not dashboard_only and (guests := self._invitees.get(request_id)):
+            rows.append([InlineKeyboardButton(text=invites_label(len(guests)), callback_data=f"dperm:invites:{request_id}:{token}")])
         try:
             sent = await send_notice(
                 app, app.owner_id, title, shown,
@@ -623,6 +641,7 @@ class DesktopPermissions:
                 tag="Google approval" if action in GOOGLE_ACTIONS else "desktop permission",
                 bullets=bool(lines),
                 buttons=buttons,
+                rows=rows,
                 **({"disable_notification": True} if quiet else {}),
                 **({"max_lines": CARD_LINES, "line_limit": CARD_LINE_LIMIT} if lines else {}),
             )
@@ -675,6 +694,8 @@ class DesktopPermissions:
         day_pass = waiter is not None and not waiter[1].done() and self.offers_session(request_id, action)
         if decision == "always" and (action in ASK_EVERY_TIME or action in NO_ALLOW_ALWAYS):
             return False, "this one is always asked"
+        if decision == "invites" and not self._invitees.get(request_id):
+            return False, "this one has no guests to allow"
         if decision == "session" and action != "guest_desktop":
             return False, "timed session approval is only for guest desktop tasks"
         if decision == "session" and not self.offers_session(request_id, action):
@@ -710,6 +731,10 @@ class DesktopPermissions:
                 await self.app.store.set_desktop_site_permission(canonical, action, "allow", now)
 
         label = "✅ Allowed once (no site rule saved)" if downgraded_always else _SETTLED_LABELS[status]
+        if decision == "invites":
+            # The allowances are written by the waiter once the change has really run, as a Google Allow always is.
+            self._invites_chosen.add(request_id)
+            label = "✅ Allowed, and invites to " + ("this address" if len(self._invitees[request_id]) == 1 else "these addresses")
         if day_pass and status == "allowed_once":
             label = "✅ Allowed for today"
         await self._settle_card(updated.get("card_message_id"), label)
@@ -731,6 +756,7 @@ class DesktopPermissions:
         tag: str = "",
         declined: Callable[[], Awaitable[None]] | None = None,
         always_ask: bool = False,
+        invitees: Sequence[str] = (),
     ) -> str:
         """Run an owner-DM tool action under its policy and return what the tool tells the model.
 
@@ -741,7 +767,8 @@ class DesktopPermissions:
         owner's DM history, where Dom sees it on his next turn; a refusal, expiry, cancellation or failure is written
         there too, so nothing is lost silently. `declined()` is awaited when a card ends without the action running (rejected,
         expired, cancelled, or approved but no longer allowed), for an action somebody else is waiting on. `always_ask`
-        sends the card even under Allow (Never still refuses), for a case the owner's blanket Allow must not cover."""
+        sends the card even under Allow (Never still refuses), for a case the owner's blanket Allow must not cover.
+        `invitees`: the guests a calendar change emails; their card offers "Always allow invites" to them."""
         label = ACTION_META[action]["label"]
         policy = await self.resolve(action)
         if always_ask and policy == "allow":
@@ -757,7 +784,9 @@ class DesktopPermissions:
         if self.app.owner_id is None:
             return "error: there is no owner to ask."
         try:  # registered here, before anything is scheduled, so a cancel or a switch change always sees it
-            request = await self.open_request(action=action, site="", detail=detail, dashboard_only=dashboard_only)
+            request = await self.open_request(
+                action=action, site="", detail=detail, dashboard_only=dashboard_only, invitees=invitees,
+            )
         except ValueError as exc:
             return f"error: {exc}"
         if tag:
@@ -774,8 +803,13 @@ class DesktopPermissions:
         declined: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         store, label = self.app.store, ACTION_META[action]["label"]
-        outcome = await self.ask(request, action, "", detail, DEFAULT, lines, APPROVAL_TIMEOUT, dashboard_only)
-        self._tags.pop(request.id, None)
+        try:
+            outcome = await self.ask(request, action, "", detail, DEFAULT, lines, APPROVAL_TIMEOUT, dashboard_only)
+        finally:
+            self._tags.pop(request.id, None)
+            invitees = self._invitees.pop(request.id, ())
+            chosen = request.id in self._invites_chosen
+            self._invites_chosen.discard(request.id)
         if outcome not in ("allowed_once", "allowed_always"):
             said = {"expired": "timed out", "cancelled": "was cancelled"}.get(outcome, "was rejected")
             # The detail names things others wrote (an invite's title, a draft's subject): fenced as untrusted, as
@@ -795,12 +829,26 @@ class DesktopPermissions:
         failed = result.startswith(("error", "uncertain"))
         if outcome == "allowed_always" and not failed:
             await self.app.store.set_desktop_action_policy(action, "allow", self._now())
+        if chosen and invitees and not failed:
+            await self._allow_invites(invitees)
         await store.record_owner_event(f"{label} approved. " + desktop_tools.untrusted(result, limit=600))
         if failed:
             try:
                 await send_notice(self.app, self.app.owner_id, f"{label}: not confirmed", [result.split(": ", 1)[-1]])
             except Exception:
                 log.warning("could not tell the owner that %s failed", action)
+
+    async def _allow_invites(self, invitees: Sequence[str]) -> None:
+        def write(conn) -> None:
+            for address in invitees:
+                allowances.add(conn, "calendar_invite", "", address, via="card")
+
+        try:
+            await self.app.store.pac_tx(write)
+        except ValueError:
+            log.warning("could not allow invites: an address was malformed")
+            return
+        await self.app.store.record_owner_event("Allowed invites from now on to: " + ", ".join(a.lower() for a in invitees))
 
     @staticmethod
     async def _declined(declined: Callable[[], Awaitable[None]] | None, action: str) -> None:
@@ -842,6 +890,7 @@ class DesktopPermissions:
                 "can_allow_always": row["action"] not in NO_ALLOW_ALWAYS | ASK_EVERY_TIME
                 and (row["action"] in GLOBAL_ACTIONS or normalize_site(row["site"]) is not None),
                 "dashboard_only": row["id"] in self._dashboard_only,
+                "invitees": list(self._invitees.get(row["id"], ())),
                 "can_allow_session": self.offers_session(row["id"], row["action"]),
                 "session_hours": self.app.config.desktop.guest.session_hours,
             }

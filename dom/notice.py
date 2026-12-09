@@ -86,9 +86,11 @@ def compose(
 
 def markup(
     config, path: str | None = None, *, label: str = DETAILS_LABEL, buttons: Sequence[InlineKeyboardButton] = (),
+    rows: Sequence[Sequence[InlineKeyboardButton]] = (),
 ) -> InlineKeyboardMarkup | None:
-    """One row of `buttons`, then the dashboard link on its own row; None when there is nothing to show."""
-    rows = [list(buttons)] if buttons else []
+    """One row of `buttons`, then any further `rows` (a button too long to share a row), then the dashboard link on
+    its own row; None when there is nothing to show."""
+    rows = [*([list(buttons)] if buttons else []), *(list(row) for row in rows if row)]
     if link := link_button(config, path, label):
         rows.append([link])
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
@@ -97,8 +99,8 @@ def markup(
 async def send_notice_to(
     bot, config, chat_id: int, lead: str, details: Sequence[str] = (), *, path: str | None = None,
     label: str = DETAILS_LABEL, tag: str | None = None, bullets: bool = False,
-    buttons: Sequence[InlineKeyboardButton] = (), max_lines: int | None = None, line_limit: int = DETAIL_LIMIT,
-    **options,
+    buttons: Sequence[InlineKeyboardButton] = (), rows: Sequence[Sequence[InlineKeyboardButton]] = (),
+    max_lines: int | None = None, line_limit: int = DETAIL_LIMIT, **options,
 ):
     """Send one notice. Without a public dashboard address it is the same short text with no link."""
     from dom.telegram.executor import record_command_reply_if_active, send_chunk  # imported here: the executor's own imports reach modules that send notices
@@ -108,7 +110,7 @@ async def send_notice_to(
     )
     options.setdefault("link_preview_options", LinkPreviewOptions(is_disabled=True))
     sent = await send_chunk(
-        bot, chat_id, (text, entities), reply_markup=markup(config, path, label=label, buttons=buttons), **options,
+        bot, chat_id, (text, entities), reply_markup=markup(config, path, label=label, buttons=buttons, rows=rows), **options,
     )
     await record_command_reply_if_active(bot, chat_id, text)
     return sent

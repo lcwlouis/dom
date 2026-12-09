@@ -20,7 +20,7 @@ import logging
 import re
 import secrets
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time as dtime, timedelta
 from email.message import EmailMessage
@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
+from dom import allowances
 from dom.desktop.tools import OUTSIDE_RULE, untrusted
 from dom.desktop.permissions import CARD_LINE_LIMIT, CARD_LINES
 from dom.google import (
@@ -317,10 +318,11 @@ class Card:
 
 async def _govern(
     g: GoogleIntegration, action: str, switch: str, card: Card, perform, *, tag: str = "", always_ask: bool = False,
+    invitees: Sequence[str] = (),
 ) -> str:
     """The approval path every Google change takes: the policy, a card the owner can see in full, and a guard that
     rechecks the switch and the connection immediately before it runs. `always_ask`: a change other people see (an event with
-    guests) gets the card even under Allow."""
+    guests not all allowed) gets the card even under Allow. `invitees`: the guests it emails, whom its card can allow."""
     ticket = await g.ticket(switch)
 
     async def run(background: bool) -> str:
@@ -329,7 +331,19 @@ async def _govern(
 
     return await g.app.desktop_permissions.run_governed(
         action, detail=card.detail(), lines=card.telegram(), dashboard_only=not card.fits(),
-        perform=run, guard=lambda: g.permits(ticket), tag=tag, always_ask=always_ask,
+        perform=run, guard=lambda: g.permits(ticket), tag=tag, always_ask=always_ask, invitees=invitees,
+    )
+
+
+async def _guests_ask(g: GoogleIntegration, attendees: Sequence[str], outside: bool) -> bool:
+    """Whether a change that emails these guests must show its card whatever the kind's policy (spec §4.1, §4.3): it
+    must unless every address has an allowance the owner made, and a reply that read outside content never uses one."""
+    if not attendees:
+        return False
+    if outside:
+        return True
+    return not await g.app.store.pac_read(
+        lambda conn: all(allowances.allowed(conn, "calendar_invite", "", address) for address in attendees)
     )
 
 
@@ -470,15 +484,15 @@ async def _calendar(args: dict, ctx: TurnCtx) -> str:
             if action == "create_calendar":
                 return await _create_calendar(g, args, zone)
             if action == "add":
-                return await _add_event(g, args, zone, await _target(g, args))
+                return await _add_event(g, args, zone, await _target(g, args), outside=ctx.tainted)
             calendar, event_id = await _target(g, args), _need_id(args)
             current = await g.call("GET", f"{_events_url(calendar['id'])}/{event_id}")
             item = _reduce(current, zone, datetime.now(zone)) if isinstance(current, dict) else None
             if item is None:
                 return "error: that event could not be read"
             if action == "delete":
-                return await _delete_event(g, calendar, event_id, item)
-            return await _move_event(g, args, calendar, event_id, item, zone)
+                return await _delete_event(g, calendar, event_id, item, outside=ctx.tainted)
+            return await _move_event(g, args, calendar, event_id, item, zone, outside=ctx.tainted)
     except (ValueError, TypeError, GoogleError) as exc:
         return f"error: {exc}"
 
@@ -564,7 +578,7 @@ async def insert_event(
     return None
 
 
-async def _add_event(g: GoogleIntegration, args: dict, zone: ZoneInfo, calendar: dict[str, str]) -> str:
+async def _add_event(g: GoogleIntegration, args: dict, zone: ZoneInfo, calendar: dict[str, str], *, outside: bool = False) -> str:
     title = " ".join(str(args.get("title") or "").split())  # what the card shows is exactly what is created
     if not title:
         raise ValueError("title is required.")
@@ -608,12 +622,13 @@ async def _add_event(g: GoogleIntegration, args: dict, zone: ZoneInfo, calendar:
 
     return await _govern(
         g, "calendar_add", "calendar_write", Card(lines, f"{len(attendees)} attendees"), perform, tag=calendar["id"],
-        always_ask=bool(attendees),
+        always_ask=await _guests_ask(g, attendees, outside), invitees=attendees,
     )
 
 
 async def _move_event(
-    g: GoogleIntegration, args: dict, calendar: dict[str, str], event_id: str, item: dict, zone: ZoneInfo,
+    g: GoogleIntegration, args: dict, calendar: dict[str, str], event_id: str, item: dict, zone: ZoneInfo, *,
+    outside: bool = False,
 ) -> str:
     start = parse_when(args.get("start"), zone, field="start")
     if args.get("end"):
@@ -658,11 +673,13 @@ async def _move_event(
 
     return await _govern(
         g, "calendar_move", "calendar_write", Card(lines, f"{item['attendee_count']} attendees"), perform, tag=calendar["id"],
-        always_ask=bool(item["attendees"]),
+        always_ask=await _guests_ask(g, item["attendees"], outside), invitees=item["attendees"],
     )
 
 
-async def _delete_event(g: GoogleIntegration, calendar: dict[str, str], event_id: str, item: dict) -> str:
+async def _delete_event(
+    g: GoogleIntegration, calendar: dict[str, str], event_id: str, item: dict, *, outside: bool = False,
+) -> str:
     now, zone = datetime.now(_zone(g.app)), _zone(g.app)
     lines = [
         f"Delete: {item['title']}", f"From: {calendar['name']}", f"When: {_span(item['start'], item['end'], item['all_day'], now, tz=zone.key)}",
@@ -685,7 +702,7 @@ async def _delete_event(g: GoogleIntegration, calendar: dict[str, str], event_id
 
     return await _govern(
         g, "calendar_delete", "calendar_write", Card(lines, f"{item['attendee_count']} attendees"), perform, tag=calendar["id"],
-        always_ask=bool(item["attendees"]),
+        always_ask=await _guests_ask(g, item["attendees"], outside), invitees=item["attendees"],
     )
 
 

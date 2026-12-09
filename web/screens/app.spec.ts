@@ -3007,6 +3007,46 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
+  test("waiting and access: a guest card offers Always allow invites, and sends the invites decision", async ({ page }) => {
+    const problems = await watch(page);
+    const card = { site: "", google: true, created_at: "2026-11-22T20:00:00+00:00", can_allow_always: true, dashboard_only: false, action: "calendar_add" };
+    const perms = [
+      { ...card, id: 7201, action_label: "Add with one guest", detail: "Add: Lunch\nWith: sam@example.org", invitees: ["sam@example.org"] },
+      { ...card, id: 7202, action_label: "Add with two guests", detail: "Add: Team\nWith: sam@example.org, pat@example.org", invitees: ["sam@example.org", "pat@example.org"] },
+      { ...card, id: 7203, action_label: "Add with no guests", detail: "Add: Alone\nWith: no attendees", invitees: [] },
+    ];
+    await page.route("**/api/waiting", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.desktop_permissions = perms;
+      data.count += 3;
+      await route.fulfill({ response, json: data });
+    });
+    let decided: unknown = null;
+    await page.route("**/api/access/decide", async (route) => {
+      decided = route.request().postDataJSON();
+      await route.fulfill({ json: { ok: true, message: "Allowed" } });
+    });
+    await page.goto("/app/waiting");
+    const one = page.getByRole("group", { name: "Add with one guest" });
+    await expect(one.getByRole("button", { name: "Always allow invites to this address" })).toBeVisible();
+    await expect(page.getByRole("group", { name: "Add with two guests" }).getByRole("button", { name: "Always allow invites to these 2 addresses" })).toBeVisible();
+    await expect(page.getByRole("group", { name: "Add with no guests" }).getByRole("button", { name: /^Always allow invites/ })).toHaveCount(0);
+    await one.getByRole("button", { name: "Always allow invites to this address" }).click();
+    await expect.poll(() => decided).toEqual({ id: 7201, decision: "invites" });
+
+    await page.route("**/api/access", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.pending_permissions = perms;
+      await route.fulfill({ response, json: data });
+    });
+    await page.goto("/app/system/access");
+    const pending = page.getByText("Pending approvals (3)").locator("xpath=ancestor::*[@data-slot='card'][1]");
+    await expect(pending.getByRole("button", { name: /^Always allow invites/ })).toHaveCount(2);
+    expect(problems).toEqual([]);
+  });
+
   test("waiting: edits to one note are one group, and Approve all says what became of each, in place too", async ({ page }) => {
     const problems = await watch(page);
     const before = await (await page.request.get("/api/waiting")).json();
