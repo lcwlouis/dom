@@ -18,7 +18,7 @@ import asyncio
 import logging
 import math
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from xml.sax.saxutils import escape
@@ -308,12 +308,15 @@ class World:
             self._fetching = False
 
 
-    def block(self, home: Home, scope: Scope, chat_id: int, window: Sequence, now: datetime) -> str:
-        """The "world now" lines of the turn note: the weather, then Dom's life sheet. Reads files, never the network."""
+    def block(
+        self, home: Home, scope: Scope, chat_id: int, window: Sequence, now: datetime, people: Iterable = (),
+    ) -> str:
+        """The "world now" lines of the turn note: the weather, then Dom's life sheet. Reads files, never the network.
+        `people` (`Store.known_people`) is everyone Dom knows now, to keep their names out of a chat's interests."""
         return "\n".join(filter(None, [
             self.line(), self.holiday_line(), self.news_block(home, scope),
             sheet_block(home, scope, chat_id, window, now, self._now()),
-            interests_block(home, scope, window, self._now()),
+            interests_block(home, scope, window, self._now(), people),
         ]))
 
     def news_block(self, home: Home, scope: Scope) -> str:
@@ -405,15 +408,21 @@ def interests_line(topics: Sequence[str], scope: Scope) -> str:
     return escape(f"{INTERESTS_HEAD[scope == 'owner_dm']}: {'; '.join(topics)}") if topics else ""
 
 
-def interests_block(home: Home, scope: Scope, window: Sequence, clock: datetime) -> str:
+def interests_block(home: Home, scope: Scope, window: Sequence, clock: datetime, people: Iterable = ()) -> str:
     """Two of the topics Dom is into lately, or "". They are public topics (`dom.interests` screens each line), so
     every chat may read them, but one he brought up in this chat lately drops out, as the variety check does for his
-    usual options, and only the owner's DM may hear him start on one."""
+    usual options, and only the owner's DM may hear him start on one. Outside the owner's DM a topic that names
+    someone Dom knows now (`people`, as `Store.known_people` gives them) is left out too: the line was screened against
+    the people he knew when it was written, and a friend met since may share a word with it."""
+    from dom import guard  # here, not at import: the guard pulls in much of the app
+
     try:
         sheet = interests.read(home.scoped(allow_private=False))
     except (OSError, ValueError):  # an unreadable note is no note: never fail a turn
         return ""
-    return interests_line(interests.lately(sheet, _said(window, clock)), scope)
+    people = list(people) if scope != "owner_dm" else []
+    keep = (lambda topic: not guard.names_person([topic], people)) if people else None
+    return interests_line(interests.lately(sheet, _said(window, clock), keep), scope)
 
 
 def _said(window: Sequence, clock: datetime) -> list[str]:

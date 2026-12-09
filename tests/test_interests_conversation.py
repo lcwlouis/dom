@@ -197,3 +197,105 @@ def test_no_writer_that_reads_the_owners_dm_saves_a_seed():
     for prompt in (layered, notes_pass):
         assert interests.NOT_A_SEED in prompt
     assert "propose nothing" in PROPOSE_MEMORY_EDIT_TOOL.description
+
+
+# --- Review fixes (PR #338) -------------------------------------------------------------------------------------------
+
+def test_a_mention_counts_on_the_topics_main_word_and_in_chinese():
+    topic = "how ports schedule ships"
+    for text in ("been reading about ports lately", "the whole port scheduling thing"):
+        assert interests.mentioned(topic, [text])
+    for text in ("had a nice lunch today", "what a day, honestly", "important stuff"):
+        assert not interests.mentioned(topic, [text])
+    assert interests.mentioned("港口调度", ["最近在读港口调度的东西"])
+    assert not interests.mentioned("港口调度", ["今天吃饭了"])
+
+
+def test_a_topic_naming_someone_dom_met_since_stays_out_of_other_chats(tmp_path, make_app):
+    put(Home(tmp_path), interests.REL, note(into=[
+        "- zephyrine pottery (since 2025-12-20, last 2025-12-31, journal:2025-12-31)",
+        "- tide tables (since 2025-12-10, last 2025-12-29, chat:group)",
+    ]))
+    now = make_app().dispatch.now()
+    people = [(["Zephyrine Okafor"], ["zeph"])]  # a friend added after the line was written
+    for scope in ("group", "friend_dm"):
+        line = interests_block(Home(tmp_path), scope, [], now, people)
+        assert "zephyrine" not in line and "tide tables" in line
+    assert "zephyrine pottery" in interests_block(Home(tmp_path), "owner_dm", [], now, people)
+
+
+async def test_the_turn_note_checks_the_people_dom_knows_now(make_app):
+    app = make_app()
+    await online(app)
+    put(app.home, interests.REL, note(into=[
+        "- fran's pottery nights (since 2025-12-20, last 2025-12-31, journal:2025-12-31)",
+        "- tide tables (since 2025-12-10, last 2025-12-29, chat:group)",
+    ]))
+    await deliver(app, tg(GROUP, FRIEND, "hello", 1))  # Fran (@fran) is known by now
+    prompt = turn_requests(app)[0]["messages"][1]["content"]
+    assert "tide tables" in prompt and "pottery nights" not in prompt
+
+
+def model_noticings(night):
+    return json.dumps({"goal_updates": [], "noticings": [{
+        "kind": "deadline", "title": f"Night {night} item {i}", "body": f"Saw item {i}, want a reminder?",
+        "action_kind": "chat", "action_payload": {}, "source_kind": "owner_dm", "source_chat_id": str(OWNER),
+        "source_msg_id": 1000 + night,
+    } for i in range(3)]})
+
+
+async def test_over_many_nights_one_card_a_week_goes_out_and_no_noticing_is_lost(make_app):
+    """The reviewer's run: nine nights of three model noticings each, the opener once a day. The card is made at most
+    once a week, sent the next day ahead of newer noticings, and never costs the night one of its own."""
+    from test_noticings import add_msg
+
+    app = make_app()
+    now = app.dispatch.now
+    for night in range(9):
+        today = now().date()
+        put(app.home, interests.REL, note(into=[
+            f"- how ports schedule ships (since 2025-12-20, last {today}, journal:{today})",
+            f"- tide tables (since 2025-12-10, last {today}, chat:group)",
+        ]))
+        await add_msg(app, OWNER, f"my passport renewal is due, night {night}", msg_id=1000 + night)
+        app.script.contents.append(model_noticings(night))
+        stored = await app.noticings.reflect()
+        assert len(stored) == 3, night  # the card never takes one of the night's slots
+        app.dispatch.now.advance(hours=12)
+        if due := await app.noticings.opener_due(now()):  # the day's one noticing opener
+            await app.noticings.mark_opener_sent(due["id"], now(), 500 + night)
+        app.dispatch.now.advance(hours=12)
+    rows = await cards(app)
+    days = sorted(row["day"] for row in rows)
+    assert len(rows) == 2 and (date.fromisoformat(days[1]) - date.fromisoformat(days[0])).days >= 7
+    assert all(row["sent_as_opener_at"] for row in rows)  # each card went out
+    assert sum(row["status"] == "pending" and not row["sent_as_opener_at"] for row in rows) == 0
+
+
+async def test_a_card_whose_topic_was_used_meanwhile_is_never_sent(make_app):
+    app = make_app()
+    openers, now = always_try(app, enabled=True)
+    put(app.home, interests.REL, NOTE)
+    day = app.dispatch.now().date().isoformat()
+    item = {
+        "kind": "idea", "title": "how ports schedule ships", "body": "b", "action_kind": "chat",
+        "action_payload_json": "{}", "source_kind": "memory", "source_chat_id": None, "source_msg_id": None,
+        "source_label": interests.CARD_LABEL,
+    }
+    first, second = [
+        (await app.store.create_noticings(day, [item], now().isoformat()))[0] for _ in range(2)
+    ]
+    await app.noticings.decide(first["id"], accept=False)  # Not now, from the dashboard
+    await openers.maybe(now())
+    assert not any(kw.get("reply_markup") for *_, kw in app.bot.of("send", OWNER))
+    assert (await app.noticings.get(second["id"]))["status"] == "shadow"
+
+
+async def test_a_group_labelled_like_the_card_never_counts_as_one(make_app):
+    app = make_app()
+    await app.store.create_noticings("2026-01-01", [{
+        "kind": "idea", "title": "how ports schedule ships", "body": "b", "action_kind": "chat",
+        "action_payload_json": "{}", "source_kind": "group_paraphrase", "source_chat_id": str(GROUP), "source_msg_id": 1,
+        "source_label": interests.CARD_LABEL,
+    }], "2026-01-01T00:00:00+00:00")
+    assert await app.store.labelled_noticings(interests.CARD_LABEL) == []

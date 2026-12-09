@@ -271,12 +271,16 @@ It grows only from his own stream: his own reading, the approved groups and his 
 
 **In conversation.** Every chat's turn note carries one "into lately" line with two of his Into lately topics, the most
 recently touched first, after the chat window. A topic he brought up in that chat in the last two days drops out of
-its line, as the life sheet's variety hint does; opinions and Moved on (including removed lines) never appear. Only the
-owner's DM is told he may bring one up; groups and friends' DMs are told never to start on them and to join in only if
-the chat gets there. At most once a week he may send you an interest card in your DM, through the usual noticing
-opener, about something he touched in the last seven days: **Let's do it** has him tell you about it from what he
-actually read, and **Not now** means that topic is never carded again. A card whose topic he moved on from (or you
-removed) before it went out is never sent. The card is made in code from the note, with no model call.
+its line, as the life sheet's variety hint does (one of its main words is enough, "been reading about ports" for "how
+ports schedule ships"; Chinese and Japanese are matched as pairs of characters); opinions and Moved on (including
+removed lines) never appear. Outside your DM, a topic that names someone Dom knows now is left out of the line, even if
+he met them after the line was written. Only the owner's DM is told he may bring one up; groups and friends' DMs are
+told never to start on them and to join in only if the chat gets there. At most once a week he makes an interest card
+for your DM, about something he touched in the last seven days, after the night's noticings and without taking one of
+their three places; it goes out as the next noticing opener, ahead of newer noticings, and one not sent within two days
+is set aside. **Let's do it** has him tell you about it from what he actually read, and **Not now** means that topic is
+never carded again. A card whose topic he moved on from (or you removed), or that an earlier card already used, is
+never sent. The card is made in code from the note, with no model call.
 
 Own-work planning reads Into lately and Moved on. Its plan check also asks Jev, in the same call as the sensitive-topic
 question, whether a topic is there only because you asked Dom to take it up in your DM; such a task is never planned.

@@ -23,14 +23,14 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape
 
-from dom import intent
+from dom import intent, notes
 from dom.home import _MEMORY_WRITE_LOCK, Home
 from dom.jev import JevUnavailable
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
@@ -231,20 +231,24 @@ def plan_context(home: Home) -> str:
 
 
 def mentioned(topic: str, texts: Iterable[str]) -> bool:
-    """Whether one of `texts` names `topic`: all of its longer words (plurals folded), or the whole phrase for a topic
-    of short words only."""
-    words = {word.rstrip("s") for word in _words(topic) if len(word) >= 4}
+    """Whether one of `texts` is on `topic`, by `notes.same_topic`: two of its words, or one that is not an everyday
+    word ("been reading about ports" is on "how ports schedule ships"), plurals folded and Chinese or Japanese read as
+    pairs of characters; a topic of filler words only must appear whole."""
+    words = notes.topic_words(topic)
     if not words:
         pattern = re.compile(rf"(?<!\w){re.escape(topic)}(?!\w)", re.IGNORECASE)
         return any(pattern.search(text) for text in texts)
-    return any(words <= {word.rstrip("s") for word in _words(text)} for text in texts)
+    return any(notes.same_topic(words, notes.topic_words(text)) for text in texts)
 
 
-def lately(sheet: Sheet, said: Sequence[str]) -> list[str]:
+def lately(sheet: Sheet, said: Sequence[str], keep: Callable[[str], bool] | None = None) -> list[str]:
     """The topics of one turn's "into lately" line: from Into lately only (never an opinion, a moved-on or a removed
-    topic), the most recently touched first, leaving out any Dom brought up in this chat lately (`said`)."""
+    topic), the most recently touched first, leaving out any Dom brought up in this chat lately (`said`) and any `keep`
+    refuses."""
     into = sorted(sheet.into, key=lambda line: line.last, reverse=True)
-    return [line.text for line in into if not mentioned(line.text, said)][:LINE_TOPICS]
+    return [
+        line.text for line in into if not mentioned(line.text, said) and (keep is None or keep(line.text))
+    ][:LINE_TOPICS]
 
 
 def card_topic(sheet: Sheet, today: date, used: Collection[str]) -> Line | None:
