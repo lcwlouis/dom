@@ -1325,6 +1325,21 @@ async def _handle_proposal(app: App, query: CallbackQuery, data: str) -> None:
         await _toast(app, query, "Running preview…")
         reply_to = query.message.message_id if query.message is not None else None
         app.dispatch._spawn(_send_job_preview(app, proposal_id, reply_to=reply_to))
+    elif action == "secret" and token.isdigit():  # a plugin card's Save button: the secure card for one secret it uses
+        row = await app.store.get_proposal(proposal_id)
+        names = json.loads(row["body_json"]).get("secrets") or [] if row is not None and row["kind"] == "plugin" else []
+        if row is None or row["status"] != "pending" or int(token) >= len(names):
+            await _toast(app, query, "already handled")
+            return
+        from dom.plugins import secrets as plugin_secrets
+
+        try:
+            created = await plugin_secrets.ask_for(app, json.loads(row["body_json"])["name"], names[int(token)])
+        except ValueError as error:
+            await _toast(app, query, str(error))
+            return
+        await _toast(app, query, "The secure card is in your DM." if created["card_sent"] else
+                     "The secure entry waits on the dashboard's Waiting page.")
     elif action == "page" and not token:
         await _toast(app, query)
         await _clear_buttons(app, query)

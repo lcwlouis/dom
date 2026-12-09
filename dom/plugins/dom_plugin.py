@@ -4,6 +4,7 @@ Decorate functions, then call run():
 - tool: def name(**args) -> str, an agent tool; args match the tool's JSON schema.
 - command: def name(text, scope) -> str, a slash command; text follows /name, scope is the chat kind.
 - panel: def id() -> dict, a dashboard panel with only "title", "paragraphs", "items" and "table".
+secret(name) gives a saved secret plugin.toml declares under secrets, or None.
 """
 
 import json
@@ -16,6 +17,7 @@ _self_test = None
 _storage_enabled = False
 _storage_changed = False
 _storage = None
+_secrets = {}
 
 
 def tool(function):
@@ -37,6 +39,12 @@ def self_test(function):
     global _self_test
     _self_test = function
     return function
+
+
+def secret(name):
+    """The owner's saved secret `name`, which plugin.toml declares under secrets, or None: not declared, not saved, or
+    its allowance removed. A trial gets a fixed fake value. Never return it or store it: Dom removes it from both."""
+    return _secrets.get(name)
 
 
 def load_storage():
@@ -68,13 +76,14 @@ def _call(request):
 
 
 def run():
-    global _storage_enabled, _storage_changed, _storage
+    global _storage_enabled, _storage_changed, _storage, _secrets
     stored = None
     try:
         request = json.loads(sys.stdin.readline())
         _storage_enabled = "storage" in request
         _storage = request.get("storage")
         _storage_changed = False
+        _secrets = request.pop("secrets", None) or {}
         if request.get("trial"):
             if _self_test is None:
                 result = {"output": _call(request), "self_test": False}

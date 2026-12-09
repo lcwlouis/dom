@@ -25,7 +25,9 @@ isolation before enabling it. Guest tasks run apart from the owner's files and s
 
 ## Secrets and backups
 
-Keep `.env` and full backups private. Saved desktop logins and Google OAuth tokens are encrypted in SQLite.
+Keep `.env` and full backups private. Saved desktop logins, your saved secrets and Google OAuth tokens are encrypted
+in SQLite. A plugin can use a saved secret only by the name it declares, after you approve that version, and no model
+sees the value ([Saved secrets](../plugins/reference.md#saved-secrets)).
 The master key is kept in the environment file when Dom generates one. Someone with the database and that key
 can decrypt stored credentials. A saved desktop login also enters the desktop session when you authorize its use.
 See [saved logins](../guides/desktop.md#desktop-permissions-and-saved-logins) and

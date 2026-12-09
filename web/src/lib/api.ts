@@ -955,6 +955,8 @@ export type PluginReview = {
   hash: string;
   network: boolean;
   storage: boolean;
+  secrets: { name: string; set: boolean; short: boolean }[];
+  secret_network: string | null;
   surfaces_changed: boolean;
   reviewed: boolean;
   test_run: Trial | null;

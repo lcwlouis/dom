@@ -178,7 +178,7 @@ async def test_a_groups_side_thread_reads_its_anchor_through_the_private_scope_f
     await _record(app, GROUP, "the owner's private aside", 30, scope="owner_private")
     thread = await side_threads.start(app.store, GROUP, await app.store.get_message(GROUP, 30), "telegram")
     assert thread.title == "Side thread"
-    assert "private aside" not in await side_threads.thread_note(app.store, thread)
+    assert "private aside" not in (await side_threads.thread_note(app.store, thread)).text
     # In the owner's own DM, his private scope is his chat's own.
     await _record(app, OWNER, "my private aside", 31)
     mine = await side_threads.start(app.store, OWNER, await app.store.get_message(OWNER, 31), "telegram")

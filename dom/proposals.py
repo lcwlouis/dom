@@ -28,7 +28,8 @@ from dom.memory_edit import (
     apply_proposal as apply_memory_edit, card_text as memory_edit_card, format_summary as memory_edit_summary,
     prepare_proposal as prepare_memory_edit,
 )
-from dom.plugins.manifest import MAX_BYTES, MAX_FILES, NETWORK_NOTICE, Plugin, validate_plugin
+from dom.plugins import secrets as plugin_secrets
+from dom.plugins.manifest import MAX_BYTES, MAX_FILES, NETWORK_NOTICE, SECRET_NETWORK_NOTICE, Plugin, validate_plugin
 from dom.plugins.registry import LIVE_TRIES, update_note
 from dom.plugins.trial import STORAGE_NOTICE, test_run_summary
 from dom import notes
@@ -246,6 +247,30 @@ def review_button(app: App, body: dict) -> InlineKeyboardButton | None:
     return link_button(app.config, plugin_review_path(body), REVIEW_LABEL)
 
 
+def secret_lines(body: dict) -> list[str]:
+    """A plugin card's line for each saved secret it uses (stage 5 safety spec §4.4): "not set" until it is saved, and
+    "too short" while it is under 8 characters, since it is never handed over. A network plugin's card also says where
+    the value can go."""
+    unset, short = set(body.get("unset") or ()), set(body.get("short") or ())
+    names = body.get("secrets") or ()
+    lines = [
+        f"Uses your saved secret: {name}"
+        + (" · not set" if name in unset else f" · {plugin_secrets.SHORT_LINE}" if name in short else "")
+        for name in names
+    ]
+    return [*lines, SECRET_NETWORK_NOTICE] if names and body.get("network") else lines
+
+
+def secret_buttons(body: dict, public_id: str) -> list[InlineKeyboardButton]:
+    """One Save button per secret the plugin uses that is not saved yet, or too short to hand over: it sends the secure
+    entry card for that name, which replaces a saved one."""
+    fix = set(body.get("unset") or ()) | set(body.get("short") or ())
+    return [
+        InlineKeyboardButton(text=f"Save {name}", callback_data=f"prop:secret:{public_id}:{index}")
+        for index, name in enumerate(body.get("secrets") or ()) if name in fix
+    ]
+
+
 def desktop_task_detail(body: dict) -> str:
     """Everything the owner approves: the desktop it runs on, the build it is (if it is one) and the exact brief."""
     build = f"{projects.spec_detail(body['build'])}\n" if body.get("build") else ""
@@ -302,7 +327,7 @@ def summary(row: dict, *, number: int | None = None) -> str:
             test_run_summary(body["test_run"]) if body.get("test_run") else "Test run pending.",
             f"Tools: {', '.join(tools) or 'none'}",
             f"Commands: {', '.join(commands) or 'none'}", f"Panels: {', '.join(panels) or 'none'}", network,
-            f"Files: {', '.join(files)}", f"Hash: {body['hash'][:12]}",
+            *secret_lines(body), f"Files: {', '.join(files)}", f"Hash: {body['hash'][:12]}",
         ])
     if row["kind"] == "lan_address":
         name = f" ({body['name']})" if body.get("name") else ""
@@ -837,6 +862,8 @@ class Proposals:
 
         app = self.app
         kind = row["kind"]
+        if kind == "plugin":  # which of its saved secrets are not set yet, as of now
+            row, = await self._current([row])
         path = plugin_review_path(json.loads(row["body_json"])) if kind == "plugin" else f"/app/waiting?proposal={row['public_id']}"
         link = link_button(app.config, path, REVIEW_LABEL)
         # Cards are what the owner approves, so they show the exact text, link destinations included.
@@ -854,9 +881,10 @@ class Proposals:
             label = PROPOSAL_KINDS.get(kind, kind)
             if kind == "reminder" and needs_review(json.loads(row["body_json"])):
                 label = "Held: this reads like an instruction for Dom, so it was not sent"
+            body = json.loads(row["body_json"]) if kind == "plugin" else {}
             sent = await send_notice(
-                app, app.owner_id, f"Proposal: {shorten(row['title'], 250)}", [label],
-                path=path, label=REVIEW_LABEL, disable_notification=True,
+                app, app.owner_id, f"Proposal: {shorten(row['title'], 250)}", [label, *secret_lines(body)],
+                path=path, label=REVIEW_LABEL, disable_notification=True, buttons=secret_buttons(body, row["public_id"]),
             )
             if isinstance(message_id := getattr(sent, "message_id", None), int):
                 await app.store.update_proposal_cards(CARDS_KEY, {str(row["id"]): [message_id]})
@@ -873,6 +901,8 @@ class Proposals:
 
             keyboard.append([InlineKeyboardButton(text="Don't do that", callback_data=DONT_BUTTON.format(body["item_id"]))])
         if kind == "plugin":  # its link goes first: a plugin is approved only after its review there
+            if save := secret_buttons(json.loads(row["body_json"]), row["public_id"]):
+                keyboard.append(save)
             if link is not None:
                 keyboard.insert(0, [link])
             else:
@@ -945,6 +975,9 @@ class Proposals:
                 body["test_run"] = json.loads(plugin["test_run_json"] or "null")
                 if body.get("network"):  # and its live check, which the review page runs
                     body["live"] = await self.app.plugins.live(body["name"], body["hash"])
+                states = await plugin_secrets.states(self.app, body.get("secrets") or ())
+                body["unset"] = [name for name, state in states.items() if state == "unset"]
+                body["short"] = [name for name, state in states.items() if state == "short"]
                 row = {**row, "body_json": json.dumps(body)}
             current.append(row)
         return current
@@ -1250,6 +1283,7 @@ def _plugin_body(plugin, result: dict | None) -> dict:
     return {
         "name": plugin.manifest.name, "description": plugin.manifest.description, "hash": plugin.hash,
         "network": plugin.manifest.network, "storage": plugin.manifest.storage, "test_run": result,
+        "secrets": list(plugin.manifest.secrets),
         "tools": [{"name": tool.name, "scopes": tool.scopes} for tool in plugin.manifest.tools],
         "commands": [{"name": c.name, "scopes": c.scopes} for c in plugin.manifest.commands],
         "panels": [{"id": panel.id, "title": panel.title} for panel in plugin.manifest.panels],

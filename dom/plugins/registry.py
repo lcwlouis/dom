@@ -17,6 +17,7 @@ from difflib import unified_diff
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from dom import allowances
 from dom.deletion import STALE_MESSAGE, hash_matches, prune_deletions, stage_deletion
 from dom.home import Home
 from dom.plugins import uploads
@@ -49,7 +50,8 @@ def update_note(approved: str) -> str:
 
 def _surfaces(manifest: Manifest) -> tuple:
     """What a plugin offers and where: anything here changing is shown to the owner as a surface change."""
-    return manifest.tools, manifest.commands, manifest.panels, manifest.network, manifest.storage, manifest.page
+    return (manifest.tools, manifest.commands, manifest.panels, manifest.network, manifest.storage, manifest.page,
+            manifest.secrets)
 
 
 class PluginRegistry:
@@ -458,7 +460,9 @@ class PluginRegistry:
                 snapshot = {path: content.decode("utf-8") for path, content in found[name].files.items()}
             if decision == "reject" and (restored := await self._restore(name, digest)) is not None:
                 return restored
-            if not await self.store.decide_plugin(name, digest, decision, snapshot):
+            # The card named each secret it uses: approving this version allows exactly those, in the same transaction.
+            secrets = found[name].manifest.secrets if decision == "approve" else ()
+            if not await self.store.decide_plugin(name, digest, decision, snapshot, secrets):
                 return "already handled"
             await self.store.kv_delete(update_key(name))  # whatever was decided, that update is over
             label = {"approve": "Approved", "reject": "Rejected", "disable": "Disabled"}[decision]
@@ -549,6 +553,7 @@ class PluginRegistry:
                 await asyncio.to_thread(archive.rollback)
                 return STALE_MESSAGE if result == "stale" else "Unknown plugin"
             await asyncio.to_thread(archive.commit)
+            await self.store.pac_tx(allowances.remove_for_plugin, name)
             # Viewers' uploads to its page go with it, and never into the deletion archive (spec §7); the rows went with
             # the plugin's row.
             await asyncio.to_thread(uploads.wipe_folder, self.home.root, name)

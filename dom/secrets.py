@@ -722,6 +722,9 @@ class SecretRequests:
                 raise ValueError("Username is too long.")
         else:
             _validate_namespace_and_key("owner_secret", target_key)
+            # Spaces or a line break at the ends are a paste's, never the key's: a plugin that strips them would
+            # otherwise hold a value the redactor was not built from.
+            value = value.strip() if isinstance(value, str) else value
             if not isinstance(value, str) or not value or len(value) > SECRET_VALUE_LIMIT:
                 raise ValueError(f"Enter a secret value (1 to {SECRET_VALUE_LIMIT} characters).")
 

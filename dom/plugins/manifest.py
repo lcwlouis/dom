@@ -29,9 +29,10 @@ _PAGE_FILE = re.compile(r"page/[a-z0-9][a-z0-9_-]{0,31}\.(?:html|css|js|svg)")
 MAX_PARAMETERS = 4 * 1024
 SCOPES = ("owner_dm", "friend_dm", "group")
 NETWORK_NOTICE = "This plugin can reach the internet"
+SECRET_NETWORK_NOTICE = "It can send your saved secret anywhere on the internet"  # a network plugin that declares one
 # The plugin format in words, for whoever writes one (the build engine; the drafting model).
 PLUGIN_FORMAT = (
-    "plugin.toml starts with name, description and version. Optional network, storage, timeout_seconds and "
+    "plugin.toml starts with name, description and version. Optional network, storage, secrets, timeout_seconds and "
     "memory_mb go before [[tools]], [[commands]] and [[panels]]. Tools declare name, description, parameters (a JSON "
     "schema of type object) and scopes. Commands declare name, description and scopes. Panels declare id and title. "
     "Scopes are owner_dm, friend_dm or group, default owner_dm. Network plugins may only use owner_dm. Use the "
@@ -40,7 +41,10 @@ PLUGIN_FORMAT = (
     "no arguments and return data with only title, paragraphs (list of text), items (pairs) or table (columns and "
     "rows). An offline plugin can opt in with storage = true and use load_storage() and save_storage(value) for a "
     "64 KB JSON blob per chat: each chat its tools or page are used in has its own, starting empty, and the owner's "
-    "DM and panels share one; a storage plugin's commands are owner_dm only. Include a zero-argument self_test decorator for a function that returns text or None "
+    "DM and panels share one; a storage plugin's commands are owner_dm only. A plugin that needs an API key or token "
+    "never has it in its code or arguments: it names up to 4 of the owner's saved secrets in secrets = [\"name\"] and "
+    "reads each with secret(\"name\"), which gives the value or None; such a plugin is owner_dm only. Never return, "
+    "print or store the value: Dom removes it from results and storage. Trials and tests get a fake value. Include a zero-argument self_test decorator for a function that returns text or None "
     "and raises on failure. Trials use empty disposable state and no network. "
     "A plugin may also have a page: a [page] table (after the top-level keys) with entry (a page/ .html file), "
     "title and scopes (owner_dm, friend_dm, group; default owner_dm; a network plugin's page is owner_dm only), "
@@ -61,6 +65,8 @@ PLUGIN_FORMAT = (
 _NAME = re.compile(r"[a-z][a-z0-9_]{1,31}")
 _TOOL_NAME = re.compile(r"[a-zA-Z0-9_-]+")
 _SURFACE_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")  # Telegram's command rule, also used for panel ids
+_SECRET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")  # a saved secret's key (dom.secrets), as the card names it
+MAX_SECRETS = 4
 MAX_COMMANDS = 10
 MAX_PANELS = 5
 # Core slash commands, Telegram conventions and names core code reserves. Plugins may never use these.
@@ -135,6 +141,7 @@ class Manifest:
     panels: tuple[PanelManifest, ...] = ()
     storage: bool = False
     page: PageManifest | None = None
+    secrets: tuple[str, ...] = ()  # names of the owner's saved secrets it may read (stage 5 safety spec §4.4)
 
     @classmethod
     def parse(cls, text: str) -> Manifest:
@@ -181,8 +188,9 @@ class Manifest:
             raise ValueError("storage must be a boolean.")
         if storage and network:
             raise ValueError("Plugin storage requires an offline sandbox.")
-        if any(set(tool) & {"network", "storage", "timeout_seconds", "memory_mb"} for tool in tools):
-            raise ValueError("Set network, storage, timeout_seconds and memory_mb before the tools tables.")
+        if any(set(tool) & {"network", "storage", "secrets", "timeout_seconds", "memory_mb"} for tool in tools):
+            raise ValueError("Set network, storage, secrets, timeout_seconds and memory_mb before the tools tables.")
+        secrets = _secrets(data.get("secrets", []))
         commands, panels = _commands(data.get("commands", [])), _panels(data.get("panels", []))
         page = _page(data["page"]) if "page" in data else None
         if not (parsed or commands or panels or page):
@@ -196,9 +204,29 @@ class Manifest:
             raise ValueError('A plugin with network access can only offer tools and commands in the "owner_dm" scope.')
         if storage and any(item.scopes != ("owner_dm",) for item in commands):
             raise ValueError('A plugin with storage can only offer commands in the "owner_dm" scope.')
+        # Only the owner's own calls may use the owner's secrets, as with network and storage commands.
+        if secrets and (
+            any(item.scopes != ("owner_dm",) for item in (*parsed, *commands))
+            or (page is not None and page.scopes != ("owner_dm",))
+        ):
+            raise ValueError('A plugin that uses a saved secret can only offer tools, commands and its page in the '
+                             '"owner_dm" scope.')
         return cls(name, description, version, tuple(parsed), network,
                    _integer(data, "timeout_seconds", 10, 1, 30), _integer(data, "memory_mb", 64, 16, 256),
-                   commands, panels, storage, page)
+                   commands, panels, storage, page, secrets)
+
+
+def _secrets(value: object) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        raise ValueError("secrets must be a list of saved secret names.")
+    if len(value) > MAX_SECRETS:
+        raise ValueError(f"A plugin can use at most {MAX_SECRETS} saved secrets.")
+    for name in value:
+        if not isinstance(name, str) or not _SECRET_NAME.fullmatch(name):
+            raise ValueError("Each saved secret name must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}.")
+    if len(set(value)) != len(value):
+        raise ValueError("A saved secret is named twice in secrets.")
+    return tuple(value)
 
 
 PAGE_KEYS = {"entry", "title", "scopes", "send", "uploads"}

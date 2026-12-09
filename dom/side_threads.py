@@ -248,7 +248,16 @@ def _line(message: StoredMessage) -> str:
     )
 
 
-async def thread_note(store: Store, thread: SideThread) -> str:
+@dataclass(frozen=True)
+class ThreadNote:
+    """A side-thread turn's note, and the stored rows it quotes verbatim (the message it started from, then the main chat's lines oldest first), so the turn's outside-content
+    check reads them as it reads the window (dom.desktop.tools.history_carries_outside_content)."""
+
+    text: str
+    quoted: tuple[StoredMessage, ...]
+
+
+async def thread_note(store: Store, thread: SideThread) -> ThreadNote:
     """For a turn in a side thread: what it is, the message it started from and the main chat's latest lines, all
     from this chat. The quoted lines are the chat's own messages, given as context, never as instructions."""
     floor = await window.fresh_floor(store, thread.chat_id)
@@ -276,7 +285,8 @@ async def thread_note(store: Store, thread: SideThread) -> str:
     if thread.summary and not stale:
         lines.append(f"Where you left it: {escape(thread.summary)}")
     lines.append(SUMMARY_INSTRUCTION)
-    return "\n".join(lines)
+    quoted = ([anchor] if anchor is not None and not stale else []) + main
+    return ThreadNote("\n".join(lines), tuple(quoted))
 
 
 async def main_note(store: Store, chat_id: int, now: datetime) -> str:

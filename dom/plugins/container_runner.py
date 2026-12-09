@@ -54,7 +54,7 @@ from dom.desktop import network as desktop_network
 from dom.plugins.manifest import Manifest, Plugin, read_plugin
 from dom.plugins.runner import (
     _PROBE_LOCK, _PROBES, _PROCESS, FILE_BYTES, OPEN_FILES, TMP_BYTES, PluginError, PluginRunner, PluginsUnavailable,
-    exchange,
+    STDERR_READ, exchange, for_log, stderr_detail,
 )
 
 if TYPE_CHECKING:
@@ -70,7 +70,7 @@ START_SECONDS = 5  # the container's own start, on top of the manifest's timeout
 BACKSTOP_SECONDS = 5  # past Dom's own wait, before a container counts as left behind
 DOCKER_SECONDS = 30  # one docker CLI call that is not the plugin itself (inspect, rm)
 PULL_SECONDS = 600
-STDERR_KEPT = 500  # bytes of the plugin's stderr kept for the log
+STDERR_KEPT = STDERR_READ  # bytes of the plugin's stderr kept, scrubbed, then cut for the log
 LABEL = "dom.plugin"
 DEADLINE = "dom.deadline"  # a label: the Unix time after which no Dom is waiting for the container
 PROBE_SECONDS = desktop_network.PROBE_SECONDS
@@ -565,9 +565,9 @@ class ContainerRunner(PluginRunner):
             except PluginError as error:
                 if reader is not None:
                     reader.join(1)
-                detail = bytes(errors).decode("utf-8", "replace").strip()
+                detail = stderr_detail(bytes(errors))
                 if detail:  # logged for the operator only; the model sees the plain error
-                    log.warning("plugin %s failed: %s (%s)", snapshot.manifest.name, error, detail)
+                    log.warning("plugin %s failed: %s (%s)", snapshot.manifest.name, for_log(str(error)), detail)
                 self._image_lost()
                 raise
             finally:

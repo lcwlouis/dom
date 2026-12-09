@@ -98,5 +98,7 @@ def to_incoming(
         mentions_owner=call is not None,
         replies_to_owner=call == "reply",
         message_url=message.get_url(include_thread_id=True) if owner_id is not None else None,
-        forwarded=message.forward_origin is not None or message.via_bot is not None,
+        forwarded=(
+            message.forward_origin is not None or message.via_bot is not None or message.external_reply is not None
+        ),
     )

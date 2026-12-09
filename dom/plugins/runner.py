@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 from contextlib import contextmanager
+from contextvars import ContextVar
 from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryFile, TemporaryDirectory
@@ -20,6 +21,8 @@ from time import monotonic
 from typing import TYPE_CHECKING, Callable
 
 from dom.plugins.manifest import Manifest, Plugin, read_plugin
+from dom.plugins.secrets import TRIAL_SECRET
+from dom.tracer import value_redactor
 
 if TYPE_CHECKING:
     from dom.store import Store
@@ -41,6 +44,13 @@ NO_PLUGIN_NETWORK = ("network plugins need Docker here, to run each call in a co
                      "never get this host's own network")
 FAILURE_RETRY_SECONDS = 300  # a failed self-test is retried after this long; success is kept
 _PROBES: dict[tuple, tuple[bool, str, float]] = {}  # ok, failure reason, when checked
+# A failed plugin's stderr: this much is read, so every form of the longest saved secret is whole when it is scrubbed,
+# and this much of it is logged. Its longest form is 12 bytes a character (4096 of them): an astral character JSON-
+# escaped as a surrogate pair of \uXXXX, or URL-encoded as four %XX bytes; with the logged start, under 50 KB.
+STDERR_READ = 64 * 1024
+STDERR_LOGGED = 500
+# While a call that holds saved secrets runs: what removes them from text, for the operator's log lines too.
+_SCRUB: ContextVar[Callable[[str], str] | None] = ContextVar("dom_plugin_scrub", default=None)
 _PROBE_MAIN = """\
 import os, socket
 from _dom import tool, run
@@ -91,6 +101,34 @@ run()
 
 class PluginError(ValueError):
     """The plugin did not complete the requested operation."""
+
+
+def for_log(text: str) -> str:
+    """`text` without the saved secrets of the call running now, if it holds any."""
+    scrub = _SCRUB.get()
+    return scrub(text) if scrub is not None else text
+
+
+def stderr_detail(raw: bytes) -> str:
+    """The start of a failed plugin's stderr for the operator's log: scrubbed of this call's saved secrets first, then
+    cut to STDERR_LOGGED characters, so a value that straddles the cut leaves no prefix behind."""
+    return for_log(raw.decode("utf-8", "replace").strip())[:STDERR_LOGGED].strip()
+
+
+def _scrubbed(value: object, scrub: Callable[[str], str]) -> object:
+    """A plugin's answer (text, or a panel's object) with `scrub` applied to every string in it, keys included."""
+    if isinstance(value, str):
+        return scrub(value)
+    if isinstance(value, dict):
+        return {scrub(key): _scrubbed(item, scrub) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_scrubbed(item, scrub) for item in value]
+    return value
+
+
+def _trial_secrets(snapshot: Plugin) -> dict[str, str]:
+    """What a trial, a live check or a page check hands each declared secret: a fixed fake, never the saved value."""
+    return {name: TRIAL_SECRET for name in snapshot.manifest.secrets}
 
 
 class PluginsUnavailable(PluginError):
@@ -399,14 +437,33 @@ class PluginRunner:
         return read_plugin(folder), (payload + "\n").encode()
 
     def run(self, plugin_dir: Path, tool: str, args: dict, manifest: Manifest, *, approved_hash: str,
-            chat: int | None = None) -> str:
+            chat: int | None = None, secrets: dict[str, str] | None = None) -> str:
         return self.run_request(plugin_dir, {"tool": tool, "args": args}, manifest, approved_hash=approved_hash,
-                                chat=chat)
+                                chat=chat, secrets=secrets)
 
     def run_request(self, plugin_dir: Path, request: dict, manifest: Manifest, *, approved_hash: str,
-                    chat: int | None = None) -> str | dict:
+                    chat: int | None = None, secrets: dict[str, str] | None = None) -> str | dict:
         """Send one request: {"tool", "args"}, {"command", "args", "scope"} or {"panel"}. Panels return an object.
-        A storage plugin gets the storage of `chat`, or the owner's (his DM and panels) when it is None."""
+        A storage plugin gets the storage of `chat`, or the owner's (his DM and panels) when it is None.
+
+        `secrets` are the saved secrets this call may hand the plugin (dom.plugins.secrets.granted), by name. They go
+        in the request line only, and are removed, in every encoding the tracer knows, from what comes back: the
+        result, an error, storage and the log (stage 5 safety spec §4.4)."""
+        if secrets is None:
+            return self._run_request(plugin_dir, request, manifest, approved_hash=approved_hash, chat=chat)
+        scrub = value_redactor(secrets.values())
+        token = _SCRUB.set(scrub)
+        try:
+            result = self._run_request(plugin_dir, {**request, "secrets": dict(secrets)}, manifest,
+                                       approved_hash=approved_hash, chat=chat, scrub=scrub)
+        except PluginError as error:
+            raise type(error)(scrub(str(error))) from None
+        finally:
+            _SCRUB.reset(token)
+        return _scrubbed(result, scrub)
+
+    def _run_request(self, plugin_dir: Path, request: dict, manifest: Manifest, *, approved_hash: str,
+                     chat: int | None, scrub: Callable[[str], str] | None = None) -> str | dict:
         if manifest.network and self.online is not self:
             online = self._online_runner()
             with self.active(manifest.name):
@@ -429,6 +486,8 @@ class PluginRunner:
                     name = snapshot.manifest.name
 
                     def save(value: str) -> None:
+                        if scrub is not None:  # a value parked in storage would come back on a later call
+                            value = _storage_json(scrub(value).encode("utf-8"))
                         store.write_plugin_storage(name, approved_hash, value, chat=chat)
 
                     try:
@@ -456,6 +515,8 @@ class PluginRunner:
             raise PluginBusy("plugin busy, try again")
         try:
             request = {**sample, "trial": True}
+            if snapshot.manifest.secrets:
+                request["secrets"] = _trial_secrets(snapshot)
             if network and snapshot.manifest.network:
                 return self._invoke(snapshot, request, True, structured=True)
             if snapshot.manifest.storage:
@@ -476,6 +537,8 @@ class PluginRunner:
             raise PluginBusy("plugin busy, try again")
         try:
             request = {"tool": tool, "args": args}
+            if snapshot.manifest.secrets:
+                request["secrets"] = _trial_secrets(snapshot)
             if snapshot.manifest.storage:
                 return self._invoke(snapshot, {**request, "storage": None}, False, structured=False,
                                     save_storage=lambda value: None)
@@ -527,7 +590,7 @@ class PluginRunner:
                 )
             except PluginError as error:
                 errors.seek(0)
-                detail = errors.read(500).decode("utf-8", "replace").strip()
+                detail = stderr_detail(errors.read(STDERR_READ))
                 if detail:  # logged for the operator only; the model sees the plain error
-                    log.warning("plugin %s failed: %s (%s)", snapshot.manifest.name, error, detail)
+                    log.warning("plugin %s failed: %s (%s)", snapshot.manifest.name, for_log(str(error)), detail)
                 raise

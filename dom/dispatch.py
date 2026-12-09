@@ -40,7 +40,9 @@ from dom.desktop.receipts import (
     SHORT_OF_DONE, STATUS_LABELS, describe_task, extension_note, record_task_receipt, report_footer, shown_status,
 )
 from dom.desktop.sandbox import DEFAULT
-from dom.desktop.tools import OUTSIDE_RULE, history_carries_outside_content, untrusted
+from dom.desktop.tools import (
+    OUTSIDE_RULE, _media_kind, history_carries_outside_content, unread_carries_outside_content, untrusted,
+)
 from dom.escalation import MODEL_FAILURES, Escalation, EscalationTurn, RetryTask
 from dom.gifs import GIF_NOTE
 from dom.capabilities import live as live_capabilities, sheet as capability_sheet
@@ -3019,8 +3021,11 @@ class Dispatcher:
             note += f"\n{extra_note}"
         # A side thread reads the main chat's latest lines; the main chat reads where its side threads stand. Both from
         # this chat only (dom.side_threads).
+        quoted: tuple[StoredMessage, ...] = ()  # main-chat rows a side-thread note quotes verbatim
         if (side := await side_threads.find(app.store, chat_id, newest.thread_id if newest is not None else None)) is not None:
-            note += f"\n{await side_threads.thread_note(app.store, side)}"
+            side_note = await side_threads.thread_note(app.store, side)
+            note += f"\n{side_note.text}"
+            quoted = side_note.quoted
         elif (newest is None or newest.thread_id is None) and (
             lately := await side_threads.main_note(app.store, chat_id, self.now())
         ):
@@ -3039,7 +3044,8 @@ class Dispatcher:
             unread = await app.store.unread_human_turn(chat_id, newest.msg_id, newest.thread_id)
             answers_unread = bool(unread)
             if not unread:
-                unread = [UnreadText(newest.text or "", newest.authored, newest.msg_id)]
+                kind = _media_kind(newest.media_json)
+                unread = [UnreadText(newest.text or "", newest.authored, newest.msg_id, newest.sender_user_id, kind)]
             answered = "\n".join(item.text for item in unread)
         nudge = ""  # the good-moment nudge, when this turn is one (v0.9.5)
         local_ready = app.studio is not None and app.studio.ready
@@ -3189,7 +3195,12 @@ class Dispatcher:
             taint=attempt.repair_state.taint if attempt is not None else Taint(),
             unwatched_videos=await app.video_links.unwatched(chat_id, [item.text for item in unread], window),
         )
-        if history_carries_outside_content(window):
+        authored_from = await app.store.authored_from()
+        if (
+            history_carries_outside_content(window, app.owner_id, authored_from=authored_from)
+            or history_carries_outside_content(quoted, app.owner_id, authored_from=authored_from)
+            or unread_carries_outside_content(unread, app.owner_id)
+        ):
             ctx.mark_untrusted()
         usage_mark = await app.store.last_usage_id()
         route = self._chat_route_id()

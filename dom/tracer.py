@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import html
 import json
 import logging
 import os
@@ -141,15 +142,39 @@ def _base64_forms(secret: bytes) -> set[str]:
     return forms
 
 
+_LOWER_ESCAPE = re.compile(r"%[0-9A-F]{2}")
+
+
 def secret_forms(secret: str) -> set[str]:
-    """A long secret as it may appear in text: raw, JSON-escaped, every character as \\uXXXX, URL-encoded and base64."""
+    """A long secret as it may appear in text: raw, JSON-escaped, every character as \\uXXXX, URL-encoded (either hex
+    case), HTML-escaped and base64."""
     forms = {
         secret, json.dumps(secret)[1:-1], json.dumps(secret, ensure_ascii=True)[1:-1],
         "".join(f"\\u{ord(char):04x}" for char in secret),
         urllib.parse.quote(secret, safe=""), urllib.parse.quote_plus(secret), urllib.parse.quote(secret),
+        html.escape(secret), html.escape(secret, quote=False),
     }
+    # Percent escapes as some clients write them, %2f rather than %2F.
+    forms |= {_LOWER_ESCAPE.sub(lambda match: match.group().lower(), form) for form in forms if "%" in form}
     forms |= _base64_forms(secret.encode())
     return {form for form in forms if len(form) >= MIN_SECRET_CHARS}
+
+
+def value_redactor(values: Iterable[str]) -> Callable[[str], str]:
+    """A function that replaces each of `values` (each MIN_SECRET_CHARS or longer; shorter ones are ignored) in text
+    by [redacted], in every form `secret_forms` knows. For what comes back from code that held a value: a plugin's
+    result, error and storage (stage 5 safety spec §4.4). Credential shapes are left alone: that output is the
+    plugin's own text. Each value counts with and without the spaces around it, which the code may strip."""
+    kept = {variant for value in values for variant in (value, value.strip()) if len(variant) >= MIN_SECRET_CHARS}
+    found = sorted({form for value in kept for form in secret_forms(value)}, key=len, reverse=True)
+
+    def redact(text: str) -> str:
+        for form in found:
+            if form in text:
+                text = text.replace(form, REDACTED)
+        return text
+
+    return redact
 
 
 # --- encoding -----------------------------------------------------------------------------------------------------

@@ -100,4 +100,4 @@ class IncomingMessage(BaseModel):
     mentions_owner: bool = False  # names the owner by handle, or replies to one of his messages
     replies_to_owner: bool = False  # the reply part alone: a reply to the owner's message that does not name him
     message_url: str | None = None
-    forwarded: bool = False  # a forward, or text from an inline bot: never the sender's own words
+    forwarded: bool = False  # a forward, a reply quoting another chat or text from an inline bot: not the sender's words

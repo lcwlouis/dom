@@ -28,6 +28,7 @@ version = "1"
 # Optional, and they must come before any [[...]] table:
 # network = false              # true allows outgoing internet connections
 # storage = false              # true lets an offline plugin keep one JSON blob
+# secrets = []                 # up to 4 names of your saved secrets it may read
 # timeout_seconds = 10         # 1 to 30, wall time and CPU time
 # memory_mb = 64               # 16 to 256
 
@@ -68,6 +69,49 @@ DM and the panels share one blob. A storage plugin's commands must be scoped to
 `owner_dm`; its tools and page may be offered in friends' DMs and groups. The
 blobs carry across approved versions, and deleting the plugin, or forgetting a
 chat, deletes them. The database stays outside the sandbox.
+
+## Saved secrets
+
+A plugin that needs an API key or a token never has it in its code, and Dom never passes it as an argument. The
+plugin names up to four of your saved secrets in `plugin.toml`, such as `secrets = ["bus-api-key"]`, and reads each
+one with `secret("bus-api-key")` from `_dom`. It gets the value, or `None` when the secret is not declared, not
+saved, shorter than 8 characters, or no longer allowed. Save a secret with the secure entry card: Dom's
+`request_secret`, or the **Save** button on the plugin's card or review page, which saves it under exactly the name the
+plugin uses. Spaces and line breaks at the ends of a pasted value are dropped when it is saved, and when it is handed
+over.
+
+- **Approval.** The card and the review page each have a line "Uses your saved secret: bus-api-key", with "not set"
+  until it is saved, or "too short (needs 8+ characters)" when the saved value is never handed over; **Save** replaces
+  it. A network plugin's card also says it can send your saved secret anywhere on the internet. Approving that exact version makes one allowance per secret, for that plugin. Adding a secret,
+  or removing one, is a change to what the plugin declares, so it is a new version that needs your review again, and
+  approving a version that no longer declares a secret removes its allowance.
+- **Taking it back.** Settings → Access lists each allowance. **Remove** stops the next call from getting the value.
+  Deleting the secret or the plugin removes its allowances.
+- **At call time.** Dom's own code reads the value and adds it to the request line the plugin receives. It is never
+  a tool argument and never in the tool list, so no model sees it. Only a tool call in your own DM, on your own turn,
+  a `/command` you typed yourself in your DM, and a panel you open on the dashboard get it. A `/command` you forwarded,
+  sent through an inline bot or that quotes another chat does not run: type it yourself.
+- **Outside content stops it.** A reply that read outside content can't run a plugin that uses a saved secret.
+  Outside content is anything you did not write yourself: web pages, mail, files, any plugin's result, *including this
+  plugin's own earlier result in the same reply*, any message still in the chat window that you forwarded, sent through
+  an inline bot or that quotes another chat, and any media you sent other than a voice or round video message while it
+  is among the chat window's last 12 lines or Dom hasn't replied since; in a side thread, the main-chat lines it quotes count too
+  ([Outside content](../concepts/privacy.md#outside-content)). Asking again doesn't help while that is still in the
+  chat, so Dom tells you why and what works: type the plugin's `/command` yourself or open its panel on the dashboard;
+  after a photo or file, a few more messages; after a forward or a quote, `/fresh`. So a plugin that uses a saved secret should
+  do its whole job in one call and return everything the reply needs, rather than offer a lookup tool and a second
+  tool that acts on what the first returned.
+- **On the way back.** Dom replaces the value in the plugin's result, its error, anything it saves to storage and
+  Dom's own log lines with `[redacted]`, raw and in its JSON-escaped, URL-encoded (either hex case), HTML-escaped and
+  base64 forms, the same forms the debug tracer removes. A failed plugin's error output is scrubbed before it is cut
+  to the 500 characters the log keeps.
+- **Trials and checks.** A trial, a live check, a build's checks and its page check get the fixed fake value
+  `not-a-real-secret-dom-trial`, never yours. `domtest` in a plugin project's tests hands it out too.
+- **Who may declare one.** A plugin that uses a saved secret offers its tools, commands and page in your DM only.
+
+The approved code does see the value while it runs: that is the trust you give by approving that exact version, as
+with a saved login typed into the desktop browser. A plugin could still send the value somewhere in a form Dom does
+not recognise, such as reversed or encrypted. Review what it does with it, and where a network plugin sends it.
 
 ## Trial runs
 
@@ -273,9 +317,9 @@ These are the risks considered for commands and panels, and what Dom does.
 - **Shadowing.** Core commands are handled before plugin commands, reserved
   names are refused in the manifest, and colliding plugin commands are dropped.
 - **Unnoticed widening.** The declared surfaces are part of the hashed
-  `plugin.toml`. Adding a command, widening its scopes or adding a panel is a
-  new version that needs a fresh review, and the review page says when the
-  declared surfaces changed since the approved version.
+  `plugin.toml`. Adding a command, widening its scopes, adding a panel or
+  declaring a saved secret is a new version that needs a fresh review, and the
+  review page says when the declared surfaces changed since the approved version.
 
 ## Retiring and deleting plugins
 

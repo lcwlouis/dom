@@ -422,12 +422,72 @@ def carries_outside_content(text: str) -> bool:
     return any(fence in text for fence in _FENCES)
 
 
-def history_carries_outside_content(window: Iterable[Any]) -> bool:
-    """Whether any event in this chat window holds fenced outside content (a desktop receipt, an approved action's
-    result): the reply being composed reads it without any tool call, whether or not Dom has replied since. Pass the
-    very list the prompt renders, so the mark and the prompt can't drift. Takes the stored messages, since rendering
-    them escapes the fence."""
-    return any(message.role == "event" and carries_outside_content(message.text) for message in window)
+def history_carries_outside_content(window: Iterable[Any], owner_id: int | None = None, *,
+                                    authored_from: int = 0) -> bool:
+    """Whether the chat window the reply reads carries outside content, whether or not Dom has replied since: an event
+    with fenced outside content (a desktop receipt, an approved action's result) anywhere in it, or a message of the
+    owner's whose words are not his. A forward, an inline bot's text or a reply quoting another chat (not `authored`)
+    counts anywhere in the window; media other than OWN_MEDIA only in its last OWNER_MEDIA_ROWS rows or since Dom's last reply (the unread burst
+    is checked whole by `unread_carries_outside_content`). Rows before `authored_from` (Store.authored_from) predate the
+    `authored` column, so their 0 says nothing. Pass the very list the prompt renders, so the mark and the prompt can't
+    drift; rows `prompt_hidden` leaves out are skipped. Takes the stored messages, since rendering them escapes the
+    fence."""
+    shown = [message for message in window if not message.prompt_hidden]
+    # Media since Dom's last reply reaches the model as itself (native_media), so it marks however far back it is.
+    replied = max((index for index, message in enumerate(shown) if message.role == "assistant"), default=-1)
+    recent = min(len(shown) - OWNER_MEDIA_ROWS, replied + 1)
+    for index, message in enumerate(shown):
+        if message.role == "event" and carries_outside_content(message.text):
+            return True
+        if message.role != "user" or owner_id is None or message.sender_user_id != owner_id:
+            continue
+        if not message.authored and (message.id or 0) >= authored_from:
+            return True
+        if index >= recent and outside_media(_media_kind(message.media_json)):
+            return True
+    return False
+
+
+# Media that is the owner's own voice or face. Any other kind (a photo, a document, a video, an animation, audio, a
+# sticker) is described or transcribed for the model from what someone else made.
+OWN_MEDIA = frozenset({"voice", "video_note"})
+# How many of the newest rows the prompt shows an owner's photo, file, sticker or GIF still marks. Such media is
+# usually his own to share (a photo of lunch, a meme), and words in it reach the model only through a description, so
+# it marks the replies right after it, while it is what the chat is about, not every reply for the days it stays in
+# the window. A forward or a quote is someone else's words verbatim, rarer, and marks for as long as it is shown.
+OWNER_MEDIA_ROWS = 12
+UNKNOWN_MEDIA = "unknown"  # media whose kind can't be read: treated as outside
+
+
+def outside_media(media_kind: str | None) -> bool:
+    return media_kind is not None and media_kind not in OWN_MEDIA
+
+
+def owner_carries_outside_content(sender_id: int | None, authored: bool, media_kind: str | None,
+                                  owner_id: int | None) -> bool:
+    """Whether a message of the owner's carries words that are not his: a forward, an inline bot's text or a reply
+    quoting another chat (not `authored`), or media other than OWN_MEDIA. Someone else's message is not his anyway,
+    and no allowance acts on it."""
+    return owner_id is not None and sender_id == owner_id and (not authored or outside_media(media_kind))
+
+
+def unread_carries_outside_content(unread: Iterable[Any], owner_id: int | None) -> bool:
+    """`owner_carries_outside_content` for any message this turn answers. Takes dom.store.UnreadText items."""
+    return any(
+        owner_carries_outside_content(item.sender_id, item.authored, item.media_kind, owner_id) for item in unread
+    )
+
+
+def _media_kind(media_json: str | None) -> str | None:
+    """The kind of media a stored message carries; None when it carries none, UNKNOWN_MEDIA when it can't be told."""
+    if not media_json:
+        return None
+    try:
+        media = json.loads(media_json)
+    except ValueError:
+        return UNKNOWN_MEDIA
+    kind = (media.get("kind") or media.get("type")) if isinstance(media, dict) else None
+    return kind if isinstance(kind, str) and kind else UNKNOWN_MEDIA
 
 
 def untrusted(value: Any, *, limit: int = RESULT_LIMIT) -> str:
