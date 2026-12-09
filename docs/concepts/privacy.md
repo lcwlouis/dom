@@ -663,6 +663,25 @@ beyond the models listed above.
   until a run passes again, nothing is offered or sent, what was waiting is
   settled as not sent (as it is when you switch follow-ups back to shadow or
   off), and what he notices meanwhile is logged as in shadow.
+- **Passing news on.** With `[between_chats] pass_on` in shadow (the default),
+  the memory pass that already reads a group may name at most two things said
+  there that someone in another approved chat would want to hear, each with
+  the message it rests on. Code keeps one only when it was said in a group
+  (never in a DM, yours or a friend's), the message is a person's own words
+  with no link, handle or contact detail and passes the private-text check, it
+  does not reply to something Dom carried in, nobody there asked to keep it
+  quiet in it or the next ten messages, it is not sensitive (by word list or
+  by Jev), the group's **Things said here may be passed on** switch is on, and
+  no rule of yours covers that chat or person. It is kept in `state.db` (table
+  `mind`, kind `news`) like a follow-up. Code then works out who it may go to,
+  and nobody else is ever offered to Jev: a friend's DM only if that friend
+  was in the group when it was said (they wrote there by then and Telegram
+  still lists them as a member) and has not spoken there since; another group
+  only on a card you approve; never back to the group it came from, never to
+  your DM. The pinned Jev decides, with a confident yes only, whether it is
+  worth passing on and to which of those chats. In shadow nothing is sent and
+  no card is filed: the Between chats page shows "would have asked you on a
+  card to tell <chat>", at most two a day, and why.
 - **Messages to other chats.** Text Dom drafts in the owner DM for another chat
   is shown to the owner on a card by default. Nothing is sent until the owner
   approves that exact text, and the card expires after two hours. For a group,

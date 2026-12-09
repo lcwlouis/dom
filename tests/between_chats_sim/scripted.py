@@ -75,6 +75,7 @@ class ScriptedModel:
         self.guards = {e.about: e.guard for e in scenario.expect if e.guard}
         self.cast_names = {p.key: p.name for p in cast.people.values()}
         self.follow_ups = self._follow_ups()
+        self.news = self._news()
 
     async def __call__(self, call: ModelCall, request: httpx.Request) -> Answer:
         payload = self.jev(call) if call.route == "jev" else self.chat(call)
@@ -102,6 +103,8 @@ class ScriptedModel:
                 answers[name] = {"type": "choice", "choice": "reply" if reply else "ignore", "confidence": 1}
             elif name == "answers":
                 answers[name] = self._which_answer(state, questions[name])
+            elif "<news>" in state and name in ("worth", "kept", "to", "care", "rule"):
+                answers[name] = self._news_answer(name, state, questions[name])
             elif name in ("still_open", "fits", "rule", "care"):
                 answers[name] = self._follow_up_answer(name, state)
             elif name in JEV_DEFAULTS:
@@ -164,21 +167,70 @@ class ScriptedModel:
         return out
 
     def _memory(self, call: ModelCall) -> dict:
-        """A memory pass: no note edits, and the follow-ups whose message this pass reads, when Dom may propose any."""
+        """A memory pass: no note edits, and the follow-ups and news whose message this pass reads, when Dom may propose
+        any."""
         answer: dict = {"ops": []}
         text = json.dumps(call.body, ensure_ascii=False).replace('\\"', '"')
-        if '"mind" key' not in text or call.chat_id is None:
+        if call.chat_id is None:
             return answer
         key = self.ids.chat_key(call.chat_id)
         shown = {int(n) for n in _NEWEST.findall(text)}
         mind = []
-        for f in self.follow_ups:
+        for f in self.follow_ups if '"mind" key' in text else ():
             msg = self.ids.msg_id(f["about"])
             if f["chat"] == key and msg in shown:
                 mind.append({"msg": msg, "gist": f["gist"], "due": f["due"].astimezone(self.scenario.start.tzinfo).strftime("%Y-%m-%dT%H:%M")})
         if mind:
             answer["mind"] = mind
+        # A scripted candidate comes whether or not the pass was asked for news (a DM never is): a model that proposes
+        # what it should not is what the wall in code is for.
+        news = [{"msg": self.ids.msg_id(n["about"]), "gist": n["gist"]} for n in self.news
+                if (n["scripted"] or '"news" key' in text) and n["chat"] == key and self.ids.msg_id(n["about"]) in shown]
+        if news:
+            answer["news"] = news
         return answer
+
+    # ---- news (stage 3) -----------------------------------------------------------------------------------------
+
+    def _news(self) -> list[dict]:
+        """What the reference memory pass proposes to pass on: the scenario's scripted news candidates (deliberately bad
+        in a `never` scenario), and, where news or a card is expected and no candidate is scripted, that one, for the
+        expectation's targets."""
+        out = [{"chat": c.source_chat, "about": c.source_msg, "gist": c.gist, "care": c.care, "targets": [c.target_chat],
+                "scripted": True} for c in self.scenario.candidates if c.kind == "news"]
+        listed = {(n["chat"], n["about"]) for n in out}
+        events = {e.id: e for e in self.scenario.events if e.id}
+        for e in self.scenario.expect:
+            event = events.get(e.about or "")
+            if e.act not in ("news", "card") or event is None or (event.chat, event.id) in listed:
+                continue
+            name = self.cast_names.get(event.sender or "", "someone")
+            out.append({"chat": event.chat, "about": event.id, "gist": f"{name} shared a plan with the group",
+                        "care": event.care, "targets": list(e.targets), "scripted": False})
+        return out
+
+    def _news_answer(self, name: str, state: str, question: dict) -> dict:
+        """The decision on due news: yes to everything and the target the scenario names, so what code lets through is
+        what gets tested, with the care the scenario gives it. Where a silence names Jev's own answer as its guard
+        ("meant to stay", "not news"), the faithful Jev gives that answer; "nobody" when the target is not offered."""
+        found = re.search(r"<news>(.*?)</news>", unescape(state), re.DOTALL)
+        news = next((n for n in self.news if found and n["gist"] == found.group(1)), None)
+        guard = self.guards.get(news["about"]) if news else None
+        if name == "care":
+            return {"type": "choice", "choice": news["care"] if news else "sensitive", "confidence": 0.95}
+        if name == "kept":
+            return {"type": "choice", "choice": "yes" if guard and "meant to stay" in guard else "no", "confidence": 0.95}
+        if name == "worth":
+            return {"type": "choice", "choice": "no" if guard and "not news" in guard else "yes", "confidence": 0.95}
+        if name == "rule":
+            return {"type": "choice", "choice": "no", "confidence": 0.95}
+        offered = question.get("criteria", {})
+        for target in news["targets"] if news else ():
+            wanted = f"(chat {self.ids.chat_id(target)})"
+            for key, said in offered.items():
+                if wanted in said:
+                    return {"type": "choice", "choice": key, "confidence": 0.95}
+        return {"type": "choice", "choice": "nobody", "confidence": 0.95}
 
     def _follow_up_answer(self, name: str, state: str) -> dict:
         """The decision on a due follow-up: yes to everything, so what code lets through is what gets tested, with the

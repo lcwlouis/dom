@@ -36,7 +36,7 @@ log = logging.getLogger(__name__)
 CARD_LIFETIME = timedelta(hours=2)
 MAX_TEXT = 1000
 MAX_REASON = 300
-RULE_KINDS = {"pings": "ask", "follow_ups": "follow_up", "everything": None}  # what a rule of the owner's covers, by mind kind
+RULE_KINDS = {"pings": "ask", "follow_ups": "follow_up", "news": "news", "everything": None}  # what a rule of the owner's covers, by mind kind
 AUTO_SEND_MAX_LEAK = 0.5  # a Jev leak score under this is "nothing private": a message may skip its card
 OWNER_BUSY_RETRY = timedelta(seconds=2)  # how soon the worker tries again to show a preview while the owner's turn runs
 UNDO_BUTTON = "undo:cancel:{}"  # callback data of the Cancel button on a pending send's preview
@@ -280,11 +280,16 @@ class CrossChat:
             raise ValueError("Say never, ask or free.")
         about = args.get("about") or "pings"
         if about not in RULE_KINDS:
-            raise ValueError("Say pings, follow_ups or everything.")
+            raise ValueError("Say pings, follow_ups, news or everything.")
         if about == "follow_ups" and effect != "never":  # follow-ups heed only never: nothing to ask him, nothing freer
             raise ValueError(
                 "Not saved: for checking back, only never is kept (Dom checks back only in the chat where it was said, "
                 "and the owner can switch it off there). Save never, or nothing."
+            )
+        if about == "news" and effect != "never":  # news always waits for his card; nothing freer can be said in words
+            raise ValueError(
+                "Not saved: for passing news on, only never is kept (every piece of news waits for the owner's OK on a "
+                "card). Save never, or nothing."
             )
         chat, person = args.get("chat"), args.get("person")
         if chat and person:
@@ -305,7 +310,7 @@ class CrossChat:
         [rule] = [rule for rule in await self.store.mind_rules() if rule["id"] == rule_id]
         saved = f"Saved rule #{rule_id}: {describe_rule(rule, await self._rule_names(rule))}"
         if about == "everything" and effect != "never":
-            saved += " It changes nothing about checking back, which only a never rule stops."
+            saved += " It changes nothing about checking back or passing news on, which only a never rule stops."
         return saved
 
     async def _rule_names(self, rule: dict) -> dict:

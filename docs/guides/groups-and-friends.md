@@ -44,6 +44,13 @@ chat. With **Follow-ups** on, he checks back on something someone told him, in t
 in **Shadow**, where Dom only logs what he would have done on **Today → Between chats**. See
 [Between chats](between-chats.md) to switch them on, answer a ping, and tell Dom what not to pass on.
 
+**Passing news on** (in the same settings) lets Dom notice news said in one group that someone in another chat would
+want to hear. In **Shadow** (the default) he only shows on **Today → Between chats** what he would have asked you, on a
+card, to pass on and to whom; nothing is sent. He never passes on anything said in a DM, anything sensitive, or anything
+someone asked to keep quiet, and he only considers a friend who was in the group when it was said and has not spoken
+there since. "Never pass on what the book club says" in your DM makes a rule; for news only "never" is kept, and a
+chat's **Things said here may be passed on** switch turned off keeps everything said there in it.
+
 ## Relays
 
 Send `/relay <chat> <text>` in your DM using the approved group's exact title. With `cross_chat_auto_send` on and
