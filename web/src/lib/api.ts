@@ -1508,6 +1508,8 @@ export type WizardField = {
   required: boolean;
   /** The saved value can't be shown, so leaving this empty keeps it. */
   keeps_current: boolean;
+  /** A new answer can change what else is asked: the page asks the server for the fields again. */
+  refreshes: boolean;
 };
 export type WizardStep = {
   id: string;

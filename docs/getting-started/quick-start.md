@@ -77,7 +77,7 @@ send. Leave the terminal open: Dom runs in it.
 | OpenRouter key | Your OpenRouter key | Reads the key's remaining limit, with a tip to set a credit limit on it. |
 | Chat model | OpenRouter (the default, with zero data retention), a server on your network, or another provider | Sends a one-token message. A provider without zero data retention gets a one-time note. |
 | Jev | Nothing: Jev uses your OpenRouter key | Asks Jev one question and checks the answer. |
-| Time zone and place | Your [IANA time zone](https://www.iana.org/time-zones), country and a place, and optionally its latitude and longitude (the weather line stays off until you give both) | Checks the time zone. No network call. |
+| Time zone and place | Your [IANA time zone](https://www.iana.org/time-zones), country and a place, and optionally its latitude and longitude (the weather line stays off until you give both) | Checks the time zone. A new place name is looked up once on Open-Meteo, the provider of the weather line, and you confirm the coordinates it finds ("Singapore → 1.29, 103.85. OK?"). Offline, or if nothing is found, you type them or leave them out. |
 | Sleep hours | When Dom sleeps, as `HH:MM-HH:MM` | Checks the window is four to eleven hours. Dom adjusts it from your chat rhythm later. |
 | Persona name | What to call Dom | No check. Shape the character later in `SOUL.md`. |
 | Spend caps | A daily and a monthly cap in USD (0 means none) | Checks the amounts. |

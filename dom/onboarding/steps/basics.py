@@ -4,17 +4,18 @@ from __future__ import annotations
 
 import math
 import re
+import time as clock
 from datetime import time
 from pathlib import Path
 from zoneinfo import TZPATH, ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException
 
-from dom import doctor
+from dom import doctor, world
 from dom.config import WorldConfig
 from dom.home import MAX_SOUL, Home, parse_front_matter
 from dom.onboarding.engine import (
-    Changes, Context, Field, SetupError, SetupStep, StepState, Values, edit_config,
+    Changes, Choice, Context, Field, SetupError, SetupStep, StepState, Values, edit_config,
 )
 from dom.presence import parse_habits
 from dom.web.spend_settings import SPEND_AREAS, SpendCapsSave
@@ -34,19 +35,50 @@ def country_for(timezone: str) -> str:
     return ""
 
 
+# What Open-Meteo's geocoder said for each place typed in this process, so one name is sent once however often the
+# fields are read (each answer, each check, the save). A failure is remembered only briefly, a find for good.
+LOOKUPS: dict[str, tuple[float, world.Found | None]] = {}
+RETRY_AFTER = 60.0
+MAX_LOOKUPS = 32
+
+
+def _found(ctx: Context, values: Values) -> world.Found | None:
+    """The coordinates found for a place typed now, a place other than the saved one. None offline, for no place or the
+    saved one (which has its coordinates or has had the owner's say), and when nothing was found."""
+    place = values.get("place", "").strip()
+    if ctx.offline or not place or place == ctx.config.world.place:
+        return None
+    key = " ".join(place.casefold().split())
+    hit = LOOKUPS.get(key)
+    if hit is not None and (hit[1] is not None or clock.monotonic() - hit[0] < RETRY_AFTER):
+        return hit[1]
+    found = world.geocode(place)
+    if len(LOOKUPS) >= MAX_LOOKUPS:
+        LOOKUPS.clear()
+    LOOKUPS[key] = (clock.monotonic(), found)
+    return found
+
+
 def _basics_fields(ctx: Context, values: Values) -> list[Field]:
-    world = ctx.config.world
+    world_config = ctx.config.world
     fields = [
         Field("timezone", "IANA timezone", default=ctx.config.timezone, required=True),
-        Field("country", "Two-letter country code (optional)", default=world.country or country_for(values.get("timezone", ctx.config.timezone))),
-        Field("place", "Place for the weather line (optional)", default=world.place),
+        Field("country", "Two-letter country code (optional)", default=world_config.country or country_for(values.get("timezone", ctx.config.timezone))),
+        Field("place", "Place for the weather line (optional)", default=world_config.place, refreshes=True),
     ]
-    if values.get("place", world.place).strip():
+    found = _found(ctx, values)
+    if found is not None:
+        fields.append(Field(
+            "place_ok", f"{found.label} → {found.latitude}, {found.longitude}. OK?", "choice", "yes",
+            (Choice("yes", "Yes, use these for the weather line"), Choice("no", "No, I'll type the coordinates")),
+            refreshes=True,
+        ))
+    if values.get("place", world_config.place).strip() and (found is None or values.get("place_ok") == "no"):
         fields.extend([
             Field("latitude", "Latitude, like 1.29 (optional; blank keeps the weather line off)", "number",
-                  str(world.latitude) if world.latitude is not None else ""),
+                  str(world_config.latitude) if world_config.latitude is not None else ""),
             Field("longitude", "Longitude, like 103.85 (optional)", "number",
-                  str(world.longitude) if world.longitude is not None else ""),
+                  str(world_config.longitude) if world_config.longitude is not None else ""),
         ])
     return fields
 
@@ -64,7 +96,7 @@ def _coordinate(values: Values, name: str, limit: int, example: str) -> float | 
     return number
 
 
-def _world(values: Values) -> WorldConfig:
+def _world(ctx: Context, values: Values) -> WorldConfig:
     try:
         ZoneInfo(values["timezone"])
     except (ZoneInfoNotFoundError, ValueError) as exc:
@@ -75,8 +107,11 @@ def _world(values: Values) -> WorldConfig:
     place = values.get("place", "").strip()
     if not place:
         return WorldConfig(country=country)
-    latitude = _coordinate(values, "latitude", 90, "1.29")
-    longitude = _coordinate(values, "longitude", 180, "103.85")
+    if (found := _found(ctx, values)) is not None and values.get("place_ok", "yes") == "yes":
+        latitude, longitude = found.latitude, found.longitude  # the owner confirmed what was looked up
+    else:
+        latitude = _coordinate(values, "latitude", 90, "1.29")
+        longitude = _coordinate(values, "longitude", 180, "103.85")
     if (latitude is None) != (longitude is None):
         missing = "longitude" if longitude is None else "latitude"
         raise SetupError(f"Enter the {missing} too, or leave both empty to keep the weather line off.", missing)
@@ -87,13 +122,13 @@ def _world(values: Values) -> WorldConfig:
 
 
 def _save_basics(ctx: Context, values: Values) -> Changes:
-    world = _world(values)
+    chosen = _world(ctx, values)
 
     def mutate(document) -> None:
         if values["timezone"] != ctx.config.timezone:
             document["timezone"] = values["timezone"]
         for field in ("country", "place", "latitude", "longitude"):
-            setting = getattr(world, field)
+            setting = getattr(chosen, field)
             if getattr(ctx.config.world, field) == setting:
                 continue
             table = document.setdefault("world", {})
@@ -103,7 +138,7 @@ def _save_basics(ctx: Context, values: Values) -> Changes:
                 table[field] = setting
 
     changed = edit_config(ctx.home, mutate, expected=ctx.config)
-    return Changes(changed, "The Singapore local pack will be seeded when Dom starts." if world.country == "SG" else "")
+    return Changes(changed, "The Singapore local pack will be seeded when Dom starts." if chosen.country == "SG" else "")
 
 
 def _sleep_range(text: str) -> str:
@@ -219,7 +254,7 @@ def _save_caps(ctx: Context, values: Values) -> Changes:
 BASICS = SetupStep(
     "timezone", "basics", "Time and place", _basics_fields,
     lambda ctx: StepState(True, f"{ctx.config.timezone} {ctx.config.world.country}".strip()),
-    _save_basics, lambda _ctx, values: _world(values), defaulted=True,
+    _save_basics, _world, defaulted=True,
 )
 SLEEP = SetupStep(
     "basics.sleep", "basics", "Sleep hours",
