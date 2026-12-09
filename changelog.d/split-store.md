@@ -1,0 +1,1 @@
+- Internal: the store is split into per-domain modules under `dom/store/`; no change in behaviour.
