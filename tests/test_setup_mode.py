@@ -520,11 +520,18 @@ async def test_the_link_is_printed_only_once_the_page_accepts_connections(home, 
 async def test_without_a_terminal_the_link_is_not_logged_or_made(home, real_port, caplog):
     caplog.set_level(logging.DEBUG)
     task = asyncio.create_task(setup_mode.run(home, running_pid=lambda _home: None, tty=False, say=pytest.fail))
-    await asyncio.sleep(0.5)
+
+    def logs() -> str:
+        return "\n".join(record.getMessage() for record in caplog.records)
+
+    for _ in range(200):  # wait for the hint itself, not a fixed time: a slow CI runner logs it later than 0.5 s
+        if "dom dashboard-link" in logs() or task.done():
+            break
+        await asyncio.sleep(0.05)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    logs = "\n".join(record.getMessage() for record in caplog.records)
+    logs = logs()
     assert "dom dashboard-link" in logs and "#c=" not in logs and "/app/login" not in logs
     assert not (home / LOGIN_FILE).exists()  # nothing was minted: the owner asks for a link on the machine
 
