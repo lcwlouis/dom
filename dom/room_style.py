@@ -206,6 +206,12 @@ def hold_back(triage: Triage, *, addressed: bool, share: Share) -> Literal["reac
     return "react" if triage.emoji else "skip"
 
 
+def hold_follow_up(confidence: float, *, addressed: bool, share: Share) -> bool:
+    """The over-share rule on a think-more follow-up (adaptive effort §3.6): when Dom is over OVER_SHARE fair shares of
+    the last hour and wasn't addressed, it goes out only when Jev's gate was at least OVER_SHARE_CONFIDENCE sure."""
+    return not addressed and share.over(OVER_SHARE) and confidence < OVER_SHARE_CONFIDENCE
+
+
 # --- The profile cache ---------------------------------------------------------------------------------------------
 
 class GroupLines(Protocol):

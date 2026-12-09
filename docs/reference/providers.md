@@ -41,6 +41,20 @@ bubble, thinking tokens and format faults by level. Background work (memory, dra
 configured effort; on the chat route itself, a call outside a turn (the memory pass, the journal, reminders and other
 background jobs) sends no effort, as before auto. `auto` is refused on every role but chat.
 
+### Answer now, think more (`[dispatch] think_more`)
+
+Off by default. When it is on, Jev's effort question has a fourth choice, **now then more**: a good quick answer is
+possible now, but a careful second look would add real value (taken only at 0.85 confidence or more). Dom answers at
+light, in every chat, without saying he'll think more. Once that answer is out he looks again at deep, text only and
+with no tools, over the same chat plus what he just sent, and sends a follow-up only if it corrects, completes or adds
+to his answer; otherwise nothing. The follow-up goes through the usual style and leak checks. In a group Jev must also
+judge that it adds something, the owner's "keep quiet here" drops it, and the over-share rule holds it back when Dom is
+over his share and wasn't addressed (unless Jev was at least 0.85 sure); a follow-up that goes out counts toward his
+share like any message. The second look is dropped when anyone writes in the chat first (a call in flight is
+stopped), when Dom is no longer online, when the quick answer sent no message, when a spend cap is reached (even in the
+owner's DM) and after four in an hour in one chat. It never shows typing while it thinks. It is traced as a `think
+more` part of the turn, with an `effort` event at phase 2.
+
 ## Streaming and stall deadlines (the home lab)
 
 Chat calls to an OpenAI-compatible address on the owner's own network (the home lab: a loopback, private or Tailscale
