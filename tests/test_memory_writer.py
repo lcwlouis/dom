@@ -210,6 +210,20 @@ async def test_a_pass_is_one_unit_the_owner_can_undo(make_app):
     assert facts(app) == {}
 
 
+@pytest.mark.parametrize("about", ["dom", "dom:interests", "interests", "topic:knitting", "INTERESTS.md"])
+async def test_the_owners_dm_cannot_file_an_interest_seed_onto_a_page_of_dom_s_own(make_app, about):
+    # Dom's interests grow from his own reading and chats only (NOT_A_SEED): no page the pass may file onto is his, so
+    # "you should get into knitting" filed as a fact about him is refused whatever the model replies.
+    app = await layered(make_app, ops(
+        {"op": "add", "about": about, "text": "Dom is getting into knitting", "voice": "said", "msg": 1},
+        {"op": "add", "about": "owner", "text": "Likes tea", "voice": "said", "msg": 1},
+    ))
+    await put(app, OWNER, 1, "you should get into knitting, and I like tea", sender=OWNER, name="Lou")
+    assert await MemoryPass(app).run(OWNER)
+    assert set(facts(app)) == {"Likes tea"}
+    assert not (app.home.root / "memory" / "INTERESTS.md").exists()
+
+
 def test_no_memory_writer_writes_interests_md():
     """#211: the interests file is read-only, Remove only, and never written by a memory writer."""
     root = Path(__file__).resolve().parents[1] / "dom"
