@@ -66,6 +66,7 @@ Run commands in the Dom app environment. Here `<home>` is the path to your home 
 | `dom t3-connect <home>` and `dom t3-service <home>` | Sign in to [T3 Code](../guides/t3-code.md) or install its systemd user unit. Both preview by default. |
 | `dom t3-update <home> [--version X] [--yes]` | Update the T3 Code service: install beside, back up its state, switch, health-check, and roll back on failure (default version: the newest one at least 7 days old) ([Updates](../guides/t3-code.md#updates)). Previews by default. |
 | `dom rebuild-index <home>` | Rebuild the graph index from notes and messages. |
+| `dom memory migrate <home>` | Count where every line of the notes would go in [layered memory](../concepts/memory.md#layered-memory), read-only (the default, or `--dry-run`). `--apply`, with Dom stopped and `[memory] layered = true`, backs up `state.db` and the notes, then moves them over once. |
 | `dom memory requeue-import <home>` | Count approved imports still waiting to be filed. `--apply` backs up and requeues eligible facts. |
 | `dom import-v2 <old_workspace> <home> --owner-id <id>` | Import a V2 workspace. |
 | `dom eval tone --home <home>` and `dom eval pairs --home <home> --out <file>` | Inspect reply style or write a set of reply comparisons inside the home. |

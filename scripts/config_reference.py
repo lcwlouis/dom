@@ -244,6 +244,16 @@ def render() -> str:
         "(about 30 characters), mostly one at a time, usually capitalised, Singlish particles rare.` A chat with "
         "fewer than 15 such messages is measured across all chats, then falls back to the measured baseline of "
         "Dom's chats. Outside the owner's DM, nothing from the owner's private scopes is measured.",
+        "In a group, the line describes the room more closely, from its people's messages in the last 14 days (at "
+        "most 300): beside length, bursts, casing and particles, how often it uses emoji (and which), the shorthand it "
+        "says, full stops, \"!!\" and \"...\", stickers and GIFs, and whether it is lively or quiet right now. It "
+        "describes and never instructs. A group with fewer than 15 such messages is measured across all groups, "
+        "without the pace. DMs keep the line above.",
+        "In a group, Jev also sees one line when it decides whether Dom speaks: how many of the last 20 messages were "
+        "Dom's, how many people are talking, and whether the room is winding down or lively. When Dom has sent more "
+        "than 1.5 times his fair share of the last hour and nobody addressed him, he replies only when Jev is very "
+        "sure (0.85 or more); otherwise he reacts or stays out. Being addressed always gets an answer, and your "
+        "\"keep quiet here\" still wins.",
         "A reply that answers someone is held to that room. What it answers is the newest sender's own unread "
         "burst (up to 12 messages, none more than 5 minutes apart, no one else's in between). It has at most two "
         "bubbles, unless that burst asked two things or more (extra bubbles join the second). It is put back to "
@@ -274,7 +284,8 @@ def render() -> str:
         " `/relay` are never touched.",
         "`dom eval tone --home <home> [--days 3] [--chat <id>]` prints these tells (dashes, bubbles per reply, "
         "length against the message answered, casing, laughter, particles, everyday local references, recycled phrases, style put-backs), Dom"
-        " against the room, overall and per chat, then Dom's studio media (voice notes, photos, video notes; never"
+        " against the room, overall and per chat, with each group's closer measures (emoji, shorthand, punctuation, "
+        "stickers, pace and energy) and Dom's share of the talking, then Dom's studio media (voice notes, photos, video notes; never"
         " stickers) per 24 hours, split asked for and unprompted (a 15-minute word-match estimate), with the good-moment nudges given (see"
         " [Good moments](../guides/studio.md#good-moments-and-proactive-media)). It opens `state.db` read-only, needs no running bot and no "
         "settings, and prints only numbers, with chats numbered instead of named. `dom eval pairs --home <home> "

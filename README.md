@@ -36,12 +36,15 @@ the conversation, Dom can send short messages, reactions, stickers or GIFs. Enab
 Dom write first. A media studio you run can add voice notes, round video notes and photos.
 
 **A memory you can read.** Each chat can read only the notes it has permission to see. The memory doctor can
-propose fixes during quiet hours. Import notes from another assistant, export Dom's notes and search your chats.
+propose fixes during quiet hours. Optional layered memory turns the notes into pages of facts that say who said
+what and where, with an Inbox for what Dom isn't sure of and an undo for every change. Import notes from another assistant, export Dom's notes and search your chats.
 Configure an embedding model to search by meaning.
 
 **Your assistant in your DM.** Set reminders and goals, with an optional morning plan and evening wrap-up. Connect
 Google Calendar, Gmail, Drive and Contacts with separate permissions. Dom can search the web, run tasks in a
-sandboxed browser and draft plugins for you to review and approve.
+sandboxed browser and build plugins, which can have a page of their own, for you to review and approve. When someone
+in a group asks for you, Dom can tell you in his own words and pass your answer back. Side threads on the dashboard
+let you talk about one message without derailing the chat.
 
 **You stay in charge.** New groups and strangers wait for your approval. Sensitive actions can ask for approval
 and an optional privacy check can hold replies that appear to reveal material from another chat. Set daily,
