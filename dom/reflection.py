@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -13,7 +14,7 @@ from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
-from dom import selfwork, world_change
+from dom import interests, selfwork, world_change
 from dom.agent import unfence
 from dom.desktop.receipts import LINK
 from dom.home import Home, PrivateAccessError
@@ -199,23 +200,28 @@ def overlap(entry: str, previous: str) -> float:
 
 async def _ask(
     app: App, owner: int, context: str, *, private: bool, offer_edit: bool = False, offer_world: bool = False,
-    earlier: Sequence[str] = (),
-) -> tuple[str | None, object, object]:
-    """The journal body and the soul and world edits the reply proposes (None for one that was not offered). An entry
-    that repeats one of `earlier` is asked for once more; if the second answer is unusable the first one is kept. The
+    offer_interests: str = "", earlier: Sequence[str] = (),
+) -> tuple[str | None, object, object, object]:
+    """The journal body and the soul edit, world edit and interests change the reply proposes (None for one that was
+    not offered). `offer_interests` is the format note for the interests note, or "" not to offer it. An entry that
+    repeats one of `earlier` is asked for once more; if the second answer is unusable the first one is kept. The
     earlier entries are only compared here, never sent."""
     format_note = (PRIVATE_FORMAT if private else PUBLIC_FORMAT) + TOPICS_FORMAT
     if offer_edit:
         format_note += SOUL_EDIT_FORMAT
     if offer_world:
         format_note += world_change.FORMAT
+    format_note += offer_interests
     request = [
         {"role": "system", "content": f"{FRAME}\n{format_note}"},
         {"role": "user", "content": context},
     ]
 
-    def proposed(body: str, data: dict) -> tuple[str, object, object]:
-        return body, data.get("soul_edit") if offer_edit else None, data.get("world_edit") if offer_world else None
+    def proposed(body: str, data: dict) -> tuple[str, object, object, object]:
+        return (
+            body, data.get("soul_edit") if offer_edit else None, data.get("world_edit") if offer_world else None,
+            data.get("interests") if offer_interests else None,
+        )
 
     repeated = None
     try:
@@ -235,7 +241,7 @@ async def _ask(
                 if attempt == 0:
                     request.append({"role": "user", "content": "Please answer again with only the required JSON object."})
     except ModelCallSkipped:
-        return repeated or (None, None, None)
+        return repeated or (None, None, None, None)
     except Exception:
         if repeated is None:
             raise
@@ -244,7 +250,7 @@ async def _ask(
     if repeated:
         return repeated
     log.warning("%s reflection skipped after two malformed replies", "private" if private else "public")
-    return None, None, None
+    return None, None, None, None
 
 
 def _context(soul: str, notes: str, topics: list[str], messages: str, day: str = "") -> str:
@@ -258,28 +264,51 @@ def _context(soul: str, notes: str, topics: list[str], messages: str, day: str =
     )
 
 
-async def _last_reading(app: App, since: datetime) -> str:
-    """What Dom read on his own since the last run: each finished task's goal and a short takeaway from its result. The
-    result is a summary of web pages, and the public journal is public, so each is held to the checks a search query
-    gets (`SelfWork.query_refusal`) and left out when it is not cleared."""
-    finished = [
-        row for row in await app.store.self_tasks("done")
-        if row["result"] and row["finished_at"] and _instant(row["finished_at"]) > since
-    ]
-    lines = []
-    for row in finished[:selfwork.MAX_TASKS]:
+async def _readings(app: App, rows: list[dict], tag: str, intro: str) -> tuple[str, set[str]]:
+    """A block of Dom's own reading, and the public ids of the tasks in it: each task's goal and a short takeaway from
+    its result, marked with its id so an interest can name it as its source. The result is a summary of web pages, and
+    the public journal is public, so each is held to the checks a search query gets (`SelfWork.query_refusal`) and
+    left out when it is not cleared."""
+    lines, ids = [], set()
+    for row in rows:
         takeaway = " ".join(sentences(LINK.sub("[link removed]", row["result"]), limit=READING_CHARS))
         text = f"{row['goal']}: {takeaway}"
         if reason := await app.self_work.query_refusal(text, _instant(row["announced_at"])):
             log.info("left a self-directed result out of the journal: %s", reason)
             continue
-        lines.append(f"- {escape(text)}")
+        lines.append(f"- [reading:{row['public_id']}] {escape(text)}")
+        ids.add(row["public_id"])
     if not lines:
-        return ""
-    return "\n".join(["<last_night_reading>", "Your own reading; unchecked web summaries.", *lines, "</last_night_reading>"])
+        return "", ids
+    return "\n".join([f"<{tag}>", intro, *lines, f"</{tag}>"]), ids
 
 
-async def _day(app: App, home: Home, start: datetime, now: datetime) -> str:
+async def _own_reading(app: App) -> list[dict]:
+    """Dom's own finished reading, newest first. A night spent on the owner's goals is left out: it was the owner's
+    topic, not Dom's stream (#211 decision A)."""
+    return [
+        row for row in await app.store.self_tasks("done", limit=50)
+        if row["origin"] == "own" and row["result"] and row["finished_at"]
+    ]
+
+
+async def _last_reading(app: App, since: datetime) -> tuple[str, set[str]]:
+    """What Dom read on his own since the last run."""
+    rows = [row for row in await _own_reading(app) if _instant(row["finished_at"]) > since]
+    return await _readings(
+        app, rows[:selfwork.MAX_TASKS], "last_night_reading", "Your own reading; unchecked web summaries.",
+    )
+
+
+async def _past_reading(app: App, before: datetime) -> tuple[str, set[str]]:
+    """Dom's own reading from before the last run, offered once, on the night his interests note starts (#211 B)."""
+    rows = [row for row in await _own_reading(app) if _instant(row["finished_at"]) <= before]
+    return await _readings(
+        app, rows[:interests.PAST_READING], "your_past_reading", "Your own earlier reading; unchecked web summaries.",
+    )
+
+
+async def _day(app: App, home: Home, start: datetime, now: datetime, reading: str = "") -> str:
     """What the public journal may know of the day: how many chats were active, how many messages Dom read, whether the
     owner spoke in one of them, today's holiday, the weather, the overnight news and what Dom read last night."""
     chats, read, owner_spoke = await app.store.reflection_activity(start, now)
@@ -287,9 +316,7 @@ async def _day(app: App, home: Home, start: datetime, now: datetime) -> str:
         f"Chats with activity: {chats}. Messages you read: {read}.",
         "The owner wrote in one of them." if owner_spoke else "The owner did not write in them.",
     ]
-    lines += filter(None, [
-        app.world.holiday_line(), app.world.line(), app.world.news_block(home, "group"), await _last_reading(app, start),
-    ])
+    lines += filter(None, [app.world.holiday_line(), app.world.line(), app.world.news_block(home, "group"), reading])
     return "\n".join(lines)
 
 
@@ -305,14 +332,26 @@ async def _public(app: App, home: Home, owner: int, day: date, start: datetime, 
     else:
         messages = await app.store.reflection_messages(start, now, private=False)
         earlier = _this_week(entries, day)
+        reading, readings = await _last_reading(app, start)
         context = _context(
-            soul, _read(home, "memory/MEMORY.md"), _week_topics(earlier), messages, await _day(app, home, start, now),
+            soul, _read(home, "memory/MEMORY.md"), _week_topics(earlier), messages,
+            await _day(app, home, start, now, reading),
         )
         context += "\n" + world_change.context(home)  # the background routine; the weekly edit offer reads it too
         offer_world = await world_change.due(app, day)  # asked in this same request, so it costs no extra call
-        body, edit, world = await _ask(
+        # His interests note, edited in this same request (#211). With no note yet, his own earlier reading starts it.
+        offer_interests = interests.FORMAT
+        if await asyncio.to_thread(interests.exists, home):
+            context += "\n" + await asyncio.to_thread(interests.context, home)
+        else:
+            past, past_ids = await _past_reading(app, start)
+            if past:
+                context += "\n" + past
+                offer_interests += interests.PAST_FORMAT
+                readings |= past_ids
+        body, edit, world, changes = await _ask(
             app, owner, context, private=False, offer_edit=await app.proposals.reflection_due(), offer_world=offer_world,
-            earlier=earlier,
+            offer_interests=offer_interests, earlier=earlier,
         )
         if edit is not None:
             await app.proposals.from_reflection(edit)
@@ -320,6 +359,10 @@ async def _public(app: App, home: Home, owner: int, day: date, start: datetime, 
             home.append_journal(day, body)
             if world is not None:  # after the entry, so a refused change never costs the journal
                 await world_change.apply(app, world, day)
+            try:
+                await interests.apply(app, changes, day=day, readings=readings, group=bool(messages), now=now)
+            except Exception:  # the entry is written; a failed interests change waits for tomorrow's
+                log.exception("could not update Dom's interests note")
 
     values = {PUBLIC_DAY_KEY: day.isoformat()}
     if body is not None:
@@ -341,7 +384,7 @@ async def _private(app: App, home: Home, owner: int, day: date, start: datetime,
             notes = "\n\n".join(_read(home, f"private/{name}.md") for name in ("USER", "NOTES"))
             earlier = _this_week(entries, day)
             context = _context(soul, notes, _week_topics(earlier), messages)
-            body, _, _ = await _ask(app, owner, context, private=True, earlier=earlier)
+            body, _, _, _ = await _ask(app, owner, context, private=True, earlier=earlier)
             if body is not None:
                 home.append_journal(day, body, private=True)
     await app.store.kv_set(PRIVATE_DAY_KEY, day.isoformat())

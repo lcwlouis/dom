@@ -65,7 +65,7 @@ def test_the_migration_adds_the_tables_and_columns(store):
     assert "excluded_from_memory" in columns
     columns = {r[1] for r in store._conn.execute("PRAGMA table_info(knowledge_facts)")}
     assert {"memory_fact_id", "sender_role"} <= columns
-    assert store._conn.execute("PRAGMA user_version").fetchone()[0] == 67
+    assert store._conn.execute("PRAGMA user_version").fetchone()[0] >= 67  # 0066 ran; later ones may follow
 
 
 def test_new_pages_take_the_m1_defaults(store):

@@ -784,7 +784,8 @@ class Noticings:
             # The worker may search for these words, so they are held to the planner's checks.
             if task is not None and app.self_work.active() and await app.self_work.plan_refusals([task]) == [None]:
                 now = app.dispatch.now()
-                rows = await app.store.add_self_tasks([task], now, selfwork.UNANNOUNCED)
+                # The owner's goal, not Dom's own curiosity: its result stays out of his journal and interests (#211).
+                rows = await app.store.add_self_tasks([task], now, selfwork.UNANNOUNCED, origin="owner")
                 start = now + timedelta(hours=app.config.self_work.delay_hours)
                 if await app.self_work._announce(f"On it: {row['title']}", rows, start):
                     await app.store.schedule_self_tasks([rows[0]["id"]], start)

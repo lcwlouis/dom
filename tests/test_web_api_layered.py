@@ -136,19 +136,28 @@ async def test_doms_own_life_feelings_interests_and_copy_to_my_page(make_app, br
     app = await layered(make_app)
     seed(app)
     (app.home.root / "memory").mkdir(exist_ok=True)
-    (app.home.root / "memory/INTERESTS.md").write_text("# Interests\n- Jazz piano\n- Bouldering\n")
+    jazz, climb = ("- Jazz piano (since 2026-01-01, last 2026-01-01, chat:group)",
+                   "- Bouldering (since 2026-01-01, last 2026-01-01, journal:2026-01-01)")
+    (app.home.root / "memory/INTERESTS.md").write_text(
+        f"# What Dom's into\n\n## Into lately\n{jazz}\n{climb}\n\n## Opinions\n\n## Moved on\n"
+    )
     async with browser(app) as client:
         life = (await client.get(f"{P}/dom")).json()
         assert life["reflections"][0]["text"] == "DOM-FEELING I find Fran tiring"
-        assert life["interests"] == ["- Jazz piano", "- Bouldering"]
-        assert (await client.post(f"{P}/dom", json={"action": "remove_interest", "text": "- Jazz piano"},
+        assert life["interests"] == ["## Into lately", jazz, climb]  # empty sections are left out
+        assert (await client.post(f"{P}/dom", json={"action": "remove_interest", "text": jazz},
                                   headers=JSON)).status_code == 200
+        assert (await client.post(f"{P}/dom", json={"action": "remove_interest", "text": jazz},
+                                  headers=JSON)).status_code == 409
         assert (await client.post(f"{P}/dom", json={"action": "remove_reflection", "id": life["reflections"][0]["id"]},
                                   headers=JSON)).status_code == 200
         copied = await client.post(f"{P}/dom", json={"action": "copy", "text": "Owner started pottery"}, headers=JSON)
         assert copied.status_code == 200
         assert (await client.get(f"{P}/dom")).json()["reflections"] == []
-    assert (app.home.root / "memory/INTERESTS.md").read_text() == "# Interests\n- Bouldering\n"
+    # A removed interest goes to "Moved on", marked so it doesn't come back (#211 decision D)
+    assert (app.home.root / "memory/INTERESTS.md").read_text() == (
+        f"# What Dom's into\n\n## Into lately\n{climb}\n\n## Opinions\n\n## Moved on\n- Jazz piano (2026-01, removed)\n"
+    )
     fact = next(f for f in db.facts(app.store._conn, layers=db.LAYERS) if f["text"] == "Owner started pottery")
     assert fact["entity_kind"] == "owner" and db.audience(fact, str(OWNER)) == "owner_dm"
 

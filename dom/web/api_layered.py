@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from dom import interests
 from dom.memory import dashboard, engine, service
 from dom.telegram import owner
 from dom.web.model_settings import _input
@@ -23,7 +25,6 @@ PREFIX = "/api/memory/layered"
 GUARDED_GETS = {PREFIX, f"{PREFIX}/page", f"{PREFIX}/fact", f"{PREFIX}/inbox", f"{PREFIX}/dom"}
 JSON_POSTS = {f"{PREFIX}/fact", f"{PREFIX}/page", f"{PREFIX}/forget", f"{PREFIX}/undo", f"{PREFIX}/keep",
               f"{PREFIX}/inbox", f"{PREFIX}/dom"}
-INTERESTS = "memory/INTERESTS.md"  # read-only here: Remove only (#211)
 REFUSALS = {
     "looks_secret": "That looks like a password or key, so it can't be shared wider.",
     "widen_needs_owner": "Only you can let more chats see this.",
@@ -180,13 +181,6 @@ async def answer(request: Request) -> dict:
     return {"unit": unit}
 
 
-def _interests(app) -> list[str]:
-    path = app.home.root / INTERESTS
-    if not path.is_file() or path.is_symlink():
-        return []
-    return [line for line in path.read_text(encoding="utf-8").split("\n") if line.strip().startswith("- ")]
-
-
 @router.get(PREFIX + "/dom")
 async def dom_life(request: Request) -> dict:
     """Dom's own page: his feelings about people (never on their pages), his interests (Remove only) and his recent
@@ -195,7 +189,7 @@ async def dom_life(request: Request) -> dict:
     journal = await asyncio.to_thread(app.home.scoped(allow_private=False).journal_entries)
     return {
         "reflections": await _call(app, dashboard.reflections),
-        "interests": await asyncio.to_thread(_interests, app),
+        "interests": await asyncio.to_thread(interests.shown, app.home.scoped(allow_private=False)),
         "journal": [entry.strip() for entry in journal[-5:]][::-1],
     }
 
@@ -209,22 +203,9 @@ async def dom_action(request: Request) -> dict[str, Any]:
         await owner.record_event(app, "Removed one of Dom's feelings in the dashboard")
         return {"message": "Removed."}
     if body.action == "remove_interest" and body.text:
-        def remove() -> bool:
-            from dom.fsutil import write_atomic
-            from dom.home import _MEMORY_WRITE_LOCK  # the lock Dom's own memory writes hold: his write can't be lost
-
-            path = app.home.root / INTERESTS
-            with _MEMORY_WRITE_LOCK:
-                if not path.is_file() or path.is_symlink():
-                    return False
-                lines = path.read_text(encoding="utf-8").split("\n")
-                if body.text not in lines:
-                    return False
-                lines.remove(body.text)
-                write_atomic(path, "\n".join(lines).encode("utf-8"))  # 0o600, like every home file
-            return True
-
-        if not await asyncio.to_thread(remove):
+        # Read and Remove only (#211 D): the line moves to "Moved on", marked so it never comes back.
+        today = app.dispatch.now().astimezone(ZoneInfo(app.config.timezone)).date()
+        if not await interests.remove(app, body.text, today):
             raise HTTPException(409, "That interest is no longer there.")
         await owner.record_event(app, "Removed one of Dom's interests in the dashboard")
         return {"message": "Removed."}
