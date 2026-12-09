@@ -74,7 +74,7 @@ def test_the_agent_is_started_only_by_sbx_exec_in_the_builds_own_sandbox(tmp_pat
     settings = SubscriptionBuildsConfig(sbx="/opt/sbx")
     argv = subscription.launch(settings, "dom-build-d12", tmp_path)
     assert argv == ["/opt/sbx", "--no-input", "exec", "-i", "-w", str(tmp_path), "-e", "ENABLE_CLAUDEAI_MCP_SERVERS=false",
-                    "dom-build-d12", "claude-agent-acp"]
+                    "dom-build-d12", "--", "claude-agent-acp"]
     assert "-t" not in argv  # stdio, no terminal
 
 
@@ -110,6 +110,7 @@ async def test_the_sandbox_holds_only_the_project_and_reaches_only_the_vendor(tm
                        "--template", "docker/sandbox-templates:claude-code-acp", "claude", str(tmp_path / "proj")]
     assert ["policy", "allow", "network", "--sandbox", "dom-build-d1", "api.anthropic.com"] in made
     checked = [args[-1] for args in made if args[:3] == ["policy", "check", "network"]]
+    assert all(args[3] == "--json" for args in made if args[:3] == ["policy", "check", "network"])
     assert checked == ["api.anthropic.com", *subscription.PROBES]
     assert not any(args[0] == "rm" for args in made)
     assert all("SSH_AUTH_SOCK" not in row["env_keys"] for row in lines(sbx_log, "call"))
@@ -124,7 +125,8 @@ async def test_ssh_agent_forwarding_must_be_off_before_anything_is_made(tmp_path
 
 @pytest.mark.parametrize(("mode", "words"), [
     ("balanced", "could reach pypi.org"), ("vendor_denied", "do not allow api.anthropic.com"),
-    ("check_error", "could not be checked"),
+    ("check_error", "could not be checked"), ("check_text", "could not be checked"),
+    ("check_no_decision", "could not be checked"),
 ])
 async def test_a_sandbox_whose_network_is_not_the_vendor_alone_is_removed_before_it_runs(tmp_path, mode, words):
     settings, sbx_log, _ = fake_sbx(tmp_path, mode)
@@ -133,10 +135,24 @@ async def test_a_sandbox_whose_network_is_not_the_vendor_alone_is_removed_before
     assert calls(sbx_log)[-1] == ["rm", "--force", "dom-build-d1"]
 
 
-async def test_a_sandbox_that_cannot_be_made_says_so(tmp_path):
+async def test_a_sandbox_that_cannot_be_made_says_so_and_is_removed_by_name(tmp_path):
     settings, sbx_log, _ = fake_sbx(tmp_path, "create_fails")
     with pytest.raises(EngineError, match="could not be made"):
         await subscription.open_sandbox(settings, "dom-build-d1", tmp_path)
+    assert calls(sbx_log)[-1] == ["rm", "--force", "dom-build-d1"]  # a half-made microVM is not left behind
+
+
+async def test_a_create_that_times_out_is_removed_by_name(tmp_path, monkeypatch):
+    settings, sbx_log, _ = fake_sbx(tmp_path, "create_hangs")
+    real = subscription.sbx
+
+    async def quick(settings, *args, timeout=subscription.SBX_SECONDS):
+        return await real(settings, *args, timeout=1 if args[0] == "create" else timeout)
+
+    monkeypatch.setattr(subscription, "sbx", quick)
+    with pytest.raises(EngineError, match="did not finish"):
+        await subscription.open_sandbox(settings, "dom-build-d1", tmp_path)
+    assert calls(sbx_log)[-1] == ["rm", "--force", "dom-build-d1"]
 
 
 async def test_a_missing_sbx_is_a_plain_error(tmp_path):
@@ -161,7 +177,22 @@ async def test_the_policy_log_names_the_hosts_reached_and_any_beyond_the_vendor(
     settings, _, _ = fake_sbx(tmp_path, "leaky")
     assert (await subscription.network(settings, "dom-build-d1"))["outside"] == ["evil.example"]
     settings, _, _ = fake_sbx(tmp_path, "no_log")
-    assert await subscription.network(settings, "dom-build-d1") == {"error": "unread"}
+    assert "error" in await subscription.network(settings, "dom-build-d1")
+    settings, _, _ = fake_sbx(tmp_path, "odd_log")
+    assert "error" in await subscription.network(settings, "dom-build-d1")
+
+
+@pytest.mark.parametrize("out", [
+    '{"allowed": "yes"}', '{"decision": "maybe"}', '{"allowed": true, "decision": "denied"}', '[]', 'Allowed', '',
+])
+def test_a_policy_check_needs_one_clear_decision(out):
+    assert subscription._decision(out) is None
+
+
+def test_a_policy_check_reads_an_explicit_decision():
+    assert subscription._decision('{"decision": "Allowed"}') is True
+    assert subscription._decision('{"result": "denied"}') is False
+    assert subscription._decision('{"allowed": false, "status": "deny"}') is False
 
 
 # ---- the permission policy and the claim -------------------------------------------------------------------------------
@@ -273,6 +304,28 @@ async def test_a_project_past_its_size_cap_stops_the_run(tmp_path):
 
     result, *_ = await run(tmp_path, agent_mode="many", on_step=too_big)
     assert (result.stopped, result.steps, result.error) == ("size", 3, "project grew past 200 MB")
+
+
+async def test_the_size_cap_is_checked_while_the_agent_is_quiet(tmp_path, monkeypatch):
+    monkeypatch.setattr(subscription, "CHECK_SECONDS", 0.2)
+    checked = []
+
+    async def check():
+        checked.append(1)
+        return "project grew past 200 MB" if len(checked) >= 2 else None
+
+    settings, _, agent_log = fake_sbx(tmp_path, "ok", "hang")
+    folder = tmp_path / "proj"
+    folder.mkdir()
+
+    async def step(steps):
+        return None
+
+    result = await subscription.drive(settings, subscription.launch(settings, "dom-build-d1", folder), "go",
+                                      str(folder), seconds=10, max_steps=50, on_step=step, check=check)
+    assert (result.stopped, result.steps, result.error) == ("size", 0, "project grew past 200 MB")
+    assert result.seconds < 5
+    assert await wait_gone(lines(agent_log, "start")[0]["pid"])
 
 
 async def test_an_agent_that_crashes_is_an_error_not_a_claim(tmp_path):
