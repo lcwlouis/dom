@@ -763,7 +763,9 @@ class DesktopPermissions:
         # A Google action saves its Allow always itself, once it has actually run.
         if decision == "always" and not downgraded_always and action not in GOOGLE_ACTIONS:
             if allowance is not None:
-                await self.app.store.pac_tx(allowances.add, ALLOWANCE_ACTIONS[action], *allowance, via="card")
+                await self.app.store.pac_tx(
+                    allowances.add, ALLOWANCE_ACTIONS[action], *allowance, via="card" if via == "telegram" else via,
+                )
             elif action in GLOBAL_ACTIONS:
                 await self.app.store.set_desktop_action_policy(action, "allow", now)
             elif action in SITE_SCOPED_ACTIONS and canonical is not None:

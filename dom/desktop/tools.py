@@ -62,7 +62,8 @@ _TOOLS = {
     "type_secret": (
         "Type one of the owner's saved secrets, by its name, into a password field on the current HTTPS page without "
         "exposing it to you: an API key or a backup code a saved login does not cover. Focuses password_selector if given, "
-        "else the page's password field. It does not submit: save the form yourself. May pause for owner approval.",
+        "else the page's password field. It does not submit: save the form yourself. May pause for owner approval. While "
+        "the value is in the field, only click, browse, type_secret and finish without files work.",
         {"name": _STRING, "password_selector": _STRING},
     ),
     "upload_file": (

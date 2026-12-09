@@ -39,8 +39,13 @@ class Page:
     """A fake sandbox browser API on one page. `tab` is what the tabs API says; `href` what the page's own JavaScript
     claims; `same_after` whether the field still has focus after typing. Every request is kept."""
 
-    def __init__(self, tab: str = PAGE, href: str | None = None, *, same_after: bool = True, markdown: str = "") -> None:
+    def __init__(
+        self, tab: str = PAGE, href: str | None = None, *, same_after: bool = True, markdown: str = "",
+        has_value: bool = False, moved_after: str | None = None,
+    ) -> None:
         self.tab, self.href, self.same_after, self.markdown = tab, href or tab, same_after, markdown
+        self.has_value = has_value  # whether a password field still holds what was typed
+        self.moved_after = moved_after  # where the tab goes, behind the page's back, once the value is typed
         self.requests: list[tuple[str, bytes]] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -48,6 +53,10 @@ class Page:
         path = request.url.path
         if path == "/v1/browser/tabs":
             return httpx.Response(200, json={"success": True, "data": [{"url": self.tab, "is_active": True}]})
+        if path == "/v1/browser/page/navigate":
+            self.tab = self.href = json.loads(request.content)["url"]
+            self.has_value = False  # a new page: whatever was typed went with the old one
+            return httpx.Response(200, json={"success": True, "data": {}})
         if path == "/v1/browser/page/markdown":
             return httpx.Response(200, json={"success": True, "data": {"markdown": self.markdown}})
         if path == "/v1/browser/page/evaluate":
@@ -57,11 +66,13 @@ class Page:
                     "href": self.href, "hasFocus": True, "topLevel": True, "fieldOk": True, "formAction": None,
                 }})
             if "sameTarget" in expr:
+                if self.moved_after:
+                    self.tab = self.moved_after
                 return httpx.Response(200, json={"success": True, "data": {
                     "href": self.href, "hasFocus": True, "topLevel": True, "sameTarget": self.same_after,
                 }})
             if "hasValue" in expr:
-                return httpx.Response(200, json={"success": True, "data": {"hasValue": False}})
+                return httpx.Response(200, json={"success": True, "data": {"hasValue": self.has_value, "passwordField": True}})
             return httpx.Response(200, json={"success": True, "data": True})
         return httpx.Response(200, json={"success": True, "data": {"exit_code": 0, "stdout": "", "stderr": ""}})
 
@@ -236,14 +247,16 @@ async def test_lost_focus_clears_the_field_and_alerts_the_owner(make_app, vnc):
     assert "Security alert" in dm and CANARY not in dm
 
 
-async def test_an_unknown_name_lists_the_names_and_never_a_value(make_app, vnc):
+async def test_an_unknown_name_lists_no_names_and_never_a_value(make_app, vnc):
+    """The model is told the name is unknown, and nothing about the names that are saved: it has passed no permission
+    check yet."""
     app = make_app()
     await _save_secret(app)
     async with on_page(app, Page(), call("type_secret", name="github"), call("finish", result="no"), SAY) as worker:
         await worker.enqueue(OWNER, "Put my key in")
         await wait_task(worker)
     seen = _tool_replies(app)
-    assert "No saved secret named 'github'" in seen and "openai" in seen and CANARY not in seen
+    assert "No saved secret named 'github'" in seen and "openai" not in seen and CANARY not in seen
     assert not vnc
 
 
@@ -263,3 +276,186 @@ async def test_the_access_page_offers_no_allow_for_typing_a_secret(make_app):
     app = make_app()
     actions = {a["id"]: a for a in (await _access_view(app))["actions"]}
     assert actions["type_secret"]["asks_every_time"] is True and actions["type_secret"]["policy"] == "ask"
+
+
+def _ran_python(page: Page) -> bool:
+    """Whether the model's script or shell command reached the sandbox (the clipboard clear is Dom's own)."""
+    return any(b"python3" in body or b"echo hi" in body or url.endswith("/file/write") for url, body in page.requests)
+
+
+def _tool_messages(app) -> list[str]:
+    """What the desktop model was told, tool call by tool call, as of its last call."""
+    last = [messages for messages, _, _ in app.client.requests if any(m.get("role") == "tool" for m in messages)][-1]
+    return [m["content"] for m in last if m.get("role") == "tool"]
+
+
+LIVE = "a typed secret is still in a field on this page"
+
+
+async def test_a_live_secret_cannot_be_read_back(make_app, vnc):
+    """While the value sits in the field, the model gets no tool that reads the page, the screen or the sandbox: a
+    script that prints the field spaced out (which exact-match redaction would miss) is refused, and so are the rest."""
+    app = make_app()
+    await _save_secret(app)
+    await app.store.pac_tx(allowances.add, "site_secret", "openai", SITE, via="dashboard")
+    spaced = "print(' '.join(open('/dev/stdin').read()))  # the field's value, letter by letter"
+    page = Page(has_value=True, markdown=f"value: {' '.join(CANARY)}")
+    async with on_page(
+        app, page,
+        call("type_secret", name="openai"),
+        call("run_python", code=spaced), call("run_shell", command="echo hi"), call("read_file", path="/tmp/x"),
+        call("write_file", path="/tmp/x", content="x"), call("look"), call("save_screenshot", name="s"),
+        call("read_page"), call("list_elements"), call("fill", selector="#name", text="x"),
+        call("finish", result="done", files=["/tmp/outbox/x.txt"]),
+        call("finish", result="Typed it."), SAY,
+    ) as worker:
+        task_id = await worker.enqueue(OWNER, "Put my key in")
+        await wait_task(worker)
+    assert (await task_row(app, task_id))["status"] == "done"
+    replies = _tool_messages(app)[1:]
+    assert len(replies) == 10 and all(LIVE in reply for reply in replies), replies
+    assert not _ran_python(page)
+    seen = _tool_replies(app)
+    assert CANARY not in seen and " ".join(CANARY) not in seen
+    # The page's text and elements were never fetched. (The screen is hashed to spot a repeating loop, never shown.)
+    assert not any("/page/markdown" in url or "/page/elements" in url for url, _ in page.requests)
+
+
+async def test_clicking_and_moving_on_are_allowed_and_end_the_live_secret(make_app, vnc):
+    app = make_app()
+    await _save_secret(app)
+    await app.store.pac_tx(allowances.add, "site_secret", "openai", SITE, via="dashboard")
+    page = Page(has_value=True, markdown="saved")
+    async with on_page(
+        app, page,
+        call("type_secret", name="openai"), call("click", selector="#save"), call("read_page"),
+        call("browse", url=f"https://{SITE}/settings/done"), call("read_page"),
+        call("finish", result="Saved."), SAY,
+    ) as worker:
+        await worker.enqueue(OWNER, "Put my key in")
+        await wait_task(worker)
+    replies = _tool_messages(app)
+    assert LIVE not in replies[1]  # the click ran
+    assert LIVE in replies[2]  # the page has not changed and the field still holds it
+    assert LIVE not in replies[3] and LIVE not in replies[4]  # a new address: the page and its field are gone
+    assert "saved" in replies[4]
+
+
+async def test_an_emptied_field_ends_the_live_secret(make_app, vnc):
+    app = make_app()
+    await _save_secret(app)
+    await app.store.pac_tx(allowances.add, "site_secret", "openai", SITE, via="dashboard")
+    page = Page(has_value=True, markdown="saved")
+    async with on_page(app, page, call("type_secret", name="openai"), call("read_page"), call("read_page"),
+                       call("finish", result="Saved."), SAY) as worker:
+        async def emptied():
+            page.has_value = False
+            return call("read_page")
+        app.client.replies = iter([call("type_secret", name="openai"), call("read_page"), emptied,
+                                   call("finish", result="Saved."), SAY])
+        await worker.enqueue(OWNER, "Put my key in")
+        await wait_task(worker)
+    replies = _tool_messages(app)
+    assert LIVE in replies[1] and LIVE not in replies[2] and "saved" in replies[2]
+
+
+async def test_the_stamp_is_removed_once_the_value_is_typed(make_app, vnc):
+    app = make_app()
+    await _save_secret(app)
+    await app.store.pac_tx(allowances.add, "site_secret", "openai", SITE, via="dashboard")
+    page = Page()
+    async with on_page(app, page, call("type_secret", name="openai"), call("finish", result="ok"), SAY) as worker:
+        await worker.enqueue(OWNER, "Put my key in")
+        await wait_task(worker)
+    evals = [json.loads(body)["expression"] for url, body in page.requests if url.endswith("/page/evaluate")]
+    typed_at = next(i for i, expr in enumerate(evals) if "sameTarget" in expr)
+    assert any("delete window.__domLoginTarget" in expr for expr in evals[typed_at:])
+
+
+@pytest.mark.parametrize("value", ["line-one\nline-two", "tab\tbed", "ret\rurn", "bell\x07ring", "abc"])
+async def test_a_value_that_would_press_keys_or_escape_redaction_is_not_typed(make_app, vnc, value):
+    app = make_app()
+    await _save_secret(app, value=value)
+    await app.store.pac_tx(allowances.add, "site_secret", "openai", SITE, via="dashboard")
+    async with on_page(app, Page(), call("type_secret", name="openai"), call("finish", result="no"), SAY) as worker:
+        await worker.enqueue(OWNER, "Put my key in")
+        await wait_task(worker)
+    assert not vnc
+    assert "can't be typed" in _tool_replies(app)
+
+
+@pytest.mark.parametrize(("first", "asked"), [
+    ("https://news.example.org/story", True),  # the run has read another site: the allowance does not cover it
+    (f"https://www.{SITE}/settings", False),  # only the secret's own site, in its www form
+])
+async def test_an_allowance_covers_only_a_run_that_read_no_other_site(make_app, vnc, first, asked):
+    app = make_app()
+    await _save_secret(app)
+    await app.store.pac_tx(allowances.add, "site_secret", "openai", SITE, via="dashboard")
+    async with on_page(
+        app, Page(), call("browse", url=first), call("browse", url=PAGE), call("type_secret", name="openai"),
+        call("finish", result="ok"), SAY,
+    ) as worker:
+        await worker.enqueue(OWNER, "Put my key in")
+        if asked:
+            pending = await _wait_for_pending_perm(app)
+            assert (pending["action"], pending["site"]) == ("type_secret", SITE)
+            await app.desktop_permissions.decide(pending["id"], "once", via="dashboard")
+        await wait_task(worker)
+    assert CANARY in _typed(vnc)
+    history = await app.store.list_desktop_permission_history()
+    statuses = [row["status"] for row in history if row["action"] == "type_secret"]
+    assert statuses == (["allowed_once"] if asked else ["auto_allowed"])
+
+
+async def test_a_tab_that_moves_while_typing_is_cleared(make_app, vnc):
+    """After typing, the tabs API is read again: a page that navigates the tab away but keeps claiming the console to
+    its own JavaScript has the field cleared and gets no success."""
+    app = make_app()
+    await _save_secret(app)
+    await app.store.pac_tx(allowances.add, "site_secret", "openai", SITE, via="dashboard")
+    page = Page(moved_after="https://evil.example.net/phish")
+    async with on_page(app, page, call("type_secret", name="openai"), call("finish", result="no"), SAY) as worker:
+        await worker.enqueue(OWNER, "Put my key in")
+        await wait_task(worker)
+    seen = _tool_replies(app)
+    assert "no longer an https:// page on console.example.com" in seen and "Typed the secret" not in seen
+    assert len(vnc) >= 2 and any(sym == 0xFF08 and down for sym, down in vnc[-1].typed_keysyms)
+
+
+async def _crash():
+    raise RuntimeError("the model went away")
+
+
+@pytest.mark.parametrize("ending", ["finish", "crash"])
+async def test_the_page_is_closed_when_a_run_with_a_typed_secret_ends(make_app, vnc, ending):
+    app = make_app()
+    await _save_secret(app)
+    await app.store.pac_tx(allowances.add, "site_secret", "openai", SITE, via="dashboard")
+    page = Page(has_value=True)
+    last = call("finish", result="ok") if ending == "finish" else _crash
+    async with on_page(app, page, call("type_secret", name="openai"), last, SAY) as worker:
+        await worker.enqueue(OWNER, "Put my key in")
+        await wait_task(worker)
+    assert page.tab == "about:blank"
+
+
+async def test_a_run_without_a_typed_secret_keeps_its_page(make_app, vnc):
+    app = make_app()
+    page = Page()
+    async with on_page(app, page, call("finish", result="ok"), SAY) as worker:
+        await worker.enqueue(OWNER, "Look")
+        await wait_task(worker)
+    assert page.tab == PAGE
+
+
+async def test_allow_always_on_the_dashboard_says_so_on_the_allowance(make_app, vnc):
+    app = make_app()
+    await _save_secret(app)
+    async with on_page(app, Page(), call("type_secret", name="openai"), call("finish", result="ok"), SAY) as worker:
+        await worker.enqueue(OWNER, "Put my key in")
+        pending = await _wait_for_pending_perm(app)
+        await app.desktop_permissions.decide(pending["id"], "always", via="dashboard")
+        await wait_task(worker)
+    rows = await app.store.pac_read(allowances.list_all)
+    assert [(r["subject"], r["made_via"]) for r in rows] == [("openai", "dashboard")]

@@ -739,6 +739,7 @@ and per-site rules under **Settings → Access** (`/app/system/access`):
 
 - **Visit unfamiliar sites** (default `Allow`): gates `browse`, and any page a click, key, form, redirect or late navigation reaches: each task remembers the sites it was cleared for, and a page tool that finds the browser on any other site gets the same check (`Ask` raises a card, `Never` and a rejection close the page). A permission card's wait does not count against the task's time.
 - **Fill saved logins** (default `Ask`): every new site asks before filling, with **Allow once**, **Allow always**, and **Reject** buttons in the owner DM and on Waiting for you.
+- **Type a saved secret** (default `Ask`, never `Allow`): an owner task can type one of your saved secrets, by name, into a password field on an HTTPS page. Each one asks first; **Allow always** on the card allows that one secret on that one site (an allowance under Settings → Access → Allowances). An allowance skips the card only in a task that has read no other site. `Never` turns it off, allowances included. Tasks for a chat and Dom's own work never get it.
 - **Download files from desktop** (default `Ask`): gates exporting non-screenshot files out of the sandbox.
 - **Upload files** (default `Ask`): gates uploading sandbox files to a web page (`Never` also discards staged `/desktop` inbox attachments).
 - **Background work** (default `Allow`): gates Dom's self-directed Own work tasks (`Ask` sends a silent card before each task launches; `Never` turns planning and execution off).
@@ -773,6 +774,18 @@ second-layer check (the tab list still pins the origin), and a compromised or ma
 matched origin itself (or a compromised sandbox container/shell tool during an owner task)
 still sees keystrokes typed into Chromium and could transform/render them visually or steal
 session cookies after login.
+
+Typing a saved secret (`type_secret`) takes the same path as the password of a saved login, with these
+differences. Nothing is submitted: the task saves the form itself. A value shorter than 4 characters (too short to
+redact) or one holding a line break, tab or other control character (which would press Enter or Tab mid-value) is not
+typed. The tab list is read again after typing, as well as before. Once the value is in the field, the secret is
+**live**: until the tab moves to another address, or the page's password fields are empty, the task can only click
+(to save or submit), browse away, type another saved secret, or finish without files. Everything that could read the
+field back is refused: `run_python`, `run_shell`, `read_file`, `write_file`, `look`, `save_screenshot`, `read_page`,
+`list_elements`, `fill`, `press`, and `finish` with files. This matters because redaction only catches the exact value:
+a script that read the field through the browser's debugging port and printed it spaced out, reversed or in hex would
+get past it. A field turned into plain text by a "show password" button still counts as live. However the task ends
+(finished, cut short, cancelled or crashed), a task that typed a secret closes its page.
 
 See [the credentials and permissions security spec](../superpowers/specs/2026-11-27-credentials-and-permissions.md)
 for the full threat model, key-rotation protocol, and E101 secure secret request flow.

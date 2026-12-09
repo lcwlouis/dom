@@ -11,6 +11,7 @@ import logging
 import math
 import posixpath
 import re
+import unicodedata
 import secrets
 import shlex
 from collections.abc import Awaitable, Callable
@@ -235,6 +236,15 @@ class OwnRun:
 
 
 PAGE_TOOLS = frozenset({"browse", "click", "press", "fill", "read_page", "list_elements", "scroll", "look"})
+# While a typed secret is live (still in a field of the page it was typed on), the only tools: click its save button,
+# browse away, type another saved secret, read a skill. Everything that could read the page (its DOM, its pixels, or
+# the sandbox, whose shell reaches Chrome's DevTools port) is refused, as is finish with files. Redaction matches the
+# exact value only, so a script that spells it out spaced or reversed would get past it: the field is not read at all.
+SECRET_LIVE_TOOLS = frozenset({"click", "browse", "type_secret", "skill_view"})
+SECRET_LIVE = (
+    "Blocked: a typed secret is still in a field on this page. Save the form (click its save or submit button) or "
+    "browse to another page first; until then only click, browse, type_secret and finish without files work."
+)
 
 
 @dataclass
@@ -263,6 +273,10 @@ class Run:
     redactions: set[str] = field(default_factory=set)
     # Sites this run may be on (Allow, or the owner approved them): a page that lands anywhere else is asked about.
     sites: set[str] = field(default_factory=set)
+    # The tab's address when a saved secret was typed, while it may still be in the field ("secret live"): None once
+    # the tab has moved on or the page's password fields are empty. `typed_secret`: one was typed at all this run.
+    secret_page: str | None = None
+    typed_secret: bool = False
     # The running tool's time limit, paused while a permission card waits for the owner (that wait is not work time).
     tool_limit: asyncio.Timeout | None = None
     # A task a group or a friend asked for: its model calls are attributed to that chat (`usage_chat`) and held to the
@@ -1078,6 +1092,8 @@ class DesktopWorker:
             if build is not None:
                 outcome = (outcome[0], (*outcome[1], *await self._close_build(client, run, progress)), outcome[2])
         finally:
+            if run.typed_secret:  # however it ended, a secret typed in this run is not left on the page
+                await self._close_page(client)
             if build is not None:  # however the task ended, the project leaves the container
                 await self._return_build(client, task_id, build)
         if getattr(self.sandbox, "workspace_mounted", False):
@@ -1552,6 +1568,8 @@ class DesktopWorker:
                                     raise ValueError("finish needs a result")
                                 if "outcome" not in args:
                                     raise SandboxError("finish needs outcome: done, partial or blocked")
+                                if args.get("files") and await self._secret_live(run, client):
+                                    raise SandboxError(SECRET_LIVE)
                                 if run.guest:
                                     # Guest tasks may return ONLY verified screenshots captured by save_screenshot in this run.
                                     requested_files = [p for p in args.get("files", []) if p in run.screenshots][:2]
@@ -1707,7 +1725,7 @@ class DesktopWorker:
                 if name == "finish" and (note := self._redact(client, args["result"], run).strip()[:tools.RESULT_LIMIT]):
                     progress.note, progress.wrapped = note, True
                     progress.outcome = "blocked" if why == "loop" or (why != "early" and args.get("outcome") == "blocked") else "partial"
-                    wrap_files = [] if run.guest else args.get("files", [])
+                    wrap_files = [] if run.guest or await self._secret_live(run, client) else args.get("files", [])
                     allow_non_shots = True
                     if wrap_files and not run.is_own:
                         site = await self._browser_host(client) or ""
@@ -1767,7 +1785,8 @@ class DesktopWorker:
             where = f" on {canonical}" if canonical else ""
             return f"Blocked: {action.replace('_', ' ')} is set to Never{where}."
         kind = ALLOWANCE_ACTIONS.get(action)
-        if kind is not None and allowance is not None and not run.guest and canonical:
+        # An allowance stands only for a run that has read no other site, whose pages could have steered it here.
+        if kind is not None and allowance is not None and not run.guest and canonical and run.sites <= {canonical, f"www.{canonical}"}:
             if await self.app.store.pac_read(allowances.allowed, kind, allowance, canonical):
                 await perms.record_decision(
                     action=action, site=canonical, detail=detail,
@@ -1961,6 +1980,9 @@ class DesktopWorker:
                 and host_matches_site(post.get("href"), site, match_subdomains=match_subdomains)
             )
             if post_ok:
+                # The page's own claim passed; the tabs API, which no page can forge, must agree (else `finally` clears).
+                if err := await self._check_tab_origin(client, post, site, match_subdomains=match_subdomains):
+                    return err
                 exposed = False
                 return None
             # S2: Focus was stolen mid-typing! Do NOT submit; clear active input + original target over VNC,
@@ -2005,10 +2027,9 @@ class DesktopWorker:
         if run.guest or run.is_own:  # whatever calls this: a chat's task and Dom's own work never get the owner's secrets
             return "Blocked: only the owner's own desktop tasks can type a saved secret."
         name = args["name"].strip()
-        names = [row["key"] for row in await self.app.store.list_owner_secrets()]
-        if name not in names:
-            listed = ", ".join(repr(known) for known in names[:20]) or "none"
-            return f"No saved secret named {name!r}. Saved secrets: {listed}."
+        # The names saved are not listed: nothing has been approved yet, and the brief names the one to type.
+        if name not in {row["key"] for row in await self.app.store.list_owner_secrets()}:
+            return f"No saved secret named {name!r}."
         current = await self._browser_url(client)
         site = normalize_site(current)
         if site is None or not host_matches_site(current, site):
@@ -2023,14 +2044,26 @@ class DesktopWorker:
         value = payload.get("value") if isinstance(payload, dict) else None
         if not isinstance(value, str) or not value:
             return "Could not unlock the saved secret right now."
+        if len(value) < 4:  # redaction leaves shorter values alone
+            return f"Blocked: the saved secret {name!r} can't be typed: it is shorter than 4 characters."
+        if any(unicodedata.category(char) == "Cc" for char in value):  # a newline or tab would press Enter or Tab
+            return f"Blocked: the saved secret {name!r} can't be typed: it holds a line break, tab or control character."
         run.redactions.add(value)
         register_redaction(value)
+        # From the first keystroke: the run's end closes the page, and the secret is live until the tab is seen on
+        # another address or the field empty (an address that cannot be read here is "", which no tab matches).
+        run.typed_secret, run.secret_page = True, ""
         try:
             if err := await self._type_password(
                 run, client, site, value, args.get("password_selector"), match_subdomains=False,
                 action="type_secret", label=f"secret {name}", what=f"saved secret {name!r}",
             ):
                 return err
+            run.secret_page = await self._browser_url(client) or ""
+            try:
+                await client.forget_login_target()
+            except SandboxError:
+                log.warning("could not remove the typed field's stamp; the next field check removes it")
         except ValueError:
             return "Blocked: invalid field selector."
         except SandboxError:
@@ -2038,6 +2071,24 @@ class DesktopWorker:
         finally:
             value = ""
         return f"Typed the secret {name!r} into the field on {site}. It was not submitted: save the form to keep it."
+
+    async def _secret_live(self, run: Run, client: SandboxClient) -> bool:
+        """Whether a secret typed in this run may still be in a field of the page: until the tab (from the tabs API) is
+        on another address, or the page has a password field and none holds a value, with neither holding a value. A
+        page that cannot be read counts as live."""
+        if run.secret_page is None:
+            return False
+        try:
+            url = await self._browser_url(client)
+            state = await client.secret_field_state()
+        except SandboxError:
+            return True
+        if not isinstance(state, dict) or state.get("hasValue") is not False:
+            return True
+        if url != run.secret_page or state.get("passwordField") is True:
+            run.secret_page = None
+            return False
+        return True
 
     @staticmethod
     async def _browser_url(client: SandboxClient) -> str | None:
@@ -2055,6 +2106,8 @@ class DesktopWorker:
         """Owner-requested desktop tool wrapper enforcing R4 permissions and R5 saved-login isolation."""
         if run.guest and name in ("saved_logins", "fill_saved_login", "type_secret", "upload_file", "handoff"):
             return "Blocked: a task for a chat has no saved logins, no saved secrets, no uploads and no handoff."
+        if name not in SECRET_LIVE_TOOLS and await self._secret_live(run, client):
+            return SECRET_LIVE
         if name == "type_secret":
             return await self._type_secret(run, client, args)
         if name == "saved_logins":
