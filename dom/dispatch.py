@@ -59,6 +59,7 @@ from dom.notice import dashboard_url, first_sentence, shorten
 from dom.models import IncomingMessage, Scope, StoredMessage
 from dom.native_media import NativeMedia
 from dom.openers import Openers
+from dom.think_more import NOW_NOTE as THINK_NOW_NOTE, ThinkMore
 from dom.provider_budget import ProviderBudgetNotices
 from dom.studio.cloud import providers as studio_providers
 from dom.studio.moments import NudgeGate, good_moment
@@ -199,6 +200,7 @@ class TurnAttempt:
     queued: bool = False  # reached the attention queue; superseded there without a visit, it costs no restart
     resume_visit: bool = False
     stay_check: bool = False  # a reply went out, so Jev owes the after-turn staying-online decision
+    think_more: bool = False  # ... and Jev chose now_then_more, so a deep second look follows (dom.think_more)
     escalation_retry: RetryTask | None = None
     retry_offer: EscalationTurn | None = None
     late_document: str | None = None  # this turn answers a message whose document was still arriving; the note says where it is
@@ -264,6 +266,7 @@ class Dispatcher:
         self.jobs.register("active-context", lambda local, habits: local.hour >= 4, lambda: app.active_context.daily())
         self.jobs.register("follow-up-canary", lambda local, habits: local.hour >= 4, lambda: self.follow_ups.daily_canary())
         self.openers = Openers(app, presence.rng)
+        self.think_more = ThinkMore(self)
         self.media_nudges = NudgeGate(app.store, presence.rng)
         self.escalation = Escalation(app, self._spawn)
         self.reminders = Reminders(app)
@@ -319,6 +322,7 @@ class Dispatcher:
         if self._closing or (latest is not None and msg.msg_id <= latest.msg_id):
             return
         self._latest[chat_id] = msg
+        self.think_more.cancel(chat_id)  # anyone writing drops a second look still thinking (adaptive effort §3.6)
         attempt = self._active.get(chat_id)
         if (
             attempt is not None and attempt.thread_id == msg.thread_id
@@ -499,6 +503,7 @@ class Dispatcher:
                         self.jev, card, xml, owner_dm=scope == "owner_dm", skills=skills,
                         min_confidence=self.app.config.dispatch.triage_confidence, owner=owner, lessons=lessons,
                         room_state=await self._room_state(chat_id, scope, rows),
+                        think_more=self.app.config.dispatch.think_more,
                     )
                     self._log_triage(arrival.verdict)
                 elif scope == "owner_dm":
@@ -1666,6 +1671,8 @@ class Dispatcher:
                     self._stay_pending[chat_id] = trace.row_id  # judged again, with this reply in, once the first is done
                 else:
                     self._stay_running[chat_id] = self._spawn(self._stay_checks(chat_id, trace.row_id))
+                if attempt.think_more:
+                    self.think_more.start(chat_id, scope, newest, trace.row_id)
             if trace.superseded:
                 self._interrupted.setdefault(chat_id, {}).setdefault(topic_thread_id, []).append(attempt)
             else:
@@ -1885,6 +1892,7 @@ class Dispatcher:
                         skills=await self._skill_choices(),
                         min_confidence=self.app.config.dispatch.triage_confidence,
                         room_state=await self._room_state(chat_id, scope, window),
+                        think_more=self.app.config.dispatch.think_more,
                     )
                 except JevUnavailable:
                     pass
@@ -1955,7 +1963,7 @@ class Dispatcher:
                 tier = "next"
         # One reasoning level for the whole turn (adaptive effort §3.2): Jev's choice when this turn was judged, else light.
         with model_request("chat", chat_id, partial(self.model_allowed, chat_id)), \
-                turn_effort(settle_effort(triage, group=scope == "group")):
+                turn_effort(settle_effort(triage, group=scope == "group")) as level:
             try:
                 known = await attach_listed(store, self.app.client)
             except Exception:  # a failed read never fails the turn: the models count as unknown, and no effort is sent
@@ -1972,6 +1980,7 @@ class Dispatcher:
         # Once the bubbles are out Jev decides whether Dom stays longer (see _stay_check); the dispatch starts it only
         # when this attempt finishes, so a cancelled and restarted attempt never starts it, and the last one does.
         attempt.stay_check = answered and not flood_limited and not final_bot_turn and bot_depth is None
+        attempt.think_more = attempt.stay_check and level.think_more and self.app.config.dispatch.think_more
         if flood_limited:
             # Mark read only up to what this turn actually covered when something went out; newer messages (and
             # untouched messages when nothing went out) stay unread for a later turn.
@@ -2152,6 +2161,8 @@ class Dispatcher:
                 "Use the reply links in the chat window to see what you already answered. Add to or correct what you said "
                 "where needed, without repeating it."
             )
+        if (level := current_effort()) is not None and level.think_more and app.config.dispatch.think_more:
+            note = f"{note}\n{THINK_NOW_NOTE}" if note else THINK_NOW_NOTE  # a second look follows (dom.think_more)
 
         def before_send() -> None:
             typing.stop()
@@ -2434,11 +2445,14 @@ class Dispatcher:
 
     async def _hold_for_leak_check(
         self, chat_id: int, scope: Scope, actions: Actions, title: str, pac_turn: PacTurn | None = None,
+        *, hold_if_unavailable: bool = False,
     ) -> bool:
         if scope == "owner_dm" or actions.no_response or not (actions.bubbles or actions.gif):
             return False
         text = "\n".join([bubble.text for bubble in actions.bubbles] + ([actions.gif] if actions.gif else []))
-        return await self._hold_text_for_leak_check(chat_id, text, title, pac_turn=pac_turn)
+        return await self._hold_text_for_leak_check(
+            chat_id, text, title, hold_if_unavailable=hold_if_unavailable, pac_turn=pac_turn,
+        )
 
     async def _hold_text_for_leak_check(
         self, chat_id: int, text: str, title: str, *, hold_if_unavailable: bool = False,
@@ -2912,9 +2926,11 @@ class Dispatcher:
         window: list[StoredMessage], until: datetime, away_count: int, final_bot_turn: bool, habits: Habits,
         *, extra_note: str = "", attempt: TurnAttempt | None = None, skill: str | None = None,
         tool_free: bool = False, pac: Literal["owner", "recipient"] | None = None, opener: bool = False,
-        allow_media: bool = True,
+        allow_media: bool = True, second_look: bool = False,
     ) -> Actions:
-        """`tool_free` offers no tool at all, so nothing can run while the model holds the note's private facts. It is
+        """`second_look` is the deep look after a quick answer (dom.think_more): a model that gives no usable answer
+        raises NoFinalAnswer, with no owner event and no stand-in line, since the quick answer already went out.
+        `tool_free` offers no tool at all, so nothing can run while the model holds the note's private facts. It is
         also text only: no media, sticker, GIF or place-photo note, no media-promise check, and no prose rescue (which
         is a Jev call the owner's turn caps do not gate). `opener` is Dom texting first with nothing to follow up (not a
         goal check-in): a good moment for media when `studio.proactive` is on (dom.studio.moments). `allow_media=False`
@@ -3282,8 +3298,8 @@ class Dispatcher:
             raise
         except NoFinalAnswer:  # run_turn has logged why; record an owner event and answer waiting friends in character
             turn_log.step("no answer")
-            if scheduled_job:
-                raise  # let the job distinguish model failure from an intentional no_response
+            if scheduled_job or second_look:
+                raise  # the job (or the second look) tells a model failure from an intentional no_response
             actions = await self._no_final_answer(chat_id, scope, newest, live, window)
         except Exception:
             if not final_bot_turn:
