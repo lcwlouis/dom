@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 
 from aiogram.types import BufferedInputFile, ReplyParameters
 
-from dom import side_threads, workspace
+from dom import secret_guard, side_threads, workspace
 from dom.models import IncomingMessage
 from dom.telegram.convert import _media
 from dom.telegram.executor import insert_command_reply, retry_telegram, send_text
@@ -183,7 +183,7 @@ async def send_from_dashboard(
     owner_id = app.owner_id
     if owner_id is None:
         raise TalkRefused("Claim Dom in Telegram first.")
-    text = check(text, photo, mime, document)
+    text, _ = await secret_guard.masked(app, check(text, photo, mime, document))  # a pasted key goes nowhere, Telegram included
     mirror = f"{MIRROR} {text}" if text else MIRROR
     sided = thread is not None or side_from is not None
     if sided and await is_known_owner_command(app, text):

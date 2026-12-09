@@ -200,3 +200,22 @@ def test_the_tone_report_counts_the_share_of_replies_with_a_local_reference(tmp_
     assert style.tells([])["local_reference_rate"] is None
     row = [r for r in eval_tone.ROWS if r[1] == "local_reference_rate"]
     assert len(row) == 1 and row[0][4] == "5% to 10% (W7)"
+
+
+async def test_eval_tone_prints_the_room_style_rows(tmp_path, capsys):
+    store = Store(tmp_path, owner_id=OWNER)
+    await fill(store)
+    await store.record_new_message(StoredMessage(
+        chat_id="-100", msg_id=999, text="[sticker]", role="user", sender_user_id=222, visibility_scope="chat:-100",
+        media_json='{"kind": "sticker"}', created_at=(NOW - timedelta(minutes=10)).isoformat(),
+    ))
+    store.close()
+    assert main(["eval", "tone", "--home", str(tmp_path), "--days", "1"]) == 0
+    out = capsys.readouterr().out
+    for row in ("messages with an emoji", "slang: shorthand", "stickers (of all messages)", "energy now",
+                "Dom's share of the last hour", "Dom's turns answered within 10 minutes", "most used emoji"):
+        assert row in out
+    assert "[sticker]" not in out and "Secret" not in out
+    overall, group, _dm = (line for line in out.splitlines() if "stickers (of all messages)" in line)
+    assert "4.8%" in group  # one sticker among the group's 21 messages
+    assert "4.5%" in overall  # and among 22 overall, the owner's DM message included

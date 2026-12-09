@@ -15,7 +15,7 @@ from collections import Counter
 from datetime import date
 from difflib import SequenceMatcher, unified_diff
 
-from dom import notes
+from dom import interests, notes
 from dom.config import Config
 from dom.home import UNBOUNDED, Home, PrivateAccessError, content_version, has_room, limit_for, make_room
 from dom.style import DASHES, scrub_dashes
@@ -71,6 +71,8 @@ def resolve_note_path(file: object) -> str:
         raise ValueError(f"invalid note path: {file!r}")
     if name in ("HABITS.md", "memory/HABITS.md"):
         raise ValueError("HABITS.md is read-only.")
+    if name in (interests.NAME, interests.REL):  # his own stream only, written by his journal (#211)
+        raise ValueError(interests.REFUSAL)
     if name == "JOURNAL.md":
         raise ValueError("Specify private/JOURNAL.md or memory/JOURNAL.md.")
     if name in _SHORT_NAMES:
@@ -681,7 +683,8 @@ PROPOSE_MEMORY_EDIT_TOOL = Tool(
         "so make one call that holds every change to that line. "
         "Never move private notes into public memory/ files. Place, project and goal notes are the owner's alone: "
         "never add {any} or {chat <id>} tags there. SOUL.md, HABITS.md, config, skills and plugins cannot "
-        "be edited here."
+        "be edited here. Your interests are your own and grow from your own reading and chats: when someone tells you "
+        "to take something up, answer in the chat and propose nothing."
     ),
     schema={
         "type": "object",

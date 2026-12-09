@@ -6,6 +6,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
+from xml.sax.saxutils import escape, quoteattr
 
 from dom.home import Home
 from dom.jev import JevClient
@@ -142,6 +143,11 @@ def _confident(value: float | None, threshold: float = 0.70) -> bool:
 
 def persona_card(home: Home) -> str:
     _, body = home.scoped(allow_private=False).soul()
+    return card_from_soul(body)
+
+
+def card_from_soul(body: str) -> str:
+    """The persona card Jev sees: the public SOUL.md's first section, at most 600 characters."""
     first = re.search(r"^##\s", body, re.MULTILINE)
     if first:
         following = re.search(r"^#{1,2}\s", body[first.end():], re.MULTILINE)
@@ -150,8 +156,11 @@ def persona_card(home: Home) -> str:
     return body.strip()[:600]
 
 
-def chat_state(card: str, window_xml: str) -> str:
-    return f"Dom's persona:\n{card}\n\nRecent messages:\n{window_xml}"
+def chat_state(card: str, window_xml: str, room_state: str = "") -> str:
+    """Jev's state: the persona card, the recent messages and, in a group, one line on how much of the talking Dom does
+    and how lively the room is (room style §4.2)."""
+    state = f"Dom's persona:\n{card}\n\nRecent messages:\n{window_xml}"
+    return f"{state}\n\nThis group: {room_state}" if room_state else state
 
 
 async def triage_online(
@@ -164,6 +173,7 @@ async def triage_online(
     min_confidence: float = DEFAULT_ACTION_CONFIDENCE,
     owner: str | None = None,
     lessons: Sequence[str] = (),
+    room_state: str = "",
 ) -> Triage:
     """`skills` are (name, description) of the approved skills. When there are any, the same call also picks the one
     that fits, or none: no extra Jev call, and the choice is only ever a name from that list. With `owner` (his names,
@@ -199,7 +209,7 @@ async def triage_online(
         }
     if owner:
         questions["for_owner"] = for_owner_question(owner, lessons)
-    answers = await jev.decide(chat_state(card, window_xml), questions)
+    answers = await jev.decide(chat_state(card, window_xml, room_state), questions)
     for_owner, for_owner_confidence = _for_owner(answers)
     skill_answer = answers.get("skill") or {}
     skill = skill_answer.get("choice")
@@ -251,6 +261,32 @@ async def triage_for_owner(
     answers = await jev.decide(chat_state(card, window_xml), {"for_owner": for_owner_question(owner, lessons)})
     for_owner, for_owner_confidence = _for_owner(answers)
     return Triage(None, None, None, False, for_owner=for_owner, for_owner_confidence=for_owner_confidence)
+
+
+SAME_ASK_CRITERIA = {
+    "same": (
+        "The newer messages ask the same thing again, nudge about it, rephrase it, or follow up on the earlier ask. "
+        "Chat that wants nothing new from the owner is this too."
+    ),
+    "new": "The newer messages ask the owner for something different from the earlier ask.",
+}
+
+
+def _msgs_xml(messages: Sequence[dict]) -> str:
+    return "\n".join(f"<msg from={quoteattr(m['sender_name'] or 'someone')}>{escape(m['text'] or '')}</msg>" for m in messages)
+
+
+async def triage_new_ask(jev: JevClient, earlier: Sequence[dict], newer: Sequence[dict]) -> bool:
+    """Whether the owner, already told of an ask (`earlier`, the asking messages), is being asked something genuinely
+    new by the messages since (`newer`). Only a confident `new` is yes: an unsure answer leaves it the same ask."""
+    state = f"The owner was already told about this ask:\n{_msgs_xml(earlier)}\n\nMessages since:\n{_msgs_xml(newer)}"
+    answers = await jev.decide(state, {"same_ask": {
+        "type": "choice",
+        "instructions": "Is anyone in the messages since asking the owner something different from the earlier ask?",
+        "criteria": SAME_ASK_CRITERIA,
+    }})
+    answer = answers.get("same_ask") or {}
+    return answer.get("choice") == "new" and _confident(_confidence(answer))
 
 
 async def triage_urgency(jev: JevClient, card: str, window_xml: str) -> float | None:

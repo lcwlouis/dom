@@ -18,7 +18,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import Response
 from pydantic import AfterValidator, BeforeValidator, StringConstraints
 
-from dom import memory_import, notes, proposals, selfwork, skills, traits, turn_log
+from dom import memory_import, notes, projects, proposals, selfwork, skills, traits, turn_log
 from dom.agent import unfence
 from dom.style import scrub_dashes
 from dom.home import LOCAL, WORLD, MAX_SOUL, MAX_SOUL_EDIT, content_version, limit_for
@@ -565,7 +565,7 @@ async def _own_work(app: App, message: str = "", focus: int | None = None) -> di
 
     rows = [{
         **row, "tools": json.loads(row["tools_json"]), "sites": json.loads(row["sites_json"]),
-        "files": json.loads(row["files_json"]),
+        "files": json.loads(row["files_json"]), "build": await _night_build(app, row),
         "not_before_local": "" if row["not_before"] >= selfwork.UNANNOUNCED.isoformat() else local(row["not_before"]),
         "announced_local": local(row["announced_at"]), "finished_local": local(row["finished_at"]),
     } for row in listed]
@@ -627,9 +627,24 @@ async def linked_ref(app: App, kind: str, key: int | None) -> str | None:
     return None if key is None else (await app.store.public_ids(kind, [key])).get(key)
 
 
+async def _night_build(app: App, row: dict) -> dict | None:
+    """A build night's project and, once checked, its receipt in Dom's code's words; None for a reading night."""
+    if not selfwork.is_build(row):
+        return None
+    spec = json.loads(row["build_json"])
+    build = await app.store.get_desktop_task(app.owner_id, row["build_task_id"]) if row.get("build_task_id") else None
+    receipt = projects.receipt_of(build) if build is not None else None
+    return {
+        "project": f"projects/{projects.rel(projects.OWN, spec['name'])}", "checks": projects.CHECK_WORDS[spec["checks"]],
+        "new": bool(spec.get("create")), "lines": projects.receipt_lines(receipt) if receipt is not None else [],
+        "piece": piece if receipt is not None and (piece := receipt.get("piece") or {}).get("archive") else None,
+    }
+
+
 async def own_work_file(request: Request, ref: str, name: str):
     app = owner_app(request)
-    if not selfwork.FILE_NAME.fullmatch(name):
+    piece = selfwork.PIECE_NAME.fullmatch(name) is not None
+    if not (piece or selfwork.FILE_NAME.fullmatch(name)):
         raise HTTPException(404)
     key = await ref_key(app, "s", ref)
     row = await app.store.get_self_task(key)
@@ -639,6 +654,9 @@ async def own_work_file(request: Request, ref: str, name: str):
         data = await asyncio.to_thread(selfwork.read_task_file, app.home.root, row["public_id"], name, key)
     except OSError:
         raise HTTPException(404) from None
+    if piece:  # a finished piece is a download, never something the browser opens
+        return Response(data, media_type="application/gzip",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
     return Response(data, media_type="image/png")
 
 

@@ -2056,9 +2056,9 @@ test.describe("interactions under the CSP", () => {
     await expect(page).toHaveURL(/\/app\/work\/briefs$/);
     await expect(page.getByRole("heading", { level: 1, name: "Briefs" })).toBeVisible();
 
-    // The pill shows the current tab, even when it sits past the pill's right edge.
+    // The pill shows the current tab: on a phone Briefs sits behind More, which then reads Briefs, within the pill.
     const pill = page.getByRole("navigation", { name: "Library pages" }).getByRole("list");
-    const current = pill.getByRole("link", { name: "Briefs" });
+    const current = pill.getByRole("button", { name: "More: Briefs" });
     const [pillBox, tabBox] = [await pill.boundingBox(), await current.boundingBox()];
     expect(tabBox!.x + tabBox!.width).toBeLessThanOrEqual(pillBox!.x + pillBox!.width + 1);
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
@@ -3337,13 +3337,11 @@ test.describe("interactions under the CSP", () => {
     expect(new Set(seen.slice(-30))).toEqual(new Set([before]));
     expect(await strip().evaluate((list) => list.scrollLeft)).toBe(before);
     // A tab out of view on arrival is brought in at once, before the page shows.
-    await page.goto("/app/memory/world");
-    await page.getByRole("navigation", { name: "Library pages" }).getByRole("list").evaluate((list) => (list.scrollLeft = 0));
-    await page.goto("/app/work/library");
-    // Review's count arrives after the page (it widens its tab); the strip brings Media back into view as it does.
+    await page.goto("/app/system");
+    await strip().evaluate((list) => (list.scrollLeft = 0));
+    await page.goto("/app/system/turns");
     await page.waitForLoadState("networkidle");
-    const work = page.getByRole("navigation", { name: "Library pages" }).getByRole("list");
-    const [box, tab] = [await work.boundingBox(), await work.getByRole("link", { name: "Media" }).boundingBox()];
+    const [box, tab] = [await strip().boundingBox(), await strip().getByRole("link", { name: "Turn log" }).boundingBox()];
     expect(tab!.x + tab!.width).toBeLessThanOrEqual(box!.x + box!.width + 1);
     expect(problems).toEqual([]);
   });
@@ -3351,16 +3349,37 @@ test.describe("interactions under the CSP", () => {
   test("w8b phone: a tab brought into view on arrival stays in view when the strip narrows after", async ({ page }) => {
     await page.setViewportSize(viewports.phone);
     const problems = await watch(page);
-    await page.goto("/app/work/library");
-    const work = page.getByRole("navigation", { name: "Library pages" }).getByRole("list");
-    await expect(work.getByRole("link", { name: "Media" })).toHaveAttribute("aria-current", "page");
+    await page.goto("/app/system/turns");
+    const strip = page.getByRole("navigation", { name: "Settings pages" }).getByRole("list");
+    await expect(strip.getByRole("link", { name: "Turn log" })).toHaveAttribute("aria-current", "page");
     // A classic scrollbar appearing once the page grows taller (desktop Linux, Windows) narrows the strip after the
     // tab was placed; the tab must be brought back into view.
     await page.setViewportSize({ width: viewports.phone.width - 30, height: viewports.phone.height });
     await page.waitForTimeout(200);
-    const [box, tab] = [await work.boundingBox(), await work.getByRole("link", { name: "Media" }).boundingBox()];
+    const [box, tab] = [await strip.boundingBox(), await strip.getByRole("link", { name: "Turn log" }).boundingBox()];
     expect(tab!.x + tab!.width).toBeLessThanOrEqual(box!.x + box!.width + 1);
     expect(tab!.x).toBeGreaterThanOrEqual(box!.x - 1);
+    expect(problems).toEqual([]);
+  });
+
+  test("phone: Library's memory tabs all fit, with Briefs, Files and Media behind More (owner decision D)", async ({ page }) => {
+    await page.setViewportSize(viewports.phone);
+    const problems = await watch(page);
+    await page.goto("/app/memory");
+    const strip = page.getByRole("navigation", { name: "Library pages" }).getByRole("list");
+    await expect(strip.getByRole("link", { name: "Briefs" })).toBeHidden();
+    expect(await strip.evaluate((list) => list.scrollWidth <= list.clientWidth)).toBe(true); // nothing off screen
+    const more = strip.getByRole("button", { name: "More" });
+    await more.click();
+    const menu = page.getByRole("menu");
+    await expect(menu.getByRole("menuitem")).toHaveText(["Briefs", "Files", "Media"]);
+    await menu.getByRole("menuitem", { name: "Media" }).click();
+    await expect(page).toHaveURL(/\/app\/work\/library$/);
+    await expect(strip.getByRole("button", { name: "More: Media" })).toBeVisible();
+    // A desktop shows every tab in the strip, and no More.
+    await page.setViewportSize(viewports.desktop);
+    await expect(strip.getByRole("link", { name: "Media" })).toHaveAttribute("aria-current", "page");
+    await expect(strip.getByRole("button", { name: /^More/ })).toBeHidden();
     expect(problems).toEqual([]);
   });
 
@@ -3388,7 +3407,7 @@ test.describe("interactions under the CSP", () => {
     const problems = await watch(page);
     await page.goto("/app");
     const box = page.getByRole("log", { name: "Conversation with Dom" });
-    await expect(box.getByText("Are we still on for board games on Friday?")).toBeVisible();
+    await expect(box.getByText("Are we still on for board games on Friday?").first()).toBeVisible();
     // The newest message is at the bottom, where the conversation starts.
     await expect.poll(() => box.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight))).toBeLessThanOrEqual(1);
     await expect(box.locator("[title='Sent from the dashboard']")).toHaveCount(1);

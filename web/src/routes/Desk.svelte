@@ -1,6 +1,7 @@
 <script lang="ts">
   import ResultText from "$lib/components/code/ResultText.svelte";
   import CircleStop from "@lucide/svelte/icons/circle-stop";
+  import Download from "@lucide/svelte/icons/download";
   import ExternalLink from "@lucide/svelte/icons/external-link";
   import Globe from "@lucide/svelte/icons/globe";
   import Monitor from "@lucide/svelte/icons/monitor";
@@ -279,10 +280,15 @@
             {@const task = item.task}
             <dt class="text-muted-foreground">Why</dt>
             <dd class="break-words">{task.why}</dd>
-            <dt class="text-muted-foreground">Uses</dt>
-            <dd>{task.tools.join(", ")}</dd>
-            <dt class="text-muted-foreground">Sites</dt>
-            <dd class="break-words">{task.sites.length ? task.sites.join(", ") : "None named: found by searching"}</dd>
+            {#if task.build}
+              <dt class="text-muted-foreground">Build</dt>
+              <dd class="break-words"><span class="font-mono">{task.build.project}</span>{task.build.new ? " (new)" : ""}, must {task.build.checks}. No internet, no packages.</dd>
+            {:else}
+              <dt class="text-muted-foreground">Uses</dt>
+              <dd>{task.tools.join(", ")}</dd>
+              <dt class="text-muted-foreground">Sites</dt>
+              <dd class="break-words">{task.sites.length ? task.sites.join(", ") : "None named: found by searching"}</dd>
+            {/if}
             <dt class="text-muted-foreground">Steps</dt>
             <dd class="tabular-nums">{task.steps ? `${task.steps} of ${task.steps_budget}` : `Up to ${task.steps_budget}`}, within {task.minutes} min</dd>
             <dt class="text-muted-foreground">Announced</dt>
@@ -295,11 +301,18 @@
         {#if item.kind === "desk" && item.task.status === "waiting_owner"}
           <p class="mt-4 rounded-lg border border-status-waiting/50 bg-raised px-3 py-2 text-body">Dom is waiting for you to log in. The handoff is above the list.</p>
         {/if}
+        {#if item.kind === "own" && item.task.build?.lines.length}
+          <!-- A build night's receipt: what Dom's own code checked, never the engine's words. -->
+          <h3 class="mt-4 text-meta font-medium text-muted-foreground">Receipt, checked by Dom's code</h3>
+          <ul class="mt-1.5 grid gap-0.5 text-sm" aria-label={`Receipt for task ${item.task.id}`}>
+            {#each item.task.build.lines as line, index (index)}<li class="break-words">{line}</li>{/each}
+          </ul>
+        {/if}
         {#if "result" in item.task && item.task.result}
-          <!-- What a task brings back is text from the web: it stays marked as unchecked. -->
+          <!-- What a task brings back is text from the web (or a build's own account): it stays marked as unchecked. -->
           <figure class="mt-4 grid gap-1.5">
             <figcaption class="flex items-center gap-1.5 text-meta text-muted-foreground">
-              <Globe class="size-3.5" aria-hidden="true" /> Result, as the web gave it (not checked)
+              <Globe class="size-3.5" aria-hidden="true" /> {item.kind === "own" && item.task.build ? "In his own words (not checked)" : "Result, as the web gave it (not checked)"}
             </figcaption>
             <ResultText text={item.task.result} class="max-h-80 overflow-auto rounded-lg border border-dashed bg-canvas/50 p-3 text-sm" />
           </figure>
@@ -307,11 +320,19 @@
         {#if item.task.error && item.task.status !== "waiting_owner"}
           <p class="mt-4 max-h-72 overflow-auto rounded-lg border border-coral/45 bg-coral-tint p-3 text-sm wrap-anywhere whitespace-pre-wrap text-coral">{item.task.error}</p>
         {/if}
-        {#if item.kind === "own" && item.task.files.length}
+        {#if item.kind === "own" && item.task.build?.piece}
+          {@const archive = item.task.build.piece.archive}
+          <p class="mt-3 text-sm">
+            <a href={`/api/work/own/${item.task.id}/files/${encodeURIComponent(archive)}`} download class="inline-flex items-center gap-1.5 font-medium text-signal-strong underline underline-offset-2">
+              <Download class="size-3.5" aria-hidden="true" /> Download the finished piece <span class="font-mono">{archive}</span>
+            </a>
+          </p>
+        {/if}
+        {#if item.kind === "own" && item.task.files.some((name) => name.endsWith(".png"))}
           {@const task = item.task}
           <h3 class="mt-4 text-meta font-medium text-muted-foreground">Screenshots</h3>
           <ul class="mt-1.5 flex flex-wrap gap-2" aria-label={`Screenshots from task ${task.id}`}>
-            {#each task.files as name (name)}
+            {#each task.files.filter((name) => name.endsWith(".png")) as name (name)}
               <li>
                 <a href={`/api/work/own/${task.id}/files/${name}`} target="_blank" rel="noopener" class="block rounded-lg outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
                   <img src={`/api/work/own/${task.id}/files/${name}`} alt={`Screenshot ${name} from task ${task.id}`} loading="lazy" class="h-24 w-auto rounded-lg border" />

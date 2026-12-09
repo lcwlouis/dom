@@ -35,7 +35,7 @@ def field_json(item: Field) -> dict:
     return {
         "name": item.name, "label": item.label, "kind": item.kind, "default": item.default,
         "choices": [{"value": choice.value, "label": choice.label} for choice in item.choices],
-        "help": item.help, "required": item.required, "keeps_current": item.keeps_current,
+        "help": item.help, "required": item.required, "keeps_current": item.keeps_current, "refreshes": item.refreshes,
     }
 
 

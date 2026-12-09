@@ -419,3 +419,42 @@ async def test_the_export_still_works_when_the_pages_cannot_be_read(make_app, mo
 
     monkeypatch.setattr(app.store, "pac_read", broken)
     assert await service.export_extra(app) == {}
+
+
+# ---- Dom's own places (owner decision F, 9 Dec) ------------------------------------------------------------
+
+
+def _dom_world(home):
+    """Dom's life sheet names his bakery; his harbour cafe has a reference photo. The boulder gym is the owner's."""
+    (home / "memory/WORLD.md").write_text(
+        "# Dom's world\n- Lives above a bakery {entities place:the-bakery}\n", encoding="utf-8")
+    (home / "memory/places/the-bakery.md").write_text("- Open from six {any}\nflour everywhere\n", encoding="utf-8")
+    (home / "memory/places/the-bakery.former.md").write_text(
+        "- Sold rye on Sundays [former 2026-10-01: archived]\n", encoding="utf-8")
+    (home / "memory/places/the-harbour-cafe.md").write_text("- Blue chairs by the water {any}\n", encoding="utf-8")
+    (home / "media/places").mkdir(parents=True)
+    (home / "media/places/the-harbour-cafe.jpg").write_bytes(b"\xff\xd8")
+    (home / "memory/people/42.md").write_text("- Buys bread at the bakery {any} {entities place:the-bakery}\n",
+                                               encoding="utf-8")
+
+
+def test_dom_places_are_his_world_and_photos_not_every_place_note(home):
+    _dom_world(home)
+    assert migrate.dom_places(home) == {"the-bakery", "the-harbour-cafe"}
+
+
+def test_dom_places_never_become_your_pages(home, store):
+    """His places stay on his life page (the note files, untouched): no page, no fact, no link, no Inbox card. The
+    owner's own place (the boulder gym) still moves."""
+    _dom_world(home)
+    result = run(home, store)
+    labels = {r[0] for r in store._conn.execute("SELECT entity_key FROM memory_entities WHERE kind = 'place'")}
+    assert labels == {"boulder-gym"}
+    texts = by_text(store)
+    assert "Open from six" not in texts and "Blue chairs by the water" not in texts and "Sold rye on Sundays" not in texts
+    bread = texts["Buys bread at the bakery"]
+    assert db.links(store._conn, bread["id"]) == []
+    assert "flour everywhere" not in {r[0] for r in store._conn.execute("SELECT proposed_text FROM memory_inbox")}
+    assert result["lost"] == 0 and result["dom_places"] == 2
+    assert (home / "memory/places/the-bakery.md").read_text(encoding="utf-8").startswith("- Open from six")
+    assert "Dom's own places" in migrate.report(migrate.dry_run(home, OWNER, today=TODAY, hot_budget=2000))

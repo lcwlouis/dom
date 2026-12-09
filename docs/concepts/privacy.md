@@ -318,7 +318,8 @@ Cloudflare. Keep local bearer-token testing on loopback.
   drafting provider can answer.
 - **Open-Meteo** (only when `[world]` is set) receives the configured latitude and longitude, in a plain HTTPS request
   about every 45 minutes, to answer with the current weather and the day's forecast for Dom's turn note. No key,
-  place name, chat or personal text is sent.
+  place name, chat or personal text is sent. Setup also sends the place name you type, once, to Open-Meteo's
+  geocoding service to find its coordinates, and nothing else; `dom setup --offline` sends nothing.
 - **Nager.Date** (only when `[world] country` is set) receives the configured country code and the year, in a plain
   HTTPS request about once a day, to answer with the public holidays for Dom's turn note. No key, place, chat or
   personal text is sent.

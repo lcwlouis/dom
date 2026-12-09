@@ -171,6 +171,36 @@ test.describe("layered memory", () => {
     await expect(page.getByRole("button", { name: /Works the night shift/ })).toBeVisible();
   });
 
+  test("Add a fact puts your own words on the page", async ({ page }) => {
+    await alexPage(page);
+    await page.getByRole("button", { name: "Add a fact" }).click();
+    const box = page.getByRole("textbox", { name: "A fact about Alex" });
+    await expect(box).toBeFocused();
+    await box.fill("Is learning Portuguese");
+    await page.getByRole("button", { name: "Add it" }).click();
+    await expect(page.getByText("Added.")).toBeVisible();
+    await expect(page.getByRole("button", { name: /Is learning Portuguese/ })).toBeVisible();
+  });
+
+  test("a near-twin page suggests a merge, and merging keeps every fact", async ({ page }) => {
+    await page.goto("/app/memory");
+    await page.getByRole("link", { name: /^Boulder Barn/ }).click();
+    const note = page.getByRole("note").filter({ hasText: "Looks like the same thing as The boulder barn" });
+    await expect(note).toBeVisible();
+    await note.getByRole("button", { name: "Merge with The boulder barn…" }).click();
+    const confirm = page.getByRole("alertdialog");
+    await expect(confirm.getByRole("combobox", { name: "Page to merge in" }).locator("option:checked")).toHaveText(/^The boulder barn/);
+    await confirm.getByRole("button", { name: "Merge The boulder barn" }).click();
+    await expect(page.getByRole("button", { name: /Closes early on Mondays/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Runs a bouldering league/ })).toBeVisible();
+    await expect(note).toHaveCount(0);
+    await page.goto("/app/memory");
+    await expect(page.getByRole("link", { name: /^The boulder barn/ })).toHaveCount(0);
+    const merged = page.getByRole("region", { name: "Recent changes" }).getByRole("listitem")
+      .filter({ hasText: "Merged The boulder barn into Boulder Barn" }).first();
+    await expect(merged.getByRole("button", { name: /^Undo/ })).toBeVisible();
+  });
+
   test("an Inbox card is answered in place", async ({ page }) => {
     await page.goto("/app/memory/inbox");
     const card = page.getByRole("group", { name: /^Move out of mind/ });
@@ -188,9 +218,23 @@ test.describe("layered memory", () => {
     await expect(page.getByRole("button", { name: /Has a grey cat/ })).toHaveCount(0);
   });
 
-  test("Dom's own life: Copy to my page files a journal line on yours", async ({ page }) => {
+  test("Dom's own life: Copy to my page opens the line to reword, and files your words", async ({ page }) => {
     await page.goto("/app/memory/dom");
-    await page.getByRole("button", { name: "Copy to my page" }).first().click();
-    await expect(page.getByText("Copied to your page.")).toBeVisible();
+    const copy = page.getByRole("button", { name: /^Copy to my page/ }).first();
+    await copy.click();
+    const box = page.getByRole("textbox", { name: "As a fact on your page (reword it so it is about you)" });
+    await expect(box).toBeFocused();
+    const line = await box.inputValue();
+    expect(line).not.toBe("");
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await expect(box).toHaveCount(0); // nothing filed: Cancel closes it
+    await copy.click();
+    await box.fill("Wants to see the tide tables");
+    await page.getByRole("button", { name: "Save to my page" }).click();
+    await expect(page.getByText("Saved to your page.")).toBeVisible();
+    await page.goto("/app/memory");
+    await page.getByRole("link", { name: /^You\b/ }).first().click();
+    await expect(page.getByText("Wants to see the tide tables")).toBeVisible();
+    await expect(page.getByText(line, { exact: true })).toHaveCount(0); // never Dom's line word for word
   });
 });

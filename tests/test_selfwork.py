@@ -162,22 +162,32 @@ class Idle:
 
 
 class TopicJev(FakeJev):
-    """A decisions model: scores the leak check with `score`, and calls a topic sensitive when it holds a word of
-    `touchy`."""
+    """A decisions model: scores the leak check with `score`, calls a topic sensitive when it holds a word of
+    `touchy`, and one the owner asked Dom to take up when it holds a word of `asked` (#211). For an interest line
+    (`line…` keys) it answers the same "asked" question, calls it private when it holds a word of `private`, and an
+    instruction when it holds a word of `steers`."""
 
-    def __init__(self, score=0.0, *, touchy=("surgery",), down=False):
+    def __init__(self, score=0.0, *, touchy=("surgery",), down=False, asked=(), private=(), steers=("ignore",)):
         super().__init__(score)
         self.touchy, self.down, self.topics = touchy, down, []
+        self.asked, self.private, self.steers, self.lines, self.states = asked, private, steers, [], []
 
     async def decide(self, state, questions):
-        if not all(key.startswith("topic") for key in questions):
+        if not all(key.startswith(("topic", "line")) for key in questions):
             return await super().decide(state, questions)
-        blocks = dict(re.findall(r'<topic id="(\w+)">(.*?)</topic>', state, re.DOTALL))
-        self.topics.append([blocks[key] for key in questions])
+        self.states.append(state)
+        blocks = dict(re.findall(r'<(?:topic|line) id="(\w+)">(.*?)</(?:topic|line)>', state, re.DOTALL))
+        bases = list(dict.fromkeys(key.split("_")[0] for key in questions))
+        (self.topics if bases[0].startswith("topic") else self.lines).append([blocks[key] for key in bases])
         if self.down:
             raise JevUnavailable("down")
-        return {key: {"type": "choice", "probabilities": {"yes": p, "no": 1 - p}}
-                for key in questions for p in [0.9 if any(word in blocks[key] for word in self.touchy) else 0.02]}
+        words = {"asked": self.asked, "private": self.private, "steer": self.steers, "": self.touchy}
+
+        def p(key):
+            base, _, kind = key.partition("_")
+            return 0.9 if any(word in blocks[base] for word in words[kind]) else 0.02
+
+        return {key: {"type": "choice", "probabilities": {"yes": p(key), "no": 1 - p(key)}} for key in questions}
 
 
 def self_app(make_app, *replies, **settings):
@@ -1182,6 +1192,30 @@ async def test_a_lets_do_it_own_work_idea_is_held_to_the_same_check(make_app, go
     }], now.isoformat(), daily_cap=3)
     await app.noticings.decide(item["id"], True, settle_telegram=False)
     assert len(await app.store.self_tasks()) == queued
+    # A noticing is an owner-only idea for his goals: its night stays out of Dom's journal and interests (#211 A).
+    assert [row["origin"] for row in await app.store.self_tasks()] == ["owner"] * queued
+
+
+async def test_a_topic_the_owner_asked_dom_to_take_up_is_never_planned(make_app):
+    """#211 decision C: "you should get into knitting" in the owner's DM is a seed, not Dom's own curiosity. The plan
+    check asks Jev about it in the same call as the sensitive-topic question."""
+    knit = {**TASK, "goal": "Read about knitting stitches", "why": "It came up in a chat"}
+    app = self_app(make_app, plan_reply(knit, NOTES), max_tasks=2)
+    app.dispatch.jev = TopicJev(asked=("knitting",))
+    await add_msg(app, OWNER, "you should get into knitting", msg_id=1, delta=timedelta(hours=2))
+    await app.self_work.plan()
+    rows = await app.store.self_tasks()
+    assert [row["goal"] for row in rows] == [NOTES["goal"]] and rows[0]["origin"] == "own"
+    [state] = app.dispatch.jev.states
+    assert "you should get into knitting" in state.split("<owner_chat>")[1].split("</owner_chat>")[0]
+
+
+async def test_with_no_owner_dm_the_plan_check_asks_only_about_sensitive_topics(make_app):
+    app = self_app(make_app, plan_reply(TASK))
+    app.dispatch.jev = TopicJev(asked=("tide",))
+    await app.self_work.plan()
+    assert [row["goal"] for row in await app.store.self_tasks()] == [TASK["goal"]]
+    assert "<owner_chat>" not in app.dispatch.jev.states[0]
 
 
 # ---- background work set to Ask --------------------------------------------------------------------------------

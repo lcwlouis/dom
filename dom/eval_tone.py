@@ -19,7 +19,7 @@ from pathlib import Path
 
 from dom.actions import asks_for_media
 from dom.store.store import style_lines
-from dom.style import Line, tells, turns
+from dom.style import SLANG, Line, energy_label, tells, top_emoji, turns
 
 STYLE_STEP = "Style put back"  # the turn-log step run_turn records for a style put-back
 NUDGE_STEP = "Media nudge"  # the turn-log step a turn records when its note named a good moment for media (v0.9.5)
@@ -164,6 +164,14 @@ def _points(value: float | None) -> str:
     return "-" if value is None else f"{100 * value:+.1f} points"
 
 
+def _seconds(value: float | None) -> str:
+    return "-" if value is None else f"{value:.0f} s"
+
+
+def _energy(value: float | None) -> str:
+    return "-" if value is None else f"{value:.2f}x ({energy_label(value)})"
+
+
 Row = tuple[str, str | None, str | None, Callable[[float | None], str], str]
 # label, Dom's key, the room's key, format, target (the plan's, for the reader to compare)
 ROWS: tuple[Row, ...] = (
@@ -190,15 +198,43 @@ ROWS: tuple[Row, ...] = (
     ("bubbles reusing a recent phrase", "recycled_rate", None, _pct, ""),
     ("most-used phrase on the worst day", "top_phrase_per_day", None, _num, "<= 3"),
     ("style put-backs (of answered turns)", "put_backs", None, _pct, "<= 15%"),
+    # Room style (Stage 2): how the room texts, Dom against it, and how much of the talking he does.
+    ("90th percentile message length", "dom_p90_length", "room_p90_length", _chars, ""),
+    ("ends with a full stop", "dom_full_stop", "room_full_stop", _pct, ""),
+    ("asks a question", "dom_question", "room_question", _pct, ""),
+    ("has '!!'", "dom_double_bang", "room_double_bang", _pct, ""),
+    ("has '...'", "dom_ellipsis", "room_ellipsis", _pct, ""),
+    ("messages with an emoji", "dom_emoji_share", "room_emoji_share", _pct, "within 10 points"),
+    ("emoji-only messages", "dom_emoji_only", "room_emoji_only", _pct, ""),
+    *((f"slang: {family}", f"dom_slang_{family}", f"room_slang_{family}", _pct, "") for family in SLANG),
+    ("stickers (of all messages)", None, "room_sticker_share", _pct, ""),
+    ("GIFs (of all messages)", None, "room_gif_share", _pct, ""),
+    ("messages per active hour", None, "room_messages_per_active_hour", _num, ""),
+    ("median gap inside a burst", None, "room_burst_gap", _seconds, ""),
+    ("within a minute of the one before", None, "room_quick_share", _pct, ""),
+    ("energy now (last 15 minutes / usual)", None, "room_energy_ratio", _energy, ""),
+    ("Dom's share of the last 50 messages", "dom_share_last_50", None, _pct, ""),
+    ("Dom's share of the last hour", "dom_share_hour", None, _pct, "<= 1.5x fair"),
+    ("a fair share of the last hour", "fair_share_hour", None, _pct, ""),
+    ("Dom's turns answered within 10 minutes", "dom_reach", None, _pct, ""),
 )
 
 
-def _block(title: str, scores: dict[str, float | None]) -> list[str]:
+def _block(title: str, scores: dict[str, float | None], emoji: tuple[list[str], list[str]] = ([], [])) -> list[str]:
     out = [title, f"  {'':46} {'Dom':>14} {'room':>14}   target"]
     for label, mine, theirs, fmt, target in ROWS:
+        dom = fmt(scores.get(mine)) if mine else ""
         room = fmt(scores.get(theirs)) if theirs else ""
-        out.append(f"  {label:46} {fmt(scores.get(mine)):>14} {room:>14}   {target}".rstrip())
+        out.append(f"  {label:46} {dom:>14} {room:>14}   {target}".rstrip())
+    mine, theirs = (" ".join(found) or "-" for found in emoji)
+    out.append(f"  {'most used emoji':46} {mine:>14} {theirs:>14}")
     return out
+
+
+def _emoji(lines: Sequence[Line]) -> tuple[list[str], list[str]]:
+    """Dom's and the room's three most used emoji: symbols only, never the messages around them."""
+    return (top_emoji(line.text for line in lines if line.who == "dom"),
+            top_emoji(line.text for line in lines if line.who == "human"))
 
 
 def tone_report(home: Path, *, days: float = 3, chat: str | None = None, now: datetime | None = None) -> str:
@@ -208,24 +244,25 @@ def tone_report(home: Path, *, days: float = 3, chat: str | None = None, now: da
     since = _since(days, now)
     conn = connect(home)
     try:
-        lines = style_lines(conn, chat_id=chat, since=since)
-        overall = {**tells(lines), "put_backs": put_back_rate(conn, since, chat)}
+        lines = style_lines(conn, chat_id=chat, since=since, media=True)
+        overall = {**tells(lines, now), "put_backs": put_back_rate(conn, since, chat)}
         by_chat: dict[str, list[Line]] = {}
         for line in lines:
             by_chat.setdefault(line.chat, []).append(line)
         ranked = sorted(by_chat.items(), key=lambda item: len(item[1]), reverse=True)
         per_chat = [
-            (n, "group" if key.startswith("-") else "dm", {**tells(said), "put_backs": put_back_rate(conn, since, key)})
+            (n, "group" if key.startswith("-") else "dm", said,
+             {**tells(said, now), "put_backs": put_back_rate(conn, since, key)})
             for n, (key, said) in enumerate(ranked, start=1)
         ]
         media = media_days(conn, days, now, chat)
     finally:
         conn.close()
     out = [f"dom eval tone: the last {days:g} days, {len(by_chat)} chat{'' if len(by_chat) == 1 else 's'}", ""]
-    out += _block("overall", overall)
+    out += _block("overall", overall, _emoji(lines))
     out += ["", *_media_block(media)]
-    for n, kind, scores in per_chat:
-        out += ["", *_block(f"chat {n} ({kind})", scores)]
+    for n, kind, said, scores in per_chat:
+        out += ["", *_block(f"chat {n} ({kind})", scores, _emoji(said))]
     return "\n".join(out)
 
 

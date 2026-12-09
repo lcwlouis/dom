@@ -583,6 +583,15 @@ export type OwnTask = {
   files: string[];
   announced_at: string;
   finished_at: string | null;
+  /** A build night: its own/ project, the checks it must pass and, once checked, its receipt in Dom's code's words. */
+  build: {
+    project: string;
+    checks: string;
+    new: boolean;
+    lines: string[];
+    /** A finished piece: the checked commit as a download, and its README's opening (the project's own words). */
+    piece: { archive: string; readme: string } | null;
+  } | null;
 };
 export type Skill = { name: string; description: string; body: string; hash: string; retired: boolean };
 export type OwnData = {
@@ -776,7 +785,8 @@ export type DesktopAction =
   | "sheet_create"
   | "sheet_append"
   | "sheet_update"
-  | "guest_desktop";
+  | "guest_desktop"
+  | "build_night";
 export type PermissionPolicy = "ask" | "allow" | "never";
 export type SavedLogin = {
   id: number;
@@ -1508,6 +1518,8 @@ export type WizardField = {
   required: boolean;
   /** The saved value can't be shown, so leaving this empty keeps it. */
   keeps_current: boolean;
+  /** A new answer can change what else is asked: the page asks the server for the fields again. */
+  refreshes: boolean;
 };
 export type WizardStep = {
   id: string;

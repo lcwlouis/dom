@@ -452,6 +452,7 @@ See the [video links guide](../guides/video-links.md) for what `watch_video` rea
 | `self_work.delay_hours` | `3` | Hours after the plan is announced before a task may start. Tasks start only while Dom is asleep, so a delay that outlasts the night leaves them to expire. |
 | `self_work.max_minutes` | `30` | Largest working-time budget, in minutes, that one task may plan. |
 | `self_work.max_steps` | `40` | Largest step budget (tool calls and model turns) that one task may plan. |
+| `self_work.build_nights` | `false` | Let a night's one task be a build on one of Dom's own projects (projects/own/) instead of reading. Each build night needs your tap on its Ask card; it runs on the home model in the self-work container, cut off from the internet, installs no packages, and ends with a receipt Dom's code checked twice. Off until you approve the first plan. |
 
 See [Self-directed work](../guides/desktop.md#self-directed-work) for the network guard it needs and what it may do.
 

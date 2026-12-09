@@ -2316,3 +2316,84 @@ async def test_17_owner_decision_2_earlier_authored_message_with_jev_requires_re
         assert len(requests) == 1
     assert [call[2] for call in app.bot.of("send")] == (["What day?"] if authored else ["9pm stretch, noted"])
 
+
+
+# ---- room style: Jev's state line and the over-share rule (room style §4.2, §4.3) -----------------------------------
+
+async def chatty_group(setup_dispatch, jev, *replies):
+    """A group where Dom sent four of the last hour's six messages: well over a fair share among two people."""
+    app, dispatch, clock = await online_with(setup_dispatch, *replies, jev=jev)
+    for n, (dom, minutes) in enumerate([(False, 40), (True, 39), (True, 30), (True, 20), (True, 10)], start=100):
+        await app.store.record_new_message(StoredMessage(
+            chat_id=str(GROUP), msg_id=n, text="sure thing" if dom else "anyone up", role="assistant" if dom else "user",
+            is_bot=dom, sender_user_id=None if dom else 333, visibility_scope=f"chat:{GROUP}",
+            created_at=(clock() - timedelta(minutes=minutes)).isoformat(),
+        ))
+        await app.store.mark_chat_read(GROUP, n)
+    return app, dispatch
+
+
+async def test_jev_sees_how_much_of_the_group_dom_is_talking(setup_dispatch):
+    jev = FakeJev("ignore", confidence=0.9)
+    app, _ = await chatty_group(setup_dispatch, jev)
+    await deliver(app, 200)
+    state = jev.calls[-1][0]
+    assert "This group: Dom sent 4 of the last 6 messages here; about 2 people are talking" in state
+
+
+async def test_jev_sees_no_group_line_in_a_dm(setup_dispatch):
+    jev = FakeJev("ignore", confidence=0.9)
+    app, _, _ = await online_with(setup_dispatch, jev=jev, chat_id=FRIEND)
+    await deliver(app, 1, chat_id=FRIEND, sender=FRIEND)
+    assert "This group:" not in jev.calls[-1][0]
+
+
+async def test_over_his_share_a_middling_reply_verdict_becomes_a_reaction(setup_dispatch):
+    app, _ = await chatty_group(setup_dispatch, FakeJev("reply", confidence=0.7), "should not be sent")
+    await deliver(app, 200)
+    assert not turn_requests(app)
+    (_, chat_id, msg_id, reaction), = app.bot.of("react")
+    assert (chat_id, msg_id, reaction[0].emoji) == (GROUP, 200, "👍")
+
+
+async def test_over_his_share_a_sure_reply_still_goes_through(setup_dispatch):
+    app, _ = await chatty_group(setup_dispatch, FakeJev("reply", confidence=0.9), "yeah")
+    await deliver(app, 200)
+    assert turn_requests(app)
+
+
+async def test_over_his_share_he_still_answers_when_addressed(setup_dispatch):
+    app, _ = await chatty_group(setup_dispatch, FakeJev("reply", confidence=0.5), "yeah")
+    await deliver(app, 200, text="@dombot you there?")
+    assert turn_requests(app) and not app.bot.of("react")
+
+
+async def test_the_owners_quiet_directive_still_wins_over_the_share_rule(setup_dispatch, monkeypatch):
+    app, _ = await chatty_group(setup_dispatch, FakeJev("reply", confidence=0.7), "should not be sent")
+
+    async def directive(chat_id, kind):
+        return "quiet" if kind == "pace" else None
+
+    monkeypatch.setattr(app.active_context, "directive", directive)
+    await deliver(app, 200)
+    assert not turn_requests(app) and not app.bot.of("react")  # skipped outright, not even a reaction
+
+
+async def test_the_group_note_line_reaches_the_prompt(setup_dispatch):
+    app, _ = await chatty_group(setup_dispatch, FakeJev("reply", confidence=0.9), "yeah")
+    await deliver(app, 200)
+    assert "this room: " in json.dumps(turn_requests(app)[0])
+
+
+async def test_over_his_share_a_confident_ignore_stays_silent(setup_dispatch):
+    app, _ = await chatty_group(setup_dispatch, FakeJev("ignore", confidence=0.95), "should not be sent")
+    await deliver(app, 200)
+    assert not turn_requests(app) and not app.bot.of("react")
+
+
+async def test_over_his_share_a_mention_earlier_in_the_burst_still_counts(setup_dispatch):
+    app, dispatch = await chatty_group(setup_dispatch, FakeJev("reply", confidence=0.5), "yeah")
+    await handle_message(app, tg(msg_id=200, text="@dombot can you check the venue"))
+    await handle_message(app, tg(msg_id=201, text="and the time"))
+    await drain_dispatch(dispatch)
+    assert turn_requests(app) and not app.bot.of("react")

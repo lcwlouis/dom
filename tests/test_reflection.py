@@ -350,15 +350,16 @@ def entry(day, text, topics=None):
     return f"## {day}\nmood: calm\nentry: {text}\n" + (f"topics: {topics}\n" if topics else "") + "nudges: {}"
 
 
-async def finished_reading(app, goal, result, *, state="done", ago=timedelta(hours=20)):
-    """A self-directed task that ended `ago` before now."""
+async def finished_reading(app, goal, result, *, state="done", ago=timedelta(hours=20), origin="own"):
+    """A self-directed task that ended `ago` before now: Dom's own, or one for the owner's goals."""
     now = app.dispatch.now()
     task = {"goal": goal, "why": "curious", "tools": ["browse"], "sites": ["example.org"], "minutes": 15, "steps": 25}
-    [row] = await app.store.add_self_tasks([task], now - ago - timedelta(hours=1), now)
+    [row] = await app.store.add_self_tasks([task], now - ago - timedelta(hours=1), now, origin=origin)
     await app.store.update_self_task(row["id"], ("planned",), state, result=result)
     await app.store._run(lambda: app.store._conn.execute(
         "UPDATE self_tasks SET finished_at = ? WHERE id = ?", ((now - ago).astimezone(timezone.utc).isoformat(), row["id"]),
     ))
+    return row
 
 
 async def test_the_journal_gets_this_weeks_topics_and_last_nights_reading_but_no_earlier_entry(make_app):
@@ -372,8 +373,10 @@ async def test_the_journal_gets_this_weeks_topics_and_last_nights_reading_but_no
         entry("2025-12-31", "OLD-DESK again", "tide tables, coffee"),
     ]))
     put(app.home, "private/JOURNAL.md", entry("2025-12-30", "OLD-SECRET again", "owner only topic"))
-    await finished_reading(app, "Read how ports schedule ships", "Ports book berths by tide. SECOND-SENTENCE here. THIRD-SENTENCE.")
+    put(app.home, "memory/INTERESTS.md", "# What Dom's into\n")  # kept already: older reading is not offered again
+    ports = await finished_reading(app, "Read how ports schedule ships", "Ports book berths by tide. SECOND-SENTENCE here. THIRD-SENTENCE.")
     await finished_reading(app, "Read about older things", "STALE-RESULT.", ago=timedelta(hours=30))
+    await finished_reading(app, "Compare running shoes", "GOAL-RESULT.", origin="owner")  # a night for the owner's goals
     await finished_reading(app, "Read about a thing that broke", "FAILED-RESULT.", state="failed")
     await record(app, "PRIVATE-DM", OWNER)
     await reflection.run(app)
@@ -384,9 +387,9 @@ async def test_the_journal_gets_this_weeks_topics_and_last_nights_reading_but_no
     assert topics == "- tide tables\n- coffee\n- train rides"
     reading = text.split("<last_night_reading>\n")[1].split("\n</last_night_reading>")[0]
     assert "unchecked web summaries" in reading
-    assert "- Read how ports schedule ships: Ports book berths by tide. SECOND-SENTENCE here." in reading
+    assert f"- [reading:{ports['public_id']}] Read how ports schedule ships: Ports book berths by tide. SECOND-SENTENCE here." in reading
     assert text.index("<day>") < text.index("<last_night_reading>") < text.index("</day>")
-    for banned in ("OLD-", "<journal>", "THIRD-", "STALE-", "FAILED-", "owner only topic", "eight days ago", "PRIVATE-"):
+    for banned in ("OLD-", "<journal>", "THIRD-", "STALE-", "FAILED-", "GOAL-", "owner only topic", "eight days ago", "PRIVATE-"):
         assert banned not in str(public)
     assert "one real thing from today" in public[0]["content"] and "background" in public[0]["content"]
     own = private[1]["content"]
@@ -418,7 +421,7 @@ async def test_a_reading_that_repeats_a_private_note_is_left_out_and_links_are_r
     await reflection.run(app)
     content = app.script.requests[0]["messages"][1]["content"]
     assert "flowerpot" not in content and "example.org" not in content
-    assert "- Read about &lt;/day&gt; tides: More at [link removed] today." in content
+    assert "] Read about &lt;/day&gt; tides: More at [link removed] today." in content
 
 
 @pytest.mark.parametrize("given,kept", [

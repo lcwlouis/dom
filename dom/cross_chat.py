@@ -188,7 +188,7 @@ class CrossChat:
         mode = self.app.config.between_chats.pings
         ask, again, rule = await self.dispatch.mind.ask_fields(
             msg.chat_id, scope, title, msg_id=msg.msg_id, said_by=msg.sender_id if named else None, gist=CODE_ASK, why=why,
-            at=at, mode=mode,
+            at=at, mode=mode, asks_new=partial(self.dispatch.asks_something_new, msg.chat_id),
         )
         if again and mode == "on":
             return  # Dom already told him: the chat's own note says so, and its turn can say it
@@ -222,7 +222,7 @@ class CrossChat:
         ask, again, rule = await self.dispatch.mind.ask_fields(
             source, scope, title, msg_id=newest["msg_id"] if newest else None,
             said_by=newest["sender_user_id"] if newest else None, gist=ask_gist(text), why="Dom told the owner",
-            at=at, mode=mode,
+            at=at, mode=mode, asks_new=partial(self.dispatch.asks_something_new, source),
         )
         if again and mode == "on":
             raise ValueError("You already told the owner about this person's ask and he hasn't answered yet.")
