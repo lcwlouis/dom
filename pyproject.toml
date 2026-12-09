@@ -29,6 +29,7 @@ dev = [
     "anthropic>=2.18.0",
     "pytest",
     "pytest-asyncio",
+    "pytest-xdist>=3.8.0",
 ]
 
 [build-system]
@@ -64,6 +65,12 @@ dom = [
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+# Parallel by default (pytest-xdist): one worker per core, each test file on one worker, so a file's module state and
+# fixtures stay together. `-n0` runs in this process, for a debugger or a single test.
+addopts = "-n auto --dist loadfile"
+# A test still running after five minutes is hung: print every thread's stack (it keeps running), so a hang in a
+# worker says where it is instead of a run that stops at 98%.
+faulthandler_timeout = 300
 markers = [
     "real_gateway: run the desktop's start-time API gateway check against the test's fake API",
     "real_browser_guard: run the desktop's start-time browser loopback check against the test's fake API",

@@ -272,9 +272,10 @@ async def test_a_full_turn_records_model_and_typing_time(make_app):
     await app.dispatch.tick()
     await drain_dispatch(app.dispatch)
     [row] = await app.store.recent_turns()
-    assert [item.rpartition("@")[0] for item in json.loads(row["trace"]) if "@" in item] == [
-        "model", "typing", "send",
-    ]
+    # queue_wait is recorded for any wait of a millisecond or more to compose, which a loaded machine (a parallel run)
+    # can take with no other chat ahead; this test is about the turn's own timings.
+    assert [what for item in json.loads(row["trace"]) if "@" in item
+            if (what := item.rpartition("@")[0]) != "queue_wait"] == ["model", "typing", "send"]
 
 
 async def test_model_attempts_store_provider_usage_and_split_fingerprints(make_app):

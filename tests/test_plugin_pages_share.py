@@ -101,6 +101,12 @@ async def test_a_member_opens_a_shared_page_and_calls_in_the_chats_scope(make_ap
         assert ran[-1][0] == "secret"  # a group-only tool: the share's chat is a group
 
 
+def wrong_last_digit(data: str) -> str:
+    """The init data with its hash's last hex digit changed: always a wrong hash, unlike a fixed "00" ending, which a
+    real hash has 1 time in 256."""
+    return data[:-1] + ("1" if data.endswith("0") else "0")
+
+
 @pytest.mark.parametrize("case", ["bad hash", "other token", "stale", "future", "no share", "unknown share",
                                   "stranger", "no chat_instance", "dm chat type", "duplicate key", "too big"])
 async def test_a_bad_open_is_a_bare_403(make_app, monkeypatch, case):
@@ -110,7 +116,7 @@ async def test_a_bad_open_is_a_bare_403(make_app, monkeypatch, case):
     state, _ = state_for(app)
     share = await shared(app, state)
     data = {
-        "bad hash": init_data(share, FRIEND)[:-2] + "00",
+        "bad hash": wrong_last_digit(init_data(share, FRIEND)),
         "other token": init_data(share, FRIEND, token="654321:other"),
         "stale": init_data(share, FRIEND, auth_date=NOW - plugin_pages.INIT_DATA_SECONDS - 1),
         "future": init_data(share, FRIEND, auth_date=NOW + 120),

@@ -16,6 +16,11 @@ uv run python scripts/check_docs_links.py
 PYTHONPATH=. uv run python scripts/check_public.py
 ```
 
+The suite runs in parallel, one worker per core, with each test file kept on one worker (`pyproject.toml`). Add
+`-n0` to run in a single process, for a debugger, `breakpoint()` or one test. A new test must pass in parallel:
+give anything it starts or binds its own name, port or folder (`tmp_path`, a free port), and stop only what it
+started itself, never by a name another test or worktree could share.
+
 `main` does not carry the built dashboard; release tags do. Build it once per checkout (and again after changing
 `web/`) with the Node version in `web/.nvmrc`, or `/app` shows only "Dashboard not built" and the tests that read
 the build are skipped. A worktree that runs a test bot needs the same line before it starts.

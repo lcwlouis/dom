@@ -182,7 +182,6 @@ async def test_a_build_night_row_keeps_its_spec_and_its_build_lives_on_the_self_
 # ---- planning -------------------------------------------------------------------------------------------------------------
 
 import asyncio  # noqa: E402
-import subprocess  # noqa: E402
 from datetime import timedelta  # noqa: E402
 
 from dom import selfwork  # noqa: E402
@@ -318,7 +317,7 @@ async def run_night(make_app, name, *, decide="once", setup=None, new=None):
         await app.desktop_permissions.decide(pending["id"], decide, via="dashboard")
         await asyncio.wait_for(asyncio.shield(app.self_work._job), 120)
     finally:
-        await asyncio.to_thread(subprocess.run, ["pkill", "-f", f"http.server {port}"], capture_output=True)
+        app.box.check_runner.close()  # only this night's own processes: other tests may serve on other ports
     night = await app.store.get_self_task(row["id"])
     build = await app.store.get_desktop_task(OWNER, night["build_task_id"]) if night["build_task_id"] else None
     return night, build, build and projects.receipt_of(build), app, pending
