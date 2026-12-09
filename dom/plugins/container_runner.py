@@ -355,7 +355,7 @@ class ContainerRunner(PluginRunner):
         """Why plugins wait for the image. Called under _PROBE_LOCK, so it never pulls itself: on a Bubblewrap host it
         names the owner's command, and elsewhere it starts one background pull, whose end forgets this answer."""
         if not self.pull:
-            return f"plugin image not present: run `docker pull {IMAGE}`"
+            return f"plugin image not present: run docker pull {IMAGE}"
         if _PULLING.acquire(blocking=False):
             threading.Thread(target=self._fetch, name="dom-plugin-image-pull", daemon=True).start()
         return "fetching the plugin image; plugins work once it is here"
@@ -590,7 +590,7 @@ class ContainerRunner(PluginRunner):
             _PROBES.pop(self._probe_key(), None)
             if not self.pull:
                 raise PluginsUnavailable(
-                    f"Network plugins are unavailable: plugin image not present: run `docker pull {IMAGE}`.")
+                    f"Network plugins are unavailable: plugin image not present: run docker pull {IMAGE}.")
             raise PluginsUnavailable("The plugin image is missing; Dom fetches it again on the next call.")
 
     def remove(self, name: str) -> None:

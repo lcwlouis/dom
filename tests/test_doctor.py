@@ -262,7 +262,7 @@ def test_doctor_and_the_setup_status_never_pull_the_plugin_image_on_a_bubblewrap
         main(["doctor", str(home)])
         out = capsys.readouterr().out
         assert "ok plugin runner: Bubblewrap for offline plugins" in out
-        assert f"warn network plugins: Off: plugin image not present: run `{command}`." in out
+        assert f"warn network plugins: Off: plugin image not present: run {command}." in out
         plugin_runner._PROBES.clear()
         checks = doctor.collect(home, modules={"plugins"})  # what the setup status (dom.onboarding.status) runs
         network, = [check for check in checks if check.name == "network plugins"]

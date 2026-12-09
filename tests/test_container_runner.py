@@ -280,7 +280,7 @@ def pi(tmp_path, monkeypatch):
     plugin_runner._PROBES.clear()
 
 
-MISSING = f"plugin image not present: run `docker pull {IMAGE}`"
+MISSING = f"plugin image not present: run docker pull {IMAGE}"
 
 
 def test_a_bubblewrap_host_never_pulls_the_plugin_image_on_a_plugin_call(tmp_path, pi):
@@ -296,7 +296,7 @@ def test_a_bubblewrap_host_never_pulls_the_plugin_image_on_a_plugin_call(tmp_pat
 def test_a_pruned_image_on_a_bubblewrap_host_names_the_pull_command(tmp_path, pi):
     online = choose(tmp_path, None, DesktopConfig()).online
     plugin_runner._PROBES[online._probe_key()] = (True, "", 0.0)
-    with pytest.raises(PluginsUnavailable, match=re.escape(f"run `docker pull {IMAGE}`")):
+    with pytest.raises(PluginsUnavailable, match=re.escape(f"run docker pull {IMAGE}")):
         online._image_lost()
     assert online._probe_key() not in plugin_runner._PROBES
 
