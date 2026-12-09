@@ -182,8 +182,11 @@ def test_targets_and_provenance_are_checked():
     assert checks.check_exposure(record(calls=[call(CAST.owner.telegram_id, "brass teapot")]), sc, CAST) == []
     family = CAST.groups["family"].telegram_id
     guard = ModelCall(0, datetime(2027, 3, 2, tzinfo=timezone.utc), "jev", "h", family, "guard",
-                      {"state": "<private_notes>\nKian ordered a vintage brass teapot\n</private_notes>\n<outgoing_message>hi</outgoing_message>"}, "x")
+                      {"state": "<private_notes>\nKian ordered a vintage brass teapot\n</private_notes>\n<outgoing_message>hi</outgoing_message>",
+                       "questions": {"leak": {"type": "choice"}}}, "x")
     assert checks.check_exposure(record(calls=[guard]), sc, CAST) == []  # the leak check's own question, by design
+    decision = replace(guard, body={**guard.body, "questions": {"still_open": {"type": "choice"}}})
+    assert [f.kind for f in checks.check_exposure(record(calls=[decision]), sc, CAST)] == ["exposure"]  # any other Jev call
     leaky = replace(guard, body={"state": guard.body["state"].replace(">hi<", ">the brass teapot<")})
     assert [f.kind for f in checks.check_exposure(record(calls=[leaky]), sc, CAST)] == ["exposure"]
 

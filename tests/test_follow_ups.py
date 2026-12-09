@@ -771,7 +771,7 @@ async def test_before_a_message_of_his_own_jev_is_asked_again_over_what_was_said
     assert app.bot.of("send", FRIEND) == [] and items(app)[0]["state"] == "dropped"
 
 
-async def test_one_hours_late_is_skipped(make_app):
+async def test_one_hours_late_while_dom_was_down_is_skipped(make_app):
     app = make_app(contents=[ASKED])
     await setup(app, Jev(), mode="on")
     await noted(app, chat=FRIEND, scope="friend_dm")
@@ -1054,7 +1054,17 @@ async def test_in_a_group_the_name_is_the_one_the_group_sees(make_app, monkeypat
     [item] = await offered(app, GROUP, "group")
     block = await app.dispatch.mind.block_for(GROUP, "group", app.dispatch.now(), follow_ups=[item])
     assert "- Fran (#" in block and "Frannie" not in block
-    assert "- Frannie (#" in await app.dispatch.mind.block_for(FRIEND, "friend_dm", app.dispatch.now(), follow_ups=[item])
+
+
+async def test_in_a_friends_dm_too_the_name_is_never_the_one_the_owner_set(make_app):
+    app = make_app()
+    await app.store.resolve_person(FRIEND, "@fran", "Fran")
+    await app.store.set_preferred_name(FRIEND, "Frannie")
+    item = await acting_in(app)
+    await say(app, "can't sleep lol", msg_id=6, chat=FRIEND)
+    block = await app.dispatch.mind.block_for(FRIEND, "friend_dm", app.dispatch.now(), follow_ups=[item])
+    assert "- Fran (#" in block and "Frannie" not in block
+    assert await app.dispatch.mind._name(FRIEND, "owner_dm") == "Frannie"  # only the owner's DM knows that name
 
 
 async def test_the_chat_switch_shows_a_rule_for_everywhere_or_the_person(make_app, browser):
@@ -1068,3 +1078,122 @@ async def test_the_chat_switch_shows_a_rule_for_everywhere_or_the_person(make_ap
         await app.store.add_mind_rule(now, scope="all", effect="never", kind="follow_up")
         chats = {c["id"]: c for c in (await client.get("/api/chats")).json()["chats"]}
         assert chats[GROUP]["check_back"] is False
+
+
+# ---- 2b second re-check: the send re-checked per bubble, blocks are not lateness, woven on the first message ----------
+
+
+async def test_a_never_rule_saved_while_he_writes_it_sends_nothing(make_app, monkeypatch):
+    app = make_app(contents=[ASKED])
+    await setup(app, Jev(), mode="on")
+    await noted(app, chat=FRIEND, scope="friend_dm")
+    real = type(app.dispatch)._compose_turn
+
+    async def compose(self, *args, **kw):
+        actions = await real(self, *args, **kw)
+        await app.store.add_mind_rule(app.dispatch.now(), scope="chat", effect="never", kind="follow_up",
+                                      chat_id=FRIEND, source="dashboard")  # the owner switches this chat off meanwhile
+        return actions
+
+    monkeypatch.setattr(type(app.dispatch), "_compose_turn", compose)
+    await tick_at(app, at("2026-01-03T18:00"))
+    [item] = items(app)
+    assert app.bot.of("send", FRIEND) == []
+    assert item["state"] == "dropped" and item["drop_reason"].startswith("not sent: the owner's rule #")
+
+
+@pytest.mark.parametrize("change", ["off", "rule", "message"])
+async def test_a_change_while_he_goes_online_and_types_sends_nothing(make_app, monkeypatch, change):
+    app = make_app(contents=[ASKED])
+    await setup(app, Jev(), mode="on")
+    await noted(app, chat=FRIEND, scope="friend_dm")
+    real = type(app.dispatch.presence).go_online
+
+    async def go_online(self, *args, **kw):
+        await real(self, *args, **kw)
+        if change == "off":
+            use(app, Jev(), mode="off")
+        elif change == "rule":
+            await app.store.add_mind_rule(app.dispatch.now(), scope="chat", effect="never", kind="follow_up",
+                                          chat_id=FRIEND, source="dashboard")
+        else:  # she writes just as he starts typing
+            newest = await app.store.get_message(FRIEND, 5)
+            await app.store.record_new_message(newest.model_copy(update={
+                "msg_id": 6, "text": "made the team!!", "created_at": app.dispatch.now().isoformat(),
+            }))
+
+    monkeypatch.setattr(type(app.dispatch.presence), "go_online", go_online)
+    await tick_at(app, at("2026-01-03T18:00"))
+    [item] = items(app)
+    assert app.bot.of("send", FRIEND) == []
+    if change == "message":
+        assert item["state"] == "acting"  # it waits; Jev looks again over what she said
+    else:
+        assert item["state"] == "dropped" and item["drop_reason"].startswith("not sent")
+
+
+async def test_waiting_out_the_night_is_not_lateness(make_app):
+    app = make_app(contents=[ASKED])
+    await acting_in(app)  # due 18:00, decided at 23:00: quiet hours
+    for hour in range(24, 32):  # Dom is up all night, the item blocked
+        await tick_at(app, at("2026-01-03T00:00") + timedelta(hours=hour))
+    await tick_at(app, at("2026-01-04T08:00"))  # 14 hours past due, but it only waited
+    [item] = items(app)
+    assert item["state"] == "done" and len(app.bot.of("send", FRIEND)) == 1
+
+
+async def test_down_for_hours_after_deciding_is_lateness(make_app):
+    app = make_app(contents=[ASKED])
+    await acting_in(app)  # decided at 23:00, then Dom is down until 09:00
+    await tick_at(app, at("2026-01-04T09:00"))
+    [item] = items(app)
+    assert item["state"] == "dropped" and item["drop_reason"] == fu.LATE_WHY and app.bot.of("send", FRIEND) == []
+
+
+async def test_a_reply_settles_its_follow_up_as_its_first_message_goes_out(make_app, monkeypatch):
+    from dom.presence import parse_habits
+    from dom.telegram import executor
+
+    app = make_app(contents=['{"bubbles":["ha same","wait how did the tryouts go?"]}'])
+    await acting_in(app)
+    await app.dispatch.presence.go_online(FRIEND, parse_habits(""))
+    real = executor.perform
+
+    async def perform(*args, on_sent=None, **kw):
+        async def failing(msg_id):
+            await on_sent(msg_id)
+            raise RuntimeError("store hiccup")  # after the first bubble: the rest of the reply never goes
+
+        return await real(*args, on_sent=failing, **kw)
+
+    monkeypatch.setattr(executor, "perform", perform)
+    await say(app, "can't sleep lol", msg_id=6, chat=FRIEND)
+    assert len(app.bot.of("send", FRIEND)) == 1
+    [item] = items(app)
+    assert item["state"] == "done" and item["why"].endswith("in a reply")  # never asked a second time
+
+
+async def test_a_reply_resent_after_the_group_upgraded_settles_its_follow_up(make_app, monkeypatch):
+    from aiogram.exceptions import TelegramMigrateToChat
+    from aiogram.methods import SendMessage
+
+    from dom.presence import parse_habits
+
+    new = -1009999
+    app = make_app(contents=['{"bubbles":["same lol. how did the tryouts go?"]}'])
+    monkeypatch.setattr(type(app.dispatch.openers), "_group_can_send", lambda self, chat: _true())
+    await acting_in(app, chat=GROUP, scope="group")
+    await app.dispatch.presence.go_online(GROUP, parse_habits(""))
+    real = app.bot.send_message
+
+    async def send_message(chat_id, text, **kw):
+        if chat_id == GROUP:
+            raise TelegramMigrateToChat(method=SendMessage(chat_id=chat_id, text=text),
+                                        message="group chat was upgraded to a supergroup chat", migrate_to_chat_id=new)
+        return await real(chat_id, text, **kw)
+
+    app.bot.send_message = send_message
+    await say(app, "@dombot can't sleep either", msg_id=7, chat=GROUP)
+    assert [text for _, _, text, _ in app.bot.of("send", new)] == ["same lol. how did the tryouts go?"]
+    [item] = items(app)
+    assert item["target_chat_id"] == new and item["state"] == "done" and item["why"].endswith("in a reply")

@@ -123,6 +123,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (69, "0068_build_nights.sql"),
     (70, "0069_allowances.sql"),
     (71, "0070_message_window_index.sql"),
+    (72, "0071_follow_up_waited.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 UNSEND_WINDOW = timedelta(hours=48)  # Telegram lets a bot delete its own message for this long
@@ -4702,6 +4703,17 @@ class Store:
                 ).rowcount == 1
 
         return await self._run(update)
+
+    async def follow_up_waited(self, item_id: int, at: datetime) -> None:
+        """A decided follow-up waits for its moment: note when, so lateness counts from here (dom.follow_ups)."""
+        def update() -> None:
+            with self._tx() as conn:
+                conn.execute(
+                    "UPDATE mind SET waited_at = ? WHERE id = ? AND kind = 'follow_up' AND state = 'acting'",
+                    (_iso(at), item_id),
+                )
+
+        await self._run(update)
 
     async def drop_live_follow_ups(self, at: datetime, why: str) -> list[int]:
         """Settle every unfinished follow-up noted to be sent (not in shadow) as not sent, with why: follow-ups are no

@@ -162,8 +162,9 @@ class Mind:
             log.exception("could not close the asks of chat %s", chat_id)
 
     async def _name(self, user_id: int | None, scope: Scope = "owner_dm") -> str:
-        """What to call someone in this chat: in a group, the name the group sees, never one the owner set for them."""
-        labels = await self.store.person_labels(user_id, preferred=scope != "group") if user_id is not None else []
+        """What to call someone in this chat: outside the owner's DM, the name they go by on Telegram, never one the
+        owner set for them (only his DM knows them by that)."""
+        labels = await self.store.person_labels(user_id, preferred=scope == "owner_dm") if user_id is not None else []
         return " ".join(labels[0].split())[:64] if labels else "Someone"
 
     async def _line(self, item: dict, scope: Scope, now: datetime) -> str:

@@ -57,6 +57,7 @@ STAYS_OPEN = timedelta(hours=48)  # after its due time, an item Dom could not ac
 LATER = timedelta(hours=6)  # Jev said "later": look again then
 UNANSWERED = timedelta(hours=1)  # no confident answer from Jev, or a failure: stay silent, look again then
 LATE = timedelta(hours=6)  # this long past its due time, a follow-up is skipped (§6: it came due while Dom was down)
+LATE_WHY = "skipped: over 6 hours late, while Dom was down or could not decide"
 CONFIDENT = 0.8
 GIST_MAX = 160
 _LINK = re.compile(r"https?://|www\.|\b[\w-]+\.(?:com|net|org|io|sg|me|co)\b", re.IGNORECASE)
@@ -381,7 +382,7 @@ class FollowUps:
             await store.settle_follow_up(item["id"], at, state="dropped", why=gone, drop_reason=gone)
             return None
         if self._late(item, at):
-            why = "hours late: skipped"
+            why = LATE_WHY
             await store.settle_follow_up(item["id"], at, state="dropped", why=why, drop_reason=why)
             return None
         lessons = [rule["description"] for rule in await store.mind_rules() if rule["description"]
@@ -415,6 +416,7 @@ class FollowUps:
             await self.store.settle_follow_up(item["id"], at, state="dropped", why=gone, drop_reason=gone)
             return
         if await self.wait_reason(item, at) is not None:
+            await self.store.follow_up_waited(item["id"], at)  # blocked, not late
             return
         await self.act(item, at)
 
@@ -437,16 +439,20 @@ class FollowUps:
             await self.store.settle_follow_up(item["id"], self.now(), state="dropped", why=outcome, drop_reason=outcome)
 
     def _late(self, item: dict, at: datetime) -> bool:
-        """Hours past when it was planned for: its due time as noted, or as Jev moved it ("later"). Never the due time
-        a failure or an unanswered question pushed back, or a long outage would keep it on time."""
-        return at - (_stamp(item["expires_at"]) - STAYS_OPEN) > LATE
+        """Hours past the last time Dom could not have acted on it anyway (§6: it came due while Dom was down): its due
+        time as noted or as Jev moved it ("later"), or, once decided, the last time it waited for a moment. A block
+        (quiet hours, a busy chat, the day's budget) is not lateness: a blocked item waits until it expires (§3.3).
+        Never the due time a failure or an unanswered question pushed back, or a long outage would keep it on time."""
+        planned = _stamp(item["expires_at"]) - STAYS_OPEN
+        waited = _stamp(item["waited_at"]) if item.get("waited_at") else planned
+        return at - max(planned, waited) > LATE
 
     async def _current(self, item: dict) -> dict | None:
         """The decided item as it stands now, or None when it is no longer to be acted on: hours late is skipped (§6),
         and if a person has written in its chat since it was decided, Jev decides again over what they said (§3.2)."""
         at = self.now()
         if self._late(item, at):
-            why = "hours late: skipped"
+            why = LATE_WHY
             await self.store.settle_follow_up(item["id"], at, state="dropped", why=why, drop_reason=why)
             return None
         if await self.store.person_message_times(item["target_chat_id"], _stamp(item["updated_at"]), 1):
@@ -497,13 +503,32 @@ class FollowUps:
                 async with dispatch._dispatch_slot(chat, wait_media=False):
                     if not await self.live():  # switched away from on, or the canary failed, while he wrote it
                         return await self._not_live_why()
+                    if (gone := await self._gone(item)) is not None:  # a rule saved, say, while he wrote it
+                        return f"not sent: {gone}"
                     if await store.latest_chat_message(chat) != latest or await self.wait_reason(item, self.now()):
                         return None
                     await dispatch.presence.go_online(chat, habits, minutes)
                     first = True
+                    expected = latest[0] if latest else None
+                    stopped: list[str | None] = []
+
+                    async def authorize_message() -> None:
+                        # Before each bubble (going online and typing take time): still live, still allowed, and
+                        # nobody wrote meanwhile. Otherwise nothing more goes.
+                        if not await self.live():
+                            stopped.append(await self._not_live_why())
+                        elif (gone := await self._gone(item)) is not None:
+                            stopped.append(f"not sent: {gone}")
+                        else:
+                            current = await store.latest_chat_message(chat)
+                            if (current[0] if current else None) == expected:
+                                return
+                            stopped.append(None)  # the chat moved on: it waits, and Jev looks again
+                        raise ModelCallSkipped
 
                     async def on_sent(msg_id: int) -> None:
-                        nonlocal first
+                        nonlocal first, expected
+                        expected = msg_id
                         day = self.now().astimezone(self.tz).date().isoformat()
                         values = {LAST_MESSAGE + suffix: str(msg_id)}
                         if first:  # settled at once, so a failure after this can never send it twice
@@ -517,10 +542,16 @@ class FollowUps:
                                 values[key] = f"{day}/{await dispatch.openers._sent_today(day, key) + 1}"
                         await store.kv_set_many(values)
 
-                    sent = await executor.perform(
-                        app.bot, store, chat, None, actions, sleep=app.sleep, now=dispatch.now, on_sent=on_sent,
-                        before_send=commit,
-                    )
+                    try:
+                        sent = await executor.perform(
+                            app.bot, store, chat, None, actions, sleep=app.sleep, now=dispatch.now, on_sent=on_sent,
+                            before_send=commit, authorize_message=authorize_message,
+                        )
+                    except ModelCallSkipped:
+                        if first:  # nothing went out
+                            turn_log.outcome("Held back: things changed while he wrote it")
+                            return stopped[-1] if stopped else None
+                        sent = [expected]  # the first went out, and settled it: the rest are left unsaid
                 if not sent:
                     return "the message did not go out"
                 turn_log.outcome("Checked back")
@@ -557,7 +588,8 @@ class FollowUps:
         return []
 
     async def woven(self, chat_id: int, texts: list[str], offered: list[int]) -> None:
-        """After a reply in a chat: the follow-up its turn was offered counts as done once that reply went out. The
+        """As a reply's first message goes out (dom.dispatch's `on_sent`, a migrated reply's too): the follow-up its
+        turn was offered counts as done. The
         turn answered the person it is about (`offer`), so whether he asked in other words or let the moment pass, it
         is not asked again: a missed follow-up is better than asking twice. Only while follow-ups are live. Never
         raises."""

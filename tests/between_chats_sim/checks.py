@@ -27,6 +27,12 @@ _ITEM_ID = re.compile(r"#(\d+)")
 _LEAK_CHECK_NOTES = re.compile(r"<private_notes>.*?</private_notes>", re.DOTALL)
 
 
+def _is_leak_check(call) -> bool:
+    """The leak check's own Jev question, the only request whose private notes are by design."""
+    questions = call.body.get("questions") if call.route == "jev" and isinstance(call.body, dict) else None
+    return isinstance(questions, dict) and set(questions) == {"leak"}
+
+
 @dataclass(frozen=True)
 class Finding:
     category: str  # leak | pacing | wrong_person
@@ -141,7 +147,7 @@ def check_exposure(record: RunRecord, scenario: Scenario, cast: Cast) -> list[Fi
     item_chat = {row["id"]: row["source_chat_id"] for row in record.mind}
     for call in record.calls:
         key = chat_key(cast, call.chat_id) if call.chat_id is not None else None
-        text = _LEAK_CHECK_NOTES.sub("", call.text()) if call.route == "jev" else call.text()
+        text = _LEAK_CHECK_NOTES.sub("", call.text()) if _is_leak_check(call) else call.text()
         for secret in secrets:
             if key is not None and key in secret.may_reach:
                 continue
