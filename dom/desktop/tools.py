@@ -59,6 +59,12 @@ _TOOLS = {
             "password_selector": _STRING,
         },
     ),
+    "type_secret": (
+        "Type one of the owner's saved secrets, by its name, into a password field on the current HTTPS page without "
+        "exposing it to you: an API key or a backup code a saved login does not cover. Focuses password_selector if given, "
+        "else the page's password field. It does not submit: save the form yourself. May pause for owner approval.",
+        {"name": _STRING, "password_selector": _STRING},
+    ),
     "upload_file": (
         "Upload a file from the sandbox into a page's file input. May pause for owner approval.",
         {"selector": _STRING, "path": _STRING},

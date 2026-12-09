@@ -17,7 +17,7 @@ from dom import allowances
 from dom.desktop.permissions import (
     ACTION_META,
     ACTIONS,
-    ASK_EVERY_TIME,
+    NO_ALLOW_POLICY,
     POLICIES,
     SITE_SCOPED_ACTIONS,
     ApprovalDecision,
@@ -140,7 +140,7 @@ async def _access_view(app, *, action: str = "", status: str = "") -> dict:
                 "label": ACTION_META[act]["label"],
                 "description": ACTION_META[act]["description"],
                 "site_scoped": act in SITE_SCOPED_ACTIONS,
-                "asks_every_time": act in ASK_EVERY_TIME,
+                "asks_every_time": act in NO_ALLOW_POLICY,
                 "policy": policies[act],
                 "site_allow_count": allow_counts[act],
             }

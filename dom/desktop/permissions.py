@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from dom import allowances
 from dom.desktop import tools as desktop_tools
 from dom.desktop.sandbox import DEFAULT
 from dom.notice import REVIEW_LABEL, link_button, send_notice
@@ -29,7 +30,7 @@ log = logging.getLogger(__name__)
 DesktopAction = Literal[
     "visit_site", "fill_login", "download", "upload", "background_work",
     "calendar_create", "calendar_add", "calendar_move", "calendar_delete", "gmail_draft", "booking_confirm", "guest_desktop",
-    "doc_create", "doc_append", "sheet_create", "sheet_append", "sheet_update", "build_night",
+    "doc_create", "doc_append", "sheet_create", "sheet_append", "sheet_update", "build_night", "type_secret",
 ]
 PermissionPolicy = Literal["ask", "allow", "never"]
 ApprovalDecision = Literal["once", "always", "session", "reject"]
@@ -37,7 +38,7 @@ ApprovalDecision = Literal["once", "always", "session", "reject"]
 ACTIONS: tuple[DesktopAction, ...] = (
     "visit_site", "fill_login", "download", "upload", "background_work",
     "calendar_create", "calendar_add", "calendar_move", "calendar_delete", "gmail_draft", "booking_confirm", "guest_desktop",
-    "doc_create", "doc_append", "sheet_create", "sheet_append", "sheet_update", "build_night",
+    "doc_create", "doc_append", "sheet_create", "sheet_append", "sheet_update", "build_night", "type_secret",
 )
 POLICIES: tuple[PermissionPolicy, ...] = ("ask", "allow", "never")
 SITE_SCOPED_ACTIONS: frozenset[str] = frozenset(("visit_site", "fill_login", "download", "upload"))
@@ -55,6 +56,11 @@ ASK_EVERY_TIME: frozenset[str] = frozenset(("calendar_create", "guest_desktop", 
 # still set the policy to Allow on the dashboard, which is the one way to book without a card.
 NO_ALLOW_ALWAYS: frozenset[str] = frozenset(("booking_confirm",))
 GLOBAL_ACTIONS: frozenset[str] = frozenset(("background_work", *(GOOGLE_ACTIONS - ASK_EVERY_TIME)))
+# Actions whose lasting yes is an allowance (dom/allowances.py) rather than a policy: Allow always on the card makes
+# the allowance the card names, and the action itself can only be Ask or Never. Typing a saved secret (stage 5 §4.5)
+# is allowed for one secret on one site, never for every secret or every site.
+ALLOWANCE_ACTIONS: dict[str, str] = {"type_secret": "site_secret"}
+NO_ALLOW_POLICY: frozenset[str] = ASK_EVERY_TIME | frozenset(ALLOWANCE_ACTIONS)
 APPROVAL_TIMEOUT = 900.0
 CARD_LINES = 8  # lines on a Google approval card; the card never cuts a material detail, it goes dashboard-only instead
 CARD_LINE_LIMIT = 200
@@ -80,6 +86,7 @@ DEFAULT_POLICIES: dict[DesktopAction, PermissionPolicy] = {
     "booking_confirm": "ask",
     "guest_desktop": "ask",
     "build_night": "ask",
+    "type_secret": "ask",
 }
 
 ACTION_META: dict[DesktopAction, dict[str, str]] = {
@@ -159,6 +166,12 @@ ACTION_META: dict[DesktopAction, dict[str, str]] = {
         "description": "A night Dom spends building one of his own small projects instead of reading. Each one is asked: the card "
         "shows the project, its checks and the commands they run. It runs cut off from the internet and ends with a receipt "
         "his code checked. Never turns build nights off.",
+    },
+    "type_secret": {
+        "label": "Type a saved secret",
+        "description": "Dom types one of your saved secrets, by name, into a field on an HTTPS page during a desktop task, over "
+        "keystrokes only, and never submits it. Each one is asked, or allowed for that secret on that site from the card. "
+        "Never turns it off.",
     },
 }
 
@@ -254,6 +267,9 @@ class DesktopPermissions:
         self._no_session: set[int] = set()  # guest desktop requests that offer no timed session (an owner-started run)
         # Requests that belong to something a later change can take away (a calendar being removed): request id -> tag.
         self._tags: dict[int, str] = {}
+        # Requests whose Allow always makes an allowance (ALLOWANCE_ACTIONS): request id -> (subject, target). Kept only
+        # while the request waits, so a card answered after a restart can be allowed once but never makes one.
+        self._allowances: dict[int, tuple[str, str]] = {}
 
     def _now(self) -> str:
         return self.app.dispatch.now().astimezone(timezone.utc).isoformat()
@@ -269,14 +285,14 @@ class DesktopPermissions:
             action: stored[action] if stored.get(action) in POLICIES else DEFAULT_POLICIES[action]
             for action in ACTIONS
         }
-        return {action: "ask" if action in ASK_EVERY_TIME and policy == "allow" else policy for action, policy in policies.items()}
+        return {action: "ask" if action in NO_ALLOW_POLICY and policy == "allow" else policy for action, policy in policies.items()}
 
     async def set_policy(self, action: str, policy: str) -> dict[str, str]:
         if action not in ACTIONS:
             raise ValueError("unknown desktop action")
         if policy not in POLICIES:
             raise ValueError("policy must be ask, allow, or never")
-        if action in ASK_EVERY_TIME and policy == "allow":
+        if action in NO_ALLOW_POLICY and policy == "allow":
             raise ValueError("This one is always asked: choose Ask or Never.")
         await self.app.store.set_desktop_action_policy(action, policy, self._now())
         await self.app.store.record_owner_event(f"Set desktop permission '{action}' to {policy}")
@@ -482,6 +498,7 @@ class DesktopPermissions:
     async def open_request(
         self, *, action: DesktopAction, site: str, detail: str, task_id: int | None = None,
         self_task_id: int | None = None, dashboard_only: bool = False, offer_session: bool = True,
+        allowance: tuple[str, str] | None = None,
     ) -> _Request:
         """Register an approval request: its row, its waiter, its dashboard-only flag and, for a guest desktop request,
         whether it offers a timed session. Nothing is sent yet. Callers that act later register first, so a cancel can
@@ -501,6 +518,8 @@ class DesktopPermissions:
             self._dashboard_only.add(request_id)
         if not offer_session:
             self._no_session.add(request_id)
+        if allowance is not None and action in ALLOWANCE_ACTIONS:
+            self._allowances[request_id] = allowance
         return _Request(request_id, token, future)
 
     async def request_approval(
@@ -517,9 +536,12 @@ class DesktopPermissions:
         dashboard_only: bool = False,
         offer_session: bool = True,
         quiet: bool = False,
+        allowance: tuple[str, str] | None = None,
     ) -> str:
         """Send an owner-DM approval card (Reject / Allow once / Allow always) and wait for the decision. A guest desktop
-        card also offers a timed session unless `offer_session` is False. A `quiet` card arrives without a sound.
+        card also offers a timed session unless `offer_session` is False. A `quiet` card arrives without a sound. For an
+        action in ALLOWANCE_ACTIONS, `allowance` is the (subject, target) its Allow always allows; without one the card
+        offers Allow once only.
 
         Returns one of: 'allowed_once', 'allowed_always', 'rejected', 'expired', 'cancelled'.
         """
@@ -532,7 +554,7 @@ class DesktopPermissions:
             return "rejected"
         request = await self.open_request(
             action=action, site=site, detail=detail, task_id=task_id, self_task_id=self_task_id,
-            dashboard_only=dashboard_only, offer_session=offer_session,
+            dashboard_only=dashboard_only, offer_session=offer_session, allowance=allowance,
         )
         return await self.ask(request, action, site, detail, container, lines, timeout_seconds, dashboard_only, quiet)
 
@@ -569,6 +591,7 @@ class DesktopPermissions:
             self._waiters.pop(request_id, None)
             self._dashboard_only.discard(request_id)
             self._no_session.discard(request_id)
+            self._allowances.pop(request_id, None)
 
     async def _expire_or_committed(self, request_id: int) -> str:
         """The wait ran out: expire the request, unless a decision committed first, which then stands and runs."""
@@ -613,6 +636,9 @@ class DesktopPermissions:
                     hours = app.config.desktop.guest.session_hours
                     label = f"Today + {hours:g}h screenshots"
                     buttons.append(InlineKeyboardButton(text=label, callback_data=f"dperm:session:{request_id}:{token}"))
+            elif action in ALLOWANCE_ACTIONS:
+                if request_id in self._allowances:
+                    buttons.append(InlineKeyboardButton(text="Allow always", callback_data=f"dperm:always:{request_id}:{token}"))
             elif action not in NO_ALLOW_ALWAYS and (action in GLOBAL_ACTIONS or normalize_site(site) is not None):
                 buttons.append(InlineKeyboardButton(text="Allow always", callback_data=f"dperm:always:{request_id}:{token}"))
         buttons.append(InlineKeyboardButton(text="Reject", callback_data=f"dperm:reject:{request_id}:{token}"))
@@ -690,7 +716,10 @@ class DesktopPermissions:
                     await self._settle_card(expired.get("card_message_id"), "Expired")
                 return False, "expired"
         canonical = normalize_site(site) if action in SITE_SCOPED_ACTIONS else None
-        downgraded_always = decision == "always" and action in SITE_SCOPED_ACTIONS and canonical is None
+        allowance = self._allowances.get(request_id) if waiter is not None and not waiter[1].done() else None
+        downgraded_always = decision == "always" and (
+            (action in SITE_SCOPED_ACTIONS and canonical is None) or (action in ALLOWANCE_ACTIONS and allowance is None)
+        )
         status = "allowed_once" if downgraded_always else _DECISION_STATUS[decision]
         now = self._now()
         updated = await self.app.store.decide_desktop_permission_request(request_id, status, via, now)
@@ -704,7 +733,9 @@ class DesktopPermissions:
 
         # A Google action saves its Allow always itself, once it has actually run.
         if decision == "always" and not downgraded_always and action not in GOOGLE_ACTIONS:
-            if action in GLOBAL_ACTIONS:
+            if allowance is not None:
+                await self.app.store.pac_tx(allowances.add, ALLOWANCE_ACTIONS[action], *allowance, via="card")
+            elif action in GLOBAL_ACTIONS:
                 await self.app.store.set_desktop_action_policy(action, "allow", now)
             elif action in SITE_SCOPED_ACTIONS and canonical is not None:
                 await self.app.store.set_desktop_site_permission(canonical, action, "allow", now)
