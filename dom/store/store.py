@@ -852,6 +852,10 @@ class Store:
         """The messages.visibility_scope value for rows recorded in this chat."""
         return VISIBILITY_OWNER_PRIVATE if self._is_owner_chat(chat_id) else f"chat:{chat_id}"
 
+    def may_read(self, chat_id: int | str, message: StoredMessage) -> bool:
+        """Whether a turn in `chat_id` may read `message`: the owner's private scopes read only in his DM."""
+        return self._is_owner_chat(chat_id) or message.visibility_scope not in _PRIVATE_SCOPES
+
     async def set_owner(self, owner_id: int) -> None:
         """Make `owner_id` the owner of this running store; their DM is approved from now on."""
         await self._run(self._set_owner, owner_id)

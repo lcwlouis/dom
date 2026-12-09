@@ -17,6 +17,7 @@ them in its command menu and shows the numbered action buttons on command cards.
 | `/wake [chat_id]`, `/sleep [chat_id]` | Changes presence in the owner DM or a specified approved chat. An unqualified `/wake` confirms the wake before catching up. |
 | `/preset` | Changes the persona preset for one chat, or for every chat with the "Everywhere" button, which can also be Auto so Dom picks a daily vibe ([presets](../guides/persona-and-presets.md)). A chat's own preset wins. |
 | `/fresh`, `/fresh undo` | Starts this chat's window from now: earlier messages leave Dom's prompt, but nothing is deleted and search still finds them. Dom is told the chat was started fresh. `/fresh undo` puts the window back as it was. The dashboard can do the same for any chat: Fresh start in the chat's info on Talk, with Undo after it. |
+| `/side [text]` | Sent as a reply, starts a side thread from that message, with what you write after it as its first message. Anyone Dom answers in a chat can use it there. See [Side threads in Telegram](#side-threads-in-telegram). |
 | `/proposals` | Shows pending changes with numbered review buttons. Use `/proposals settled` to list settled proposals and delete them. |
 | `/reminders` | Lists reminders in your configured time zone, with numbered Cancel and Delete buttons. Use `/reminders all` to include finished or cancelled ones. |
 | `/skills` | Lists, retires, restores and deletes skills (`/skills retire <name>`, `/skills restore <name>`, `/skills delete <name>`). |
@@ -37,6 +38,25 @@ them in its command menu and shows the numbered action buttons on command cards.
 In your DM, say what seems off ("why do you keep saying that?", "you've been weird in the climbing group") and Dom
 checks that chat's notes and recent messages, explains where it likely comes from and offers note edits for your
 approval. Needs `memory_self_edit`; see [Talk it through](../concepts/memory.md#talk-it-through).
+
+## Side threads in Telegram
+
+A side thread is a short conversation off one message, with its own history, so it doesn't push the main chat out of
+Dom's window. Reply to a message with `/side` (and, if you like, what you want to say). What happens depends on the
+chat:
+
+- **A DM, or a group without topics:** the side thread is a reply chain. Your `/side` message joins it, Dom's first
+  answer there replies to it, and any later message that replies to a message in the thread joins it too. A message
+  that replies to nothing stays in the main chat. A chain starts from what your `/side` says, so a bare `/side` only
+  gets a hint.
+- **A private chat with topic mode on** (BotFather): Dom opens a topic named after the message and quotes it there.
+  A topic you open yourself is a side thread too. If Telegram refuses the topic, it is a reply chain instead.
+- **A forum group:** Dom says to start a topic, and doesn't open one himself.
+
+Dom still sees the main chat's latest lines while he answers in a side thread, and leaves one line on where it stands
+for the main chat's turns. Nothing from a side thread reaches another chat. In a group or a friend's DM that line
+never quotes the chat, and a message from your private scope never names or opens a thread there. Side threads show
+on the dashboard too ([Side threads](dashboard.md#side-threads)).
 
 ## Menu cards
 

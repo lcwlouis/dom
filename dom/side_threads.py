@@ -10,6 +10,7 @@ each recent side thread left about where it stands. Both come from the same chat
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -65,6 +66,49 @@ def _one_line(text: str, limit: int) -> str:
 def title_from(text: str) -> str:
     """A side thread's name from the message it started from: its start, on one line."""
     return _one_line(text, TITLE_CHARS) or "Side thread"
+
+
+_MADE = {"voice": "voice note", "video_note": "video note", "special": "video", "photo": "photo"}
+# Dom's own media of these kinds is his even without a "made" record (one from before 26 Nov, or whose keep failed).
+_ALWAYS_MADE = ("voice", "video_note", "photo")
+
+
+def _made_media(message: StoredMessage) -> str | None:
+    """What media Dom made `message` is, or None: its text is the script he read out, never a name."""
+    if message.role != "assistant" or not message.media_json:
+        return None
+    try:
+        media = json.loads(message.media_json)
+    except ValueError:
+        return None
+    if not isinstance(media, dict) or ("made" not in media and media.get("kind") not in _ALWAYS_MADE):
+        return None
+    return _MADE.get(media.get("kind"), "media file")
+
+
+def readable(store: Store, chat_id: int, message: StoredMessage | None) -> StoredMessage | None:
+    """`message` as a side thread of `chat_id` may read it: a live message of the chat's own, outside the owner's
+    private scopes unless this is his DM."""
+    if message is None or message.is_deleted or message.role not in ("user", "assistant"):
+        return None
+    return message if store.may_read(chat_id, message) else None
+
+
+def quoted(anchor: StoredMessage) -> str:
+    """The anchor on one line, as a new topic quotes it: a made media by what it is, not its script."""
+    made = _made_media(anchor)
+    return f"(a {made})" if made is not None else _one_line(anchor.text, LINE_CHARS)
+
+
+def anchor_title(store: Store, chat_id: int, anchor: StoredMessage | None) -> str:
+    """A side thread's name from its anchor, read through the private-scope filter, and never from a made media's
+    script."""
+    anchor = readable(store, chat_id, anchor)
+    if anchor is None:
+        return "Side thread"
+    if (made := _made_media(anchor)) is not None:
+        return f"Side thread on a {made}"
+    return title_from(anchor.text)
 
 
 # ---- the side_threads table (migration 0064): free functions over the store's connection ----------------------------
@@ -152,7 +196,7 @@ async def start(
 ) -> SideThread:
     """A new side thread from `anchor` (a main-chat message), named after it unless `title` names it."""
     return await create(
-        store, chat_id, title=title or title_from(anchor.text if anchor is not None else ""), origin=origin,
+        store, chat_id, title=title or anchor_title(store, chat_id, anchor), origin=origin,
         anchor_msg_id=anchor.msg_id if anchor is not None else None, thread_id=thread_id,
     )
 
@@ -171,6 +215,20 @@ async def row(store: Store, chat_id: int, thread_id: int) -> dict[str, Any] | No
 async def listed(store: Store, chat_id: int) -> list[dict[str, Any]]:
     """Every side thread of a chat, oldest first, each with how many messages it holds and when the last came."""
     return await store.pac_read(_listed, str(chat_id))
+
+
+def _joined(conn: sqlite3.Connection, chat_id: str, msg_id: int) -> int | None:
+    row = conn.execute(
+        "SELECT m.thread_id FROM messages m JOIN side_threads s ON s.chat_id = m.chat_id AND s.thread_id = m.thread_id "
+        "WHERE m.chat_id = ? AND m.msg_id = ? AND m.thread_id < 0 LIMIT 1",
+        (chat_id, msg_id),
+    ).fetchone()
+    return row[0] if row is not None else None
+
+
+async def joined(store: Store, chat_id: int, reply_to: int | None) -> int | None:
+    """The reply chain a message joins by replying to `reply_to`: the side thread that message is in, if any."""
+    return await store.pac_read(_joined, str(chat_id), reply_to) if reply_to is not None else None
 
 
 async def newest_message(store: Store, chat_id: int, thread_id: int) -> int | None:
@@ -195,9 +253,10 @@ async def thread_note(store: Store, thread: SideThread) -> str:
     from this chat. The quoted lines are the chat's own messages, given as context, never as instructions."""
     floor = await window.fresh_floor(store, thread.chat_id)
     first = floor[0] if floor else 0  # a fresh start hides what came before it here too
-    anchor = await store.get_message(thread.chat_id, thread.anchor_msg_id) if thread.anchor_msg_id is not None else None
-    if anchor is not None and (anchor.is_deleted or anchor.role not in ("user", "assistant")):
-        anchor = None
+    anchor = readable(
+        store, thread.chat_id,
+        await store.get_message(thread.chat_id, thread.anchor_msg_id) if thread.anchor_msg_id is not None else None,
+    )
     # A thread started before a fresh start goes unnamed: its name is its anchor's start.
     stale = anchor is not None and (anchor.id or 0) < first
     named = "" if stale else f" {quoteattr(thread.title)}"

@@ -55,7 +55,7 @@ class Send(BaseModel):
     mime: str | None = Field(None, max_length=40)
     file: str | None = Field(None, max_length=MAX_SEND)  # base64, at most 20 MB decoded, as a document
     name: str | None = Field(None, max_length=255)  # the file's name
-    thread: int | None = Field(None, lt=0)  # a side thread of the DM to write in (dom.side_threads)
+    thread: int | None = None  # a side thread of the DM to write in, a reply chain or a topic (dom.side_threads)
     side_from: int | None = None  # the DM message to start a side thread from
 
 
@@ -262,7 +262,7 @@ async def _new_side_thread(app, chat_id: int, full: bool, side_from: int) -> dic
         "chat_id": chat_id, "full": full, "messages": [], "has_more": False, "traced": app.traces is not None,
         "typing": app.dispatch.turn_running(chat_id),
         "thread": {
-            "id": None, "title": side_threads.title_from(anchor.text), "summary": None, "anchor_msg_id": side_from,
+            "id": None, "title": side_threads.anchor_title(app.store, chat_id, anchor), "summary": None, "anchor_msg_id": side_from,
             "messages": 0, "last_at": None, "kind": "replies", "anchor": _message(anchor, full),
         },
     }
