@@ -33,7 +33,9 @@ class TurnEffort:
     never changes after it."""
 
     level: Level
-    source: Literal["jev", "default", "fixed"]  # fixed: no provider of the route is set to auto
+    # fixed: no provider of the route is set to auto; unknown_model: none of those set to auto knows its model, so the
+    # turn sends no effort (adaptive effort §2.3)
+    source: Literal["jev", "default", "fixed", "unknown_model"]
     confidence: float | None = None
     floor: Floor | None = None
     logged: bool = False

@@ -76,9 +76,10 @@ from dom import effort
 from dom.adapters import Generic, adapter_for
 from dom.cross_chat import RELAY_SETTING
 from dom.doctor import _probe_hint, is_zdr_refusal
+from dom.effort import TurnEffort
 from dom.embedding import EmbeddingProvider
 from dom.jev import DEFAULT_BASE_URL as DECISIONS_BASE_URL, JevClient, JevUnavailable
-from dom.llm import ChatClient, FallbackClient, MissingProviderKey, ProviderBudgetError, openrouter_host
+from dom.llm import ChatClient, FallbackClient, MissingProviderKey, ProviderBudgetError, openrouter_host, turn_effort
 from dom.provider_budget import budget_line
 from dom.search import PROVIDER_INFO, NoResults, SearchClient, SearchOutcome, search_provider_kind
 from dom.secret_patterns import API_KEY, BEARER_TOKEN, TELEGRAM_BOT_TOKEN
@@ -1686,15 +1687,15 @@ async def _probe(
         _check_keys(config, [provider])
         key = config.secret(provider.api_key_env) if provider.api_key_env else None
         kind = "escalation" if role == "escalation" else "chat"
-        if role == "chat" and provider.reasoning_effort is None:  # sent as the route sends it: at auto (light here)
+        if role == "chat" and provider.reasoning_effort is None:  # sent as a turn on the route sends it: at auto, light
             provider = provider.model_copy(update={"reasoning_effort": AUTO_EFFORT})
         client = ChatClient(provider, key, http, sleep=app.sleep, usage=app.dispatch.usage, kind=kind)
         await model_lists.attach(app.store, client)
         sends = provider.reasoning_effort
-        if sends == AUTO_EFFORT:  # outside a turn auto runs at light
+        if sends == AUTO_EFFORT:  # tested as a turn at light, the level an unjudged turn runs at
             sends = client.adapter.turn_effort("light", client.listed, provider.model)
         async with asyncio.timeout(TEST_TIMEOUT):
-            with model_request(kind, escalation_owner, allowed):
+            with model_request(kind, escalation_owner, allowed), turn_effort(TurnEffort("light", "default")):
                 message = await client.complete(
                     [{"role": "user", "content": "Reply with OK."}], [],
                     once=True, max_tokens=PROBE_TOKENS if sends is None else REASONING_PROBE_TOKENS,

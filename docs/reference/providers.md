@@ -23,18 +23,23 @@ attachment never runs at off, and a group turn never runs above light. The level
 tool rounds, put-backs, the repair round and fallbacks.
 
 Each provider maps the level to its own model's levels: light is the model's lowest level above off, deep is `high`
-(or the model's highest level when `high` isn't above light), and off is `none` (Anthropic: `thinking: {type:
-disabled}`) only when the model can turn thinking off; otherwise off runs at light. OpenRouter's list says which models
-always think (`reasoning.mandatory`), as does a short table for Anthropic (Opus 5.5). A model whose list entry says it
-reasons but names no levels gets low, medium or high and never `none`. A model nothing is known about (an
-OpenAI-compatible server lists model IDs only) is sent no effort, so its server keeps its own default. Pressing **Test**
-on a chat model on your own network measures which levels its server takes, and auto uses them from then on.
+(or the model's highest level when `high` isn't above light), and off turns thinking off only when the model can:
+`none` on a server that lists it, `thinking: {type: disabled}` on Anthropic (`{type: between_tools}` on Claude Sonnet
+5.5). Otherwise off runs at light. OpenRouter's list says which models always think (`reasoning.mandatory`); an entry
+that doesn't say, or doesn't list `none`, never gets `none`. Anthropic's model list says which thinking types each model
+takes, and a short table covers the Claude models that always think (Opus 5.5 and every Fable and Mythos model). A
+model whose list entry says it reasons but names no levels gets low, medium or high and never `none`. A model nothing is
+known about (an OpenAI-compatible server lists model IDs only) is sent no effort, so its server keeps its own default,
+and its turns log the source `unknown_model`. If a provider still refuses the mapped effort with a 400, the turn's call
+goes to the same model once more without it, before any fallback, and the log says so once. Pressing **Test** on a chat
+model on your own network measures which levels its server takes, and auto uses them from then on.
 
 Every chat call in the turn log carries its `level` (off, light or deep; none for a fixed effort), the `effort` sent and
-the `reasoning_tokens` the provider counted; each turn has one `effort` event with the level, its source (`jev` or
-`default`) and the floor or cap that changed it. `scripts/turn_report.py` prints the first bubble, thinking tokens and
-format faults by level. Background work (memory, drafting, search, media) keeps its configured effort, and `auto` is
-refused on every role but chat.
+the `reasoning_tokens` the provider counted; each turn has one `effort` event with the level, its source (`jev`,
+`default`, `fixed` or `unknown_model`) and the floor or cap that changed it. `scripts/turn_report.py` prints the first
+bubble, thinking tokens and format faults by level. Background work (memory, drafting, search, media) keeps its
+configured effort; on the chat route itself, a call outside a turn (the memory pass, the journal, reminders and other
+background jobs) sends no effort, as before auto. `auto` is refused on every role but chat.
 
 ## Streaming and stall deadlines (the home lab)
 

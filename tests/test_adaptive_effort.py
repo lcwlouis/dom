@@ -100,6 +100,20 @@ def test_openrouter_mandatory_flag_is_read_from_the_list():
     assert model.mandatory and model.efforts == ("xhigh", "max")
 
 
+def test_an_openrouter_entry_without_a_reasoning_object_leaves_mandatory_unknown():
+    entry = adapters._OPENROUTER.listed({"supported_parameters": ["include_reasoning", "reasoning"]}, "x/y", "Y")
+    assert entry.reasoning and entry.mandatory is None
+    assert _body(OPENROUTER, "x/y", "off", entry)[1]["reasoning"] == {"effort": "low"}
+
+
+def test_openrouter_sends_none_only_when_the_model_lists_it():
+    entry = {"id": "x/y", "supported_parameters": ["reasoning"],
+             "reasoning": {"supported_efforts": ["low", "medium", "high"], "mandatory": False}}
+    model = adapters._OPENROUTER.listed(entry, "x/y", "Y")
+    assert model.mandatory is False
+    assert _body(OPENROUTER, "x/y", "off", model)[1]["reasoning"] == {"effort": "low"}
+
+
 def test_a_model_that_reasons_with_unlisted_levels_never_gets_none():
     entry = listed("vendor/thinker", efforts=())
     wire, _ = _body(HOME, "vendor/thinker", "off", entry)
@@ -135,23 +149,60 @@ def test_deepseek_direct(level, thinking, effort_sent):
     ("off", {"type": "disabled"}, None), ("light", {"type": "adaptive"}, "low"), ("deep", {"type": "adaptive"}, "high"),
 ])
 def test_anthropic_adaptive_model(level, thinking, effort_sent):
-    wire, body = _body(ANTHROPIC, "claude-sonnet-5-5", level)
+    wire, body = _body(ANTHROPIC, "claude-sonnet-5", level)
     assert body["thinking"] == thinking
     assert body.get("output_config", {}).get("effort") == effort_sent
 
 
-def test_anthropic_opus_5_5_cannot_turn_thinking_off():
-    wire, body = _body(ANTHROPIC, "claude-opus-5-5", "off")
+def test_anthropic_sonnet_5_5_turns_thinking_off_with_between_tools():
+    """Sonnet 5.5 refuses `disabled`; `between_tools` is its thinking-off setting, with no other field and no effort."""
+    wire, body = _body(ANTHROPIC, "claude-sonnet-5-5", "off")
+    assert wire == "none" and body["thinking"] == {"type": "between_tools"} and "output_config" not in body
+    assert _body(ANTHROPIC, "claude-sonnet-5-5", "light")[1]["thinking"] == {"type": "adaptive"}
+
+
+@pytest.mark.parametrize("model", [
+    "claude-opus-5-5", "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2",
+])
+def test_anthropic_models_that_always_think_map_off_to_light(model):
+    wire, body = _body(ANTHROPIC, model, "off")
     assert wire == "low" and body["thinking"] == {"type": "adaptive"}
-    # a fixed "none" on it keeps sending no thinking field rather than a refused `disabled`
-    fixed = anthropic_api.build_request("claude-opus-5-5", [{"role": "user", "content": "hi"}], [], reasoning_effort="none")
+    # a fixed "none" on one keeps sending no thinking field rather than a refused `disabled`
+    fixed = anthropic_api.build_request(model, [{"role": "user", "content": "hi"}], [], reasoning_effort="none")
     assert "thinking" not in fixed
 
 
-def test_anthropic_none_now_disables_thinking_on_adaptive_models():
-    body = anthropic_api.build_request("claude-sonnet-5-5", [{"role": "user", "content": "hi"}], [], reasoning_effort="none")
-    assert body["thinking"] == {"type": "disabled"}
-    assert "output_config" not in body
+def test_anthropic_none_disables_thinking_on_models_that_take_it():
+    for model in ("claude-opus-4-8", "claude-sonnet-5", "claude-opus-5", "claude-haiku-5-5"):
+        body = anthropic_api.build_request(model, [{"role": "user", "content": "hi"}], [], reasoning_effort="none")
+        assert body["thinking"] == {"type": "disabled"}
+        assert "output_config" not in body
+
+
+def _anthropic_entry(disabled, between_tools):
+    types = {"adaptive": {"supported": True}, "enabled": {"supported": False}}
+    if disabled is not None:
+        types["disabled"] = {"supported": disabled}
+    if between_tools is not None:
+        types["between_tools"] = {"supported": between_tools}
+    return {"id": "x", "capabilities": {
+        "effort": {"supported": True, "low": {"supported": True}, "high": {"supported": True}},
+        "thinking": {"supported": True, "types": types},
+    }}
+
+
+@pytest.mark.parametrize(("model", "disabled", "between_tools", "mandatory"), [
+    ("claude-opus-5-5", False, False, True),
+    ("claude-opus-4-8", True, False, False),
+    ("claude-sonnet-5-5", False, True, False),  # thinking goes off through between_tools
+    ("claude-new-model", False, True, True),  # Dom only sends between_tools to the models it knows take it
+    ("claude-opus-4-8", None, None, None),  # a list that doesn't say
+])
+def test_anthropic_mandatory_is_read_from_the_model_capabilities(model, disabled, between_tools, mandatory):
+    entry = adapters._ANTHROPIC.listed(_anthropic_entry(disabled, between_tools), model, "M")
+    assert entry.reasoning and entry.mandatory is mandatory
+    if mandatory:
+        assert adapters._ANTHROPIC.turn_effort("off", entry, model) == "low"
 
 
 def test_anthropic_budget_model():
@@ -170,7 +221,8 @@ def test_anthropic_history_with_thinking_blocks_sent_at_off():
     }
     wire = [{"role": "user", "content": "hi"}, earlier, {"role": "user", "content": "ok"}]
     body = anthropic_api.build_request("claude-sonnet-5-5", wire, [], reasoning_effort="none")
-    assert body["thinking"] == {"type": "disabled"}
+    assert body["thinking"] == {"type": "between_tools"}
+    assert body["messages"][1]["content"][0]["type"] == "thinking"
 
 
 def test_openai_reasoning_family_never_gets_none():
@@ -307,7 +359,7 @@ async def test_every_call_of_a_turn_sends_the_same_level_through_its_own_route()
     assert all(call.reasoning_tokens == 20 for call in trace.model_calls if call.status == 200)
 
 
-async def test_outside_a_turn_auto_means_light_and_fixed_levels_are_kept():
+async def test_outside_a_turn_auto_sends_no_effort_and_fixed_levels_are_kept():
     sent = []
 
     def handler(request):
@@ -321,8 +373,46 @@ async def test_outside_a_turn_auto_means_light_and_fixed_levels_are_kept():
             await _chat(http, OPENROUTER, "x/thinker", entry).complete([], [])
             with turn_effort(effort.settle(_verdict("off"), group=False)):
                 await _chat(http, OPENROUTER, "x/thinker", entry, effort_value="high").complete([], [])
-    assert sent == [{"effort": "low"}, {"effort": "high"}]
-    assert [(call.level, call.effort) for call in trace.model_calls] == [("light", "low"), (None, "high")]
+    assert sent == [None, {"effort": "high"}]  # background work keeps the server's own default, as before auto
+    assert [(call.level, call.effort) for call in trace.model_calls] == [(None, None), (None, "high")]
+
+
+def _refusing(field_word, sent, status=400):
+    """A server that refuses the first request naming a reasoning field, with an error naming `field_word`."""
+    def handler(request):
+        body = json.loads(request.content)
+        sent.append(body)
+        if len(sent) == 1:
+            return httpx.Response(status, json={"error": {"message": f"Unsupported value for {field_word}: none"}})
+        return httpx.Response(200, json=OK)
+    return handler
+
+
+@pytest.mark.parametrize("word", ["reasoning.effort", "reasoning_effort", "thinking.type"])
+async def test_a_refused_effort_at_auto_is_retried_once_without_it(word, caplog):
+    sent = []
+    entry = listed("x/thinker", efforts=("none", "low", "high"))
+    trace = turn_log.TurnTrace()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_refusing(word, sent))) as http:
+        client = _chat(http, OPENROUTER, "x/thinker", entry)
+        with turn_log.track(trace), turn_effort(effort.settle(_verdict("off"), group=False)):
+            with caplog.at_level("WARNING", logger="dom.llm"):
+                assert (await client.complete([], []))["content"] == "hi"
+                sent.clear()
+                await client.complete([], [])  # a later call refused the same way is retried without a second log line
+    assert "reasoning" not in sent[-1]
+    assert len([record for record in caplog.records if "refused" in record.getMessage()]) == 1
+
+
+async def test_a_refused_fixed_effort_or_an_unrelated_400_is_not_retried():
+    for effort_value, word in (("high", "reasoning.effort"), ("auto", "messages.0.content")):
+        sent = []
+        entry = listed("x/thinker", efforts=("none", "low", "high"))
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_refusing(word, sent))) as http:
+            client = _chat(http, OPENROUTER, "x/thinker", entry, effort_value=effort_value)
+            with turn_effort(effort.settle(_verdict("off"), group=False)), pytest.raises(httpx.HTTPStatusError):
+                await client.complete([], [])
+        assert len(sent) == 1
 
 
 # --- config and routing (§3.4) -----------------------------------------------------------------------------------
@@ -466,6 +556,68 @@ async def test_a_dispatched_turn_runs_at_the_level_jev_picked(make_app, chat, an
     assert calls and all(call.effort == sent and call.level == events[0]["level"] for call in calls)
 
 
+async def _dispatch_owner_turn(make_app, probe=True):
+    from dom.dispatch import Dispatcher
+    from dom.presence import Presence, parse_habits
+    from dom.telegram.handlers import handle_message
+    from tghelpers import OWNER, Clock, FixedRandom, drain_dispatch, no_sleep, tg, turn_requests
+
+    app = make_app()
+    app.client.endpoint = app.client.endpoint.model_copy(update={"reasoning_effort": "auto"})
+    if probe:
+        await model_lists.remember_probe(app.store, "https://llm.test/v1", "m", ("none", "low", "high"))
+    clock = Clock()
+    presence = Presence(app.store, app.dispatch.presence.tz, FixedRandom(), clock)
+    app.dispatch = Dispatcher(app, presence, EffortJev(OFF), no_sleep, clock)
+    await app.store.set_chat_auth_status(OWNER, "approved")
+    await app.dispatch.presence.go_online(OWNER, parse_habits(""))
+    traces = []
+    turn_log.set_sink(traces.append)
+    try:
+        await handle_message(app, tg(msg_id=1, chat_id=OWNER, sender=OWNER))
+        await drain_dispatch(app.dispatch)
+    finally:
+        turn_log.set_sink(None)
+    events = [event for trace in traces for event in trace.events if event["type"] == "effort"]
+    return turn_requests(app), events
+
+
+async def test_a_turn_on_an_unknown_model_logs_unknown_model_and_sends_nothing(make_app):
+    requests, events = await _dispatch_owner_turn(make_app, probe=False)
+    assert requests and all("reasoning_effort" not in request for request in requests)
+    assert [event["source"] for event in events] == ["unknown_model"]
+
+
+async def test_a_failed_model_list_read_does_not_fail_the_turn(make_app, monkeypatch, caplog):
+    from dom import dispatch
+
+    async def broken(store, client):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(dispatch, "attach_listed", broken)
+    with caplog.at_level("WARNING"):
+        requests, events = await _dispatch_owner_turn(make_app)
+    assert requests and all("reasoning_effort" not in request for request in requests)
+    assert [event["source"] for event in events] == ["unknown_model"]
+    assert any("database is locked" in record.getMessage() or record.exc_info for record in caplog.records)
+
+
+async def test_attach_says_whether_any_auto_model_is_known(tmp_path):
+    from dom.store import Store
+    store = Store(tmp_path, owner_id=1)
+    try:
+        async with httpx.AsyncClient() as http:
+            fixed = _chat(http, HOME, "home", effort_value="high")
+            unknown = _chat(http, HOME, "home")
+            assert await model_lists.attach(store, fixed) == "fixed"
+            assert await model_lists.attach(store, unknown) == "unknown"
+            assert await model_lists.attach(store, FallbackClient(unknown, _chat(http, ANTHROPIC, "claude-sonnet-5"))) == "known"
+            await model_lists.remember_probe(store, HOME, "home", ("none", "low"))
+            assert await model_lists.attach(store, unknown) == "known"
+    finally:
+        store.close()
+
+
 # --- the dashboard -------------------------------------------------------------------------------------------------
 
 from test_web_model_settings import API, ORIGIN_HEADER, PRIMARY, _save, dashboard  # noqa: E402, F401  (the fixture)
@@ -503,7 +655,10 @@ async def test_testing_a_home_chat_route_measures_its_levels(dashboard):
         result = (await client.post(API + "/test", headers=ORIGIN_HEADER, json={
             "revision": revision, "role": "chat", "index": 0,
         })).json()
+        first, sent[:] = list(sent), []
+        await client.post(API + "/test", headers=ORIGIN_HEADER, json={"revision": revision, "role": "chat", "index": 0})
     assert result["ok"] is True
-    assert sent[0] is None  # the probe itself: auto, with nothing known yet, sends no effort
+    assert first[0] is None  # the probe itself: auto, with nothing known yet, sends no effort
+    assert sent[0] == "low"  # once measured, the test sends what a turn at light would
     found = await model_lists.lookup(app.store, ProviderEndpoint(**PRIMARY))
     assert found is not None and found.efforts == ("none", "low", "medium", "high")

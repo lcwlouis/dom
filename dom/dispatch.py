@@ -1926,8 +1926,13 @@ class Dispatcher:
         # One reasoning level for the whole turn (adaptive effort §3.2): Jev's choice when this turn was judged, else light.
         with model_request("chat", chat_id, partial(self.model_allowed, chat_id)), \
                 turn_effort(settle_effort(triage, group=scope == "group")):
-            if not await attach_listed(store, self.app.client):
-                current_effort().source = "fixed"
+            try:
+                known = await attach_listed(store, self.app.client)
+            except Exception:  # a failed read never fails the turn: the models count as unknown, and no effort is sent
+                log.warning("reading the chat models' effort levels failed in chat %s", chat_id, exc_info=True)
+                known = "unknown"
+            if known != "known":
+                current_effort().source = "fixed" if known == "fixed" else "unknown_model"
             answered, flood_limited = await self._run_turn(
                 chat_id, scope, newest, live, window, until, count if catch_up else 0, final_bot_turn, habits,
                 attempt, arrival, followup, picked, waits, tier=tier,

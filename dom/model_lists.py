@@ -22,6 +22,8 @@ import time
 from collections.abc import Collection
 from dataclasses import asdict, dataclass
 
+from typing import Literal
+
 import httpx
 
 from dom.adapters import DEFAULT_EFFORTS, KNOWN_EFFORTS, Adapter, ListedModel, adapter_for
@@ -230,16 +232,18 @@ async def lookup(store, endpoint: ProviderEndpoint) -> ListedModel | None:
     return await _probed(store, endpoint.base_url, endpoint.model) or found
 
 
-async def attach(store, client: object) -> bool:
-    """Give each provider of a chat client that is set to auto its model's entry (`lookup`), before a turn. Whether
-    any provider is set to auto."""
-    auto = False
+async def attach(store, client: object) -> Literal["fixed", "known", "unknown"]:
+    """Give each provider of a chat client that is set to auto its model's entry (`lookup`), before a turn. "fixed" when
+    no provider is set to auto, "unknown" when none of those that are knows whether its model reasons (§2.3), so the
+    turn sends no effort, else "known"."""
+    auto = known = False
     for provider in getattr(client, "providers", None) or (client,):
         endpoint = getattr(provider, "endpoint", None)
         if isinstance(endpoint, ProviderEndpoint) and endpoint.reasoning_effort == AUTO_EFFORT:
             provider.listed = await lookup(store, endpoint)
             auto = True
-    return auto
+            known = known or provider.adapter.knows(provider.listed, endpoint.model)
+    return "known" if known else "unknown" if auto else "fixed"
 
 
 def effort_error(listed: ModelList | None, model: str, effort: str | None) -> str | None:
