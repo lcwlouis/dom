@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from xml.sax.saxutils import escape
 
@@ -30,6 +32,8 @@ from dom.models import Scope
 
 log = logging.getLogger("dom.world")
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
+GEOCODE_TIMEOUT = 5.0
 REFRESH = timedelta(minutes=45)  # a fetch is reused for this long
 RETRY = timedelta(minutes=10)  # after a failed fetch
 STALE = timedelta(hours=3)  # past this the line is dropped rather than shown out of date
@@ -112,6 +116,37 @@ def options(text: str) -> list[str]:
 def _mentions(option: str, texts: Sequence[str]) -> int:
     pattern = re.compile(rf"(?<!\w){re.escape(option)}(?!\w)", re.IGNORECASE)
     return sum(1 for text in texts if pattern.search(text))
+
+
+@dataclass(frozen=True)
+class Found:
+    """A place Open-Meteo's geocoder found, at the two decimals the weather line needs (about a kilometre)."""
+
+    label: str  # "Springfield, Illinois, United States": enough for the owner to tell the right one
+    latitude: float
+    longitude: float
+
+
+def geocode(place: str) -> Found | None:
+    """The best match for a place name on Open-Meteo's geocoder, the provider of the weather line. Only the name goes
+    out, once. None when nothing matches or it cannot be reached; a failure logs its kind, never the place."""
+    try:
+        response = httpx.get(
+            GEOCODE_URL, params={"name": place, "count": 1, "language": "en", "format": "json"}, timeout=GEOCODE_TIMEOUT,
+        )
+        response.raise_for_status()
+        best = response.json()["results"][0]
+        latitude, longitude = float(best["latitude"]), float(best["longitude"])
+        if not (math.isfinite(latitude) and math.isfinite(longitude) and abs(latitude) <= 90 and abs(longitude) <= 180):
+            return None
+        parts = {}
+        for part in (best.get("name"), best.get("admin1"), best.get("country")):
+            if isinstance(part, str) and part.strip():
+                parts.setdefault(part.strip().casefold(), part.strip())
+        return Found(", ".join(parts.values()) or place, round(latitude, 2), round(longitude, 2))
+    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+        log.info("place lookup unavailable (%s)", type(exc).__name__)
+        return None
 
 
 def _key(config: WorldConfig) -> tuple[str, float | None, float | None]:
