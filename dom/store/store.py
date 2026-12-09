@@ -126,6 +126,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (71, "0070_message_window_index.sql"),
     (72, "0071_follow_up_waited.sql"),
     (73, "0072_authored_from.sql"),
+    (74, "0073_forwarded.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 UNSEND_WINDOW = timedelta(hours=48)  # Telegram lets a bot delete its own message for this long
@@ -151,7 +152,7 @@ _ADD_COLUMN_RE = re.compile(
 _MESSAGE_COLUMNS = (
     "id, chat_id, msg_id, reply_to_msg_id, thread_id, sender_user_id, sender_handle, sender_name, "
     "is_bot, role, visibility_scope, text, media_json, is_edited, original_seen_before_edit, "
-    "previous_seen_text, is_deleted, created_at, updated_at, origin, authored, pac_seen, is_command"
+    "previous_seen_text, is_deleted, created_at, updated_at, origin, authored, pac_seen, is_command, forwarded"
 )
 REMOVED_REPLY = "[an earlier message from Dom, removed]"  # a reply composed under a withdrawn status (PAC §6.5)
 _MESSAGE_COLUMNS_M = ", ".join(f"m.{col.strip()}" for col in _MESSAGE_COLUMNS.split(","))
@@ -643,6 +644,7 @@ def _row_to_message(row: sqlite3.Row) -> StoredMessage:
         authored=bool(row["authored"]) if "authored" in keys else False,
         pac_seen=pac_seen,
         is_command=bool(row["is_command"]) if "is_command" in keys else False,
+        forwarded=bool(row["forwarded"]) if "forwarded" in keys else False,
     )
 
 
@@ -658,6 +660,10 @@ def recency_weight(age_days: float) -> float:
 def _fts_phrase_query(query: str) -> str:
     """Quote each token so user text can never be parsed as FTS5 operators or column filters."""
     return " ".join('"' + tok.replace('"', '""') + '"' for tok in query.split())
+
+
+class CardLimit(ValueError):
+    """No card for another chat may be filed now: three already wait for the owner, or the day's limit is reached."""
 
 
 class OutdatedDatabase(ValueError):
@@ -1679,8 +1685,8 @@ class Store:
                 chat_id, msg_id, reply_to_msg_id, thread_id, sender_user_id, sender_handle, sender_name,
                 is_bot, role, visibility_scope, text, media_json, is_edited,
                 original_seen_before_edit, previous_seen_text, is_deleted, created_at, updated_at, origin,
-                authored, pac_seen, is_command
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
+                authored, pac_seen, is_command, forwarded
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 msg.chat_id, msg.msg_id, msg.reply_to_msg_id, msg.thread_id, msg.sender_user_id,
@@ -1688,7 +1694,7 @@ class Store:
                 msg.visibility_scope, msg.text, msg.media_json, int(msg.is_edited),
                 int(msg.original_seen_before_edit), msg.previous_seen_text,
                 msg.created_at, msg.updated_at, msg.origin, int(msg.authored), self._pac_seen_at_insert(conn, msg),
-                int(msg.is_command),
+                int(msg.is_command), int(msg.forwarded),
             ),
         )
         row_id = int(cur.lastrowid)
@@ -3943,6 +3949,21 @@ class Store:
             (day_start, day_start),
         ).fetchone()[0]
 
+    def _card_limit(self, at: str, day_start: str) -> str | None:
+        pending = self._conn.execute(
+            "SELECT COUNT(*) FROM proposals WHERE kind = 'cross_chat' AND status = 'pending' "
+            "AND julianday(created_at) > julianday(?) - 2.0 / 24", (at,),
+        ).fetchone()[0]
+        if pending >= 3:
+            return "There are already three messages waiting for the owner's OK."
+        if self._cross_chat_send_count(day_start) >= 10:
+            return "The daily limit for messages to other chats has been reached."
+        return None
+
+    async def card_limit(self, at: str, day_start: str) -> str | None:
+        """Why no card for another chat may be filed now (three waiting, the day's limit), or None."""
+        return await self._run(self._card_limit, at, day_start)
+
     async def create_cross_chat_card(
         self, body: dict, at: str, day_start: str, *, auto_approved: bool = False, undo_seconds: int | None = None,
         mind_id: int | None = None,
@@ -3959,18 +3980,12 @@ class Store:
                     raise ValueError("Choose a group or a friend's chat.")
                 if self._resolve_chat_id(str(target)) != str(target) or not self._is_chat_approved(str(target)):
                     raise ValueError("That chat is no longer available. Choose it again.")
-                pending = conn.execute(
-                    "SELECT COUNT(*) FROM proposals WHERE kind = 'cross_chat' AND status = 'pending' "
-                    "AND julianday(created_at) > julianday(?) - 2.0 / 24", (at,),
-                ).fetchone()[0]
-                if pending >= 3:
-                    raise ValueError("There are already three messages waiting for the owner's OK.")
+                if (full := self._card_limit(at, day_start)) is not None:
+                    raise CardLimit(full)
                 if undo_seconds is not None and conn.execute(
                     "SELECT COUNT(*) FROM cross_chat WHERE status = 'queued' AND send_after IS NOT NULL",
                 ).fetchone()[0] >= MAX_PENDING_SENDS:
                     raise ValueError("There are already three messages about to go out. Wait for them or let the owner cancel one.")
-                if self._cross_chat_send_count(day_start) >= 10:
-                    raise ValueError("The daily limit for messages to other chats has been reached.")
                 if mind_id is not None and conn.execute(
                     "SELECT 1 FROM cross_chat WHERE mind_id = ? AND target_chat_id = ? AND status != 'dropped'",
                     (mind_id, target),
@@ -4777,10 +4792,11 @@ class Store:
     ) -> int:
         """How many follow-ups Dom made (or, `shadow`, would have made) since a time: in one chat, with one person, or
         anywhere but one chat (`outside`, the owner's DM). With `kind` news: how many cards he made (or would have),
-        done or still waiting for the owner."""
+        whatever the owner did with them."""
         def count() -> int:
             return self._conn.execute(
-                "SELECT COUNT(*) FROM mind WHERE kind = ? AND (state = 'done' OR kind = 'news' AND state = 'waiting') "
+                "SELECT COUNT(*) FROM mind WHERE kind = ? AND (state = 'done' OR kind = 'news' AND (state = 'waiting' "
+                "OR EXISTS (SELECT 1 FROM cross_chat c WHERE c.mind_id = mind.id))) "
                 "AND shadow = ? AND due_at >= ? AND target_chat_id IS NOT NULL "
                 "AND (? IS NULL OR target_chat_id = ?) AND (? IS NULL OR said_by = ?) AND (? IS NULL OR target_chat_id != ?)",
                 (kind, int(shadow), _iso(since), chat_id, chat_id, person, person, outside, outside),
@@ -4799,16 +4815,43 @@ class Store:
 
         return await self._run(select)
 
-    async def messages_after(self, chat_id: int | str, msg_id: int, limit: int) -> list[StoredMessage]:
-        """What people and Dom wrote in a chat after one message, oldest first: at most the newest `limit`."""
+    async def messages_after(
+        self, chat_id: int | str, msg_id: int, limit: int | None, *, nearest: bool = False,
+    ) -> list[StoredMessage]:
+        """What people and Dom wrote in a chat after one message, oldest first: at most `limit` (None: all of them),
+        the newest ones, or with `nearest` the ones said right after it."""
         def select() -> list[StoredMessage]:
             rows = self._conn.execute(
                 f"SELECT {_MESSAGE_COLUMNS} FROM messages WHERE chat_id = ? AND msg_id > ? AND is_deleted = 0 "
-                "AND role IN ('user', 'assistant') ORDER BY id DESC LIMIT ?", (str(chat_id), msg_id, max(0, limit)),
+                f"AND role IN ('user', 'assistant') ORDER BY id {'ASC' if nearest else 'DESC'} LIMIT ?",
+                (str(chat_id), msg_id, -1 if limit is None else max(0, limit)),
             ).fetchall()
-            return [_row_to_message(row) for row in reversed(rows)]
+            return [_row_to_message(row) for row in (rows if nearest else reversed(rows))]
 
         return await self._run(select)
+
+    async def message_before(self, chat_id: int | str, msg_id: int) -> StoredMessage | None:
+        """What a person wrote in a chat just before one message (a lead-in such as "between us:"), or None."""
+        def select() -> StoredMessage | None:
+            row = self._conn.execute(
+                f"SELECT {_MESSAGE_COLUMNS} FROM messages WHERE chat_id = ? AND msg_id < ? AND is_deleted = 0 "
+                "AND role = 'user' ORDER BY msg_id DESC LIMIT 1", (str(chat_id), msg_id),
+            ).fetchone()
+            return _row_to_message(row) if row is not None else None
+
+        return await self._run(select)
+
+    async def clear_switched_off_news(self, placeholder: str) -> None:
+        """Keep no gist of news dropped from a chat whose things are not passed on (its switch is off)."""
+        def update() -> None:
+            with self._tx() as conn:
+                conn.execute(
+                    "UPDATE mind SET gist = ? WHERE kind = 'news' AND state = 'dropped' AND gist != ? AND "
+                    "CAST(source_chat_id AS TEXT) IN (SELECT chat_id FROM chats WHERE may_pass_on = 0)",
+                    (placeholder, placeholder),
+                )
+
+        await self._run(update)
 
     async def speakers_around(self, chat_id: int, msg_id: int) -> dict[int, tuple[bool, bool]]:
         """Who wrote in a chat, for the "was there" check (dom.pass_on): each person (not a bot) with whether they wrote at

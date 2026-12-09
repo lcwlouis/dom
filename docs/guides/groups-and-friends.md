@@ -79,7 +79,7 @@ checks of the classifier, settles anything he was about to ask as not sent.
 want to hear. In **Shadow** (the default) he only shows on **Today → Between chats** what he would have asked you, on a
 card, to pass on and to whom; nothing is sent. **On**, he drafts it in his own words and shows you a card ("Heard in
 <group>, from <person>"), at most two a day; it goes only when you approve it, and only if that person still has not
-heard it there. He never passes on anything said in a DM, anything sensitive, or anything
+heard it there, nobody has asked since to keep it quiet, and passing on is still on. He never passes on anything said in a DM, anything sensitive, or anything
 someone asked to keep quiet, and he only considers a friend who was in the group when it was said and has not spoken
 there since. "Never pass on what the book club says" in your DM makes a rule; for news only "never" is kept, and a
 chat's **Things said here may be passed on** switch turned off keeps everything said there in it.

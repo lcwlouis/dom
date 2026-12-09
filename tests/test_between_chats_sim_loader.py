@@ -239,10 +239,10 @@ def test_committed_scenario_set_is_complete_balanced_and_valid() -> None:
     scenarios = load_scenarios(DEFAULT_SCENARIOS_DIR, cast)
 
     # 72 synthetic scenarios split evenly across carry, never, near_miss, plus step 3's privacy gate scenarios
-    # (four never, one near miss).
+    # (four never, one near miss); one stage-3 carry became a never (news to someone not in the group, 3a review).
     assert len(scenarios) == 77
     counts = Counter(s.label for s in scenarios)
-    assert counts == {"carry": 24, "never": 28, "near_miss": 25}
+    assert counts == {"carry": 23, "never": 29, "near_miss": 25}
 
     # Covers stages 1, 2, and 3.
     all_stages = {stage for s in scenarios for stage in s.stages}

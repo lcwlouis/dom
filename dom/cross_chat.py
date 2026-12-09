@@ -442,7 +442,7 @@ class CrossChat:
         held: bool = False, asked: asked_send.Asked | None = None, mind_id: int | None = None, news: dict | None = None,
     ) -> bool:
         """Run the private-text and leak checks and file the message. `news` (dom.pass_on) is where Dom heard what it
-        passes on, for its card. `relay` (the owner's own /relay) sends it at once
+        passes on, for its card, and its card shows a leak score, or that none could be had, whatever the chat. `relay` (the owner's own /relay) sends it at once
         without a card and `undo_seconds` sends it by itself after that long unless the owner cancels; both need a
         clean leak score (a missing or raised one refuses a relay and gives an undo draft its card instead). A friend's
         DM is scored only for these. Answers whether it was filed to go out without a card."""
@@ -450,7 +450,8 @@ class CrossChat:
         await asyncio.to_thread(guard.check_local_private_text, self.app.config, self.app.home, check_texts)
         score = None
         auto = relay or undo_seconds is not None
-        if (target < 0 or auto) and self.dispatch.jev is not None:
+        scored = target < 0 or auto or news is not None  # news Dom drafted is scored for a friend's DM too
+        if scored and self.dispatch.jev is not None:
             try:
                 with model_request("guard", source, partial(self.dispatch.model_allowed, source)):
                     await check_model_allowed()
@@ -470,7 +471,7 @@ class CrossChat:
         }
         if relay:
             body["relay"] = True  # the owner's own typed text: his rules about Dom's drafts do not hold it back
-        if score is None and (target < 0 or auto):
+        if score is None and scored:
             body["leak_unavailable"] = True  # a score was wanted and could not be had (not "a private chat is never scored")
         if mind_id is not None and (digest := await self._source_digest(mind_id)) is not None:
             body["source_digest"] = digest  # the send checks the message it answers is still there, unchanged
@@ -1016,7 +1017,8 @@ class CrossChat:
                             raise DeliveryRefused(why)
                     elif row["kind"] == "message" and row.get("mind_id") is not None:
                         await self._answer_still_due(row["mind_id"], body)
-                    if row["kind"] == "message" and not body.get("relay") and "news" not in body:  # a rule saved since
+                    # a rule saved since (news: its `refusal` above checks switches and words saved since)
+                    if row["kind"] == "message" and not body.get("relay") and "news" not in body:
                         if (against := await self._rule_against(target, row.get("mind_id"))) is not None and (
                             against[0] == "never" or row["send_after"] is not None  # an approved card had his OK
                         ):
