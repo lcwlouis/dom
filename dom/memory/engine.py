@@ -252,6 +252,10 @@ class Unit:
             changes["layer"] = "warm"
         self._update(fact_id, "age_out", changes, "Moved to Past plans: {text}", reason)
 
+    def retire(self, fact_id: int, *, reason: str = "") -> None:
+        """No longer true: Past, and Archive only. Kept, never deleted (Forget is the owner's alone)."""
+        self._update(fact_id, "remove", {"status": "past", "layer": "cold"}, "No longer true: {text}", reason)
+
     def dispute(self, fact_id: int, *, reason: str = "") -> None:
         self._update(fact_id, "dispute", {"status": "disputed"}, "Disputed: {text}", reason)
 

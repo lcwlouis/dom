@@ -1,0 +1,8 @@
+- **Layered memory, part 5: Dom writes facts, not notes.** With layered memory on:
+  - **The memory pass.** After a chat, the memory pass proposes facts. Code checks each one before filing it, and the whole pass is one change you can undo.
+    - A fact someone *said* must come from a message a person wrote, never from Dom's own reply. One that doesn't waits in the Inbox.
+    - From your DM, Dom can file onto any page.
+    - A change to a fact needs a message a person wrote in that chat. A change to a fact you confirmed, or to a dated plan, is made only from your own words in your DM (for a plan, only when you ask for the change). From anywhere else it becomes one question in your Inbox.
+    - An update keeps the fact's lock, dates and kind, and never lets more chats see it than before.
+    - A chat that heard about your status can only add to its own page, and never anything about your status.
+  - **Imports.** Approved imported facts are filed on your page, for your DM only, with no model call. One that looks like a password, PIN, code or key is held back, and its words are kept nowhere: not in its Inbox card, and not in the import queue's records.

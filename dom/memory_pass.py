@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 from dom import notes, turn_log, word_diff
 from dom.agent import malformed_shape, unfence
 from dom.capabilities import NO_CAPABILITY_NOTES, states_own_capability
+from dom.memory import service as memory_service, writer as memory_writer
 from dom.home import PrivateAccessError, limit_for
 from dom.models import Scope, StoredMessage
 from dom.notice import send_notice, shorten
@@ -372,6 +373,8 @@ class MemoryPass:
         The chat lock is held only to read the chat and notes. The spend check and model call run after it
         is released. Approval is checked again before anything is written."""
         app, store = self.app, self.app.store
+        if await memory_service.ready(app):  # layered memory: structured ops through the engine, never the notes
+            return await memory_writer.run(self, chat_id)
         async with app.locks[chat_id]:
             batch = await store.get_memory_batch(chat_id, BATCH_SIZE)
             messages = [m for m in batch if m.role != "event"]
