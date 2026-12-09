@@ -46,7 +46,8 @@ def _refused(error: GuestFileError) -> HTTPException:
 async def list_guest_files(request: Request) -> dict:
     app = owner_app(request)
     days = app.config.desktop.guest.keep_artifacts_days
-    await asyncio.to_thread(guest_files.prune, app.home.root, days)  # the time limit holds even when no task has run lately
+    # The time limit holds even when no task has run lately. Pictures age on Dom's own clock, like the rest of the page.
+    await asyncio.to_thread(guest_files.prune, app.home.root, days, now=app.dispatch.now().timestamp())
     found = await asyncio.to_thread(guest_files.tasks, app.home.root)
     items = []
     for token, files in found.items():
@@ -78,6 +79,7 @@ async def raw_guest_file(
     try:
         data = await asyncio.to_thread(
             guest_files.read, app.home.root, token, name, keep_days=app.config.desktop.guest.keep_artifacts_days,
+            now=app.dispatch.now().timestamp(),
         )
     except GuestFileError as error:
         raise _refused(error) from None
