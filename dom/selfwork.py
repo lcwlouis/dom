@@ -51,13 +51,13 @@ from dom.desktop import network
 from dom.desktop import tools as desktop_tools
 from dom.desktop.client import SandboxError
 from dom.desktop.files import safe_filename
-from dom.desktop.permissions import APPROVAL_TIMEOUT
+from dom.desktop.permissions import APPROVAL_TIMEOUT, card_fits
 from dom.desktop.sandbox import SELF_WORK, Refused
 from dom.desktop.worker import ENDED_SHORT, GuardRefused, Interrupted, LimitReached, PlanBreach, Progress
 from dom.home import WORLD, PrivateAccessError
 from dom.jev import JevUnavailable
 from dom.desktop.receipts import LINK, SHORT_OF_DONE, STATUS_LABELS, record_task_receipt, shown_status
-from dom.notice import REVIEW_LABEL, compose, first_sentence, markup, send_notice
+from dom.notice import REVIEW_LABEL, compose, first_sentence, markup, send_notice, shorten
 from dom.search import SearchOutcome
 from dom.traits import decode
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
@@ -119,6 +119,7 @@ PLAN_FRAME = (
 
 # A build night's budgets (coding-agency design §2): the plan's, at most 40 steps and 30 minutes, and no "keep going" card.
 BUILD_MINUTES, BUILD_STEPS = 30, 40
+DASHBOARD_ONLY = "Too long to show here whole: approve or reject it on the dashboard."
 BUILD_TOOLS = ["build"]  # what the Own work page lists for a build night: the tools are the build's own (worker.OWN_BUILD_TOOLS)
 OWN_PROJECTS = 12  # of Dom's own projects listed for the plan
 CAPTION_LIMIT = 1024  # Telegram's, for a photo's caption
@@ -758,11 +759,15 @@ class SelfWork:
         if (build or bg_policy == "ask") and await store.kv_get(approval) is None:
             # Asked overnight: the card arrives without a sound and stays open as long as the task does.
             left = datetime.fromisoformat(row["announced_at"]) + EXPIRY - app.dispatch.now()
+            lines = await self._card_lines(row) if build else []
+            whole = card_fits(lines)  # a card that would cut a command is approved on the dashboard, shown whole
             outcome = await perms.request_approval(
-                action="build_night" if build else "background_work", site="", detail=row["goal"][:160],
+                action="build_night" if build else "background_work", site="",
+                detail="\n".join(lines) if build else row["goal"][:160],
                 self_task_id=task_id, container=CONTAINER, quiet=True,
                 timeout_seconds=max(left.total_seconds(), APPROVAL_TIMEOUT),
-                lines=await self._card_lines(row) if build else (),
+                lines=lines if whole else [shorten(f"Goal: {row['goal']}", 120), DASHBOARD_ONLY],
+                dashboard_only=not whole,
             )
             if outcome not in ("allowed_once", "allowed_always"):
                 await self._finish(

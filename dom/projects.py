@@ -1241,6 +1241,8 @@ def receipt_lines(receipt: dict, *, names: bool = True) -> list[str]:
     lines.extend(offline_lines(receipt.get("offline")))
     if isinstance(again := receipt.get("recheck"), dict):
         lines.append("Re-checked: a second run of the checks on the same commit agreed." if again.get("matches")
+                     else "Re-checked: the second run of the checks did not finish, so this build is not done."
+                     if again.get("outcome") is None
                      else "Re-checked: a second run of the checks did not agree, so this build is not done.")
     if blocked := (receipt.get("piece") or {}).get("blocked"):
         lines.append(f"Not kept for the Library: {PIECE_BLOCKED.get(blocked, PIECE_BLOCKED['archive'])}.")
@@ -1545,30 +1547,37 @@ def piece_name(name: str) -> str:
 
 
 def piece(archive: IO[bytes], is_secret) -> tuple[bytes | None, dict]:
-    """A finished piece (coding-agency design §4) from the tar of a checked commit's files: the tar gzipped for download,
-    and the opening of its README. Every file in it is scanned for secrets, dotfiles included, since the download would
-    carry them; a hit, or a commit too large, keeps no archive and says why. Blocks: call it through a thread."""
+    """A finished piece (coding-agency design §4) from the tar of a checked commit's files: the commit's regular files
+    as a gzipped tar for download (no links, owners or modes of the original), and the opening of its README. Every
+    file is scanned whole for secrets, its name too, dotfiles included, since the download carries them; a hit, a
+    file too large to scan whole, or a commit too large keeps no archive and says why. Blocks: call it through a
+    thread."""
     archive.seek(0)
     raw = archive.read(PIECE_BYTES + 1)
     if len(raw) > PIECE_BYTES:
         return None, {"blocked": "size"}
-    readme = ""
+    readme, kept = "", io.BytesIO()
     try:
-        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tar:
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tar, tarfile.open(fileobj=kept, mode="w") as out:
             for count, member in enumerate(tar):
-                if count >= PIECE_FILES:
+                if count >= PIECE_FILES or member.size > SCAN_BYTES:
                     return None, {"blocked": "size"}
-                if not member.isfile():
-                    continue
+                name = member.name.removeprefix("./")
+                if not member.isfile() or not name or name.startswith("/") or ".." in PurePosixPath(name).parts:
+                    continue  # git's trees hold no such names; a link is left out of the download
                 handle = tar.extractfile(member)
-                text = (handle.read(SCAN_BYTES) if handle is not None else b"").decode("utf-8", errors="replace")
-                if is_secret(text):
+                data = handle.read() if handle is not None else b""
+                text = data.decode("utf-8", errors="replace")
+                if is_secret(name) or is_secret(text):
                     return None, {"blocked": "secrets"}
-                if not readme and member.name.removeprefix("./").lower() in README_NAMES:
+                if not readme and name.lower() in README_NAMES:
                     readme = text[:README_CHARS].strip()
+                info = tarfile.TarInfo(name)
+                info.size, info.mode = len(data), 0o644
+                out.addfile(info, io.BytesIO(data))
     except tarfile.TarError:
         return None, {"blocked": "archive"}
-    return gzip.compress(raw, mtime=0), {"readme": readme}
+    return gzip.compress(kept.getvalue(), mtime=0), {"readme": readme}
 
 
 def receipt_of(row: dict) -> dict | None:

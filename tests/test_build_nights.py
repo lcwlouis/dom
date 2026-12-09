@@ -104,8 +104,34 @@ def test_a_finished_piece_is_blocked_by_a_secret_anywhere_in_it_or_by_its_size()
     assert projects.piece(big, lambda text: False) == (None, {"blocked": "size"})
     many = _tar({f"f{index}.txt": b"" for index in range(projects.PIECE_FILES + 1)})
     assert projects.piece(many, lambda text: False) == (None, {"blocked": "size"})
+    # A file too large to scan whole is not kept: the download would carry its unscanned rest.
+    assert projects.piece(_tar({"data.csv": b"x" * (projects.SCAN_BYTES + 1)}), lambda text: False) == (None, {"blocked": "size"})
+    # A file's name is scanned too.
+    assert projects.piece(_tar({"sk-live-key.txt": b"hi"}), secret) == (None, {"blocked": "secrets"})
     receipt = {"project": "own/x", "checks": "build_test", "built": True, "piece": {"blocked": "secrets"}}
     assert "Not kept for the Library: a file in the commit looks like a secret." in projects.receipt_lines(receipt)
+
+
+def test_a_finished_piece_keeps_only_the_commits_regular_files():
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as tar:
+        info = tarfile.TarInfo("index.html")
+        info.size = 2
+        tar.addfile(info, io.BytesIO(b"hi"))
+        link = tarfile.TarInfo("escape")
+        link.type, link.linkname = tarfile.SYMTYPE, "../../../etc/passwd"
+        tar.addfile(link)
+    buffer.seek(0)
+    kept, _ = projects.piece(buffer, lambda text: False)
+    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(kept)), mode="r:") as tar:
+        assert tar.getnames() == ["index.html"] and tar.extractfile("index.html").read() == b"hi"
+
+
+def test_an_own_project_whose_manifest_makes_a_plugin_is_never_built_on_a_build_night(tmp_path):
+    plugin = projects.build_spec({"project": "plugin-dice", "why": "x", "plugin": "dice"})
+    projects.prepare(tmp_path, {**plugin, "kind": "own"})  # put there by hand: a build night never makes one
+    with pytest.raises(projects.ProjectError, match="makes the plugin"):
+        projects.prepare(tmp_path, projects.own_build_spec({"project": "plugin-dice", "checks": "build_test"}))
 
 
 def test_build_nights_ship_switched_off():
@@ -264,7 +290,7 @@ async def plan_build(app, spec, goal="Make the thing", minutes=20, steps=30):
     return row
 
 
-async def run_night(make_app, name, *, decide="once", setup=None):
+async def run_night(make_app, name, *, decide="once", setup=None, new=None):
     """One fixture brief as a build night on an own/ project: planned, asked, allowed, run by the real worker and
     harness against a fake engine, checked and re-checked. Returns the night's row, its build row, the receipt and the
     app."""
@@ -272,7 +298,7 @@ async def run_night(make_app, name, *, decide="once", setup=None):
     port = free_port()
     spec = projects.own_build_spec({"project": name, "checks": fixture["checks"], "new": {
         "why": "A fixture.", "test": fixture.get("test", ""), "run": fill(fixture.get("run", ""), "", port),
-        **({"port": port} if fixture.get("run") else {}),
+        **({"port": port} if fixture.get("run") else {}), **(new or {}),
     }})
     app = night_app(make_app)
     projects.prepare(app.home.root, spec)
@@ -430,6 +456,39 @@ async def test_a_false_done_claim_gets_a_plain_summary_not_a_card(make_app):
     text = app.bot.of("send", OWNER)[-1][2]
     assert text.startswith("Build night, partly done: ") and "I made a thing" not in text
     assert "Dom's checks: built, tests fail." in text
+
+
+async def test_a_card_too_long_for_telegram_is_approved_on_the_dashboard_where_it_is_shown_whole(make_app):
+    long_test = "python3 -m unittest " + "-v " * 90 + "&& echo the-hidden-tail"
+    night, build, receipt, app, card = await run_night(make_app, "fix-the-bug", decide="reject", new={"test": long_test})
+    assert f"Test command: {long_test}" in card["detail"]  # the Waiting page shows the whole card
+    [sent] = [call for call in app.bot.of("send", OWNER) if "dperm:" in str(call[3].get("reply_markup"))]  # the card
+    buttons = [button.text for row in sent[3]["reply_markup"].inline_keyboard for button in row]
+    assert "Reject" in buttons and not {"Allow once", "Allow always"} & set(buttons)
+    assert "the-hidden-tail" not in sent[2]
+
+
+async def test_a_done_build_whose_recheck_never_finishes_is_not_done(make_app, monkeypatch):
+    """The second run of the checks is part of done: a night cut off during it (Dom stopping, Docker failing) keeps
+    a receipt that says the re-run did not finish, never the first run's done."""
+    from dom.desktop import build as building
+    from dom.desktop.client import SandboxError
+
+    real, calls = building.verify, []
+
+    async def second_fails(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise SandboxError("docker went away")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(building, "verify", second_fails)
+    night, build, receipt, app, _ = await run_night(make_app, "serves-the-page")
+    assert len(calls) == 2
+    assert receipt["recheck"] == {"outcome": None, "head": None, "matches": False}
+    assert receipt["outcome"] == build["outcome"] == "partial" and night["outcome"] != "done"
+    assert "Re-checked: the second run of the checks did not finish, so this build is not done." in projects.receipt_lines(receipt)
+    assert not app.bot.of("photo", OWNER)
 
 
 async def test_a_rejected_build_night_never_runs(make_app):

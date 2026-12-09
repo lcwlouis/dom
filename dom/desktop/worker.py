@@ -1399,6 +1399,10 @@ class DesktopWorker:
         receipt = projects.receipt_of(row) if row is not None else None
         if receipt is None or receipt.get("outcome") != "done" or build.home is None:
             return ()
+        # Not done until the second run agrees: if it never finishes (Dom stopping, Docker failing), this stays.
+        receipt["recheck"] = {"outcome": None, "head": None, "matches": False}
+        receipt["outcome"] = progress.outcome = projects.outcome(receipt, receipt.get("engine"))
+        await self.app.store.set_desktop_receipt(run.task_id, json.dumps(receipt, ensure_ascii=False))
         config = self.app.config
         again = building.Build(build.kind, build.name, build.checks, build.manifest, build.ref, build.mount,
                                base=build.base, container=build.container, home=build.home,

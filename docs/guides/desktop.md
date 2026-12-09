@@ -1076,9 +1076,10 @@ are never built this way. A build is the night's only task.
 
 **You approve every one.** Each build night raises a **Build nights** card in your
 DM and on Waiting for you, whatever **Background work** says: the goal, the
-project, the checks, and the project's manifest (its commands and port). There is
-no **Allow always**; set the action to `Never` to stop them. A night nobody approves
-never starts.
+project, the checks, and the project's manifest (its commands and port). A card
+too long to show whole in Telegram can only be rejected there; approve it on the
+Waiting page, which shows all of it. There is no **Allow always**; set the action
+to `Never` to stop them. A night nobody approves never starts.
 
 **How it runs.** The build is an ordinary build (see [Builds on Dom's projects](#builds-on-doms-projects)) on the
 `self-work` container, run by the home model: never a subscription agent. Before
@@ -1091,10 +1092,12 @@ what the sandbox image has. The browser may open only the project's own app on
 **What counts as done.** Dom's code writes the receipt, as for any build. A receipt
 that says done is checked again from scratch on the same commit once the project is
 back on the host; if the second run disagrees, the night is not done and the
-receipt says why. A night that stays done is a **finished piece**: the commit's
-files as a download (kept only if every file in it passes the secret scan and the
-commit is under 20 MB), its screenshot, and the opening of its README, under
-**Library → Finished pieces**.
+receipt says why, as it does if the second run never finishes. A night that stays
+done is a **finished piece**: the commit's files as a download, its screenshot, and
+the opening of its README, under **Library → Finished pieces**. The download holds
+the commit's regular files only, and is kept only if every file, and every file's
+name, passes the secret scan whole: a hit, a file over 1 MB or a commit over 20 MB
+keeps no download, and the receipt says why.
 
 **What you hear.** A finished piece sends one silent "I made a thing" message with
 its screenshot, the checks Dom's code ran, and his own words marked as unchecked.

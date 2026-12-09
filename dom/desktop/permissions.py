@@ -233,7 +233,13 @@ class _Request:
 
 
 def _detail_limit(action: str) -> int:
-    return GOOGLE_DETAIL_LIMIT if action in GOOGLE_ACTIONS else DETAIL_LIMIT
+    # A build night's detail is its whole card, which the Waiting page shows when Telegram cannot.
+    return GOOGLE_DETAIL_LIMIT if action in GOOGLE_ACTIONS or action == "build_night" else DETAIL_LIMIT
+
+
+def card_fits(lines: Sequence[str]) -> bool:
+    """Whether a Telegram card shows every line whole; one that would cut a line is approved on the dashboard."""
+    return len(lines) <= CARD_LINES and all(len(" ".join(line.split())) <= CARD_LINE_LIMIT for line in lines)
 
 
 class DesktopPermissions:
