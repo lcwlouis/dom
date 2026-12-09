@@ -609,8 +609,11 @@ def choose(home: Path, store: Store | None, settings: DesktopConfig, web_port: i
     runner = PluginRunner(home=home, store=store)
     container = ContainerRunner(home=home, store=store, settings=settings, web_port=web_port)
     docker = container.unavailable() is None
+    # Dom fetches the image itself only into Docker Desktop's VM (a Mac). On Linux, Bubblewrap or not, the owner pulls
+    # it on purpose: a pull once crashed the Pi.
+    container.pull = desktop_network.in_vm()
     if runner.unavailable() is None and os.access(runner.bwrap, os.X_OK):
-        container.pull = False  # the Pi: the owner pulls the image on purpose (a pull once crashed it)
+        container.pull = False
         runner.online = container if docker else None
         return runner
     return container if docker else runner

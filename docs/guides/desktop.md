@@ -41,7 +41,7 @@ which run in containers on every host (and, on a host without Bubblewrap such as
 with `com.docker.network.bridge.enable_icc=false` so containers on it cannot reach each other. Its own chain,
 `DOM-PLUGINS`, holds the same rules for its subnet, so a network plugin reaches the internet but not your LAN, this
 host, a desktop container or another plugin. Both jumps sit at the top of `DOCKER-USER` and `INPUT`, the desktop's
-first. The two subnets must not overlap. On a Pi set up by an older Dom, run `dom desktop-setup --yes` again to add
+first. The two subnets must not overlap. On a Pi set up by an older Dom, run `sudo dom desktop-setup <home> --yes` again to add
 the plugin bridge; until then network plugins are off and offline plugins run as before.
 
 ### Network plugins on the Pi
@@ -49,17 +49,17 @@ the plugin bridge; until then network plugins are off and offline plugins run as
 On a host with Bubblewrap (the Pi), network plugins stay off until all four of these hold. `dom doctor <home>` names
 the first one missing on its `network plugins` line.
 
-1. `[desktop] lan_probes` lists at least one LAN service that answers a TCP connect from the Pi itself, such as
-   your router's admin port: `lan_probes = ["192.0.2.1:443"]`. A device that is switched off proves nothing.
-2. The pinned plugin image is pulled on purpose. Dom never pulls it on the Pi, where a pull once crashed it; until
+1. The pinned plugin image is pulled on purpose. Dom never pulls it on the Pi, where a pull once crashed it; until
    it is there, `dom doctor` says `plugin image not present: run docker pull <image>`. Run it when the Pi is
-   otherwise idle:
+   otherwise idle. A running Dom notices it within five minutes; `dom doctor` sees it at once:
 
    ```sh
    docker pull python:3.12-slim-trixie@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
    ```
 
-3. `sudo dom desktop-setup <home> --yes` has made the `dom-plugins` bridge and its `DOM-PLUGINS` chain.
+2. `sudo dom desktop-setup <home> --yes` has made the `dom-plugins` bridge and its `DOM-PLUGINS` chain.
+3. `[desktop] lan_probes` lists at least one LAN service that answers a TCP connect from the Pi itself, such as
+   your router's admin port: `lan_probes = ["192.0.2.1:443"]`. A device that is switched off proves nothing.
 4. The rules survive a reboot: iptables rules do not persist on their own, so install the
    [`dom-desktop-network.service`](#reapply-at-boot) unit. Without it, network plugins go off after a
    reboot until setup runs again (Dom never trusts the rules: it proves them first).

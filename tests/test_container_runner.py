@@ -301,6 +301,22 @@ def test_a_pruned_image_on_a_bubblewrap_host_names_the_pull_command(tmp_path, pi
     assert online._probe_key() not in plugin_runner._PROBES
 
 
+def test_a_linux_host_without_bubblewrap_never_pulls_the_plugin_image(tmp_path, pi, monkeypatch):
+    monkeypatch.setattr(PluginRunner, "unavailable", lambda self: "no bubblewrap")
+    monkeypatch.setattr(container_runner.desktop_network, "in_vm", lambda: False)
+    picked = choose(tmp_path, None, DesktopConfig())
+    assert isinstance(picked, ContainerRunner) and picked.pull is False
+    assert not picked.self_test() and MISSING in picked.last_failure
+    assert not any("pull" in call for call in pi.calls)
+
+
+def test_only_a_mac_may_fetch_the_plugin_image_itself(tmp_path, monkeypatch):
+    monkeypatch.setattr(container_runner.shutil, "which", lambda name: "/usr/bin/docker")
+    monkeypatch.setattr(PluginRunner, "unavailable", lambda self: "no bubblewrap")
+    monkeypatch.setattr(container_runner.desktop_network, "in_vm", lambda: True)
+    assert choose(tmp_path, None, DesktopConfig()).pull is True
+
+
 def test_a_mac_fetches_the_image_in_the_background_without_holding_the_probe_lock(tmp_path, monkeypatch):
     import threading
     release, pulls = threading.Event(), []
