@@ -41,19 +41,46 @@ class Page:
 
     def __init__(
         self, tab: str = PAGE, href: str | None = None, *, same_after: bool = True, markdown: str = "",
-        has_value: bool = False, moved_after: str | None = None,
+        has_value: bool = False, moved_after: str | None = None, popup: str | None = None,
     ) -> None:
         self.tab, self.href, self.same_after, self.markdown = tab, href or tab, same_after, markdown
         self.has_value = has_value  # whether a password field still holds what was typed
         self.moved_after = moved_after  # where the tab goes, behind the page's back, once the value is typed
+        self.popup = popup  # a click opens this address in a new tab, which becomes the active one
+        self.popup_open = False
+        self.password_field = True  # False once a "show password" toggle turned the field into plain text
+        self.tabs_error = False  # the tabs API fails
+        self.navigate_error = False
         self.requests: list[tuple[str, bytes]] = []
+        self.raw: list[httpx.Request] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append((str(request.url), request.content))
+        self.raw.append(request)
         path = request.url.path
         if path == "/v1/browser/tabs":
-            return httpx.Response(200, json={"success": True, "data": [{"url": self.tab, "is_active": True}]})
+            if self.tabs_error:
+                return httpx.Response(500, json={"success": False, "error": "tabs unavailable"})
+            if self.popup_open:  # every page call below runs on the popup, the active tab
+                return httpx.Response(200, json={"success": True, "data": [
+                    {"index": 0, "url": self.tab, "is_active": False}, {"index": 1, "url": self.popup, "is_active": True},
+                ]})
+            return httpx.Response(200, json={"success": True, "data": [{"index": 0, "url": self.tab, "is_active": True}]})
+        if request.method == "DELETE" and path.startswith("/v1/browser/tabs/"):
+            if self.popup_open and path.endswith("/0"):  # the typed tab goes; the popup is the only one left
+                self.tab, self.has_value, self.popup_open = self.popup, False, False
+            elif self.popup_open:
+                self.popup_open = False
+            return httpx.Response(200, json={"success": True, "data": {}})
+        if path == "/v1/browser/page/click" and self.popup:
+            self.popup_open = True
+            return httpx.Response(200, json={"success": True, "data": {}})
         if path == "/v1/browser/page/navigate":
+            if self.navigate_error:
+                return httpx.Response(500, json={"success": False, "error": "navigation failed"})
+            if self.popup_open:  # it is the popup, the active tab, that moves
+                self.popup = json.loads(request.content)["url"]
+                return httpx.Response(200, json={"success": True, "data": {}})
             self.tab = self.href = json.loads(request.content)["url"]
             self.has_value = False  # a new page: whatever was typed went with the old one
             return httpx.Response(200, json={"success": True, "data": {}})
@@ -72,7 +99,13 @@ class Page:
                     "href": self.href, "hasFocus": True, "topLevel": True, "sameTarget": self.same_after,
                 }})
             if "hasValue" in expr:
-                return httpx.Response(200, json={"success": True, "data": {"hasValue": self.has_value, "passwordField": True}})
+                if self.popup_open:  # the popup has no password field
+                    return httpx.Response(200, json={"success": True, "data": {"hasValue": False, "passwordField": False}})
+                return httpx.Response(200, json={"success": True, "data": {
+                    "hasValue": self.has_value and self.password_field, "passwordField": self.password_field,
+                }})
+            if not self.password_field and 'input[type="password"]' in expr:  # nothing to focus
+                return httpx.Response(200, json={"success": True, "data": False})
             return httpx.Response(200, json={"success": True, "data": True})
         return httpx.Response(200, json={"success": True, "data": {"exit_code": 0, "stdout": "", "stderr": ""}})
 
@@ -92,7 +125,7 @@ def vnc(monkeypatch):
 
 
 @asynccontextmanager
-async def on_page(app, page: Page, *replies):
+async def on_page(app, page: Page, *replies, **options):
     async with httpx.AsyncClient(transport=httpx.MockTransport(page)) as http:
         client = SandboxClient("http://127.0.0.1:18080", "sb-key", http)
 
@@ -100,7 +133,7 @@ async def on_page(app, page: Page, *replies):
             async def ensure_running(self):
                 return client
 
-        worker = await worker_for(app, *replies)
+        worker = await worker_for(app, *replies, **options)
         worker.sandbox = Sbx()
         app.sandbox = worker.sandbox
         yield worker
@@ -328,7 +361,7 @@ async def test_clicking_and_moving_on_are_allowed_and_end_the_live_secret(make_a
     page = Page(has_value=True, markdown="saved")
     async with on_page(
         app, page,
-        call("type_secret", name="openai"), call("click", selector="#save"), call("read_page"),
+        call("type_secret", name="openai"), call("click", selector_or_index="#save"), call("read_page"),
         call("browse", url=f"https://{SITE}/settings/done"), call("read_page"),
         call("finish", result="Saved."), SAY,
     ) as worker:
@@ -459,3 +492,114 @@ async def test_allow_always_on_the_dashboard_says_so_on_the_allowance(make_app, 
         await wait_task(worker)
     rows = await app.store.pac_read(allowances.list_all)
     assert [(r["subject"], r["made_via"]) for r in rows] == [("openai", "dashboard")]
+
+
+async def test_a_popup_does_not_end_the_live_secret(make_app, vnc):
+    """A click that opens a new tab makes it the active one: the page calls run on it, see no value, and must not end
+    the lock while the typed tab still holds the secret, which the shell could read over Chrome's debugging port."""
+    app = make_app()
+    await _save_secret(app)
+    await app.store.pac_tx(allowances.add, "site_secret", "openai", SITE, via="dashboard")
+    page = Page(has_value=True, popup=f"https://{SITE}/help")
+    async with on_page(
+        app, page, call("type_secret", name="openai"), call("click", selector_or_index="#help"),
+        call("run_shell", command="echo hi"), call("read_page"), call("finish", result="ok"), SAY,
+    ) as worker:
+        await worker.enqueue(OWNER, "Put my key in")
+        await wait_task(worker)
+    replies = _tool_messages(app)
+    assert LIVE not in replies[1]  # the click ran
+    assert LIVE in replies[2] and LIVE in replies[3], replies
+    assert not _ran_python(page)
+    # The run's end closes the typed tab as well as blanking the active one, so no later task finds the secret there.
+    assert any(r.method == "DELETE" and r.url.path == "/v1/browser/tabs/0" for r in page.raw)
+    assert not page.popup_open and page.tab == "about:blank" and not page.has_value
+
+
+async def test_an_unreadable_address_keeps_the_secret_live(make_app, vnc):
+    """A "show password" toggle leaves no password input and no value to see; with the tabs API failing too, nothing
+    says the typed page is gone."""
+    app = make_app()
+    await _save_secret(app)
+    await app.store.pac_tx(allowances.add, "site_secret", "openai", SITE, via="dashboard")
+    page = Page(has_value=True)
+
+    async def toggled():
+        page.password_field, page.tabs_error = False, True
+        return call("run_shell", command="echo hi")
+
+    async with on_page(app, page, call("type_secret", name="openai"), toggled, call("finish", result="ok"), SAY) as worker:
+        await worker.enqueue(OWNER, "Put my key in")
+        await wait_task(worker)
+    assert LIVE in _tool_messages(app)[1]
+    assert not _ran_python(page)
+
+
+async def test_a_failed_second_secret_keeps_the_first_live(make_app, vnc):
+    """The first secret is typed, the field is shown as plain text, and a second type_secret finds no password field:
+    the first is still on the page."""
+    app = make_app()
+    await _save_secret(app)
+    await app.store.pac_tx(allowances.add, "site_secret", "openai", SITE, via="dashboard")
+    page = Page(has_value=True)
+
+    async def toggled():
+        page.password_field = False
+        return call("type_secret", name="openai")
+
+    async with on_page(
+        app, page, call("type_secret", name="openai"), toggled, call("run_shell", command="echo hi"),
+        call("finish", result="ok"), SAY,
+    ) as worker:
+        await worker.enqueue(OWNER, "Put my key in")
+        await wait_task(worker)
+    replies = _tool_messages(app)
+    assert "Could not find or focus" in replies[1]
+    assert LIVE in replies[2], replies
+    assert not _ran_python(page)
+
+
+async def test_a_cut_short_run_sends_no_files_while_the_secret_is_live(make_app, vnc):
+    """Out of steps, the wrap-up's finish may name files: none is fetched while the secret is in the field."""
+    app = make_app()
+    await _save_secret(app)
+    await app.store.pac_tx(allowances.add, "site_secret", "openai", SITE, via="dashboard")
+    await app.desktop_permissions.set_policy("download", "allow")
+    page = Page(has_value=True)
+    async with on_page(
+        app, page, call("type_secret", name="openai"), *[call("read_page")] * 3,
+        call("finish", result="Typed it.", files=["/tmp/outbox/key.txt"]), SAY, max_steps=2, handoff_seconds=0.01,
+    ) as worker:
+        task_id = await worker.enqueue(OWNER, "Put my key in")
+        await wait_task(worker)
+    assert (await task_row(app, task_id))["result"] == "Typed it."
+    assert not any("/file/download" in url for url, _ in page.requests)
+
+
+async def test_a_secret_left_by_a_run_that_could_not_close_its_page_is_closed_first(make_app, vnc):
+    """A run that typed a secret and could not close its page (Dom crashed, or the browser failed) leaves a mark: the
+    next owner task starts on a blank page before anything reads it. A run that closed its page leaves none."""
+    app = make_app()
+    await _save_secret(app)
+    await app.store.pac_tx(allowances.add, "site_secret", "openai", SITE, via="dashboard")
+    stuck = Page(has_value=True)
+    stuck.navigate_error = True
+    async with on_page(app, stuck, call("type_secret", name="openai"), call("finish", result="ok"), SAY) as worker:
+        await worker.enqueue(OWNER, "Put my key in")
+        await wait_task(worker)
+    page = Page(has_value=True, markdown="the old page")
+    async with on_page(app, page, call("read_page"), call("finish", result="ok"), SAY) as worker:
+        await worker.enqueue(OWNER, "Look")
+        await wait_task(worker)
+    urls = [url for url, _ in page.requests]
+    navs = [i for i, url in enumerate(urls) if url.endswith("/page/navigate")]
+    assert navs, "the page was never closed"
+    first_nav = navs[0]
+    assert json.loads(page.requests[first_nav][1])["url"] == "about:blank"
+    assert all(not url.endswith("/page/markdown") for url in urls[:first_nav])
+    # Closed now: the task after it keeps its page.
+    again = Page()
+    async with on_page(app, again, call("finish", result="ok"), SAY) as worker:
+        await worker.enqueue(OWNER, "Look")
+        await wait_task(worker)
+    assert again.tab == PAGE

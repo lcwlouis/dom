@@ -245,6 +245,8 @@ SECRET_LIVE = (
     "Blocked: a typed secret is still in a field on this page. Save the form (click its save or submit button) or "
     "browse to another page first; until then only click, browse, type_secret and finish without files work."
 )
+# Set while a page may hold a saved secret a run typed, until that page is closed (kv; the value is the task id).
+SECRET_ON_PAGE_KEY = "desktop:secret_on_page"
 
 
 @dataclass
@@ -273,9 +275,10 @@ class Run:
     redactions: set[str] = field(default_factory=set)
     # Sites this run may be on (Allow, or the owner approved them): a page that lands anywhere else is asked about.
     sites: set[str] = field(default_factory=set)
-    # The tab's address when a saved secret was typed, while it may still be in the field ("secret live"): None once
-    # the tab has moved on or the page's password fields are empty. `typed_secret`: one was typed at all this run.
-    secret_page: str | None = None
+    # While a saved secret typed in this run may still be in a field ("secret live"): the addresses of the pages it was
+    # typed on, with "" for one the tabs API could not tell. None once it is gone (see `_secret_live`). `typed_secret`:
+    # one was typed at all this run.
+    secret_pages: set[str] | None = None
     typed_secret: bool = False
     # The running tool's time limit, paused while a permission card waits for the owner (that wait is not work time).
     tool_limit: asyncio.Timeout | None = None
@@ -1056,6 +1059,10 @@ class DesktopWorker:
         async with asyncio.timeout_at(deadline):
             client = await self.sandbox.ensure_running()
             await self._restore_screen(client)
+            if await self.app.store.kv_get(SECRET_ON_PAGE_KEY) is not None:
+                # An earlier run typed a saved secret and never closed its page (Dom stopped, or the browser failed):
+                # nothing reads that page before it is closed. Other runs start on a reset container.
+                await self._close_secret_page(client)
             if await self.app.desktop_permissions.resolve("upload") == "never":
                 discard_bound(self.app.home.root, task_id)
                 attached = []
@@ -1093,7 +1100,7 @@ class DesktopWorker:
                 outcome = (outcome[0], (*outcome[1], *await self._close_build(client, run, progress)), outcome[2])
         finally:
             if run.typed_secret:  # however it ended, a secret typed in this run is not left on the page
-                await self._close_page(client)
+                await self._close_secret_page(client)
             if build is not None:  # however the task ended, the project leaves the container
                 await self._return_build(client, task_id, build)
         if getattr(self.sandbox, "workspace_mounted", False):
@@ -2050,16 +2057,20 @@ class DesktopWorker:
             return f"Blocked: the saved secret {name!r} can't be typed: it holds a line break, tab or control character."
         run.redactions.add(value)
         register_redaction(value)
-        # From the first keystroke: the run's end closes the page, and the secret is live until the tab is seen on
-        # another address or the field empty (an address that cannot be read here is "", which no tab matches).
-        run.typed_secret, run.secret_page = True, ""
+        # From the first keystroke: the run's end closes the page (or, if it cannot, the next owner task starts by
+        # closing it), and the secret is live on this page, as well as any it was typed on before, until `_secret_live`
+        # sees it gone.
+        await self.app.store.kv_set(SECRET_ON_PAGE_KEY, str(run.task_id))
+        run.typed_secret = True
+        pages = run.secret_pages = run.secret_pages if run.secret_pages is not None else set()
+        pages.add(current)
         try:
             if err := await self._type_password(
                 run, client, site, value, args.get("password_selector"), match_subdomains=False,
                 action="type_secret", label=f"secret {name}", what=f"saved secret {name!r}",
             ):
                 return err
-            run.secret_page = await self._browser_url(client) or ""
+            pages.add(await self._browser_url(client) or "")
             try:
                 await client.forget_login_target()
             except SandboxError:
@@ -2073,20 +2084,29 @@ class DesktopWorker:
         return f"Typed the secret {name!r} into the field on {site}. It was not submitted: save the form to keep it."
 
     async def _secret_live(self, run: Run, client: SandboxClient) -> bool:
-        """Whether a secret typed in this run may still be in a field of the page: until the tab (from the tabs API) is
-        on another address, or the page has a password field and none holds a value, with neither holding a value. A
-        page that cannot be read counts as live."""
-        if run.secret_page is None:
+        """Whether a secret typed in this run may still be in a field of a page. The field check runs on the active tab,
+        which cannot be told apart from the typed one, so it counts only while the browser has a single page tab: a
+        popup (or any other tab) keeps the secret live, as the typed tab may still hold it and the shell can read every
+        tab over Chrome's debugging port. With one tab and no password field holding a value, the secret is gone once
+        that tab has a password field (the typed one, emptied) or is on an address no secret was typed on. Anything
+        that cannot be read, a tab's address included, counts as live."""
+        if run.secret_pages is None:
             return False
         try:
-            url = await self._browser_url(client)
-            state = await client.secret_field_state()
-        except SandboxError:
+            async with asyncio.timeout(10):
+                state = await client.secret_field_state()
+                tabs = await client.browser_tabs()  # read after the field: a tab opened before it shows up here
+        except Exception:
+            return True
+        tabs = [tab for tab in tabs if isinstance(tab, dict) and tab.get("type", "page") == "page"] if isinstance(tabs, list) else []
+        if len(tabs) != 1 or tabs[0].get("is_active") is not True:
             return True
         if not isinstance(state, dict) or state.get("hasValue") is not False:
             return True
-        if url != run.secret_page or state.get("passwordField") is True:
-            run.secret_page = None
+        url = tabs[0].get("url")
+        moved = isinstance(url, str) and bool(url) and "" not in run.secret_pages and url not in run.secret_pages
+        if moved or state.get("passwordField") is True:
+            run.secret_pages = None
             return False
         return True
 
@@ -2235,6 +2255,28 @@ class DesktopWorker:
             await client.navigate("about:blank")
         except Exception:
             pass
+
+    async def _close_secret_page(self, client: SandboxClient) -> None:
+        """Close every page a saved secret may have been typed on: the other tabs (a popup may have taken the typed
+        one's place as the active tab) and the active one's page. Only once the browser is down to one blank tab is the
+        mark that says a secret may be there dropped."""
+        try:
+            async with asyncio.timeout(30):
+                tabs = await client.browser_tabs()
+                others = sorted(
+                    (tab["index"] for tab in (tabs if isinstance(tabs, list) else ())
+                     if isinstance(tab, dict) and tab.get("is_active") is not True and type(tab.get("index")) is int),
+                    reverse=True,  # the highest first, so closing one leaves the others' indexes as they were
+                )
+                for index in others:
+                    await client.close_tab(index)
+                await client.navigate("about:blank")
+                left = await client.browser_tabs()
+        except Exception as exc:
+            log.warning("could not close the page a saved secret was typed on (%s)", type(exc).__name__)
+            return
+        if isinstance(left, list) and len(left) == 1:
+            await self.app.store.kv_delete(SECRET_ON_PAGE_KEY)
 
     async def _tool(self, client: SandboxClient, name: str, args: dict) -> object:
         if name == "skill_view":

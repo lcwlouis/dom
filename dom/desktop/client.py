@@ -321,7 +321,7 @@ class SandboxClient:
                 return None
             finally:
                 with contextlib.suppress(SandboxError):
-                    self._check(*await self._fetch("DELETE", f"browser/tabs/{tab['index']}", limit=JSON_LIMIT))
+                    await self.close_tab(tab["index"])
         except SandboxError as exc:
             return f"it could not run ({exc})"
 
@@ -417,6 +417,9 @@ class SandboxClient:
 
     async def browser_tabs(self) -> Any:
         return await self._json("browser/tabs")
+
+    async def close_tab(self, index: int) -> None:
+        self._check(*await self._fetch("DELETE", f"browser/tabs/{index}", limit=JSON_LIMIT))
 
     async def set_browser_resolution(self, resolution: str, *, timeout: int = 10) -> Any:
         dims = VIEWER_RESOLUTIONS.get(resolution)

@@ -784,8 +784,11 @@ typed. The tab list is read again after typing, as well as before. Once the valu
 field back is refused: `run_python`, `run_shell`, `read_file`, `write_file`, `look`, `save_screenshot`, `read_page`,
 `list_elements`, `fill`, `press`, and `finish` with files. This matters because redaction only catches the exact value:
 a script that read the field through the browser's debugging port and printed it spaced out, reversed or in hex would
-get past it. A field turned into plain text by a "show password" button still counts as live. However the task ends
-(finished, cut short, cancelled or crashed), a task that typed a secret closes its page.
+get past it. A field turned into plain text by a "show password" button still counts as live, and so does any page
+while a second tab is open (a popup the click opened: the field check cannot tell which tab it read, and the debugging
+port reads them all) or the tab list cannot be read. However the task ends (finished, cut short, cancelled or crashed),
+a task that typed a secret closes its page; if it could not (Dom stopped mid-task, or the browser failed), the next
+owner task closes it before anything else.
 
 See [the credentials and permissions security spec](../superpowers/specs/2026-11-27-credentials-and-permissions.md)
 for the full threat model, key-rotation protocol, and E101 secure secret request flow.
