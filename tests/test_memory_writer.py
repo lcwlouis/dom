@@ -36,10 +36,10 @@ async def layered(make_app, *replies):
     return app
 
 
-async def put(app, chat_id, msg_id, text, sender=FRIEND, name="Fran", role="user"):
+async def put(app, chat_id, msg_id, text, sender=FRIEND, name="Fran", role="user", authored=None):
     await app.store.record_new_message(StoredMessage(
         chat_id=str(chat_id), msg_id=msg_id, sender_user_id=sender if role == "user" else None,
-        authored=role == "user" and sender == OWNER, sender_name=name if role == "user" else "", role=role,
+        authored=role == "user" and sender == OWNER if authored is None else authored, sender_name=name if role == "user" else "", role=role,
         is_bot=role == "assistant", visibility_scope=app.store.visibility_for(chat_id),
         text=text, created_at=LONG_AGO.format(msg_id % 60),
     ))
@@ -312,6 +312,43 @@ async def test_the_owners_note_replaces_a_dated_plan_and_undo_brings_it_back(mak
         dashboard.undo(conn, recent["id"])
     f = facts(app)
     assert f["Dentist"]["status"] == "current" and "Dentist on 20 Dec" not in f
+
+
+def dentist_plan(app):
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "owner", "seed")
+        return unit.add(db.owner_entity(conn, OWNER), "Dentist on 18 Dec", voice="said", source_kind="owner",
+                        kind="plan", valid_until="2026-12-18")
+
+
+@pytest.mark.parametrize(("second", "authored"), [
+    ("ugh the dentist might be on the 25th", True),  # review probe: inferred, beside a note request about tea
+    ("your dentist moved to 25 Dec", False),  # review probe: forwarded, beside the owner's own note request
+    ("remember when we saw the dentist on the 25th?", True),
+    ("remember to bring the dentist forms on the 25th", True),
+])
+async def test_only_the_owners_request_the_op_cites_changes_a_dated_plan(make_app, second, authored):
+    """Review of #323: the owner's note request in one message unlocked every dated plan the batch touched."""
+    app = await layered(make_app)
+    plan = dentist_plan(app)
+    app.script.contents.append(ops({"op": "update", "fact": plan, "text": "Dentist on 25 Dec", "msg": 2}))
+    await put(app, OWNER, 1, "note that I like tea", sender=OWNER, name="Lou")
+    await put(app, OWNER, 2, second, sender=OWNER, name="Lou", authored=authored)
+    assert await MemoryPass(app).run(OWNER)
+    assert facts(app)["Dentist on 18 Dec"]["status"] == "current" and "Dentist on 25 Dec" not in facts(app)
+    assert [(i["kind"], i["target_fact_id"]) for i in inbox(app)] == [("disputed", plan)]
+
+
+async def test_the_owners_note_beside_another_replaces_the_plan_it_is_about(make_app):
+    app = await layered(make_app)
+    plan = dentist_plan(app)
+    app.script.contents.append(ops({"op": "update", "fact": plan, "text": "Dentist on 20 Dec", "msg": 2}))
+    await put(app, OWNER, 1, "note that I like tea", sender=OWNER, name="Lou")
+    await put(app, OWNER, 2, "note that my dentist is on 20 Dec", sender=OWNER, name="Lou")
+    assert await MemoryPass(app).run(OWNER)
+    f = facts(app)
+    assert f["Dentist on 18 Dec"]["status"] == "replaced" and f["Dentist on 20 Dec"]["status"] == "current"
+    assert inbox(app) == []
 
 
 async def test_a_note_request_from_anyone_else_or_a_group_still_asks_about_a_dated_plan(make_app):

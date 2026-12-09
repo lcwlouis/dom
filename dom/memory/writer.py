@@ -13,7 +13,7 @@ What the model may do, and what code enforces whatever it says:
   it was shown, or, in the owner's DM, a person Dom already has a page for. Never the owner (his page is "owner").
 - **update** or mark **outdated** only a fact this chat was shown (so only one it may see), and only on a message a
   person wrote here. A fact the owner confirmed, or a dated plan, is changed only from his own words in his DM (a plan
-  only when he asks for the change or asks Dom to note it, `asks_for_a_change`); anywhere else the change becomes a
+  only when the message the op cites asks for the change or asks Dom to note it, `change_requests`); anywhere else the change becomes a
   Disputed card in the Inbox, one per fact, and the fact stays as it is. **dispute** always asks him. An update keeps the fact's lock, dates
   and kind, and never lets more chats see it than before.
 - One op can never cost the rest: each runs in its own savepoint, and at most MAX_OPS run per pass.
@@ -198,7 +198,7 @@ class Window:
     shown: frozenset[int]
     status: frozenset[str] | None
     people: frozenset[str] = frozenset()  # person page ids the model was told about
-    owner_asks_change: bool = False  # the owner's own words in his DM ask for a plan to change
+    owner_requests: frozenset[int] = frozenset()  # msg ids of the owner's own requests in his DM to change or note something
 
 
 def apply(
@@ -262,7 +262,7 @@ def _one(
         why = ("Someone said something different about a fact you confirmed" if op["op"] != "dispute"
                else "A message seems to contradict this")
         return _ask(conn, unit, fact, text, why, op["op"], row, chat_id, out)
-    if fact["valid_until"] and not (owners_word and window.owner_asks_change):
+    if fact["valid_until"] and not (owners_word and op.get("msg") in window.owner_requests):
         return _ask(conn, unit, fact, text, "A message seems to change a dated plan", op["op"], row, chat_id, out)
     if op["op"] == "outdated":
         unit.retire(fact_id, reason="No longer true, from a chat")
@@ -405,7 +405,7 @@ def _parse(reply: str | None) -> list[Any] | None:
 async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
     """`MemoryPass.run` in layered mode. The same contract: False when there was nothing to do, True when the model
     was asked; a model failure raises and leaves the cursor."""
-    from dom.memory_pass import asks_for_a_change
+    from dom.memory_pass import change_requests
 
     app, store = memory_pass.app, memory_pass.app.store
     owner_id = int(app.config.owner_id)  # type: ignore[arg-type]
@@ -440,7 +440,8 @@ async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
         {m.msg_id: (m.id, m.sender_user_id if m.role == "user" and not m.is_bot else None)
          for m in messages if m.msg_id is not None and m.id is not None},
         frozenset(f["id"] for f in shown), status, frozenset(known),
-        scope == "owner_dm" and asks_for_a_change(messages, owner_id),
+        frozenset(m.msg_id for m in change_requests(messages, owner_id) if m.msg_id is not None)
+        if scope == "owner_dm" else frozenset(),
     )
     ops = _parse(reply)
     outcome = Outcome()

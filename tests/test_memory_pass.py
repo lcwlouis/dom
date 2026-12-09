@@ -102,23 +102,39 @@ async def test_a_dated_plan_the_owner_only_contradicts_waits_for_the_doctors_que
     assert DATED_PLAN_RULE in app.script.requests[0]["messages"][0]["content"]
 
 
-@pytest.mark.parametrize("asked", [
-    "move the meetup to 28 Nov", "it's now 28 Nov", "it moved to 28 Nov", "reschedule the meetup to 28 Nov",
-    "change it to 28 Nov",
-    "the sample meetup is now Friday", "my dentist is now Friday", "dinner with a friend moved to Sunday",
-    "the next check-in is now at 9", "dinner with a friend moved to 2026-12-09", "our check-in is now tomorrow",
-    "our check-in is now in two weeks", "dinner with a friend moved to next week",
+@pytest.mark.parametrize(("asked", "plan"), [
+    ("move the meetup to 28 Nov", PLAN), ("reschedule the meetup to 28 Nov", PLAN),
+    ("the sample meetup is now Friday", PLAN), ("change it to 28 Nov", PLAN),  # "it": the message before it
+    ("it's now 28 Nov", PLAN), ("it moved to 28 Nov", PLAN),
+    ("my dentist is now Friday", "- Dentist on 5 Dec (until 2026-12-05)"),
+    ("dinner with a friend moved to Sunday", "- Dinner with a friend on 5 Dec (until 2026-12-05)"),
+    ("dinner with a friend moved to 2026-12-09", "- Dinner with a friend on 5 Dec (until 2026-12-05)"),
+    ("dinner with a friend moved to next week", "- Dinner with a friend on 5 Dec (until 2026-12-05)"),
+    ("the next check-in is now at 9", "- Check-in on 5 Dec (until 2026-12-05)"),
+    ("our check-in is now tomorrow", "- Check-in on 5 Dec (until 2026-12-05)"),
+    ("our check-in is now in two weeks", "- Check-in on 5 Dec (until 2026-12-05)"),
 ])
-async def test_a_change_the_owner_asks_for_updates_the_dated_plan(make_app, tmp_path, asked):
+async def test_a_change_the_owner_asks_for_updates_the_dated_plan(make_app, tmp_path, asked, plan):
     """v0.9.6 review (Fable): an explicit change was refused and turned into a doctor question."""
+    app = make_app(contents=(ops({"file": "NOTES.md", "op": "replace", "old": "5 Dec", "text": "28 Nov"}),))
+    doctor_on(app)
+    files(tmp_path, "private/NOTES.md", plan)
+    await put(app, OWNER, 1, "is the sample meetup still on 5 Dec?", role="assistant")
+    await put(app, OWNER, 2, asked, sender=OWNER, authored=True)
+
+    assert await MemoryPass(app).run(OWNER)
+    assert "28 Nov" in files(tmp_path, "private/NOTES.md")
+
+
+@pytest.mark.parametrize("asked", ["change it to 28 Nov", "move the dentist to 28 Nov"])
+async def test_a_change_about_another_plan_or_nothing_named_leaves_the_plan(make_app, tmp_path, asked):
     app = make_app(contents=(ops({"file": "NOTES.md", "op": "replace", "old": "5 Dec", "text": "28 Nov"}),))
     doctor_on(app)
     files(tmp_path, "private/NOTES.md", PLAN)
     await put(app, OWNER, 1, asked, sender=OWNER, authored=True)
 
     assert await MemoryPass(app).run(OWNER)
-    assert "28 Nov" in files(tmp_path, "private/NOTES.md")
-    assert DATED_PLAN_RULE not in app.script.requests[0]["messages"][0]["content"]
+    assert files(tmp_path, "private/NOTES.md") == PLAN
 
 
 DENTIST = "- Dentist on 18 Dec (until 2026-12-18)"
@@ -126,7 +142,7 @@ DENTIST = "- Dentist on 18 Dec (until 2026-12-18)"
 
 @pytest.mark.parametrize("asked", [
     "note that my dentist is on 20 Dec", "please note that the dentist moved, it's 20 Dec",
-    "jot down that my dentist is on 20 Dec", "jot it down: dentist on 20 Dec",
+    "jot down that my dentist is on 20 Dec", "jot it down: dentist on 20 Dec", "remember that my dentist is on 20 Dec",
 ])
 async def test_the_owners_note_replaces_a_dated_plan_it_contradicts(make_app, tmp_path, asked):
     """Owner decision 9 Dec: a note the owner asks for replaces the dated plan it contradicts, and the old line is kept in
@@ -140,13 +156,44 @@ async def test_the_owners_note_replaces_a_dated_plan_it_contradicts(make_app, tm
     assert await MemoryPass(app).run(OWNER)
     assert "Dentist on 20 Dec" in files(tmp_path, "private/NOTES.md")
     assert "Dentist on 18 Dec (until 2026-12-18)" in files(tmp_path, "private/NOTES.former.md")
-    assert DATED_PLAN_RULE not in app.script.requests[0]["messages"][0]["content"]
+
+
+async def test_the_owners_note_beside_another_replaces_the_plan_it_is_about(make_app, tmp_path):
+    app = make_app(contents=(ops({"file": "NOTES.md", "op": "replace", "old": DENTIST[2:],
+                                  "text": "Dentist on 20 Dec (until 2026-12-20)"}),))
+    doctor_on(app)
+    files(tmp_path, "private/NOTES.md", DENTIST)
+    await put(app, OWNER, 1, "note that I like tea", sender=OWNER, authored=True)
+    await put(app, OWNER, 2, "note that my dentist is on 20 Dec", sender=OWNER, authored=True)
+
+    assert await MemoryPass(app).run(OWNER)
+    assert "Dentist on 20 Dec" in files(tmp_path, "private/NOTES.md")
+
+
+@pytest.mark.parametrize(("second", "authored"), [
+    ("ugh the dentist might be on the 25th", True),  # review probe: inferred, beside a note request about tea
+    ("your dentist moved to 25 Dec", False),  # review probe: forwarded, beside the owner's own note request
+])
+async def test_a_note_request_unlocks_only_the_plan_it_is_about(make_app, tmp_path, second, authored):
+    """Review of #323: the owner's note request in one message unlocked every dated plan in the batch."""
+    app = make_app(contents=(ops({"file": "NOTES.md", "op": "replace", "old": DENTIST[2:],
+                                  "text": "Dentist on 25 Dec (until 2026-12-25)"}),))
+    doctor_on(app)
+    files(tmp_path, "private/NOTES.md", DENTIST)
+    await put(app, OWNER, 1, "note that I like tea", sender=OWNER, authored=True)
+    await put(app, OWNER, 2, second, sender=OWNER, authored=authored)
+
+    assert await MemoryPass(app).run(OWNER)
+    assert files(tmp_path, "private/NOTES.md") == DENTIST
+    assert DATED_PLAN_RULE in app.script.requests[0]["messages"][0]["content"]
 
 
 @pytest.mark.parametrize(("said", "sender", "authored"), [
     ("my dentist is on 20 Dec I think", OWNER, True),  # inferred: no note asked for
     ("note that my dentist is on 20 Dec", FRIEND, False),  # not the owner's own words
     ("note that my dentist is on 20 Dec", OWNER, False),  # forwarded, not written by the owner
+    ("remember when the dentist was on 20 Dec?", OWNER, True),  # a question notes nothing
+    ("remember to bring the dentist forms on 20 Dec", OWNER, True),  # a to-do, not a note
 ])
 async def test_only_the_owners_own_note_request_replaces_a_dated_plan(make_app, tmp_path, said, sender, authored):
     app = make_app(contents=(ops({"file": "NOTES.md", "op": "replace", "old": DENTIST[2:],
@@ -189,7 +236,7 @@ def test_only_a_held_write_refuses_a_dated_plan(make_app, tmp_path):
     files(tmp_path, "private/NOTES.md", PLAN)
     home = app.home.scoped(allow_private=True)
     held = home.memory_write("private/NOTES.md", "replace", "28 Nov", "5 Dec", source=str(OWNER), owner_side=True,
-                             hold_dated_plans=True)
+                             hold_dated_plans=lambda line: True)
     assert not held.ok and "settle a dated plan" in held.error
     assert home.memory_write("private/NOTES.md", "replace", "28 Nov", "5 Dec", source=str(OWNER), owner_side=True).ok
     assert not app.memory_doctor.settles_dated_plans("private/NOTES.md")  # the doctor is off
