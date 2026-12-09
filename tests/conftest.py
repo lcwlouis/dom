@@ -63,6 +63,16 @@ def lan_probes_answer(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_place_lookups(monkeypatch):
+    """Setup looks a typed place up on Open-Meteo. Tests never reach it: every lookup finds nothing (so the owner types
+    the coordinates, as before) unless a test sets `dom.world.geocode`, and no answer outlives its test."""
+    from dom.onboarding.steps import basics
+
+    monkeypatch.setattr("dom.world.geocode", lambda place: None)
+    basics.LOOKUPS.clear()
+
+
+@pytest.fixture(autouse=True)
 def desktop_owners_as_on_linux(monkeypatch):
     """Tests run the workspace ownership check as Linux does (the host sees the container's uid), on any machine; the
     tests of Docker Desktop's owner mapping set it back."""

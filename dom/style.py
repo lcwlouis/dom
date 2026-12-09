@@ -111,6 +111,7 @@ class Line:
     text: str
     at: datetime
     chat: str = ""
+    media: str | None = None  # the media kind ("sticker", "animation", "photo"...), never the file; text "" if bare
 
 
 def _starts_capital(text: str) -> bool | None:
@@ -223,6 +224,223 @@ def room_line(style: RoomStyle) -> str:
     if laughs:
         parts.append("laughs with " + " and ".join(kind for _, kind in laughs[:2]))
     return "this room: " + ", ".join(parts) + "."
+
+
+# --- Room style measures (Stage 2, R1) -------------------------------------------------------------------------
+# Each counts the whole group's messages, never one sender's. Pure: the profile that reads them is dom.room_style.
+
+# An emoji as one cluster: a keycap, a flag (two regional indicators), or a pictograph with its selector, skin tone
+# and (for a subdivision flag) up to six tag characters and the cancel tag, joined by zero-width joiners ("👨‍👩‍👧" is
+# one). A symbol that is text by default ("✓", "★", "♪", "©") counts only with the emoji selector (U+FE0F).
+_EMOJI_DEFAULT = (
+    "\u231A\u231B\u23E9-\u23EC\u23F0\u23F3\u25FD\u25FE\u2614\u2615\u2648-\u2653\u267F\u2693\u26A1\u26AA\u26AB"
+    "\u26BD\u26BE\u26C4\u26C5\u26CE\u26D4\u26EA\u26F2\u26F3\u26F5\u26FA\u26FD\u2705\u270A\u270B\u2728\u274C"
+    "\u274E\u2753-\u2755\u2757\u2795-\u2797\u27B0\u27BF\u2B1B\u2B1C\u2B50\u2B55"
+    "\U0001F004\U0001F0CF\U0001F18E\U0001F191-\U0001F19A\U0001F201\U0001F21A\U0001F22F\U0001F232-\U0001F236"
+    "\U0001F238-\U0001F23A\U0001F250\U0001F251\U0001F300-\U0001F3FA\U0001F400-\U0001FAFF"
+)
+_TEXT_DEFAULT = "\u00A9\u00AE\u203C-\u3299\U0001F000-\U0001F2FF"
+_ONE_EMOJI = (
+    f"(?:[{_EMOJI_DEFAULT}]\uFE0F?|[{_TEXT_DEFAULT}]\uFE0F)[\U0001F3FB-\U0001F3FF]?"
+    "(?:[\U000E0020-\U000E007E]{1,6}\U000E007F)?"
+)
+_EMOJI = re.compile(f"[0-9#*]\uFE0F?\u20E3|[\U0001F1E6-\U0001F1FF]{{2}}|{_ONE_EMOJI}(?:\u200D{_ONE_EMOJI})*")
+# Chat shorthand by family (owner decision 4: fixed lists, never words learned from a group). Particles have their own
+# measure (PARTICLES).
+SLANG = {
+    "shorthand": ("ngl", "tbh", "idk", "rn", "imo", "fr", "nvm", "btw", "omg", "smh", "ikr", "lmk", "wyd", "hbu", "jk",
+                  "brb", "istg", "fyi", "tmr", "tmrw"),
+    "spelling": ("u", "ur", "pls", "plz", "thx", "abt", "cuz", "bc", "sth", "smth", "wanna", "gonna", "gotta"),
+    "address": ("bro", "bruh", "dude", "sis", "bestie", "fam"),
+    "singlish": ("sia", "wah", "walao", "alamak", "shiok", "paiseh", "sian", "bojio", "jialat", "kiasu", "chope"),
+}
+# Words that are other words when capitalised ("U-turn", "BC", "Sia" the singer, "UR"), so they count in lowercase only.
+_LOWERCASE_ONLY = frozenset(("u", "ur", "bc", "rn", "fr", "sia"))
+_SLANG = {
+    family: re.compile(
+        r"(?<![\w'.-])(?:"
+        + "|".join(w if w in _LOWERCASE_ONLY else f"(?i:{w})" for w in words)
+        + r")(?![\w'-]|\.\w)"
+    )
+    for family, words in SLANG.items()
+}
+REACH_WITHIN = timedelta(minutes=10)  # Dom's turn reached someone when a person spoke within this after it
+QUICK = timedelta(minutes=1)  # a message this soon after the one before is quick
+ENERGY_WINDOW = timedelta(minutes=15)  # "energy now" counts the last 15 minutes against the usual active 15
+ENERGY_MIN_BUCKETS = 4  # the usual needs this many active quarter-hours before now
+ENERGY_LOW, ENERGY_HIGH = 0.5, 2.0  # at or under half the usual is low, at or over twice is high
+
+
+def emoji(text: str) -> list[str]:
+    """The emoji in `text`, one entry per cluster, in order."""
+    return _EMOJI.findall(text)
+
+
+def emoji_only(text: str) -> bool:
+    """Whether a message is nothing but emoji (and spaces)."""
+    return bool(emoji(text)) and not _EMOJI.sub("", text).strip()
+
+
+def emoji_share(texts: Sequence[str]) -> float | None:
+    """The share of messages with an emoji."""
+    return _share(bool(emoji(t)) for t in texts)
+
+
+def emoji_only_share(texts: Sequence[str]) -> float | None:
+    return _share(emoji_only(t) for t in texts)
+
+
+def top_emoji(texts: Iterable[str], n: int = 3) -> list[str]:
+    """The `n` emoji used most, ties in the order first used."""
+    counts = Counter(e for t in texts for e in emoji(t))
+    return [e for e, _ in counts.most_common(n)]
+
+
+def slang(texts: Sequence[str]) -> dict[str, float]:
+    """The share of messages using each slang family (SLANG), as whole words."""
+    if not texts:
+        return {}
+    return {family: sum(1 for t in texts if pattern.search(t)) / len(texts) for family, pattern in _SLANG.items()}
+
+
+def punctuation(texts: Sequence[str]) -> dict[str, float]:
+    """The share of messages ending in a full stop (not an ellipsis), asking a question, with "!!", and with "..."."""
+    if not texts:
+        return {}
+    said = [t.strip() for t in texts]
+    count = len(said)
+    return {
+        "full_stop": sum(1 for t in said if t.endswith(".") and not t.endswith("..")) / count,
+        "question": sum(1 for t in said if "?" in t) / count,
+        "double_bang": sum(1 for t in said if "!!" in t) / count,
+        "ellipsis": sum(1 for t in said if "..." in t or "…" in t) / count,
+    }
+
+
+def length_p90(texts: Sequence[str]) -> int | None:
+    """The 90th percentile message length in characters (nearest rank)."""
+    sizes = sorted(len(t.strip()) for t in texts)
+    return sizes[max(0, -(-9 * len(sizes) // 10) - 1)] if sizes else None
+
+
+def media_shares(lines: Sequence[Line]) -> dict[str, float]:
+    """The share of the people's messages that are a sticker or a GIF, of all their messages (media included)."""
+    people = [line for line in lines if line.who == "human"]
+    if not people:
+        return {}
+    return {
+        "sticker": sum(1 for line in people if line.media == "sticker") / len(people),
+        "gif": sum(1 for line in people if line.media == "animation") / len(people),
+    }
+
+
+def pace(lines: Sequence[Line]) -> dict[str, float | None]:
+    """How fast the people talk: their messages per active clock hour, the median gap inside one person's burst
+    (seconds), and the share of messages within QUICK of the message before them in the chat."""
+    people = [line for line in lines if line.who == "human"]
+    hours = {line.at.replace(minute=0, second=0, microsecond=0) for line in people}
+    gaps = [
+        (b.at - a.at).total_seconds()
+        for turn in turns(lines) if turn[0].who == "human" for a, b in zip(turn, turn[1:])
+    ]
+    quick: list[bool] = []
+    previous: dict[str, Line] = {}
+    for line in lines:
+        before = previous.get(line.chat)
+        previous[line.chat] = line
+        if line.who == "human" and before is not None:
+            quick.append(line.at - before.at <= QUICK)
+    return {
+        "per_active_hour": len(people) / len(hours) if hours else None,
+        "burst_gap": _median(gaps),
+        "quick_share": _share(quick),
+    }
+
+
+def usual_quarter(lines: Sequence[Line], until: datetime) -> float | None:
+    """How many messages the people usually send in an active 15 minutes up to `until`: the median, over their
+    messages, of the messages within 7.5 minutes either side of each, so a burst counts whole whichever quarter-hour
+    mark it crosses. None with fewer than ENERGY_MIN_BUCKETS active quarter-hours of history."""
+    times = [line.at for line in lines if line.who == "human" and line.at <= until]
+    if len({int(at.timestamp() // ENERGY_WINDOW.total_seconds()) for at in times}) < ENERGY_MIN_BUCKETS:
+        return None
+    half = ENERGY_WINDOW / 2
+    counts, low, high = [], 0, 0
+    for at in times:
+        while times[low] < at - half:
+            low += 1
+        while high < len(times) and times[high] <= at + half:
+            high += 1
+        counts.append(high - low)
+    return median(counts)
+
+
+def energy_ratio(lines: Sequence[Line], now: datetime) -> float | None:
+    """The people's messages in the last ENERGY_WINDOW against their usual active 15 minutes before it."""
+    start = now - ENERGY_WINDOW
+    usual = usual_quarter(lines, start)
+    if usual is None:
+        return None
+    return sum(1 for line in lines if line.who == "human" and start < line.at <= now) / usual
+
+
+def energy_label(ratio: float | None) -> Literal["low", "normal", "high"] | None:
+    if ratio is None:
+        return None
+    return "low" if ratio <= ENERGY_LOW else "high" if ratio >= ENERGY_HIGH else "normal"
+
+
+@dataclass(frozen=True)
+class Share:
+    """Dom's share of a stretch of a chat: his messages, everyone's (other bots left out), and the people who spoke."""
+
+    dom: int
+    total: int
+    people: int
+
+    @property
+    def fraction(self) -> float:
+        return self.dom / self.total if self.total else 0.0
+
+    @property
+    def fair(self) -> float:
+        """A fair share: one over everyone who could speak, Dom included."""
+        return 1 / (self.people + 1)
+
+    def over(self, factor: float) -> bool:
+        """Whether Dom's share is more than `factor` times a fair one."""
+        return self.fraction > factor * self.fair
+
+
+def dom_share(lines: Sequence[Line], *, since: datetime | None = None, last: int | None = None) -> Share:
+    """Dom's share of the messages since `since`, or of the last `last` (oldest first, one chat)."""
+    said = [line for line in lines if line.who != "bot" and (since is None or line.at >= since)]
+    if last is not None:
+        said = said[-last:] if last else []
+    return Share(
+        dom=sum(1 for line in said if line.who == "dom"),
+        total=len(said),
+        people=len({line.sender for line in said if line.who == "human"}),
+    )
+
+
+def dom_reach(lines: Sequence[Line]) -> float | None:
+    """The share of Dom's turns (a reply's bubbles together) that someone answered: a person spoke in the chat within
+    REACH_WITHIN of the turn. A turn less than REACH_WITHIN before the chat's last message can't be judged yet."""
+    reached: list[bool] = []
+    grouped = turns(lines)
+    last = {line.chat: line.at for line in lines}
+    for i, turn in enumerate(grouped):
+        if turn[0].who != "dom":
+            continue
+        end = turn[-1].at
+        if last[turn[0].chat] - end < REACH_WITHIN and not any(
+            t[0].chat == turn[0].chat and t[0].who == "human" for t in grouped[i + 1:]
+        ):
+            continue
+        after = next((t[0] for t in grouped[i + 1:] if t[0].chat == turn[0].chat and t[0].who == "human"), None)
+        reached.append(after is not None and after.at - end <= REACH_WITHIN)
+    return _share(reached)
 
 
 # --- The reply gates (D24 b, D26 a) -------------------------------------------------------------------------------
@@ -413,12 +631,21 @@ def _side(texts: list[str], sizes: list[int]) -> dict[str, float | None]:
         "not_x_y": _share(bool(_NOT_X_Y.search(t)) for t in texts),
         "particles_per_100": particle_rate(texts) if texts else None,
         **{f"laugh_{kind}": share for kind, share in laughter(texts).items()},
+        "p90_length": length_p90(texts),
+        **punctuation(texts),
+        "emoji_share": emoji_share(texts),
+        "emoji_only": emoji_only_share(texts),
+        **{f"slang_{family}": share for family, share in slang(texts).items()},
     }
 
 
-def tells(lines: Sequence[Line]) -> dict[str, float | None]:
+def tells(lines: Sequence[Line], now: datetime | None = None) -> dict[str, float | None]:
     """The tell scores of Dom against the room in `lines` (oldest first, any number of chats). Rates are shares
-    (0 to 1); lengths are characters; `*_delta` is Dom minus the room. Only numbers: no text leaves this function."""
+    (0 to 1); lengths are characters; `*_delta` is Dom minus the room. Only numbers: no text leaves this function.
+    A bare media message (a sticker with no caption) counts only in the media, share, reach and pace rows; with `now`
+    the energy and the last hour's share are measured too."""
+    everything = lines
+    lines = [line for line in lines if line.text.strip() or not line.media]
     grouped = turns(lines)
     dom_turns = [t for t in grouped if t[0].who == "dom"]
     human_turns = [t for t in grouped if t[0].who == "human"]
@@ -456,6 +683,7 @@ def tells(lines: Sequence[Line]) -> dict[str, float | None]:
         recycled.append(bool(repeated_bits(line.text, earlier, topic=topic)))
         per_day[line.at.date()].update(phrases(line.text))
     top_daily = max((c.most_common(1)[0][1] for c in per_day.values() if c), default=None)
+    hour = dom_share(everything, since=now - timedelta(hours=1)) if now is not None else Share(0, 0, 0)
 
     def delta(key: str) -> float | None:
         a, b = dom.get(key), room.get(key)
@@ -473,4 +701,12 @@ def tells(lines: Sequence[Line]) -> dict[str, float | None]:
         "recycled_rate": _share(recycled),
         "local_reference_rate": _share(local_reference(reply_text(line.text for line in t)) for t in dom_turns),
         "top_phrase_per_day": top_daily,
+        **{f"room_{kind}_share": value for kind, value in media_shares(everything).items()},
+        **{f"room_messages_{key}" if key == "per_active_hour" else f"room_{key}": value
+           for key, value in pace(everything).items()},
+        "room_energy_ratio": energy_ratio(everything, now) if now is not None else None,
+        "dom_share_last_50": dom_share(everything, last=50).fraction if everything else None,
+        "dom_share_hour": hour.fraction if hour.total else None,
+        "fair_share_hour": hour.fair if hour.total else None,
+        "dom_reach": dom_reach(everything),
     }

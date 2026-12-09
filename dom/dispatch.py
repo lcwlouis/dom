@@ -8,7 +8,7 @@ import logging
 import re
 from collections import Counter, deque
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from functools import partial
 from datetime import datetime, timedelta
 from time import monotonic
@@ -24,7 +24,8 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from pydantic import ValidationError
 
 from dom import (
-    answers, asked_send, guard, intent, news, notice, preferred_name, projects, salvage, side_threads, turn_log, workspace,
+    answers, asked_send, guard, intent, news, notice, preferred_name, projects, room_style, salvage, side_threads,
+    turn_log, workspace,
 )
 from dom.secrets import redact_secrets
 from dom import window as chat_window
@@ -71,8 +72,10 @@ from dom.skills import skill_view, skills_list
 from dom.telegram import executor, gate
 from dom.tools import Taint, Tool, TurnCtx, enabled_tools
 from dom.traits import ASSISTANT, for_chat, keep_task_mode, switch_blocker, task_mode
+from dom.pings import CONTEXT as ASK_CONTEXT
 from dom.triage import (
-    Triage, chat_state, persona_card, triage_for_owner, triage_offline, triage_online, triage_stay, triage_urgency,
+    Triage, chat_state, persona_card, triage_for_owner, triage_new_ask, triage_offline, triage_online, triage_stay,
+    triage_urgency,
 )
 from dom.usage import ModelCallSkipped, Usage, check_model_allowed, local_hosts, model_request, request_kind, task_cost_pause
 
@@ -278,6 +281,7 @@ class Dispatcher:
         self._bots_in_flight: set[tuple[int, int]] = set()
         self._memory_running: dict[int, asyncio.Task] = {}
         self._memory_last: dict[int, datetime] = {}  # when the chat's last pass finished
+        self._memory_asked: set[int] = set()  # chats asked for another pass while theirs runs or waits
         self._memory_slot = asyncio.Semaphore(1)  # one pass at a time across chats
         self._reactions_off: set[int] = set()  # chats where Telegram refused a reaction; not asked again
         self._group_no_answer_at: dict[int, datetime] = {}  # cooldown for group NoFinalAnswer fallback lines
@@ -285,6 +289,7 @@ class Dispatcher:
         # Whether Dom is an admin in a group, which Telegram needs for ephemeral bubbles. Kept from my_chat_member
         # updates (note_admin), else asked once per group; a group not known yet is asked on its next owner turn.
         self._admin: dict[int, bool] = {}
+        self._room_profiles = room_style.RoomProfiles()  # each group's measured style, for ten minutes (room style)
         self.prompt_cache = PromptCache()
         self._trim_seq: dict[int, int] = {}
         self._stay_marks: dict[int, int] = {}  # chat -> the newest message whose staying-online decision was started
@@ -408,6 +413,28 @@ class Dispatcher:
             return False
         return verdict.owner_call in ("asking", "urgent")
 
+    async def asks_something_new(self, chat_id: int, open_ask: dict, msg_id: int) -> bool:
+        """Whether Jev is sure the messages since an open ask began ask the owner something genuinely new, so Dom
+        tells him again. The same message, no Jev, no answer or an unsure one leaves it the open ask: one ping."""
+        first = open_ask["source_msg_id"]
+        if self.jev is None or first is None or msg_id == first:
+            return False
+        store, owner = self.app.store, self.app.owner_id
+        earlier = await store.asking_messages(chat_id, first, owner_id=owner, within=ASK_CONTEXT)
+        newer = [m for m in await store.asking_messages(chat_id, msg_id, owner_id=owner, within=ASK_CONTEXT)
+                 if m["msg_id"] > first]
+        if not earlier or not newer:
+            return False
+        try:
+            with model_request("triage", chat_id, partial(self.model_allowed, chat_id)):
+                await check_model_allowed()
+                return await triage_new_ask(self.jev, earlier, newer)
+        except (JevUnavailable, ModelCallSkipped):
+            return False
+        except Exception:
+            log.exception("could not weigh whether chat %s asks something new", chat_id)
+            return False
+
     async def _triage_arrival_body(self, arrival: Arrival) -> None:
         msg = arrival.msg
         chat_id = msg.chat_id
@@ -455,6 +482,7 @@ class Dispatcher:
                     arrival.verdict = await triage_online(
                         self.jev, card, xml, owner_dm=scope == "owner_dm", skills=skills,
                         min_confidence=self.app.config.dispatch.triage_confidence, owner=owner, lessons=lessons,
+                        room_state=await self._room_state(chat_id, scope, rows),
                     )
                     self._log_triage(arrival.verdict)
                 elif scope == "owner_dm":
@@ -529,12 +557,29 @@ class Dispatcher:
         )
 
     def request_memory_pass(self, chat_id: int) -> None:
-        """Start a background memory pass for the chat unless one is running or the last one was under
-        MEMORY_PASS_INTERVAL ago. Never waits, so it is safe to call under the turn lock."""
-        last = self._memory_last.get(chat_id)
-        if chat_id in self._memory_running or (last is not None and self.now() - last < MEMORY_PASS_INTERVAL):
+        """Ask for a background memory pass for the chat. Never waits, so it is safe to call under the turn lock.
+        A chat's passes run one at a time and at least MEMORY_PASS_INTERVAL apart, but an ask is never dropped: one
+        made while a pass runs or inside the interval runs as soon as it may, and several such asks make one pass.
+        (A /sleep minutes after a session ran out once lost its ask, so a note the owner asked for waited for the
+        next session to end.)"""
+        if chat_id in self._memory_running:
+            self._memory_asked.add(chat_id)
             return
-        self._memory_running[chat_id] = self._spawn(self._memory_pass(chat_id))
+        self._memory_running[chat_id] = self._spawn(self._memory_passes(chat_id))
+
+    async def _memory_passes(self, chat_id: int) -> None:
+        try:
+            while True:
+                if (last := self._memory_last.get(chat_id)) is not None:
+                    if (wait := (last + MEMORY_PASS_INTERVAL - self.now()).total_seconds()) > 0:
+                        await self.sleep(wait)
+                self._memory_asked.discard(chat_id)  # the pass below reads whatever those asks were for
+                await self._memory_pass(chat_id)
+                if chat_id not in self._memory_asked:
+                    return
+        finally:
+            if self._memory_running.get(chat_id) is asyncio.current_task():
+                del self._memory_running[chat_id]
 
     async def _memory_pass(self, chat_id: int) -> None:
         ran = True  # a failed attempt counts too: do not hammer a model that is down
@@ -547,11 +592,8 @@ class Dispatcher:
                     ran = await MemoryPass(self.app).run(chat_id)
         except Exception:
             log.exception("memory pass failed in chat %s", chat_id)
-        finally:
-            if self._memory_running.get(chat_id) is asyncio.current_task():
-                if ran:
-                    self._memory_last[chat_id] = self.now()
-                del self._memory_running[chat_id]
+        if ran:
+            self._memory_last[chat_id] = self.now()
 
     async def _describe_memory_media(self, chat_id: int) -> None:
         """The memory pass reads text only, so media the chat model took as it was still needs a description before the
@@ -1036,6 +1078,7 @@ class Dispatcher:
         for tasks in (self._debounces, self._stay_running, self._memory_running):
             if (pending := tasks.pop(old_chat_id, None)) is not None:
                 pending.cancel()
+        self._memory_asked.discard(old_chat_id)
         for arrival in self._arrivals.pop(old_chat_id, {}).values():
             arrival.stop_typing()
             if arrival.task is not None:
@@ -1807,6 +1850,7 @@ class Dispatcher:
                         self.jev, persona_card(self.app.home), self._triage_xml(chat_id, window), owner_dm=scope == "owner_dm",
                         skills=await self._skill_choices(),
                         min_confidence=self.app.config.dispatch.triage_confidence,
+                        room_state=await self._room_state(chat_id, scope, window),
                     )
                 except JevUnavailable:
                     pass
@@ -1825,6 +1869,8 @@ class Dispatcher:
                     await self._mark_seen(chat_id, newest)
                     await store.mark_chat_read(chat_id, newest.msg_id, thread_id=topic_thread_id)
                     return True, until, False
+                if scope == "group" and (held := self._held_back(triage, newest, window)) is not None:
+                    triage = held  # over his share and not addressed: a reaction or nothing (room style §4.3)
                 if triage.confident and triage.action == "ignore":
                     attempt.commit()
                     await self._mark_seen(chat_id, newest)
@@ -2700,6 +2746,59 @@ class Dispatcher:
         except Exception:
             log.exception("could not measure the prompt in chat %s", chat_id)
 
+    async def _room_line(
+        self, chat_id: int, scope: Scope, room: tone.RoomStyle, window: list[StoredMessage],
+    ) -> str:
+        """The turn note's room line: a group's profile with its energy now (room style §4.1); a DM keeps W1's line."""
+        if scope != "group":
+            return tone.room_line(room)
+        try:
+            now = self.now()
+            profile = await self._room_profiles.get(self.app.store, chat_id, now)
+            return room_style.note_line(
+                profile, room_style.energy_now(room_style.window_lines(window), now, profile.usual_quarter),
+            )
+        except Exception:
+            log.exception("could not measure the room style of chat %s", chat_id)
+            return tone.room_line(room)
+
+    async def _room_state(self, chat_id: int, scope: Scope, rows: list[StoredMessage]) -> str:
+        """Jev's line on a group (room style §4.2): Dom's share of the recent talking, who is in it, and its energy.
+        Empty anywhere but a group, or when it can't be measured: triage then runs as before."""
+        if scope != "group":
+            return ""
+        try:
+            now = self.now()
+            profile = await self._room_profiles.get(self.app.store, chat_id, now)
+            return room_style.state_line(room_style.window_lines(rows), now, usual_quarter=profile.usual_quarter)
+        except Exception:
+            log.exception("could not measure the room state of chat %s", chat_id)
+            return ""
+
+    def _held_back(self, triage: Triage, newest: StoredMessage, window: list[StoredMessage]) -> Triage | None:
+        """The over-share rule (room style §4.3) on this verdict: a confident react or ignore in its place when Dom is
+        over 1.5 fair shares of the last hour and not addressed, else None (the verdict stands)."""
+        share = room_style.hour_share(room_style.window_lines(window), self.now())
+        held = room_style.hold_back(triage, addressed=self._burst_addressed(newest, window), share=share)
+        if held is None:
+            return None
+        turn_log.event("room_style", held_back=held, dom=share.dom, total=share.total, people=share.people)
+        if held == "skip":
+            turn_log.outcome("Skipped: over his share of the talking here")
+        return replace(triage, action="react" if held == "react" else "ignore", confident=True)
+
+    def _burst_addressed(self, newest: StoredMessage, window: list[StoredMessage]) -> bool:
+        """Whether any message since Dom last spoke, the newest included, mentions him or replies to him: a burst
+        that opened with "@dom" and went on without it still asked him."""
+        if self._directly_addressed(newest, window):
+            return True
+        for message in reversed(window):
+            if message.role == "assistant":
+                return False
+            if message.role == "user" and self._directly_addressed(message, window):
+                return True
+        return False
+
     def _directly_addressed(self, newest: StoredMessage, window: list[StoredMessage]) -> bool:
         """True when a group message mentions Dom by username or replies directly to one of Dom's messages."""
         username = (self.app.bot_username or "").strip().lstrip("@")
@@ -2815,7 +2914,7 @@ class Dispatcher:
         # DM nothing from its private scopes is measured.
         in_owner_dm = scope == "owner_dm"
         room = await app.store.room_style(chat_id, private=in_owner_dm)
-        note += f"\n{tone.room_line(room)}"
+        note += f"\n{await self._room_line(chat_id, scope, room, window)}"
         task = None
         if scope == "owner_dm" and (task := await task_mode(app.store, chat_id, self.now())) is not None:
             note += (
@@ -3012,6 +3111,8 @@ class Dispatcher:
                 app, chat_id, scope, participants, [item.text for item in unread], layered,
             ):
                 note += f"\n{recalled}"
+            if told := await self.mind.told_note(chat_id, scope, self.now(), self.presence.tz):
+                note += f"\n{told}"  # last, where the model's attention is: who asked and that he was told
         attachments, media_notes = [], {}
         if not scheduled_job:
             try:

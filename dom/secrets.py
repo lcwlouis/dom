@@ -559,8 +559,8 @@ class SecretRequests:
         )
         ref = await app.store.public_id("k", request_id)
         await app.store.record_owner_event(f"Dom requested secret '{clean_label}' (#{ref})")
-        await self._send_card(ref, request_id, clean_label, clean_reason, target, target_key, token)
-        return {"request_id": request_id, "status": "requested", "label": clean_label}
+        card_sent = await self._send_card(ref, request_id, clean_label, clean_reason, target, target_key, token)
+        return {"request_id": request_id, "status": "requested", "label": clean_label, "card_sent": card_sent}
 
     @staticmethod
     def _destination_text(target: str, target_key: str) -> str:
@@ -579,10 +579,11 @@ class SecretRequests:
         target: str,
         target_key: str,
         token: str,
-    ) -> None:
+    ) -> bool:
+        """Send the owner the card. False when it could not go: the request still waits in the dashboard."""
         app = self.app
         if app.owner_id is None:
-            return
+            return False
         # Put the one-time token in the URL fragment (#t=...) so it never appears in HTTP GET access logs.
         base = dashboard_url(app.config.web.public_url, "/app/secret")
         link = f"{base}#t={token}" if base else None
@@ -601,9 +602,10 @@ class SecretRequests:
             )
         except Exception:
             log.exception("could not send secret request card #%s", request_id)
-            return
+            return False
         if isinstance(message_id := getattr(sent, "message_id", None), int):
             await app.store.set_secret_request_card(request_id, message_id)
+        return True
 
     async def _settle_card(self, message_id: int | None, label: str) -> None:
         app = self.app

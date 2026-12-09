@@ -55,6 +55,7 @@ class Field:
     secret_env: str | None = None
     required: bool = False
     keeps_current: bool = False  # the current value can't be shown: no default is offered, and no answer keeps it
+    refreshes: bool = False  # a new answer can change what else is asked, so the browser asks for the fields again
 
 
 @dataclass(frozen=True)
@@ -96,6 +97,7 @@ class Context:
     surface: Surface = "cli"
     first_run: bool = False
     confirmed: frozenset[str] = frozenset()
+    offline: bool = False  # `dom setup --offline`: nothing leaves this machine, not even a lookup that needs no key
     own_port: int = 0  # the port the setup server listens on: free again at handover, and the dashboard's default
     http: httpx.AsyncClient | None = field(default=None, repr=False)
 

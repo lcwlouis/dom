@@ -1,0 +1,1 @@
+- **Setup finds your coordinates.** After you type a place in `dom setup` (terminal or browser), Dom looks it up once on Open-Meteo, the provider of the weather line, and asks you to confirm it ("Singapore → 1.29, 103.85. OK?"). Only the place name is sent. With `--offline`, or when nothing is found, you can still type the coordinates or leave them out.

@@ -501,7 +501,9 @@ async def test_a_build_night_gives_the_journal_one_line_from_its_receipt(make_ap
     from dom import reflection
 
     night, build, receipt, app, _ = await run_night(make_app, "claims-done-tests-fail")
-    block = await reflection._last_reading(app, app.dispatch.now() - timedelta(days=1))
+    block, ids = await reflection._last_reading(app, app.dispatch.now() - timedelta(days=1))
+    assert ids == set()  # a build night is no reading an interest can cite
+    assert night["origin"] == "own"  # Dom's own work: it may feed his journal (#211)
     assert "<last_night_reading>" not in block  # a build is not reading
     assert block.splitlines()[0] == "<last_night_build>"
     [line] = [line for line in block.splitlines() if line.startswith("- ")]

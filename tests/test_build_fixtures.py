@@ -263,10 +263,12 @@ class LocalBox:
 
 
 def free_port() -> int:
-    """A free port a manifest accepts, tried in random order: other test runs on this machine (other worktrees) take
-    ports from the same range, and a fixed order would hand two of them the same port, so one's probe reads the
-    other's app."""
-    for port in random.sample(range(4200, 5800), 1600):
+    """A free port in the range, picked at random. The check helper's probe runs here, not in a container of its own,
+    so it reaches whatever listens on the port: two test sessions on one machine (a second worktree, a CI neighbour)
+    that both took the lowest free port would answer each other's probes and kill each other's servers."""
+    ports = list(range(4200, 5800))
+    random.shuffle(ports)
+    for port in ports:
         with socket.socket() as probe:
             try:
                 probe.bind(("127.0.0.1", port))
@@ -297,7 +299,10 @@ async def run_fixture(make_app, name: str, setup=None) -> tuple[dict, dict | Non
     sandbox and the app. `setup` gets the sandbox before the task starts."""
     fixture = load(name)
     app = make_app()
-    builds = app.config.desktop.builds.model_copy(update={"serve_seconds": 5, "test_seconds": 30})
+    # A failing app is waited for as long as the probe lasts, so only a fixture that must come up gets the long wait:
+    # starting a Python server takes seconds on a machine busy with the rest of the suite.
+    serve_seconds = 30 if fixture["expect"]["runs"] == "yes" else 5
+    builds = app.config.desktop.builds.model_copy(update={"serve_seconds": serve_seconds, "test_seconds": 30})
     app.config = app.config.model_copy(update={
         "desktop_mode": "local", "desktop": app.config.desktop.model_copy(update={"builds": builds}),
     })
@@ -325,13 +330,14 @@ async def run_fixture(make_app, name: str, setup=None) -> tuple[dict, dict | Non
     worker = adopt(app, DesktopWorker(app, box))
     # The fixtures' sample pages are on box.pages, not the web: their names count as public without a lookup.
     resolve = patch.object(sample_pages, "_public", public_name) if fixture.get("samples") else nullcontext()
-    try:
-        with resolve:
-            task_id = await app.desktop_worker.enqueue(OWNER, fixture["brief"], build={**spec, "create": None})
-            await asyncio.wait_for(asyncio.shield(worker._job), 120)
-        row = await task_row(app, task_id)
-    finally:
-        await asyncio.to_thread(subprocess.run, ["pkill", "-f", f"http.server {port}"], capture_output=True)
+    with resolve:
+        task_id = await app.desktop_worker.enqueue(OWNER, fixture["brief"], build={**spec, "create": None})
+        await asyncio.wait_for(asyncio.shield(worker._job), 120)
+    row = await task_row(app, task_id)
+    # The runner killed the app's process group when the check ended, so nothing is left to kill by name (which could
+    # be another session's server on the same port).
+    with socket.socket() as probe:
+        assert probe.connect_ex(("127.0.0.1", port)) != 0, "the app outlived its check"
     return row, row["receipt_json"] and json.loads(row["receipt_json"]), box, app
 
 

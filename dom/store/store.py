@@ -119,7 +119,8 @@ MIGRATIONS: list[tuple[int, str]] = [
     (65, "0064_plugin_uploads.sql"),
     (66, "0065_side_threads.sql"),
     (67, "0066_memory.sql"),
-    (70, "0069_build_nights.sql"),
+    (68, "0067_self_task_origin.sql"),
+    (69, "0068_build_nights.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 UNSEND_WINDOW = timedelta(hours=48)  # Telegram lets a bot delete its own message for this long
@@ -663,16 +664,29 @@ class OutdatedDatabase(ValueError):
         self.version, self.target = version, target
 
 
+def _media_kind(media_json: str | None) -> str | None:
+    if not media_json:
+        return None
+    try:
+        kind = json.loads(media_json).get("kind")
+    except (ValueError, AttributeError):
+        return None
+    return kind if isinstance(kind, str) else None
+
+
 def style_lines(
     conn: sqlite3.Connection, *, chat_id: str | None = None, since: str | None = None, limit: int | None = None,
-    private: bool = True,
+    private: bool = True, media: bool = False,
 ) -> list[Line]:
     """Chat messages as dom.style measures them (who, sender, text, time, chat), oldest first: the newest `limit`
     rows, or all since `since`. Only columns every schema since v0.9.0 has, so `dom eval tone` can read an install
     that runs an older release (`pac_seen` came with v0.9.1: before it nothing was withdrawn). A media label
-    ("[photo]") is not something anyone typed, and a withdrawn reply is left out. `private=False` leaves out the
-    owner's private scopes (code filters, never the prompt)."""
-    where = ["is_deleted = 0", "role IN ('user', 'assistant')", "NOT (media_json IS NOT NULL AND text LIKE '[%')"]
+    ("[photo]") is not something anyone typed, and a withdrawn reply is left out. With `media`, bare media messages
+    come too, with text "" and their kind (`Line.media`), for the sticker and GIF shares. `private=False` leaves out
+    the owner's private scopes (code filters, never the prompt)."""
+    where = ["is_deleted = 0", "role IN ('user', 'assistant')"]
+    if not media:
+        where.append("NOT (media_json IS NOT NULL AND text LIKE '[%')")
     columns = {column[1] for column in conn.execute("PRAGMA table_info(messages)")}
     if "pac_seen" in columns:
         where.append("pac_seen < 2")
@@ -687,13 +701,13 @@ def style_lines(
         args.append(since)
     if not private:
         where.append(f"visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}")
-    sql = (f"SELECT chat_id, role, is_bot, sender_user_id, text, created_at FROM messages WHERE {' AND '.join(where)} "
-           "ORDER BY id DESC")
+    sql = (f"SELECT chat_id, role, is_bot, sender_user_id, text, created_at, media_json FROM messages "
+           f"WHERE {' AND '.join(where)} ORDER BY id DESC")
     if limit is not None:
         sql += " LIMIT ?"
         args.append(limit)
     lines = []
-    for chat, role, is_bot, sender, text, at in conn.execute(sql, args).fetchall():
+    for chat, role, is_bot, sender, text, at, media_json in conn.execute(sql, args).fetchall():
         try:
             when = datetime.fromisoformat(at)
         except (TypeError, ValueError):
@@ -701,7 +715,11 @@ def style_lines(
         if when.tzinfo is None:
             when = when.replace(tzinfo=timezone.utc)
         who = "dom" if role == "assistant" else "bot" if is_bot else "human"
-        lines.append(Line(who=who, sender=sender, text=text or "", at=when, chat=str(chat)))
+        kind = _media_kind(media_json) if media else None
+        text = text or ""
+        if media_json and text.startswith("["):
+            text = ""  # a label like "[sticker]", which nobody typed
+        lines.append(Line(who=who, sender=sender, text=text, at=when, chat=str(chat), media=kind))
     lines.reverse()
     return lines
 
@@ -2516,6 +2534,13 @@ class Store:
         chat = None if chat_id is None else str(chat_id)
         return await self._run(lambda: style_lines(self._conn, chat_id=chat, limit=limit, private=private))
 
+    async def group_style_lines(self, chat_id: int | str | None, since: str) -> list[Line]:
+        """A group's messages since `since` (with None, every group's), oldest first, bare media included, for its
+        room-style profile (dom.room_style). The owner's private scopes are never read."""
+        chat = None if chat_id is None else str(chat_id)
+        lines = await self._run(lambda: style_lines(self._conn, chat_id=chat, since=since, private=False, media=True))
+        return lines if chat is not None else [line for line in lines if line.chat.startswith("-")]
+
     async def room_style(self, chat_id: int | str, *, private: bool) -> RoomStyle:
         """How this chat texts (dom.style.measure_room), else all chats, else the measured baseline. All chats are read
         only when this one has too few messages to measure."""
@@ -3323,8 +3348,11 @@ class Store:
 
     # ---- self-directed tasks (W13) ----------------------------------------
 
-    async def add_self_tasks(self, tasks: list[dict[str, Any]], announced_at: datetime, not_before: datetime) -> list[dict[str, Any]]:
-        """Record a new plan. Tasks of an earlier plan that never started expire: one plan is live at a time."""
+    async def add_self_tasks(
+        self, tasks: list[dict[str, Any]], announced_at: datetime, not_before: datetime, *, origin: str = "own",
+    ) -> list[dict[str, Any]]:
+        """Record a new plan. Tasks of an earlier plan that never started expire: one plan is live at a time. `origin`
+        is "own" for Dom's own curiosity, "owner" for a task for the owner's goals (#211)."""
         def add() -> list[dict[str, Any]]:
             with self._tx() as conn:
                 conn.execute(
@@ -3333,9 +3361,9 @@ class Store:
                 # Read the row back: RETURNING shows it before the trigger that gives it its public id.
                 return [dict(conn.execute("SELECT * FROM self_tasks WHERE id = ?", (conn.execute(
                     "INSERT INTO self_tasks (goal, why, tools_json, sites_json, minutes, steps_budget, announced_at, "
-                    "not_before, build_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                    "not_before, origin, build_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
                     (task["goal"], task["why"], json.dumps(task["tools"]), json.dumps(task["sites"]), task["minutes"],
-                     task["steps"], announced_at.isoformat(), not_before.isoformat(),
+                     task["steps"], announced_at.isoformat(), not_before.isoformat(), origin,
                      json.dumps(task["build"], ensure_ascii=False) if task.get("build") else None),
                 ).fetchone()[0],)).fetchone()) for task in tasks]
 
@@ -4495,11 +4523,13 @@ class Store:
     async def live_mind_items(self, now: datetime) -> list[dict[str, Any]]:
         """Unfinished, unexpired items, newest first, with only the newest `happening` line of each chat. An ask whose
         answer Dom passed on (and the owner did not take back) stays until it expires, marked `answered`, so the asking
-        chat knows."""
+        chat knows. An ask carries `told_at`, when the owner was last told of it (None until then)."""
         def select() -> list[dict[str, Any]]:
             rows = self._conn.execute(
                 "SELECT m.*, EXISTS (SELECT 1 FROM cross_chat c WHERE c.mind_id = m.id AND c.kind = 'message' "
-                "AND c.status = 'sent' AND c.unsent_at IS NULL) AS answered FROM mind m "
+                "AND c.status = 'sent' AND c.unsent_at IS NULL) AS answered, "
+                "(SELECT MAX(c.updated_at) FROM cross_chat c WHERE c.mind_id = m.id AND c.status = 'sent' "
+                "AND c.kind IN ('alert', 'owner_note')) AS told_at FROM mind m "
                 "WHERE (state NOT IN ('done', 'dropped') OR (kind = 'ask' AND state = 'done' AND EXISTS (SELECT 1 FROM "
                 "cross_chat c WHERE c.mind_id = m.id AND c.kind = 'message' AND c.status = 'sent' AND c.unsent_at IS NULL))) "
                 "AND expires_at > :now AND "

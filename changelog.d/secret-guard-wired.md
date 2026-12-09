@@ -1,0 +1,1 @@
+- **A key you paste is never read or kept.** Dom now masks credential-shaped values in every message he receives, in edits and in the dashboard's Talk box, before anything stores or logs them. In your own DM he also deletes the message and sends the secure entry card. If the delete worked but the card could not be sent, he tells you so and where to find the request.

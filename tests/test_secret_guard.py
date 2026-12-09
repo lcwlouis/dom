@@ -215,3 +215,111 @@ async def test_an_env_value_of_the_instance_is_masked_even_when_it_has_no_key_sh
     shown = await screen(app, incoming(FRIEND, "it is plain words 12345 ok"))
 
     assert shown.text == "it is [redacted] ok"
+
+
+# ---- wired in: the Telegram handlers and the dashboard's Talk box --------------------------------------------------
+
+
+def dump(app) -> str:
+    return "\n".join(app.store._conn.iterdump())
+
+
+async def test_a_key_pasted_in_the_owners_dm_never_reaches_the_store(make_app):
+    from tghelpers import tg
+
+    app = online(make_app())
+    await handlers.handle_message(app, tg(chat_id=OWNER, sender=OWNER, msg_id=41, text=f"my key is {SK_KEY}"))
+    assert SK_KEY not in dump(app) and "my key is [redacted]" in dump(app)
+    assert app.bot.of("delete", OWNER) == [("delete", OWNER, 41)]
+    assert "Not read or kept" in app.bot.of("send", OWNER)[-1][2]
+
+
+async def test_a_key_in_a_group_is_masked_and_nothing_is_deleted(make_app):
+    from aiogram.types import MessageEntity
+
+    from test_cross_chat import approve_chat
+    from tghelpers import tg
+
+    app = online(make_app())
+    await approve_chat(app, GROUP, "The Group")
+    text = f"@captain please use {SK_KEY}"
+    message = tg(chat_id=GROUP, sender=FRIEND, msg_id=7, text=text, chat_type="supergroup", entities=[
+        MessageEntity(type="mention", offset=0, length=8),
+    ])
+    await handlers.handle_message(app, message)  # a mention rebuilds the incoming message: it keeps the masked text
+    assert SK_KEY not in dump(app) and "please use [redacted]" in dump(app)
+    assert app.bot.of("delete") == []
+
+
+async def test_a_key_in_a_message_from_an_unapproved_chat_is_masked_before_the_owner_sees_it(make_app):
+    from tghelpers import tg
+
+    app = online(make_app())
+    await handlers.handle_message(app, tg(chat_id=GROUP, sender=FRIEND, msg_id=7, text=f"hi {SK_KEY}", chat_type="supergroup"))
+    assert SK_KEY not in json.dumps(app.bot.calls, default=str) and SK_KEY not in dump(app)
+    assert "hi [redacted]" in json.dumps(app.bot.of("send", OWNER), default=str)  # the approval request shows it masked
+
+
+async def test_a_key_added_by_editing_a_message_is_masked_too(make_app):
+    from tghelpers import tg
+
+    app = online(make_app())
+    await handlers.handle_message(app, tg(chat_id=OWNER, sender=OWNER, msg_id=41, text="my key is coming"))
+    edited = tg(chat_id=OWNER, sender=OWNER, msg_id=41, text=f"my key is {SK_KEY}")
+    await handlers.handle_edited_message(app, edited)
+    assert SK_KEY not in dump(app) and "my key is [redacted]" in dump(app)
+    assert app.bot.of("delete", OWNER) == [("delete", OWNER, 41)]
+
+
+async def test_a_key_typed_in_the_talk_box_is_masked_before_telegram_and_the_store(make_app):
+    from dom import talk
+
+    app = online(make_app())
+    await talk.send_from_dashboard(app, f"remember {SK_KEY}")
+    assert SK_KEY not in json.dumps(app.bot.calls, default=str) and SK_KEY not in dump(app)
+    assert any(f"{talk.MIRROR} remember [redacted]" in call[2] for call in app.bot.of("send", OWNER))
+
+
+async def test_a_card_that_fails_after_the_delete_still_tells_the_owner(make_app, monkeypatch):
+    """Telegram took the message away; if the secure card then cannot be sent, a plain notice says what happened."""
+    from dom import secrets as secrets_module
+
+    app = online(make_app())
+    real = secrets_module.send_notice
+
+    async def card_fails(app, chat_id, lead, *args, **kw):
+        if lead.startswith("Secret requested"):
+            raise RuntimeError("telegram refused the card")
+        return await real(app, chat_id, lead, *args, **kw)
+
+    monkeypatch.setattr(secrets_module, "send_notice", card_fails)
+
+    shown = await screen(app, incoming(text=SK_KEY))
+
+    assert shown.text == "[redacted]" and app.bot.of("delete", OWNER)
+    notice = app.bot.of("send", OWNER)[-1]
+    assert "didn't read or keep it" in notice[2] and "Your message is removed" in notice[2]
+    assert "secure card" in notice[2] and SK_KEY not in notice[2]
+
+
+async def test_an_unreadable_env_file_still_masks_the_shapes_and_keeps_the_message(make_app, monkeypatch):
+    app = online(make_app())
+
+    def broken(config):
+        raise PermissionError("no access")
+
+    monkeypatch.setattr("dom.secret_guard.instance_secrets", broken)
+    shown = await screen(app, incoming(text=f"key {SK_KEY}"))
+    assert shown.text == "key [redacted]"
+
+
+async def test_a_card_that_cannot_be_made_still_tells_the_owner(make_app):
+    app = online(make_app())
+
+    async def explode(**kw):
+        raise RuntimeError(f"store is down, said {SK_KEY}")
+
+    app.secret_requests.create = explode
+    shown = await screen(app, incoming(text=SK_KEY))
+    assert shown.text == "[redacted]"
+    assert "Your message is removed" in app.bot.of("send", OWNER)[-1][2]

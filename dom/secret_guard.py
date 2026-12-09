@@ -12,11 +12,13 @@ digit in it. A password in a sentence has
 no shape and is not caught; the rule for the model stays that it never asks for one.
 
 In the owner's DM the message is also deleted, and the owner is sent the secure entry card for the secret they meant to
-share (or, when no card can be made, a short notice). A failure of the delete or of the card never unmasks the message.
+share (or, when no card can be made, a short notice). A failure of the delete or of the card never unmasks the message, and a card that cannot be sent after the delete is
+said in the notice (the request waits in the dashboard).
 
 Where it goes, in `dom/telegram/handlers.py`: `msg = await secret_guard.screen(app, msg)` right after `to_incoming(message)`
 in `handle_message` and in `handle_edited_message`, before commands, the gate and the edit's record. A caller that has
-only text (the dashboard's Talk box, which mirrors it to Telegram first) uses `await secret_guard.masked(app, text)`.
+only text (the dashboard's Talk box, `dom/talk.py`, which mirrors it to Telegram first) uses
+`await secret_guard.masked(app, text)`.
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 NOTICE = "That looked like a key, so I didn't read or keep it."  # a notice's lead holds 60 characters
+CARD_FAILED = "The secure card didn't send. It waits under Waiting in the dashboard."  # a detail line holds 80
 CARD_LABEL = "Key or token you pasted"
 # A notice's detail line holds 80 characters (`notice.DETAIL_LIMIT`), so the card says it short: the notice above is its lead.
 CARD_REASON = {True: "Not read or kept, and your message is removed. Enter it here to save it.",
@@ -96,7 +99,12 @@ def mask(text: str, secrets: Secrets) -> tuple[str, int]:
 
 async def masked(app: App, text: str) -> tuple[str, int]:
     """`mask` with this instance's own secrets, for a caller that has only text. Reads `.env`, off the event loop."""
-    return mask(text, await asyncio.to_thread(instance_secrets, app.config))
+    try:
+        secrets = await asyncio.to_thread(instance_secrets, app.config)
+    except Exception as exc:  # an unreadable .env must not lose the message: the shapes are still masked
+        log.warning("could not read this instance's secrets for masking: %s", type(exc).__name__)
+        secrets = Secrets()
+    return mask(text, secrets)
 
 
 async def screen(app: App, msg: IncomingMessage) -> IncomingMessage:
@@ -125,8 +133,14 @@ async def _offer(app: App, msg: IncomingMessage) -> None:
     except Exception as exc:
         log.info("could not delete a pasted secret: %s", type(exc).__name__)
         gone = False
+    lines = ["Your message is removed." if gone else "Please delete your message."]
     try:
-        await app.secret_requests.create(label=CARD_LABEL, reason=CARD_REASON[gone], target="secret")
+        if (await app.secret_requests.create(label=CARD_LABEL, reason=CARD_REASON[gone], target="secret"))["card_sent"]:
+            return
+        log.info("the secure card for a pasted secret could not be sent")
+        lines.append(CARD_FAILED)  # the request waits in the dashboard, and the owner must know the card is not coming
     except ValueError as exc:  # recently dismissed, too many waiting, or no owner: say it plainly instead
         log.info("no secure card for a pasted secret: %s", exc)
-        await send_notice(app, app.owner_id, NOTICE, ["Your message is removed." if gone else "Please delete your message."])
+    except Exception as exc:  # the message is gone: the owner is told, whatever failed (never log the exception's text)
+        log.warning("could not make the secure card for a pasted secret: %s", type(exc).__name__)
+    await send_notice(app, app.owner_id, NOTICE, lines)

@@ -7,23 +7,45 @@
   import IconButton from "$lib/components/kit/IconButton.svelte";
   import { Button } from "$lib/components/ui/button";
   import * as Card from "$lib/components/ui/card";
+  import { Label } from "$lib/components/ui/label";
   import { memory, type DomLife } from "$lib/memory-api";
   import { toast } from "$lib/toast.svelte";
 
   // Dom's own life (spec §9.6, M4, M5): how he feels about people (here only, never on their pages), his interests
   // (Remove only, #211), and his recent journal, whose lines you may copy to your own page. His world sits below.
+  // Copy opens the line in an edit box first: it is Dom's diary, in his voice, so you reword it to be about you before
+  // it is saved (owner decision C).
   let { data, onchanged }: { data: DomLife; onchanged: () => void } = $props();
   let busy = $state(false);
+  let copying = $state<string | null>(null); // which journal line ("entry:line") has its edit box open
+  let draft = $state("");
 
-  async function act(action: string, body: { id?: number; text?: string }, done: string) {
-    if (busy) return;
+  // The edit box opens with the line in it, focused and selected, ready to reword.
+  function focusNow(box: HTMLTextAreaElement) {
+    box.focus();
+    box.select();
+  }
+
+  function startCopy(key: string, line: string) {
+    copying = key;
+    draft = line;
+  }
+
+  async function saveCopy() {
+    if (!draft.trim()) return;
+    if (await act("copy", { text: draft.trim() }, "Saved to your page.")) copying = null;
+  }
+
+  async function act(action: string, body: { id?: number; text?: string }, done: string): Promise<boolean> {
+    if (busy) return false;
     busy = true;
     try {
       await memory.domAction(action, body);
       toast.show("ok", done);
       onchanged();
+      return true;
     } catch {
-      // `send` said why
+      return false; // `send` said why
     } finally {
       busy = false;
     }
@@ -56,16 +78,20 @@
   <Card.Root>
     <Card.Header>
       <Card.Title class="flex items-center gap-2 text-lg"><Sparkles class="size-5" aria-hidden="true" />His interests</Card.Title>
-      <Card.Description>What Dom is into. He keeps this list himself; you can only remove a line.</Card.Description>
+      <Card.Description>What Dom is into, from his own reading, chats and journal. He keeps this list himself; you can only remove a line, and it won't come back.</Card.Description>
     </Card.Header>
     <Card.Content>
       {#if data.interests.length}
         <ul class="grid gap-1">
           {#each data.interests as line, i (i)}
-            <li class="flex items-center gap-2 rounded-lg px-2 py-1 hover:bg-raised">
-              <span class="min-w-0 flex-1 text-sm">{line.replace(/^-\s*/, "")}</span>
-              <IconButton label={`Remove ${line.replace(/^-\s*/, "")}`} icon={Trash} disabled={busy} onclick={() => act("remove_interest", { text: line }, "Removed.")} />
-            </li>
+            {#if line.startsWith("## ")}
+              <li class="px-2 pt-2 text-meta font-medium text-muted-foreground">{line.slice(3)}</li>
+            {:else}
+              <li class="flex items-center gap-2 rounded-lg px-2 py-1 hover:bg-raised">
+                <span class="min-w-0 flex-1 text-sm">{line.replace(/^-\s*/, "")}</span>
+                <IconButton label={`Remove ${line.replace(/^-\s*/, "")}`} icon={Trash} disabled={busy} onclick={() => act("remove_interest", { text: line }, "Removed.")} />
+              </li>
+            {/if}
           {/each}
         </ul>
       {:else}
@@ -85,12 +111,26 @@
           {#each data.journal as entry, i (i)}
             <ul class="grid gap-1 border-l-2 pl-3">
               {#each lines(entry) as line, j (j)}
-                <li class="flex items-start gap-2 text-sm">
-                  <span class="min-w-0 flex-1">{line.replace(/^-\s*/, "")}</span>
-                  <Button size="xs" variant="ghost" disabled={busy} aria-label={`Copy to my page: ${line.replace(/^-\s*/, "")}`}
-                    onclick={() => act("copy", { text: line.replace(/^-\s*/, "") }, "Copied to your page.")}>
-                    <Copy aria-hidden="true" />Copy to my page
-                  </Button>
+                {@const text = line.replace(/^-\s*/, "")}
+                <li class="grid gap-2 text-sm">
+                  <div class="flex items-start gap-2">
+                    <span class="min-w-0 flex-1">{text}</span>
+                    <Button size="xs" variant="ghost" disabled={busy} aria-label={`Copy to my page: ${text}`}
+                      aria-expanded={copying === `${i}:${j}`} onclick={() => startCopy(`${i}:${j}`, text)}>
+                      <Copy aria-hidden="true" />Copy to my page
+                    </Button>
+                  </div>
+                  {#if copying === `${i}:${j}`}
+                    <form class="grid gap-2 rounded-xl border bg-surface p-3" onsubmit={(event) => { event.preventDefault(); void saveCopy(); }}>
+                      <Label for="copy-text">As a fact on your page (reword it so it is about you)</Label>
+                      <textarea id="copy-text" bind:value={draft} rows="2" maxlength="1000" use:focusNow
+                        class="w-full rounded-lg border border-input bg-canvas/50 px-3 py-2 text-sm"></textarea>
+                      <div class="flex flex-wrap gap-2">
+                        <Button size="sm" type="submit" disabled={busy || !draft.trim()}>Save to my page</Button>
+                        <Button size="sm" variant="outline" type="button" onclick={() => (copying = null)}>Cancel</Button>
+                      </div>
+                    </form>
+                  {/if}
                 </li>
               {/each}
             </ul>

@@ -214,7 +214,7 @@ def test_no_memory_writer_writes_interests_md():
     """#211: the interests file is read-only, Remove only, and never written by a memory writer."""
     root = Path(__file__).resolve().parents[1] / "dom"
     writers = [*sorted((root / "memory").glob("*.py")), root / "memory_pass.py", root / "memory_import.py",
-               root / "memory_edit.py", root / "memory_doctor.py"]
+               root / "memory_edit.py", root / "memory_doctor.py", root / "proposals.py", root / "web" / "api_memory.py"]
     literal = re.compile(r"""["'][^"'\n]*INTERESTS(?:\.md)?["']""")
     for path in writers:
         assert not literal.search(path.read_text(encoding="utf-8")), path.name

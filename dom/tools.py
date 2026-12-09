@@ -129,9 +129,11 @@ async def _search(args: dict, ctx: TurnCtx) -> str:
     mode = args.get("mode", "keyword")
     mode = mode if mode in ("keyword", "meaning", "entity") else "keyword"
     if ctx.scope == "owner_dm" and ctx.chat_id == ctx.owner_id and ctx.sender_id in (None, ctx.owner_id):
+        from dom.memory import service
+
         found = await global_search.search_all(
             ctx.store, ctx.home, query, mode=mode, knowledge=ctx.app.knowledge if ctx.app else None,
-            whole_notes=True,
+            whole_notes=True, layered=ctx.app is not None and await service.ready(ctx.app),
         )
         if any(h.kind == "task" or (h.kind == "chat" and not h.full) for hits in found.values() for h in hits):
             ctx.mark_untrusted()  # other people's messages, and desktop results from web pages, come back unfenced
@@ -1268,13 +1270,14 @@ async def _request_secret(args: dict, ctx: TurnCtx) -> str:
         )
     except ValueError as exc:
         return f"error: {exc}"
+    sent = (
+        "Sent a secure one-time entry card to the owner. " if created["card_sent"]
+        else "The card could not be sent, but the request waits under Waiting in the dashboard. "
+    )
     return json.dumps({
         "request_id": await app.store.public_id("k", created["request_id"]),
         "status": "requested",
-        "message": (
-            "Sent a secure one-time entry card to the owner. Never ask them to paste the secret in chat; "
-            "you will be notified once it is set."
-        ),
+        "message": f"{sent}Never ask them to paste the secret in chat; you will be notified once it is set.",
     })
 
 

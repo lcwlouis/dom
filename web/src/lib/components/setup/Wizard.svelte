@@ -211,6 +211,7 @@
                     inputmode={item.kind === "number" ? "decimal" : undefined}
                     placeholder={item.keeps_current ? "Saved. Leave empty to keep it." : ""}
                     bind:value={values[item.name]}
+                    onchange={item.refreshes ? refresh : undefined}
                   />
                 {/if}
               {/if}
