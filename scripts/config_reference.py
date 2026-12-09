@@ -349,7 +349,7 @@ def render() -> str:
         table(fields(ActiveContextConfig, "active_context.")),
         "## Between chats",
         "What Dom does across his chats on his own. Each part starts in `shadow`: Dom logs what he would have done on "
-        "Today → Between chats and changes nothing else. See [Groups and friends](../guides/groups-and-friends.md#when-someone-asks-for-you).",
+        "Today → Between chats and changes nothing else. See [Between chats](../guides/between-chats.md).",
         table(fields(BetweenChatsConfig, "between_chats.")),
         "See [Update and roll back](../guides/update-and-roll-back.md) for how `/update` and `dom deploy` switch releases.",
         "See the [quick start](../getting-started/quick-start.md) for examples and [Privacy](../concepts/privacy.md) for how Dom uses the configured services.",

@@ -60,6 +60,27 @@ non-OpenRouter cloud providers, checking your zero-data-retention policy remains
 your responsibility. Calls to local hosts that report no cost count as free
 against the desktop task cap, so don't route a paid provider through a local name.
 
+## How hard Dom thinks
+
+The chat model's reasoning effort defaults to **Auto (Jev picks)** in its role editor: Jev, the decisions model,
+picks per message in the call Dom already makes. Small talk runs with thinking off, so those replies come sooner, a
+lookup or a tool runs light, and only a hard question runs deep. Group turns never go above light. Turns Jev isn't
+sure about run light, and so does every turn when Jev isn't configured. Pick a fixed level in the editor to turn it
+off.
+
+- Press **Refresh list** on your chat model's model picker once, so Dom knows which models can turn thinking fully off.
+  For a chat model on your own network, press **Test** so Dom learns which levels its server takes. A model Dom knows
+  nothing about is sent no effort, so its server keeps its own default.
+- If a provider refuses the level Dom picked, the reply goes out without it instead of failing, and Dom stops sending
+  that level to that model until he restarts.
+- Background work on the chat model (memory, the journal, reminders) keeps the provider's default.
+- With `[dispatch] think_more = true` (off by default), a turn that would gain from a careful second look gets a quick
+  answer first, then a follow-up only if thinking it over corrects or adds to it.
+
+**Settings → Turn log** shows each turn's level and the thinking tokens it used. See
+[Adaptive reasoning effort](../reference/providers.md#adaptive-reasoning-effort-auto) for how each provider maps the
+levels.
+
 ## Subscription agents (pilot)
 
 Dom can use the coding agent you already pay for, Claude, as a model for two jobs: **escalation** (the bigger model you approve for one task) and **drafting** (skill and plugin drafts). They talk to Dom over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), and each is a pilot: off until you switch it on, and easy to drop. Only Claude can be switched on: Codex (ChatGPT) and Antigravity (Google AI) cannot yet, see [Codex](#codex-cannot-be-switched-on-yet) and [Antigravity](#antigravity-cannot-be-switched-on-yet).

@@ -1,0 +1,121 @@
+# Between chats
+
+Dom lives in several chats at once. Three things connect them, the way a friend in several group chats would:
+
+- **Pings.** When someone in a group or a friend's DM asks for you, Dom tells you in your DM, remembers that he did,
+  and can pass your answer back.
+- **Follow-ups.** Dom checks back on something a person told him ("how did the half-marathon go?"), in the chat
+  where they said it.
+- **Passing news on.** Dom notices news said in one group that someone in another chat would want to hear.
+
+All three start in **Shadow**: Dom keeps doing what he did before and only logs what he would have done, so you can watch
+him on **Today → Between chats** before you switch anything on. What leaves which chat, and what each check reads, is
+in [Privacy: Between chats](../concepts/privacy.md#between-chats).
+
+## Turn them on
+
+Open **Settings → What Dom may do → When someone asks for you**. **Pings** and **Follow-ups** each take Off, Shadow
+or On, and **Passing news on** takes Off or Shadow for now (`[between_chats] pings`, `follow_ups` and `pass_on` in
+`config.toml`; see the [configuration reference](../reference/configuration.md#between-chats)).
+
+- **Off.** Pings: only the short alert when someone mentions you by your handle or replies to one of your messages.
+  Follow-ups: never.
+- **Shadow** (the default). The same alert, and **Today → Between chats** lists each ask and each follow-up Dom
+  would have made, marked as would-have. He sends nothing new.
+- **On.** Dom does it, as below.
+
+Each of these leans on Jev, the decisions model, to judge what someone asked, what is worth checking on and what is
+news. When Jev can't be reached, Dom does nothing new and only the short alert goes out. While follow-ups are On or in
+Shadow, a daily check also makes about 40 small Jev calls to see that his judgement still holds, so Shadow costs a
+little too ([Privacy](../concepts/privacy.md#between-chats)).
+
+## Pings
+
+With pings on, Dom remembers each ask for a day. Asked again in the same chat, he says he already told you instead of
+pinging you twice, and the ask closes when you write in that group yourself. He also notices an ask that doesn't name
+you ("anyone know if he's coming?"), in a group or a friend's DM, and lets a reply to you that only chats with you go
+by. Talking about you is not asking for you.
+
+The ping reads like a text from a friend ("Sam's asking in Trivia Night if you're still coming tonight"). Asks within
+two minutes arrive as one message. Asks that come while your activity line says you are away wait for the time you
+gave, and an urgent one comes at once.
+
+**To answer**, reply to the ping, or just say the answer when it is clear which ask it is for. Dom passes it back to
+that chat with the usual 30-second preview, and the ask closes. After it is sent the preview offers **Unsend** for 48
+hours (Telegram's limit); people may already have read it.
+
+## Tell Dom what not to pass on
+
+Say it in your DM: "stop pinging me from the book club", "never ping me about Sam", "don't ping me about polls".
+
+- A plain rule (a chat or a person, never or ask me first) is kept exactly.
+- A rule with reasons ("polls are never for me") is weighed when Jev judges whether someone is asking for you: a
+  mention it may cover pings you only when Jev is sure someone still wants you.
+- A rule about a chat or a person also holds for anything Dom drafts to them. He shows you a card first, and a
+  "never" rule about everything there stops it. A rule you save while a message waits to go stops that message too.
+
+The preview of an answer Dom is passing on also has **Don't do that**. It stops that message (or says it is too
+late) and asks what to stop: **This chat** and **This person** make their next answers wait for your card, **Things
+like this** makes every answer wait for it until you remove the rule, and **Never mind** saves nothing.
+
+**Today → Between chats** lists your rules under **What you told Dom**, each with **Remove**. Each chat's newest row
+there also has a switch, **Things said in "<chat>" may be passed on**: off, that chat's pings always come as the fixed
+line and are never put in Dom's words, and no news from it is passed on.
+
+Rules come only from you. A turn that read outside content (a forward, a link's page) cannot add or remove one.
+
+## Follow-ups
+
+With follow-ups on, Dom asks in his own words: in his reply when he is already answering that very person there, or
+otherwise as a reply to their message at a quiet moment. Before he asks, Jev looks again at anything said since he
+decided.
+
+- He checks back in the chat where it was said, with two exceptions for groups:
+  - Something one-to-one said in a group (a job interview, a job change or application, an exam, waiting on exam,
+    interview or application results) he checks back on only in that person's own DM with him, if you have approved
+    it, never in the group and never woven into a reply there. With no approved DM he lets it go. There he says only
+    the gist, never the group's name or who else was in it, and like anything he carries between chats you see it
+    first in your DM: "Sending this to Sam in 30 s" with **Cancel** and **Don't do that** (a card when the leak check
+    does not clear it), then **Unsend** once it has gone. **Don't do that** asks what to stop: checking back in that
+    DM, with that person, or on things like it. If your queue for other chats is full, it is dropped, not kept.
+  - Something sensitive said in a group (health, including any test or lab result, money trouble, a relationship or
+    breakup, a death, religion, politics, legal matters, identity) he never checks back on, not even in their DM. A
+    single sensitive word is enough: "how the interview went after the funeral" is about the funeral.
+- At most once per person every 3 days, and never beyond the day's budget of messages he starts outside your DM
+  (`between_chats.daily_budget`, 4 by default), which openers to groups and friends share. Nothing in quiet hours
+  (`between_chats.quiet_hours`, 22:00 to 08:00 by default) or while he sleeps.
+- One that falls more than 6 hours behind while Dom was down or Jev could not answer is skipped. One only waiting for
+  a quiet moment (quiet hours, a busy chat, the day's budget) waits until it expires, 48 hours after it was due.
+- On applies in every approved chat, whatever the openers' **Groups** and **Friends** switches say. To keep him from
+  checking back in one chat, turn off **Dom may check back here** in that chat's info on Talk. For a job interview
+  said in a group, that switch counts in both the group and the person's DM, and so does the group's **Things said in
+  "<chat>" may be passed on**. "Stop checking in on
+  Sam" in your DM makes a rule, like the ones for pings; for checking back only "never" is kept.
+
+Switching follow-ups back to **Shadow** or **Off**, or two failed daily checks of the classifier in a row, settles
+anything he was about to ask as not sent.
+
+## Passing news on
+
+When Dom reads a group after it goes quiet, he may note at most two things said there that someone not following it
+would want to hear: a plan, a change of plan, an invitation. Then he works out who may hear it:
+
+- Only news said in an approved group. Never anything said in a DM, yours or a friend's, nothing sensitive, nothing
+  with a link, handle or contact detail, and nothing someone there asked to keep quiet.
+- A friend's DM only if that friend was in the group when it was said and has not spoken there since. Another group
+  only on a card you approve. Never back to the group it came from, and never to your DM.
+- Jev decides whether it is worth passing on, and to which of those chats, and only a confident yes counts.
+
+For now there is only **Shadow** (the default) and **Off**. In shadow nothing is sent and no card is made: **Today →
+Between chats** shows "would have asked you on a card to tell <chat>", at most two a day, with why. "Never pass on
+what the book club says" in your DM makes a rule; for news only "never" is kept, and a chat's **Things said in
+"<chat>" may be passed on** switch turned off keeps everything said there in that chat.
+
+## What else crosses chats
+
+- **Messages you ask Dom to send** to another chat go with a preview and an undo window, or on a card. See
+  [Relays](groups-and-friends.md#relays).
+- **What he was up to.** When a reply in a group or a friend's DM gives a line about what he did there, Dom keeps it
+  as a note for 12 hours, which only your DM sees, so "what have you been up to?" gets a real answer.
+- **Activity sharing** lets chats you choose hear one approved sentence about what you are doing. See
+  [Activity sharing](activity-sharing.md).
