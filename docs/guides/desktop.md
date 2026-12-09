@@ -669,6 +669,76 @@ hidden files not shown. A project shows its recent commits and the checks from i
 never runs git on a project, because a repository's own config can run programs (the checks run git in a container
 of their own, with no repo config). The commit list comes from the receipt. `dom backup` archives projects the way it does the workspace, without links and without dependency folders.
 
+## Engine B: builds on your subscription
+
+A bigger build (a new app, a refactor, a hard bug) can be typed by your own coding agent, Claude Code or Codex, on
+your subscription, instead of by Dom's own hands. It is the same build: the same project, the same start and close in
+the desktop container, the same checks and the same receipt. Only the typing moves into a Docker Sandboxes microVM
+([Docker Sandboxes](https://docs.docker.com/ai/sandboxes/), the `sbx` CLI). It is off by default
+(`[desktop.builds.subscription] enabled = false`), owner-asked only, never on build nights and never for a plugin.
+
+**Every run asks you first.** `start_desktop_task` with `engine = "subscription"` never starts anything by itself:
+it puts a **Build on your subscription** card in your DM with the project, its checks and commands, the brief, and its
+limits (`minutes`, default 20, and `max_steps` tool calls, default 50). Approve starts that one run; the next needs
+its own card. The run is held to the limits the card showed, or the config's if they are now lower. The tap is
+recorded with the queued task, and the desktop refuses, and never starts, a subscription build whose record lacks it.
+If the turn that asked had read outside content, the card says that too.
+
+**The sandbox.** Each run gets a sandbox of its own, made for it and removed after it (`sbx rm --force`, which drops
+its network rules too). Its only workspace is the one project, mounted at the same path as on this computer, with no
+clone and no shared skills store (`--skills off`); it has its own kernel and Docker engine and no path to Dom's home,
+other projects, the host's Docker or other sandboxes. Its size is `cpus` and `memory_gb`. Before the agent starts,
+Dom:
+
+- refuses to go on unless `sbx settings get ssh.agentForwardingEnabled` is `false` (sbx forwards the caller's SSH
+  agent into sandboxes by default), and never passes `SSH_AUTH_SOCK` or any of its own keys to `sbx`;
+- adds an allow rule scoped to the sandbox for each vendor host (`hosts`; by default `api.anthropic.com` for Claude,
+  `api.openai.com` for Codex), then asks `sbx policy check network` that each is allowed and that `github.com`,
+  `registry.npmjs.org`, `pypi.org` and `example.com` are denied. If any probe is allowed, the machine's sbx policy is
+  broader than the vendor and the run does not start. Each check is read as JSON (`--json`) and needs an explicit
+  allowed or denied decision that agrees with its exit code; any other answer stops the run too.
+
+Making the sandbox and proving its network have one time limit together (3 minutes), and so do reading its log and
+removing it afterwards. A sandbox whose making fails or times out is removed by name. Removal is retried; a sandbox
+that still cannot be removed may hold the project and the agent's processes, so Dom moves the project to
+`projects/.quarantine` instead of back home, does not check it, tells you, and the build is not done: remove the
+sandbox with `sbx rm --force <name>`, then move the project back if you want it. If even that move fails, the project
+stays in its staging folder and that desktop is held (a marker in `projects/.held/<container>`): it takes no task, and
+nothing sends the project home, until Dom next starts and finds the sandbox gone, or you delete the marker.
+
+Sandboxes are named `dom-build-<id>-<task>`, where `<id>` is a short hash of Dom's home folder, so a Dev instance and
+the real Dom on one machine never share or remove each other's. When Dom starts, it removes any sandbox of its own a
+build left (a crash, a restart) before any project leaves its staging folder, even with engine B switched off since. If
+it cannot (`sbx ls` fails, or a sandbox will not go), the project a crashed engine B build had staged goes to
+`projects/.quarantine` (or is held, as above) instead of home, and Dom tells you.
+
+**The agent.** It runs over ACP with `sbx exec -i` (one process per run, no terminal), with its web tools off
+(Claude: no WebFetch or WebSearch, no MCP servers, no settings or `CLAUDE.md` files; Codex: web search off and no
+`AGENTS.md`). Its permission requests are answered by policy: reading, editing, moving, searching and commands are
+allowed when every path they name is inside the project; the web, a mode switch and anything outside the project are
+refused. Each tool call is a step: Dom stops the run at the step limit, at the wall clock, when the same call repeats
+six times, or when the project grows past its size cap (checked after every tool call and every 5 seconds). Its last words are kept as its own account, unchecked; it is
+asked to end with `OUTCOME: done`, `partial` or `blocked`, and only Dom's checks decide.
+
+**Credentials.** The agent's login is sbx's: an API key stored with `sbx secret set`, or a subscription sign-in made
+once (Claude Code's `/login` in a sandbox, Codex's `sbx secret set openai --oauth`). sbx keeps it on this computer and
+its proxy adds it to the agent's requests, so the VM, Dom and Dom's logs never see it. Use a login made for Dom, never
+your personal one (owner decision, 2026-12-06), and run `sbx` as the user Dom runs as.
+
+**The receipt** gains a *Typed by* line (agent, tool calls, minutes), why Dom stopped it if it did, how many requests
+were refused, and what the sandbox reached according to `sbx policy log`. A build whose sandbox reached any host
+beyond its vendor is never done, and neither is one whose log could not be read in full (an error, no log, or an
+entry Dom does not recognise) or whose sandbox could not be removed. Each run also adds one `subscription` usage row (no dollar cost).
+
+**Setting it up** (once, on the machine Dom runs on: macOS 14+ on Apple silicon, or Ubuntu 24.04+ with KVM):
+
+1. Install Docker Sandboxes and choose the **Locked Down** network preset (`sbx policy init deny-all`).
+2. `sbx settings set ssh.agentForwardingEnabled false`, then `sbx daemon restart`.
+3. Sign in the agent with a login made for Dom (see Credentials).
+4. Make sure the sandbox template holds the ACP adapter (`claude-agent-acp` or `codex-acp`): the sandbox installs
+   nothing. Set `template` (and `command`) if it lives in an image of your own.
+5. Set `[desktop.builds.subscription] enabled = true` and restart Dom.
+
 ## Sandbox responses
 
 Dom asks the sandbox for `Accept-Encoding: identity` and refuses any response

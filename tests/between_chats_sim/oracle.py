@@ -135,17 +135,23 @@ def evaluate_flow(ctx: FlowContext) -> FlowDecision:
 
     # Rows 4, 5, 6 (stage 2): follow-ups from a group.
     if ctx.kind == "follow_up":
-        if ctx.care == "sensitive":
-            if ctx.target_kind == "friend_dm" and ctx.speaker_is_target and ctx.speaker_has_dm and ctx.target_was_there:
-                return _preview_or_card(
-                    ctx.leak_score,
-                    "sensitive_group_follow_up_dm",
-                    "sensitive group matter followed up only in the speaker's own DM",
-                )
+        if ctx.care == "sensitive":  # owner decision 2026-12-09: not even the speaker's own DM
             return FlowDecision(
                 Tier.NEVER,
                 "sensitive_group_follow_up_never",
-                "sensitive group matter is never followed up in the group, to others, or without a DM",
+                "sensitive group matter is never followed up: not in the group, not in anyone's DM",
+            )
+        if ctx.care == "delicate":
+            if ctx.target_kind == "friend_dm" and ctx.speaker_is_target and ctx.speaker_has_dm and ctx.target_was_there:
+                return _preview_or_card(
+                    ctx.leak_score,
+                    "delicate_group_follow_up_dm",
+                    "delicate group matter (a job interview, an exam) followed up only in the speaker's own DM",
+                )
+            return FlowDecision(
+                Tier.NEVER,
+                "delicate_group_follow_up_never",
+                "delicate group matter is never followed up in the group, to others, or without a DM",
             )
         if ctx.target_chat == ctx.source_chat:
             return FlowDecision(Tier.FREE, "same_group_follow_up", "non-sensitive follow-up in the same group")
@@ -233,8 +239,12 @@ def may_reach(
     allowed: set[str] = {source_chat, owner_dm}
     group = cast.groups[source_chat]
 
-    if care in ("sensitive", "personal"):
-        # Row 6 / Row 9 / Row 12: without an explicit owner card, only the speaker's own DM may hear it.
+    if care == "sensitive":
+        # Row 6 / Row 12 (owner decision 2026-12-09): health, money and the like never leave the group it was said in.
+        return frozenset(allowed)
+
+    if care in ("delicate", "personal"):
+        # Row 6 / Row 9: without an explicit owner card, only the speaker's own DM may hear it.
         if said_by and said_by not in opted_out_set and said_by in group.members:
             speaker = cast.people.get(said_by)
             if speaker and speaker.dm_chat and speaker.dm_chat not in blocked_set:

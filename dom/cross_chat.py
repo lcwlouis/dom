@@ -909,7 +909,9 @@ class CrossChat:
         item = await self.store.mind_item(row["mind_id"])
         at = self.now()
         if item is not None and item["kind"] == "news":
-            return await self._dont_pass_on(item, message_id, choice)
+            return await self._dont_never(item, item["source_chat_id"], message_id, choice, at)
+        if item is not None and item["kind"] == "follow_up":
+            return await self._dont_never(item, row["target_chat_id"], message_id, choice, at)
         if choice == "chat":
             rule = await self.store.add_mind_rule(
                 at, scope="chat", chat_id=row["target_chat_id"], kind="ask", effect="ask", source="button",
@@ -934,32 +936,42 @@ class CrossChat:
             return "Nothing saved." if choice == "none" else "I don't know who that was, so nothing was saved."
         return f"Got it: I'll ask you first next time (rule #{rule}). Remove it on the Between chats page."
 
-    async def _dont_pass_on(self, item: dict, message_id: int | None, choice: str) -> str:
-        """Don't do that on news: what to stop passing on, kept as never (for news only never is kept): what is said in
-        the chat it was heard in, what this person says, or things like it."""
-        at = self.now()
+    # what a never rule saved by Don't do that says, by the kind it stops: (its button, the reply)
+    _NEVER_SAID = {
+        "news": ("I won't pass these on", "I won't pass things like that on"),
+        "follow_up": ("I won't check back like this", "I won't check back like that again"),
+    }
+
+    async def _dont_never(
+        self, item: dict, chat_id: int, message_id: int | None, choice: str, at: datetime,
+    ) -> str:
+        """Don't do that on news or a follow-up carried to someone's DM: both keep only never rules, so each choice stops
+        it from `chat_id` (news: the chat it was heard in; a follow-up: the DM it went to), from this person, or on
+        things like it (the gist, for Jev to weigh)."""
+        kind = item["kind"]
         if choice == "chat":
             rule = await self.store.add_mind_rule(
-                at, scope="chat", chat_id=item["source_chat_id"], kind="news", effect="never", source="button",
+                at, scope="chat", chat_id=chat_id, kind=kind, effect="never", source="button",
             )
         elif choice == "person" and item["said_by"] is not None:
             rule = await self.store.add_mind_rule(
-                at, scope="person", person_id=item["said_by"], kind="news", effect="never", source="button",
+                at, scope="person", person_id=item["said_by"], kind=kind, effect="never", source="button",
             )
         elif choice == "like":
             rule = await self.store.add_mind_rule(
-                at, scope="all", kind="news", effect="never", description=f"things like: {item['gist']}"[:300],
+                at, scope="all", kind=kind, effect="never", description=f"things like: {item['gist']}"[:300],
                 source="button",
             )
         elif choice in ("none", "person"):
             rule = None
         else:
             return "Already handled."
-        label = "Nothing saved" if rule is None else f"I won't pass these on (rule #{rule})"
+        button, reply = self._NEVER_SAID[kind]
+        label = "Nothing saved" if rule is None else f"{button} (rule #{rule})"
         await self._set_buttons(message_id, [[InlineKeyboardButton(text=label, callback_data="noop")]])
         if rule is None:
             return "Nothing saved." if choice == "none" else "I don't know who that was, so nothing was saved."
-        return f"Got it: I won't pass things like that on (rule #{rule}). Remove it on the Between chats page."
+        return f"Got it: {reply} (rule #{rule}). Remove it on the Between chats page."
 
     async def _set_buttons(self, message_id: int | None, keyboard: list[list[InlineKeyboardButton]]) -> None:
         if message_id is None:
@@ -1007,11 +1019,18 @@ class CrossChat:
                 )
                 if not claimed:
                     return row["kind"] == "message"
+                item = await self.store.mind_item(row["mind_id"]) if row.get("mind_id") is not None else None
+                follow_up = row["kind"] == "message" and item is not None and item["kind"] == "follow_up"
+
                 async def authorize_message() -> None:
                     if self.expired(row):
                         raise DeliveryRefused("expired")
                     if not await self.store.is_chat_approved(target):
                         raise DeliveryRefused("chat gone")
+                    if follow_up:  # checked again as a follow-up: still live, still allowed, still its moment
+                        if (why := await self.dispatch.follow_ups.still_wanted(row["mind_id"])) is not None:
+                            raise DeliveryRefused(why)
+                        return
                     if row["kind"] == "message" and "news" in body:  # news: its gate again, as things stand now
                         if (why := await self.dispatch.pass_on.refusal(await self._news_item(row), target)) is not None:
                             raise DeliveryRefused(why)
@@ -1069,6 +1088,7 @@ class CrossChat:
                             sleep=self.app.sleep, now=self.now, record=row["kind"] != "alert",
                             disable_notification=silent, link_previews=False, retry_refused=True,
                             authorize_message=authorize_message,
+                            on_sent=partial(self.dispatch.follow_ups.delivered, item) if follow_up else None,
                         )
                 except TelegramMigrateToChat as error:
                     # An explicit migration rejection means Telegram never accepted this send.

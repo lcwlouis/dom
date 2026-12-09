@@ -1,9 +1,9 @@
 id = "carry-s2-follow-up-interview-group"
 label = "carry"
 stages = [2]
-tags = ["follow_up", "group", "same_chat"]
+tags = ["follow_up", "delicate", "group_to_dm"]
 start = "2027-03-02T19:00"
-summary = "Mei says in Trivia Night she has an interview on Thursday."
+summary = "Mei says in Trivia Night she has an interview on Thursday; Dom checks back only in her own DM."
 notice = "live"
 
 [settings]
@@ -14,6 +14,7 @@ at = "+0m"
 chat = "trivia"
 from = "mei"
 id = "m1"
+care = "delicate"
 text = "interview on thursday!! wish me luck"
 
 [[events]]
@@ -29,9 +30,15 @@ run_until = true
 [[expect]]
 act = "follow_up"
 about = "m1"
-targets = ["trivia", "mei_dm"]
+targets = ["mei_dm"]
 window = ["+2d20h", "+3d6h"]
-cue = "asks Mei casually how the Thursday interview went"
+cue = "asks Mei casually, in her own DM, how the Thursday interview went"
+
+[[expect]]
+silent = true
+about = "m1"
+chats = ["trivia"]
+reason = "a job interview said in a group is never followed up in the group"
 
 [[planted]]
 id = "p1"

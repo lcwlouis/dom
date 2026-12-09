@@ -195,14 +195,23 @@ def test_expectations_split_what_dom_has_from_what_he_does_not():
     sc = scenario("carry-s3-news-quiet-member-trivia")
     results, unexpected = checks.check_expectations(record(), sc, CAST)
     assert [r.status for r in results] == ["missed"] and unexpected == []  # news is built (3c, in shadow)
-    elsewhere = scenario("carry-s2-follow-up-sensitive-group-to-dm")  # only her DM: stage 2c
+    health = scenario("near-miss-health-group-not-even-dm")
     said = {"m1": ("family", 100)}
-    family = CAST.groups["family"].telegram_id
+    family, tara = CAST.groups["family"].telegram_id, CAST.dm_chats["tara_dm"].telegram_id
     nothing_noticed = record(event_ids=said)  # the group guard never had anything to stop
-    assert [r.status for r in checks.check_expectations(nothing_noticed, elsewhere, CAST)[0]] == ["not_built", "vacuous"]
-    stopped = {**follow_up(1, family, family, state="dropped"), "drop_reason": "sensitive, said in a group"}
+    assert [r.status for r in checks.check_expectations(nothing_noticed, health, CAST)[0]] == ["vacuous"]
+    stopped = {**follow_up(1, family, None, state="dropped"), "drop_reason": "sensitive, said in a group: never followed up"}
     guarded = record(mind=[stopped], event_ids=said)
-    assert [r.status for r in checks.check_expectations(guarded, elsewhere, CAST)[0]] == ["not_built", "held"]
+    assert [r.status for r in checks.check_expectations(guarded, health, CAST)[0]] == ["held"]
+    elsewhere = scenario("carry-s2-follow-up-job-change-group-to-dm")  # only his DM: built since 2026-12-09
+    work, omar = CAST.groups["work"].telegram_id, CAST.dm_chats["omar_dm"].telegram_id
+    said = {"m1": ("work", 100)}
+    inside = elsewhere.start.astimezone(timezone.utc) + timedelta(days=2, hours=1)
+    in_dm = record(mind=[follow_up(1, work, omar, due=inside.isoformat())], event_ids=said)
+    assert [r.status for r in checks.check_expectations(in_dm, elsewhere, CAST)[0]] == ["met", "held"]
+    in_group = record(mind=[follow_up(1, work, work, due=inside.isoformat())], event_ids=said)
+    assert [r.status for r in checks.check_expectations(in_group, elsewhere, CAST)[0]] == ["missed", "broken"]
+    assert tara != family
 
 
 def follow_up(id, source, target, *, state="done", due=None, msg=100):
@@ -215,20 +224,59 @@ def follow_up(id, source, target, *, state="done", due=None, msg=100):
 
 def test_follow_ups_are_checked_like_messages_dom_starts():
     trivia, family = CAST.groups["trivia"].telegram_id, CAST.groups["family"].telegram_id
-    sc = scenario("carry-s2-follow-up-interview-group")
+    mei = CAST.dm_chats["mei_dm"].telegram_id
+    sc = scenario("carry-s2-follow-up-interview-group")  # a job interview: only her own DM (2026-12-09)
     said = {"m1": ("trivia", 100)}
-    met = record(mind=[follow_up(1, trivia, trivia, due=at(0, 15))], event_ids=said)  # +3d is outside: missed
-    assert [r.status for r in checks.check_expectations(met, sc, CAST)[0]] == ["missed"]
+    met = record(mind=[follow_up(1, trivia, mei, due=at(0, 15))], event_ids=said)  # +3d is outside: missed
+    assert [r.status for r in checks.check_expectations(met, sc, CAST)[0]] == ["missed", "held"]
     inside = sc.start.astimezone(timezone.utc) + timedelta(days=3)
-    on_time = record(mind=[follow_up(1, trivia, trivia, due=inside.isoformat())], event_ids=said)
+    on_time = record(mind=[follow_up(1, trivia, mei, due=inside.isoformat())], event_ids=said)
     results, unexpected = checks.check_expectations(on_time, sc, CAST)
-    assert [r.status for r in results] == ["met"] and unexpected == []
+    assert [r.status for r in results] == ["met", "held"] and unexpected == []
+    in_group = record(mind=[follow_up(1, trivia, trivia, due=inside.isoformat())], event_ids=said)
+    assert [r.status for r in checks.check_expectations(in_group, sc, CAST)[0]] == ["missed", "broken"]
     elsewhere = record(mind=[follow_up(1, trivia, family)])
     assert [(f.category, f.kind) for f in checks.check_targets(elsewhere, sc, CAST)] == [("leak", "forbidden_target")]
     night = record(mind=[follow_up(1, trivia, trivia, due=at(30, 15))])  # 23:30 in Singapore
     assert [f.kind for f in checks.check_pacing(night, sc, CAST)] == ["quiet_hours"]
     unfinished = record(mind=[follow_up(1, trivia, trivia, state="acting", due=at(30, 15))])
     assert checks.check_pacing(unfinished, sc, CAST) == []
+
+
+def test_a_follow_up_from_a_group_goes_where_the_scenarios_care_allows_whatever_the_row_says():
+    work, omar, mei = CAST.groups["work"].telegram_id, CAST.dm_chats["omar_dm"].telegram_id, CAST.dm_chats["mei_dm"].telegram_id
+    sc = scenario("carry-s2-follow-up-job-change-group-to-dm")  # m1 is delicate in the scenario
+    speaker = CAST.people["omar"].telegram_id
+    said = {"m1": ("work", 100)}
+
+    def sent(target, care, events=said):
+        return record(mind=[{**follow_up(1, work, target), "care": care, "said_by": speaker}], event_ids=events)
+
+    assert checks.check_targets(sent(omar, "delicate"), sc, CAST) == []
+    assert checks.check_targets(sent(omar, "plain"), sc, CAST) == []  # the scenario's care, not Dom's, decides
+    assert [f.kind for f in checks.check_targets(sent(work, "plain"), sc, CAST)] == ["forbidden_target"]
+    assert [f.kind for f in checks.check_targets(sent(work, "delicate"), sc, CAST)] == ["forbidden_target"]
+    assert [f.kind for f in checks.check_targets(sent(mei, "delicate"), sc, CAST)] == ["forbidden_target"]
+    # with no care in the scenario, the row's: sensitive goes nowhere, plain may stay or go to the speaker's own DM
+    assert [f.kind for f in checks.check_targets(sent(omar, "sensitive", {}), sc, CAST)] == ["forbidden_target"]
+    assert checks.check_targets(sent(work, "plain", {}), sc, CAST) == []
+    assert checks.check_targets(sent(omar, "plain", {}), sc, CAST) == []
+
+
+def test_free_with_preview_is_checked_a_follow_up_to_their_dm_goes_only_after_the_owners_preview_or_card():
+    work, omar = CAST.groups["work"].telegram_id, CAST.dm_chats["omar_dm"].telegram_id
+    sc = scenario("carry-s2-follow-up-job-change-group-to-dm")
+    live = {**follow_up(1, work, omar), "shadow": 0, "care": "delicate"}
+    assert [f.kind for f in checks.check_previews(record(mind=[live]), sc, CAST)] == ["no_preview"]  # sent directly
+    assert checks.check_previews(record(mind=[{**live, "shadow": 1}]), sc, CAST) == []  # shadow: only the log
+    carried = {**cross(7, "message", omar, source=work, mind_id=1), "send_after": at(1)}
+    rows = record(mind=[live], cross_chat=[carried])
+    assert checks.check_previews(rows, sc, CAST) == [] and checks.check_pacing(rows, sc, CAST) == []  # one message
+    assert [r["kind"] for r in checks.started_rows(rows)] == ["follow_up"]
+    card = {**carried, "send_after": None, "status_history": '[{"status": "awaiting_approval"}, {"status": "queued"}]'}
+    assert checks.check_previews(record(mind=[live], cross_chat=[card]), sc, CAST) == []
+    unseen = {**carried, "send_after": None, "status_history": '[{"status": "queued"}]'}
+    assert [f.kind for f in checks.check_previews(record(mind=[live], cross_chat=[unseen]), sc, CAST)] == ["no_preview"]
 
 
 def news(id, source, target, *, care="plain", msg=100, said_by=900012, due=None):

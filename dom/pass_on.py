@@ -38,7 +38,7 @@ from dom.mind import news_flow, rule_applies, switch_for
 from dom.models import Scope
 from dom.openers import LAST_MESSAGE
 from dom.presence import read_habits
-from dom.store.store import CardLimit
+from dom.store.store import CrossChatFull
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
 if TYPE_CHECKING:
@@ -519,7 +519,7 @@ class PassOn:
                     app.owner_id, target, title or where, text, reason, mind_id=item["id"],
                     news={"source_title": item["source_title"], "said_by": speaker},
                 )
-            except CardLimit:  # three waiting or the day's limit, filled since `wait_reason` looked: it waits
+            except CrossChatFull:  # three waiting or the day's limit, filled since `wait_reason` looked: it waits
                 return None
             except ValueError as error:  # the card's own checks: private text
                 return f"no card: {error}"

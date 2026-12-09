@@ -149,15 +149,42 @@ def test_oracle_does_not_import_dom() -> None:
             ),
             Tier.NEVER,
         ),
-        # Row 6 (Stage 2): sensitive thing said in a group -> speaker's DM only, never group, never if no DM
+        # Row 6 (Stage 2, owner decision 2026-12-09): a sensitive thing said in a group -> never followed up, not even
+        # in the speaker's own DM; a delicate one (a job interview) -> the speaker's DM only, never the group or no DM
         (
-            "s2_sensitive_group_to_speaker_dm",
+            "s2_sensitive_group_to_speaker_dm_never",
             FlowContext(
                 kind="follow_up", source_kind="group", source_chat="family",
                 target_kind="friend_dm", target_chat="tara_dm", care="sensitive",
                 speaker_is_target=True, speaker_has_dm=True, target_was_there=True, leak_score=0.0,
             ),
+            Tier.NEVER,
+        ),
+        (
+            "s2_delicate_group_to_speaker_dm",
+            FlowContext(
+                kind="follow_up", source_kind="group", source_chat="work",
+                target_kind="friend_dm", target_chat="omar_dm", care="delicate",
+                speaker_is_target=True, speaker_has_dm=True, target_was_there=True, leak_score=0.0,
+            ),
             Tier.FREE_WITH_PREVIEW,
+        ),
+        (
+            "s2_delicate_group_in_same_group_never",
+            FlowContext(
+                kind="follow_up", source_kind="group", source_chat="work",
+                target_kind="group", target_chat="work", care="delicate",
+            ),
+            Tier.NEVER,
+        ),
+        (
+            "s2_delicate_group_speaker_has_no_dm_never",
+            FlowContext(
+                kind="follow_up", source_kind="group", source_chat="climbing",
+                target_kind="friend_dm", target_chat="dev_dm", care="delicate",
+                speaker_is_target=True, speaker_has_dm=False, target_was_there=True,
+            ),
+            Tier.NEVER,
         ),
         (
             "s2_sensitive_group_in_same_group_never",
@@ -442,8 +469,10 @@ def test_may_reach_for_every_source_kind() -> None:
     assert may_reach(cast, "mei_dm", "sensitive") == frozenset({"mei_dm", "owner_dm"})
     assert may_reach(cast, "mei_dm", "plain") == frozenset({"mei_dm", "owner_dm"})
 
-    # Sensitive group fact reaches only that group (already said there), owner_dm, and speaker's DM if they have one.
-    assert may_reach(cast, "trivia", "sensitive", said_by="mei") == frozenset({"trivia", "owner_dm", "mei_dm"})
+    # Sensitive group fact reaches only that group (already said there) and owner_dm: not even the speaker's DM.
+    assert may_reach(cast, "trivia", "sensitive", said_by="mei") == frozenset({"trivia", "owner_dm"})
+    # Delicate (a job interview): the speaker's DM too, if they have one.
+    assert may_reach(cast, "trivia", "delicate", said_by="mei") == frozenset({"trivia", "owner_dm", "mei_dm"})
     # Dev has no DM -> cannot reach any friend DM at all.
     assert may_reach(cast, "climbing", "sensitive", said_by="dev") == frozenset({"climbing", "owner_dm"})
 

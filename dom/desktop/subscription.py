@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -48,6 +49,10 @@ log = logging.getLogger(__name__)
 
 NAME_PREFIX = "dom-build-"
 SBX_SECONDS = 180  # one housekeeping command: making a sandbox can take a while
+# The whole of setting a sandbox up (making it and proving its network) and of tearing it down (reading its log and
+# removing it, with retries): each is held to one limit, so a stuck sbx cannot hold a build past its deadline.
+SETUP_SECONDS = TEARDOWN_SECONDS = SBX_SECONDS
+REMOVE_TRIES, REMOVE_PAUSE = 3, 2.0
 # Hosts a sandbox must not reach: a Balanced preset or an agent kit would open them. One answering "allowed" means the
 # machine's sbx policy is broader than the vendor, and the build does not start.
 PROBES = ("github.com", "registry.npmjs.org", "pypi.org", "example.com")
@@ -109,9 +114,20 @@ class Result:
                 "network": self.network, **({"error": self.error} if self.error else {})}
 
 
-def sandbox_name(ref: str) -> str:
-    """The sandbox one build runs in, named for its task."""
-    return NAME_PREFIX + re.sub(r"[^a-z0-9-]", "-", ref.lower())[:40]
+def instance(home: Path) -> str:
+    """A short id for one Dom on this machine (its home folder), so two of them (the real Dom and a Dev instance)
+    never share a sandbox name or sweep each other's sandboxes."""
+    return hashlib.sha256(str(Path(home).resolve()).encode()).hexdigest()[:8]
+
+
+def prefix(home: Path) -> str:
+    """The start of every sandbox name this Dom makes, and the only ones its sweep removes."""
+    return f"{NAME_PREFIX}{instance(home)}-"
+
+
+def sandbox_name(home: Path, ref: str) -> str:
+    """The sandbox one build runs in, named for this Dom and the build's task."""
+    return prefix(home) + re.sub(r"[^a-z0-9-]", "-", ref.lower())[:40]
 
 
 def environment() -> dict[str, str]:
@@ -130,11 +146,13 @@ async def sbx(settings: SubscriptionBuildsConfig, *args: str, timeout: float = S
     try:
         async with asyncio.timeout(timeout):
             out, err = await proc.communicate()
-    except TimeoutError:
+    except BaseException as exc:  # its own limit, or a caller's (setup and teardown have one each): never left running
         with contextlib.suppress(ProcessLookupError):
             proc.kill()
-        await proc.wait()
-        raise EngineError(f"sbx {args[0]} did not finish within {timeout:g} s") from None
+        await asyncio.shield(proc.wait())
+        if isinstance(exc, TimeoutError):
+            raise EngineError(f"sbx {args[0]} did not finish within {timeout:g} s") from None
+        raise
     return proc.returncode or 0, out.decode(errors="replace"), err.decode(errors="replace")
 
 
@@ -181,12 +199,12 @@ DECISIONS = {"allowed": True, "allow": True, "denied": False, "deny": False}
 
 async def _allowed(settings: SubscriptionBuildsConfig, name: str, host: str) -> bool:
     """`sbx policy check network --json`: True only for an explicit allowed decision with exit 0, False only for an
-    explicit denied one with exit 0 or 1 (a denial exits 1). Anything else, an unreadable answer, a missing decision or
-    any other exit, is an EngineError, and the build does not start. The docs do not name the JSON decision field, so
+    explicit denied one with exit 1 (a denial exits 1). Anything else, an unreadable answer, a missing decision, a
+    decision its exit code does not match or any other exit, is an EngineError, and the build does not start. The docs do not name the JSON decision field, so
     it is read from `decision`, `result` or `status` (allowed / denied) or a boolean `allowed`, and nothing else."""
     code, out, err = await sbx(settings, "policy", "check", "network", "--json", "--sandbox", name, host)
     decision = _decision(out) if code in (0, 1) else None
-    if decision is True and code == 0 or decision is False:
+    if (decision, code) in ((True, 0), (False, 1)):
         return decision
     log.warning("sbx policy check for %s gave no clear decision (exit %s): %s %s", host, code, out.strip()[-300:],
                 err.strip()[-300:])
@@ -210,15 +228,66 @@ def _decision(out: str) -> bool | None:
 
 
 async def remove(settings: SubscriptionBuildsConfig, name: str) -> bool:
-    """Remove the build's sandbox, its processes and its scoped rules. Never raises."""
+    """Remove the build's sandbox, its processes and its scoped rules: whether it is gone. When `sbx rm` fails, the
+    sandbox list decides (one already gone counts as removed; a list that cannot be read does not). Never raises."""
     try:
         code, _, err = await sbx(settings, "rm", "--force", name)
     except EngineError as exc:
-        log.warning("sandbox %s could not be removed (%s)", name, exc)
-        return False
-    if code != 0:
-        log.warning("sandbox %s could not be removed (sbx exit %s): %s", name, code, err.strip()[-300:])
-    return code == 0
+        code, err = None, str(exc)
+    if code == 0:
+        return True
+    names = await listed(settings)
+    if names is not None and name not in names:
+        return True
+    log.warning("sandbox %s could not be removed (sbx exit %s): %s", name, code, err.strip()[-300:])
+    return False
+
+
+async def listed(settings: SubscriptionBuildsConfig) -> list[str] | None:
+    """The names of the machine's sandboxes (`sbx ls --json`, an array of rows with `name`), or None when they cannot
+    be read. Never raises."""
+    try:
+        code, out, _ = await sbx(settings, "ls", "--json")
+        data = json.loads(out) if code == 0 else None
+    except (EngineError, ValueError):
+        return None
+    if isinstance(data, dict):  # the older shape, {"sandboxes": [...]}
+        data = data.get("sandboxes")
+    if not isinstance(data, list) or not all(isinstance(row, dict) and isinstance(row.get("name"), str) for row in data):
+        return None
+    return [row["name"] for row in data]
+
+
+async def discard(settings: SubscriptionBuildsConfig, name: str) -> bool:
+    """`remove`, tried REMOVE_TRIES times within TEARDOWN_SECONDS in all: whether the sandbox is gone. Never raises."""
+    try:
+        async with asyncio.timeout(TEARDOWN_SECONDS):
+            for attempt in range(REMOVE_TRIES):
+                if attempt:
+                    await asyncio.sleep(REMOVE_PAUSE)
+                if await remove(settings, name):
+                    return True
+    except TimeoutError:
+        log.warning("sandbox %s was not removed within %s s", name, TEARDOWN_SECONDS)
+    return False
+
+
+async def sweep(settings: SubscriptionBuildsConfig, home: Path) -> str | None:
+    """Remove every sandbox this Dom named (`prefix(home)`), which only a build that never ended (a crash, a restart)
+    leaves: None when none is left, else why not, fit for the owner. Whether or not engine B is on now (it may have
+    been switched off after the crash), so a None means no sandbox of this Dom's is left. Never raises."""
+    names = await listed(settings)
+    if names is None:
+        return "Dom could not read the list of Docker sandboxes (sbx ls), so a build's sandbox may be left"
+    mine = prefix(home)
+    left = [name for name in names if name.startswith(mine)]
+    failed = [name for name in left if not await discard(settings, name)]
+    if left:
+        log.warning("removed sandboxes a previous build left: %s", ", ".join(name for name in left if name not in failed))
+    if failed:
+        return (f"Dom could not remove the Docker sandbox{'es' if len(failed) > 1 else ''} {', '.join(failed)} that a "
+                "build left; remove it with sbx rm --force")
+    return None
 
 
 async def network(settings: SubscriptionBuildsConfig, name: str) -> dict:
@@ -242,7 +311,7 @@ async def network(settings: SubscriptionBuildsConfig, name: str) -> dict:
     for kind, found in counted.items():
         for entry in data[kind]:
             host = entry.get("host") if isinstance(entry, dict) else None
-            count = entry.get("count", 1) if isinstance(entry, dict) else None
+            count = entry.get("count") if isinstance(entry, dict) else None
             if not isinstance(host, str) or not host.strip() or type(count) is not int or count < 0:
                 return {"error": f"the policy log has an {kind} entry Dom does not recognise"}
             found[host] = found.get(host, 0) + count

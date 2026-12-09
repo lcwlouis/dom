@@ -279,6 +279,23 @@ def desktop_task_detail(body: dict) -> str:
     return f"Desktop: {body['container']}\n{build}Brief:\n{body['brief']}"
 
 
+def subscription_build(body: dict) -> bool:
+    """A held desktop task that is a build on the owner's subscription (engine B)."""
+    return isinstance(body.get("build"), dict) and body["build"].get("engine") == projects.SUBSCRIPTION
+
+
+OUTSIDE_TASK_LINE = "Dom read outside content before asking for this, so it waits for your OK"
+
+
+def desktop_task_reason(body: dict) -> str:
+    """Why a held desktop task waits: a subscription build always does, and says so; the outside-content warning
+    stays on it whenever the turn that asked read outside content."""
+    if subscription_build(body):
+        line = "It uses your subscription, so every run waits for your OK"
+        return f"{line}\n{OUTSIDE_TASK_LINE}" if body.get("outside_content") else line
+    return OUTSIDE_TASK_LINE
+
+
 def live_line(live: object) -> str:
     """A network plugin card's live check (spec §4): the owner's Try it live on the review page, which Approve waits for."""
     tries = live.get("tries") if isinstance(live, dict) and isinstance(live.get("tries"), int) else 0
@@ -344,7 +361,7 @@ def summary(row: dict, *, number: int | None = None) -> str:
     if row["kind"] == "reminder":
         return f"{heading}\n\n{import_proposal_detail(body)}".strip()
     if row["kind"] == "desktop_task":
-        return f"{heading}\n\n{desktop_task_detail(body)}\n\nDom read outside content before asking for this, so it waits for your OK"
+        return f"{heading}\n\n{desktop_task_detail(body)}\n\n{desktop_task_reason(body)}"
     if row["kind"] == "job":
         days = int(body.get("days") or 0)
         at = str(body.get("at") or "09:00")
@@ -498,7 +515,8 @@ class Proposals:
                 raise ValueError("desktop is unavailable")
             build = projects.check_spec(body["build"]) if body.get("build") is not None else None
             container = self.app.desktop_worker.check_task(body.get("brief"), body.get("container"), build)
-            body = {"brief": body["brief"].strip(), "container": container} | ({"build": build} if build else {})
+            outside = {"outside_content": True} if body.get("outside_content") else {}
+            body = {"brief": body["brief"].strip(), "container": container} | ({"build": build} if build else {}) | outside
             if build and (drift := await asyncio.to_thread(projects.plugin_drift, self.app.home.root, build)):
                 body["drift"] = drift
         else:

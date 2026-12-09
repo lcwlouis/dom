@@ -1,5 +1,6 @@
 import asyncio
 import json
+import types
 from datetime import datetime, timezone
 
 import httpx
@@ -178,13 +179,15 @@ async def test_critical_fallback_on_model_failure_timeout_or_silence(make_app, m
     await add(app, "critical")
     app.dispatch.now.advance(minutes=1)
     attempts = 0
+    timeouts = []
 
     async def model(request):
         nonlocal attempts
         attempts += 1
         if outcome == "failure":
             return httpx.Response(503)
-        if outcome == "timeout":
+        if outcome == "timeout":  # the model never answers: the timeout runs out once the request has reached it
+            timeouts[-1].reschedule(asyncio.get_running_loop().time() + 0.05)
             await asyncio.Event().wait()
         return httpx.Response(200, json={"choices": [{"message": {"content": '{"no_response": true}'}}]})
 
@@ -198,7 +201,12 @@ async def test_critical_fallback_on_model_failure_timeout_or_silence(make_app, m
     from dom import reminders
 
     assert reminders.MODEL_TIMEOUT == 20
-    monkeypatch.setattr(reminders, "MODEL_TIMEOUT", 0.05)
+
+    def timeout(delay):  # waits on the request reaching the model, not on a wall-clock guess (slow under load)
+        timeouts.append(asyncio.timeout(None))
+        return timeouts[-1]
+
+    monkeypatch.setattr(reminders, "asyncio", types.SimpleNamespace(**{**vars(asyncio), "timeout": timeout}))
     async with (
         httpx.AsyncClient(transport=httpx.MockTransport(model)) as primary,
         httpx.AsyncClient(transport=httpx.MockTransport(failing_fallback)) as fallback,

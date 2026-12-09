@@ -191,7 +191,7 @@ A build is a desktop task on one project in `<home>/projects/`, which a local ow
 
 #### Engine B: subscription builds
 
-A build typed by Claude Code or Codex on your subscription, with its tools on, in a Docker Sandboxes microVM that holds only that project and reaches only the agent's vendor. Off by default; every run waits for your tap on its card. See [Desktop](../guides/desktop.md#builds-on-doms-projects).
+A build typed by Claude Code or Codex on your subscription, with its tools on, in a Docker Sandboxes microVM that holds only that project and reaches only the agent's vendor. Off by default; every run waits for your tap on its card. See [Desktop](../guides/desktop.md#engine-b-builds-on-your-subscription).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
