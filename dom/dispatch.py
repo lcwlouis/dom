@@ -3028,6 +3028,8 @@ class Dispatcher:
                 app, chat_id, scope, participants, [item.text for item in unread], layered,
             ):
                 note += f"\n{recalled}"
+            if told := await self.mind.told_note(chat_id, scope, self.now(), self.presence.tz):
+                note += f"\n{told}"  # last, where the model's attention is: who asked and that he was told
         attachments, media_notes = [], {}
         if not scheduled_job:
             try:
