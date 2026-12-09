@@ -27,6 +27,7 @@ Where lines go and who sees them (spec §3.2). Every audience is what the line r
 | `memory/people/<id>.md` | that person (the owner's: You) | Recalled (Always in mind when pinned) | its tag, untagged is Anywhere (while that person is in the chat) |
 | `memory/chats/<id>.md` | that group (a DM's: that person) | Recalled (pinned: Always in mind) | that chat, narrowed by its tag; the owner's own: Only your DM |
 | `memory/places|projects|goals/*.md` | that place, project or goal | Recalled (pinned: Always in mind) | its tag, untagged is Only your DM |
+| Dom's own place (`dom_places`) | none: it stays on his life page, as its note | | |
 | a former file | as its note | Archive only (overflow: Recalled) | as its note for places, projects and goals (searchable before); Only your DM for the rest (never shown before) |
 """
 
@@ -106,6 +107,7 @@ class Plan:
     skipped: int = 0  # entries beside the notes that aren't note files: sub-folders, links (never read)
     lines_in: int = 0  # bullets and prose lines read (headings and blank lines aside)
     headings: int = 0
+    dom_places: int = 0  # Dom's own place notes, left on his life page (`dom_places`)
     labels: dict[str, str] = field(default_factory=dict)  # "person:<id>" or "chat:<id>" -> its name
 
     def counts(self) -> dict[str, Any]:
@@ -130,6 +132,7 @@ class Plan:
             "duplicates": sum(f.lines - 1 for f in self.facts),
             "not_filed": len(self.unfiled),
             "import_queue": len(self.imports),
+            "dom_places": self.dom_places,
             "lost": self.lines_in - sum(f.lines for f in self.facts) - len(self.unfiled),
         }
 
@@ -182,6 +185,29 @@ def legacy_files(home: Path) -> tuple[list[str], int]:
 
 def _readable(path: Path) -> bool:
     return path.is_file() and not path.is_symlink()
+
+
+WORLD = "memory/WORLD.md"
+PLACE_PHOTOS = "media/places"  # `dom.place_photos.FOLDER`
+
+
+def dom_places(home: Path) -> frozenset[str]:
+    """The place notes that are Dom's own, not the owner's: the places his life sheet names (`{entities place:<slug>}`
+    in WORLD.md) and the places with a reference photo (only his places have one). They live on his life page, never
+    as the owner's pages. A place note neither names is the owner's, as before."""
+    found: set[str] = set()
+    if _readable(world := home / WORLD):
+        for raw in world.read_text(encoding="utf-8", errors="replace").split("\n"):
+            found.update(ref.partition(":")[2] for ref in notes.parse_line(raw).entities if ref.startswith("place:"))
+    photos = home / PLACE_PHOTOS
+    if photos.is_dir() and not photos.is_symlink():
+        found.update(path.stem for path in photos.glob("*.jpg") if _readable(path))
+    return frozenset(_slug(slug) for slug in found if slug)
+
+
+def _dom_place_note(rel: str, own: frozenset[str]) -> bool:
+    parts = notes.live_rel(rel).split("/")
+    return len(parts) == 3 and parts[1] == "places" and _slug(parts[2].removesuffix(".md")) in own
 
 
 def _page_for(rel: str, owner_id: int, labels: dict[str, str]) -> tuple[str, str, str] | None:
@@ -270,8 +296,13 @@ def _line_key(rel: str, raw: str) -> str:
     return sha256(f"{rel}\n{raw.strip()}".encode("utf-8")).hexdigest()[:20]
 
 
-def _entity_refs(line: notes.Line) -> tuple[str, ...]:
-    return tuple(ref for ref in line.entities if ref.split(":", 1)[0] in ("person", "place", "project", "goal"))
+def _entity_refs(line: notes.Line, own: frozenset[str] = frozenset()) -> tuple[str, ...]:
+    """The pages a line links to; never one of Dom's own places (`dom_places`), which has no page."""
+    return tuple(
+        ref for ref in line.entities
+        if ref.split(":", 1)[0] in ("person", "place", "project", "goal")
+        and not (ref.startswith("place:") and _slug(ref.partition(":")[2]) in own)
+    )
 
 
 def plan(home: Path, conn: sqlite3.Connection, owner_id: int, *, today: date, hot_budget: int) -> Plan:
@@ -282,7 +313,11 @@ def plan(home: Path, conn: sqlite3.Connection, owner_id: int, *, today: date, ho
     hot_used = {"owner": 0, "shared": 0}
     same: dict[tuple[Any, ...], PlannedFact] = {}
     out.files, out.skipped = legacy_files(home)
+    own = dom_places(home)
     for rel in out.files:
+        if _dom_place_note(rel, own):
+            out.dom_places += not notes.is_former(rel)
+            continue  # Dom's own place: its note stays on his life page
         page = _page_for(rel, owner_id, labels)
         text = (home / rel).read_text(encoding="utf-8", errors="replace")
         former_file = notes.is_former(rel)
@@ -311,7 +346,7 @@ def plan(home: Path, conn: sqlite3.Connection, owner_id: int, *, today: date, ho
             line, body, valid_from, valid_until, kind, status, reason = parsed
             fact = PlannedFact(
                 page=page, text=body, file=rel, layer="warm", status=status, kind=kind, valid_from=valid_from,
-                valid_until=valid_until, override=_audience(rel, line.source, owner_id), links=_entity_refs(line),
+                valid_until=valid_until, override=_audience(rel, line.source, owner_id), links=_entity_refs(line, own),
                 created_at=seen.get(notes.seen_key(notes.live_rel(rel), notes.fact_text(raw))), heading=heading,
                 keys=[key],
             )
@@ -448,6 +483,7 @@ REPORT_LABELS = {
     "duplicates": "repeated lines (same page, same words, same audience: one fact)",
     "not_filed": "lines Dom couldn't place (parked in the Inbox as Not filed)",
     "import_queue": "facts waiting in the import queue (left there for the importer)",
+    "dom_places": "Dom's own places (left on his life page, not your pages)",
     "lost": "lines lost",
 }
 
@@ -587,6 +623,52 @@ def catch_up(home: Path, conn: sqlite3.Connection, owner_id: int, *, today: date
     done |= _write(conn, unit, result, owner_id)
     _set_kv(conn, LINES_KEY, json.dumps(sorted(done)))
     return count
+
+
+DOM_PLACES_LABEL = "Dom's own places moved to his life page"
+DOM_PLACE_REASON = "Dom's own place: its note stays on his life page, not your pages"
+
+
+def move_dom_places(conn: sqlite3.Connection, own: frozenset[str]) -> int:
+    """Dom's own places that an earlier move filed as the owner's pages, before it knew better (owner decision F):
+    the lines that came from each place's note leave the owner's pages (the note still holds them, on Dom's life
+    page), facts elsewhere stop linking to it, Inbox cards for lines of its note close, and the page goes once nothing
+    else is on it. A fact a chat or the owner put on the page since is the owner's memory, so it and its page stay.
+    One `doctor` unit, undone whole from Recent changes. Returns how many pages it touched."""
+    if not own:
+        return 0
+    marks = ", ".join("?" for _ in own)
+    pages = [row[0] for row in conn.execute(
+        f"SELECT id FROM memory_entities WHERE kind = 'place' AND merged_into_id IS NULL AND entity_key IN ({marks}) "
+        "ORDER BY id", tuple(own),
+    )]
+    if not pages:
+        return 0
+    unit = engine.open_unit(conn, "doctor", DOM_PLACES_LABEL, reason=DOM_PLACE_REASON)
+    touched = 0
+    for page in pages:
+        entity = db.entity_row(conn, page)
+        assert entity is not None
+        note = f"memory/places/{entity['entity_key']}"
+        logged = unit.seq
+        for (fact_id,) in conn.execute(
+            "SELECT id FROM memory_facts WHERE about_entity_id = ? AND source_kind = 'migration' ORDER BY id", (page,),
+        ).fetchall():
+            unit.drop(fact_id, summary=f"Moved to Dom's life page ({entity['label']}): {{text}}", reason=DOM_PLACE_REASON)
+        for (fact_id,) in conn.execute(
+            "SELECT fact_id FROM memory_fact_links WHERE entity_id = ? ORDER BY fact_id", (page,),
+        ).fetchall():
+            unit.unlink(fact_id, page, reason=DOM_PLACE_REASON)
+        for (card,) in conn.execute(  # prose lines of the place's own note, parked by the move
+            "SELECT id FROM memory_inbox WHERE kind = 'unfiled' AND state IN ('needs_owner', 'waiting', 'refused') "
+            "AND json_extract(payload_json, '$.file') IN (?, ?) ORDER BY id", (f"{note}.md", f"{note}.former.md"),
+        ).fetchall():
+            unit.inbox_resolve(card, "dismissed", reason=DOM_PLACE_REASON)
+        if not engine.page_in_use(conn, page):
+            unit.drop_page(page, summary="Moved to Dom's life page: {label}", reason=DOM_PLACE_REASON)
+        touched += unit.seq > logged
+    engine.drop_if_empty(unit)
+    return touched
 
 
 class Blocked(ValueError):
