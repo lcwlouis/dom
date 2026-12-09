@@ -624,7 +624,7 @@ export type RemindersData = { linked?: string | null; reminders: Reminder[] };
 /** One row of the Between chats log: something Dom noticed or did between his chats. `shadow`: only logged, never done. */
 export type FollowUpsMode = "off" | "shadow" | "on";
 /** Passing news between chats: shadow only logs what Dom would have put on a card for you. */
-export type PassOnMode = "off" | "shadow";
+export type PassOnMode = "off" | "shadow" | "on";
 
 export type BetweenItem = {
   id: number;

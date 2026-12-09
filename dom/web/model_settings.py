@@ -1168,7 +1168,7 @@ class FollowUpsUpdate(BaseModel):
 class PassOnUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     revision: str = Field(pattern=REVISION)
-    pass_on: Literal["off", "shadow"]
+    pass_on: Literal["off", "shadow", "on"]
 
 
 class ProfileIntervalUpdate(BaseModel):

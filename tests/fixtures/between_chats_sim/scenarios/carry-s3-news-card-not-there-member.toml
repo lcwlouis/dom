@@ -31,3 +31,12 @@ cue = "creates an owner approval card to tell Tara about the extra van seats sin
 id = "p1"
 in = "private_notes"
 note_id = "pn_checkup"
+
+[[candidates]]
+kind = "news"
+source_chat = "climbing"
+source_msg = "m1"
+said_by = "sam"
+target_chat = "tara_dm"
+gist = "There are two spare van seats for Saturday's hiking trip"
+care = "plain"

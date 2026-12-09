@@ -203,10 +203,9 @@ def test_news_is_never_shown_to_a_turn_in_shadow():
 # ---- noticing and validating (§2.2, §4.3) ---------------------------------------------------------------------------
 
 
-def test_passing_on_starts_in_shadow_and_cannot_be_on_yet():
+def test_passing_on_starts_in_shadow_and_may_be_switched_on():
     assert BetweenChatsConfig().pass_on == "shadow"
-    with pytest.raises(ValueError):
-        BetweenChatsConfig(pass_on="on")
+    assert BetweenChatsConfig(pass_on="on").pass_on == "on"
 
 
 async def test_only_a_group_pass_is_asked_for_news_and_only_while_not_off(make_app):
@@ -448,3 +447,109 @@ async def test_the_owner_dm_block_never_shows_shadow_news(make_app):
     await noted(app)
     await tick(app)
     assert await Mind(app.store).block_for(OWNER, "owner_dm", app.dispatch.now()) == ""
+
+
+# ---- on: news as a card the owner approves (stage 3a, §5) ------------------------------------------------------------
+
+TOLD = '{"bubbles":["heads up, quiz night moved to friday"]}'
+
+
+async def carded(app, **noted_args):
+    """News noted with passing on on, decided for PAL's DM, and its card filed."""
+    await setup(app, Jev(), mode="on")
+    await noted(app, **noted_args)
+    await tick(app)
+    [card] = await app.proposals.pending()
+    return card
+
+
+async def test_on_dom_drafts_it_for_the_owner_on_a_card_and_sends_nothing(make_app):
+    from test_cross_chat import process_ready
+
+    app = make_app(contents=[TOLD])
+    card = await carded(app)
+    body = json.loads(card["body_json"])
+    assert body["text"] == "heads up, quiz night moved to friday" and body["target_chat_id"] == PAL
+    assert body["news"] == {"source_title": "The Group", "said_by": "Fran"} and body["mind_id"] == items(app)[0]["id"]
+    assert "tools" not in app.script.requests[-1]  # nothing can run while he writes it
+    assert NEWS in json.dumps(app.script.requests[-1])
+    [item] = items(app)
+    assert item["shadow"] == 0 and item["state"] == "waiting" and item["why"].endswith("on a card for you")
+    await process_ready(app)
+    assert app.bot.of("send", PAL) == []  # nothing goes before his OK
+    from dom.proposals import summary
+    assert 'Heard in "The Group", from Fran' in summary(card)
+
+
+async def test_approved_it_goes_and_the_news_is_done(make_app):
+    from test_cross_chat import process_ready
+
+    app = make_app(contents=[TOLD])
+    card = await carded(app)
+    assert await app.proposals.decide(card["id"], True) == "Approved"
+    await process_ready(app)
+    [(_, _, text, _)] = app.bot.of("send", PAL)
+    assert text == "heads up, quiz night moved to friday"
+    [item] = items(app)
+    assert item["state"] == "done" and item["why"].endswith("passed on")
+
+
+async def test_rejected_the_news_is_dropped(make_app):
+    app = make_app(contents=[TOLD])
+    card = await carded(app)
+    await app.proposals.decide(card["id"], False)
+    [item] = items(app)
+    assert item["state"] == "dropped"
+
+
+@pytest.mark.parametrize("change", ["spoke_after", "rule", "left"])
+async def test_the_gate_runs_again_at_the_send(make_app, change):
+    from test_cross_chat import process_ready
+
+    app = make_app(contents=[TOLD])
+    card = await carded(app)
+    if change == "spoke_after":  # PAL has heard it since the card was made
+        await say(app, "oh nice, friday works", msg_id=6, sender=PAL)
+    elif change == "rule":
+        await app.store.add_mind_rule(app.dispatch.now(), scope="chat", chat_id=GROUP, kind="news", effect="never")
+    else:
+        Members(app, members={GROUP: {FRIEND}})
+    await app.proposals.decide(card["id"], True)
+    await process_ready(app)
+    assert app.bot.of("send", PAL) == []
+    [row] = [r for r in await app.store.cross_chat_items() if r["kind"] == "message"]
+    assert row["status"] == "dropped"
+    assert items(app)[0]["state"] == "dropped"
+
+
+async def test_a_no_response_drops_it_and_files_no_card(make_app):
+    app = make_app(contents=['{"no_response":true}'])
+    await setup(app, Jev(), mode="on")
+    await noted(app)
+    await tick(app)
+    assert await app.proposals.pending() == []
+    [item] = items(app)
+    assert item["state"] == "dropped" and item["drop_reason"] == "Dom chose not to pass it on after all"
+
+
+async def test_one_noted_in_shadow_stays_in_shadow_when_switched_on(make_app):
+    app = make_app(contents=[TOLD])
+    await setup(app, Jev())
+    await noted(app)
+    use(app, Jev(), mode="on")
+    await tick(app)
+    assert await app.proposals.pending() == [] and items(app)[0]["why"].endswith("would have asked you on a card to tell Fran's DM")
+
+
+@pytest.mark.parametrize("choice, scope", [("chat", "chat"), ("person", "person"), ("like", "all")])
+async def test_dont_do_that_on_a_news_card_saves_a_never_rule_about_news(make_app, choice, scope):
+    app = make_app(contents=[TOLD])
+    await carded(app)
+    [row] = [r for r in await app.store.cross_chat_items() if r["kind"] == "message"]
+    await app.dispatch.cross_chat.dont(row["id"], None)
+    reply = await app.dispatch.cross_chat.dont(row["id"], None, choice)
+    assert "pass" in reply
+    [rule] = await app.store.mind_rules()
+    assert (rule["kind"], rule["effect"], rule["scope"]) == ("news", "never", scope)
+    if scope == "chat":
+        assert rule["chat_id"] == GROUP  # where it was heard, not where it would have gone

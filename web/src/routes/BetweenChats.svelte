@@ -31,6 +31,7 @@
   const PASS_ON: Record<string, string> = {
     off: "Passing news on is off.",
     shadow: "Passing news on is in shadow: Dom only shows here what he would have put on a card for you.",
+    on: "Passing news on is on: Dom asks you on a card before anything goes.",
   };
   const tone = (row: BetweenItem) =>
     row.shadow ? "outline" : row.state === "dropped" || row.state === "expired" ? "destructive" : row.state === "done" ? "secondary" : "default";

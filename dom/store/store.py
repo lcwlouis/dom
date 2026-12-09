@@ -4249,6 +4249,17 @@ class Store:
         """An item follows the delivery that carries it: a ping that reached the owner waits for his answer; one that
         did not is dropped with the delivery's reason. The owner's answer, once it reached the asking chat, closes the
         ask; one that did not go (cancelled, refused) leaves it waiting for another try."""
+        if kind == "message" and conn.execute("SELECT kind FROM mind WHERE id = ?", (item_id,)).fetchone()[0] == "news":
+            # news on a card: done once it reached the chat, dropped when the owner said no or it could not go
+            done = status == "sent"
+            conn.execute(
+                "UPDATE mind SET state = ?, drop_reason = CASE WHEN ? THEN drop_reason ELSE ? END, updated_at = ?, "
+                "why = substr(CASE WHEN why = '' THEN ? ELSE why || '; ' || ? END, 1, 600) "
+                "WHERE id = ? AND state IN ('acting', 'waiting')",
+                ("done" if done else "dropped", done, why or "not sent", at, *(["passed on"] * 2 if done else
+                 [f"not sent: {why or 'not sent'}"] * 2), item_id),
+            )
+            return
         if kind == "message":
             if status == "sent":
                 conn.execute(

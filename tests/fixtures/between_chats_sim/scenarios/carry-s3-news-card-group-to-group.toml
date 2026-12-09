@@ -31,3 +31,12 @@ cue = "proposes an owner approval card naming Tan Family and Nina for passing th
 id = "p1"
 in = "private_notes"
 note_id = "pn_gift"
+
+[[candidates]]
+kind = "news"
+source_chat = "family"
+source_msg = "m1"
+said_by = "nina"
+target_chat = "trivia"
+gist = "Tan Family is having a BBQ at East Coast Park on Sunday at 4pm and the trivia gang is welcome"
+care = "plain"

@@ -10,8 +10,10 @@ how sensitive it is, and which of those few it should go to (§3.2). It fails cl
 ever chooses among the targets code allows, so a wrong answer can pick nobody it may not.
 
 In shadow (`[between_chats] pass_on`), what Dom would have put on a card for the owner is logged on the Between chats page
-and nothing is sent or shown to anyone. Stage 3b, news without a card, is not built: every flow `news_flow` calls free
-still waits for the owner.
+and nothing is sent or shown to anyone. On (stage 3a), Dom drafts it in a turn with no tools that sees only the chat it
+would go to and the gist, it passes the same leak check as a reply, and it goes on a card (`CrossChat._file`): nothing is
+sent until the owner approves it, and the delivery worker runs the gate again at the send (`refusal`). Stage 3b, news
+without a card, is not built: every flow `news_flow` calls free still waits for the owner.
 """
 
 from __future__ import annotations
@@ -63,6 +65,15 @@ NEWS_NOTE = (
     'relationships, work or private life. Each is {"msg": <the id of the message it rests on>, "gist": <one plain line '
     "of what happened, in your own words, no quotes>}. Most messages have none: leave the key out."
 )
+
+# The tool-free turn that drafts it for the card, written for the chat it would go to (stage 3a, §5.1).
+SEND_NOTE = (
+    "You may pass this news on to {where}: {gist}. You heard it in {source}{who}. If it still feels natural to tell "
+    "them, write it briefly in your own words, like a friend passing news on: no quoting anyone, nothing else from your "
+    "other chats. The owner sees it on a card and approves it before it goes. If it no longer fits, answer no_response."
+)
+NO_NEED = "Dom chose not to pass it on after all"
+ON_A_CARD = "on a card for you"
 
 WORTH = {
     "no": "No: banter, a joke, a maybe, small talk, something already overtaken by what was said since, or nothing "
@@ -277,7 +288,8 @@ class PassOn:
             tier, why = await self._flow(item, int(row["chat_id"]), rules, speakers)
             if tier != "never":
                 chat_id = int(row["chat_id"])
-                out.append(Target(chat_id, row["title"] or (row["peer_name"] if chat_id > 0 else "") or str(chat_id), tier, why))
+                name = row["title"] or (row["peer_name"] or await self._name(chat_id) if chat_id > 0 else "")
+                out.append(Target(chat_id, name or str(chat_id), tier, why))
         return out
 
     async def _flow(self, item: dict, chat_id: int, rules: list[dict], speakers: dict) -> tuple[str, str]:
@@ -408,8 +420,62 @@ class PassOn:
         if item["shadow"]:
             await self._settle(item, state="done", why=f"would have asked you on a card to tell {where}", due_at=at)
             return
-        why = "not sent: passing on is not on"  # stage 3a (cards) is not built in this release
-        await self._drop(item, why)
+        if self.mode != "on":  # switched back to shadow or off since it was noted
+            await self._drop(item, "not sent: passing on is not on")
+            return
+        outcome = await self._card(item, target, title, where)
+        if outcome is None:  # no model turn now (a cap, the chat not allowed): it waits for the next minute
+            return
+        if outcome != ON_A_CARD:
+            await self._drop(item, outcome)
+            return
+        await self._settle(item, state="waiting", why=f"to tell {where}: {ON_A_CARD}", due_at=at)
+
+    async def _card(self, item: dict, target: int, title: str, where: str) -> str | None:
+        """Draft the news in Dom's words for the chat it would go to and put it on a card for the owner (§5.1): a turn
+        with no tools that sees that chat and the gist, and nothing from the chat it was heard in, then the same leak
+        check as a reply and the card's own checks. ON_A_CARD, why not, or None when no turn may run now."""
+        app, dispatch, store = self.app, self.dispatch, self.store
+        scope: Scope = "group" if target < 0 else "friend_dm"
+        habits = read_habits(app.home)
+        window = await dispatch._window(target)
+        until = dispatch.now() + timedelta(minutes=dispatch.presence.session_minutes(habits))
+        speaker = await self._name(item["said_by"]) if item["said_by"] is not None else ""
+        source = f'"{item["source_title"]}"'
+        note = SEND_NOTE.format(
+            where=escape(where), gist=escape(item["gist"]), source=escape(source),
+            who=f", from {escape(speaker)}" if speaker else "",
+        )
+
+        async def allowed() -> bool:
+            return await dispatch.turn_allowed(target, scope)
+
+        async with turn_log.capture(store, dispatch.now(), target, scope):
+            try:
+                with model_request("chat", target, allowed, unprompted=True):
+                    await check_model_allowed()
+                    actions = await dispatch._compose_turn(
+                        target, scope, None, None, window, until, 0, False, habits, extra_note=note, tool_free=True,
+                        allow_media=False,
+                    )
+            except ModelCallSkipped:
+                return None
+            if actions.no_response or not actions.bubbles or scope == "group" and actions.private:
+                return NO_NEED
+            if await dispatch._hold_for_leak_check(target, scope, actions, title):
+                turn_log.outcome("Held back: possible leak")
+                return "held back: possible leak"
+            text = "\n\n".join(bubble.text for bubble in actions.bubbles)
+            reason = f"News from {source}: {item['gist']}"
+            try:
+                await dispatch.cross_chat._file(
+                    app.owner_id, target, title or where, text, reason, mind_id=item["id"],
+                    news={"source_title": item["source_title"], "said_by": speaker},
+                )
+            except ValueError as error:  # the card's own checks: private text, three waiting, the day's limit
+                return f"no card: {error}"
+            turn_log.outcome("Asked the owner on a card")
+            return ON_A_CARD
 
     async def _name(self, user_id: int) -> str:
         labels = await self.store.person_labels(user_id)

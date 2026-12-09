@@ -41,6 +41,12 @@
       detail:
         "Dom notes news from a group he would pass on (to someone who was there and missed it, or to another group, on a card for you), and Between chats shows it. He sends nothing and asks you nothing.",
     },
+    {
+      value: "on",
+      label: "On",
+      detail:
+        "Dom drafts news from a group in his own words and asks you on a card, at most two a day. Nothing goes until you approve it, and who may hear it is checked again at the send.",
+    },
   ];
   const MODES: { value: Permissions["between_chats_pings"]; label: string; detail: string }[] = [
     { value: "off", label: "Off", detail: "Only the short alert when someone mentions you or replies to you." },

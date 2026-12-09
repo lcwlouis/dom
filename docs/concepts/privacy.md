@@ -672,7 +672,15 @@ beyond the models listed above.
   your DM. The pinned Jev decides, with a confident yes only, whether it is
   worth passing on and to which of those chats. In shadow nothing is sent and
   no card is filed: the Between chats page shows "would have asked you on a
-  card to tell <chat>", at most two a day, and why.
+  card to tell <chat>", at most two a day, and why. With passing on on, Dom
+  writes it himself in a turn that has no tools, sees the gist, where he heard
+  it and the chat it is for, and nothing else from other chats; it goes
+  through the same leak check as a reply, then onto a card for you that says
+  where he heard it and from whom, at most two a day. Nothing is sent until
+  you approve that exact text, and at the send code checks again that the
+  person was there and has not spoken in the group since, is still a member,
+  and that no rule of yours stops it. **Don't do that** on the card stops
+  passing on from that chat, from that person or things like it.
 - **Messages to other chats.** Text Dom drafts in the owner DM for another chat
   is shown to the owner on a card by default. Nothing is sent until the owner
   approves that exact text, and the card expires after two hours. For a group,

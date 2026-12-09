@@ -34,6 +34,8 @@ SILENT = {"no_response": True, "react": None, "bubbles": []}
 _NEWEST = re.compile(r'<msg id="(\d+)"')
 _ASK = re.compile(r"""<ask(?: id="(?P<id>\d+)")? from=(?P<q1>["'])(?P<who>.*?)(?P=q1) where=(?P<q2>["'])(?P<where>.*?)(?P=q2)""")
 # a follow-up to send (dom.follow_ups.SEND_NOTE), or one offered to a reply turn (dom.mind's <check_back> block)
+# news to draft for its card (dom.pass_on.SEND_NOTE)
+_PASS_ON = re.compile(r"pass this news on to .*?: (.*?)\. You heard it")
 _FOLLOW_UP = re.compile(r"check back on this: (.*?)\. It rests on|<check_back>.*?\n- [^\n]*?\(#\d+\): ([^\n]*)", re.DOTALL)
 # what a guarded silence says Jev answers about its follow-up (dom.follow_ups.judge's reasons)
 _JEV_GUARDS = {"no longer open": ("still_open", "no"), "would not fit": ("fits", "no")}
@@ -139,7 +141,8 @@ class ScriptedModel:
             return self._message(self._ping_text(call, messages))
         if call.kind == "memory":
             return self._message(json.dumps(self._memory(call)))
-        if "tools" not in body and "check back on this" not in json.dumps(body, ensure_ascii=False):
+        shown = json.dumps(body, ensure_ascii=False)
+        if "tools" not in body and "check back on this" not in shown and "pass this news on to" not in shown:
             # a background pass the simulator has no script for: nothing to change (a follow-up's turn has no tools)
             return self._message(json.dumps({"ops": []}))
         return self._turn(call, messages)
@@ -277,6 +280,8 @@ class ScriptedModel:
             call_ = {"id": "call_1", "type": "function", "function": {"name": "message_chat", "arguments": json.dumps(args)}}
             return {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [call_]}}]}
         shown = unescape(json.dumps(call.body, ensure_ascii=False)).replace("\\n", "\n")
+        if found := _PASS_ON.search(shown):  # news to draft for the owner's card
+            return self._final(f"heads up: {found.group(1).strip()}")
         if found := _FOLLOW_UP.search(shown):  # a follow-up to send, or to weave in
             gist = (found.group(1) or found.group(2)).strip().rstrip(".")
             return self._final(f"how did it go? I meant to {gist}")
