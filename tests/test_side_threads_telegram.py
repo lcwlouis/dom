@@ -14,7 +14,7 @@ from aiogram.types import Chat, ForumTopicCreated, Message, User
 from dom import side_threads
 from dom.models import StoredMessage
 from dom.presence import parse_habits
-from dom.telegram.handlers import handle_message
+from dom.telegram.handlers import handle_edited_message, handle_message
 from tghelpers import BOT_USER, GROUP, NOW, OWNER, drain_dispatch, tg, turn_requests
 
 SIDE = json.dumps({"bubbles": [{"text": "Rosa's does 8pm"}], "side_summary": "Rosa's at 8pm, Sam to confirm"})
@@ -219,3 +219,73 @@ async def test_the_dashboard_writes_into_a_dm_topic_with_its_thread_id(make_app)
     mirror = next(call for call in _sends(app) if call[2].startswith("🖥"))
     assert mirror[3]["message_thread_id"] == 50 and outcome.thread == 50
     assert (await app.store.get_message(OWNER, outcome.msg_id)).thread_id == 50
+
+
+async def test_media_dom_sent_before_made_was_recorded_is_never_named_after_its_script(make_app):
+    # Rows from before 26 Nov, or whose keep() failed, have no "made" key: the kind alone says Dom made it.
+    app = make_app()
+    for msg_id, (kind, name) in enumerate((("voice", "voice note"), ("video_note", "video note"), ("photo", "photo")), 30):
+        await _record(app, GROUP, f"[{kind}] the whole script he read out", msg_id, role="assistant", media={"kind": kind})
+        anchor = await app.store.get_message(GROUP, msg_id)
+        assert side_threads.anchor_title(app.store, GROUP, anchor) == f"Side thread on a {name}"
+        assert side_threads.quoted(anchor) == f"(a {name})"
+
+
+async def test_a_replayed_side_update_starts_one_thread(make_app):
+    app = make_app(contents=[SIDE, MAIN])
+    await _online(app, OWNER)
+    await _record(app, OWNER, "where should we eat friday", 10)
+    anchor = tg(OWNER, OWNER, "where should we eat friday", msg_id=10)
+    update = _at(app, tg(OWNER, OWNER, "/side what about Rosa's", msg_id=20, reply_to=anchor))
+    await handle_message(app, update)
+    await drain_dispatch(app.dispatch)
+    await handle_message(app, update)
+    await drain_dispatch(app.dispatch)
+    assert [thread["thread_id"] for thread in await side_threads.listed(app.store, OWNER)] == [-1]
+
+
+async def test_editing_a_side_message_keeps_its_thread_and_drops_the_command(make_app):
+    app = make_app(contents=[SIDE, MAIN, MAIN])
+    await _online(app, OWNER)
+    await _record(app, OWNER, "where should we eat friday", 10)
+    anchor = tg(OWNER, OWNER, "where should we eat friday", msg_id=10)
+    side = _at(app, tg(OWNER, OWNER, "/side what about Rosa's", msg_id=20, reply_to=anchor))
+    await handle_message(app, side)
+    await drain_dispatch(app.dispatch)
+    await handle_edited_message(app, side)  # nothing changed: not an edit
+    unchanged = await app.store.get_message(OWNER, 20)
+    assert unchanged.text == "what about Rosa's" and not unchanged.is_edited
+    await handle_edited_message(app, side.model_copy(update={"text": "/side what about Luigi's"}))
+    edited = await app.store.get_message(OWNER, 20)
+    assert (edited.text, edited.thread_id, edited.is_edited) == ("what about Luigi's", -1, True)
+
+
+async def test_editing_a_refused_side_never_puts_it_in_the_main_chat(make_app):
+    app = make_app()
+    await app.store.set_chat_auth_status(GROUP, "approved", title="Crew")
+    await _online(app, OWNER, GROUP)
+    no_reply = _at(app, tg(OWNER, OWNER, "/side hmm", msg_id=5))
+    gone = _at(app, tg(OWNER, OWNER, "/side hmm", msg_id=6, reply_to=tg(OWNER, OWNER, "lost", msg_id=4)))
+    forum = Chat(id=GROUP, type="supergroup", title="Crew", is_forum=True)
+    fran = User(id=222, is_bot=False, first_name="Fran")
+    in_forum = Message(
+        message_id=41, date=app.dispatch.now(), chat=forum, text="/side hmm", from_user=fran,
+        reply_to_message=Message(message_id=40, date=NOW, chat=forum, from_user=fran, text="hi"),
+    )
+    for refused in (no_reply, gone, in_forum):
+        await handle_message(app, refused)
+        await handle_edited_message(app, refused.model_copy(update={"text": "/side hmm, and more"}))
+        await drain_dispatch(app.dispatch)
+        assert await app.store.get_message(refused.chat.id, refused.message_id) is None
+    assert turn_requests(app) == []
+
+
+async def test_a_bare_side_in_a_reply_chain_records_nothing_and_starts_no_turn(make_app):
+    app = make_app(contents=[MAIN])
+    await _online(app, OWNER)
+    await _record(app, OWNER, "where should we eat friday", 10)
+    anchor = tg(OWNER, OWNER, "where should we eat friday", msg_id=10)
+    await handle_message(app, _at(app, tg(OWNER, OWNER, "/side", msg_id=20, reply_to=anchor)))
+    await drain_dispatch(app.dispatch)
+    assert await app.store.get_message(OWNER, 20) is None
+    assert turn_requests(app) == []

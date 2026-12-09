@@ -840,6 +840,8 @@ async def handle_edited_message(app: App, message: Message) -> None:
     if _is_own_message(app, msg) or _command_name(msg.text, app.bot_username) in ("/import", "/relay"):
         return  # an edit never relays, and an edited command is not a message to Dom either
     async with app.ingest_locks[msg.chat_id]:  # after the original's own decide + record has finished
+        if _command_name(msg.text, app.bot_username) == side.COMMAND and (msg := await side.edited(app, msg)) is None:
+            return
         edited = await app.store.record_message_edit(
             msg.chat_id, msg.msg_id, msg.text, dom_was_online_and_read=False,
         )

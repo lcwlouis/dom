@@ -47,7 +47,8 @@ chat:
 
 - **A DM, or a group without topics:** the side thread is a reply chain. Your `/side` message joins it, Dom's first
   answer there replies to it, and any later message that replies to a message in the thread joins it too. A message
-  that replies to nothing stays in the main chat.
+  that replies to nothing stays in the main chat. A chain starts from what your `/side` says, so a bare `/side` only
+  gets a hint.
 - **A private chat with topic mode on** (BotFather): Dom opens a topic named after the message and quotes it there.
   A topic you open yourself is a side thread too. If Telegram refuses the topic, it is a reply chain instead.
 - **A forum group:** Dom says to start a topic, and doesn't open one himself.

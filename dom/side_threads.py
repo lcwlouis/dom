@@ -69,6 +69,8 @@ def title_from(text: str) -> str:
 
 
 _MADE = {"voice": "voice note", "video_note": "video note", "special": "video", "photo": "photo"}
+# Dom's own media of these kinds is his even without a "made" record (one from before 26 Nov, or whose keep failed).
+_ALWAYS_MADE = ("voice", "video_note", "photo")
 
 
 def _made_media(message: StoredMessage) -> str | None:
@@ -79,7 +81,7 @@ def _made_media(message: StoredMessage) -> str | None:
         media = json.loads(message.media_json)
     except ValueError:
         return None
-    if not isinstance(media, dict) or "made" not in media:
+    if not isinstance(media, dict) or ("made" not in media and media.get("kind") not in _ALWAYS_MADE):
         return None
     return _MADE.get(media.get("kind"), "media file")
 

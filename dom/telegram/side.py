@@ -58,6 +58,8 @@ async def route(app: App, message: Message, msg: IncomingMessage, *, side: bool)
             return None
         return msg
     if side:
+        if await app.store.has_message(msg.chat_id, msg.msg_id):
+            return None  # Telegram delivered it again: it started its thread the first time
         return await _start(app, message, msg)
     if msg.thread_id is None and (chain := await side_threads.joined(app.store, msg.chat_id, msg.reply_to)) is not None:
         return msg.model_copy(update={"thread_id": chain})
@@ -81,16 +83,31 @@ async def _start(app: App, message: Message, msg: IncomingMessage) -> IncomingMe
     if anchor is None:
         await _answer(app, msg, GONE)
         return None
-    text = _rest(msg.text) or msg.text
-    if anchor.thread_id is not None:  # a message already in a side thread: this one joins it
-        return msg.model_copy(update={"thread_id": anchor.thread_id, "text": text})
-    if msg.chat_type == "private" and app.bot_topics:
+    text = _rest(msg.text)
+    if msg.chat_type == "private" and app.bot_topics and anchor.thread_id is None:
         topic = await _open_topic(app, msg.chat_id, anchor)
         if topic is not None:
             # The /side message itself stays in the main chat in Telegram; what it says goes on in the topic.
-            return msg.model_copy(update={"thread_id": topic.thread_id, "text": text}) if _rest(msg.text) else None
+            return msg.model_copy(update={"thread_id": topic.thread_id, "text": text}) if text else None
+    if not text:  # a reply chain goes on from what the /side says: a bare one has nothing to start it with
+        await _answer(app, msg, HOW)
+        return None
+    if anchor.thread_id is not None:  # a message already in a side thread: this one joins it
+        return msg.model_copy(update={"thread_id": anchor.thread_id, "text": text})
     thread = await side_threads.start(app.store, msg.chat_id, anchor, ORIGIN)
     return msg.model_copy(update={"thread_id": thread.thread_id, "text": text})
+
+
+async def edited(app: App, msg: IncomingMessage) -> IncomingMessage | None:
+    """An edit of a `/side` message as it is stored, or None to ignore it: one that went into a side thread says what
+    follows the command, and a refused one (never recorded) doesn't turn into a main-chat message."""
+    stored = await app.store.get_message(msg.chat_id, msg.msg_id)
+    if stored is None:
+        return None
+    if stored.thread_id is None:
+        return msg
+    text = _rest(msg.text)
+    return msg.model_copy(update={"text": text}) if text else None
 
 
 async def _open_topic(app: App, chat_id: int, anchor) -> side_threads.SideThread | None:
