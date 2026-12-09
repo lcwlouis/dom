@@ -3019,8 +3019,11 @@ class Dispatcher:
             note += f"\n{extra_note}"
         # A side thread reads the main chat's latest lines; the main chat reads where its side threads stand. Both from
         # this chat only (dom.side_threads).
+        quoted: tuple[StoredMessage, ...] = ()  # main-chat rows a side-thread note quotes verbatim
         if (side := await side_threads.find(app.store, chat_id, newest.thread_id if newest is not None else None)) is not None:
-            note += f"\n{await side_threads.thread_note(app.store, side)}"
+            side_note = await side_threads.thread_note(app.store, side)
+            note += f"\n{side_note.text}"
+            quoted = side_note.quoted
         elif (newest is None or newest.thread_id is None) and (
             lately := await side_threads.main_note(app.store, chat_id, self.now())
         ):
@@ -3190,7 +3193,12 @@ class Dispatcher:
             taint=attempt.repair_state.taint if attempt is not None else Taint(),
             unwatched_videos=await app.video_links.unwatched(chat_id, [item.text for item in unread], window),
         )
-        if history_carries_outside_content(window, app.owner_id) or unread_carries_outside_content(unread, app.owner_id):
+        authored_from = await app.store.authored_from()
+        if (
+            history_carries_outside_content(window, app.owner_id, authored_from=authored_from)
+            or history_carries_outside_content(quoted, app.owner_id, authored_from=authored_from)
+            or unread_carries_outside_content(unread, app.owner_id)
+        ):
             ctx.mark_untrusted()
         usage_mark = await app.store.last_usage_id()
         route = self._chat_route_id()

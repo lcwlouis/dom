@@ -160,7 +160,7 @@ async def test_a_side_thread_never_reads_another_chats_main_lines(traced):
     await _record(app, OWNER, "my private plans for friday", 5, sender="Owner")
     await _record(app, GROUP, "who's in for friday", 30)
     thread = await side_threads.start(app.store, GROUP, await app.store.get_message(GROUP, 30), "telegram")
-    note = await side_threads.thread_note(app.store, thread)
+    note = (await side_threads.thread_note(app.store, thread)).text
     assert "who's in for friday" in note and "private plans" not in note
 
 
@@ -205,6 +205,6 @@ async def test_a_fresh_start_hides_what_came_before_it_from_side_threads_too(mak
     event = await app.store.record_chat_event(OWNER, "Fresh start.")
     await window.start_fresh(app.store, OWNER, event, now.isoformat())
     await _record(app, OWNER, "a new day", 11)
-    note = await side_threads.thread_note(app.store, await side_threads.find(app.store, OWNER, thread.thread_id))
+    note = (await side_threads.thread_note(app.store, await side_threads.find(app.store, OWNER, thread.thread_id))).text
     assert "old plan nobody" not in note and "a new day" in note
     assert await side_threads.main_note(app.store, OWNER, now) == ""

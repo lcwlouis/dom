@@ -91,11 +91,14 @@ over.
   a tool argument and never in the tool list, so no model sees it. Only a tool call in your own DM, on your own turn,
   a `/command` you typed yourself in your DM, and a panel you open on the dashboard get it. A `/command` you forwarded,
   sent through an inline bot or that quotes another chat does not run: type it yourself.
-- **Outside content stops it.** A reply that read outside content can't run a plugin that uses a saved secret: Dom
-  tells you to ask again. Outside content is anything you did not write yourself: web pages, mail, files, any plugin's
-  result, *including this plugin's own earlier result in the same reply*, and any message still in the chat window
-  that you forwarded, sent through an inline bot or that quotes another chat, or any media you sent other than a voice
-  or round video message ([Outside content](../concepts/privacy.md#outside-content)). So a plugin that uses a saved secret should
+- **Outside content stops it.** A reply that read outside content can't run a plugin that uses a saved secret.
+  Outside content is anything you did not write yourself: web pages, mail, files, any plugin's result, *including this
+  plugin's own earlier result in the same reply*, any message still in the chat window that you forwarded, sent through
+  an inline bot or that quotes another chat, and any media you sent other than a voice or round video message while it
+  is among the chat window's last 12 lines; in a side thread, the main-chat lines it quotes count too
+  ([Outside content](../concepts/privacy.md#outside-content)). Asking again doesn't help while that is still in the
+  chat, so Dom tells you why and what works: type the plugin's `/command` yourself or open its panel on the dashboard;
+  after a photo or file, a few more messages; after a forward or a quote, `/fresh`. So a plugin that uses a saved secret should
   do its whole job in one call and return everything the reply needs, rather than offer a lookup tool and a second
   tool that acts on what the first returned.
 - **On the way back.** Dom replaces the value in the plugin's result, its error, anything it saves to storage and

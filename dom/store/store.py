@@ -125,6 +125,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (70, "0069_allowances.sql"),
     (71, "0070_message_window_index.sql"),
     (72, "0071_follow_up_waited.sql"),
+    (73, "0072_authored_from.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 UNSEND_WINDOW = timedelta(hours=48)  # Telegram lets a bot delete its own message for this long
@@ -2373,7 +2374,11 @@ class Store:
         hide = "" if self._is_owner_chat(chat_id) else f" AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
         t_sql, t_args = self._thread_filter(thread_id, True)
         rows = self._conn.execute(
-            f"SELECT m.text, m.sender_user_id, m.created_at, m.authored, m.msg_id, json_extract(m.media_json, '$.kind') "
+            f"SELECT m.text, m.sender_user_id, m.created_at, m.authored, m.msg_id, "
+            # The media's kind; 'unknown' for media whose kind can't be read, so it counts as outside (dom.desktop.tools).
+            "CASE WHEN m.media_json IS NULL THEN NULL WHEN NOT json_valid(m.media_json) THEN 'unknown' "
+            "ELSE COALESCE(NULLIF(json_extract(m.media_json, '$.kind'), ''), "
+            "NULLIF(json_extract(m.media_json, '$.type'), ''), 'unknown') END "
             f"FROM messages m WHERE m.chat_id = ? AND m.is_deleted = 0 "
             f"AND m.is_command = 0 AND m.role = 'user' AND m.is_bot = 0 AND m.msg_id <= ? AND {_UNREAD_SQL}{hide}{t_sql} "
             f"ORDER BY m.msg_id DESC LIMIT ?",
@@ -2904,6 +2909,12 @@ class Store:
                 ).rowcount == 1
 
         return await self._run(write)
+
+    async def authored_from(self) -> int:
+        """The first messages.id whose `authored` says whether it is the owner's own words (migration 0072): an older
+        row's 0 is the column's default, not a forward."""
+        value = await self.kv_get("authored_from")
+        return int(value) if value else 0
 
     async def kv_get(self, key: str) -> str | None:
         return await self._run(self._kv_get, key)

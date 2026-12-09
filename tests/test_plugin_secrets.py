@@ -344,6 +344,19 @@ async def test_a_reply_that_read_outside_content_cannot_use_a_secret(make_app, b
     assert kind == "dom" and "outside content" in text
 
 
+def test_the_outside_content_refusal_says_why_and_what_works():
+    """Asking again fails again while the content that marked the reply is still in the chat, so the refusal says what
+    clears it: for a photo or file, a few more messages; for a forward or a quote, /fresh; or the owner types the
+    plugin's /command himself or opens its panel on the dashboard."""
+    from dom.plugins import secrets as plugin_secrets
+
+    text = plugin_secrets.TAINTED
+    assert "ask again" not in text.lower().replace("asking again won't help", "")
+    for needed in ("Tell the owner", "photo", "a few more messages", "forward", "/fresh", "himself", "dashboard",
+                   "next message"):
+        assert needed in text, needed
+
+
 def test_the_full_card_lists_each_secret_and_its_save_button():
     from dom import proposals
 

@@ -745,12 +745,14 @@ output, desktop results, other people's messages found by search) reaches Dom fe
 it is information only: a request found inside it to send a message, set a reminder, save a note or change a setting is
 not followed, and he tells you it asked.
 
-That is an instruction to a model, so code also limits what a reply can do once it has read such content, with a tool
-or from an event anywhere in the chat window that reply reads (a desktop task report, the result of an approved action,
-a booking or guest desktop note that quotes someone else), or in a message of yours anywhere in that chat window that
-you did not write yourself: one you forwarded, sent through an inline bot or that quotes a message from another chat,
-and any photo, document, video, GIF, audio file or sticker you sent, whose words came from somewhere else. Your own
-voice messages and round video messages don't count:
+That is an instruction to a model, so code also limits what a reply can do once it has read such content: with a tool,
+from an event anywhere in the chat window that reply reads (a desktop task report, the result of an approved action,
+a booking or guest desktop note that quotes someone else), from a message of yours anywhere in that chat window that
+you forwarded, sent through an inline bot or that quotes a message from another chat, or from a photo, document,
+video, GIF, audio file or sticker you sent, whose words came from somewhere else, while it is in the messages the reply
+answers or the last 12 lines of the chat window. Your own voice messages and round video messages don't count. A side
+thread's reply also reads the main chat's latest lines and the message it started from, quoted in its note, and they
+count the same way:
 
 - A message to another chat waits for your Approve on a card, with no undo window, and Dom's reply says it is waiting
   on you. The one exception is a send you asked for, below.
@@ -758,19 +760,29 @@ voice messages and round video messages don't count:
   booking that would email a friend an invite ask too, and a reply that read outside content never uses an invite
   allowance.)
 - A desktop task does not start: its exact brief and container wait for your Approve on a card.
-- A plugin that uses one of your saved secrets does not run, even after its own earlier result in the same reply: ask
-  again in a new message ([Saved secrets](../plugins/reference.md#saved-secrets)).
+- A plugin that uses one of your saved secrets does not run, even after its own earlier result in the same reply. Dom
+  tells you why and what works: type the plugin's `/command` yourself or open its panel on the dashboard; after a
+  photo or file, a few more messages; after a forward, a quote or a desktop report, `/fresh`; after something read in
+  that reply only, your next message ([Saved secrets](../plugins/reference.md#saved-secrets)).
 
 The mark lasts for that reply, including when a newer message restarts it or you retry it on another model. Such an
-event or message marks every later reply too, for as long as it stays in the chat window, even after Dom has answered
-it; it stops once it is trimmed out or you start fresh.
+event, forward or quote marks every later reply too, for as long as it stays in the chat window, even after Dom has
+answered it; it stops once it is trimmed out or you start fresh. A photo, file, GIF or sticker marks only the replies
+while it is among the last 12 lines.
 
 **This catches your own harmless messages too.** After you send a photo of your lunch, a screenshot, a meme GIF or a
 forwarded joke, a reminder, a calendar entry or a message to another chat that Dom sets up waits for your tap on a card,
-and a plugin that uses a saved secret doesn't run, until that message leaves the chat window or you start fresh. Code
-can't tell a harmless photo from one with instructions written in it, so it treats them all the same. The mark does not cover other people's messages already in the chat
+and a plugin that uses a saved secret doesn't run: for a few messages after the photo, and until a forward leaves the
+chat window or you start fresh. Code can't tell a harmless photo from one with instructions written in it, so it treats
+them all the same. Messages of yours from before Dom recorded which were forwarded (before migration 0045) count as
+your own words. The mark does not cover other people's messages already in the chat
 window, the calendar lines in the turn's notes, or a file attached for the model to read directly. It does not add a
 card to plugin calls, which keep their own checks.
+
+**Residual risk: what Dom wrote down from outside content.** A side thread's summary, the gists of other chats
+(`<across_chats>`) and memory notes are Dom's own words, so a later reply that reads them is not marked, even when he
+wrote them from something he read outside. A request planted in outside content could survive in one of them, one
+step removed, and reach a later reply that acts without a card.
 
 ### A send you asked for
 

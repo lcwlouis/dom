@@ -28,8 +28,15 @@ TRIAL_SECRET = "not-a-real-secret-dom-trial"
 SHORT_LINE = f"too short (needs {MIN_SECRET_CHARS}+ characters)"
 OWNER_ONLY = "this plugin uses a saved secret, so it runs only in the owner's own DM"
 OWNER_ONLY_PANEL = "This plugin uses a saved secret, so its panel runs only for the owner."
-TAINTED = ("this plugin uses a saved secret, and this reply read outside content, so it can't run now. Ask the owner "
-           "to ask again")
+# Asking again in the chat fails again while what marked the reply is still in it (dom.desktop.tools), so the refusal
+# says what clears it.
+TAINTED = (
+    "this plugin uses a saved secret, and this reply read outside content, so it can't run now, and asking again won't "
+    "help while that content is still in the chat. Tell the owner why, and what works: typing the plugin's /command "
+    "himself, if it has one, or opening its panel on the dashboard. Otherwise: after a photo, file, sticker or GIF he "
+    "sent, a few more messages; after a forward, a quote, an inline bot's message or a desktop report, /fresh; after "
+    "something read in this reply only (a web page, a tool result), his next message."
+)
 
 
 class Refused(Exception):
