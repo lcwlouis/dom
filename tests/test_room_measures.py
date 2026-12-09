@@ -31,6 +31,11 @@ def dom(text, minutes=0.0, chat="-1", media=None):
     ("rainbow 🏳️‍🌈", ["🏳️‍🌈"]),
     ("plain text, 100% (c) 2026 - ok", []),
     ("💀", ["💀"]),
+    ("✓ done ★ rating ♪ la la 🄰", []),  # symbols that are text by default are not emoji
+    ("✔️ ok ☀️", ["✔️", "☀️"]),  # unless they carry the emoji selector
+    ("✅ ⭐ ⚽ ☕", ["✅", "⭐", "⚽", "☕"]),  # emoji by default
+    ("❤️‍🔥", ["❤️‍🔥"]),
+    ("🏴\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F", ["🏴\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F"]),
 ])
 def test_emoji_finds_whole_clusters(text, found):
     assert style.emoji(text) == found
@@ -160,7 +165,7 @@ def test_dom_reach_is_the_share_of_his_turns_someone_answered_within_ten_minutes
     lines = [
         dom("one", 0), dom("one more", 0.1), human("reply", 3),  # reached
         dom("two", 10), human("much later", 30),  # not reached: 20 minutes
-        dom("three", 40),  # not reached: nothing after
+        dom("three", 40), human("x", 52),  # not reached: twelve minutes
     ]
     assert style.dom_reach(lines) == pytest.approx(1 / 3)
     assert style.dom_reach([human("a")]) is None
@@ -186,3 +191,36 @@ def test_tells_reports_the_new_measures_for_dom_and_the_room():
     # The media label row is not a typed message: the old measures see the same messages as before.
     assert scores["room_messages"] == 20
     assert all(isinstance(v, (int, float)) or v is None for v in scores.values())  # numbers only
+
+
+def test_tag_characters_cannot_smuggle_text_into_an_emoji():
+    hidden = "".join(chr(0xE0000 + ord(c)) for c in "secret name here")
+    found = style.emoji("🏴" + hidden)
+    assert found == ["🏴"]  # a subdivision flag is at most six tags and a cancel tag
+
+
+@pytest.mark.parametrize("text", ["U-turn ahead", "a U.S. trip", "BC era", "wanna-be", "Sia concert", "the UR code"])
+def test_slang_false_friends_are_not_slang(text):
+    assert not any(style.slang([text]).values())
+
+
+@pytest.mark.parametrize("text, family", [("Ngl it's fine", "shorthand"), ("u ok?", "spelling"), ("BRO", "address"),
+                                          ("wah sia", "singlish"), ("ok bc tired", "spelling")])
+def test_slang_still_counts_the_real_thing(text, family):
+    assert style.slang([text])[family] == 1
+
+
+def test_energy_is_normal_for_the_rooms_usual_burst_even_across_a_quarter_hour_mark():
+    """The review's case: identical bursts of ten messages that straddle a quarter-hour mark every hour."""
+    lines = []
+    for hour in range(8):
+        start = T0 + timedelta(hours=hour, minutes=13)
+        lines += [Line("human", 1 + n % 3, "x", start + timedelta(seconds=22 * n), "-1") for n in range(10)]
+    now = lines[-1].at + timedelta(seconds=10)
+    assert style.energy_label(style.energy_ratio(lines, now)) == "normal"
+    assert style.usual_quarter(lines, now) == 10
+
+
+def test_dom_reach_leaves_out_turns_too_recent_to_judge():
+    lines = [dom("one", 0), human("reply", 3), dom("two", 10), human("much later", 30), dom("three", 31)]
+    assert style.dom_reach(lines) == pytest.approx(1 / 2)  # "three" is a minute before the data ends

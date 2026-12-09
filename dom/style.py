@@ -229,18 +229,22 @@ def room_line(style: RoomStyle) -> str:
 # --- Room style measures (Stage 2, R1) -------------------------------------------------------------------------
 # Each counts the whole group's messages, never one sender's. Pure: the profile that reads them is dom.room_style.
 
-# An emoji as one cluster: a keycap, a flag (two regional indicators), or pictographs with their presentation selector,
-# skin tone and tag characters, joined by zero-width joiners ("👨‍👩‍👧" is one). Symbols that are text by default
-# (©, ™, arrows) count only with the emoji selector.
-_PICTOGRAPHS = (
-    "\U0001F000-\U0001F1E5\U0001F200-\U0001F3FA\U0001F400-\U0001FAFF☀-➿⬅-⬇⬛⬜"
-    "⭐⭕⌚⌛⏩-⏺⤴⤵〰〽㊗㊙"
+# An emoji as one cluster: a keycap, a flag (two regional indicators), or a pictograph with its selector, skin tone
+# and (for a subdivision flag) up to six tag characters and the cancel tag, joined by zero-width joiners ("👨‍👩‍👧" is
+# one). A symbol that is text by default ("✓", "★", "♪", "©") counts only with the emoji selector (U+FE0F).
+_EMOJI_DEFAULT = (
+    "\u231A\u231B\u23E9-\u23EC\u23F0\u23F3\u25FD\u25FE\u2614\u2615\u2648-\u2653\u267F\u2693\u26A1\u26AA\u26AB"
+    "\u26BD\u26BE\u26C4\u26C5\u26CE\u26D4\u26EA\u26F2\u26F3\u26F5\u26FA\u26FD\u2705\u270A\u270B\u2728\u274C"
+    "\u274E\u2753-\u2755\u2757\u2795-\u2797\u27B0\u27BF\u2B1B\u2B1C\u2B50\u2B55"
+    "\U0001F004\U0001F0CF\U0001F18E\U0001F191-\U0001F19A\U0001F201\U0001F21A\U0001F22F\U0001F232-\U0001F236"
+    "\U0001F238-\U0001F23A\U0001F250\U0001F251\U0001F300-\U0001F3FA\U0001F400-\U0001FAFF"
 )
-_ONE_EMOJI = f"[{_PICTOGRAPHS}][️]?[\U0001F3FB-\U0001F3FF]?[\U000E0020-\U000E007F]*"
-_EMOJI = re.compile(
-    f"[0-9#*]️?⃣|[\U0001F1E6-\U0001F1FF]{{2}}|{_ONE_EMOJI}(?:‍{_ONE_EMOJI})*"
-    "|[©®‼⁉™ℹ↔-↪Ⓜ▪-◾]️"
+_TEXT_DEFAULT = "\u00A9\u00AE\u203C-\u3299\U0001F000-\U0001F2FF"
+_ONE_EMOJI = (
+    f"(?:[{_EMOJI_DEFAULT}]\uFE0F?|[{_TEXT_DEFAULT}]\uFE0F)[\U0001F3FB-\U0001F3FF]?"
+    "(?:[\U000E0020-\U000E007E]{1,6}\U000E007F)?"
 )
+_EMOJI = re.compile(f"[0-9#*]\uFE0F?\u20E3|[\U0001F1E6-\U0001F1FF]{{2}}|{_ONE_EMOJI}(?:\u200D{_ONE_EMOJI})*")
 # Chat shorthand by family (owner decision 4: fixed lists, never words learned from a group). Particles have their own
 # measure (PARTICLES).
 SLANG = {
@@ -250,8 +254,14 @@ SLANG = {
     "address": ("bro", "bruh", "dude", "sis", "bestie", "fam"),
     "singlish": ("sia", "wah", "walao", "alamak", "shiok", "paiseh", "sian", "bojio", "jialat", "kiasu", "chope"),
 }
+# Words that are other words when capitalised ("U-turn", "BC", "Sia" the singer, "UR"), so they count in lowercase only.
+_LOWERCASE_ONLY = frozenset(("u", "ur", "bc", "rn", "fr", "sia"))
 _SLANG = {
-    family: re.compile(r"(?<![\w'])(?:" + "|".join(words) + r")(?![\w'])", re.IGNORECASE)
+    family: re.compile(
+        r"(?<![\w'.-])(?:"
+        + "|".join(w if w in _LOWERCASE_ONLY else f"(?i:{w})" for w in words)
+        + r")(?![\w'-]|\.\w)"
+    )
     for family, words in SLANG.items()
 }
 REACH_WITHIN = timedelta(minutes=10)  # Dom's turn reached someone when a person spoke within this after it
@@ -347,16 +357,31 @@ def pace(lines: Sequence[Line]) -> dict[str, float | None]:
     }
 
 
-def energy_ratio(lines: Sequence[Line], now: datetime) -> float | None:
-    """The people's messages in the last ENERGY_WINDOW against their usual count in an active quarter-hour before it
-    (the median over quarter-hours with any message). None with fewer than ENERGY_MIN_BUCKETS active quarter-hours."""
-    start = now - ENERGY_WINDOW
-    people = [line for line in lines if line.who == "human" and line.at <= now]
-    recent = sum(1 for line in people if line.at > start)
-    buckets = Counter(int(line.at.timestamp() // ENERGY_WINDOW.total_seconds()) for line in people if line.at <= start)
-    if len(buckets) < ENERGY_MIN_BUCKETS:
+def usual_quarter(lines: Sequence[Line], until: datetime) -> float | None:
+    """How many messages the people usually send in an active 15 minutes up to `until`: the median, over their
+    messages, of the messages within 7.5 minutes either side of each, so a burst counts whole whichever quarter-hour
+    mark it crosses. None with fewer than ENERGY_MIN_BUCKETS active quarter-hours of history."""
+    times = [line.at for line in lines if line.who == "human" and line.at <= until]
+    if len({int(at.timestamp() // ENERGY_WINDOW.total_seconds()) for at in times}) < ENERGY_MIN_BUCKETS:
         return None
-    return recent / median(buckets.values())
+    half = ENERGY_WINDOW / 2
+    counts, low, high = [], 0, 0
+    for at in times:
+        while times[low] < at - half:
+            low += 1
+        while high < len(times) and times[high] <= at + half:
+            high += 1
+        counts.append(high - low)
+    return median(counts)
+
+
+def energy_ratio(lines: Sequence[Line], now: datetime) -> float | None:
+    """The people's messages in the last ENERGY_WINDOW against their usual active 15 minutes before it."""
+    start = now - ENERGY_WINDOW
+    usual = usual_quarter(lines, start)
+    if usual is None:
+        return None
+    return sum(1 for line in lines if line.who == "human" and start < line.at <= now) / usual
 
 
 def energy_label(ratio: float | None) -> Literal["low", "normal", "high"] | None:
@@ -400,13 +425,19 @@ def dom_share(lines: Sequence[Line], *, since: datetime | None = None, last: int
 
 
 def dom_reach(lines: Sequence[Line]) -> float | None:
-    """The share of Dom's turns that someone answered: a person spoke in the chat within REACH_WITHIN of the turn."""
+    """The share of Dom's turns (a reply's bubbles together) that someone answered: a person spoke in the chat within
+    REACH_WITHIN of the turn. A turn less than REACH_WITHIN before the chat's last message can't be judged yet."""
     reached: list[bool] = []
     grouped = turns(lines)
+    last = {line.chat: line.at for line in lines}
     for i, turn in enumerate(grouped):
         if turn[0].who != "dom":
             continue
         end = turn[-1].at
+        if last[turn[0].chat] - end < REACH_WITHIN and not any(
+            t[0].chat == turn[0].chat and t[0].who == "human" for t in grouped[i + 1:]
+        ):
+            continue
         after = next((t[0] for t in grouped[i + 1:] if t[0].chat == turn[0].chat and t[0].who == "human"), None)
         reached.append(after is not None and after.at - end <= REACH_WITHIN)
     return _share(reached)
