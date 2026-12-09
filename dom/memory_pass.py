@@ -377,30 +377,40 @@ def _plan_topic(text: str) -> frozenset[str]:
     return notes.topic_words(_TIME.sub(" ", text)) - _ASK_WORDS
 
 
+def request_topics(messages: list[StoredMessage], owner_id: int) -> list[tuple[StoredMessage, frozenset[str]]]:
+    """Each of the owner's requests to change or note something (`change_requests`), with the words of the plan it is
+    about. A request that names nothing of its own ("change it to 28 Nov") is about the message before it; one that
+    names nothing at all vouches for no plan."""
+    requests = {id(m) for m in change_requests(messages, owner_id)}
+    out = []
+    for index, message in enumerate(messages):
+        if id(message) in requests:
+            words = _plan_topic(" ".join(_said(message)))
+            if not words and index:
+                words = _plan_topic(messages[index - 1].text or "")
+            if words:
+                out.append((message, words))
+    return out
+
+
+def asks_about(request: frozenset[str], plan: str) -> bool:
+    """Whether a request's words (`request_topics`) are about this dated plan."""
+    return notes.same_topic(_plan_topic(plan), request)
+
+
 @dataclass(frozen=True)
 class _PlanHold:
     """In the owner's DM with the memory doctor on, a dated plan waits for his answer unless one of his own requests to
-    change or note something is about it. A request that names nothing of its own ("change it to 28 Nov") is about
-    the message before it."""
+    change or note something is about it (`request_topics`)."""
 
     asked: tuple[frozenset[str], ...]
 
     @classmethod
     def of(cls, messages: list[StoredMessage], owner_id: int) -> "_PlanHold":
-        requests = {id(m) for m in change_requests(messages, owner_id)}
-        asked = []
-        for index, message in enumerate(messages):
-            if id(message) in requests:
-                words = _plan_topic(" ".join(_said(message)))
-                if not words and index:
-                    words = _plan_topic(messages[index - 1].text or "")
-                if words:
-                    asked.append(words)
-        return cls(tuple(asked))
+        return cls(tuple(words for _, words in request_topics(messages, owner_id)))
 
     def holds(self, line: str) -> bool:
-        words = _plan_topic(line)
-        return not any(notes.same_topic(words, request) for request in self.asked)
+        return not any(asks_about(request, line) for request in self.asked)
 
 
 DATED_QUESTION_FORMAT = (

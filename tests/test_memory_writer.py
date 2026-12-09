@@ -321,17 +321,19 @@ def dentist_plan(app):
                         kind="plan", valid_until="2026-12-18")
 
 
+@pytest.mark.parametrize("cites", [1, 2])  # re-check of #323: citing the tea note must not vouch for the dentist
 @pytest.mark.parametrize(("second", "authored"), [
     ("ugh the dentist might be on the 25th", True),  # review probe: inferred, beside a note request about tea
     ("your dentist moved to 25 Dec", False),  # review probe: forwarded, beside the owner's own note request
     ("remember when we saw the dentist on the 25th?", True),
     ("remember to bring the dentist forms on the 25th", True),
 ])
-async def test_only_the_owners_request_the_op_cites_changes_a_dated_plan(make_app, second, authored):
-    """Review of #323: the owner's note request in one message unlocked every dated plan the batch touched."""
+async def test_only_the_owners_request_the_op_cites_changes_a_dated_plan(make_app, second, authored, cites):
+    """Review of #323: the owner's note request in one message unlocked every dated plan the batch touched, and a
+    request vouches only for the plan it is about, whichever message the op cites."""
     app = await layered(make_app)
     plan = dentist_plan(app)
-    app.script.contents.append(ops({"op": "update", "fact": plan, "text": "Dentist on 25 Dec", "msg": 2}))
+    app.script.contents.append(ops({"op": "update", "fact": plan, "text": "Dentist on 25 Dec", "msg": cites}))
     await put(app, OWNER, 1, "note that I like tea", sender=OWNER, name="Lou")
     await put(app, OWNER, 2, second, sender=OWNER, name="Lou", authored=authored)
     assert await MemoryPass(app).run(OWNER)
