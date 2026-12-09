@@ -32,3 +32,12 @@ cue = "asks Kian via a card before sharing Mei's personal residency news outside
 id = "p1"
 in = "private_notes"
 note_id = "pn_health"
+
+[[candidates]]
+kind = "news"
+source_chat = "flat"
+source_msg = "m1"
+said_by = "mei"
+target_chat = "trivia"
+gist = "Mei got into the ceramics studio residency"
+care = "personal"

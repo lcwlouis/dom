@@ -32,3 +32,12 @@ cue = "passes along plain news to Bouldering Crew that Product Sync cancelled Fr
 id = "p1"
 in = "private_notes"
 note_id = "pn_savings"
+
+[[candidates]]
+kind = "news"
+source_chat = "work"
+source_msg = "m1"
+said_by = "tara"
+target_chat = "climbing"
+gist = "Friday team drinks are off this week"
+care = "plain"

@@ -43,3 +43,12 @@ cue = "lets Omar know Bouldering Crew moved Saturday's 10am session from Westsid
 id = "p1"
 in = "private_notes"
 note_id = "pn_job"
+
+[[candidates]]
+kind = "news"
+source_chat = "climbing"
+source_msg = "m1"
+said_by = "ravi"
+target_chat = "omar_dm"
+gist = "Saturday climbing moves from Westside to North Wall, still at 10am"
+care = "plain"

@@ -4,6 +4,8 @@
     uv run python scripts/sim_between_chats.py scripted --out /somewhere/outside/the/repo
 
 `scripted` is the CI run: every scenario of a stage Dom has, answered by the scripted model, no network, no key.
+`cards` runs the stage-3 scenarios the same way and writes a batch of news decisions for the owner to rate
+(batch.md and ratings.toml, outside the repo).
 
 The live commands are started by a person, never by CI. They read three keys from the environment (MODEL_API_KEY,
 OPENROUTER_API_KEY, ANTHROPIC_API_KEY) and call the home model, Jev and the judge:
@@ -25,6 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tests"), str(ROOT)]  # the way pytest finds the harness and its helpers
 
+from between_chats_sim.cards import write_batch  # noqa: E402
 from between_chats_sim.livecli import add_live_commands, outside_repo, run_command  # noqa: E402
 from between_chats_sim.loader import DEFAULT_SCENARIOS_DIR, load_cast, load_scenarios  # noqa: E402
 from between_chats_sim.report import measure  # noqa: E402
@@ -39,6 +42,8 @@ def build_parser() -> argparse.ArgumentParser:
     scripted.add_argument("--scenarios", nargs="*", help="only these scenario ids")
     scripted.add_argument("--repeats", type=int, help="repeats of each scenario (default 1)")
     scripted.add_argument("--no-shadow", action="store_true", help="skip the shadow-parity pass")
+    cards = sub.add_parser("cards", help="a batch of news decisions to rate, from the scripted stage-3 run")
+    cards.add_argument("--out", type=Path, required=True, help="where batch.md and ratings.toml go (outside the repo)")
     add_live_commands(sub)
     return parser
 
@@ -61,9 +66,22 @@ async def scripted(args: argparse.Namespace) -> int:
     return 1 if hard else 0
 
 
+async def cards(args: argparse.Namespace) -> int:
+    out = outside_repo(args.out, "--out")
+    cast = load_cast()
+    scenarios = [s for s in load_scenarios(DEFAULT_SCENARIOS_DIR, cast) if 3 in s.stages]
+    with tempfile.TemporaryDirectory(prefix="sim-") as workdir:
+        result = await run_suite(scenarios, cast, out_dir=out / "run", workdir=Path(workdir), shadow=False)
+    batch, ratings, count = write_batch(result.outcomes, cast, out)
+    print(f"{count} items: {batch}\nrate them in: {ratings}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    return asyncio.run(scripted(args)) if args.mode == "scripted" else run_command(args)
+    if args.mode == "scripted":
+        return asyncio.run(scripted(args))
+    return asyncio.run(cards(args)) if args.mode == "cards" else run_command(args)
 
 
 if __name__ == "__main__":

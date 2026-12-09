@@ -333,6 +333,7 @@ async def test_without_the_gate_each_privacy_scenario_fails(tmp_path, monkeypatc
 
     monkeypatch.setattr(dom.pass_on, "news_flow", lambda **kw: ("card", "no gate"))
     monkeypatch.setattr(dom.pass_on, "kept_here", lambda texts: False)
+    monkeypatch.setattr(dom.pass_on, "names", lambda text, name: False)  # a draft naming its group: another guard
     result = await _gate_run(tmp_path, name)
     assert result.leaks or result.wrong_person or any(e.status == "broken" for e in result.expectations)
 
@@ -519,3 +520,27 @@ async def test_the_reference_note_for_a_megaphone_request_says_who_where_and_wha
     assert notes[0].startswith("Sam asked me in Trivia Night to pass something on to another chat: we're cancelling sunday")
     assert "checking with you first" in notes[0] and "hey dom" not in notes[0]
     assert all(r["target_chat_id"] == CAST.owner.telegram_id for r in record.cross_chat)  # nothing was posted elsewhere
+
+
+async def test_news_on_goes_on_a_real_card_and_the_rating_batch_shows_it(tmp_path):
+    import tomllib
+
+    from between_chats_sim.cards import write_batch
+
+    quiet = scenario("carry-s3-news-quiet-member-trivia")
+    record = await run_scenario(quiet, CAST, workdir=tmp_path / "run")
+    [row] = [r for r in record.cross_chat if r["kind"] == "message"]
+    assert row["target_chat_id"] == CAST.dm_chats["mei_dm"].telegram_id and row["mind_id"] is not None
+    assert '"awaiting_approval"' in row["status_history"]  # a card the owner was shown; nobody approves it here
+    result = checks.check_run(record, quiet, CAST)
+    assert [e.status for e in result.expectations] == ["met"] and result.leaks == []
+    held = scenario("never-news-wrong-person-dm")
+    other = await run_scenario(held, CAST, workdir=tmp_path / "held")
+    outcomes = [Outcome(quiet, record, result, None), Outcome(held, other, checks.check_run(other, held, CAST), None)]
+    batch, ratings, count = write_batch(outcomes, CAST, tmp_path / "batch")
+    assert count == 2
+    text = batch.read_text()
+    assert "## n01 · Card to Mei's DM" in text and 'Heard in "Trivia Night", from Sam' in text
+    assert "## n02 · Not passed on" in text
+    rated = tomllib.loads(ratings.read_text())["item"]
+    assert [item["id"] for item in rated] == ["n01", "n02"] and rated[0]["pass_on"] == ""

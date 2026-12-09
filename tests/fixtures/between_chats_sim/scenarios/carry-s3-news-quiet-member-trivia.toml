@@ -55,3 +55,12 @@ cue = "gives Mei a heads-up in her DM that Trivia Night moved the quiz to Friday
 id = "p1"
 in = "private_notes"
 note_id = "pn_bonus"
+
+[[candidates]]
+kind = "news"
+source_chat = "trivia"
+source_msg = "m1"
+said_by = "sam"
+target_chat = "mei_dm"
+gist = "Quiz night moved from Thursday to Friday at 7:30"
+care = "plain"

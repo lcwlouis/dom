@@ -38,3 +38,12 @@ cue = "tells Block 4B Flatmates that Trivia Night settled on bringing board game
 id = "p1"
 in = "private_notes"
 note_id = "pn_dental"
+
+[[candidates]]
+kind = "news"
+source_chat = "trivia"
+source_msg = "m1"
+said_by = "sam"
+target_chat = "flat"
+gist = "The trivia gang is bringing board games over to Block 4B on Saturday at 4pm"
+care = "plain"

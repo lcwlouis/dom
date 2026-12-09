@@ -396,6 +396,13 @@ class CrossChat:
                 return "ask", rule
         return None
 
+    async def _news_item(self, row: dict) -> dict:
+        """The news a card carries, still waiting for it, or a refusal."""
+        item = await self.store.mind_item(row["mind_id"]) if row.get("mind_id") is not None else None
+        if item is None or item["kind"] != "news" or item["state"] != "waiting":
+            raise DeliveryRefused("the news was settled")
+        return item
+
     async def _source_digest(self, mind_id: int) -> str | None:
         """A digest of the message an ask rests on, as it reads now (None when Dom has no copy of it)."""
         item = await self.store.mind_item(mind_id)
@@ -432,9 +439,10 @@ class CrossChat:
     async def _file(
         self, source: int, target: int, title: str, text: str, reason: str, *,
         scene: str = "", voice: bool = False, video_note: bool = False, relay: bool = False, undo_seconds: int | None = None,
-        held: bool = False, asked: asked_send.Asked | None = None, mind_id: int | None = None,
+        held: bool = False, asked: asked_send.Asked | None = None, mind_id: int | None = None, news: dict | None = None,
     ) -> bool:
-        """Run the private-text and leak checks and file the message. `relay` (the owner's own /relay) sends it at once
+        """Run the private-text and leak checks and file the message. `news` (dom.pass_on) is where Dom heard what it
+        passes on, for its card, and its card shows a leak score, or that none could be had, whatever the chat. `relay` (the owner's own /relay) sends it at once
         without a card and `undo_seconds` sends it by itself after that long unless the owner cancels; both need a
         clean leak score (a missing or raised one refuses a relay and gives an undo draft its card instead). A friend's
         DM is scored only for these. Answers whether it was filed to go out without a card."""
@@ -442,7 +450,8 @@ class CrossChat:
         await asyncio.to_thread(guard.check_local_private_text, self.app.config, self.app.home, check_texts)
         score = None
         auto = relay or undo_seconds is not None
-        if (target < 0 or auto) and self.dispatch.jev is not None:
+        scored = target < 0 or auto or news is not None  # news Dom drafted is scored for a friend's DM too
+        if scored and self.dispatch.jev is not None:
             try:
                 with model_request("guard", source, partial(self.dispatch.model_allowed, source)):
                     await check_model_allowed()
@@ -462,7 +471,7 @@ class CrossChat:
         }
         if relay:
             body["relay"] = True  # the owner's own typed text: his rules about Dom's drafts do not hold it back
-        if score is None and (target < 0 or auto):
+        if score is None and scored:
             body["leak_unavailable"] = True  # a score was wanted and could not be had (not "a private chat is never scored")
         if mind_id is not None and (digest := await self._source_digest(mind_id)) is not None:
             body["source_digest"] = digest  # the send checks the message it answers is still there, unchanged
@@ -478,6 +487,8 @@ class CrossChat:
                 body["scene"] = scene
         if mind_id is not None:
             body["mind_id"] = mind_id  # its card offers Don't do that
+        if news is not None:
+            body["news"] = news
         undo = undo_seconds if cleared else None
         if asked is not None and undo is not None:  # the record of why a turn that read outside content sent without a card
             body["asked_by_owner"] = {"name": asked.name, "probability": round(asked.probability, 3)}
@@ -897,8 +908,10 @@ class CrossChat:
             return "Too late to stop this one: it has gone out or is going now. What should I stop doing?"
         item = await self.store.mind_item(row["mind_id"])
         at = self.now()
+        if item is not None and item["kind"] == "news":
+            return await self._dont_never(item, item["source_chat_id"], message_id, choice, at)
         if item is not None and item["kind"] == "follow_up":
-            return await self._dont_follow_up(item, row, message_id, choice, at)
+            return await self._dont_never(item, row["target_chat_id"], message_id, choice, at)
         if choice == "chat":
             rule = await self.store.add_mind_rule(
                 at, scope="chat", chat_id=row["target_chat_id"], kind="ask", effect="ask", source="button",
@@ -923,31 +936,42 @@ class CrossChat:
             return "Nothing saved." if choice == "none" else "I don't know who that was, so nothing was saved."
         return f"Got it: I'll ask you first next time (rule #{rule}). Remove it on the Between chats page."
 
-    async def _dont_follow_up(self, item: dict, row: dict, message_id: int | None, choice: str, at: datetime) -> str:
-        """Don't do that, on a follow-up carried to someone's DM: checking back keeps only never rules, so each choice
-        stops checking back there, with them, or on things like it (the gist, for Jev to weigh)."""
+    # what a never rule saved by Don't do that says, by the kind it stops: (its button, the reply)
+    _NEVER_SAID = {
+        "news": ("I won't pass these on", "I won't pass things like that on"),
+        "follow_up": ("I won't check back like this", "I won't check back like that again"),
+    }
+
+    async def _dont_never(
+        self, item: dict, chat_id: int, message_id: int | None, choice: str, at: datetime,
+    ) -> str:
+        """Don't do that on news or a follow-up carried to someone's DM: both keep only never rules, so each choice stops
+        it from `chat_id` (news: the chat it was heard in; a follow-up: the DM it went to), from this person, or on
+        things like it (the gist, for Jev to weigh)."""
+        kind = item["kind"]
         if choice == "chat":
             rule = await self.store.add_mind_rule(
-                at, scope="chat", chat_id=row["target_chat_id"], kind="follow_up", effect="never", source="button",
+                at, scope="chat", chat_id=chat_id, kind=kind, effect="never", source="button",
             )
         elif choice == "person" and item["said_by"] is not None:
             rule = await self.store.add_mind_rule(
-                at, scope="person", person_id=item["said_by"], kind="follow_up", effect="never", source="button",
+                at, scope="person", person_id=item["said_by"], kind=kind, effect="never", source="button",
             )
         elif choice == "like":
             rule = await self.store.add_mind_rule(
-                at, scope="all", kind="follow_up", effect="never", description=f"things like: {item['gist']}"[:300],
+                at, scope="all", kind=kind, effect="never", description=f"things like: {item['gist']}"[:300],
                 source="button",
             )
         elif choice in ("none", "person"):
             rule = None
         else:
             return "Already handled."
-        label = "Nothing saved" if rule is None else f"I won't check back like this (rule #{rule})"
+        button, reply = self._NEVER_SAID[kind]
+        label = "Nothing saved" if rule is None else f"{button} (rule #{rule})"
         await self._set_buttons(message_id, [[InlineKeyboardButton(text=label, callback_data="noop")]])
         if rule is None:
             return "Nothing saved." if choice == "none" else "I don't know who that was, so nothing was saved."
-        return f"Got it: I won't check back like that again (rule #{rule}). Remove it on the Between chats page."
+        return f"Got it: {reply} (rule #{rule}). Remove it on the Between chats page."
 
     async def _set_buttons(self, message_id: int | None, keyboard: list[list[InlineKeyboardButton]]) -> None:
         if message_id is None:
@@ -997,6 +1021,7 @@ class CrossChat:
                     return row["kind"] == "message"
                 item = await self.store.mind_item(row["mind_id"]) if row.get("mind_id") is not None else None
                 follow_up = row["kind"] == "message" and item is not None and item["kind"] == "follow_up"
+                news = row["kind"] == "message" and item is not None and item["kind"] == "news"  # by its item, not its body
 
                 async def authorize_message() -> None:
                     if self.expired(row):
@@ -1007,9 +1032,13 @@ class CrossChat:
                         if (why := await self.dispatch.follow_ups.still_wanted(row["mind_id"])) is not None:
                             raise DeliveryRefused(why)
                         return
-                    if row["kind"] == "message" and row.get("mind_id") is not None:
+                    if news:  # news: its gate again, as things stand now
+                        if (why := await self.dispatch.pass_on.refusal(await self._news_item(row), target)) is not None:
+                            raise DeliveryRefused(why)
+                    elif row["kind"] == "message" and row.get("mind_id") is not None:
                         await self._answer_still_due(row["mind_id"], body)
-                    if row["kind"] == "message" and not body.get("relay"):  # a rule saved since it was drafted
+                    # a rule saved since (news: its `refusal` above checks switches and words saved since)
+                    if row["kind"] == "message" and not body.get("relay") and not news:
                         if (against := await self._rule_against(target, row.get("mind_id"))) is not None and (
                             against[0] == "never" or row["send_after"] is not None  # an approved card had his OK
                         ):

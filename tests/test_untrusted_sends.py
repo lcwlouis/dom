@@ -609,9 +609,15 @@ async def test_authored_from_starts_at_the_first_row_that_recorded_authored(tmp_
         patch.setattr(store_module, "MIGRATIONS", migrations)
         patch.setattr(store_module, "TARGET_VERSION", migrations[-1][0])
         old = Store(tmp_path, owner_id=OWNER)
-        for msg_id, authored in ((1, False), (2, False), (3, True), (4, False)):
-            await old.record_new_message(_owner_message(msg_id=msg_id, authored=authored))
-        ids = [m.id for m in await old.get_recent_chat_window(OWNER, 10)]
+        ids = [  # the rows as that schema stored them (today's insert names columns added since)
+            old._conn.execute(
+                "INSERT INTO messages (chat_id, msg_id, sender_user_id, role, visibility_scope, text, created_at, "
+                "authored) VALUES (?, ?, ?, 'user', 'owner_private', 'hi', '2026-01-01T10:00:00+00:00', ?)",
+                (str(OWNER), msg_id, OWNER, int(authored)),
+            ).lastrowid
+            for msg_id, authored in ((1, False), (2, False), (3, True), (4, False))
+        ]
+        old._conn.commit()
         old.close()
     store = Store(tmp_path, owner_id=OWNER)
     try:

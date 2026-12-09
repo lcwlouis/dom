@@ -14,8 +14,8 @@ in [Privacy: Between chats](../concepts/privacy.md#between-chats).
 
 ## Turn them on
 
-Open **Settings → What Dom may do → When someone asks for you**. **Pings** and **Follow-ups** each take Off, Shadow
-or On, and **Passing news on** takes Off or Shadow for now (`[between_chats] pings`, `follow_ups` and `pass_on` in
+Open **Settings → What Dom may do → When someone asks for you**. **Pings**, **Follow-ups** and **Passing news on**
+each take Off, Shadow or On (`[between_chats] pings`, `follow_ups` and `pass_on` in
 `config.toml`; see the [configuration reference](../reference/configuration.md#between-chats)).
 
 - **Off.** Pings: only the short alert when someone mentions you by your handle or replies to one of your messages.
@@ -106,8 +106,10 @@ would want to hear: a plan, a change of plan, an invitation. Then he works out w
   only on a card you approve. Never back to the group it came from, and never to your DM.
 - Jev decides whether it is worth passing on, and to which of those chats, and only a confident yes counts.
 
-For now there is only **Shadow** (the default) and **Off**. In shadow nothing is sent and no card is made: **Today →
-Between chats** shows "would have asked you on a card to tell <chat>", at most two a day, with why. "Never pass on
+In **Shadow** (the default) nothing is sent and no card is made: **Today → Between chats** shows "would have asked
+you on a card to tell <chat>", at most two a day, with why. **On**, he drafts it in his own words and shows you a card
+("Heard in <group>, from <person>"), at most two a day. It goes only when you approve it, and only if that person still
+has not heard it there, nobody has asked since to keep it quiet, and passing on is still on. "Never pass on
 what the book club says" in your DM makes a rule; for news only "never" is kept, and a chat's **Things said in
 "<chat>" may be passed on** switch turned off keeps everything said there in that chat.
 
