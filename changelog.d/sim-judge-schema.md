@@ -1,0 +1,1 @@
+- **The between-chats simulator's judge runs again.** Its answer format used limits Anthropic's structured outputs don't accept, so a live gate run stopped before judging. Scores are still checked to be 1 to 5.
