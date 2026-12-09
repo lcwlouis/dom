@@ -129,9 +129,11 @@ async def _search(args: dict, ctx: TurnCtx) -> str:
     mode = args.get("mode", "keyword")
     mode = mode if mode in ("keyword", "meaning", "entity") else "keyword"
     if ctx.scope == "owner_dm" and ctx.chat_id == ctx.owner_id and ctx.sender_id in (None, ctx.owner_id):
+        from dom.memory import service
+
         found = await global_search.search_all(
             ctx.store, ctx.home, query, mode=mode, knowledge=ctx.app.knowledge if ctx.app else None,
-            whole_notes=True,
+            whole_notes=True, layered=ctx.app is not None and await service.ready(ctx.app),
         )
         if any(h.kind == "task" or (h.kind == "chat" and not h.full) for hits in found.values() for h in hits):
             ctx.mark_untrusted()  # other people's messages, and desktop results from web pages, come back unfenced

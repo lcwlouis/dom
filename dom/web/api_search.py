@@ -40,7 +40,12 @@ async def search(
 ) -> dict:
     app = owner_app(request)
     titles = {row["chat_id"]: _title(row, app.owner_id) for row in await app.store.list_chats()}
-    found = await global_search.search_all(app.store, app.home, q, titles, mode=mode, knowledge=app.knowledge)
+    from dom.memory import service
+
+    layered = await service.ready(app)
+    found = await global_search.search_all(
+        app.store, app.home, q, titles, mode=mode, knowledge=app.knowledge, layered=layered,
+    )
     groups = {
         kind: [
             {
@@ -51,7 +56,8 @@ async def search(
         ]
         for kind, hits in found.items()
     }
-    groups["memory"][:0] = await _layered_hits(app, q)
+    if layered:
+        groups["memory"][:0] = await _layered_hits(app, q)
     return {
         "query": " ".join(q.split()),
         "mode": mode,
@@ -63,10 +69,10 @@ async def search(
 
 async def _layered_hits(app, query: str) -> list[dict]:
     """With layered memory on, its pages and facts come first under Memory, each opening where it lives."""
-    from dom.memory import dashboard, service
+    from dom.memory import dashboard
 
     tokens = global_search._tokens(" ".join(query.split())[: global_search.MAX_QUERY])
-    if not tokens or not await service.ready(app):
+    if not tokens:
         return []
     hits = await app.store.pac_read(dashboard.search, tokens)
     return [

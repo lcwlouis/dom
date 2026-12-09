@@ -260,6 +260,11 @@ async def test_the_search_box_finds_pages_and_facts(make_app, browser):
         assert "DOM-FEELING" not in str(found)
         oslo = (await client.get("/api/search", params={"q": "oslo moving"})).json()["groups"]
         assert [h["text"] for h in next(g for g in oslo if g["kind"] == "memory")["hits"]][:1] == ["Moving to Oslo"]
+        # The moved notes are frozen copies of these pages: only their pages and facts answer (owner decision E).
+        app.home._write_regular("memory/people/4002.former.md", "- Fran is moving to Oslo")
+        hits = next(g for g in (await client.get("/api/search", params={"q": "oslo"})).json()["groups"]
+                    if g["kind"] == "memory")["hits"]
+        assert hits and not any("memory/people" in h["title"] for h in hits)
     async with browser(make_app()) as client:  # layered memory off: no such hits, no error
         assert (await client.get("/api/search", params={"q": "oslo"})).status_code == 200
 
