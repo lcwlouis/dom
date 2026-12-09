@@ -710,7 +710,8 @@ a booking or guest desktop note that quotes someone else):
 - A message to another chat waits for your Approve on a card, with no undo window, and Dom's reply says it is waiting
   on you. The one exception is a send you asked for, below.
 - An append or update to a Drive file asks on a card even where you chose Allow. (A calendar event with guests and a
-  booking that would email a friend an invite always ask, whatever was read.)
+  booking that would email a friend an invite ask too, and a reply that read outside content never uses an invite
+  allowance.)
 - A desktop task does not start: its exact brief and container wait for your Approve on a card.
 
 The mark lasts for that reply, including when a newer message restarts it or you retry it on another model. Such an
@@ -778,8 +779,10 @@ Optional, owner-only, and off until the owner connects Google and turns a switch
   `private/NOTES.md`) and the nightly reflection keeps the owner DM in its private journal, so what Dom says about mail
   or events in the owner DM cannot reach notes that groups or friends read. The tool instructions also prohibit copying mail into notes or other chats.
 - **Drafts and events.** Adding, moving or deleting an event and saving a draft each need an approval card unless the
-  owner chose Allow always for that kind. An event with guests always asks, whatever that setting says, because Google
-  emails the guests. Dom has no way to send mail.
+  owner chose Allow always for that kind. An event with guests asks whatever that setting says, because the change
+  shows on the guests' calendars (Dom tells Google not to email them about it), unless you allowed invites to every
+  guest's address from an earlier card. Those allowances are listed under Settings → Access, and a reply that read
+  outside content still asks. Dom has no way to send mail.
 - **Drive sees only what Dom made or was handed.** Dom's connection holds `drive.file` and nothing wider (never `drive`,
   `documents` or `spreadsheets`), so Google shares only files created in the **Dom** folder and files you select with Google Picker. Creating a file, adding to a Doc, adding rows to a Sheet and replacing cells
   each need an approval card that shows the file's name and the exact change, unless the owner chose Allow always for that

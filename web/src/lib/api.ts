@@ -823,7 +823,13 @@ export type PendingPermission = {
   can_allow_session?: boolean;
   session_hours?: number; // how long the screenshot window of that button lasts
   dashboard_only?: boolean;
+  /** The guests a calendar change emails: decision "invites" allows it once and allows invites to them from now on. */
+  invitees?: string[];
 };
+/** The button that answers a guest card with decision "invites". */
+export function invitesLabel(count: number): string {
+  return count === 1 ? "Always allow invites to this address" : `Always allow invites to these ${count} addresses`;
+}
 export type PermissionHistoryRow = {
   id: number;
   action: DesktopAction;

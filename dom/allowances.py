@@ -28,7 +28,7 @@ MAX_PART = 320  # an email address's longest legal length; names and sites are s
 
 
 def normalise(kind: str, subject: str, target: str) -> tuple[str, str]:
-    """The stored form of a subject and target: trimmed, and an invite's address lower-cased so the check matches it
+    """The stored form of a subject and target: trimmed, and an invite's address (ASCII, one `@`) lower-cased so the check matches it
     exactly whatever case the card or the event spelled it in. Raises ValueError for anything malformed."""
     if kind not in KINDS:
         raise ValueError(f"Unknown allowance kind: {kind!r}")
@@ -36,9 +36,13 @@ def normalise(kind: str, subject: str, target: str) -> tuple[str, str]:
     if kind == "calendar_invite":
         if subject:
             raise ValueError("An invite allowance has no subject.")
+        # ASCII only, so lower-casing is plain A-Z: Unicode case rules fold other letters into ASCII ones (the Kelvin
+        # sign into k), which would let one address match an allowance made for another.
+        if not target.isascii():
+            raise ValueError("An invite allowance needs a plain ASCII email address.")
         target = target.lower()
-        local, at, domain = target.partition("@")
-        if not (local and at and domain) or any(ch.isspace() for ch in target):
+        local, _, domain = target.partition("@")
+        if target.count("@") != 1 or not (local and domain) or any(ch.isspace() for ch in target):
             raise ValueError("An invite allowance needs one email address.")
     elif not subject:
         raise ValueError("A secret allowance names the secret.")
