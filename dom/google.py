@@ -39,6 +39,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 
+from dom import allowances
 from dom.notice import dashboard_url, send_notice
 
 if TYPE_CHECKING:
@@ -555,6 +556,7 @@ class GoogleIntegration:
                 return revoked  # a connect finished during the revoke: that account stays connected
             self._link_epoch += 1
             await self.app.secrets.delete(NAMESPACE, TOKEN_KEY)
+            await self.app.store.pac_tx(allowances.remove_kind, "calendar_invite")  # invites end with the connection
             await self._save(
                 status="disconnected", scopes=[], notified=False, last_error="", connected_at=None,
                 switches={name: False for name in SWITCHES},
@@ -683,6 +685,7 @@ class GoogleIntegration:
             state = await self.state()
             self._link_epoch += 1
             await self.app.secrets.delete(NAMESPACE, TOKEN_KEY)
+            await self.app.store.pac_tx(allowances.remove_kind, "calendar_invite")  # invites end with the connection
             await self._save(status="needs_reconnect", notified=True, last_error="Google access expired or was revoked.")
             first = not (state["status"] == "needs_reconnect" and state["notified"])
         self.agenda = None
