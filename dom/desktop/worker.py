@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -27,7 +28,7 @@ import httpx
 
 from dom.actions import SendFile
 from dom.agent import _well_formed
-from dom.desktop import build as building, checks, guest_files, network, offline, samples, tools
+from dom.desktop import build as building, checks, guest_files, network, offline, samples, subscription, tools
 from dom.desktop.client import DEFAULT_RESOLUTION, PHONE_RESOLUTION, SandboxClient, SandboxError, url_host
 from dom.desktop.receipts import record_task_receipt
 from dom.desktop.files import (
@@ -1075,6 +1076,8 @@ class DesktopWorker:
         system_prompt = WORKER_SYSTEM_PROMPT + REPOSITORY_NOTE.format(url=self.app.config.update.repo_url)
         if getattr(self.sandbox, "workspace_mounted", False):
             system_prompt += WORKSPACE_NOTE.format(mount=WORKSPACE_MOUNT)
+        if build is not None and build.engine == projects.SUBSCRIPTION:
+            return await self._engine_b(client, row, build, progress)
         if build is not None:
             system_prompt += build.note()
         if skills := skills_list(self.app.home):
@@ -1106,6 +1109,74 @@ class DesktopWorker:
         if getattr(self.sandbox, "workspace_mounted", False):
             await workspace.check_cap(self.app, fresh=True)  # a task that ends with the folder full tells the owner once
         return outcome
+
+    async def _engine_b(
+        self, client: SandboxClient, row: dict, build: building.Build, progress: Progress,
+    ) -> tuple[str, tuple[SendFile, ...], Skill | None]:
+        """A build typed by the owner's subscription agent in a Docker sandbox of its own (dom.desktop.subscription),
+        in place of Dom's tool loop. The desktop container still starts and closes the build (its git, the manifest
+        restore) and is removed after it; Dom's own checks make the receipt, as for any build. The sandbox is removed
+        however the run ends, and the project leaves the desktop container however the task ends."""
+        task_id, chat_id = row["id"], row["chat_id"]
+        settings, builds = self.app.config.desktop.builds.subscription, self.app.config.desktop.builds
+        minutes = min(build.limits["minutes"], settings.minutes)
+        run = Run(task_id, chat_id, row["started_at"], "", row["brief"], frozenset(),
+                  min(build.limits["steps"], settings.max_steps),
+                  asyncio.get_running_loop().time() + minutes * 60 + subscription.SBX_SECONDS * 2,
+                  step=lambda steps, until: self._step(task_id, chat_id, steps, until), tool=self._tool, build=build)
+        try:
+            if not settings.enabled:  # switched off after the card was tapped
+                raise SandboxError("builds on the subscription are turned off ([desktop.builds.subscription] enabled = false)")
+            folder = projects.projects_dir(build.home).joinpath(*build.parts)
+            name = subscription.sandbox_name(build.ref)
+            await self.app.store.set_desktop_budget(task_id, run.max_steps)
+
+            async def on_step(steps: int) -> str | None:
+                progress.steps = steps
+                await run.step(steps, run.deadline)
+                return await asyncio.to_thread(
+                    projects.size_problem, build.home, build.kind, build.name, project_mb=builds.project_mb,
+                    total_mb=builds.total_mb, container=build.container)
+
+            await subscription.open_sandbox(settings, name, folder)
+            try:
+                text = subscription.prompt(str(folder), build.name, build.manifest,
+                                           projects.CHECK_WORDS[build.checks], row["brief"])
+                result = await subscription.drive(
+                    settings, subscription.launch(settings, name, folder), text, str(folder), seconds=minutes * 60,
+                    max_steps=run.max_steps, on_step=on_step)
+                result.network = await subscription.network(settings, name)
+            finally:
+                await asyncio.shield(subscription.remove(settings, name))
+                await self._record_subscription(chat_id, settings.agent)
+            build.sandbox = {"agent": subscription.LABELS[settings.agent], **result.as_dict()}
+            words = self._redact(client, result.text, run).strip()
+            if result.error and result.stopped is None:
+                error = self._redact(client, result.error, run)
+                words = f"The subscription agent stopped with an error: {error}\n{words}".strip()
+            progress.note = words[:tools.RESULT_LIMIT]
+            if result.stopped is not None:
+                progress.outcome = "blocked" if result.stopped == "loop" else "partial"
+            else:
+                progress.outcome = result.claim or ""
+            files = await self._close_build(client, run, progress)
+        finally:
+            await self._return_build(client, task_id, build)
+        if result.stopped in ("steps", "time", "loop"):
+            progress.wrapped, progress.files = True, files
+            raise LimitReached(result.stopped)
+        if result.stopped == "size":
+            raise SandboxError(result.error)
+        return progress.note or "The subscription agent gave no account of its work.", files, None
+
+    async def _record_subscription(self, chat_id: int, agent: str) -> None:
+        """One subscription usage row per engine B run (no dollar cost: the owner's plan pays). Never raises."""
+        usage = getattr(self.app.client, "usage", None)
+        if usage is None:
+            return
+        with contextlib.suppress(Exception):
+            await usage.record("subscription", f"{subscription.LABELS[agent]} subscription (build)", f"sbx:{agent}",
+                               None, chat_id=chat_id)
 
     async def _open_build(self, client: SandboxClient, row: dict) -> building.Build | None:
         """The build a task is, ready to work on, or None for a plain task. A build needs the projects folder in this

@@ -142,14 +142,21 @@ class Build:
     checked: built.Checked | None = None  # a plugin build's plugin check: its card is made from these bytes
     samples: list[str] = field(default_factory=list)  # sample URLs to fetch before the cut (dom.desktop.samples)
     fetched: list[dict] = field(default_factory=list)  # what came of them, for the receipt
+    # Engine B (dom.desktop.subscription): the limits the owner's card showed, and what Dom saw of its run.
+    engine: str = "dom"
+    limits: dict = field(default_factory=dict)
+    sandbox: dict = field(default_factory=dict)
 
     @classmethod
     def from_row(cls, row: dict, mount: str = projects.MOUNT) -> Build:
         snapshot = json.loads(row["build_json"])
         manifest = projects.Manifest(**snapshot["manifest"])
         samples = [url for url in snapshot.get("samples") or [] if isinstance(url, str)]
-        return cls(snapshot["kind"], snapshot["name"], snapshot["checks"], manifest, row["public_id"], mount,
-                   samples=samples[:projects.SAMPLES])
+        build = cls(snapshot["kind"], snapshot["name"], snapshot["checks"], manifest, row["public_id"], mount,
+                    samples=samples[:projects.SAMPLES])
+        if snapshot.get("engine") == projects.SUBSCRIPTION:
+            build.engine, build.limits = projects.SUBSCRIPTION, projects.check_limits(snapshot.get("limits"))
+        return build
 
     @property
     def root(self) -> str:
@@ -403,6 +410,8 @@ async def verify(
         receipt["offline"] = dict(build.offline)
     if build.fetched:
         receipt["samples"] = [dict(item) for item in build.fetched]
+    if build.sandbox:
+        receipt["sandbox"] = dict(build.sandbox)
     files: tuple[SendFile, ...] = ()
     archive = None
     try:

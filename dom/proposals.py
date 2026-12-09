@@ -279,6 +279,17 @@ def desktop_task_detail(body: dict) -> str:
     return f"Desktop: {body['container']}\n{build}Brief:\n{body['brief']}"
 
 
+def subscription_build(body: dict) -> bool:
+    """A held desktop task that is a build on the owner's subscription (engine B)."""
+    return isinstance(body.get("build"), dict) and body["build"].get("engine") == projects.SUBSCRIPTION
+
+
+def desktop_task_reason(body: dict) -> str:
+    if subscription_build(body):
+        return "It uses your subscription, so every run waits for your OK"
+    return "Dom read outside content before asking for this, so it waits for your OK"
+
+
 def live_line(live: object) -> str:
     """A network plugin card's live check (spec §4): the owner's Try it live on the review page, which Approve waits for."""
     tries = live.get("tries") if isinstance(live, dict) and isinstance(live.get("tries"), int) else 0
@@ -344,7 +355,7 @@ def summary(row: dict, *, number: int | None = None) -> str:
     if row["kind"] == "reminder":
         return f"{heading}\n\n{import_proposal_detail(body)}".strip()
     if row["kind"] == "desktop_task":
-        return f"{heading}\n\n{desktop_task_detail(body)}\n\nDom read outside content before asking for this, so it waits for your OK"
+        return f"{heading}\n\n{desktop_task_detail(body)}\n\n{desktop_task_reason(body)}"
     if row["kind"] == "job":
         days = int(body.get("days") or 0)
         at = str(body.get("at") or "09:00")

@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING
 
-from dom import workspace
+from dom import projects, workspace
 from dom.config import HOST_NAME
 from dom.desktop.client import SandboxError
 from dom.desktop.files import drop_stale
@@ -230,6 +230,11 @@ class DesktopFleet:
             raise ValueError(GUEST_ONLY)
         if build is not None and (lane.host.config.mode != "local" or lane.name == SELF_WORK):
             raise ValueError(BUILDS_LOCAL)
+        if build is not None and build.get("engine") == projects.SUBSCRIPTION:
+            if not self.app.config.desktop.builds.subscription.enabled:
+                raise ValueError("builds on the subscription are turned off ([desktop.builds.subscription] enabled = false)")
+            if claim is None:  # every run is the owner's tap on its own card (owner decision, 2026-12-06)
+                raise ValueError("a build on the subscription starts only from the owner's tap on its card")
 
         async def admit() -> str | None:
             if reason := await self._refusal(lane):

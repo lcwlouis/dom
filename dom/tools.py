@@ -17,7 +17,7 @@ from pydantic import ValidationError
 
 from dom import global_search, own_code, projects
 from dom.actions import MOVE_REMINDER_REQUEST
-from dom.turn_ledger import HELD_TASK_RESULT, UNSUPPORTED_NAG
+from dom.turn_ledger import HELD_SUBSCRIPTION_RESULT, HELD_TASK_RESULT, UNSUPPORTED_NAG
 from dom.active_context import history as _carried
 from dom._version import VERSION
 from dom.briefs import LIMITS as BRIEF_LIMITS, write_brief
@@ -714,6 +714,14 @@ async def _start_desktop_task(args: dict, ctx: TurnCtx) -> str:
         return f"error: Not started and not queued: {exc}."
     if build is not None and ctx.app is not None and not ctx.app.config.desktop.builds.enabled:
         return "error: Not started and not queued: builds are turned off ([desktop.builds] enabled = false). Tell the owner."
+    if build is not None and build.get("engine") == projects.SUBSCRIPTION:
+        settings = ctx.app.config.desktop.builds.subscription if ctx.app is not None else None
+        if settings is None or not settings.enabled:
+            return ("error: Not started and not queued: builds on the subscription are turned off "
+                    "([desktop.builds.subscription] enabled = false). Tell the owner.")
+        # Every run asks the owner first (owner decision, 2026-12-06), on a card with the brief and these limits.
+        build["limits"] = {"minutes": settings.minutes, "steps": settings.max_steps}
+        return await _hold_desktop_task(args, ctx, build, held=HELD_SUBSCRIPTION_RESULT)
     if ctx.tainted:  # outside content may have asked for this task: it waits for the owner's Approve
         return await _hold_desktop_task(args, ctx, build)
     drift = None  # read before the build starts changing the project
@@ -731,7 +739,7 @@ async def _start_desktop_task(args: dict, ctx: TurnCtx) -> str:
     return json.dumps(started)
 
 
-async def _hold_desktop_task(args: dict, ctx: TurnCtx, build: dict | None = None) -> str:
+async def _hold_desktop_task(args: dict, ctx: TurnCtx, build: dict | None = None, held: str = HELD_TASK_RESULT) -> str:
     if ctx.app is None:
         return "error: Not started and not queued: it needs the owner's OK and no card could be made."
     body = {"brief": args.get("brief"), "container": args.get("container")}
@@ -748,10 +756,11 @@ async def _hold_desktop_task(args: dict, ctx: TurnCtx, build: dict | None = None
                 build = {**build, "shown": approved.as_dict()}
         body["build"] = build
     try:
-        await ctx.app.proposals.create("desktop_task", "Start a desktop task", body, "start_desktop_task")
+        title = "Build on your subscription" if build is not None and build.get("engine") else "Start a desktop task"
+        await ctx.app.proposals.create("desktop_task", title, body, "start_desktop_task")
     except ValueError as exc:
         return f"error: Not started and not queued: {exc}. Tell the owner it did not start."
-    return HELD_TASK_RESULT
+    return held
 
 
 START_DESKTOP_TASK = Tool(
@@ -775,7 +784,10 @@ START_DESKTOP_TASK = Tool(
         "built, tests pass or it runs only when the receipt does, and that it is still running while it runs. "
         "A plugin build: give plugin (its name: lowercase letters, digits and underscores) and, the first time, why; "
         "the project is plugin-<name> with the _ as -, its commands and checks are fixed (give no test_command, "
-        "run_command, port or checks), and it is done only when its tests pass and your plugin check passes."
+        "run_command, port or checks), and it is done only when its tests pass and your plugin check passes. "
+        "engine: subscription has the owner's own coding agent (Claude Code or Codex) type a bigger build, such as a new "
+        "app, a refactor or a hard bug, in a sandbox; only when the owner asks for it or accepts your offer. Every such "
+        "run waits for the owner's tap on a card; never for a plugin."
     ),
     schema={"type": "object", "properties": {
         "brief": {"type": "string", "maxLength": 2000},
@@ -787,6 +799,7 @@ START_DESKTOP_TASK = Tool(
         "port": {"type": "integer", "minimum": projects.PORTS.start, "maximum": projects.PORTS.stop - 1},
         "checks": {"type": "string", "enum": list(projects.CHECKS)},
         "plugin": {"type": "string", "maxLength": 32},
+        "engine": {"type": "string", "enum": list(projects.ENGINES)},
     }, "required": ["brief"]},
     handler=_start_desktop_task, scopes={"owner_dm"}, live=True,
 )

@@ -32,6 +32,11 @@ HELD_TASK_RESULT = (
     "Waiting for the owner's OK on a card: this turn read outside content, so the task starts only if he taps Approve. "
     "It has not started and is not queued. Tell him it is waiting on his OK."
 )
+# A build on the owner's subscription (engine B) waits on a card every time, whatever the turn read.
+HELD_SUBSCRIPTION_RESULT = (
+    "Waiting for the owner's OK on a card: a build on the owner's subscription always asks first, with the brief and "
+    "its limits. It has not started and is not queued. Tell the owner it is waiting on their OK."
+)
 WAITING_TASK_LINE = "that task is waiting on your ok before it starts."
 
 Outcome = Literal["done", "pending", "refused"]
@@ -102,7 +107,7 @@ def receipt(function: dict, result: str) -> Receipt:
                          for row in parsed if isinstance(row, dict)]
     if name == "message_chat" and result == HELD_RESULT:
         facts["held"] = True
-    if name == "start_desktop_task" and result == HELD_TASK_RESULT:
+    if name == "start_desktop_task" and result in (HELD_TASK_RESULT, HELD_SUBSCRIPTION_RESULT):
         facts["held_task"] = True
     lower = result.strip().lower()
     if name == "watch_video":  # the result's first line is Dom's own code saying what he got of the video
