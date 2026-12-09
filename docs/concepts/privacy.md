@@ -109,6 +109,9 @@ v0.8.4 code backs them up with source tags (see `docs/reference/memory-files.md`
   owner's DM reads all of it. The variety hints are built only from Dom's own recent messages in the chat being
   answered. The nightly reflection that may change the sheet reads only group content and the lines no chat owns (never
   the owner's DM or `private/`), writes no tag, and cannot touch a pinned or chat-tagged line;
+- Dom's "into lately" line, in every chat's turn note, holds only topics from Into lately in `memory/INTERESTS.md`,
+  each screened as a public topic before it was written; opinions, moved-on and removed topics never appear in it, and
+  his weekly interest card goes only to the owner's DM;
 - a place's reference photo (`media/places/`) is the owner's own picture, saved without its camera data, and goes to
   an image model only when Dom names the place by its key on the image or video note (never guessed from the scene's
   words), the model takes a reference, and the chat has a line about that place (the owner's DM has them all); the

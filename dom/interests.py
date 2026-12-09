@@ -23,7 +23,7 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from functools import partial
@@ -53,9 +53,17 @@ MAX_REMOVED = 200
 LINE_MAX = 0.35  # a new line is written only when Jev puts each "yes" under this; set on the side of refusing
 ASKED_WINDOW = timedelta(days=14)  # of the owner's DM the "did the owner ask for this?" question reads
 PAST_READING = 6  # earlier readings offered on the night the note starts (#211 decision B)
+LINE_TOPICS = 2  # interests in one turn's "into lately" line (slice 3)
+CARD_LABEL = "Into lately"  # the source label that marks Dom's interest card among the noticings (slice 3)
+CARD_EVERY = timedelta(days=7)  # at most one interest card is sent in this long
+CARD_FRESH = timedelta(days=7)  # a card is only about an interest he touched this recently
 REFUSAL = (
     "That note is yours alone: it grows only from your own reading, the group chats and your journal. Nobody adds to "
     "it, you included through an edit, so answer in the chat and write nothing."
+)
+NOT_A_SEED = (  # for every writer that reads the owner's DM: his interests are never seeded (owner's rule, 8 Dec)
+    " Someone telling Dom to take up a topic, hobby or interest (\"you should get into knitting\") is never a fact to "
+    "save: his interests grow from his own reading and chats only."
 )
 FORMAT = (
     ' You may also include "interests": {"into": [{"topic": "a general topic, a few words", "from": "where it came '
@@ -220,6 +228,36 @@ def plan_context(home: Home) -> str:
     return "\n".join(
         f"<{tag}>\n" + "\n".join(f"- {escape(line.text)}" for line in lines) + f"\n</{tag}>" for tag, lines in blocks
     )
+
+
+def mentioned(topic: str, texts: Iterable[str]) -> bool:
+    """Whether one of `texts` names `topic`: all of its longer words (plurals folded), or the whole phrase for a topic
+    of short words only."""
+    words = {word.rstrip("s") for word in _words(topic) if len(word) >= 4}
+    if not words:
+        pattern = re.compile(rf"(?<!\w){re.escape(topic)}(?!\w)", re.IGNORECASE)
+        return any(pattern.search(text) for text in texts)
+    return any(words <= {word.rstrip("s") for word in _words(text)} for text in texts)
+
+
+def lately(sheet: Sheet, said: Sequence[str]) -> list[str]:
+    """The topics of one turn's "into lately" line: from Into lately only (never an opinion, a moved-on or a removed
+    topic), the most recently touched first, leaving out any Dom brought up in this chat lately (`said`)."""
+    into = sorted(sheet.into, key=lambda line: line.last, reverse=True)
+    return [line.text for line in into if not mentioned(line.text, said)][:LINE_TOPICS]
+
+
+def card_topic(sheet: Sheet, today: date, used: Collection[str]) -> Line | None:
+    """The interest for this week's card: the most recently touched one he touched within CARD_FRESH and that no
+    earlier card was about (`used`, keys: one the owner said Not now to, or one he already brought up)."""
+    fresh = [line for line in sheet.into if today - line.last <= CARD_FRESH and key(line.text) not in used]
+    return max(fresh, key=lambda line: line.last, default=None)
+
+
+def card_body(line: Line) -> str:
+    if line.source.startswith("reading:"):
+        return f"I've been reading about {line.text} lately. Want to hear what I found?"
+    return f"I've been into {line.text} lately. Want to hear about it?"
 
 
 def _move(sheet: Sheet, line: Line, today: date, source: str | None = None) -> None:

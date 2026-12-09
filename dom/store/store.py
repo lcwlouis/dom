@@ -6635,6 +6635,14 @@ class Store:
             )
         ])
 
+    async def labelled_noticings(self, label: str) -> list[dict[str, Any]]:
+        """Every noticing with this source label, newest first (Dom's interest cards: one a week at most)."""
+        return await self._run(lambda: [
+            dict(row) for row in self._conn.execute(
+                "SELECT * FROM noticings WHERE source_label = ? ORDER BY id DESC", (label,),
+            )
+        ])
+
     async def next_unsent_noticing(self, since_day: str, *, plugin: bool = True) -> dict[str, Any] | None:
         """The newest pending noticing not yet sent, from `since_day` on; a plugin pitch only when `plugin`."""
         def select() -> dict[str, Any] | None:

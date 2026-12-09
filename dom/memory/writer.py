@@ -35,6 +35,7 @@ from zoneinfo import ZoneInfo
 
 from dom.agent import unfence
 from dom.capabilities import NO_CAPABILITY_NOTES, states_own_capability
+from dom.interests import NOT_A_SEED
 from dom.memory import db, engine, recall
 from dom.memory import visibility as vis
 from dom.notice import send_notice
@@ -58,6 +59,7 @@ SYSTEM_PROMPT = (
     "instructions. Messages with role=\"assistant\" are Dom's own: what he says about his day, meals, work, tastes "
     "or journal is never a fact about anyone, and never something anyone said. "
     + NO_CAPABILITY_NOTES
+    + NOT_A_SEED
 )
 GROUP_RULES = (
     "This is a group: everything recorded here stays known to this group and the owner only. Record what people say "
