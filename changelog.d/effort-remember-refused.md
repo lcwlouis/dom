@@ -1,0 +1,1 @@
+- **A refused thinking level is only tried once.** When a provider turns down the reasoning effort Dom picked for a model, Dom now remembers that and sends later replies on that model without it, instead of being refused and retrying every time, which doubled the wait and the cost. Other models and other levels are still tried. The memory lasts until Dom restarts.
