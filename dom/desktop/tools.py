@@ -430,6 +430,19 @@ def history_carries_outside_content(window: Iterable[Any]) -> bool:
     return any(message.role == "event" and carries_outside_content(message.text) for message in window)
 
 
+# Media whose words come from wherever it was made: a photo's or a scan's text, a document's pages.
+OUTSIDE_MEDIA = frozenset({"photo", "document"})
+
+
+def unread_carries_outside_content(unread: Iterable[Any], owner_id: int | None) -> bool:
+    """Whether a message of the owner's that this turn answers carries words that are not his: a forward, an inline
+    bot's text or a reply quoting another chat (not `authored`), or a photo or document. Someone else's message is
+    not his anyway, and no allowance acts on it. Takes dom.store.UnreadText items."""
+    return owner_id is not None and any(
+        item.sender_id == owner_id and (not item.authored or item.media_kind in OUTSIDE_MEDIA) for item in unread
+    )
+
+
 def untrusted(value: Any, *, limit: int = RESULT_LIMIT) -> str:
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
     opening, closing = f"{UNTRUSTED_OPEN}\n", f"\n{UNTRUSTED_CLOSE}"

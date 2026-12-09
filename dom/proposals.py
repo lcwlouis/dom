@@ -29,7 +29,7 @@ from dom.memory_edit import (
     prepare_proposal as prepare_memory_edit,
 )
 from dom.plugins import secrets as plugin_secrets
-from dom.plugins.manifest import MAX_BYTES, MAX_FILES, NETWORK_NOTICE, Plugin, validate_plugin
+from dom.plugins.manifest import MAX_BYTES, MAX_FILES, NETWORK_NOTICE, SECRET_NETWORK_NOTICE, Plugin, validate_plugin
 from dom.plugins.registry import LIVE_TRIES, update_note
 from dom.plugins.trial import STORAGE_NOTICE, test_run_summary
 from dom import notes
@@ -248,17 +248,26 @@ def review_button(app: App, body: dict) -> InlineKeyboardButton | None:
 
 
 def secret_lines(body: dict) -> list[str]:
-    """A plugin card's line for each saved secret it uses (stage 5 safety spec §4.4); "not set" until it is saved."""
-    unset = set(body.get("unset") or ())
-    return [f"Uses your saved secret: {name}" + (" · not set" if name in unset else "") for name in body.get("secrets") or ()]
+    """A plugin card's line for each saved secret it uses (stage 5 safety spec §4.4): "not set" until it is saved, and
+    "too short" while it is under 8 characters, since it is never handed over. A network plugin's card also says where
+    the value can go."""
+    unset, short = set(body.get("unset") or ()), set(body.get("short") or ())
+    names = body.get("secrets") or ()
+    lines = [
+        f"Uses your saved secret: {name}"
+        + (" · not set" if name in unset else f" · {plugin_secrets.SHORT_LINE}" if name in short else "")
+        for name in names
+    ]
+    return [*lines, SECRET_NETWORK_NOTICE] if names and body.get("network") else lines
 
 
 def secret_buttons(body: dict, public_id: str) -> list[InlineKeyboardButton]:
-    """One Save button per secret the plugin uses that is not saved yet: it sends the secure entry card for that name."""
-    unset = set(body.get("unset") or ())
+    """One Save button per secret the plugin uses that is not saved yet, or too short to hand over: it sends the secure
+    entry card for that name, which replaces a saved one."""
+    fix = set(body.get("unset") or ()) | set(body.get("short") or ())
     return [
         InlineKeyboardButton(text=f"Save {name}", callback_data=f"prop:secret:{public_id}:{index}")
-        for index, name in enumerate(body.get("secrets") or ()) if name in unset
+        for index, name in enumerate(body.get("secrets") or ()) if name in fix
     ]
 
 
@@ -959,7 +968,6 @@ class Proposals:
         if not any(row["kind"] == "plugin" for row in rows):
             return rows
         plugins = {plugin["name"]: plugin for plugin in await self.app.store.list_plugins()}
-        saved = await plugin_secrets.saved(self.app)
         current = []
         for row in rows:
             body = json.loads(row["body_json"]) if row["kind"] == "plugin" else None
@@ -967,7 +975,9 @@ class Proposals:
                 body["test_run"] = json.loads(plugin["test_run_json"] or "null")
                 if body.get("network"):  # and its live check, which the review page runs
                     body["live"] = await self.app.plugins.live(body["name"], body["hash"])
-                body["unset"] = [name for name in body.get("secrets") or () if name not in saved]
+                states = await plugin_secrets.states(self.app, body.get("secrets") or ())
+                body["unset"] = [name for name, state in states.items() if state == "unset"]
+                body["short"] = [name for name, state in states.items() if state == "short"]
                 row = {**row, "body_json": json.dumps(body)}
             current.append(row)
         return current

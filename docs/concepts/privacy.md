@@ -32,7 +32,7 @@ screenshot that verbatim redaction cannot match, or steal the resulting session 
 A plugin you approved can read one of your saved secrets by name, when its `plugin.toml` declares it and you approved
 that exact version ([Saved secrets](../plugins/reference.md#saved-secrets)). Dom's own code reads the value and puts it
 in the plugin's request line only. It is never in a model request, a tool argument or the tool list, and Dom replaces
-it, raw and in its JSON-escaped, URL-encoded and base64 forms, with `[redacted]` in the plugin's result, its errors,
+it, raw and in its JSON-escaped, URL-encoded, HTML-escaped and base64 forms, with `[redacted]` in the plugin's result, its errors,
 its storage and Dom's log lines, so it reaches no turn log, debug trace or usage row either. Trials and checks get a
 fake value. Residual risk: the approved code holds the value while it runs, and could send it out in a form Dom does
 not recognise.
@@ -733,7 +733,9 @@ not followed, and he tells you it asked.
 
 That is an instruction to a model, so code also limits what a reply can do once it has read such content, with a tool
 or from an event anywhere in the chat window that reply reads (a desktop task report, the result of an approved action,
-a booking or guest desktop note that quotes someone else):
+a booking or guest desktop note that quotes someone else), or in a message of yours the reply answers that you did not
+write yourself: one you forwarded, sent through an inline bot or that quotes a message from another chat, and a photo or
+document you sent, whose words came from somewhere else:
 
 - A message to another chat waits for your Approve on a card, with no undo window, and Dom's reply says it is waiting
   on you. The one exception is a send you asked for, below.
@@ -741,6 +743,8 @@ a booking or guest desktop note that quotes someone else):
   booking that would email a friend an invite ask too, and a reply that read outside content never uses an invite
   allowance.)
 - A desktop task does not start: its exact brief and container wait for your Approve on a card.
+- A plugin that uses one of your saved secrets does not run, even after its own earlier result in the same reply: ask
+  again in a new message ([Saved secrets](../plugins/reference.md#saved-secrets)).
 
 The mark lasts for that reply, including when a newer message restarts it or you retry it on another model. Such an
 event marks every later reply too, for as long as it stays in the chat window, even after Dom has answered it; it stops

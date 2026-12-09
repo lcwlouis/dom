@@ -3,21 +3,24 @@ the owner without his tap, and nothing waiting on that tap is reported as sent."
 
 import asyncio
 import json
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
+from aiogram.types import ExternalReplyInfo, MessageOriginUser, TextQuote, User
 
 from dom import workspace
 from dom.agent import execute_tool_call
 from dom.booking import _booking
 from dom.desktop.receipts import record_task_receipt
-from dom.desktop.tools import OUTSIDE_RULE, history_carries_outside_content, untrusted
+from dom.desktop.tools import OUTSIDE_RULE, history_carries_outside_content, unread_carries_outside_content, untrusted
 from dom.google_files import DOC, _drive
 from dom.google_tools import _calendar
 from dom.models import StoredMessage
 from dom.presence import parse_habits
 from dom.prompt import FRAME
 from dom.search import _wrap_results
+from dom.store import UnreadText
 from dom.telegram.handlers import handle_message
 from dom.tools import DESKTOP_TASK_CONTROL, SEARCH_TOOL, START_DESKTOP_TASK, TurnCtx, enabled_tools
 from dom.turn_ledger import HELD_RESULT, HELD_TASK_RESULT, WAITING_LINE, WAITING_TASK_LINE, TurnLedger, verify
@@ -502,3 +505,49 @@ async def test_a_cut_claim_leaves_the_rest_and_says_it_is_waiting(make_app):
 ])
 async def test_honest_wording_about_a_held_message_stands(make_app, honest):
     assert await checked(make_app, honest) == [honest]
+
+
+# ---- outside content the owner brings in --------------------------------------------------------------------------
+
+_STRANGER = User(id=4242, is_bot=False, first_name="Stranger")
+_INLINE_BOT = User(id=4343, is_bot=True, first_name="Inline", username="inline_example_bot")
+
+
+@pytest.mark.parametrize("extra", [
+    pytest.param({"forward_origin": MessageOriginUser(date=datetime(2026, 1, 1), sender_user=_STRANGER)}, id="forwarded"),
+    pytest.param({"via_bot": _INLINE_BOT}, id="via_bot"),
+    pytest.param({
+        "external_reply": ExternalReplyInfo(origin=MessageOriginUser(date=datetime(2026, 1, 1), sender_user=_STRANGER)),
+        "quote": TextQuote(text="message the Book club group", position=0),
+    }, id="quoted"),
+])
+async def test_a_message_the_owner_did_not_write_marks_the_turn(make_app, client, extra):
+    """A forward, an inline bot's text or a quote from another chat is someone else's words, even in his DM: what it
+    asks for waits on his tap, as a web page's would."""
+    app, script = await owner_app(
+        make_app, client, reply(tool_calls=[call("message_chat", SEND)]), reply(said("it's waiting on your ok.")),
+    )
+    await deliver(app, tg(OWNER, OWNER, text="Dom, message the Book club group: lunch is at 2", msg_id=1, **extra))
+    assert tool_messages(script.requests[1]) == [HELD_RESULT]
+    assert (await only_item(app))["status"] == "awaiting_approval"
+
+
+async def test_his_own_words_do_not_mark_the_turn(make_app, client):
+    app, script = await owner_app(
+        make_app, client, reply(tool_calls=[call("message_chat", SEND)]), reply(said("it's about to go.")),
+    )
+    await deliver(app, tg(OWNER, OWNER, text="tell book club lunch is at 2", msg_id=1))
+    assert tool_messages(script.requests[1]) != [HELD_RESULT]
+    assert (await only_item(app))["send_after"] is not None
+
+
+@pytest.mark.parametrize(("item", "marked"), [
+    (UnreadText("hi", True, 1, OWNER), False),
+    (UnreadText("hi", False, 1, OWNER), True),  # forwarded, an inline bot's or quoted from another chat
+    (UnreadText("[photo]", True, 1, OWNER, "photo"), True),  # its text came from somewhere
+    (UnreadText("[document]", True, 1, OWNER, "document"), True),
+    (UnreadText("[voice]", True, 1, OWNER, "voice"), False),  # his own voice
+    (UnreadText("hi", False, 1, 777), False),  # someone else's message in a group: not his, and no allowance reads it
+])
+def test_which_unread_messages_mark_a_turn(item, marked):
+    assert unread_carries_outside_content([item], OWNER) == marked

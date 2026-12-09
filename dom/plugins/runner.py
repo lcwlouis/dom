@@ -44,6 +44,10 @@ NO_PLUGIN_NETWORK = ("network plugins need Docker here, to run each call in a co
                      "never get this host's own network")
 FAILURE_RETRY_SECONDS = 300  # a failed self-test is retried after this long; success is kept
 _PROBES: dict[tuple, tuple[bool, str, float]] = {}  # ok, failure reason, when checked
+# A failed plugin's stderr: this much is read, so every form of the longest saved secret (4096 characters; its
+# \uXXXX form is six times that) is whole when it is scrubbed, and this much of it is logged.
+STDERR_READ = 32 * 1024
+STDERR_LOGGED = 500
 # While a call that holds saved secrets runs: what removes them from text, for the operator's log lines too.
 _SCRUB: ContextVar[Callable[[str], str] | None] = ContextVar("dom_plugin_scrub", default=None)
 _PROBE_MAIN = """\
@@ -102,6 +106,12 @@ def for_log(text: str) -> str:
     """`text` without the saved secrets of the call running now, if it holds any."""
     scrub = _SCRUB.get()
     return scrub(text) if scrub is not None else text
+
+
+def stderr_detail(raw: bytes) -> str:
+    """The start of a failed plugin's stderr for the operator's log: scrubbed of this call's saved secrets first, then
+    cut to STDERR_LOGGED characters, so a value that straddles the cut leaves no prefix behind."""
+    return for_log(raw.decode("utf-8", "replace").strip())[:STDERR_LOGGED].strip()
 
 
 def _scrubbed(value: object, scrub: Callable[[str], str]) -> object:
@@ -579,7 +589,7 @@ class PluginRunner:
                 )
             except PluginError as error:
                 errors.seek(0)
-                detail = errors.read(500).decode("utf-8", "replace").strip()
+                detail = stderr_detail(errors.read(STDERR_READ))
                 if detail:  # logged for the operator only; the model sees the plain error
-                    log.warning("plugin %s failed: %s (%s)", snapshot.manifest.name, for_log(str(error)), for_log(detail))
+                    log.warning("plugin %s failed: %s (%s)", snapshot.manifest.name, for_log(str(error)), detail)
                 raise

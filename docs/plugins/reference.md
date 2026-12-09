@@ -77,20 +77,29 @@ plugin names up to four of your saved secrets in `plugin.toml`, such as `secrets
 one with `secret("bus-api-key")` from `_dom`. It gets the value, or `None` when the secret is not declared, not
 saved, shorter than 8 characters, or no longer allowed. Save a secret with the secure entry card: Dom's
 `request_secret`, or the **Save** button on the plugin's card or review page, which saves it under exactly the name the
-plugin uses.
+plugin uses. Spaces and line breaks at the ends of a pasted value are dropped when it is saved, and when it is handed
+over.
 
 - **Approval.** The card and the review page each have a line "Uses your saved secret: bus-api-key", with "not set"
-  until it is saved. Approving that exact version makes one allowance per secret, for that plugin. Adding a secret,
+  until it is saved, or "too short (needs 8+ characters)" when the saved value is never handed over; **Save** replaces
+  it. A network plugin's card also says it can send your saved secret anywhere on the internet. Approving that exact version makes one allowance per secret, for that plugin. Adding a secret,
   or removing one, is a change to what the plugin declares, so it is a new version that needs your review again, and
   approving a version that no longer declares a secret removes its allowance.
 - **Taking it back.** Settings → Access lists each allowance. **Remove** stops the next call from getting the value.
   Deleting the secret or the plugin removes its allowances.
 - **At call time.** Dom's own code reads the value and adds it to the request line the plugin receives. It is never
-  a tool argument and never in the tool list, so no model sees it. A reply that read outside content (web pages, mail,
-  files, another plugin's result) can't run a plugin that uses a saved secret: Dom tells you to ask again.
+  a tool argument and never in the tool list, so no model sees it, and only a tool call in your own DM, on your own
+  turn, gets it.
+- **Outside content stops it.** A reply that read outside content can't run a plugin that uses a saved secret: Dom
+  tells you to ask again. Outside content is anything you did not write yourself: web pages, mail, files, any plugin's
+  result, *including this plugin's own earlier result in the same reply*, and a message you forwarded, sent through an
+  inline bot or that quotes another chat, or a photo or document you sent. So a plugin that uses a saved secret should
+  do its whole job in one call and return everything the reply needs, rather than offer a lookup tool and a second
+  tool that acts on what the first returned.
 - **On the way back.** Dom replaces the value in the plugin's result, its error, anything it saves to storage and
-  Dom's own log lines with `[redacted]`, raw and in its JSON-escaped, URL-encoded and base64 forms, the same forms
-  the debug tracer removes.
+  Dom's own log lines with `[redacted]`, raw and in its JSON-escaped, URL-encoded (either hex case), HTML-escaped and
+  base64 forms, the same forms the debug tracer removes. A failed plugin's error output is scrubbed before it is cut
+  to the 500 characters the log keeps.
 - **Trials and checks.** A trial, a live check, a build's checks and its page check get the fixed fake value
   `not-a-real-secret-dom-trial`, never yours. `domtest` in a plugin project's tests hands it out too.
 - **Who may declare one.** A plugin that uses a saved secret offers its tools, commands and page in your DM only.

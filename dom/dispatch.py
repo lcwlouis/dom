@@ -40,7 +40,7 @@ from dom.desktop.receipts import (
     SHORT_OF_DONE, STATUS_LABELS, describe_task, extension_note, record_task_receipt, report_footer, shown_status,
 )
 from dom.desktop.sandbox import DEFAULT
-from dom.desktop.tools import OUTSIDE_RULE, history_carries_outside_content, untrusted
+from dom.desktop.tools import OUTSIDE_RULE, history_carries_outside_content, unread_carries_outside_content, untrusted
 from dom.escalation import MODEL_FAILURES, Escalation, EscalationTurn, RetryTask
 from dom.gifs import GIF_NOTE
 from dom.capabilities import live as live_capabilities, sheet as capability_sheet
@@ -3018,7 +3018,8 @@ class Dispatcher:
             unread = await app.store.unread_human_turn(chat_id, newest.msg_id, newest.thread_id)
             answers_unread = bool(unread)
             if not unread:
-                unread = [UnreadText(newest.text or "", newest.authored, newest.msg_id)]
+                kind = json.loads(newest.media_json).get("kind") if newest.media_json else None
+                unread = [UnreadText(newest.text or "", newest.authored, newest.msg_id, newest.sender_user_id, kind)]
             answered = "\n".join(item.text for item in unread)
         nudge = ""  # the good-moment nudge, when this turn is one (v0.9.5)
         local_ready = app.studio is not None and app.studio.ready
@@ -3166,7 +3167,7 @@ class Dispatcher:
             taint=attempt.repair_state.taint if attempt is not None else Taint(),
             unwatched_videos=await app.video_links.unwatched(chat_id, [item.text for item in unread], window),
         )
-        if history_carries_outside_content(window):
+        if history_carries_outside_content(window) or unread_carries_outside_content(unread, app.owner_id):
             ctx.mark_untrusted()
         usage_mark = await app.store.last_usage_id()
         route = self._chat_route_id()

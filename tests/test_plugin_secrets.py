@@ -8,12 +8,16 @@ plugin storage."""
 
 from __future__ import annotations
 
+import html
+import io
 import json
+import re
 import logging
 import subprocess
 import sys
 import tempfile
 import tomllib
+import urllib.parse
 from datetime import timedelta
 from pathlib import Path
 
@@ -23,9 +27,9 @@ from dom import allowances
 from dom.plugins import built, registry as plugin_registry
 from dom.plugins.manifest import Manifest
 from dom.plugins.runner import PluginError, PluginRunner, exchange
-from dom.plugins.secrets import TRIAL_SECRET
+from dom.plugins.secrets import OWNER_ONLY, TRIAL_SECRET
 from dom.presence import read_habits
-from dom.tracer import secret_forms
+from dom.tracer import secret_forms, value_redactor
 from test_owner_events import press
 from test_plugin_tools import JSON, _ref, decide, review_code
 from tghelpers import OWNER
@@ -294,7 +298,7 @@ async def test_the_review_page_names_the_secret_and_whether_it_is_set(make_app, 
     row = await draft(app)
     async with browser(app) as client:
         review = (await client.get(f"/api/system/plugins/{row['name']}/{row['hash']}")).json()
-        assert review["secrets"] == [{"name": NAME, "set": False}]
+        assert review["secrets"] == [{"name": NAME, "set": False, "short": False}]
         sent = await client.post("/api/system/plugins/secret", json=_ref(row) | {"secret": NAME}, headers=JSON)
         assert sent.status_code == 200
         assert [(item["label"], item["target_key"]) for item in await app.secret_requests.pending_list()] == [(NAME, NAME)]
@@ -302,7 +306,7 @@ async def test_the_review_page_names_the_secret_and_whether_it_is_set(make_app, 
         assert undeclared.status_code == 409
         await save(app)
         review = (await client.get(f"/api/system/plugins/{row['name']}/{row['hash']}")).json()
-        assert review["secrets"] == [{"name": NAME, "set": True}]
+        assert review["secrets"] == [{"name": NAME, "set": True, "short": False}]
 
 
 async def test_deleting_the_plugin_takes_its_allowances(make_app, browser, local):
@@ -347,3 +351,118 @@ def test_the_full_card_lists_each_secret_and_its_save_button():
     text = proposals.summary({"kind": "plugin", "title": "Plugin: bus", "body_json": json.dumps(body)})
     assert f"Uses your saved secret: {NAME}\n" in text and "Uses your saved secret: other-key · not set" in text
     assert [(b.text, b.callback_data) for b in proposals.secret_buttons(body, "P7")] == [("Save other-key", "prop:secret:P7:1")]
+
+
+# ---- review fixes ----------------------------------------------------------------------------------------------------
+
+
+async def test_a_value_saved_with_spaces_around_it_is_saved_without_them(make_app):
+    """A pasted key often carries a space or a line break at its ends: Dom keeps the key, so a plugin that strips it
+    holds exactly what Dom scrubs."""
+    app = make_app()
+    request = await app.secret_requests.create(label=NAME, reason="bus times", target="secret", key=NAME)
+    await app.secret_requests.submit(request_id=request["request_id"], value=f"  {CANARY}\n")
+    assert (await app.secrets.get("owner_secret", NAME))["value"] == CANARY
+    blank = await app.secret_requests.create(label="blank", reason="bus times", target="secret", key="blank")
+    with pytest.raises(ValueError):
+        await app.secret_requests.submit(request_id=blank["request_id"], value="   ")
+
+
+async def test_a_value_saved_before_with_spaces_is_handed_over_and_scrubbed_without_them(make_app, browser, local):
+    app = make_app()
+    await save(app, value=f"  {CANARY}  ")
+    stripping = MAIN.replace('value = secret("bus-api-key")', 'value = (secret("bus-api-key") or "").strip() or None')
+    await approve(app, browser, await draft(app, main=stripping))
+    text = await call_echo(app)
+    assert "[redacted]" in text and "CANARY" not in text
+
+
+def test_the_redactor_matches_the_value_without_the_spaces_around_it():
+    redact = value_redactor([f"  {CANARY}\n"])
+    assert redact(f"upstream said: bad key {CANARY}.") == "upstream said: bad key [redacted]."
+
+
+def test_the_redactor_matches_lowercase_percent_escapes_and_html_escapes():
+    value = "CANARY/S5&<value>=7391"
+    redact = value_redactor([value])
+    quoted = urllib.parse.quote(value, safe="")
+    for form in (
+        re.sub(r"%[0-9A-F]{2}", lambda match: match.group().lower(), quoted),  # %2f, as some clients write it
+        html.escape(value), html.escape(value, quote=False),
+    ):
+        assert form != value
+        assert redact(f"x {form} y") == "x [redacted] y", form
+
+
+def test_stderr_is_scrubbed_before_it_is_cut(monkeypatch):
+    """A value that straddles where the log line is cut leaves no prefix of it behind."""
+    from dom.plugins import container_runner, runner
+
+    raw = b"x" * 490 + CANARY.encode() + b" more"
+    token = runner._SCRUB.set(value_redactor([CANARY]))
+    try:
+        detail = runner.stderr_detail(raw)
+    finally:
+        runner._SCRUB.reset(token)
+    assert "CANARY" not in detail and len(detail) <= runner.STDERR_LOGGED
+    kept = bytearray()
+    container_runner._drain(io.BytesIO(raw), kept)
+    assert bytes(kept) == raw  # the container keeps enough to scrub, and the cut comes after
+
+
+async def test_approving_grants_in_the_same_transaction(make_app, browser, local, monkeypatch):
+    """A crash while granting leaves the version pending, never approved with no allowance."""
+    app = make_app()
+    row = await draft(app)
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("crash")
+
+    monkeypatch.setattr(allowances, "grant_plugin", crash)
+    async with browser(app) as client:
+        await review_code(client, row)
+        with pytest.raises(RuntimeError):
+            await decide(client, row)
+    row, = await app.store.list_plugins()
+    assert row["status"] == "pending"
+
+
+async def test_a_secret_goes_to_the_owners_own_dm_only(make_app, browser, local, monkeypatch):
+    from dom.plugins.tools import run_tool
+    from dom.tools import TurnCtx
+
+    app = make_app()
+    await save(app)
+    await approve(app, browser, await draft(app))
+    plugin = next(plugin for plugin in await app.plugins.approved() if plugin.manifest.name == "bus")
+    monkeypatch.setattr(app.plugin_runner, "run", lambda *a, **k: pytest.fail("ran outside the owner's DM"))
+    someone_else = TurnCtx("owner_dm", OWNER, 777, app.home, app.store, OWNER, app=app)
+    assert await run_tool(app, plugin, plugin.manifest.tools[0], {}, someone_else) == ("dom", OWNER_ONLY)
+    friend = TurnCtx("friend_dm", 777, 777, app.home, app.store, OWNER, app=app)  # refused by its scopes already
+    assert (await run_tool(app, plugin, plugin.manifest.tools[0], {}, friend))[0] == "dom"
+
+
+async def test_a_short_secret_says_so_on_the_card_and_the_review_page(make_app, browser, local):
+    app = make_app()
+    await save(app, value="short1")
+    row = await draft(app)
+    sent = " ".join(str(call) for call in app.bot.of("send", OWNER))
+    assert f"Uses your saved secret: {NAME} · too short (needs 8+ characters)" in sent
+    async with browser(app) as client:
+        review = (await client.get(f"/api/system/plugins/{row['name']}/{row['hash']}")).json()
+        assert review["secrets"] == [{"name": NAME, "set": True, "short": True}]
+        sent = await client.post("/api/system/plugins/secret", json=_ref(row) | {"secret": NAME}, headers=JSON)
+        assert sent.status_code == 200  # saving it again replaces it
+
+
+def test_a_network_plugin_with_a_secret_says_it_can_send_it_anywhere():
+    from dom import proposals
+    from dom.plugins.manifest import SECRET_NETWORK_NOTICE
+
+    body = {"name": "bus", "description": "Bus times", "hash": "a" * 64, "network": True, "storage": False,
+            "test_run": None, "tools": [], "commands": [], "panels": [], "files": {"main.py": 10},
+            "secrets": [NAME], "unset": []}
+    text = proposals.summary({"kind": "plugin", "title": "Plugin: bus", "body_json": json.dumps(body)})
+    assert SECRET_NETWORK_NOTICE in text and "internet" in SECRET_NETWORK_NOTICE
+    assert SECRET_NETWORK_NOTICE not in proposals.summary(
+        {"kind": "plugin", "title": "Plugin: bus", "body_json": json.dumps({**body, "network": False})})

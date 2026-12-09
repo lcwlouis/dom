@@ -29,6 +29,7 @@ _PAGE_FILE = re.compile(r"page/[a-z0-9][a-z0-9_-]{0,31}\.(?:html|css|js|svg)")
 MAX_PARAMETERS = 4 * 1024
 SCOPES = ("owner_dm", "friend_dm", "group")
 NETWORK_NOTICE = "This plugin can reach the internet"
+SECRET_NETWORK_NOTICE = "It can send your saved secret anywhere on the internet"  # a network plugin that declares one
 # The plugin format in words, for whoever writes one (the build engine; the drafting model).
 PLUGIN_FORMAT = (
     "plugin.toml starts with name, description and version. Optional network, storage, secrets, timeout_seconds and "

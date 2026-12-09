@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Collection, Iterable, Iterator, NamedTuple, TypeVar
 from xml.sax.saxutils import escape, quoteattr
 
+from dom import allowances
 from dom.active_context import control
 from dom.deletion import hash_matches, stamp_matches
 from dom.projects import OWN_CONTAINER
@@ -727,11 +728,14 @@ def style_lines(
 
 
 class UnreadText(NamedTuple):
-    """One unread human message in a turn's burst: its text, whether it is the sender's own words, and its msg_id."""
+    """One unread human message in a turn's burst: its text, whether it is the sender's own words, its msg_id, who sent
+    it and the kind of media it carries, if any."""
 
     text: str
     authored: bool
     msg_id: int | None = None
+    sender_id: int | None = None
+    media_kind: str | None = None
 
 
 ACTIVE_BUILD = "('queued', 'running', 'waiting_owner')"  # a build in these holds its project
@@ -2368,14 +2372,15 @@ class Store:
         hide = "" if self._is_owner_chat(chat_id) else f" AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
         t_sql, t_args = self._thread_filter(thread_id, True)
         rows = self._conn.execute(
-            f"SELECT m.text, m.sender_user_id, m.created_at, m.authored, m.msg_id FROM messages m WHERE m.chat_id = ? AND m.is_deleted = 0 "
+            f"SELECT m.text, m.sender_user_id, m.created_at, m.authored, m.msg_id, json_extract(m.media_json, '$.kind') "
+            f"FROM messages m WHERE m.chat_id = ? AND m.is_deleted = 0 "
             f"AND m.is_command = 0 AND m.role = 'user' AND m.is_bot = 0 AND m.msg_id <= ? AND {_UNREAD_SQL}{hide}{t_sql} "
             f"ORDER BY m.msg_id DESC LIMIT ?",
             (chat_id, through_msg_id, *t_args, ANSWERED_MOST),
         ).fetchall()
         run: list[UnreadText] = []
         sender, later = None, None
-        for text, who, at, authored, msg_id in rows:
+        for text, who, at, authored, msg_id, media_kind in rows:
             try:
                 when = datetime.fromisoformat(at)
             except (TypeError, ValueError):
@@ -2386,7 +2391,7 @@ class Store:
                 break
             sender, later = who, when
             if text:
-                run.append(UnreadText(text, bool(authored), msg_id))
+                run.append(UnreadText(text, bool(authored), msg_id, who, media_kind))
         run.reverse()
         return run
 
@@ -3591,7 +3596,10 @@ class Store:
 
     async def decide_plugin(
         self, name: str, digest: str, decision: str, snapshot: dict[str, str] | None = None,
+        secrets: tuple[str, ...] = (),
     ) -> bool:
+        """Approving also makes the allowance for each saved secret `secrets` names, and drops the rest, in the same
+        transaction: a plugin is never approved without the allowances its card named."""
         def decide() -> bool:
             status = "approved" if decision == "approve" else "disabled"
             with self._tx() as conn:
@@ -3606,6 +3614,8 @@ class Store:
                     self._stop_plugin_shares(conn, name)
                 if snapshot is not None:
                     self._write_kv(conn, {f"plugin-files:{name}": json.dumps(snapshot)})
+                if decision == "approve":
+                    allowances.grant_plugin(conn, name, secrets)
                 conn.execute(
                     "UPDATE proposals SET status = ?, decided_at = ? WHERE kind = 'plugin' AND status = 'pending' "
                     "AND json_extract(body_json, '$.name') = ? AND json_extract(body_json, '$.hash') = ?",

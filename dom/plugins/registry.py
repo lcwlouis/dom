@@ -460,11 +460,11 @@ class PluginRegistry:
                 snapshot = {path: content.decode("utf-8") for path, content in found[name].files.items()}
             if decision == "reject" and (restored := await self._restore(name, digest)) is not None:
                 return restored
-            if not await self.store.decide_plugin(name, digest, decision, snapshot):
+            # The card named each secret it uses: approving this version allows exactly those, in the same transaction.
+            secrets = found[name].manifest.secrets if decision == "approve" else ()
+            if not await self.store.decide_plugin(name, digest, decision, snapshot, secrets):
                 return "already handled"
             await self.store.kv_delete(update_key(name))  # whatever was decided, that update is over
-            if decision == "approve":  # the card named each secret it uses: approving this version allows exactly those
-                await self.store.pac_tx(allowances.grant_plugin, name, found[name].manifest.secrets)
             label = {"approve": "Approved", "reject": "Rejected", "disable": "Disabled"}[decision]
             await self.store.record_owner_event(f"{label} plugin {name} ({digest[:12]})")
             return label

@@ -93,12 +93,15 @@
       <Notices network={item.network} storage={item.storage} notices={item.notices} storageOff />
       {#each item.secrets as secret (secret.name)}
         <p class="flex flex-wrap items-center gap-2 text-sm text-amber">
-          <KeyRound class="size-4 shrink-0" aria-hidden="true" /><span class="break-words">Uses your saved secret: <span class="font-mono">{secret.name}</span>{secret.set ? "" : " · not set"}</span>
-          {#if !secret.set}
+          <KeyRound class="size-4 shrink-0" aria-hidden="true" /><span class="break-words">Uses your saved secret: <span class="font-mono">{secret.name}</span>{!secret.set ? " · not set" : secret.short ? " · too short (needs 8+ characters)" : ""}</span>
+          {#if !secret.set || secret.short}
             <Button size="sm" variant="outline" disabled={busy} onclick={() => act("/api/system/plugins/secret", { ...same, secret: secret.name }, false)}>Save it securely</Button>
           {/if}
         </p>
       {/each}
+      {#if item.secret_network}
+        <p class="flex items-start gap-2 text-sm text-amber"><TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />{item.secret_network}</p>
+      {/if}
       {#if item.update_note}
         <p class="text-sm">{item.update_note}</p>
       {/if}

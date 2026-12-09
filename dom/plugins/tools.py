@@ -216,6 +216,8 @@ async def run_tool(app: App, plugin: Plugin, tool: ToolManifest, args: dict, ctx
         return "dom", "plugin arguments must be JSON"
     if len(encoded.encode("utf-8")) > MAX_ARGUMENT_BYTES:
         return "dom", "plugin arguments are limited to 4 KB"
+    if plugin.manifest.secrets and not ctx.is_owner_dm():  # the manifest allows owner_dm only; this holds regardless
+        return "dom", plugin_secrets.OWNER_ONLY
     if plugin.manifest.secrets and ctx.tainted:  # an allowance is never used by a reply outside content may steer
         return "dom", plugin_secrets.TAINTED
     try:

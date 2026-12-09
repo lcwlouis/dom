@@ -269,8 +269,8 @@ The firewall commands use `iptables -w`.
 
 ## Asking after outside content
 
-In a reply that has read outside content (web, mail, files, other people's messages, or a task report still in the chat
-window Dom reads), `start_desktop_task` does not start the task. Its exact brief and container wait on an
+In a reply that has read outside content (web, mail, files, other people's messages, a message you forwarded or a photo
+or document you sent, or a task report still in the chat window Dom reads), `start_desktop_task` does not start the task. Its exact brief and container wait on an
 Approve/Reject card, like a message to another chat (see
 [Outside content](../concepts/privacy.md#outside-content)). Approving while the desktop is busy leaves the card pending.
 

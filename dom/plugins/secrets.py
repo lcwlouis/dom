@@ -25,6 +25,8 @@ log = logging.getLogger(__name__)
 # What a plugin's checks get for each secret it declares: plainly not a key, and long enough to be scrubbed like one.
 # dom/plugins/domtest.py repeats it for a plugin project's own tests, which cannot import Dom.
 TRIAL_SECRET = "not-a-real-secret-dom-trial"
+SHORT_LINE = f"too short (needs {MIN_SECRET_CHARS}+ characters)"
+OWNER_ONLY = "this plugin uses a saved secret, so it runs only in the owner's own DM"
 TAINTED = ("this plugin uses a saved secret, and this reply read outside content, so it can't run now. Ask the owner "
            "to ask again")
 
@@ -56,12 +58,37 @@ async def granted(app: App, plugin: Plugin) -> dict[str, str] | None:
             log.warning("could not unlock saved secret %r for plugin %s: %s", name, plugin.manifest.name,
                         type(error).__name__)
             continue
-        value = payload.get("value") if isinstance(payload, dict) else None
-        if not isinstance(value, str) or len(value) < MIN_SECRET_CHARS:
+        value = _value(payload)
+        if value is None or len(value) < MIN_SECRET_CHARS:
             log.info("saved secret %r is not handed to plugin %s: shorter than %d characters", name,
                      plugin.manifest.name, MIN_SECRET_CHARS)
             continue
         found[name] = value
+    return found
+
+
+def _value(payload: object) -> str | None:
+    """A saved secret's value without spaces at its ends (one saved before Dom stripped them has them), or None."""
+    value = payload.get("value") if isinstance(payload, dict) else None
+    return value.strip() if isinstance(value, str) else None
+
+
+async def states(app: App, names: tuple[str, ...] | list[str]) -> dict[str, str]:
+    """For a plugin's card and review page: each name as "set", "unset" or "short" (saved, but under MIN_SECRET_CHARS
+    characters, so never handed over). Reads values to measure them, and never logs one."""
+    from dom.secrets import SecretStoreError
+
+    saved_names = await saved(app) if names else set()
+    found: dict[str, str] = {}
+    for name in names:
+        if name not in saved_names:
+            found[name] = "unset"
+            continue
+        try:
+            value = _value(await app.secrets.get("owner_secret", name))
+        except (SecretStoreError, ValueError):
+            value = None  # it can't be read now: a call logs why, so the card does not call it short
+        found[name] = "short" if value is not None and len(value) < MIN_SECRET_CHARS else "set"
     return found
 
 

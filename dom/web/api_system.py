@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from dom import context_view, projects
 from dom.plugins import pages, secrets as plugin_secrets, surfaces, uploads
-from dom.plugins.manifest import NETWORK_NOTICE, validate_name
+from dom.plugins.manifest import NETWORK_NOTICE, SECRET_NETWORK_NOTICE, validate_name
 from dom.plugins.registry import LIVE_TRIES, update_note
 from dom.plugins.trial import STORAGE_NOTICE, test_run_detail
 from dom.telegram import owner
@@ -124,10 +124,11 @@ async def _review(app, name: str, digest: str) -> dict:
     if review is None:
         raise HTTPException(404, "This version of the plugin is no longer on disk.")
     manifest = review["plugin"].manifest
-    saved = await plugin_secrets.saved(app)
+    states = await plugin_secrets.states(app, manifest.secrets)
     return {
         "name": manifest.name, "description": manifest.description, "status": review["status"],
-        "secrets": [{"name": name, "set": name in saved} for name in manifest.secrets],
+        "secrets": [{"name": name, "set": state != "unset", "short": state == "short"} for name, state in states.items()],
+        "secret_network": SECRET_NETWORK_NOTICE if manifest.network and manifest.secrets else None,
         "hash": review["plugin"].hash, "network": manifest.network, "storage": manifest.storage,
         "surfaces_changed": review["surfaces_changed"], "reviewed": review["reviewed"],
         "test_run": _trial(review["test_run"]),
@@ -232,7 +233,7 @@ async def plugin_secret(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, PluginSecret)
     review = await _review(app, update.name, update.digest)
-    if not any(item["name"] == update.secret and not item["set"] for item in review["secrets"]):
+    if not any(item["name"] == update.secret and (not item["set"] or item["short"]) for item in review["secrets"]):
         raise HTTPException(409, "This plugin version does not use that secret, or it is saved already.")
     try:
         created = await plugin_secrets.ask_for(app, update.name, update.secret)
