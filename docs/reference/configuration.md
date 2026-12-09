@@ -187,6 +187,24 @@ A build is a desktop task on one project in `<home>/projects/`, which a local ow
 | `desktop.builds.serve_seconds` | `30` | Seconds the project's run command has to answer on its port, for the build's serve tool and for the run check after it. |
 | `desktop.builds.project_mb` | `200` | Megabytes one project may hold, dependency folders (node_modules, .venv) included. Measured after every step of a build; a build that passes it stops. |
 | `desktop.builds.total_mb` | `2000` | Megabytes all projects may hold together, dependency folders included. A build that passes it stops. Backups keep at most 2,000 MB of projects, newest files first, and never their dependency folders. |
+| `desktop.builds.subscription` | A table, below | Engine B: builds typed by a subscription coding agent in a Docker sandbox, as a [desktop.builds.subscription] table. |
+
+#### Engine B: subscription builds
+
+A build typed by Claude Code or Codex on your subscription, with its tools on, in a Docker Sandboxes microVM that holds only that project and reaches only the agent's vendor. Off by default; every run waits for your tap on its card. See [Desktop](../guides/desktop.md#builds-on-doms-projects).
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `desktop.builds.subscription.enabled` | `false` | Let Dom offer a build typed by your subscription coding agent (engine B). Every run asks you first, on a card with the brief and its limits. It runs in a Docker Sandboxes microVM (the `sbx` CLI) that holds only that project, reaches only the agent's vendor, and never sees Dom's home, keys or your login. Off: start_desktop_task refuses engine = subscription, and a card tapped later does not start one. |
+| `desktop.builds.subscription.agent` | `"claude"` | The coding agent: claude (Claude Code, through claude-agent-acp) or codex (through codex-acp). |
+| `desktop.builds.subscription.sbx` | `"sbx"` | Docker's Sandboxes CLI, by name on PATH or as a full path. |
+| `desktop.builds.subscription.command` | `[]` | The agent's ACP adapter inside the sandbox, as a command and its arguments. Empty: claude-agent-acp for claude, codex-acp for codex. The sandbox installs nothing, so its template must already hold it. |
+| `desktop.builds.subscription.template` | `""` | The sandbox template image (`sbx create --template`). Empty: the agent's own image. |
+| `desktop.builds.subscription.hosts` | `[]` | The only hosts the sandbox may reach. Empty: api.anthropic.com for claude, api.openai.com for codex. Before each run Dom checks that these are allowed and that common other hosts are denied. |
+| `desktop.builds.subscription.minutes` | `20` | Wall-clock minutes one run may take; then it is stopped. |
+| `desktop.builds.subscription.max_steps` | `50` | Tool calls the agent may make in one run (counted from its updates); then it is stopped. |
+| `desktop.builds.subscription.cpus` | `2` | CPUs the sandbox gets. |
+| `desktop.builds.subscription.memory_gb` | `4` | Memory the sandbox gets, in GiB. |
 
 ## Studio
 
@@ -535,7 +553,7 @@ What chats you've turned on may know about what you're doing: one short sentence
 
 ## Between chats
 
-What Dom does across his chats on his own. Each part starts in `shadow`: Dom logs what he would have done on Today → Between chats and changes nothing else. See [Groups and friends](../guides/groups-and-friends.md#when-someone-asks-for-you).
+What Dom does across his chats on his own. Each part starts in `shadow`: Dom logs what he would have done on Today → Between chats and changes nothing else. See [Between chats](../guides/between-chats.md).
 
 | Key | Default | Meaning |
 | --- | --- | --- |

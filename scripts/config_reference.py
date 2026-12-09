@@ -7,7 +7,7 @@ from collections.abc import Iterable, Iterator, Set
 
 from pydantic import BaseModel
 
-from dom.config import AcpAgent, ActiveContextConfig, AssistantConfig, BetweenChatsConfig, BuildsConfig, Config, DesktopConfig, DispatchConfig, DesktopHost, GuestDesktopConfig, JobsConfig, ModelEndpoint, PagesConfig, PluginsConfig, KnowledgeConfig, MemoryConfig, OpenersConfig, PresenceConfig, ProviderEndpoint, ProviderSetup, SelfWorkConfig, SttConfig, StudioConfig, StudioFallback, StudioLimits, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, VideoLinksConfig, WebConfig, WorkspaceConfig, WorldConfig, starter_config
+from dom.config import AcpAgent, ActiveContextConfig, AssistantConfig, BetweenChatsConfig, BuildsConfig, Config, SubscriptionBuildsConfig, DesktopConfig, DispatchConfig, DesktopHost, GuestDesktopConfig, JobsConfig, ModelEndpoint, PagesConfig, PluginsConfig, KnowledgeConfig, MemoryConfig, OpenersConfig, PresenceConfig, ProviderEndpoint, ProviderSetup, SelfWorkConfig, SttConfig, StudioConfig, StudioFallback, StudioLimits, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, VideoLinksConfig, WebConfig, WorkspaceConfig, WorldConfig, starter_config
 
 MODEL_ROLES = {
     "chat": ("Required", "Primary chat and desktop worker model."),
@@ -144,6 +144,11 @@ def render() -> str:
         "Dom's own code commits the work and runs the project's checks afterwards, and only those decide whether it is done. "
         "See [Desktop](../guides/desktop.md#builds-on-doms-projects).",
         table(fields(BuildsConfig, "desktop.builds.")),
+        "#### Engine B: subscription builds",
+        "A build typed by Claude Code or Codex on your subscription, with its tools on, in a Docker Sandboxes microVM "
+        "that holds only that project and reaches only the agent's vendor. Off by default; every run waits for your tap "
+        "on its card. See [Desktop](../guides/desktop.md#builds-on-doms-projects).",
+        table(fields(SubscriptionBuildsConfig, "desktop.builds.subscription.")),
         "## Studio",
         table(fields(StudioConfig, "studio.", exclude={"limits", "timeouts"})),
         "### Studio cloud fallbacks",
@@ -344,7 +349,7 @@ def render() -> str:
         table(fields(ActiveContextConfig, "active_context.")),
         "## Between chats",
         "What Dom does across his chats on his own. Each part starts in `shadow`: Dom logs what he would have done on "
-        "Today → Between chats and changes nothing else. See [Groups and friends](../guides/groups-and-friends.md#when-someone-asks-for-you).",
+        "Today → Between chats and changes nothing else. See [Between chats](../guides/between-chats.md).",
         table(fields(BetweenChatsConfig, "between_chats.")),
         "See [Update and roll back](../guides/update-and-roll-back.md) for how `/update` and `dom deploy` switch releases.",
         "See the [quick start](../getting-started/quick-start.md) for examples and [Privacy](../concepts/privacy.md) for how Dom uses the configured services.",

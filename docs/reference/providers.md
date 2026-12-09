@@ -31,7 +31,9 @@ takes, and a short table covers the Claude models that always think (Opus 5.5 an
 model whose list entry says it reasons but names no levels gets low, medium or high and never `none`. A model nothing is
 known about (an OpenAI-compatible server lists model IDs only) is sent no effort, so its server keeps its own default,
 and its turns log the source `unknown_model`. If a provider still refuses the mapped effort with a 400, the turn's call
-goes to the same model once more without it, before any fallback, and the log says so once. Pressing **Test** on a chat
+goes to the same model once more without it, before any fallback, and the log says so once. Dom remembers the refusal
+(that provider address, model and effort) until he restarts, so later calls send no effort there and make one request;
+other models and other levels are still tried. Pressing **Test** on a chat
 model on your own network measures which levels its server takes, and auto uses them from then on.
 
 Every chat call in the turn log carries its `level` (off, light or deep; none for a fixed effort), the `effort` sent and

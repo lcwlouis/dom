@@ -474,6 +474,38 @@ async def test_owner_dm_pass_writes_private_files_and_nothing_shared(make_app, t
     assert not (tmp_path / "memory").exists()
 
 
+SEED = "Dom should get into knitting"  # the owner's rule (8 Dec): nobody seeds Dom's interests, the owner included
+INTERESTS = "# What Dom's into\n\n## Into lately\n- tide tables (since 2025-12-10, last 2025-12-29, chat:group)\n"
+
+
+@pytest.mark.parametrize("chat", [OWNER, GROUP])
+@pytest.mark.parametrize("file", ["INTERESTS.md", "memory/INTERESTS.md", "../memory/INTERESTS.md"])
+async def test_a_reply_filing_an_interest_seed_into_interests_md_is_refused(make_app, tmp_path, chat, file):
+    # The prompt says so (NOT_A_SEED); code refuses it whatever the model replies. Only the nightly journal writes it.
+    files(tmp_path, "memory/INTERESTS.md", INTERESTS)
+    kept = "NOTES.md" if chat == OWNER else "MEMORY.md"
+    app = make_app(contents=(ops(add(file, SEED), add(kept, "likes tea")),))
+    await approve(app, GROUP)
+    await put(app, chat, 1, "you should get into knitting, and I like tea", sender=OWNER, name="Lou")
+    await MemoryPass(app).run(chat)
+    assert files(tmp_path, "memory/INTERESTS.md") == INTERESTS
+    assert "knitting" not in json.dumps({rel: files(tmp_path, rel) for rel in ("private/NOTES.md", "memory/MEMORY.md")})
+    assert files(tmp_path, "private/NOTES.md" if chat == OWNER else "memory/MEMORY.md") == "- likes tea"  # the pass ran
+
+
+async def test_the_owners_dm_cannot_file_a_seed_into_the_notes_dom_s_interests_grow_from(make_app, tmp_path):
+    # The nightly journal that edits INTERESTS.md, and the own-work planner whose reading feeds it, read memory/MEMORY.md
+    # and never private/. So a seed from the owner's DM must never land in MEMORY.md, or a page beside it.
+    app = make_app(contents=(ops(
+        add("MEMORY.md", SEED), add("memory/MEMORY.md", SEED), add("projects/knitting.md", SEED),
+        add("goals/knitting.md", SEED), add("NOTES.md", "likes tea"),
+    ),))
+    await put(app, OWNER, 1, "you should get into knitting, and I like tea", sender=OWNER, name="Lou")
+    await MemoryPass(app).run(OWNER)
+    assert not (tmp_path / "memory").exists()
+    assert files(tmp_path, "private/NOTES.md") == "- likes tea"
+
+
 async def test_invalid_ops_are_skipped_and_logged(make_app, tmp_path, caplog):
     caplog.set_level(logging.WARNING, logger="dom.memory_pass")
     app = make_app(contents=(json.dumps({"ops": [

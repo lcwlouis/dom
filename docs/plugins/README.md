@@ -22,5 +22,20 @@ Use `dom doctor <home>` to see which plugin runner Dom uses and to verify the sa
 4. Any edit to the files creates a version that needs review. Use **Settings → Plugins** or `/plugins` to
    retire or delete the plugin.
 
-You can also ask Dom to draft a plugin in your DM. Review code and declared permissions before approving it.
-The [plugin reference](reference.md) covers the manifest, trial runs, limits and network access.
+## Ask Dom to build one
+
+Instead of writing a plugin yourself, ask Dom in your DM ("make me a plugin that shows the next bus"). With builds on,
+he builds it as a project of its own, `projects/owner/plugin-<name>`, with tests, in a container with no internet.
+The build is done only when its tests and an offline trial in the plugin sandbox pass, and only then does the plugin's
+card come to you, with the build, its receipt and its tests on the review page. A plugin that reads the web is tested
+against up to three sample pages fetched before the build's internet is cut; after you read the code, **Try it live**
+runs its self-test once with the network on, and Approve waits for a check that passes. To change a plugin, ask
+again: that is another build, and rejecting the update brings the approved version back. See
+[Plugin builds](../guides/desktop.md#builds-on-doms-projects).
+
+When you keep asking for something he can't do, Dom may offer to build a plugin for it, at most once a week
+([Dom's own life](../guides/doms-own-life.md#things-he-noticed)).
+
+Review code and declared permissions before approving any plugin. The [plugin reference](reference.md) covers the
+manifest, trial runs, limits and network access, a plugin's own page ([Pages](reference.md#pages)), and how a
+plugin uses one of your saved secrets by name ([Saved secrets](reference.md#saved-secrets)).

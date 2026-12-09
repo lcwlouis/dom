@@ -12,11 +12,12 @@
 | --- | --- | --- |
 | [Raspberry Pi](guides/raspberry-pi.md) | [Persona and presets](guides/persona-and-presets.md) | [Models and providers](guides/models-and-providers.md) |
 | [Update and roll back](guides/update-and-roll-back.md) | [Groups and friends](guides/groups-and-friends.md) | [Google](guides/google.md) |
-| [Back up and restore](guides/back-up-and-restore.md) | [Activity sharing](guides/activity-sharing.md) | [Studio](guides/studio.md) |
-| [Dashboard](guides/dashboard.md) | [Reminders and assistant mode](guides/reminders-and-assistant.md) | [Desktop](guides/desktop.md) |
-| [Spend limits](guides/spend-limits.md) | [Stickers and GIFs](guides/stickers-and-gifs.md) | [T3 Code](guides/t3-code.md) |
-| [Troubleshooting](guides/troubleshooting.md) | [Video links](guides/video-links.md) | |
-| | [WhatsApp reader (Mac)](guides/whatsapp-reader.md) | |
+| [Back up and restore](guides/back-up-and-restore.md) | [Between chats](guides/between-chats.md) | [Studio](guides/studio.md) |
+| [Dashboard](guides/dashboard.md) | [Side threads](guides/side-threads.md) | [Desktop](guides/desktop.md) |
+| [Spend limits](guides/spend-limits.md) | [Dom's own life](guides/doms-own-life.md) | [T3 Code](guides/t3-code.md) |
+| [Troubleshooting](guides/troubleshooting.md) | [Activity sharing](guides/activity-sharing.md) | [Video links](guides/video-links.md) |
+| | [Reminders and assistant mode](guides/reminders-and-assistant.md) | [WhatsApp reader (Mac)](guides/whatsapp-reader.md) |
+| | [Stickers and GIFs](guides/stickers-and-gifs.md) | |
 
 ## Concepts
 
