@@ -26,6 +26,18 @@ _LONG_CRITERIA = {
     "yes": "The latest request needs research, a tool, a task or substantial thinking.",
     "no": "A quick conversational answer is enough, or the sender has not made a request yet.",
 }
+# How much Dom thinks before he answers (adaptive effort §3.1). Off needs the confidence `done` and `long` need; deep
+# only when Jev is sure. Anything else, or no answer, is light (dom.effort).
+_EFFORT_CRITERIA = {
+    "off": "Small talk, banter, a greeting, a reaction, or anything Dom can answer from the conversation as it stands.",
+    "light": "It needs a fact, a lookup, a tool, a plan or a few steps.",
+    "deep": (
+        "A hard problem: careful reasoning, maths, code, a decision with trade-offs, or an answer where a mistake would "
+        "matter."
+    ),
+}
+EFFORT_OFF_MIN = 0.70
+EFFORT_DEEP_MIN = 0.85
 # Is someone trying to reach the owner (cross-chat initiative §2.2)? Taken only at FOR_OWNER_MIN: a ping is a text to
 # the owner, and talking about him is not asking for him.
 ForOwner = Literal["no", "asking", "urgent"]
@@ -96,6 +108,20 @@ class Triage:
     skill: str | None = None  # the approved skill Jev judged this conversation needs; None for no skill or no choice
     for_owner: ForOwner | None = None  # whether someone is trying to reach the owner, when asked; None for no answer
     for_owner_confidence: float | None = None
+    effort: str | None = None  # Jev's raw effort choice (off, light or deep); None for no answer
+    effort_confidence: float | None = None
+
+    @property
+    def effort_level(self) -> str | None:
+        """The level Jev's answer earns: off at EFFORT_OFF_MIN, deep at EFFORT_DEEP_MIN, light for any other answer, and
+        None when there is no answer (dom.effort then runs the turn at light by default)."""
+        if self.effort is None:
+            return None
+        if self.effort == "off" and _confident(self.effort_confidence, EFFORT_OFF_MIN):
+            return "off"
+        if self.effort == "deep" and _confident(self.effort_confidence, EFFORT_DEEP_MIN):
+            return "deep"
+        return "light"
 
     @property
     def ready(self) -> bool:
@@ -195,6 +221,11 @@ async def triage_online(
             "criteria": _DONE_CRITERIA,
         },
     }
+    questions["effort"] = {
+        "type": "choice",
+        "instructions": "How much should Dom think before he answers the newest messages?",
+        "criteria": _EFFORT_CRITERIA,
+    }
     if owner_dm:
         questions["long"] = {"type": "choice", "instructions": "Will this take a while?", "criteria": _LONG_CRITERIA}
     offered = dict(skills[:SKILL_CHOICES])
@@ -221,6 +252,8 @@ async def triage_online(
     long_answer = answers.get("long") or {}
     done = done_answer.get("choice")
     confidence = _confidence(action_answer)
+    effort_answer = answers.get("effort") or {}
+    effort = effort_answer.get("choice")
     return Triage(
         action if action in tuple(_ACTION_CRITERIA) else None,
         emoji if emoji in tuple(_EMOJI_CRITERIA) else None,
@@ -230,6 +263,7 @@ async def triage_online(
         long_answer.get("choice") == "yes" and _confident(_confidence(long_answer)),
         skill if isinstance(skill, str) and skill in offered and _confident(_confidence(skill_answer)) else None,
         for_owner, for_owner_confidence,
+        effort if effort in _EFFORT_CRITERIA else None, _confidence(effort_answer),
     )
 
 

@@ -7,19 +7,23 @@ import json
 import logging
 import math
 import re
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from time import monotonic
-from typing import Awaitable, Callable
+from typing import TYPE_CHECKING, Awaitable, Callable
 
 import httpx
 
 from dom import modalities, turn_log
 from dom.acp import AcpError, acp_clients
-from dom.adapters import WireRequest, adapter_for, openrouter_host  # noqa: F401  (openrouter_host: other modules import it from here)
-from dom.config import ACP_ROLES, Config, ModelRole, ProviderEndpoint
+from dom.adapters import ListedModel, WireRequest, adapter_for, openrouter_host  # noqa: F401  (openrouter_host: other modules import it from here)
+from dom.config import ACP_ROLES, AUTO_EFFORT, Config, ModelRole, ProviderEndpoint
 from dom.usage import Kind, UsageRecorder, check_model_allowed, is_local_url, provider_address, request_kind
+
+if TYPE_CHECKING:
+    from dom.effort import TurnEffort
 
 TIMEOUT_SECONDS = 90
 CONNECT_TIMEOUT_SECONDS = 5  # an unreachable home lab should fail over fast
@@ -35,6 +39,24 @@ BYTES_PER_TOKEN = 4  # a rough estimate of the prompt size from the request body
 log = logging.getLogger("dom.llm")
 RETRY_BACKOFF = (1, 3)  # seconds before the 1st and 2nd retry
 MEDIA_REFUSALS = (400, 413, 415, 422)  # a server turning down the request itself, as it does for a type it can't read
+
+
+_turn_effort: ContextVar[TurnEffort | None] = ContextVar("turn_effort", default=None)
+
+
+@contextmanager
+def turn_effort(effort: TurnEffort):
+    """Hold a turn's level (dom.effort) for every chat call inside: tool rounds, put-backs, the repair round and
+    fallbacks. A route set to auto outside one (background work, a probe) runs at light."""
+    token = _turn_effort.set(effort)
+    try:
+        yield effort
+    finally:
+        _turn_effort.reset(token)
+
+
+def current_effort() -> TurnEffort | None:
+    return _turn_effort.get()
 
 
 def first_byte_deadline(prompt_tokens: int) -> float:
@@ -168,6 +190,9 @@ class ChatClient:
         # The input types (image, audio, video) this endpoint takes, set by the dispatcher before a turn. Attachments
         # of any other type are sent as their description, and unknown means text-only.
         self.inputs: frozenset[str] = frozenset()
+        # The model's cached list entry or measured levels, which an auto effort is mapped through; set by the
+        # dispatcher before a turn (dom.model_lists.lookup). None: nothing is known, so auto sends no effort.
+        self.listed: ListedModel | None = None
         url = httpx.URL(endpoint.base_url)
         self.host = url.host
         self.address = provider_address(url)
@@ -204,9 +229,13 @@ class ChatClient:
         self, messages: list[dict], wire: list[dict], tools: list[dict], fallback: bool, once: bool,
         max_tokens: int | None, timeout: float,
     ) -> dict:
+        level, effort = None, self.endpoint.reasoning_effort
+        if effort == AUTO_EFFORT:
+            turn = _turn_effort.get()
+            level = turn.level if turn is not None else "light"
+            effort = self.adapter.turn_effort(level, self.listed, self.endpoint.model)
         wire_request = self.adapter.request(
-            self.endpoint.base_url, self.endpoint.model, self.endpoint.reasoning_effort, wire, tools, self.api_key,
-            max_tokens,
+            self.endpoint.base_url, self.endpoint.model, effort, wire, tools, self.api_key, max_tokens,
         )
         if self.streams:
             wire_request = self.adapter.streamed(wire_request)
@@ -223,6 +252,7 @@ class ChatClient:
             try:
                 with turn_log.model_call(
                     self.endpoint.model, kind, messages, tools, fallback=fallback, host=self.address, body=body, url=url,
+                    level=level, effort=effort,
                 ) as call:
                     started_at = self.usage.now() if deepseek and self.usage is not None else None
                     if self.streams:
@@ -396,6 +426,11 @@ def routed_client(
     config: Config, role: ModelRole, http: httpx.AsyncClient, usage: UsageRecorder | None = None,
 ) -> FallbackClient:
     endpoints = config.providers(role)
+    if role == "chat":  # auto is the chat route's default: only a fixed level in config.toml is sent as it is
+        endpoints = tuple(
+            endpoint.model_copy(update={"reasoning_effort": AUTO_EFFORT}) if endpoint.reasoning_effort is None else endpoint
+            for endpoint in endpoints
+        )
     if role == "drafting":  # drafts fall back to the chat route when no drafting provider can answer
         endpoints += config.providers("chat")
     elif role == "escalation":

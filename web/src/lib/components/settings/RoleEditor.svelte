@@ -43,7 +43,7 @@
     base_url: string;
     model: string;
     api_key_env: string;
-    effort: string; // "default" leaves it to the provider
+    effort: string; // "default" leaves it to the provider, or on the chat route to Jev (auto)
     provider: SearchProviderId;
     key_set: boolean | null; // null for a slot added here, whose key the server has not looked at yet
     caps: Capabilities | null; // what the slot's provider supports; null for an address the server hasn't described
@@ -53,6 +53,8 @@
   const search = $derived(role === "search");
   const triage = $derived(role === "triage");
   const embedding = $derived(role === "embedding"); // an embeddings model takes no reasoning effort
+  // The chat route's default effort is auto (dom/effort.py): Jev picks per message, so "auto" and unset are one choice.
+  const chat = $derived(role === "chat");
   const info = $derived(ROLE_INFO[role]);
   let nextKey = 0;
   // The editor opens on the saved chain; later changes to the props (a reload) don't reset what the owner typed.
@@ -80,7 +82,7 @@
       base_url: item.base_url,
       model: item.model,
       api_key_env: item.api_key_env ?? "",
-      effort: item.reasoning_effort ?? "default",
+      effort: item.reasoning_effort === "auto" ? "default" : (item.reasoning_effort ?? "default"),
       provider: item.provider ?? "openrouter",
       key_set: item.api_key_env ? item.key_set : null,
       caps: item.capabilities,
@@ -124,7 +126,7 @@
     const values = slot.effort !== "default" && !listed.includes(slot.effort) ? [...listed, slot.effort] : listed;
     if (!values.length) return null;
     const off = caps?.default_effort === "none";
-    const fallback = off ? "Thinking off (default)"
+    const fallback = chat ? "Auto (Jev picks)" : off ? "Thinking off (default)"
       : model?.default_effort ? `Provider default (${label(model.default_effort)})` : "Provider default";
     return [{ value: "default", label: fallback }, ...values.map((value) => ({ value, label: label(value) }))];
   }
@@ -390,7 +392,11 @@
                         {/each}
                       </Select.Content>
                     </Select.Root>
-                    <p id={`${id}-effort-hint`} class="text-xs text-muted-foreground">Higher effort takes longer and costs more.</p>
+                    <p id={`${id}-effort-hint`} class="text-xs text-muted-foreground">
+                      {chat && slot.effort === "default"
+                        ? "Jev picks per message: no thinking for small talk, more for hard questions."
+                        : "Higher effort takes longer and costs more."}
+                    </p>
                   </div>
                 {:else if !search && !triage && !embedding}
                   <p class="self-end text-xs text-muted-foreground sm:pb-2.5">{noEffort(slot)}</p>

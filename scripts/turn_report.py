@@ -140,6 +140,7 @@ def build_report(conn: sqlite3.Connection, *, days: int, now: datetime, all_chat
         else:
             missing.append("turns.model_calls is missing (the database is older than per-call records), so the call sections are skipped")
         out.extend(_time(replied))
+        out.extend(_effort(replied))
         out.extend(_extra_calls(replied))
     out.extend(_database(conn, missing))
     out.extend(f"\nnote: {line}" for line in dict.fromkeys(missing))
@@ -293,6 +294,38 @@ def _time(replied: list[Turn]) -> list[str]:
     )
     lines.append(f"  no typing pause was added (the model set the wait): {waited} of {len(replied)}")
     lines.append("  (first bubble counts from the message's arrival, whole turn from when Dom started on it, model time adds every model call of the turn)")
+    return lines
+
+
+EFFORT_LEVELS = ("off", "light", "deep")
+
+
+def _effort(replied: list[Turn]) -> list[str]:
+    """Adaptive effort: the first bubble, thinking tokens and format faults by the level each turn ran at (the `level` its
+    chat calls carry, with the wire effort its first one sent). Turns on a fixed effort carry no level and are left out."""
+    by_level: dict[str, list[tuple[Turn, list[dict]]]] = {}
+    for turn in replied:
+        calls = [call for call in turn.kind_calls("chat") if call.get("level") in EFFORT_LEVELS]
+        if calls:
+            by_level.setdefault(calls[0]["level"], []).append((turn, calls))
+    if not by_level:
+        return []
+    lines = ["", "Reasoning effort (turns on an auto route, by the level Jev's choice settled on)"]
+    for level in EFFORT_LEVELS:
+        turns = by_level.get(level)
+        if not turns:
+            continue
+        wire = Counter(safe(calls[0].get("effort")) if calls[0].get("effort") else "nothing" for _, calls in turns)
+        sent = ", ".join(f"{name} {count}" for name, count in wire.most_common())
+        lines.append(f"  {level}: {plural(len(turns), 'turn')} (sent: {sent})")
+        lines.append(f"    first bubble: {spread([turn.first_bubble_ms for turn, _ in turns])}")
+        thinking = [sum(_number(call, "reasoning_tokens") or 0 for call in calls) for _, calls in turns
+                    if any(_number(call, "reasoning_tokens") is not None for call in calls)]
+        if thinking:
+            lines.append(f"    thinking tokens a turn: median {statistics.median(thinking):.0f}, most {max(thinking)}")
+        faults = {label: sum(1 for turn, _ in turns if step in turn.steps) for step, label in (
+            ("malformed", "malformed"), ("salvaged", "salvaged"))}
+        lines.append("    " + ", ".join(f"{label} {count} ({count / len(turns):.0%})" for label, count in faults.items()))
     return lines
 
 

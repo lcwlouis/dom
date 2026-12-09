@@ -13,6 +13,29 @@ which controls the service supports. No other module branches on a host name.
 | DeepSeek | `api.deepseek.com` | as above, with `thinking` on or off | always low, high or max; thinking stays off without one |
 | Anthropic | `api.anthropic.com` | native `POST /messages`, `x-api-key` | Claude 4.6 and later think adaptively and take `output_config.effort` (low to max); earlier models think on a token budget Dom maps from low, medium or high. Each model's levels come from the `capabilities` in `/v1/models` |
 
+## Adaptive reasoning effort (auto)
+
+The chat route and its fallbacks run at `reasoning_effort = "auto"` unless config.toml names a fixed level (an unset
+chat effort means auto too). Jev picks one level per turn in the triage call Dom already makes: **off** for small talk,
+**light** for a turn that needs a lookup, a tool or a few steps, **deep** only for a hard question and only when Jev is
+sure. A turn nobody judged, or one Jev failed on, runs at light. A turn with a required tool, a skill, a long task or an
+attachment never runs at off, and a group turn never runs above light. The level holds for every call of the turn:
+tool rounds, put-backs, the repair round and fallbacks.
+
+Each provider maps the level to its own model's levels: light is the model's lowest level above off, deep is `high`
+(or the model's highest level when `high` isn't above light), and off is `none` (Anthropic: `thinking: {type:
+disabled}`) only when the model can turn thinking off; otherwise off runs at light. OpenRouter's list says which models
+always think (`reasoning.mandatory`), as does a short table for Anthropic (Opus 5.5). A model whose list entry says it
+reasons but names no levels gets low, medium or high and never `none`. A model nothing is known about (an
+OpenAI-compatible server lists model IDs only) is sent no effort, so its server keeps its own default. Pressing **Test**
+on a chat model on your own network measures which levels its server takes, and auto uses them from then on.
+
+Every chat call in the turn log carries its `level` (off, light or deep; none for a fixed effort), the `effort` sent and
+the `reasoning_tokens` the provider counted; each turn has one `effort` event with the level, its source (`jev` or
+`default`) and the floor or cap that changed it. `scripts/turn_report.py` prints the first bubble, thinking tokens and
+format faults by level. Background work (memory, drafting, search, media) keeps its configured effort, and `auto` is
+refused on every role but chat.
+
 ## Streaming and stall deadlines (the home lab)
 
 Chat calls to an OpenAI-compatible address on the owner's own network (the home lab: a loopback, private or Tailscale

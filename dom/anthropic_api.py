@@ -45,6 +45,8 @@ STRICTEST_MIN_CACHE_TOKENS = 4096
 # Plain text runs about 4 characters to a token. A breakpoint is left off a prefix estimated under the minimum; dense
 # text (CJK) holds more tokens than that, so the estimate only ever errs toward skipping a marker that would have worked.
 CHARS_PER_TOKEN_ESTIMATE = 4
+# Models that always think: they refuse `thinking: {type: disabled}`, so a turn at off runs at their lowest level.
+MANDATORY_THINKING = frozenset(("claude-opus-5-5",))
 THINKING_BUDGETS = {
     "minimal": 1024,
     "low": 2048,
@@ -135,6 +137,10 @@ def thinking_mode(model: str) -> str:
     if not numbers:
         return "adaptive"
     return "adaptive" if (numbers[0], numbers[1] if len(numbers) > 1 else 0) >= (4, 6) else "budget"
+
+
+def mandatory_thinking(model: str) -> bool:
+    return canonical_model(model) in MANDATORY_THINKING
 
 
 def budget_levels() -> tuple[str, ...]:
@@ -261,8 +267,9 @@ def build_request(
     definitions, which the signed thinking blocks of the history are bound to, and sets `tool_choice` to none.
 
     A reasoning effort turns thinking on: adaptively with `output_config.effort` on Claude 4.6 and later, on a token
-    budget before that (see `thinking_mode`). Without one the request names no thinking, and the model does what it
-    does by default."""
+    budget before that (see `thinking_mode`). "none" turns it off: `thinking: {type: disabled}` on an adaptive model,
+    which would otherwise think at its default, except one that always thinks (MANDATORY_THINKING), which is sent no
+    thinking field. Without one the request names no thinking, and the model does what it does by default."""
     system_blocks: list[dict[str, Any]] = []
     out_messages: list[dict[str, Any]] = []
     converted_tools = _convert_tools(tools)
@@ -308,7 +315,9 @@ def build_request(
     thinking: dict[str, Any] | None = None
     effort: str | None = None
     budget: int | None = None
-    if reasoning_effort and reasoning_effort != "none":
+    if reasoning_effort == "none" and thinking_mode(model) == "adaptive" and not mandatory_thinking(model):
+        thinking = {"type": "disabled"}
+    elif reasoning_effort and reasoning_effort != "none":
         if thinking_mode(model) == "adaptive":
             effort = "low" if reasoning_effort == "minimal" else reasoning_effort
             if effort not in ADAPTIVE_EFFORTS:
@@ -323,7 +332,8 @@ def build_request(
                 budget = None
             else:
                 thinking = {"type": "enabled", "budget_tokens": budget}
-    tokens = max_tokens if max_tokens is not None else THINKING_MAX_TOKENS if thinking else DEFAULT_MAX_TOKENS
+    thinks = thinking is not None and thinking["type"] != "disabled"
+    tokens = max_tokens if max_tokens is not None else THINKING_MAX_TOKENS if thinks else DEFAULT_MAX_TOKENS
     if budget is not None and tokens <= budget:
         tokens = budget + max(1024, tokens)
 

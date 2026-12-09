@@ -175,7 +175,7 @@ async def test_tool_is_offered_in_the_owner_dm_only(make_app):
 async def test_tool_reads_this_installation_for_every_action(make_app):
     app = make_app()
     assert "CHANGELOG.md" in await call(app, {"action": "list"})
-    assert "dom/tools.py" in await call(app, {"action": "list", "path": "dom"})
+    assert "dom/adapters.py" in await call(app, {"action": "list", "path": "dom"})  # early: the listing is cut at 12,000 characters
     assert "def resolve" in await call(app, {"action": "read", "path": "dom/_version.py"})
     assert "dom/own_code.py:" in await call(app, {"action": "search", "query": "READ_LIMIT"})
     assert (await call(app, {"action": "changelog"})).startswith("## [")  # older sections drop out as it grows

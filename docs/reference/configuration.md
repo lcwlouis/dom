@@ -60,7 +60,7 @@ Each `[models.<name>]` table defines its primary provider. Use HTTPS for cloud p
 | `models.<name>.base_url` | Required | Provider API base URL, including its API version path. |
 | `models.<name>.model` | `""` | Provider model ID. Required for chat, media, drafting, escalation, embedding, triage and OpenRouter web search; leave empty for SearXNG, DeepSeek web search and Tavily. |
 | `models.<name>.api_key_env` | Unset | Secret variable name. Leave unset for a compatible endpoint without authentication. |
-| `models.<name>.reasoning_effort` | Unset | Thinking effort sent to the provider, such as low, medium or high (any level the provider lists). Omit it to use the provider default. Higher effort takes longer and costs more. |
+| `models.<name>.reasoning_effort` | Unset | Thinking effort sent to the provider, such as low, medium or high (any level the provider lists). Omit it to use the provider default. Higher effort takes longer and costs more. On models.chat and its fallbacks, auto (also what an omitted effort means there) lets Jev pick per message: thinking off for small talk, the model's lowest level for tools and lookups, more only for hard questions, and never more than the lowest level in groups. |
 | `models.<name>.provider` | Unset | Search provider for models.search: searxng, openrouter, deepseek or tavily. |
 | `models.<name>.input` | Unset | What this model accepts as input, for example ["text", "image"]. Omit it to use the provider's model list (OpenRouter lists each model's input types) or, for other OpenAI-compatible servers, a one-off test with a tiny generated image. Dom sends a photo, voice note or video to the model itself only when this says the model takes it; with nothing known the model is treated as text-only. Set it to override what the list or the test found. |
 
@@ -109,7 +109,7 @@ Init creates the tables below. Omitted triage, media and drafting tables use the
 | `models.drafting.base_url` | `"https://openrouter.ai/api/v1"` | Provider API base URL, including its API version path. |
 | `models.drafting.model` | `"anthropic/claude-haiku-5.5"` | Provider model ID. Required for chat, media, drafting, escalation, embedding, triage and OpenRouter web search; leave empty for SearXNG, DeepSeek web search and Tavily. |
 | `models.drafting.api_key_env` | `"OPENROUTER_API_KEY"` | Secret variable name. Leave unset for a compatible endpoint without authentication. |
-| `models.drafting.reasoning_effort` | `"low"` | Thinking effort sent to the provider, such as low, medium or high (any level the provider lists). Omit it to use the provider default. Higher effort takes longer and costs more. |
+| `models.drafting.reasoning_effort` | `"low"` | Thinking effort sent to the provider, such as low, medium or high (any level the provider lists). Omit it to use the provider default. Higher effort takes longer and costs more. On models.chat and its fallbacks, auto (also what an omitted effort means there) lets Jev pick per message: thinking off for small talk, the model's lowest level for tools and lookups, more only for hard questions, and never more than the lowest level in groups. |
 
 ## Optional secrets
 

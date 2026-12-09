@@ -25,7 +25,7 @@ from dataclasses import asdict, dataclass
 import httpx
 
 from dom.adapters import DEFAULT_EFFORTS, KNOWN_EFFORTS, Adapter, ListedModel, adapter_for
-from dom.config import Config
+from dom.config import AUTO_EFFORT, Config, ProviderEndpoint
 from dom.secret_patterns import API_KEY, BEARER_TOKEN, TELEGRAM_BOT_TOKEN
 
 LIST_TTL = 24 * 60 * 60
@@ -173,6 +173,7 @@ async def cached(
                 ListedModel(
                     item["id"], item["name"], item["reasoning"], tuple(item["efforts"]), item.get("default_effort"),
                     tuple(item["input"]) if isinstance(item.get("input"), list) else None,
+                    item["mandatory"] if isinstance(item.get("mandatory"), bool) else None,
                 )
                 for item in data["models"]
             ),
@@ -197,9 +198,54 @@ async def remember(
     return listed
 
 
+def probe_key(base_url: str, model: str) -> str:
+    digest = hashlib.sha256(f"{base_url}\n{model}".encode()).hexdigest()
+    return f"effort-probe:v1:{digest}"
+
+
+async def remember_probe(store, base_url: str, model: str, efforts: tuple[str, ...]) -> None:
+    """The levels a self-hosted server took for a model when measured (dom.effort.measure), kept until measured again."""
+    payload = {"efforts": list(efforts), "measured_at": time.time()}
+    await store.kv_set(probe_key(base_url, model), json.dumps(payload, separators=(",", ":")))
+
+
+async def _probed(store, base_url: str, model: str) -> ListedModel | None:
+    raw = await store.kv_get(probe_key(base_url, model))
+    try:
+        efforts = tuple(level for level in json.loads(raw)["efforts"] if level in KNOWN_EFFORTS) if raw else None
+    except (ValueError, KeyError, TypeError):
+        return None
+    if efforts is None:
+        return None
+    return ListedModel(model, model, any(level != "none" for level in efforts), efforts)
+
+
+async def lookup(store, endpoint: ProviderEndpoint) -> ListedModel | None:
+    """What an auto route maps its level through (adaptive effort §2.2): the model's entry in the provider's cached
+    list when that says whether it reasons, else the levels measured on its server, else whatever the list holds."""
+    listed = await cached(store, endpoint.base_url, endpoint.api_key_env, fresh_only=False)
+    found = next((item for item in listed.models if item.id == endpoint.model), None) if listed else None
+    if found is not None and found.reasoning is not None:
+        return found
+    return await _probed(store, endpoint.base_url, endpoint.model) or found
+
+
+async def attach(store, client: object) -> bool:
+    """Give each provider of a chat client that is set to auto its model's entry (`lookup`), before a turn. Whether
+    any provider is set to auto."""
+    auto = False
+    for provider in getattr(client, "providers", None) or (client,):
+        endpoint = getattr(provider, "endpoint", None)
+        if isinstance(endpoint, ProviderEndpoint) and endpoint.reasoning_effort == AUTO_EFFORT:
+            provider.listed = await lookup(store, endpoint)
+            auto = True
+    return auto
+
+
 def effort_error(listed: ModelList | None, model: str, effort: str | None) -> str | None:
-    """Why `effort` can't be used with `model`, checked against the fetched list when it knows the model."""
-    if effort is None:
+    """Why `effort` can't be used with `model`, checked against the fetched list when it knows the model. Auto maps to
+    whatever the model takes, and sends nothing to one that doesn't reason."""
+    if effort is None or effort == AUTO_EFFORT:
         return None
     found = next((item for item in listed.models if item.id == model), None) if listed else None
     if found is None or found.reasoning is None:
