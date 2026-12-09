@@ -332,7 +332,8 @@ async def test_saved_login_fill_never_leaks_to_model_http_logs_or_db(make_app, m
         # Non-owner / group / wrong-token taps are ignored.
         await handle_callback(app, _owner_callback(once_cb, user_id=FRIEND))
         await handle_callback(app, _owner_callback(once_cb, chat_id=GROUP))
-        await handle_callback(app, _owner_callback(once_cb[:-2] + "00"))
+        # A wrong token: the last hex digit changed (never "00" appended, which a random token ends in 1 time in 256).
+        await handle_callback(app, _owner_callback(once_cb[:-1] + ("1" if once_cb.endswith("0") else "0")))
         assert len(await app.desktop_permissions.pending_requests()) == 1
 
         # Owner taps Allow once in owner DM.

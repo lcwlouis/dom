@@ -379,11 +379,18 @@ async def test_handoff_without_a_browser_url_still_asks(make_app):
         async def current_url(self):
             raise RuntimeError("no tabs")
 
-    worker = await worker_for(app, call("handoff", reason="Sign in"), {"content": "invalid"}, handoff_seconds=0.05)
+    # The handoff's window covers its own store write and Telegram send, so it is long enough for a loaded machine;
+    # the test ends the wait itself once the ask is out.
+    worker = await worker_for(app, call("handoff", reason="Sign in"), {"content": "invalid"}, handoff_seconds=30)
     worker.sandbox = app.sandbox = Broken()
-    await worker.enqueue(OWNER, "Example")
-    await wait_task(worker)
+    task_id = await worker.enqueue(OWNER, "Example")
+    row = await wait_status(app, task_id, "waiting_owner")
+    async with asyncio.timeout(10):
+        while not app.bot.of("send", OWNER):
+            await asyncio.sleep(0.001)
     assert app.bot.of("send", OWNER)[0][2].startswith("Log-in needed\nSign in\nBrowser was on an unknown site at 12:00.")
+    await worker.resume(OWNER, task_id, row["steps"])
+    await wait_task(worker)
 
 
 async def test_daily_spend_cap_pauses_a_desktop_task_before_any_worker_call(make_app):
