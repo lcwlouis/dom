@@ -141,7 +141,7 @@ def _parse_line(section: str, raw: str) -> Line | None:
     match = pattern.fullmatch(raw.strip())
     if match is None:
         return None
-    text = _clean(match["text"], OPINION_CHARS if section == OPINIONS else TOPIC_CHARS)
+    text = _clean(match["text"], TOPIC_CHARS if section == INTO else OPINION_CHARS)  # an opinion may move on
     source = match["source"]
     since = _day(match["since"] + ("-01" if section == MOVED else ""))
     last = _day(match["last"]) if section == INTO else None

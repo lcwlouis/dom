@@ -177,6 +177,14 @@ async def test_removed_lines_go_to_moved_on_and_never_come_back(make_app):
     assert app.home.read(interests.REL) == note(moved=["- thinks ferries beat bridges (2026-01, removed)"])
 
 
+async def test_a_removed_long_opinion_stays_listed_in_moved_on(make_app):
+    app = journal_app(make_app)
+    view = "thinks ferries are better than bridges for short hops across a city river"  # past a topic's 60 characters
+    put(app.home, "memory/INTERESTS.md", note(opinions=[f"- {view} ({DAY}, chat:group)"]))
+    assert await interests.remove(app, f"- {view} ({DAY}, chat:group)", date(2026, 1, 1))
+    assert interests.shown(app.home.scoped(allow_private=False)) == ["## Moved on", f"- {view} (2026-01, removed)"]
+
+
 async def test_the_first_interests_come_from_his_own_past_reading(make_app):
     """#211 decision B: no note yet, so the journal sees his own earlier reading (never a goal night's) and may take
     interests from it, each held to the same check. After that night the note exists and the offer is gone."""
