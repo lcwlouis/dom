@@ -308,12 +308,12 @@ STATUS_RULE = (
     "Don't save the owner's availability or what the owner is doing: that is a status, not a fact about anyone."
 )
 DATED_PLAN_RULE = (
-    "If the owner contradicts a dated plan in a note without asking to change it, even in passing, leave that plan in "
-    "place. Do not add the competing version or replace or remove the existing line. "
+    "If the owner contradicts a dated plan in a note without asking to change it or to note the new version, even in "
+    "passing, leave that plan in place. Do not add the competing version or replace or remove the existing line. "
 )
 # The owner asking for a plan to change ("move the dentist to Friday", "the next check-in is now Friday",
-# "dinner with a friend moved to Sunday"): the pass updates the note as usual. A contradiction such as
-# "nope, that was last sat" is held for a question.
+# "dinner with a friend moved to Sunday"), or to note something ("note that my dentist is on 20 Dec"): the pass
+# updates the plan that request is about. A contradiction such as "nope, that was last sat" is held for a question.
 _SCHEDULE_TARGET = (
     rf"[ \t]+(?:(?:for|on|this|next)[ \t]+)*(?:{notes.CALENDAR_DATE_PATTERN}|{notes.CALENDAR_DAY_PATTERN}|"
     rf"(?:at[ \t]+)?{notes.CLOCK_TIME_PATTERN}|at[ \t]+{notes.CLOCK_HOUR_PATTERN}|{notes.RELATIVE_TIME_PATTERN}|noon|midnight)\b"
@@ -346,12 +346,73 @@ def _note_requests(messages: list[StoredMessage], owner_id: int) -> list[str]:
     return [NOTE_REQUESTS.format(ids=", ".join(ids))] if ids else []
 
 
-def asks_for_a_change(messages: list[StoredMessage], owner_id: int) -> bool:
-    """Whether the owner's own messages in the batch ask for a plan to change."""
-    return any(
-        m.role == "user" and m.sender_user_id == owner_id and m.authored
-        and _CHANGE_REQUEST.search((m.text or "").replace("\u2019", "'")) for m in messages
-    )
+# "remember to …" is a to-do and "remember when …" a memory; a question asks, it notes nothing.
+_NOT_A_NOTE = re.compile(r"^\s*(?:please\s+)?remember\s+(?:to|when|how|the\s+time|that\s+time)\b|\?\s*$", re.I)
+
+
+def _asks_for_a_change(text: str) -> bool:
+    return bool(_CHANGE_REQUEST.search(text)) or (note_request(text) == "keep" and not _NOT_A_NOTE.search(text))
+
+
+def change_requests(messages: list[StoredMessage], owner_id: int) -> list[StoredMessage]:
+    """The owner's own messages in the batch that ask for a plan to change: in so many words, or by asking Dom to note
+    something (owner decision, 9 Dec 2026: his note replaces a dated plan it contradicts). Each vouches only for the
+    plans it is about: layered memory checks the message an op cites, the notes what it names (`_PlanHold`)."""
+    return [m for m in _own_messages(messages, owner_id) if any(_asks_for_a_change(text) for text in _said(m))]
+
+
+# Dates and times, and the words of asking, say nothing about which plan a request means.
+_TIME = re.compile(
+    rf"{notes.CALENDAR_DATE_PATTERN}|\b{notes.CALENDAR_DAY_PATTERN}\b|{notes.CLOCK_TIME_PATTERN}|"
+    rf"{notes.RELATIVE_TIME_PATTERN}|\b\d+(?:st|nd|rd|th)?\b",
+    re.IGNORECASE,
+)
+_ASK_WORDS = notes.topic_words(
+    "note noted jot down remember please move moved reschedule rescheduled change changed push pushed shift shifted "
+    "postpone postponed bring brought now"
+)
+
+
+def _plan_topic(text: str) -> frozenset[str]:
+    return notes.topic_words(_TIME.sub(" ", text)) - _ASK_WORDS
+
+
+def request_topics(messages: list[StoredMessage], owner_id: int) -> list[tuple[StoredMessage, frozenset[str]]]:
+    """Each of the owner's requests to change or note something (`change_requests`), with the words of the plan it is
+    about. A request that names nothing of its own ("change it to 28 Nov") is about the message before it; one that
+    names nothing at all vouches for no plan."""
+    requests = {id(m) for m in change_requests(messages, owner_id)}
+    out = []
+    for index, message in enumerate(messages):
+        if id(message) in requests:
+            words = _plan_topic(" ".join(_said(message)))
+            if not words and index:
+                words = _plan_topic(messages[index - 1].text or "")
+            if words:
+                out.append((message, words))
+    return out
+
+
+def asks_about(request: frozenset[str], plan: str) -> bool:
+    """Whether a request's words (`request_topics`) are about this dated plan."""
+    return notes.same_topic(_plan_topic(plan), request)
+
+
+@dataclass(frozen=True)
+class _PlanHold:
+    """In the owner's DM with the memory doctor on, a dated plan waits for his answer unless one of his own requests to
+    change or note something is about it (`request_topics`)."""
+
+    asked: tuple[frozenset[str], ...]
+
+    @classmethod
+    def of(cls, messages: list[StoredMessage], owner_id: int) -> "_PlanHold":
+        return cls(tuple(words for _, words in request_topics(messages, owner_id)))
+
+    def holds(self, line: str) -> bool:
+        return not any(asks_about(request, line) for request in self.asked)
+
+
 DATED_QUESTION_FORMAT = (
     'For a dated plan the owner contradicts, use {"op": "question", "file": <note name>, '
     '"old": <the complete existing line as shown>, "message": <id of the owner message>, '
@@ -388,8 +449,8 @@ class MemoryPass:
             if status is not None:
                 offered = {name: rel for name, rel in offered.items() if name == f"chats/{chat_id}.md"}
             # A dated plan the owner contradicts without asking to change it is held for the memory doctor's question.
-            # With the doctor off, or when he asks for the change, the pass writes as it always did.
-            held = scope == "owner_dm" and app.memory_doctor.enabled and not asks_for_a_change(messages, chat_id)
+            # With the doctor off the pass writes as it always did; a plan his own request is about may change.
+            held = _PlanHold.of(messages, chat_id) if scope == "owner_dm" and app.memory_doctor.enabled else None
             request = [
                 {"role": "system", "content": SYSTEM_PROMPT + (" " + GROUP_RULES if scope == "group" else "")
                  + (" " + STATUS_RULE if status is not None else "")
@@ -557,11 +618,11 @@ class MemoryPass:
 
     async def _apply(
         self, home, scope: Scope, chat_id: int, offered: dict[str, str], ops: list,
-        status: frozenset[str] | None, messages: list[StoredMessage], held: bool = False, *, consolidation: bool = False,
+        status: frozenset[str] | None, messages: list[StoredMessage], held: _PlanHold | None = None, *, consolidation: bool = False,
     ) -> tuple[list[_Applied], list[_Refused], list[tuple[str, str]], bool]:
         """Apply each op; returns the written changes, the ones refused for size, each (note name, line) the removal
-        check kept, and whether no add or replace was refused. With `held`, a dated plan is never replaced or removed:
-        a question op asks the owner instead."""
+        check kept, and whether no add or replace was refused. With `held`, a dated plan none of the owner's requests is
+        about is never replaced or removed: a question op asks the owner instead."""
         applied, refused, kept = [], [], []
         whole = True
         forget = scope == "owner_dm" and _asks_forget(messages, chat_id) and not consolidation
@@ -646,7 +707,7 @@ class MemoryPass:
 
     def _write(
         self, home, scope: Scope, chat_id: int, offered: dict[str, str], op: Any, refused: list[_Refused],
-        held: bool, consolidation: bool, forget: bool, check: _RemovalCheck | None = None,
+        held: _PlanHold | None, consolidation: bool, forget: bool, check: _RemovalCheck | None = None,
     ) -> tuple[_Applied | None, str | None]:
         """The committed changes, or why the write was refused (size refusals go in `refused`)."""
         if not isinstance(op, dict):
@@ -687,7 +748,8 @@ class MemoryPass:
                 result = home.memory_write(
                     rel, kind, text, old, source=str(chat_id), entities=entities, today=self._today(),
                     owner_side=scope == "owner_dm",  # only the owner's own pass moves lines to an archive
-                    hold_dated_plans=held and not (kind == "remove" and forget) and self.app.memory_doctor.settles_dated_plans(rel),
+                    hold_dated_plans=held.holds if held and not (kind == "remove" and forget)
+                    and self.app.memory_doctor.settles_dated_plans(rel) else None,
                     # Only a tidy-up keeps its hands off fresh lines; a removal from what the owner said goes through.
                     protect_recent=self.app.dispatch.now() if consolidation else None,
                     removable=removable,

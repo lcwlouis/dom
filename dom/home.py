@@ -293,14 +293,14 @@ class Home:
         entities: tuple[str, ...] = (),
         today: date | None = None,
         owner_side: bool = False,
-        hold_dated_plans: bool = False,
+        hold_dated_plans: Callable[[str], bool] | None = None,
         protect_recent: datetime | None = None,
         removable: Callable[[str, list[str]], bool] | None = None,
     ) -> WriteResult:
         """`source` marks a write that came from the memory pass: the chat the facts came from. Such a write cannot
         pin a line (core marks in its text are dropped) and its lines get that chat's source tag unless it says `{any}`.
         `owner_side` marks the owner's own write, the only kind that may move lines to an archive (see ROOM_GROWTH).
-        `hold_dated_plans` refuses a replace or remove that touches a dated plan (notes.dated_plan): the memory pass
+        `hold_dated_plans` refuses a replace or remove that touches a dated plan (notes.dated_plan) it holds: the memory pass
         asks the owner about it instead (dom.memory_doctor.queue_dated_plan). `removable` refuses a remove unless every
         line it gives up passes, given the lines of the note that stay."""
         # Proposal decisions run in the store worker. Serialize their edits with memory passes.
@@ -335,7 +335,7 @@ class Home:
         entities: tuple[str, ...],
         today: date,
         owner_side: bool,
-        hold_dated_plans: bool = False,
+        hold_dated_plans: Callable[[str], bool] | None = None,
         protect_recent: datetime | None = None,
         removable: Callable[[str, list[str]], bool] | None = None,
     ) -> WriteResult:
@@ -380,7 +380,7 @@ class Home:
                 return WriteResult(False, current, "that line is a core memory (pinned); leave it as it is")
             if source is not None and any(_foreign(line, source, rel) for line in touched):
                 return WriteResult(False, current, "that line belongs to another chat's notes")
-            if hold_dated_plans and any(notes.dated_plan(line) for line in touched):
+            if hold_dated_plans and any(notes.dated_plan(line) and hold_dated_plans(line) for line in touched):
                 return WriteResult(False, current, "the owner needs to settle a dated plan before it can change")
             if protect_recent is not None and any(self.recently_saved(rel, line, protect_recent) for line in touched):
                 return WriteResult(False, current, "a recent note is protected from automatic tidy-up")
