@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
@@ -62,6 +63,8 @@ def export(
         where.append("m.pac_seen < 2")
     if "is_command" in columns:
         where.append("m.is_command = 0")
+    else:  # before migration 0050 commands were not flagged: leave out anything that looks like one
+        where.append("m.text NOT LIKE '/%'")
     args: list = [since, *PRIVATE_SCOPES]
     if exclude:
         where.append(f"m.chat_id NOT IN ({', '.join('?' * len(exclude))})")
@@ -76,7 +79,8 @@ def export(
     by_chat: dict[str, list[tuple]] = {}
     for row in rows:
         by_chat.setdefault(row[0], []).append(row)
-    mention = f"@{bot_username.lstrip('@').lower()}" if bot_username.strip() else None
+    name = bot_username.strip().lstrip("@")
+    mention = re.compile(rf"(?<![\w@])@{re.escape(name)}(?!\w)", re.IGNORECASE) if name else None
     out: list[dict] = []
     kept = [chat for chat, said in by_chat.items() if sum(1 for r in said if r[3] == "user") >= min_human]
     # Ordinals by size, so the order says nothing about the ids.
@@ -93,12 +97,13 @@ def export(
                 index.setdefault(msg_id, n)
             kind = _kind(media_json)
             text = text or ""
+            mentions = bool(mention and mention.search(text))
             if media_json and text.startswith("["):
                 text = ""  # a label like "[sticker]", which nobody typed
             out.append({
                 "group": f"g{g}", "n": n, "role": "dom" if role == "assistant" else "human", "who": who, "at": at,
                 "reply_to": index.get(reply_to) if reply_to is not None else None,
-                "to_dom": role == "user" and (reply_role == "assistant" or bool(mention and mention in text.lower())),
+                "to_dom": role == "user" and (reply_role == "assistant" or mentions),
                 "text": text, "media": kind,
             })
     return out

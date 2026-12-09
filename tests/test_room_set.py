@@ -178,3 +178,58 @@ def test_pull_end_to_end_with_a_fake_ssh(tmp_path, capsys, monkeypatch):
     assert "rows in 0 groups" in out  # the synthetic groups are far below 200 human messages
     assert "hello" not in out
     assert excluded == [(tmp_path / "sets").resolve()]
+
+
+def test_expiry_only_touches_dated_set_folders(tmp_path):
+    root = pull.prepare(tmp_path / "sets")
+    stranger = root / "notes"
+    stranger.mkdir()
+    old_time = (NOW - timedelta(days=90)).timestamp()
+    os.utime(stranger, (old_time, old_time))
+    empty_dated = root / (NOW - timedelta(days=90)).strftime(pull.SET_NAME)
+    empty_dated.mkdir()  # dated, but nothing this script writes is inside
+    assert pull.expire(root, NOW) == 0
+    assert stranger.exists() and empty_dated.exists()
+
+
+def test_pull_refuses_folders_icloud_can_sync(tmp_path, monkeypatch):
+    monkeypatch.setattr(pull.Path, "home", classmethod(lambda cls: tmp_path))
+    for folder in ("Documents", "Desktop"):
+        with pytest.raises(pull.UnsafeTarget, match="iCloud"):
+            pull.check_target(tmp_path / folder / "sets")
+    with pytest.raises(pull.UnsafeTarget):
+        pull.check_target(tmp_path / "Library" / "CloudStorage" / "Dropbox" / "sets")
+
+
+def test_a_mention_of_a_longer_username_is_not_dom(tmp_path):
+    """With Dom as \"sam\", \"@sam_example\" is someone else."""
+    db = make_db(tmp_path)
+    conn = __import__("sqlite3").connect(db)
+    conn.execute("INSERT INTO messages (chat_id, msg_id, role, visibility_scope, text, sender_user_id, created_at) "
+                 "VALUES (?, 900, 'user', 'group', 'hey @sam_example', 7001, ?)", (BIG, NOW.isoformat()))
+    conn.commit()
+    conn.close()
+    conn = export.connect(tmp_path)
+    rows = export.export(conn, min_human=5, bot_username="sam", now=NOW + timedelta(minutes=1))
+    conn.close()
+    assert not next(row for row in rows if row["text"] == "hey @sam_example")["to_dom"]
+
+
+def test_an_old_schema_without_the_command_flag_still_leaves_commands_out(tmp_path):
+    import sqlite3
+
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute("CREATE TABLE chats (chat_id TEXT, chat_type TEXT, authorization_status TEXT)")
+    conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, chat_id TEXT, msg_id INTEGER, reply_to_msg_id INTEGER, "
+                 "role TEXT, is_bot INTEGER DEFAULT 0, sender_user_id INTEGER, created_at TEXT, text TEXT, "
+                 "media_json TEXT, is_deleted INTEGER DEFAULT 0, visibility_scope TEXT)")
+    conn.execute("INSERT INTO chats VALUES ('-5', 'group', 'approved')")
+    for n, text in enumerate(["/settings", "hi there", "ok"], start=1):
+        conn.execute("INSERT INTO messages (chat_id, msg_id, role, sender_user_id, created_at, text, visibility_scope) "
+                     "VALUES ('-5', ?, 'user', 1, ?, ?, 'group')", (n, NOW.isoformat(), text))
+    conn.commit()
+    conn.close()
+    conn = export.connect(tmp_path)
+    rows = export.export(conn, min_human=1, now=NOW + timedelta(minutes=1))
+    conn.close()
+    assert [row["text"] for row in rows] == ["hi there", "ok"]

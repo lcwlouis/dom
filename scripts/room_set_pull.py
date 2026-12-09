@@ -24,7 +24,10 @@ from pathlib import Path
 DEFAULT_ROOT = Path("~/.local/share/dom-room-style")
 EXPORT = Path(__file__).resolve().with_name("room_set_export.py")
 KEEP = timedelta(days=30)
-ICLOUD_PARTS = ("Mobile Documents", "CloudDocs", "iCloud Drive")
+ICLOUD_PARTS = ("Mobile Documents", "CloudDocs", "iCloud Drive", "CloudStorage")
+# Folders iCloud's "Desktop & Documents" sync can carry off, under the home.
+SYNCED_HOME_FOLDERS = ("Desktop", "Documents")
+SET_NAME = "%Y-%m-%dT%H%M%SZ"  # a set's folder name: when it was pulled, in UTC
 
 
 class UnsafeTarget(ValueError):
@@ -38,8 +41,11 @@ def check_target(root: Path) -> None:
         if (place / ".git").exists():
             raise UnsafeTarget(f"{root} is inside a git work tree ({place})")
     text = str(root)
-    if any(part in text for part in ICLOUD_PARTS) or root.is_relative_to(Path.home() / "Library" / "Mobile Documents"):
-        raise UnsafeTarget(f"{root} is inside iCloud Drive")
+    if any(part in text for part in ICLOUD_PARTS):
+        raise UnsafeTarget(f"{root} is inside iCloud Drive or another synced folder")
+    home = Path.home().resolve()
+    if any(root.is_relative_to(home / folder) for folder in SYNCED_HOME_FOLDERS):
+        raise UnsafeTarget(f"{root} is in a folder iCloud can sync (Desktop or Documents)")
     if root.exists() and stat.S_IMODE(root.stat().st_mode) & 0o077:
         raise UnsafeTarget(f"{root} is readable by others: chmod 700 it first")
 
@@ -62,16 +68,18 @@ def exclude_from_backups(root: Path) -> None:
 
 
 def expire(root: Path, now: datetime) -> int:
-    """Delete every set exported more than KEEP ago; returns how many."""
+    """Delete every set pulled more than KEEP ago; returns how many. Only folders this script made are touched: a
+    dated name (SET_NAME) holding a raw.jsonl or a manifest.json. Anything else in the root is left alone."""
     gone = 0
     for folder in root.iterdir():
-        manifest = folder / "manifest.json"
-        if not folder.is_dir():
-            continue
         try:
-            at = datetime.fromisoformat(json.loads(manifest.read_text())["exported_at"])
-        except (OSError, ValueError, KeyError):
-            at = datetime.fromtimestamp(folder.stat().st_mtime, timezone.utc)
+            at = datetime.strptime(folder.name, SET_NAME).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        if not folder.is_dir() or folder.is_symlink():
+            continue
+        if not ((folder / "raw.jsonl").is_file() or (folder / "manifest.json").is_file()):
+            continue
         if now - at > KEEP:
             shutil.rmtree(folder)
             gone += 1
@@ -89,7 +97,7 @@ def save(root: Path, raw: bytes, now: datetime) -> tuple[Path, dict]:
     lines = raw.decode("utf-8").splitlines()
     header = json.loads(lines[0])
     rows = [json.loads(line) for line in lines[1:] if line.strip()]
-    folder = root / now.strftime("%Y-%m-%dT%H%M%SZ")
+    folder = root / now.strftime(SET_NAME)
     folder.mkdir(mode=0o700)
     write_private(folder / "raw.jsonl", raw)
     groups: dict[str, dict[str, int]] = {}

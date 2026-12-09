@@ -17,7 +17,7 @@ KEY_ENV = "ANTHROPIC_API_KEY"
 ALLOWED_MODELS = frozenset(("claude-haiku-5-5", "claude-sonnet-5-5"))
 DEFAULT_CAP_USD = 2.0
 URL = "https://api.anthropic.com/v1/messages"
-CHARS_PER_TOKEN = 3  # a cautious estimate, so the cap check errs toward stopping early
+CHARS_PER_TOKEN = 1  # a worst case (CJK text and emoji can be a token a character), so the cap is never passed
 
 
 class JudgeRefused(ValueError):
@@ -84,17 +84,23 @@ class JudgeClient:
             "messages": [{"role": "user", "content": prompt}],
         }
         headers = {"x-api-key": self.__key, "anthropic-version": ANTHROPIC_VERSION, "content-type": "application/json"}
+        failure = None
         try:
             response = self._http.post(URL, json=body, headers=headers)
         except httpx.HTTPError as exc:
-            raise JudgeError(f"no answer from the API ({type(exc).__name__})") from None
+            failure = type(exc).__name__  # raised outside this block, so no context carries the request's headers
+        if failure is not None:
+            raise JudgeError(f"no answer from the API ({failure})")
         self.calls += 1
         if response.status_code != 200:
             raise JudgeError(f"the API answered {response.status_code}")
+        text = None
         try:
             data = response.json()
+            self.spent += anthropic_cost(model, data.get("usage") or {})[0]  # counted before the answer is read
             text = "".join(block.get("text", "") for block in data.get("content", []) if block.get("type") == "text")
-            self.spent += anthropic_cost(model, data.get("usage") or {})[0]
         except (ValueError, AttributeError, TypeError):
-            raise JudgeError("the API's answer could not be read") from None
+            pass
+        if text is None:
+            raise JudgeError("the API's answer could not be read")
         return text

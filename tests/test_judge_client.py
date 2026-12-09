@@ -78,3 +78,23 @@ def test_a_transport_failure_is_a_judge_error():
     with JudgeClient(api_key=KEY, transport=httpx.MockTransport(boom)) as client:
         with pytest.raises(JudgeError, match="no answer"):
             client.ask("claude-haiku-5-5", "sys", "hi")
+
+
+def test_a_billed_call_counts_even_when_its_answer_is_unreadable():
+    def handle(request):
+        return httpx.Response(200, json={"content": "not a list", "usage": {"input_tokens": 1000, "output_tokens": 100}})
+
+    with JudgeClient(api_key=KEY, transport=httpx.MockTransport(handle)) as client:
+        with pytest.raises(JudgeError):
+            client.ask("claude-haiku-5-5", "sys", "hi")
+        assert client.spent > 0
+
+
+def test_a_transport_error_keeps_no_trace_of_the_request():
+    def boom(request):
+        raise httpx.ConnectError("down", request=request)
+
+    with JudgeClient(api_key=KEY, transport=httpx.MockTransport(boom)) as client:
+        with pytest.raises(JudgeError) as caught:
+            client.ask("claude-haiku-5-5", "sys", "hi")
+    assert caught.value.__context__ is None and caught.value.__cause__ is None
