@@ -329,6 +329,15 @@ Cloudflare. Keep local bearer-token testing on loopback.
   scope-filtered prompt and applicable tool results. Background memory and
   reflection calls also send context relevant to the notes or journal they
   update. An external provider may therefore receive owner DM content.
+- **Chat model providers, a second time** (only with `[dispatch] think_more` on): after a quick answer, the second
+  look sends the chat model the same chat's prompt again, now holding the answer Dom just sent, with no tools. In a
+  group, the triage model then gets that chat's latest messages, Dom's persona card and the follow-up's text, to judge
+  whether it adds something. Nothing from another chat is added. See
+  [Answer now, think more](../reference/providers.md#answer-now-think-more-dispatch-think_more).
+- **A group's room line.** In a group, the turn note describes how that group texts (length, emoji, shorthand,
+  punctuation, stickers, how lively it is), measured on the host from that group's own last two weeks, or from all groups' lines together when it has too few
+  messages of its own (then without how lively it is). The triage model gets how much of the recent talk was Dom's in
+  that group. Both go only into that group's turns.
 - **Drafting model** receives the public brief or candidate for a plugin or
   skill. Dom screens it for instance credentials and verbatim private notes
   before sending it to the drafting endpoint, or to the chat route if no
@@ -621,9 +630,9 @@ beyond the models listed above.
   every message Dom drafts to it, an answer or not: a rule about everything
   that says never refuses it, any other makes it wait for your card. A rule
   saved while a message waits to go stops it. A turn that read outside
-  content cannot change the rules. Each chat's switch (**Things said here may be passed on**,
+  content cannot change the rules. Each chat's switch (**Things said in "<chat>" may be passed on**,
   on the Between chats page) keeps that chat's asks out of the ping writer:
-  its pings go as the fixed line. Rules are listed and removed on that page.
+  its pings go as the fixed line, and keeps its news in it. Rules are listed and removed on that page.
 - **Follow-ups.** With `[between_chats] follow_ups` in shadow (the default),
   the memory pass that already reads a chat may name at most two things a
   friend would check back on, each with the message it rests on and when.
@@ -662,7 +671,7 @@ beyond the models listed above.
   with no link, handle or contact detail and passes the private-text check, it
   does not reply to something Dom carried in, nobody there asked to keep it
   quiet in it or the next ten messages, it is not sensitive (by word list or
-  by Jev), the group's **Things said here may be passed on** switch is on, and
+  by Jev), the group's **Things said in "<chat>" may be passed on** switch is on, and
   no rule of yours covers that chat or person. It is kept in `state.db` (table
   `mind`, kind `news`) like a follow-up. Code then works out who it may go to,
   and nobody else is ever offered to Jev: a friend's DM only if that friend
@@ -1010,6 +1019,25 @@ links removed. They are first checked like a search query (the same code checks,
 the Jev leak check where on, and the sensitive-topic screen), and left out if not
 cleared. What Dom then writes in `memory/JOURNAL.md` may mention what he read. See
 [Self-directed work](../guides/desktop.md#self-directed-work).
+
+Build nights (off by default, `[self_work] build_nights`) use the same `self-work` container, cut off from the
+internet, on the home model only. The night's plan, with its project and checks, goes to your DM on a card, and a
+night you don't approve never starts. See [Build nights](../guides/desktop.md#build-nights).
+
+Plugin pitches (`[plugins] pitches`, on by default, but they also need builds on and a desktop, and stop when you
+have not written to Dom for three days) read only your DM, with the names of the tools that refused
+there, never a group or a friend's DM: the nightly reflection looks for something you asked for on two different days
+that a small plugin could do, and the decisions model decides whether it is worth offering. The offer is a noticing
+card in your DM, and nothing is built until you tap **Build it**.
+
+Plugin pages (`[plugins.pages]`, off by default) are served on a hostname of their own, with nothing of the dashboard
+behind it. A page shared into a chat opens as a Telegram Mini App: Telegram sends Dom its signed sign-in data for the
+viewer, which Dom checks, and the page knows each viewer only by an ID that differs per
+plugin and chat. A page's state is kept per chat (64 KB), so one chat never reads another's. Photos and PDFs a viewer
+adds (`uploads = true`) are rebuilt without metadata, kept 30 days and seen only by that plugin's page in that chat,
+never by Dom, his model, memory, search, the plugin's code or backups. A page's post into its own chat waits for the
+viewer's tap and goes through the private-notes check and the chat's leak check. See
+[Pages](../plugins/reference.md#pages).
 
 Desktop tasks for groups and friends (on by default; a chat's request needs the owner's Allow on a card, which also gives
 that chat a day pass for more of the same read-only tasks until the owner's midnight, revocable at any time) run on a

@@ -553,7 +553,7 @@ What chats you've turned on may know about what you're doing: one short sentence
 
 ## Between chats
 
-What Dom does across his chats on his own. Each part starts in `shadow`: Dom logs what he would have done on Today → Between chats and changes nothing else. See [Groups and friends](../guides/groups-and-friends.md#when-someone-asks-for-you).
+What Dom does across his chats on his own. Each part starts in `shadow`: Dom logs what he would have done on Today → Between chats and changes nothing else. See [Between chats](../guides/between-chats.md).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
