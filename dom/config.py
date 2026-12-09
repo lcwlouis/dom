@@ -1332,6 +1332,13 @@ class BetweenChatsConfig(BaseModel):
         "say; each chat's own switch, Dom may check back here (chat info), turns it off there. Switching back to shadow "
         "or off settles anything he was about to ask as not sent.",
     )
+    pass_on: Literal["off", "shadow"] = Field(
+        "shadow", description="Dom passes on news he heard in a group (a plan, a change of plan, an invitation) to someone "
+        "who was there and missed it, or to another group. Never anything from your DM or a friend's DM, nothing "
+        "sensitive, nothing someone asked to keep in the chat, never to someone who wasn't in that group. off: never. "
+        "shadow: Dom notices what he would pass on and to whom, decides whether he would, and only logs it on the "
+        "Between chats page as \"would have\"; he sends nothing and asks you nothing.",
+    )
     daily_budget: int = Field(
         4, ge=0, le=20, description="At most this many messages a day that Dom starts on his own outside your DM, "
         "openers and follow-ups together (one per chat, and one follow-up per person every 3 days). An opener in a "

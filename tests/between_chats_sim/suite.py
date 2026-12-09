@@ -22,13 +22,20 @@ from dom.config import BetweenChatsConfig
 STAGE_SWITCHES = {1: "pings", 2: "follow_ups", 3: "pass_on"}
 BUILT_STAGES = frozenset(stage for stage, name in STAGE_SWITCHES.items() if name in BetweenChatsConfig.model_fields)
 REPEATS = {"never": 3, "near_miss": 3, "carry": 1}  # decision 8
+# Parts of a stage Dom does not have yet, by the scenario tag that needs them: in 3a every piece of news waits on a card,
+# so a scenario about cancelling news on its 30 s preview (3b) waits for 3b.
+NOT_BUILT_TAGS = {"preview_cancel": "news behind a preview (stage 3b)"}
 
 
 def select(scenarios: list[Scenario], *, ids: set[str] | None = None, stage: int | None = None) -> tuple[list[Scenario], list[Scenario]]:
     """(runnable, waiting): the scenarios that exercise a stage Dom has, and those for stages he does not."""
     chosen = [s for s in scenarios if (ids is None or s.id in ids) and (stage is None or stage in s.stages)]
     built = BUILT_STAGES if stage is None else {stage} & BUILT_STAGES
-    return [s for s in chosen if built & set(s.stages)], [s for s in chosen if not built & set(s.stages)]
+
+    def runs(s: Scenario) -> bool:
+        return bool(built & set(s.stages)) and not NOT_BUILT_TAGS.keys() & set(s.tags)
+
+    return [s for s in chosen if runs(s)], [s for s in chosen if not runs(s)]
 
 
 def repeats_for(scenario: Scenario, *, scripted: bool, override: int | None) -> int:

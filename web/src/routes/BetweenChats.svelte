@@ -28,6 +28,10 @@
     shadow: "Follow-ups are in shadow: Dom only shows here what he would have checked back on.",
     on: "Follow-ups are on.",
   };
+  const PASS_ON: Record<string, string> = {
+    off: "Passing news on is off.",
+    shadow: "Passing news on is in shadow: Dom only shows here what he would have put on a card for you.",
+  };
   const tone = (row: BetweenItem) =>
     row.shadow ? "outline" : row.state === "dropped" || row.state === "expired" ? "destructive" : row.state === "done" ? "secondary" : "default";
   const scope = (row: BetweenItem) => (row.source_scope === "group" ? "group" : row.source_scope === "owner_dm" ? "your DM" : "DM");
@@ -47,7 +51,8 @@
   <div class="h-40 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
 {:else}
   <p class="mb-3 text-sm text-muted-foreground" role="status">
-    {MODES[page.data.pings] ?? ""} {FOLLOW_UPS[page.data.follow_ups] ?? ""} Change them in Settings → What Dom may do.
+    {MODES[page.data.pings] ?? ""} {FOLLOW_UPS[page.data.follow_ups] ?? ""} {PASS_ON[page.data.pass_on] ?? ""} Change them in
+    Settings → What Dom may do.
   </p>
   {#if rules.length > 0}
     <section class="mb-4" aria-labelledby="between-rules">
@@ -72,7 +77,7 @@
   {#if rows.length === 0}
     <StatusNote
       title="Nothing between chats yet"
-      detail="When someone in a group or a friend's DM asks for you, or Dom means to check back on something someone told him, it shows up here with what he did about it."
+      detail="When someone in a group or a friend's DM asks for you, Dom means to check back on something someone told him, or he hears news worth passing on, it shows up here with what he did about it."
     />
   {:else}
     <ul class="grid gap-3" aria-label="Between chats">
