@@ -286,6 +286,7 @@ export type Permissions = {
   reply_controls: ReplyControls;
   jobs_limits: JobsLimits;
   between_chats_pings: "off" | "shadow" | "on";
+  between_chats_follow_ups: FollowUpsMode;
 };
 
 /** GET/POST /api/studio/limits (dom/web/studio_settings.py): `[studio.limits]` and what is left in the owner's DM. */
@@ -618,17 +619,20 @@ export type Reminder = {
 /** `linked`: the public id of the row a ?task=, ?own=, ?id= or ?proposal= link named (even by its old number), when it exists. */
 export type RemindersData = { linked?: string | null; reminders: Reminder[] };
 /** One row of the Between chats log: something Dom noticed or did between his chats. `shadow`: only logged, never done. */
+export type FollowUpsMode = "off" | "shadow";
+
 export type BetweenItem = {
   id: number;
   kind: "ask" | "follow_up" | "news";
   what: string;
   who: string;
   source: string;
-  source_scope: "group" | "friend_dm";
+  source_scope: "group" | "friend_dm" | "owner_dm";
   chat_id: number;
   pass_on: boolean;
   source_msg_id: number | null;
   target: string;
+  due: string | null;
   why: string;
   state: "open" | "acting" | "waiting" | "done" | "dropped" | "expired";
   state_label: string;
@@ -648,7 +652,7 @@ export type BetweenItem = {
   }[];
 };
 export type BetweenRule = { id: number; text: string; source: "words" | "button" | "dashboard"; at: string };
-export type BetweenChatsData = { pings: "off" | "shadow" | "on"; rules: BetweenRule[]; items: BetweenItem[] };
+export type BetweenChatsData = { pings: "off" | "shadow" | "on"; follow_ups: FollowUpsMode; rules: BetweenRule[]; items: BetweenItem[] };
 export type JobRunState =
   | "generating"
   | "deferred"

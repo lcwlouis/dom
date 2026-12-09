@@ -36,6 +36,7 @@ log = logging.getLogger(__name__)
 CARD_LIFETIME = timedelta(hours=2)
 MAX_TEXT = 1000
 MAX_REASON = 300
+RULE_KINDS = {"pings": "ask", "follow_ups": "follow_up", "everything": None}  # what a rule of the owner's covers, by mind kind
 AUTO_SEND_MAX_LEAK = 0.5  # a Jev leak score under this is "nothing private": a message may skip its card
 OWNER_BUSY_RETRY = timedelta(seconds=2)  # how soon the worker tries again to show a preview while the owner's turn runs
 UNDO_BUTTON = "undo:cancel:{}"  # callback data of the Cancel button on a pending send's preview
@@ -278,8 +279,8 @@ class CrossChat:
         if effect not in ("never", "ask", "free"):
             raise ValueError("Say never, ask or free.")
         about = args.get("about") or "pings"
-        if about not in ("pings", "everything"):
-            raise ValueError("Say pings or everything.")
+        if about not in RULE_KINDS:
+            raise ValueError("Say pings, follow_ups or everything.")
         chat, person = args.get("chat"), args.get("person")
         if chat and person:
             raise ValueError("A rule is about one chat or one person, not both. Save two rules.")
@@ -294,7 +295,7 @@ class CrossChat:
             fields = {"scope": "person", "person_id": found[0][0]}
         description = " ".join(str(args.get("description") or "").split())[:300]
         rule_id = await self.store.add_mind_rule(
-            self.now(), effect=effect, kind="ask" if about == "pings" else None, description=description, **fields,
+            self.now(), effect=effect, kind=RULE_KINDS[about], description=description, **fields,
         )
         [rule] = [rule for rule in await self.store.mind_rules() if rule["id"] == rule_id]
         return f"Saved rule #{rule_id}: {describe_rule(rule, await self._rule_names(rule))}"

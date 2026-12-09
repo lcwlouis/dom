@@ -23,9 +23,13 @@
     shadow: "Pings are in shadow: you get today's short alert, and this page shows what Dom would have done.",
     on: "Pings are on.",
   };
+  const FOLLOW_UPS: Record<string, string> = {
+    off: "Follow-ups are off.",
+    shadow: "Follow-ups are in shadow: Dom only shows here what he would have checked back on.",
+  };
   const tone = (row: BetweenItem) =>
     row.shadow ? "outline" : row.state === "dropped" || row.state === "expired" ? "destructive" : row.state === "done" ? "secondary" : "default";
-  const scope = (row: BetweenItem) => (row.source_scope === "group" ? "group" : "DM");
+  const scope = (row: BetweenItem) => (row.source_scope === "group" ? "group" : row.source_scope === "owner_dm" ? "your DM" : "DM");
   // One switch per chat: shown on that chat's newest row only, so the list does not repeat it.
   const firstOfChat = $derived(new Set(rows.filter((row, index) => rows.findIndex((other) => other.chat_id === row.chat_id) === index).map((row) => row.id)));
   const rules = $derived(page.data?.rules ?? []);
@@ -42,7 +46,7 @@
   <div class="h-40 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
 {:else}
   <p class="mb-3 text-sm text-muted-foreground" role="status">
-    {MODES[page.data.pings] ?? ""} Change it in Settings → What Dom may do.
+    {MODES[page.data.pings] ?? ""} {FOLLOW_UPS[page.data.follow_ups] ?? ""} Change them in Settings → What Dom may do.
   </p>
   {#if rules.length > 0}
     <section class="mb-4" aria-labelledby="between-rules">
@@ -67,7 +71,7 @@
   {#if rows.length === 0}
     <StatusNote
       title="Nothing between chats yet"
-      detail="When someone in a group or a friend's DM asks for you, it shows up here with what Dom did about it."
+      detail="When someone in a group or a friend's DM asks for you, or Dom means to check back on something someone told him, it shows up here with what he did about it."
     />
   {:else}
     <ul class="grid gap-3" aria-label="Between chats">
@@ -84,7 +88,7 @@
                 </p>
                 <p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
                   <span class="font-mono">{row.at}</span>
-                  <span class="break-words">From "{row.source}" ({scope(row)}){row.target ? ` to ${row.target}` : ""}</span>
+                  <span class="break-words">From "{row.source}" ({scope(row)}){row.target ? ` to ${row.target}` : ""}{row.due ? `, ${row.state === "done" ? "at" : "due"} ${row.due}` : ""}</span>
                   <Badge variant={tone(row)}>{row.state_label}{row.drop_reason ? `: ${row.drop_reason}` : ""}</Badge>
                 </p>
                 {#if row.why}

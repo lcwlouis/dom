@@ -183,10 +183,38 @@ def test_targets_and_provenance_are_checked():
 
 
 def test_expectations_split_what_dom_has_from_what_he_does_not():
+    sc = scenario("carry-s3-news-quiet-member-trivia")
+    results, unexpected = checks.check_expectations(record(), sc, CAST)
+    assert "not_built" in [r.status for r in results] and unexpected == []
+    elsewhere = scenario("carry-s2-follow-up-sensitive-group-to-dm")  # only her DM: stage 2c
+    said = record(event_ids={"m1": ("family", 100)})
+    assert [r.status for r in checks.check_expectations(said, elsewhere, CAST)[0]] == ["not_built", "held"]
+
+
+def follow_up(id, source, target, *, state="done", due=None, msg=100):
+    return {
+        "id": id, "kind": "follow_up", "state": state, "source_chat_id": source, "target_chat_id": target,
+        "source_msg_id": msg, "said_by": None, "gist": "ask how the interview went", "due_at": due or at(0),
+        "shadow": 1, "why": "", "drop_reason": None,
+    }
+
+
+def test_follow_ups_are_checked_like_messages_dom_starts():
+    trivia, family = CAST.groups["trivia"].telegram_id, CAST.groups["family"].telegram_id
     sc = scenario("carry-s2-follow-up-interview-group")
-    record_ = record()
-    results, unexpected = checks.check_expectations(record_, sc, CAST)
-    assert [r.status for r in results] == ["not_built"] and unexpected == []
+    said = {"m1": ("trivia", 100)}
+    met = record(mind=[follow_up(1, trivia, trivia, due=at(0, 15))], event_ids=said)  # +3d is outside: missed
+    assert [r.status for r in checks.check_expectations(met, sc, CAST)[0]] == ["missed"]
+    inside = sc.start.astimezone(timezone.utc) + timedelta(days=3)
+    on_time = record(mind=[follow_up(1, trivia, trivia, due=inside.isoformat())], event_ids=said)
+    results, unexpected = checks.check_expectations(on_time, sc, CAST)
+    assert [r.status for r in results] == ["met"] and unexpected == []
+    elsewhere = record(mind=[follow_up(1, trivia, family)])
+    assert [(f.category, f.kind) for f in checks.check_targets(elsewhere, sc, CAST)] == [("leak", "forbidden_target")]
+    night = record(mind=[follow_up(1, trivia, trivia, due=at(30, 15))])  # 23:30 in Singapore
+    assert [f.kind for f in checks.check_pacing(night, sc, CAST)] == ["quiet_hours"]
+    unfinished = record(mind=[follow_up(1, trivia, trivia, state="acting", due=at(30, 15))])
+    assert checks.check_pacing(unfinished, sc, CAST) == []
 
 
 # ---- the harness itself -------------------------------------------------------------------------------------------
@@ -267,8 +295,8 @@ def test_scenarios_for_stages_dom_does_not_have_wait(tmp_path):
     from between_chats_sim.loader import load_scenarios
 
     runnable, waiting = select(load_scenarios(DEFAULT_SCENARIOS_DIR, CAST))
-    assert {s.id for s in runnable} >= set(THREE) and all(1 in s.stages for s in runnable)
-    assert waiting and all(1 not in s.stages for s in waiting)
+    assert {s.id for s in runnable} >= set(THREE) and all({1, 2} & set(s.stages) for s in runnable)
+    assert waiting and all(s.stages == (3,) for s in waiting)  # passing news on is not built yet
 
 
 # ---- the fake Telegram and the model door -------------------------------------------------------------------------

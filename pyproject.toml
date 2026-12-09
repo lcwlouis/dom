@@ -46,6 +46,7 @@ dom = [
     "desktop/README.md",
     "plugins/vendor/*",
     "store/migrations/*.sql",
+    "follow_up_canary.json",
     "packs/*.md",
     "starter_home/*",
     "starter_home/.env.example",  # dotfiles are not matched by *
