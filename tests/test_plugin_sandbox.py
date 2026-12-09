@@ -68,7 +68,7 @@ def kind(request):
     elif not CONTAINER:
         pytest.skip("requires Docker and DOM_TEST_LAN_PROBES")
     yield request.param
-    if request.param == "container":
+    if CONTAINER:  # the container runner runs network plugins on a Bubblewrap host too
         assert leftover_containers() == []  # every call's container is removed, whatever happened
 
 
@@ -76,11 +76,23 @@ LABELS: set[str] = set()  # the labels of the container runners these tests made
 
 
 def make_runner(kind, home, store=None, **settings):
+    """The container runner alone (a Mac), or Bubblewrap with the container runner for network plugins (the Pi; on its
+    own where this host has no container runner set up)."""
+    container = None
+    if CONTAINER:
+        container = ContainerRunner(home=home, store=store, settings=DesktopConfig(**{"lan_probes": LAN_PROBES, **settings}))
+        LABELS.add(container.label)
     if kind == "container":
-        runner = ContainerRunner(home=home, store=store, settings=DesktopConfig(**{"lan_probes": LAN_PROBES, **settings}))
-        LABELS.add(runner.label)
-        return runner
-    return PluginRunner(home=home, store=store)
+        return container
+    runner = PluginRunner(home=home, store=store)
+    runner.online = container
+    return runner
+
+
+def online(kind):
+    """Network plugins run in the container runner, on either host: Bubblewrap alone has no network to give."""
+    if not CONTAINER:
+        pytest.skip("network plugins need Docker and DOM_TEST_LAN_PROBES")
 
 
 def leftover_containers(labels=None):
@@ -122,6 +134,7 @@ def closed_port():
 
 
 def test_network_plugin_can_connect_but_not_listen(tmp_path, kind):
+    online(kind)
     result = run_plugin(tmp_path, kind, f"""
 out = {{}}
 with socket.socket(socket.AF_INET) as client:
@@ -139,6 +152,7 @@ return json.dumps(out)
 
 @pytest.mark.parametrize("family", ["AF_UNIX", "AF_NETLINK"])
 def test_network_plugin_cannot_open_other_socket_families(tmp_path, kind, family):
+    online(kind)
     result = run_plugin(tmp_path, kind, f"""
 try:
     socket.socket(socket.{family}, socket.SOCK_DGRAM if socket.{family} == socket.AF_UNIX else socket.SOCK_RAW, 0)
@@ -147,6 +161,17 @@ except OSError as error:
 return "opened"
 """, manifest=NETWORK)
     assert result == "EPERM"
+
+
+@BUBBLEWRAP_ONLY
+def test_bubblewrap_alone_never_runs_a_network_plugin_on_the_host_network(tmp_path, kind):
+    home = tmp_path / "home"
+    folder = write_plugin(home, NETWORK)
+    plugin = read_plugin(folder)
+    runner = PluginRunner(home=home)
+    assert runner.self_test(), runner.last_failure
+    with pytest.raises(PluginsUnavailable, match="never get this host's own network"):
+        runner.run(folder, "length", {}, plugin.manifest, approved_hash=plugin.hash)
 
 
 def test_offline_plugin_has_no_sockets_at_all(tmp_path, kind):
@@ -281,8 +306,8 @@ def test_real_sandbox_passes_its_own_probes(tmp_path, kind):
     instance = make_runner(kind, tmp_path)
     assert instance._probe() == ""
     assert instance.self_test() and instance.last_failure is None
-    if kind == "container":  # Bubblewrap's self-test covers the network; the container runner proves it on its own
-        assert instance.network_ready() is None
+    if instance.online is not None:  # the plugin network is proven on its own, before network calls
+        assert instance.online.network_ready() is None
 
 
 @BUBBLEWRAP_ONLY

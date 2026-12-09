@@ -816,7 +816,8 @@ class DesktopConfig(BaseModel):
     network: str = Field("dom-desktop", description="Docker bridge name for local isolation. Every local container joins it.")
     subnet: str = Field("172.30.0.0/24", description="IPv4 CIDR of the desktop bridge. Choose a subnet separate from your LAN and other bridges.")
     plugin_network: str = Field(
-        "dom-plugins", description="Docker bridge for network plugins in the container runner (hosts without Bubblewrap). "
+        "dom-plugins", description="Docker bridge for network plugins: they run in the container runner on every host, "
+        "reaching the internet but not the LAN. "
         "dom desktop-setup creates it with inter-container traffic off.",
     )
     plugin_subnet: str = Field("172.30.1.0/24", description="IPv4 CIDR of the plugin bridge. It must not overlap subnet or your LAN.")

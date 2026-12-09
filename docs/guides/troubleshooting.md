@@ -15,7 +15,7 @@ ids, such as the Google, studio and Telegram-token sections, come up only in Set
 | Owner | Start Dom and send `/claim <code>` in the bot DM. The code is in `.claim` before you claim it. |
 | Database | Start Dom once to create `state.db`. |
 | Backups | Run `dom backup <home>` after the database exists. [Back up and restore](back-up-and-restore.md). |
-| Plugin runner / sandbox | To run plugins, install Bubblewrap on Linux with unprivileged user namespace support. Without Bubblewrap (macOS), Dom runs each plugin call in a Docker container instead: offline plugins need only Docker; network plugins also need the plugin network and its firewall in Docker's VM ([Docker Desktop on a Mac](desktop.md#docker-desktop-on-a-mac)) and a `[desktop] lan_probes` target that answers. `dom doctor` says which part is missing on its `network plugins` line. [Plugin tutorial](../plugins/README.md). |
+| Plugin runner / sandbox | To run plugins, install Bubblewrap on Linux with unprivileged user namespace support. Without Bubblewrap (macOS), Dom runs each plugin call in a Docker container instead, and offline plugins need only Docker. Network plugins run in a container on every host, the Pi included: they need Docker, the plugin network and its firewall (`dom desktop-setup`; in Docker's VM on a Mac, [Docker Desktop on a Mac](desktop.md#docker-desktop-on-a-mac)) and a `[desktop] lan_probes` target that answers. `dom doctor` says which part is missing on its `network plugins` line. [Plugin tutorial](../plugins/README.md). |
 
 ## Dashboard not built
 

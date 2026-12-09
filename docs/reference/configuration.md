@@ -130,7 +130,7 @@ Init creates the tables below. Omitted triage, media and drafting tables use the
 | `desktop.profile_dir` | `""` | Local browser profile outside the instance home. Empty uses the sibling desktop-profile directory. A container named x keeps its profile in the same directory name plus -x. |
 | `desktop.network` | `"dom-desktop"` | Docker bridge name for local isolation. Every local container joins it. |
 | `desktop.subnet` | `"172.30.0.0/24"` | IPv4 CIDR of the desktop bridge. Choose a subnet separate from your LAN and other bridges. |
-| `desktop.plugin_network` | `"dom-plugins"` | Docker bridge for network plugins in the container runner (hosts without Bubblewrap). dom desktop-setup creates it with inter-container traffic off. |
+| `desktop.plugin_network` | `"dom-plugins"` | Docker bridge for network plugins: they run in the container runner on every host, reaching the internet but not the LAN. dom desktop-setup creates it with inter-container traffic off. |
 | `desktop.plugin_subnet` | `"172.30.1.0/24"` | IPv4 CIDR of the plugin bridge. It must not overlap subnet or your LAN. |
 | `desktop.port` | `18080` | Loopback host port for the default local container. Further containers take the next free ports. |
 | `desktop.max_steps` | `50` | Step budget (tool calls and model turns) of a desktop task the owner asked for. A task that runs out of steps or time is extended once without asking, then the owner is asked, up to three times this budget and 150 steps in all. Guest tasks follow this budget too while [desktop.guest] max_steps is unset. Dom's own tasks keep their planned budgets. |

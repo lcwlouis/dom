@@ -103,16 +103,26 @@ def test_the_seccomp_profile_is_bubblewraps_policy_by_name():
     }  # online: AF_INET (2) and AF_INET6 (10) only
 
 
-def test_dom_picks_bubblewrap_where_it_exists_and_containers_only_without_it(tmp_path, monkeypatch):
+def test_bubblewrap_runs_offline_plugins_and_containers_run_network_plugins_where_docker_is(tmp_path, monkeypatch):
     settings = DesktopConfig()
+    docker = ["/usr/local/bin/docker"]
+    monkeypatch.setattr(container_runner.shutil, "which", lambda name: docker[0])
     monkeypatch.setattr(PluginRunner, "unavailable", lambda self: None)
     monkeypatch.setattr(container_runner.os, "access", lambda path, mode: True)
-    assert type(choose(tmp_path, None, settings)) is PluginRunner
+    # The Pi: Bubblewrap for offline plugins, the container runner (internet, no LAN) for network plugins.
+    pi = choose(tmp_path, None, settings, 9090)
+    assert type(pi) is PluginRunner and isinstance(pi.online, ContainerRunner) and pi.online.web_port == 9090
+    assert pi.online.online is pi.online
+    # Bubblewrap without Docker: offline plugins only. Network plugins have nowhere to run, and never the host network.
+    docker[0] = None
+    assert type(choose(tmp_path, None, settings)) is PluginRunner and choose(tmp_path, None, settings).online is None
+    # A Mac: containers for every plugin.
+    docker[0] = "/usr/local/bin/docker"
     monkeypatch.setattr(PluginRunner, "unavailable", lambda self: "no bubblewrap")
-    monkeypatch.setattr(container_runner.shutil, "which", lambda name: "/usr/local/bin/docker")
     picked = choose(tmp_path, None, settings, 9090)
     assert isinstance(picked, ContainerRunner) and picked.kind == "container" and picked.web_port == 9090
-    monkeypatch.setattr(container_runner.shutil, "which", lambda name: None)
+    assert picked.online is picked
+    docker[0] = None
     fallback = choose(tmp_path, None, settings)
     assert type(fallback) is PluginRunner and not fallback.self_test()
 

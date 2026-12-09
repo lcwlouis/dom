@@ -208,6 +208,39 @@ def test_doctor_names_the_container_runner_where_there_is_no_bubblewrap(home, mo
         capsys.readouterr().out
 
 
+def test_doctor_on_a_bubblewrap_host_names_where_network_plugins_run(home, monkeypatch, capsys):
+    state = {"self_test": True, "network": None}
+
+    def pi(home, store, settings, port):
+        runner = bubblewrap(home)
+        online = doctor.ContainerRunner(home=home, store=store, settings=settings, web_port=port, docker="/usr/bin/docker")
+        online.unavailable = lambda: None
+        online.self_test = lambda: state["self_test"]
+        online.last_failure = "could not pull the plugin image"
+        online.network_ready = lambda: state["network"]
+        runner.online = online
+        return runner
+
+    monkeypatch.setattr(doctor, "choose_runner", pi)
+    assert main(["doctor", str(home)]) == 0
+    out = capsys.readouterr().out
+    assert "ok plugin runner: Bubblewrap for offline plugins; network plugins in containers" in out
+    assert "ok network plugins: The plugin network reaches the internet but not the LAN." in out
+    state["network"] = "the plugin network can reach 192.0.2.1:443"
+    main(["doctor", str(home)])
+    assert "warn network plugins: Off: the plugin network can reach 192.0.2.1:443. Offline plugins still work." in \
+        capsys.readouterr().out
+    state["self_test"] = False
+    main(["doctor", str(home)])
+    assert "warn network plugins: Off: could not pull the plugin image. Offline plugins still work." in \
+        capsys.readouterr().out
+    monkeypatch.setattr(doctor, "choose_runner", lambda home, store, settings, port: bubblewrap(home))
+    main(["doctor", str(home)])
+    out = capsys.readouterr().out
+    assert "ok plugin runner: Bubblewrap." in out
+    assert "warn network plugins: Off: network plugins need Docker" in out and "never get this host's own network" in out
+
+
 def test_remote_desktop_configuration_needs_isolation_confirmation(home, capsys):
     change_config(home, 'mode = "off"', 'mode = "remote"')
     change_config(home, 'url = ""', 'url = "https://desktop.example.org"')

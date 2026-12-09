@@ -11,7 +11,7 @@ Keep private material in its intended scope and review approval cards before let
 
 ## Sandboxes
 
-[Plugins](../plugins/reference.md#security-notes) run in a Linux Bubblewrap sandbox, or in a throwaway locked-down Docker container where Bubblewrap is missing. You review and approve
+[Plugins](../plugins/reference.md#security-notes) run in a Linux Bubblewrap sandbox with no network, or in a throwaway locked-down Docker container where Bubblewrap is missing and for every network plugin, whose container reaches the internet but not your LAN. You review and approve
 the exact version, and network access is a separate permission. The [desktop network guard](../guides/desktop.md#network-guard)
 checks whether a local desktop can reach the LAN. For a remote desktop, you are responsible for verifying
 isolation before enabling it. Guest tasks run apart from the owner's files and saved logins.

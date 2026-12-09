@@ -36,13 +36,13 @@ both parent chains and moves it back to rule 1 if another tool displaced it, so 
 rerun after Docker restarts is always safe. Rules from an older Dom that sit
 directly in `DOCKER-USER` or `INPUT` are redundant and can be deleted.
 
-On a host without Bubblewrap, such as a Mac, where [plugins](../plugins/reference.md#limits-shared-by-every-surface)
-run in containers, setup also makes a second bridge: `dom-plugins`, subnet `172.30.1.0/24` (`[desktop] plugin_network` and `plugin_subnet`), created
+Setup also makes a second bridge, for [network plugins](../plugins/reference.md#limits-shared-by-every-surface),
+which run in containers on every host (and, on a host without Bubblewrap such as a Mac, every plugin does): `dom-plugins`, subnet `172.30.1.0/24` (`[desktop] plugin_network` and `plugin_subnet`), created
 with `com.docker.network.bridge.enable_icc=false` so containers on it cannot reach each other. Its own chain,
 `DOM-PLUGINS`, holds the same rules for its subnet, so a network plugin reaches the internet but not your LAN, this
 host, a desktop container or another plugin. Both jumps sit at the top of `DOCKER-USER` and `INPUT`, the desktop's
-first. The two subnets must not overlap. A host with Bubblewrap (the Pi) gets neither the bridge nor the chain, so
-`plugin_subnet` does not matter there.
+first. The two subnets must not overlap. On a Pi set up by an older Dom, run `dom desktop-setup --yes` again to add
+the plugin bridge; until then network plugins are off and offline plugins run as before.
 
 ## Docker Desktop on a Mac
 

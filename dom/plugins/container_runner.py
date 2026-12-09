@@ -1,4 +1,6 @@
-"""Plugins in a throwaway Docker container, for hosts without Bubblewrap (plugins-as-builds spec §1, decision 4).
+"""Plugins in a throwaway Docker container: every plugin on a host without Bubblewrap (plugins-as-builds spec §1,
+decision 4), and network plugins on a host with it (stage 5 safety spec §4.6), since Bubblewrap could only share the
+host's network, which reaches the LAN.
 
 Dominic Dev runs on macOS, which has no Bubblewrap, so there each plugin call starts a fresh `docker run --rm` from a
 pinned image: Python with nothing added. The approved bytes are copied to a temporary folder, hashed again, and mounted
@@ -19,8 +21,8 @@ real handler because the plugin is PID 1 and the kernel drops a default-action s
 it), and a deadline label that the next call or self-test of any Dom process with this home acts on: it removes this
 home's containers whose deadline has passed, and only those, so a `dom doctor` never ends another process's live call.
 
-The protocol, the one-process lock, output and storage limits are PluginRunner's own. Dom picks this runner only when
-Bubblewrap is missing (`choose`).
+The protocol, the one-process lock, output and storage limits are PluginRunner's own. Dom picks this runner for every
+plugin when Bubblewrap is missing, and for network plugins' online calls when it is there (`choose`).
 """
 
 from __future__ import annotations
@@ -292,6 +294,7 @@ class ContainerRunner(PluginRunner):
         self._run = run
         self.label = f"{LABEL}={hashlib.sha256(str(self.home).encode()).hexdigest()[:16]}"  # this home's containers
         self._online: tuple[float, str | None] | None = None  # when the plugin network was last checked, and why not
+        self.online = self  # network plugins run here too
 
     def unavailable(self) -> str | None:
         if shutil.which(self.docker) is None:
@@ -528,18 +531,14 @@ class ContainerRunner(PluginRunner):
             log.warning("could not remove plugin container %s (%s)", name, error)
 
 
-def uses_containers(home: Path) -> bool:
-    """Whether plugins here would run in containers: there is no usable Bubblewrap (a Mac). The plugin bridge is only
-    needed then."""
-    runner = PluginRunner(home=home)
-    return not (runner.unavailable() is None and os.access(runner.bwrap, os.X_OK))
-
-
 def choose(home: Path, store: Store | None, settings: DesktopConfig, web_port: int = 8080) -> PluginRunner:
-    """Bubblewrap where it exists (the Pi); else the container runner when Docker is here (a Mac); else Bubblewrap's
-    runner, whose self-test says why plugins are unavailable."""
+    """Bubblewrap where it exists (the Pi), with the container runner for network plugins when Docker is here; else the
+    container runner for every plugin when Docker is here (a Mac); else Bubblewrap's runner, whose self-test says why
+    plugins are unavailable. A network plugin with no container runner is unavailable: never on the host network."""
     runner = PluginRunner(home=home, store=store)
-    if not uses_containers(home):
-        return runner
     container = ContainerRunner(home=home, store=store, settings=settings, web_port=web_port)
-    return container if container.unavailable() is None else runner
+    docker = container.unavailable() is None
+    if runner.unavailable() is None and os.access(runner.bwrap, os.X_OK):
+        runner.online = container if docker else None
+        return runner
+    return container if docker else runner

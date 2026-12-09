@@ -489,7 +489,7 @@ async def test_network_notice_is_shown_wherever_a_plugin_is_listed(make_app, bro
     network = MANIFEST.replace('version = "1"', 'version = "1"\nnetwork = true')
     await draft(app, manifest=network)
     row = await status(app)
-    notice = "This plugin can reach the internet and your local network"
+    notice = "This plugin can reach the internet"
     sent, = app.bot.of("send", OWNER)
     assert notice in sent[2]
     async with browser(app) as client:

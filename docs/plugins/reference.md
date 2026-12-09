@@ -189,9 +189,15 @@ the Plugins page lists shared pages with **Stop sharing**.
 Tools, commands and panels run the same way:
 
 - In a Bubblewrap sandbox with an empty environment, no access to Dom's home,
-  a read-only `/plugin`, an 8 MB `/tmp`, no new processes and restricted system
-  calls. Network access only if the manifest asks for it and the owner approved.
-- Where there is no Bubblewrap (a Mac), each call runs instead in a fresh Docker
+  a read-only `/plugin`, an 8 MB `/tmp`, no new processes, restricted system
+  calls and no network at all.
+- Network access only if the manifest asks for it and the owner approved, and
+  then never this host's own network, which reaches your LAN: a network plugin's
+  calls run in the container below on every host, the Pi included. Where Docker
+  or the plugin network is missing, network plugins are unavailable, with the
+  reason on `dom doctor`'s `network plugins` line; offline plugins still run.
+- Where there is no Bubblewrap (a Mac), every call, and elsewhere every network
+  call, runs in a fresh Docker
   container from a pinned Python image: read-only, as user 65534, no
   capabilities, no new privileges, the manifest's memory, one CPU, at most 8
   processes and the same 8 MB `/tmp`. Its seccomp profile refuses what
@@ -209,9 +215,10 @@ Tools, commands and panels run the same way:
   timeout, unless the plugin cancels the alarm; each container also carries a
   deadline, and the next call or self-test of any Dom with the same home removes
   containers past theirs, never one a live call may still be waiting for. Offline
-  plugins need only Docker; network plugins also need the plugin network and
-  its firewall (`dom desktop-setup`) and a `[desktop] lan_probes` target that
-  answers.
+  plugins on a Mac need only Docker; network plugins, on any host, also need the
+  plugin network and its firewall (`dom desktop-setup`) and a `[desktop]
+  lan_probes` target that answers. Each network call starts a container, which
+  adds a second or two.
 - The container is a weaker wall than Bubblewrap, in ways Dom cannot close:
   the image is a full Debian with shells and tools (the plugin can't fork, so
   it can't run one alongside itself, but `execve` works, as under Bubblewrap,
