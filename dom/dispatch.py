@@ -227,6 +227,11 @@ class TurnAttempt:
         return result
 
 
+def _recent_texts(window: list[StoredMessage]) -> list[str]:
+    """The window's latest texts, as the fact filter checks a line against them (dom.attention.filter_fact)."""
+    return [text for message in window[-20:] for text in (message.text, message.previous_seen_text) if text]
+
+
 class Dispatcher:
     def __init__(
         self, app: App, presence: Presence, jev: JevClient | None,
@@ -2172,11 +2177,7 @@ class Dispatcher:
                                 if not title:
                                     title = (await app.store.get_chat_auth_status(chat_id))["title"]
                                     title = title or (newest.sender_name if scope == "friend_dm" else str(chat_id))
-                                recent = [
-                                    text for message in window[-20:]
-                                    for text in (message.text, message.previous_seen_text) if text
-                                ]
-                                fact = filter_fact(actions.elsewhere, recent)
+                                fact = filter_fact(actions.elsewhere, _recent_texts(window))
                         finally:
                             self.attention.finish_conversation(chat_id, self.now())
                             if fact:
@@ -2236,10 +2237,15 @@ class Dispatcher:
             )
             if actions.sticker and sent:
                 self._last_sticker[chat_id] = self.now()
-            if actions.side_summary:  # where the thread stands, said even on a turn that sent nothing
+            # Where the thread stands, said even on a turn that sent nothing. Outside the owner's DM it passes the same
+            # fact filter as "elsewhere": no line quoted from the chat.
+            side_summary = actions.side_summary
+            if side_summary and scope != "owner_dm":
+                side_summary = filter_fact(side_summary, _recent_texts(window))
+            if side_summary:
                 try:
                     if (side := await side_threads.find(app.store, chat_id, thread_id)) is not None:
-                        await side_threads.keep_summary(app.store, side, actions.side_summary, self.now())
+                        await side_threads.keep_summary(app.store, side, side_summary, self.now())
                 except Exception:
                     log.exception("could not keep the side thread's summary in chat %s", chat_id)
             if sent.reaction_result is False:

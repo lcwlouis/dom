@@ -99,6 +99,7 @@ def test_owner_commands():
         ("setup", "What is set up and what isn't"),
         ("preset", "Change Dom's persona in a chat"),
         ("fresh", "Start this chat's window from now (/fresh undo to put it back)"),
+        ("side", "Reply to a message with /side to start a side thread from it"),
         ("proposals", "Review pending or delete settled proposals"),
         ("plugins", "List, disable and delete plugins"),
         ("skills", "List, retire, restore and delete skills"),

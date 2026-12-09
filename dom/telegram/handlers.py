@@ -74,7 +74,7 @@ from dom.store import Store
 from dom.search import SearchClient, SearchRouter, routed_search_client
 from dom.guest_desktop import REVOKE_CALLBACK, GuestDesktop
 from dom.selfwork import SelfWork
-from dom.telegram import gate, owner
+from dom.telegram import gate, owner, side
 from dom.telegram.convert import to_incoming
 from dom.telegram.executor import command_reply_recording, edit_text, insert_command_reply, retry_telegram, send_text
 
@@ -146,6 +146,7 @@ class App:
     traces: TraceWriter | None = None  # the debug tracer (dom.tracer), opened by `dom run`
     pages: Any = None  # plugin pages on the apps origin (dom.web.plugin_pages.Pages), set while they're served
     talk_commands_running: int = 0  # active background dashboard commands (shown as typing in Talk)
+    bot_topics: bool = False  # getMe's has_topics_enabled: private chats have topics, so /side opens one there
 
     def __post_init__(self) -> None:
         def now() -> datetime:
@@ -816,6 +817,12 @@ async def handle_message(app: App, message: Message) -> None:
             if message.reply_to_message or any(e.type in ("mention", "text_mention") for e in entities):
                 handle = await app.store.person_handle(app.owner_id) if any(e.type == "mention" for e in entities) else ""
                 msg = to_incoming(message, owner_id=app.owner_id, owner_handle=handle).model_copy(update={"text": msg.text})
+        # The side thread it belongs to (dom.telegram.side): a reply into a chain joins it, and /side starts one.
+        starting = decision == "process" and not msg.is_bot and _command_name(msg.text, app.bot_username) == side.COMMAND
+        routed = await side.route(app, message, msg, side=starting)
+        if routed is None:
+            return
+        msg = routed
         await _record(app, msg, describe_media=decision == "process", notify=decision == "process")
     if decision == "hold":
         kind = "chat" if msg.chat_type == "private" else "group"

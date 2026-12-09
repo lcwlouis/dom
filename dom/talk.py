@@ -194,6 +194,8 @@ async def send_from_dashboard(
         options: dict = {"disable_notification": True}
         if reply_to is not None and reply_to > 0:
             options["reply_parameters"] = ReplyParameters(message_id=reply_to, allow_sending_without_reply=True)
+        if side is not None and (topic := side_threads.telegram_thread(side.thread_id)) is not None:
+            options["message_thread_id"] = topic  # a topic of the DM (Telegram's own thread)
         if photo is not None:
             upload = BufferedInputFile(photo, PHOTO_TYPES[mime or "image/jpeg"])
             sent = await retry_telegram(
