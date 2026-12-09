@@ -40,6 +40,7 @@ jobs:
           npm run build
       - run: uv run python scripts/check_public.py
       - run: uv run python scripts/check_docs_links.py
+      # In parallel, one worker per core (pyproject.toml addopts).
       - run: uv run pytest -q
 
   plugin-sandbox:
@@ -75,7 +76,8 @@ jobs:
           echo "DOM_TEST_LAN_PROBES=$host:8765" >> "$GITHUB_ENV"
       - name: Test plugin sandbox (Bubblewrap and the container runner)
         run: |
-          uv run pytest -q -rs tests/test_plugin_sandbox.py --junitxml="$RUNNER_TEMP/sandbox-results.xml"
+          # One file: in this process (-n0), so its real containers and the leftover check below are one session's.
+          uv run pytest -q -rs -n0 tests/test_plugin_sandbox.py --junitxml="$RUNNER_TEMP/sandbox-results.xml"
           uv run python - "$RUNNER_TEMP/sandbox-results.xml" <<'PYTHON'
           import sys
           import xml.etree.ElementTree as ET

@@ -72,6 +72,7 @@ class LocalRunner:
         self.browser.chmod(0o755)
         self.started: list[tuple[str, str]] = []  # (action, network)
         self.limits: dict[str, int] = {}
+        self.groups: list[int] = []  # every process group started here, for close()
 
     async def start(self, action, request, *, user, limit, src=None, stdin=None, network="none"):
         work = self.root / secrets.token_hex(4)
@@ -85,14 +86,25 @@ class LocalRunner:
             stdin=asyncio.subprocess.DEVNULL if stdin is None else stdin, stdout=asyncio.subprocess.PIPE,
             limit=checks.STREAM_LIMIT, start_new_session=True,
         )
+        self.groups.append(process.pid)
         return checks.Handle(process, f"local-{work.name}")
 
     async def stop(self, handle):
-        try:
-            os.killpg(handle.process.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        _kill_group(handle.process.pid)
         await handle.process.wait()
+
+    def close(self):
+        """Kill whatever this runner started that is still running (an app a check left serving when the test ended
+        early), and only that: never a process of another test or test session on this machine."""
+        for group in self.groups:
+            _kill_group(group)
+
+
+def _kill_group(group: int) -> None:
+    try:
+        os.killpg(group, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
 
 
 class LocalPlugins:

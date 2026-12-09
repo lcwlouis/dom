@@ -597,8 +597,11 @@ async def test_two_tasks_run_end_to_end_on_two_real_sandboxes(make_app, tmp_path
         app.desktop_worker = fleet
         first = await fleet.enqueue(OWNER, "one")
         second = await fleet.enqueue(OWNER, "two", "shop")
-        for _ in range(200):  # both containers are up before either task may finish
-            if len(docker.started()) == 2:
+        # Both containers are up before either task may finish. Wait for what is asserted (each start ends with its
+        # probe, then "ready"), to a deadline: a loaded machine, such as a parallel run, takes longer than the start.
+        deadline = asyncio.get_running_loop().time() + 30
+        while [c.status() for c in fleet.containers()] != ["ready", "ready"]:
+            if asyncio.get_running_loop().time() > deadline:
                 break
             await asyncio.sleep(0.01)
         assert docker.running == {"dom-desktop", "dom-desktop-shop"} and len(docker.probes()) == 2
