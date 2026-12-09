@@ -1,1 +1,0 @@
-- Internal: the desktop task cards and reports move out of the dispatcher into `dom/desktop/reports.py`; no change in behaviour.
