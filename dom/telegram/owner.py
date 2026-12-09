@@ -28,7 +28,7 @@ from aiogram.types import (
     Message,
 )
 
-from dom import memory_export, memory_import, proposals, reflection, release, skills, traits
+from dom import memory_export, memory_import, proposals, reflection, release, secret_guard, skills, traits
 from dom import window as chat_window
 from dom.memory.service import export_extra
 from dom.reminders import needs_review
@@ -1198,6 +1198,7 @@ async def import_memory(
                 source = reply.text
             else:
                 raise ValueError("Reply to the export or attach a .txt or .md document with /import <service>.")
+            source, _ = await secret_guard.masked(app, source)  # a key in the export goes to no model
             parsed = await app.memory_import.run(service, source)
         except (OSError, ValueError) as error:
             response = str(error) if isinstance(error, ValueError) else "Could not read the import or existing notes."

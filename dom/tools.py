@@ -1268,13 +1268,14 @@ async def _request_secret(args: dict, ctx: TurnCtx) -> str:
         )
     except ValueError as exc:
         return f"error: {exc}"
+    sent = (
+        "Sent a secure one-time entry card to the owner. " if created["card_sent"]
+        else "The card could not be sent, but the request waits under Waiting in the dashboard. "
+    )
     return json.dumps({
         "request_id": await app.store.public_id("k", created["request_id"]),
         "status": "requested",
-        "message": (
-            "Sent a secure one-time entry card to the owner. Never ask them to paste the secret in chat; "
-            "you will be notified once it is set."
-        ),
+        "message": f"{sent}Never ask them to paste the secret in chat; you will be notified once it is set.",
     })
 
 
