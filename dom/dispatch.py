@@ -2779,13 +2779,25 @@ class Dispatcher:
         """The over-share rule (room style §4.3) on this verdict: a confident react or ignore in its place when Dom is
         over 1.5 fair shares of the last hour and not addressed, else None (the verdict stands)."""
         share = room_style.hour_share(room_style.window_lines(window), self.now())
-        held = room_style.hold_back(triage, addressed=self._directly_addressed(newest, window), share=share)
+        held = room_style.hold_back(triage, addressed=self._burst_addressed(newest, window), share=share)
         if held is None:
             return None
         turn_log.event("room_style", held_back=held, dom=share.dom, total=share.total, people=share.people)
         if held == "skip":
             turn_log.outcome("Skipped: over his share of the talking here")
         return replace(triage, action="react" if held == "react" else "ignore", confident=True)
+
+    def _burst_addressed(self, newest: StoredMessage, window: list[StoredMessage]) -> bool:
+        """Whether any message since Dom last spoke, the newest included, mentions him or replies to him: a burst
+        that opened with "@dom" and went on without it still asked him."""
+        if self._directly_addressed(newest, window):
+            return True
+        for message in reversed(window):
+            if message.role == "assistant":
+                return False
+            if message.role == "user" and self._directly_addressed(message, window):
+                return True
+        return False
 
     def _directly_addressed(self, newest: StoredMessage, window: list[StoredMessage]) -> bool:
         """True when a group message mentions Dom by username or replies directly to one of Dom's messages."""

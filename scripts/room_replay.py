@@ -284,10 +284,14 @@ def code_scores(rows: Sequence[Row], outcomes: Sequence[Outcome]) -> dict:
 
 # --- The judge ------------------------------------------------------------------------------------------------------
 
-_LINK = re.compile(r"(?:https?://|www\.)\S+|\b[\w-]+(?:\.[\w-]+)+/\S*", re.IGNORECASE)
+_LINK = re.compile(
+    r"(?:https?://|www\.)\S+|\b[\w-]+(?:\.[\w-]+)+/\S*"
+    r"|\b(?:[\w-]+\.)+(?:com|net|org|sg|my|io|co|me|app|dev|ai|ly|gg|xyz|info|edu|gov|uk|us|tv|to)\b",
+    re.IGNORECASE,
+)
 _EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
 _HANDLE = re.compile(r"(?<![\w@])@\w{3,}")
-_PHONE = re.compile(r"(?<!\w)\+?\d[\d\s-]{6,}\d(?!\w)")
+_PHONE = re.compile(r"(?<!\w)\+?\d[\d\s.-]{6,}\d(?!\w)")
 
 
 def mask(text: str) -> str:

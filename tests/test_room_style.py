@@ -122,7 +122,12 @@ def test_over_his_share_a_reply_needs_085():
     assert hold_back(verdict("reply", 0.84), addressed=False, share=WAY_OVER) == "react"
     assert hold_back(verdict("reply", 0.84, emoji=None), addressed=False, share=WAY_OVER) == "skip"
     assert hold_back(verdict("reply", 0.85), addressed=False, share=WAY_OVER) is None
-    assert hold_back(verdict("ignore", 0.9, emoji=None), addressed=False, share=WAY_OVER) == "skip"
+    assert hold_back(verdict("ignore", 0.2), addressed=False, share=WAY_OVER) == "react"  # an unsure verdict replies today
+
+
+def test_the_rule_never_turns_a_confident_ignore_or_react_into_more():
+    assert hold_back(verdict("ignore", 0.95), addressed=False, share=WAY_OVER) is None
+    assert hold_back(verdict("react", 0.95), addressed=False, share=WAY_OVER) is None
 
 
 def test_the_threshold_is_more_than_one_and_a_half_fair_shares():
@@ -166,6 +171,14 @@ async def test_profiles_are_cached_for_ten_minutes_and_fall_back():
     assert calls == [-1, None]
     await profiles.get(FakeStore(), -1, T0 + timedelta(minutes=11))
     assert calls == [-1, None, -1, None]
+
+    assert first.usual_quarter is None  # every group's messages together say nothing about this room's pace
+
+    class Busy:
+        async def group_style_lines(self, chat_id, since):
+            return lively_group()
+
+    assert (await room_style.RoomProfiles().get(Busy(), -3, T0)).usual_quarter is not None  # its own pace
 
     class Empty:
         async def group_style_lines(self, chat_id, since):

@@ -2383,3 +2383,17 @@ async def test_the_group_note_line_reaches_the_prompt(setup_dispatch):
     app, _ = await chatty_group(setup_dispatch, FakeJev("reply", confidence=0.9), "yeah")
     await deliver(app, 200)
     assert "this room: " in json.dumps(turn_requests(app)[0])
+
+
+async def test_over_his_share_a_confident_ignore_stays_silent(setup_dispatch):
+    app, _ = await chatty_group(setup_dispatch, FakeJev("ignore", confidence=0.95), "should not be sent")
+    await deliver(app, 200)
+    assert not turn_requests(app) and not app.bot.of("react")
+
+
+async def test_over_his_share_a_mention_earlier_in_the_burst_still_counts(setup_dispatch):
+    app, dispatch = await chatty_group(setup_dispatch, FakeJev("reply", confidence=0.5), "yeah")
+    await handle_message(app, tg(msg_id=200, text="@dombot can you check the venue"))
+    await handle_message(app, tg(msg_id=201, text="and the time"))
+    await drain_dispatch(dispatch)
+    assert turn_requests(app) and not app.bot.of("react")

@@ -179,3 +179,9 @@ def test_the_judge_stops_cleanly_at_its_cap(tmp_path):
 
     results = run(tmp_path, ask=ask)
     assert results["judge_stopped"] == "the spend cap" and results["judge"]["pairs"] <= 2
+
+
+@pytest.mark.parametrize("text", ["see example.sg tonight", "call 9123.4567", "site: shop.example.com"])
+def test_masking_catches_bare_domains_and_dotted_numbers(text):
+    masked = replay.mask(text)
+    assert "example" not in masked and "9123" not in masked

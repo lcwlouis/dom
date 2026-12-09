@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Protocol
 
@@ -193,11 +193,14 @@ def state_line(lines: Sequence[Line], now: datetime, *, usual_quarter: float | N
 
 def hold_back(triage: Triage, *, addressed: bool, share: Share) -> Literal["react", "skip"] | None:
     """The over-share rule (room style §4.3). In a group where Dom is not addressed and his share of the last hour is
-    more than OVER_SHARE fair shares, a reply verdict counts only at OVER_SHARE_CONFIDENCE or more: below it he reacts
-    when Jev gave an emoji, else stays out. None when the rule doesn't apply. The owner's quiet directive is checked
-    before this and wins."""
+    more than OVER_SHARE fair shares, a verdict that would have him reply (a reply, or any verdict Jev was unsure of)
+    counts only as a reply at OVER_SHARE_CONFIDENCE or more: below it he reacts when Jev gave an emoji, else stays out.
+    A confident ignore or react stands as it is. None when the rule doesn't apply. The owner's quiet directive is
+    checked before this and wins."""
     if addressed or not share.over(OVER_SHARE):
         return None
+    if triage.confident and triage.action in ("ignore", "react"):
+        return None  # he wasn't going to reply anyway: the verdict stands
     if triage.action == "reply" and triage.confidence is not None and triage.confidence >= OVER_SHARE_CONFIDENCE:
         return None
     return "react" if triage.emoji else "skip"
@@ -226,9 +229,10 @@ class RoomProfiles:
         return profile
 
     async def get(self, store: GroupLines, chat_id: int | str, now: datetime) -> RoomProfile:
-        return (
-            await self._measure(store, str(chat_id), now)
-            or await self._measure(store, None, now)
-            or RoomProfile.baseline()
-        )
+        own = await self._measure(store, str(chat_id), now)
+        if own is not None:
+            return own
+        every = await self._measure(store, None, now)
+        # Every group's messages together say how people text here, but nothing about this room's pace.
+        return replace(every, usual_quarter=None) if every is not None else RoomProfile.baseline()
 
