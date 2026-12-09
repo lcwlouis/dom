@@ -1324,3 +1324,22 @@ def test_enter_at_change_which_goes_on_with_the_claim(fresh):
     code, out, prompts = setup_run(fresh, answers=["y", ""], pasted=[])  # offline: it goes on to the claim line
     assert code == 0, out
     assert [p[:13] for p in prompts] == ["Change anythi", "Change which?"] and "/claim" in out
+
+
+def test_the_plugins_module_asks_the_chosen_plugin_runner(tmp_path, monkeypatch):
+    home = tmp_path / "plugins-home"
+    init_home(home, "UTC")
+    ctx = ctx_for(home)
+    plugins = REGISTRY["plugins"]
+
+    class Runner:
+        def __init__(self, reason):
+            self.reason = reason
+
+        def unavailable(self):
+            return self.reason
+
+    monkeypatch.setattr(doctor, "choose_runner", lambda *args: Runner(None))
+    assert plugins.configured(ctx) is True
+    monkeypatch.setattr(doctor, "choose_runner", lambda *args: Runner("No Bubblewrap or Docker here."))
+    assert plugins.configured(ctx) is False

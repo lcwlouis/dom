@@ -1,0 +1,1 @@
+- **Setup no longer crashes on Linux at the plugins step.** The setup checklist asked for a plugin check that the new plugin runner replaced, so the page errored on Linux (including the Pi). It now asks the runner Dom would actually use.
