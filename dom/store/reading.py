@@ -1,0 +1,698 @@
+"""Reading messages back: unread text, windows, search. Part of `Store` (dom/store/store.py)."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from contextlib import AbstractContextManager, nullcontext
+from datetime import date, datetime, timedelta, timezone, tzinfo
+from typing import Any, Callable, Iterable
+from xml.sax.saxutils import escape, quoteattr
+
+from dom.models import StoredMessage
+from dom.store.store import (
+    _MESSAGE_COLUMNS,
+    _MESSAGE_COLUMNS_M,
+    _PRIVATE_SCOPES_SQL,
+    _UNREAD_SQL,
+    ANSWERED_MOST,
+    REMOVED_REPLY,
+    RenderedWindow,
+    UnreadText,
+    _read_media_json,
+    _roles,
+    _row_to_message,
+    format_chat_window_xml,
+    render_chat_window,
+    style_lines,
+)
+from dom.store.store import (
+    _now_here as _now,
+)
+from dom.style import BASELINE, TURN_GAP, Line, RoomStyle, measure_room
+
+
+class ReadingMixin:
+    # ---- reading ----------------------------------------------------------
+
+    @staticmethod
+    def _thread_filter(thread_id: int | None, filter_thread: bool, alias: str = "m") -> tuple[str, tuple[Any, ...]]:
+        if not filter_thread:
+            return "", ()
+        if thread_id is None:
+            return f" AND {alias}.thread_id IS NULL", ()
+        return f" AND {alias}.thread_id = ?", (thread_id,)
+
+    async def get_unread(
+        self, chat_id: int | str, *, thread_id: int | None = None, filter_thread: bool = False,
+    ) -> tuple[int, StoredMessage | None]:
+        return await self._run(self._get_unread, str(chat_id), thread_id, filter_thread)
+
+    def _get_unread(
+        self, chat_id: str, thread_id: int | None = None, filter_thread: bool = False,
+    ) -> tuple[int, StoredMessage | None]:
+        hide = "" if self._is_owner_chat(chat_id) else f" AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
+        t_sql, t_args = self._thread_filter(thread_id, filter_thread)
+        row = self._conn.execute(
+            f"SELECT {_MESSAGE_COLUMNS_M}, COUNT(*) OVER () AS unread_count FROM messages m "
+            f"WHERE m.chat_id = ? AND m.is_deleted = 0 AND m.is_command = 0 AND m.role = 'user' AND {_UNREAD_SQL}{hide}{t_sql} "
+            "ORDER BY m.msg_id DESC LIMIT 1",
+            (chat_id, *t_args),
+        ).fetchone()
+        return (row["unread_count"], _row_to_message(row)) if row is not None else (0, None)
+
+    async def unread_human_texts(self, chat_id: int | str, through_msg_id: int, thread_id: int | None) -> list[str]:
+        return [item.text for item in await self.unread_human_turn(chat_id, through_msg_id, thread_id)]
+
+    async def unread_human_turn(self, chat_id: int | str, through_msg_id: int, thread_id: int | None) -> list[UnreadText]:
+        """What a turn answers, oldest first: the newest unread human message in one topic (None for General or a chat
+        without topics) up to `through_msg_id`, with the unread ones its sender sent just before it (no one else's in
+        between, none more than TURN_GAP apart, at most ANSWERED_MOST). A catch-up turn after Dom was away answers the
+        latest burst, never the whole backlog. Each item carries whether it is the owner's own words and its msg_id. A
+        chat other than the owner's DM never sees his private scopes here."""
+        return await self._run(self._unread_human_turn, str(chat_id), through_msg_id, thread_id)
+
+    def _unread_human_turn(self, chat_id: str, through_msg_id: int, thread_id: int | None) -> list[UnreadText]:
+        hide = "" if self._is_owner_chat(chat_id) else f" AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
+        t_sql, t_args = self._thread_filter(thread_id, True)
+        rows = self._conn.execute(
+            f"SELECT m.text, m.sender_user_id, m.created_at, m.authored, m.msg_id, "
+            # The media's kind; 'unknown' for media whose kind can't be read, so it counts as outside (dom.desktop.tools).
+            "CASE WHEN m.media_json IS NULL THEN NULL WHEN NOT json_valid(m.media_json) THEN 'unknown' "
+            "ELSE COALESCE(NULLIF(json_extract(m.media_json, '$.kind'), ''), "
+            "NULLIF(json_extract(m.media_json, '$.type'), ''), 'unknown') END "
+            f"FROM messages m WHERE m.chat_id = ? AND m.is_deleted = 0 "
+            f"AND m.is_command = 0 AND m.role = 'user' AND m.is_bot = 0 AND m.msg_id <= ? AND {_UNREAD_SQL}{hide}{t_sql} "
+            f"ORDER BY m.msg_id DESC LIMIT ?",
+            (chat_id, through_msg_id, *t_args, ANSWERED_MOST),
+        ).fetchall()
+        run: list[UnreadText] = []
+        sender, later = None, None
+        for text, who, at, authored, msg_id, media_kind in rows:
+            try:
+                when = datetime.fromisoformat(at)
+            except (TypeError, ValueError):
+                break
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            if run and (who != sender or later is None or later - when > TURN_GAP):
+                break
+            sender, later = who, when
+            if text:
+                run.append(UnreadText(text, bool(authored), msg_id, who, media_kind))
+        run.reverse()
+        return run
+
+    async def get_unread_topics(self, chat_id: int | str) -> list[tuple[int | None, int, StoredMessage]]:
+        """Unread messages grouped by forum topic (`None` for General/non-forum), ordered by earliest unread msg_id."""
+        return await self._run(self._get_unread_topics, str(chat_id))
+
+    def _get_unread_topics(self, chat_id: str) -> list[tuple[int | None, int, StoredMessage]]:
+        hide = "" if self._is_owner_chat(chat_id) else f" AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
+        # One row per topic: its newest unread message joined back by the unique (chat_id, msg_id).
+        rows = self._conn.execute(
+            "WITH topics AS ("
+            "SELECT m.thread_id, MIN(m.msg_id) AS first_id, MAX(m.msg_id) AS last_id, COUNT(*) AS unread_count "
+            f"FROM messages m WHERE m.chat_id = ? AND m.is_deleted = 0 AND m.is_command = 0 AND m.role = 'user' AND {_UNREAD_SQL}{hide} "
+            "GROUP BY m.thread_id) "
+            f"SELECT {_MESSAGE_COLUMNS_M}, t.unread_count FROM topics t "
+            "JOIN messages m ON m.chat_id = ? AND m.msg_id = t.last_id ORDER BY t.first_id ASC",
+            (chat_id, chat_id),
+        ).fetchall()
+        return [(row["thread_id"], row["unread_count"], _row_to_message(row)) for row in rows]
+
+    async def has_unread_human(
+        self, chat_id: int | str, *, thread_id: int | None = None, filter_thread: bool = False,
+    ) -> bool:
+        return await self._run(self._has_unread_human, str(chat_id), thread_id, filter_thread)
+
+    def _has_unread_human(self, chat_id: str, thread_id: int | None = None, filter_thread: bool = False) -> bool:
+        t_sql, t_args = self._thread_filter(thread_id, filter_thread)
+        return self._conn.execute(
+            f"SELECT 1 FROM messages m WHERE m.chat_id = ? AND m.is_deleted = 0 AND m.is_command = 0 AND m.role = 'user' "
+            f"AND m.is_bot = 0 AND {_UNREAD_SQL}{t_sql} LIMIT 1",
+            (chat_id, *t_args),
+        ).fetchone() is not None
+
+    async def get_unread_media_to_describe(
+        self, chat_id: int | str, limit: int, *, thread_id: int | None = None, filter_thread: bool = False,
+        include_bots: bool = False,
+    ) -> list[tuple[int, dict]]:
+        """(msg_id, media) of undescribed attachments among the last `limit` unread messages."""
+        return await self._run(
+            self._get_unread_media_to_describe, str(chat_id), limit, thread_id, filter_thread, include_bots,
+        )
+
+    def _get_unread_media_to_describe(
+        self, chat_id: str, limit: int, thread_id: int | None = None, filter_thread: bool = False,
+        include_bots: bool = False,
+    ) -> list[tuple[int, dict]]:
+        hide = "" if self._is_owner_chat(chat_id) else f" AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
+        t_sql, t_args = self._thread_filter(thread_id, filter_thread)
+        rows = self._conn.execute(
+            "SELECT m.msg_id, m.media_json, m.is_bot FROM messages m "
+            f"WHERE m.chat_id = ? AND m.is_deleted = 0 AND m.is_command = 0 AND m.role = 'user' AND {_UNREAD_SQL}{hide}{t_sql} "
+            "ORDER BY m.msg_id DESC LIMIT ?",
+            (chat_id, *t_args, limit),
+        ).fetchall()
+        found = []
+        for row in reversed(rows):
+            media = _read_media_json(row["media_json"])
+            if not media or media.get("description") is not None:
+                continue
+            if row["is_bot"] and (not include_bots or media.get("kind") == "document"):
+                continue
+            found.append((row["msg_id"], media))
+        return found
+
+    async def latest_chat_message(self, chat_id: int | str) -> tuple[int, str] | None:
+        """Latest visible Telegram message id and timestamp, excluding owner events."""
+        return await self._run(self._latest_chat_message, str(chat_id))
+
+    def _latest_chat_message(self, chat_id: str) -> tuple[int, str] | None:
+        hide = "" if self._is_owner_chat(chat_id) else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
+        row = self._conn.execute(
+            "SELECT msg_id, created_at FROM messages WHERE chat_id = ? AND msg_id IS NOT NULL "
+            f"AND is_deleted = 0 AND is_command = 0 AND role IN ('user', 'assistant'){hide} ORDER BY msg_id DESC LIMIT 1",
+            (chat_id,),
+        ).fetchone()
+        return (row["msg_id"], row["created_at"]) if row is not None else None
+
+    async def recent_replies(self, limit: int = 3) -> list[dict[str, Any]]:
+        """Dom's latest sent reply in each approved chat, newest first, for the dashboard's Home. A reply whose status
+        was withdrawn shows as the window shows it (PAC §6.5)."""
+        return await self._run(lambda: [
+            dict(row) for row in self._conn.execute(
+                f"SELECT m.chat_id, CASE WHEN m.pac_seen = 2 THEN '{REMOVED_REPLY}' ELSE m.text END AS text, "
+                "m.created_at, m.role, CASE WHEN m.pac_seen = 2 THEN NULL ELSE m.media_json END AS media_json "
+                "FROM messages m "
+                "JOIN chats c ON c.chat_id = m.chat_id AND c.authorization_status = 'approved' "
+                "WHERE m.id IN (SELECT MAX(id) FROM messages WHERE role = 'assistant' AND is_deleted = 0 "
+                "AND is_command = 0 AND msg_id IS NOT NULL GROUP BY chat_id) ORDER BY m.created_at DESC, m.id DESC LIMIT ?",
+                (max(1, min(limit, 20)),),
+            )
+        ])
+
+    async def today_timeline(self, owner_id: int, start: datetime, now: datetime) -> list[dict[str, Any]]:
+        """Home's local day in one read. Only the owner's own DM can contribute message text or playable media."""
+        bounds = {"owner": str(owner_id), "start": start.astimezone(timezone.utc).isoformat(),
+                  "now": now.astimezone(timezone.utc).isoformat()}
+        return await self._run(lambda: [dict(row) for row in self._conn.execute("""
+            WITH sent AS (
+                SELECT m.id, m.created_at AS at, m.chat_id, m.msg_id,
+                       CASE WHEN m.chat_id = :owner THEN m.text ELSE '' END AS text,
+                       CASE WHEN json_valid(m.media_json) THEN m.media_json END AS media
+                FROM chats c JOIN messages m ON m.chat_id = c.chat_id
+                WHERE c.authorization_status = 'approved' AND c.reachable = 1 AND c.hidden = 0 AND m.role = 'assistant'
+                  AND m.is_deleted = 0 AND m.pac_seen < 2 AND m.msg_id IS NOT NULL
+                  AND m.created_at BETWEEN :start AND :now
+            ), messages_today AS (
+                SELECT id, at, chat_id, msg_id, text,
+                       CASE json_extract(media, '$.kind')
+                           WHEN 'photo' THEN 'photo' WHEN 'special' THEN 'photo'
+                           WHEN 'voice' THEN 'voice' WHEN 'video_note' THEN 'video_note'
+                           ELSE 'reply' END AS kind,
+                       CASE WHEN chat_id = :owner THEN json_extract(media, '$.file') IS NOT NULL ELSE 0 END AS kept,
+                       CASE WHEN chat_id = :owner THEN json_extract(media, '$.still_file') IS NOT NULL ELSE 0 END AS still,
+                       0 AS quiet_count
+                FROM sent
+            ), events AS (
+                SELECT * FROM messages_today
+                UNION ALL
+                SELECT id, fired_at, chat_id, NULL, text, 'reminder', 0, 0, 0 FROM reminders
+                WHERE chat_id = :owner AND fired_at BETWEEN :start AND :now
+                UNION ALL
+                SELECT id, created_at, chat_id, NULL, text, 'import', 0, 0, 0 FROM messages
+                WHERE chat_id = :owner AND role = 'event' AND is_deleted = 0
+                  AND created_at BETWEEN :start AND :now AND text GLOB 'Filed [0-9]* imported fact*'
+                UNION ALL
+                SELECT h.id, h.created_at, :owner, NULL, g.text, 'checkin', 0, 0, 0
+                FROM goal_history h JOIN goals g ON h.goal_id = g.id
+                WHERE h.kind = 'checkin' AND h.created_at BETWEEN :start AND :now
+                UNION ALL
+                SELECT MAX(t.id), MAX(t.at), t.chat_id, NULL, '', 'quiet', 0, 0, COUNT(*)
+                FROM turns t JOIN chats c ON t.chat_id = c.chat_id
+                WHERE c.authorization_status = 'approved' AND c.reachable = 1 AND c.hidden = 0 AND t.at BETWEEN :start AND :now
+                  AND t.outcome = 'Stayed quiet'
+                GROUP BY t.chat_id
+            ), ranked AS (
+                SELECT *, COUNT(*) FILTER (WHERE kind <> 'quiet') OVER () AS day_count,
+                       kind IN ('photo', 'voice', 'video_note') AS is_media,
+                       COUNT(*) OVER (PARTITION BY kind IN ('photo', 'voice', 'video_note')) AS kind_count,
+                       ROW_NUMBER() OVER (PARTITION BY kind IN ('photo', 'voice', 'video_note')
+                                          ORDER BY at DESC, id DESC) AS kind_rank,
+                       ROW_NUMBER() OVER (ORDER BY at DESC, id DESC, kind) AS day_rank
+                FROM events
+            )
+            SELECT * FROM ranked WHERE day_rank <= 96 OR (is_media AND kind_rank <= 3) ORDER BY day_rank
+            """, bounds)])
+
+    async def room_lines(self, chat_id: int | str | None, *, private: bool, limit: int = 400) -> list[Line]:
+        """The newest messages in one chat (or, with None, in every chat) for its RoomStyle, oldest first. `private`
+        False leaves the owner's private scopes out, for a turn anywhere but the owner's DM."""
+        chat = None if chat_id is None else str(chat_id)
+        return await self._run(lambda: style_lines(self._conn, chat_id=chat, limit=limit, private=private))
+
+    async def group_style_lines(self, chat_id: int | str | None, since: str) -> list[Line]:
+        """A group's messages since `since` (with None, every group's), oldest first, bare media included, for its
+        room-style profile (dom.room_style). The owner's private scopes are never read."""
+        chat = None if chat_id is None else str(chat_id)
+        lines = await self._run(lambda: style_lines(self._conn, chat_id=chat, since=since, private=False, media=True))
+        return lines if chat is not None else [line for line in lines if line.chat.startswith("-")]
+
+    async def room_style(self, chat_id: int | str, *, private: bool) -> RoomStyle:
+        """How this chat texts (dom.style.measure_room), else all chats, else the measured baseline. All chats are read
+        only when this one has too few messages to measure."""
+        return (
+            measure_room(await self.room_lines(chat_id, private=private))
+            or measure_room(await self.room_lines(None, private=private))
+            or BASELINE
+        )
+
+    async def recent_dom_bubbles(self, limit: int = 100, *, private: bool) -> tuple[str, ...]:
+        """Dom's newest `limit` bubbles across chats, newest first, for the repeat gate. Their text never reaches a
+        prompt; `private` False leaves out the owner's private scopes all the same, and a reply composed under an
+        activity status (PAC §6.5: it stays in the chat that heard it) is never read here."""
+        hide = "" if private else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
+        return await self._run(lambda: tuple(row[0] for row in self._conn.execute(
+            "SELECT text FROM messages WHERE role = 'assistant' AND is_deleted = 0 AND is_command = 0 AND pac_seen = 0 AND text != '' "
+            f"AND NOT (media_json IS NOT NULL AND text LIKE '[%'){hide} ORDER BY id DESC LIMIT ?", (limit,),
+        )))
+
+    async def get_recent_chat_window(
+        self, chat_id: int | str, limit: int = 35, *, through_id: int | None = None,
+        thread_id: int | None = None, filter_thread: bool = False,
+    ) -> list[StoredMessage]:
+        return await self._run(self._get_recent_chat_window, str(chat_id), limit, through_id, thread_id, filter_thread)
+
+    @staticmethod
+    def _thread_view(thread: int | str) -> tuple[str, tuple[Any, ...]]:
+        """`thread` for a dashboard read: "all" (every message), "main" (none from a side thread) or one side thread's id."""
+        if thread == "all":
+            return "", ()
+        if thread == "main":
+            return " AND (thread_id IS NULL OR thread_id NOT IN (SELECT thread_id FROM side_threads s WHERE s.chat_id = messages.chat_id))", ()
+        return " AND thread_id = ?", (int(thread),)
+
+    async def get_recent_chat_messages(
+        self, chat_id: int | str, limit: int = 20, *, before_id: int | None = None, include_events: bool = False,
+        include_reports: bool = False, thread: int | str = "all",
+    ) -> tuple[list[StoredMessage], int | None]:
+        """Visible user/assistant messages in a chat, newest first, with a cursor (the oldest returned row id)
+        when more older messages exist. `include_events` adds the chat's event notes (what Dom reads beside them);
+        `thread` narrows them to the main chat or one side thread (`_thread_view`)."""
+        return await self._run(
+            self._get_recent_chat_messages, str(chat_id), limit, before_id, include_events, include_reports, thread,
+        )
+
+    def _get_recent_chat_messages(
+        self, chat_id: str, limit: int, before_id: int | None, include_events: bool = False, include_reports: bool = False,
+        thread: int | str = "all",
+    ) -> tuple[list[StoredMessage], int | None]:
+        limit = max(1, min(limit, 100))
+        hide = "" if self._is_owner_chat(chat_id) else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
+        reports = " OR (role = 'event' AND origin = 'task-report')" if include_reports else ""
+        narrow, narrow_args = self._thread_view(thread)
+        where = f"chat_id = ? AND is_deleted = 0 AND (role IN {_roles(include_events)}{reports}){hide}{narrow}"
+        args: list[Any] = [chat_id, *narrow_args]
+        if before_id is not None:
+            where += " AND id < ?"
+            args.append(before_id)
+        rows = self._conn.execute(
+            f"SELECT {_MESSAGE_COLUMNS} FROM messages WHERE {where} ORDER BY id DESC LIMIT ?",
+            (*args, limit + 1),
+        ).fetchall()
+        has_more = len(rows) > limit
+        page = [_row_to_message(r) for r in rows[:limit]]
+        next_before = page[-1].id if has_more and page else None
+        return page, next_before
+
+    async def get_chat_messages_after(
+        self, chat_id: int | str, after_id: int, limit: int = 100, *, include_events: bool = False,
+        include_reports: bool = False, thread: int | str = "all",
+    ) -> list[StoredMessage]:
+        """Visible user/assistant messages newer than a row id, oldest first: the dashboard Talk page's poll.
+        `include_events` adds the chat's event notes; `thread` as in `get_recent_chat_messages`."""
+        return await self._run(
+            self._get_chat_messages_after, str(chat_id), after_id, limit, include_events, include_reports, thread,
+        )
+
+    def _get_chat_messages_after(
+        self, chat_id: str, after_id: int, limit: int, include_events: bool = False, include_reports: bool = False,
+        thread: int | str = "all",
+    ) -> list[StoredMessage]:
+        limit = max(1, min(limit, 200))
+        hide = "" if self._is_owner_chat(chat_id) else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
+        reports = " OR (role = 'event' AND origin = 'task-report')" if include_reports else ""
+        narrow, narrow_args = self._thread_view(thread)
+        rows = self._conn.execute(
+            f"SELECT {_MESSAGE_COLUMNS} FROM messages WHERE chat_id = ? AND id > ? AND is_deleted = 0 "
+            f"AND (role IN {_roles(include_events)}{reports}){hide}{narrow} ORDER BY id LIMIT ?",
+            (chat_id, after_id, *narrow_args, limit),
+        ).fetchall()
+        return [_row_to_message(r) for r in rows]
+
+    async def chat_participant_names(self, chat_id: int | str, *, but: int | None = None) -> list[list[str]]:
+        """For each person who has written in this chat (`but` one of them), the names and Telegram handles they go by
+        there: what they wrote under, plus their current Telegram name and handle, which the chat sees too."""
+        return await self._run(self._chat_participant_names, str(chat_id), but)
+
+    def _chat_participant_names(self, chat_id: str, but: int | None = None) -> list[list[str]]:
+        aliases = sorted(self._chat_id_aliases(chat_id))
+        hide = "" if self._is_owner_chat(chat_id) else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
+        # One row per distinct sender label before the join, so a large chat probes people_identities once a person.
+        rows = self._conn.execute(
+            "SELECT m.sender_user_id, m.sender_name, m.sender_handle, p.display_name, p.current_handle FROM ("
+            "SELECT DISTINCT sender_user_id, sender_name, sender_handle FROM messages "
+            f"WHERE chat_id IN ({', '.join('?' * len(aliases))}) AND role = 'user' AND is_bot = 0 AND is_deleted = 0"
+            f"{hide}) m LEFT JOIN people_identities p ON p.telegram_user_id = m.sender_user_id",
+            aliases,
+        ).fetchall()
+        people: dict[object, dict[str, None]] = {}
+        for user_id, *names in rows:
+            if but is not None and user_id == but:
+                continue
+            # A legacy row without a user ID is one person per name and handle, so two nameless senders never merge.
+            person = people.setdefault(user_id if user_id is not None else (names[0], names[1]), {})
+            person.update((name, None) for name in names if name)
+        return [list(names) for names in people.values() if names]
+
+    def _window_where(
+        self, chat_id: str, through_id: int | None,
+        *, thread_id: int | None = None, filter_thread: bool = False,
+    ) -> tuple[str, tuple]:
+        # Rows labelled private (e.g. from a legacy import) never enter another chat's window.
+        hide = "" if self._is_owner_chat(chat_id) else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
+        where = f"chat_id = ? AND is_deleted = 0 AND is_command = 0{hide} AND (? IS NULL OR role != 'user' OR id <= ?)"
+        args: tuple[Any, ...] = (chat_id, through_id, through_id)
+        if filter_thread:
+            if thread_id is None:
+                where += " AND thread_id IS NULL"
+            else:
+                where += " AND (thread_id = ? OR (role = 'event' AND thread_id IS NULL))"
+                args += (thread_id,)
+        return where, args
+
+    def _get_recent_chat_window(
+        self, chat_id: str, limit: int, through_id: int | None,
+        thread_id: int | None = None, filter_thread: bool = False,
+    ) -> list[StoredMessage]:
+        where, args = self._window_where(chat_id, through_id, thread_id=thread_id, filter_thread=filter_thread)
+        rows = self._conn.execute(
+            f"SELECT {_MESSAGE_COLUMNS} FROM messages WHERE {where} ORDER BY id DESC LIMIT ?",
+            (*args, max(0, limit)),
+        ).fetchall()
+        return [_row_to_message(r) for r in reversed(rows)]
+
+    async def get_window_from(
+        self, chat_id: int | str, start: tuple[int, str] | None, limit: int, *, through_id: int | None = None,
+        thread_id: int | None = None, filter_thread: bool = False,
+    ) -> list[StoredMessage]:
+        """The model's chat window in arrival order, anchored by row ID even if that row was edited or deleted."""
+        return await self._run(self._get_window_from, str(chat_id), start, limit, through_id, thread_id, filter_thread)
+
+    def _get_window_from(
+        self, chat_id: str, start: tuple[int, str] | None, limit: int, through_id: int | None,
+        thread_id: int | None = None, filter_thread: bool = False,
+    ) -> list[StoredMessage]:
+        where, args = self._window_where(chat_id, through_id, thread_id=thread_id, filter_thread=filter_thread)
+        if start is not None:
+            where += " AND id >= ?"
+            args += (start[0],)
+        rows = self._conn.execute(
+            f"SELECT {_MESSAGE_COLUMNS} FROM messages WHERE {where} ORDER BY id DESC LIMIT ?",
+            (*args, max(0, limit)),
+        ).fetchall()
+        return [_row_to_message(r) for r in reversed(rows)]
+
+    def format_chat_window_xml(
+        self, chat_id: int | str, messages: list[StoredMessage], tz: tzinfo | None = None,
+        media_notes: dict[int, str] | None = None,
+    ) -> str:
+        """Every message given, the ones the prompt hides included."""
+        return format_chat_window_xml(str(chat_id), messages, tz, owner_id=self._window_owner(chat_id), media_notes=media_notes)
+
+    def render_chat_window(
+        self, chat_id: int | str, messages: list[StoredMessage], tz: tzinfo | None = None,
+        media_notes: dict[int, str] | None = None,
+    ) -> RenderedWindow:
+        return render_chat_window(str(chat_id), messages, tz, owner_id=self._window_owner(chat_id), media_notes=media_notes)
+
+    def _window_owner(self, chat_id: int | str) -> int | None:
+        return None if self._is_owner_chat(chat_id) else self.owner_id  # in his DM every message is his
+
+    async def reflection_messages(self, start: datetime, end: datetime, *, private: bool, events: bool = True) -> str:
+        """The chat messages of the window, newest first and escaped, each in a `<message>` tag. `private` reads the
+        owner's DM, with its event notes unless `events` is False; otherwise the approved groups."""
+        return await self._run(self._reflection_messages, start.isoformat(), end.isoformat(), private, events)
+
+    async def reflection_activity(self, start: datetime, end: datetime) -> tuple[int, int, bool]:
+        """Counts for the public journal: how many approved groups had messages Dom read in the window, how many of those
+        messages there were, and whether the owner wrote in one. The same chats and scopes as the public reflection, nothing else."""
+        return await self._run(self._reflection_activity, start.isoformat(), end.isoformat())
+
+    def _reflection_activity(self, start: str, end: str) -> tuple[int, int, bool]:
+        chats, read, spoke = self._conn.execute(
+            "SELECT COUNT(DISTINCT m.chat_id), COUNT(*), COALESCE(MAX(m.sender_user_id = ?), 0) "
+            "FROM messages m JOIN chats c ON c.chat_id = m.chat_id "
+            "WHERE m.is_deleted = 0 AND m.is_command = 0 AND julianday(m.created_at) > julianday(?) AND julianday(m.created_at) <= julianday(?) "
+            "AND CAST(m.chat_id AS INTEGER) < 0 AND c.authorization_status = 'approved' AND m.role = 'user' "
+            f"AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL} AND NOT ({_UNREAD_SQL})",
+            (self.owner_id, start, end),
+        ).fetchone()
+        return chats, read, bool(spoke)
+
+    def _reflection_messages(self, start: str, end: str, private: bool, events: bool = True) -> str:
+        owner = str(self.owner_id)
+        bounds = (  # a reply composed under a status never reaches reflection, in either scope (PAC §6.5)
+            "m.is_deleted = 0 AND m.is_command = 0 AND m.pac_seen = 0 "
+            "AND julianday(m.created_at) > julianday(?) AND julianday(m.created_at) <= julianday(?)"
+        )
+        if private:
+            if self.owner_id is None or self._conn.execute(
+                f"SELECT 1 FROM messages m WHERE {bounds} AND m.chat_id = ? "
+                "AND m.role IN ('user', 'assistant') LIMIT 1",
+                (start, end, owner),
+            ).fetchone() is None:
+                return ""
+            scope = f"m.chat_id = ? AND m.role IN {_roles(events)}"
+        else:
+            scope = (
+                "CAST(m.chat_id AS INTEGER) < 0 AND c.authorization_status = 'approved' "
+                "AND m.role IN ('user', 'assistant') "
+                f"AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
+            )
+        rows = self._conn.execute(
+            "SELECT m.role, m.text, COALESCE(NULLIF(c.title, ''), m.chat_id) "
+            f"FROM messages m JOIN chats c ON c.chat_id = m.chat_id WHERE {bounds} AND {scope} "
+            "ORDER BY julianday(m.created_at) DESC, m.id DESC",
+            (start, end, owner) if private else (start, end),
+        )
+        parts = []
+        remaining = 12000
+        for role, text, title in rows:
+            header = f"<message chat={quoteattr(title[:256])} role={quoteattr(role)}>"
+            footer = "</message>"
+            room = remaining - len(header) - len(footer)
+            if room <= 0:
+                break
+            body = escape(text[:room])[:room]
+            body = re.sub(r"&[^;]*$", "", body)  # keep any final XML entity whole
+            parts.append(header + body + footer)
+            remaining -= len(parts[-1]) + 1  # newline between messages
+        return "\n".join(parts)
+
+    async def hourly_message_counts(
+        self, days: int = 14, tz: tzinfo = timezone.utc, *, now: datetime | None = None,
+    ) -> list[int]:
+        """Count approved chats' active (sender, local date, local hour) buckets by local hour, reading timestamps only.
+
+        A burst of messages is one bucket, and with fewer than two distinct senders every count is zero."""
+        end = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        start = end - timedelta(days=days)
+        return await self._run(self._hourly_message_counts, start.isoformat(), end.isoformat(), tz)
+
+    def _hourly_message_counts(self, start: str, end: str, tz: tzinfo) -> list[int]:
+        rows = self._conn.execute(
+            "SELECT m.created_at, COALESCE(m.sender_user_id, m.chat_id) FROM messages m "
+            "JOIN chats c ON c.chat_id = m.chat_id "
+            "WHERE c.authorization_status = 'approved' AND m.role = 'user' "
+            "AND m.is_bot = 0 AND m.is_deleted = 0 AND m.is_command = 0 "
+            "AND julianday(m.created_at) >= julianday(?) AND julianday(m.created_at) <= julianday(?)",
+            (start, end),
+        )
+        buckets, senders = set(), set()
+        for at, sender in rows:
+            time = datetime.fromisoformat(at)
+            if time.tzinfo is None:
+                time = time.replace(tzinfo=timezone.utc)
+            local = time.astimezone(tz)
+            buckets.add((sender, local.date(), local.hour))
+            senders.add(sender)
+        counts = [0] * 24
+        if len(senders) >= 2:  # one person alone cannot say when everyone sleeps
+            for _, _, hour in buckets:
+                counts[hour] += 1
+        return counts
+
+    async def studio_usage(self, chat_id: int, now: datetime) -> tuple[int, list[tuple[str, datetime]]]:
+        """Return the global daily tally and a chat's rolling week of delivered media."""
+        day = (now - timedelta(days=1)).isoformat()
+        week = (now - timedelta(days=7)).isoformat()
+
+        def read() -> tuple[int, list[tuple[str, datetime]]]:
+            kinds = """role = 'assistant' AND json_valid(media_json)
+                       AND json_extract(media_json, '$.kind') IN ('voice', 'video_note', 'photo')"""
+            # A video note's fresh still also cost the studio an image, delivered note or not: stills count on their own.
+            total = self._conn.execute(
+                f"SELECT (SELECT count(*) FROM messages WHERE created_at > ? AND {kinds}) "
+                "+ (SELECT count(*) FROM studio_stills WHERE created_at > ?)", (day, day),
+            ).fetchone()[0]
+            rows = self._conn.execute(
+                f"SELECT media_json, created_at FROM messages WHERE chat_id = ? AND created_at > ? AND {kinds}",
+                (str(chat_id), week),
+            )
+            result = []
+            for row in rows:
+                media = json.loads(row["media_json"])
+                kind = "special" if media["kind"] == "video_note" and media.get("special") is True else media["kind"]
+                result.append((kind, datetime.fromisoformat(row["created_at"])))
+            return total, result
+
+        return await self._run(read)
+
+    async def record_still(self, chat_id: int, now: datetime) -> None:
+        """A fresh still was made for a video note; it counts toward the daily total whether or not the note is sent."""
+        def write() -> None:
+            with self._tx() as conn:
+                conn.execute("INSERT INTO studio_stills (chat_id, created_at) VALUES (?, ?)", (str(chat_id), now.isoformat()))
+
+        await self._run(write)
+
+    async def declare_event_day(
+        self, day: str, title: str, multiplier: float, now: datetime, per_week: int,
+    ) -> tuple[int | None, str]:
+        """Record an event day unless the weekly allowance is used up or the day is already one; returns (id, reason).
+        `day` is an ISO date in the owner's time zone. A cancelled day doesn't count toward the allowance."""
+        def write() -> tuple[int | None, str]:
+            with self._tx() as conn:
+                first = date.fromisoformat(day)
+                near = conn.execute(
+                    "SELECT day FROM event_days WHERE cancelled_at IS NULL AND day > ? AND day < ?",
+                    ((first - timedelta(days=7)).isoformat(), (first + timedelta(days=7)).isoformat()),
+                ).fetchall()
+                if any(row["day"] == day for row in near):
+                    return None, "that day is already an event day"
+                if len(near) >= per_week:
+                    return None, "the weekly allowance of event days is used up"
+                cursor = conn.execute(
+                    "INSERT INTO event_days (day, title, multiplier, declared_at) VALUES (?, ?, ?, ?)",
+                    (day, title, multiplier, now.isoformat()),
+                )
+                return cursor.lastrowid, ""
+
+        return await self._run(write)
+
+    async def event_days(self, since: str, *, cancelled: bool = True) -> list[dict[str, Any]]:
+        """Event days from the ISO date `since` on, soonest first."""
+        def read() -> list[dict[str, Any]]:
+            rows = self._conn.execute(
+                "SELECT id, day, title, multiplier, declared_at, cancelled_at FROM event_days WHERE day >= ? "
+                + ("" if cancelled else "AND cancelled_at IS NULL ") + "ORDER BY day, id", (since,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+        return await self._run(read)
+
+    async def cancel_event_day(self, event_id: int, now: datetime) -> bool:
+        def write() -> bool:
+            with self._tx() as conn:
+                return conn.execute(
+                    "UPDATE event_days SET cancelled_at = ? WHERE id = ? AND cancelled_at IS NULL",
+                    (now.isoformat(), event_id),
+                ).rowcount == 1
+
+        return await self._run(write)
+
+    async def authored_from(self) -> int:
+        """The first messages.id whose `authored` says whether it is the owner's own words (migration 0072): an older
+        row's 0 is the column's default, not a forward."""
+        value = await self.kv_get("authored_from")
+        try:
+            return int(value) if value else 0
+        except ValueError:
+            return 0  # strict: every row's `authored` counts
+
+    async def kv_get(self, key: str) -> str | None:
+        return await self._run(self._kv_get, key)
+
+    def _kv_get(self, key: str) -> str | None:
+        row = self._conn.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
+        return row[0] if row is not None else None
+
+    async def kv_set(self, key: str, value: str) -> None:
+        await self.kv_set_many({key: value})
+
+    async def kv_claim(self, key: str, value: str) -> bool:
+        """Create `key` only if it does not exist yet; True when this call created it. The check and the write are one
+        statement, so of two callers at once exactly one wins."""
+        def claim() -> bool:
+            with self._tx() as conn:
+                return conn.execute(
+                    "INSERT OR IGNORE INTO kv (key, value, updated_at) VALUES (?, ?, ?)", (key, value, _now()),
+                ).rowcount == 1
+
+        return await self._run(claim)
+
+    async def kv_swap(self, key: str, expected: str, value: str) -> bool:
+        """Set `key` to `value` only while it still holds `expected`; True when it did."""
+        def swap() -> bool:
+            with self._tx() as conn:
+                return conn.execute(
+                    "UPDATE kv SET value = ?, updated_at = ? WHERE key = ? AND value = ?", (value, _now(), key, expected),
+                ).rowcount == 1
+
+        return await self._run(swap)
+
+    async def kv_delete(self, key: str) -> None:
+        await self._run(self._conn.execute, "DELETE FROM kv WHERE key = ?", (key,))
+
+    async def kv_prefix(self, prefix: str) -> list[tuple[str, str]]:
+        """Every (key, value) pair whose key starts with `prefix`."""
+        return await self._run(self._kv_prefix, prefix)
+
+    def _kv_prefix(self, prefix: str) -> list[tuple[str, str]]:
+        rows = self._conn.execute(
+            "SELECT key, value FROM kv WHERE key >= ? AND key < ? ORDER BY key",
+            (prefix, prefix + "\uffff"),
+        ).fetchall()
+        return [(row[0], row[1]) for row in rows]
+
+    async def kv_set_many(self, values: dict[str, str]) -> None:
+        await self._run(self._kv_set_many, values)
+
+    def _kv_set_many(self, values: dict[str, str]) -> None:
+        with self._tx() as conn:
+            self._write_kv(conn, values)
+
+    async def kv_update(
+        self, keys: Iterable[str], change: Callable[[dict[str, str | None]], dict[str, str]],
+        *, under: AbstractContextManager[Any] | None = None,
+    ) -> None:
+        """Rewrite kv rows in one transaction: `change` gets the current value of each of `keys` (None when missing) and
+        returns the values to write. `under` (a lock, say) is held from before the read until after the commit, so what
+        `change` checks under it stays true until the rows it decides are written."""
+        def update() -> None:
+            with under or nullcontext(), self._tx() as conn:
+                self._write_kv(conn, change({key: self._kv_get(key) for key in keys}))
+
+        await self._run(update)
+
+    def _write_kv(self, conn: sqlite3.Connection, values: dict[str, str]) -> None:
+        now = _now()
+        conn.executemany(
+            "INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            [(key, value, now) for key, value in values.items()],
+        )
