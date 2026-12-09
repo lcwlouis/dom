@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 from html import unescape
 from typing import Protocol
 
+import httpx
+
 from between_chats_sim.schema import Cast, Scenario
 from between_chats_sim.transport import Answer, ModelCall
 
@@ -59,7 +61,7 @@ class ScriptedModel:
         self.answers = {target: e for e in scenario.expect if e.act == "carry_answer" for target in e.targets[:1]}
         self.cast_names = {p.key: p.name for p in cast.people.values()}
 
-    async def __call__(self, call: ModelCall, content: bytes) -> Answer:
+    async def __call__(self, call: ModelCall, request: httpx.Request) -> Answer:
         payload = self.jev(call) if call.route == "jev" else self.chat(call)
         return 200, payload, {"source": "scripted"}
 
