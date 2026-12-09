@@ -8,7 +8,7 @@ import logging
 import re
 from collections import Counter, deque
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from functools import partial
 from datetime import datetime, timedelta
 from time import monotonic
@@ -24,7 +24,8 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from pydantic import ValidationError
 
 from dom import (
-    answers, asked_send, guard, intent, news, notice, preferred_name, projects, salvage, side_threads, turn_log, workspace,
+    answers, asked_send, guard, intent, news, notice, preferred_name, projects, room_style, salvage, side_threads,
+    turn_log, workspace,
 )
 from dom.secrets import redact_secrets
 from dom import window as chat_window
@@ -288,6 +289,7 @@ class Dispatcher:
         # Whether Dom is an admin in a group, which Telegram needs for ephemeral bubbles. Kept from my_chat_member
         # updates (note_admin), else asked once per group; a group not known yet is asked on its next owner turn.
         self._admin: dict[int, bool] = {}
+        self._room_profiles = room_style.RoomProfiles()  # each group's measured style, for ten minutes (room style)
         self.prompt_cache = PromptCache()
         self._trim_seq: dict[int, int] = {}
         self._stay_marks: dict[int, int] = {}  # chat -> the newest message whose staying-online decision was started
@@ -480,6 +482,7 @@ class Dispatcher:
                     arrival.verdict = await triage_online(
                         self.jev, card, xml, owner_dm=scope == "owner_dm", skills=skills,
                         min_confidence=self.app.config.dispatch.triage_confidence, owner=owner, lessons=lessons,
+                        room_state=await self._room_state(chat_id, scope, rows),
                     )
                     self._log_triage(arrival.verdict)
                 elif scope == "owner_dm":
@@ -1847,6 +1850,7 @@ class Dispatcher:
                         self.jev, persona_card(self.app.home), self._triage_xml(chat_id, window), owner_dm=scope == "owner_dm",
                         skills=await self._skill_choices(),
                         min_confidence=self.app.config.dispatch.triage_confidence,
+                        room_state=await self._room_state(chat_id, scope, window),
                     )
                 except JevUnavailable:
                     pass
@@ -1865,6 +1869,8 @@ class Dispatcher:
                     await self._mark_seen(chat_id, newest)
                     await store.mark_chat_read(chat_id, newest.msg_id, thread_id=topic_thread_id)
                     return True, until, False
+                if scope == "group" and (held := self._held_back(triage, newest, window)) is not None:
+                    triage = held  # over his share and not addressed: a reaction or nothing (room style §4.3)
                 if triage.confident and triage.action == "ignore":
                     attempt.commit()
                     await self._mark_seen(chat_id, newest)
@@ -2740,6 +2746,59 @@ class Dispatcher:
         except Exception:
             log.exception("could not measure the prompt in chat %s", chat_id)
 
+    async def _room_line(
+        self, chat_id: int, scope: Scope, room: tone.RoomStyle, window: list[StoredMessage],
+    ) -> str:
+        """The turn note's room line: a group's profile with its energy now (room style §4.1); a DM keeps W1's line."""
+        if scope != "group":
+            return tone.room_line(room)
+        try:
+            now = self.now()
+            profile = await self._room_profiles.get(self.app.store, chat_id, now)
+            return room_style.note_line(
+                profile, room_style.energy_now(room_style.window_lines(window), now, profile.usual_quarter),
+            )
+        except Exception:
+            log.exception("could not measure the room style of chat %s", chat_id)
+            return tone.room_line(room)
+
+    async def _room_state(self, chat_id: int, scope: Scope, rows: list[StoredMessage]) -> str:
+        """Jev's line on a group (room style §4.2): Dom's share of the recent talking, who is in it, and its energy.
+        Empty anywhere but a group, or when it can't be measured: triage then runs as before."""
+        if scope != "group":
+            return ""
+        try:
+            now = self.now()
+            profile = await self._room_profiles.get(self.app.store, chat_id, now)
+            return room_style.state_line(room_style.window_lines(rows), now, usual_quarter=profile.usual_quarter)
+        except Exception:
+            log.exception("could not measure the room state of chat %s", chat_id)
+            return ""
+
+    def _held_back(self, triage: Triage, newest: StoredMessage, window: list[StoredMessage]) -> Triage | None:
+        """The over-share rule (room style §4.3) on this verdict: a confident react or ignore in its place when Dom is
+        over 1.5 fair shares of the last hour and not addressed, else None (the verdict stands)."""
+        share = room_style.hour_share(room_style.window_lines(window), self.now())
+        held = room_style.hold_back(triage, addressed=self._burst_addressed(newest, window), share=share)
+        if held is None:
+            return None
+        turn_log.event("room_style", held_back=held, dom=share.dom, total=share.total, people=share.people)
+        if held == "skip":
+            turn_log.outcome("Skipped: over his share of the talking here")
+        return replace(triage, action="react" if held == "react" else "ignore", confident=True)
+
+    def _burst_addressed(self, newest: StoredMessage, window: list[StoredMessage]) -> bool:
+        """Whether any message since Dom last spoke, the newest included, mentions him or replies to him: a burst
+        that opened with "@dom" and went on without it still asked him."""
+        if self._directly_addressed(newest, window):
+            return True
+        for message in reversed(window):
+            if message.role == "assistant":
+                return False
+            if message.role == "user" and self._directly_addressed(message, window):
+                return True
+        return False
+
     def _directly_addressed(self, newest: StoredMessage, window: list[StoredMessage]) -> bool:
         """True when a group message mentions Dom by username or replies directly to one of Dom's messages."""
         username = (self.app.bot_username or "").strip().lstrip("@")
@@ -2855,7 +2914,7 @@ class Dispatcher:
         # DM nothing from its private scopes is measured.
         in_owner_dm = scope == "owner_dm"
         room = await app.store.room_style(chat_id, private=in_owner_dm)
-        note += f"\n{tone.room_line(room)}"
+        note += f"\n{await self._room_line(chat_id, scope, room, window)}"
         task = None
         if scope == "owner_dm" and (task := await task_mode(app.store, chat_id, self.now())) is not None:
             note += (
