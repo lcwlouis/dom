@@ -1142,6 +1142,27 @@ async def test_waiting_out_the_night_is_not_lateness(make_app):
     assert item["state"] == "done" and len(app.bot.of("send", FRIEND)) == 1
 
 
+async def test_a_day_of_model_blocks_is_not_lateness(make_app, monkeypatch):
+    from dom.usage import ModelCallSkipped
+
+    app = make_app(contents=[ASKED])
+    await acting_in(app)  # due 18:00, decided at 23:00: quiet hours
+    blocked = [True]
+
+    async def check():
+        if blocked[0]:
+            raise ModelCallSkipped  # the day's model cap: Dom is up, but cannot write
+
+    monkeypatch.setattr(fu, "check_model_allowed", check)
+    for hour in range(24, 40):  # up all night and all morning, the send held each time
+        await tick_at(app, at("2026-01-03T00:00") + timedelta(hours=hour))
+    assert app.bot.of("send", FRIEND) == [] and items(app)[0]["state"] == "acting"
+    blocked[0] = False
+    await tick_at(app, at("2026-01-04T16:00"))
+    [item] = items(app)
+    assert item["state"] == "done" and len(app.bot.of("send", FRIEND)) == 1
+
+
 async def test_down_for_hours_after_deciding_is_lateness(make_app):
     app = make_app(contents=[ASKED])
     await acting_in(app)  # decided at 23:00, then Dom is down until 09:00

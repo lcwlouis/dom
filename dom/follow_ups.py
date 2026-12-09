@@ -435,7 +435,9 @@ class FollowUps:
         if (item := await self._current(item)) is None:
             return
         outcome = await self._send(item)
-        if outcome is not None and outcome != "sent":  # he looked at it and chose not to, or it was held: no second try
+        if outcome is None:  # held (the model cap, a moment that closed, the chat moved on): it waited, not late
+            await self.store.follow_up_waited(item["id"], self.now())
+        elif outcome != "sent":  # he looked at it and chose not to, or it was held: no second try
             await self.store.settle_follow_up(item["id"], self.now(), state="dropped", why=outcome, drop_reason=outcome)
 
     def _late(self, item: dict, at: datetime) -> bool:
