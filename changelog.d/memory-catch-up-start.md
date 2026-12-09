@@ -1,0 +1,1 @@
+- **Notes written after the move to layered memory now move over too.** On each start, Dom moves note lines written since the move (by hand, or while layered memory was off) onto the Memory pages. Before, this step failed on every start and those lines stayed only in the old notes.

@@ -56,7 +56,9 @@ async def start(app: App) -> None:
         return
     if not result:
         try:
-            if caught := await app.store.pac_tx(migrate.catch_up, app.home.root, owner_id, today=today, hot_budget=budget):
+            if caught := await app.store.pac_tx(
+                lambda conn: migrate.catch_up(app.home.root, conn, owner_id, today=today, hot_budget=budget)
+            ):
                 log.info("moved %d note line(s) written since the move to layered memory", caught)
         except Exception:
             log.exception("could not move the notes written since the move; they stay in the notes")
