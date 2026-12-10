@@ -826,6 +826,7 @@ class Store(
                 "WHERE chat_id = ? AND authorization_status = 'pending_approval'",
                 (str(owner_id),),
             )
+        self._move_migrated_rows()
 
     def _load_vec(self) -> bool:
         """Load sqlite-vec for meaning search. A build without extension support or the wheel must never keep the bot

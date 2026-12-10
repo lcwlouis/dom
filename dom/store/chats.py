@@ -5,11 +5,14 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
 from dom.active_context import control
+from dom.memory import engine
 from dom.models import StoredMessage
+from dom.plugins import uploads
 from dom.store.store import (
     _CHAT_AUTH_COLUMNS,
     _CHAT_AUTH_STATUSES,
@@ -18,6 +21,83 @@ from dom.store.store import (
 from dom.store.store import (
     _now_here as _now,
 )
+
+
+@dataclass(frozen=True)
+class _Move:
+    """A column a group -> supergroup upgrade re-keys to the new id."""
+
+    where: str = ""  # only rows matching this condition move (`:now` is bound)
+    key: bool = False  # the column holds `chat:<id>`, not the bare id
+
+
+_SPECIAL = "moved by its own code in _migrate_chat"
+_LOG = "a record of what happened there: stays with the old id"
+_HISTORY = "the old chat's messages and cursors stay on the old id (read through chat_id_aliases)"
+_DERIVED = "a derived index, rebuilt from its sources; searches read it through chat_id_aliases"
+_NOT_A_CHAT = "not a chat id"
+
+# Every column that holds a chat id or a `chat:<id>` key, and what a group -> supergroup upgrade does with it: a
+# `_Move` re-keys it in the migration's transaction (and at start-up, for upgrades an older release recorded); a string
+# says why it stays or what moves it. tests/test_chat_migration.py fails when the schema gains a column missing here.
+CHAT_COLUMNS: dict[tuple[str, str], _Move | str] = {
+    # What belongs to the group from now on.
+    ("booking_offers", "chat_id"): _Move(),
+    ("memory_facts", "source_chat_id"): _Move(),  # "where it was said" bounds who may see a fact
+    ("memory_facts", "visibility_override"): _Move(key=True),
+    ("mind", "source_chat_id"): _Move(),
+    ("mind", "target_chat_id"): _Move(),
+    ("mind_rules", "chat_id"): _Move(),
+    ("mind_rules", "target_chat_id"): _Move(),
+    ("online_sessions", "chat_id"): _Move(where="ends_at > :now"),  # the open session ends from the new id
+    ("plugin_chat_storage", "chat_id"): _Move(),
+    ("plugin_shares", "chat_id"): _Move(),
+    ("plugin_uploads", "chat_id"): _Move(),  # and the files' folder (uploads.move_chat)
+    ("reminders", "chat_id"): _Move(where="status = 'active'"),  # what already fired stays with its history
+    ("scheduled_jobs", "target_chat_id"): _Move(),
+    ("scheduled_jobs", "visibility_scope"): _Move(key=True),
+    ("video_fetches", "chat_id"): _Move(),  # today's limit follows the group
+    ("video_watched", "chat_id"): _Move(),
+    # Re-keyed by dedicated code.
+    ("chat_migrations", "old_chat_id"): _SPECIAL,
+    ("chat_migrations", "new_chat_id"): _SPECIAL,
+    ("chats", "chat_id"): "the supergroup gets its own row; the old one is marked left",
+    ("chats", "visibility_scope"): "the supergroup gets its own row; the old one is marked left",
+    ("cross_chat", "source_chat_id"): "moved by _rekey_cross_chat (with its approval card)",
+    ("cross_chat", "target_chat_id"): "moved by _rekey_cross_chat (with its approval card)",
+    ("memory_entities", "entity_key"): "the group's page moves in _move_group_page",
+    ("memory_entities", "telegram_chat_id"): "the group's page moves in _move_group_page",
+    ("pac_card_state", "chat_id"): "moved by _migrate_pac",
+    ("pac_evidence", "chat_id"): "moved by _migrate_pac",
+    ("pac_heard", "chat_id"): "moved by _migrate_pac",
+    ("pac_levels", "audience"): "moved by _migrate_pac",
+    ("pac_slots", "target"): "moved by _migrate_pac",
+    ("pac_views", "chat_id"): "moved by _migrate_pac",
+    # What stays with the old id.
+    ("chat_topic_reads", "chat_id"): _HISTORY,
+    ("desktop_tasks", "chat_id"): "a task answers where it was asked; its runner finds the row by (id, chat_id)",
+    ("desktop_tasks", "guest_chat_id"): "a task answers where it was asked; its runner finds the row by (id, chat_id)",
+    ("knowledge_entities", "entity_key"): _DERIVED,
+    ("knowledge_facts", "source_chat"): _DERIVED,
+    ("memory_change_units", "chat_id"): _LOG,
+    ("menu_cards", "chat_id"): "Telegram message ids in the old chat",
+    ("messages", "chat_id"): _HISTORY,
+    ("messages", "visibility_scope"): _HISTORY,
+    ("messages_fts", "chat_id"): _HISTORY,
+    ("messages_fts", "visibility_scope"): _HISTORY,
+    ("noticings", "source_chat_id"): "points at a message (source_msg_id), which stays on the old id",
+    ("pac_events", "target"): _LOG,
+    ("pending_turns", "chat_id"): _HISTORY,
+    ("side_threads", "chat_id"): _HISTORY,
+    ("studio_stills", "chat_id"): _LOG,
+    ("t3_audit", "chat_id"): _LOG,
+    ("turns", "chat_id"): _LOG,
+    ("usage", "chat_id"): _LOG,
+    # Named like a chat key, but never one.
+    ("allowances", "target"): _NOT_A_CHAT,
+    ("secret_requests", "target"): _NOT_A_CHAT,
+    ("t3_audit", "target"): _NOT_A_CHAT,
+}
 
 
 class ChatsMixin:
@@ -58,8 +138,10 @@ class ChatsMixin:
     async def migrate_chat(
         self, old_chat_id: int | str, new_chat_id: int | str, *, title: str = "",
     ) -> tuple[str, str]:
-        """Record a group -> supergroup alias and carry approval/settings/presence to `new_chat_id` ONLY when
-        the destination is new/empty. Never rewrites message history or cursors.
+        """Record a group -> supergroup alias and carry the group to `new_chat_id` in one transaction: approval,
+        settings and presence, and every row `CHAT_COLUMNS` moves. The destination must be new, or hold only what
+        arrived before the upgrade could run (a pending row and its first messages). Never rewrites message history or
+        cursors.
 
         Returns `(outcome, title)` where outcome is `'migrated'`, `'conflict'`, `'already'`, or `'unknown'`."""
         return await self._run(self._migrate_chat, str(old_chat_id), str(new_chat_id), title)
@@ -80,12 +162,10 @@ class ChatsMixin:
                 return "unknown", ""
 
             effective_title = title or old_row["title"] or new_id
-            new_row = conn.execute("SELECT * FROM chats WHERE chat_id = ?", (new_id,)).fetchone()
-            new_has_messages = (
-                conn.execute("SELECT 1 FROM messages WHERE chat_id = ? LIMIT 1", (new_id,)).fetchone() is not None
-            )
-            if new_row is not None or new_has_messages:
-                # Destination already exists (approved, pending, or has messages): refuse to merge and leave both intact.
+            new_row = conn.execute("SELECT authorization_status FROM chats WHERE chat_id = ?", (new_id,)).fetchone()
+            if new_row is not None and new_row["authorization_status"] != "pending_approval":
+                # The owner already decided about the destination (or Dom left it): leave both intact. A pending row
+                # is only the supergroup's first message or Dom's own membership update arriving before the upgrade.
                 return "conflict", effective_title
 
             # Record the alias old -> new (and flatten any chain X -> old to X -> new).
@@ -98,25 +178,23 @@ class ChatsMixin:
                 (new_id, now, old_id, new_id),
             )
 
-            # Create the new supergroup row carrying approval, settings, and presence, with a fresh window and cursors.
+            # The supergroup's row carries approval, settings, and presence, with a fresh window and cursors; a pending
+            # row keeps its own cursors over the messages it already holds.
             new_scope = self.visibility_for(new_id)
+            carried = (
+                "chat_type", "visibility_scope", "is_sleeping", "sleep_until", "is_offline", "offline_until",
+                "online_until", "updated_at", "authorization_status", "title", "invited_by_handle",
+                "approval_prompt_sent", "traits_json", "preset", "group_no_answer_at", "pac_on", "pac_on_at",
+                "pac_members", "may_pass_on",
+            )
+            values = {
+                **{column: old_row[column] for column in carried},
+                "chat_type": "supergroup", "visibility_scope": new_scope, "updated_at": now, "title": effective_title,
+            }
             conn.execute(
-                """
-                INSERT INTO chats (
-                    chat_id, chat_type, visibility_scope, is_sleeping, sleep_until,
-                    is_offline, offline_until, online_until, last_read_msg_id, updated_at,
-                    authorization_status, title, invited_by_handle, approval_prompt_sent,
-                    traits_json, bot_depth, memory_cursor_msg_id, preset, group_no_answer_at,
-                    pac_on, pac_on_at, pac_members
-                ) VALUES (?, 'supergroup', ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)
-                """,
-                (
-                    new_id, new_scope, old_row["is_sleeping"], old_row["sleep_until"],
-                    old_row["is_offline"], old_row["offline_until"], old_row["online_until"], now,
-                    old_row["authorization_status"], effective_title, old_row["invited_by_handle"],
-                    old_row["approval_prompt_sent"], old_row["traits_json"], old_row["preset"],
-                    old_row["group_no_answer_at"], old_row["pac_on"], old_row["pac_on_at"], old_row["pac_members"],
-                ),
+                f"INSERT INTO chats (chat_id, {', '.join(carried)}) VALUES (?, {', '.join('?' * len(carried))}) "
+                f"ON CONFLICT(chat_id) DO UPDATE SET {', '.join(f'{c} = excluded.{c}' for c in carried)}",
+                (new_id, *(values[column] for column in carried)),
             )
             self._migrate_pac(conn, old_id, new_id, now)
             # Mark the old group row left so background polling and approved chat lists follow the supergroup,
@@ -126,10 +204,7 @@ class ChatsMixin:
                 (now, old_id),
             )
             self._rekey_cross_chat(conn, int(old_id), int(new_id), effective_title)
-            conn.execute("UPDATE mind SET source_chat_id = ? WHERE source_chat_id = ?", (int(new_id), int(old_id)))
-            conn.execute("UPDATE mind SET target_chat_id = ? WHERE target_chat_id = ?", (int(new_id), int(old_id)))
-            for table in ("video_fetches", "video_watched"):  # today's limit and what was watched follow the group
-                conn.execute(f"UPDATE OR REPLACE {table} SET chat_id = ? WHERE chat_id = ?", (new_id, old_id))
+            self._move_chat_rows(conn, old_id, new_id, now)
             # Seed the new supergroup history with one event line noting the upgrade.
             self._insert_message(
                 conn,
@@ -142,8 +217,58 @@ class ChatsMixin:
                 ),
             )
 
+        uploads.move_chat(self.home, old_id, new_id)
         self._append_transcript(new_id, "chat_migrated", old_chat_id=old_id, new_chat_id=new_id)
         return "migrated", effective_title
+
+    def _move_migrated_rows(self) -> None:
+        """Move what an older release left on the old id of an upgrade it recorded (it re-keyed fewer columns).
+        Re-keying is idempotent, so this finds nothing once every upgrade has moved."""
+        with self._tx() as conn:
+            moves = conn.execute("SELECT old_chat_id, new_chat_id FROM chat_migrations").fetchall()
+            for old_id, new_id in moves:
+                self._move_chat_rows(conn, old_id, new_id, _now())
+        for old_id, new_id in moves:
+            uploads.move_chat(self.home, old_id, new_id)
+
+    @staticmethod
+    def _move_chat_rows(conn: sqlite3.Connection, old_id: str, new_id: str, now: str) -> None:
+        """Re-key every `CHAT_COLUMNS` move, and the group's memory page, from the old chat id to the new one."""
+        for (table, column), how in CHAT_COLUMNS.items():
+            if not isinstance(how, _Move):
+                continue
+            old, new = (f"chat:{old_id}", f"chat:{new_id}") if how.key else (old_id, new_id)
+            conn.execute(
+                f"UPDATE OR REPLACE {table} SET {column} = :new WHERE {column} = :old"
+                + (f" AND {how.where}" if how.where else ""),
+                {"new": new, "old": old, "now": now},
+            )
+        ChatsMixin._move_group_page(conn, old_id, new_id)
+
+    @staticmethod
+    def _move_group_page(conn: sqlite3.Connection, old_id: str, new_id: str) -> None:
+        """The group's memory page answers to the new id: its chat (what "This group" means) and its key (how the chat
+        finds its page). A page the supergroup already had is merged into it, through the memory engine so the move
+        shows in its History."""
+        page = conn.execute(
+            "SELECT id FROM memory_entities WHERE kind = 'group' AND entity_key = ? AND merged_into_id IS NULL "
+            "AND telegram_chat_id = ?", (old_id, old_id),
+        ).fetchone()
+        if page is None:
+            return
+        conn.execute("UPDATE memory_entities SET telegram_chat_id = ? WHERE id = ?", (new_id, page[0]))
+        other = conn.execute(
+            "SELECT id, merged_into_id FROM memory_entities WHERE kind = 'group' AND entity_key = ? AND id != ?",
+            (new_id, page[0]),
+        ).fetchone()
+        if other is None:
+            conn.execute("UPDATE memory_entities SET entity_key = ? WHERE id = ?", (new_id, page[0]))
+            return
+        if other["merged_into_id"] is not None:
+            return
+        unit = engine.open_unit(conn, "migration", "Group upgraded to a supergroup", chat_id=new_id)
+        unit.merge_page(other[0], page[0], reason="The group became a supergroup with a new chat ID.")
+        engine.drop_if_empty(unit)
 
     @staticmethod
     def _migrate_pac(conn: sqlite3.Connection, old_id: str, new_id: str, now: str) -> None:
