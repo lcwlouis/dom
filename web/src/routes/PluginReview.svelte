@@ -130,7 +130,7 @@
       {#if item.live}
         <section aria-labelledby="r-live" class="grid gap-1 text-sm">
           <h2 id="r-live" class="kicker">Live check</h2>
-          <p class="text-muted-foreground">Its build had no internet, so its tests ran on saved pages. Approve waits until its self-test passes once with the internet on, after you read the code. {item.live.left} of {item.live.tries + item.live.left} tries left.</p>
+          <p class="text-muted-foreground">Its build had no internet, so its tests ran on saved pages. Approve waits until its self-test passes once with the internet on, after you read the code. A pass means only that the self-test didn't fail online: it proves a real fetch only if the self-test makes one when <span class="font-mono">online()</span> is true, so look for that in the code. Saved secrets get a fake value here, so it never proves your key works. {item.live.left} of {item.live.tries + item.live.left} tries left.</p>
           {#if item.live.result}
             <details open={item.live.result.failed} class="rounded-lg border bg-raised/50 px-3 py-2">
               <summary class="cursor-pointer font-medium {item.live.result.failed ? 'text-coral' : ''}">Live check {item.live.result.failed ? "failed" : "passed"} · {item.live.result.label} · {item.live.result.elapsed_ms} ms</summary>

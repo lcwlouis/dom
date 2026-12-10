@@ -415,3 +415,42 @@ def test_the_check_container_puts_doms_lib_beside_the_project_read_only(tmp_path
         check_helper.write_lib({"../escape.py": ""}, str(tmp_path / "other"))
     for path in [folder, *folder.rglob("*")]:
         path.chmod(0o755)  # so tmp_path can be cleaned
+
+
+def test_a_self_test_sees_whether_it_runs_online(tmp_path):
+    """`_dom.online()` is true only in the owner's live check, so a network plugin's self-test can make a real fetch
+    there and check a saved sample offline; domtest's online=True tries that branch against saved pages."""
+    project = tmp_path / "plugin-dice"
+    (project / "plugin").mkdir(parents=True)
+    (project / "plugin" / "plugin.toml").write_text(MANIFEST)
+    (project / "plugin" / "main.py").write_text("""import urllib.request
+from _dom import online, run, self_test, tool
+
+
+@tool
+def roll(sides=6):
+    return "4"
+
+
+\x40self_test
+def check():
+    if online():
+        return urllib.request.urlopen("https://api.example.org/now").read().decode()
+    return "offline"
+
+
+run()
+""")
+    done = run_tests(project, """import unittest
+
+import domtest
+
+
+class Plugin(unittest.TestCase):
+    def test_both_ways(self):
+        self.assertEqual(domtest.call("self_test"), "offline")
+        self.assertEqual(domtest.call("self_test", online=True, web={"https://api.example.org/now": "12:00"}), "12:00")
+        self.assertEqual(domtest.call("tool", "roll", online=True), "4")  # only a self-test runs online
+""")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "only the self_test runs" in building.PLUGIN_NOTE and "online=True" in building.PLUGIN_NOTE

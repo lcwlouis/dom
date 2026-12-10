@@ -517,8 +517,8 @@ class PluginRunner:
             request = {**sample, "trial": True}
             if snapshot.manifest.secrets:
                 request["secrets"] = _trial_secrets(snapshot)
-            if network and snapshot.manifest.network:
-                return self._invoke(snapshot, request, True, structured=True)
+            if network and snapshot.manifest.network:  # the self-test sees it as _dom.online()
+                return self._invoke(snapshot, {**request, "online": True}, True, structured=True)
             if snapshot.manifest.storage:
                 request["storage"] = None
                 return self._invoke(snapshot, request, False, structured=True, save_storage=lambda value: None)

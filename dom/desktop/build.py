@@ -76,7 +76,12 @@ PLUGIN_NOTE = (
     "plugin/ with the plugin rules and run its self_test in the plugin sandbox, offline; a built plugin must have a "
     "self_test. A network plugin is tested offline too: domtest.call(..., web={{url: 'fixtures/sample-1.txt'}}) serves "
     "saved pages to urllib.request.urlopen in the plugin, and any other URL raises URLError; its self_test must pass "
-    "without the internet. The owner tries it live after review. " + PLUGIN_FORMAT
+    "without the internet. After review the owner tries it live: only the self_test runs, once, with the internet on, "
+    "and _dom.online() is True then and never otherwise. So a network plugin's self_test, when online() is True, must "
+    "fetch from the real address the plugin uses and check the answer's shape (raising if it can't), and otherwise "
+    "check a saved sample; test that branch with domtest.call('self_test', online=True, web={{...}}). A saved secret is "
+    "the fake value in the live check too: there, an answer that refuses the key shows the address is right, while no "
+    "answer or a changed format must fail. " + PLUGIN_FORMAT
 )
 
 LOCAL_REFUSAL = (

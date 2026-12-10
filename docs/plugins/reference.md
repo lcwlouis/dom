@@ -138,6 +138,13 @@ fails, **Ask Dom to fix** starts an update build, with what the check said passe
 along as data. A network plugin's self-test must also pass offline, because its
 build and its first trial have no internet.
 
+`online()` from `_dom` is true only during the live check. A network plugin's self-test should then fetch from the
+real address it uses and check the answer, and check a saved sample otherwise; in a plugin project's tests,
+`domtest.call("self_test", online=True, web={...})` tries that branch on saved pages. A pass shows only that the
+self-test didn't fail online: it proves a real fetch only if the self-test makes one when `online()` is true, so look
+for that when you review the code. Saved secrets get the fake value in the live check too, so a pass never proves your
+key works.
+
 ## Commands
 
 - The function receives `text`, everything after `/name` with outer spaces
