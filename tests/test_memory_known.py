@@ -163,7 +163,7 @@ async def test_an_unreadable_reference_holds_rather_than_passes(make_app, monkey
     plugin = SimpleNamespace(manifest=SimpleNamespace(network=True, name="lookup"))
     ctx = SimpleNamespace(chat_id=OWNER, model_allowed=None)
     assert await plugin_tools._held_by_leak_check(app, ctx, plugin, {"q": "anything"})
-    assert held and "lookup" in held[0] and "couldn't be read" in held[0] and "looked like it leaked" not in held[0]
+    assert held and "lookup" in held[0] and "couldn't all be read" in held[0] and "looked like it leaked" not in held[0]
 
 
 async def test_a_reply_the_notes_couldnt_be_checked_for_is_held_and_the_owner_told_why(make_app, monkeypatch):
@@ -182,7 +182,7 @@ async def test_a_reply_the_notes_couldnt_be_checked_for_is_held_and_the_owner_to
     await deliver(app, tg())
     assert not fake.scored and not app.bot.of("send", GROUP)
     [notice] = app.bot.of("send", OWNER)
-    assert "couldn't be read" in notice[2] and "looked like it leaked" not in notice[2]
+    assert "couldn't all be read" in notice[2] and "looked like it leaked" not in notice[2]
 
 
 async def test_the_journal_reads_facts_by_audience(make_app):

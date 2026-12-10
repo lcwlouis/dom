@@ -238,10 +238,10 @@ async def test_the_turn_note_checks_the_people_dom_knows_now(make_app):
 
 def model_noticings(night):
     return json.dumps({"goal_updates": [], "noticings": [{
-        "kind": "deadline", "title": f"Night {night} item {i}", "body": f"Saw item {i}, want a reminder?",
+        "kind": "deadline", "title": f"Night {night} item {i}", "body": f"Saw item {i}, want a reminder?",  # letters: R2-11
         "action_kind": "chat", "action_payload": {}, "source_kind": "owner_dm", "source_chat_id": str(OWNER),
         "source_msg_id": 1000 + night,
-    } for i in range(3)]})
+    } for i in "ABC"]})
 
 
 async def test_over_many_nights_one_card_a_week_goes_out_and_no_noticing_is_lost(make_app):
