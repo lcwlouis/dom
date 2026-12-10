@@ -32,6 +32,12 @@
   const cost = (usd: number) => (usd === 0 ? "$0" : usd < 0.01 ? `$${usd.toFixed(4)}` : `$${usd.toFixed(2)}`);
   const tokens = (value: number | null) => (value === null ? "?" : count.format(value));
   const lanes: Record<string, string> = { fast: "Fast lane", main: "Main lane" };
+  const mediaNames: Record<string, string> = { sticker: "Sticker", gif: "GIF", animation: "GIF" };
+  // Media with no file to show, as one line: its kind, a sticker's emoji, and what Dom knows of it.
+  function mediaLine(media: NonNullable<TalkMessage["media"]>): string {
+    const name = [mediaNames[media.kind] ?? media.kind, media.emoji].filter(Boolean).join(" ");
+    return media.description ? `${name}: ${media.description}` : name;
+  }
 </script>
 
 <div class={cn("flex items-center gap-1", message.mine ? "justify-start" : "flex-row-reverse justify-start")}>
@@ -49,7 +55,7 @@
       <!-- svelte-ignore a11y_media_has_caption -->
       <video controls src={message.media.url} class="mb-1.5 max-h-72 max-w-full rounded-full" aria-label="Round video from Dom"></video>
     {:else if message.media}
-      <Badge variant="outline" class="mb-1 max-w-full truncate">{message.media.kind}{message.media.description ? `: ${message.media.description}` : ""}</Badge>
+      <Badge variant="outline" class="mb-1 max-w-full truncate" title={mediaLine(message.media)}>{mediaLine(message.media)}</Badge>
     {/if}
     {#if message.text && !(message.media && message.text === `[${message.media.kind}]`)}
       <p class="text-body break-words whitespace-pre-wrap [overflow-wrap:anywhere]">{message.text}</p>

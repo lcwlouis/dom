@@ -61,8 +61,10 @@ MEDIA_FIELD_SHAPES = {
     "image": '"image": "<scene>"',
     "voice": '"voice": "<spoken text>"',
     "video_note": '"video_note": {"text": "<spoken text>", "scene": "<where you are>"}',
+    "sticker": '"sticker": "<one of the offered emoji>"',
+    "gif": '"gif": "<a short search query>"',
 }
-MEDIA_NAMES = {"image": "photo", "voice": "voice note", "video_note": "video note"}
+MEDIA_NAMES = {"image": "photo", "voice": "voice note", "video_note": "video note", "sticker": "sticker", "gif": "GIF"}
 _FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL)
 Rescue = Callable[[str | None], Awaitable[Salvaged | None]]  # plain prose in, bubbles out (dom.salvage), or None
 ToolRunner = Callable[[dict, dict[str, Tool], TurnCtx], Awaitable[str]]
@@ -341,6 +343,7 @@ async def run_turn(
     style: tone.TurnStyle | None = None,
     media_nudge: bool = False,
     media_requested: bool = False,
+    media_asked: frozenset[str] = frozenset(),
     repair_state: TurnRepairState | None = None,
     requested: tuple[RequestedAction, ...] = (),
     intent: Callable[[], Awaitable[TurnIntent]] | None = None,
@@ -371,7 +374,11 @@ async def run_turn(
 
     With `media_nudge` (the note named a good moment for media, dom.studio.moments), a turn that calls a tool hears,
     with the tool results, that the nudge no longer applies. The reply drops all studio fields and cuts any media
-    promises. Explicitly requested media (`media_requested`) stays on the normal path."""
+    promises. Explicitly requested media (`media_requested`) stays on the normal path.
+
+    `media_asked` (dom.actions.asked_media) holds what was asked for that only a media field sends, a sticker or a GIF:
+    a bare "here you go" in a reply that carries no media then counts as an unkept promise of it, and the ask is not a
+    request for a send tool."""
     if repair_state is None:
         repair_state = TurnRepairState()
     ledger = repair_state.ledger
@@ -399,7 +406,7 @@ async def run_turn(
         )
         requested = tuple(
             action for action in raw_requested
-            if not (media_requested and action.kind == "send")
+            if not ((media_requested or media_asked) and action.kind == "send")
         )
 
     apply(requested, required_tool)
@@ -541,10 +548,10 @@ async def run_turn(
         nudge_withdrawn = repair_state.media_nudge_withdrawn and not media_requested
         if nudge_withdrawn:
             actions = actions.without_studio_media()
-        unkept = actions.unkept_media_promises() if check_media_promises and not actions.no_response else set()
+        unkept = actions.unkept_media_promises(media_asked) if check_media_promises and not actions.no_response else set()
         if unkept and (nudge_withdrawn or repair_state.put_back_used):
             turn_log.step("media promise cut")
-            actions, unkept = actions.without_unkept_media_promises(), set()
+            actions, unkept = actions.without_unkept_media_promises(media_asked), set()
         if not unkept:
             actions = capped(actions)
             notes = style_faults(actions) if restyle and not failed_over else []
@@ -565,9 +572,9 @@ async def run_turn(
             log.warning("media promise nudge failed in chat %s (%s)", ctx.chat_id, type(exc).__name__)
             fixed = None
         result = capped(actions if fixed is None else fixed)
-        if result.unkept_media_promises():  # one repair only: a promise still standing is cut out, never sent
+        if result.unkept_media_promises(media_asked):  # one repair only: a promise still standing is cut out, never sent
             turn_log.step("media promise cut")
-            result = result.without_unkept_media_promises()
+            result = result.without_unkept_media_promises(media_asked)
         return await succeed(result)
 
     async def restyled(actions: Actions, reply: dict | None, notes: list[str]) -> Actions:
@@ -603,9 +610,9 @@ async def run_turn(
             result = actions
         else:
             result = actions.model_copy(update={"bubbles": capped(fixed).bubbles})
-        if check_media_promises and result.unkept_media_promises():
+        if check_media_promises and result.unkept_media_promises(media_asked):
             turn_log.step("media promise cut")
-            result = result.without_unkept_media_promises()
+            result = result.without_unkept_media_promises(media_asked)
         return result
 
     def required_tool_missing() -> bool:

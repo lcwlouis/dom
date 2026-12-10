@@ -166,7 +166,8 @@ async def test_executor_sends_the_gif_by_url_after_bubbles_and_records_it(make_a
     assert gifs.queries == ["celebration"] and len(sent) == 2
     latest = await app.store.get_recent_chat_window(GROUP, 1)
     assert latest[0].text == "[gif]" and latest[0].role == "assistant"
-    assert json.loads(latest[0].media_json) == {"kind": "gif", "query": "celebration"}
+    # what Dom looked for is what the GIF shows, for the dashboard and his own window (live LD14)
+    assert json.loads(latest[0].media_json) == {"kind": "gif", "query": "celebration", "description": "celebration"}
 
 
 async def test_gif_goes_after_a_sticker(make_app):

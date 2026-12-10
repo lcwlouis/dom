@@ -98,6 +98,47 @@ async def test_executor_sends_a_matching_sticker_after_text(make_app):
     assert json.loads(latest[0].media_json)["emoji"] == "📚"
 
 
+async def test_a_sticker_carries_its_known_description_when_dom_sends_it_and_when_he_gets_it(make_app):
+    """Live LD14: the dashboard showed only "[sticker]" and the API description null, though the set was described."""
+    from aiogram.types import Sticker
+
+    from dom.web.api_talk import _message
+
+    app = make_app(contents=('{"bubbles":[{"text":"A good book!"}],"sticker":"📚"}',))
+    sticker_bot(app, {SET: [("📚", "file-a")]})
+    put(app.home, "stickers.toml", f"sets = [{json.dumps(SET)}]")
+    put(app.home, DESCRIPTIONS_FILE, json.dumps({"file-a": "A stack of books with a cat asleep on top"}))
+    await app.stickers.refresh()
+    await online(app, OWNER)
+    await deliver(app, tg(OWNER, OWNER, "any good books?"))
+    sent = (await app.store.get_recent_chat_window(OWNER, 1))[0]
+    assert json.loads(sent.media_json)["description"] == "A stack of books with a cat asleep on top"
+    assert _message(sent)["media"] == {
+        "kind": "sticker", "url": None, "description": "A stack of books with a cat asleep on top", "emoji": "📚",
+    }
+
+    sticker = Sticker(file_id="file-a", file_unique_id="file-a", type="regular", width=10, height=10,
+                      is_animated=False, is_video=False, emoji="📚")
+    await deliver(app, tg(OWNER, OWNER, None, msg_id=50, sticker=sticker))
+    received = await app.store.get_message(OWNER, 50)  # read from the set: no media model is set up here
+    assert json.loads(received.media_json)["description"] == "A stack of books with a cat asleep on top"
+
+
+async def test_here_you_go_with_no_sticker_for_one_asked_for_is_put_back_never_sent(make_app):
+    """Live R2-4: on the third sticker request Dom said "here you go" and sent nothing."""
+    app = make_app(contents=(
+        '{"bubbles":[{"text":"here you go"}]}', '{"bubbles":[{"text":"no dog one in my stickers, sorry"}]}',
+    ))
+    sticker_bot(app, {SET: [("📚", "file-a")]})
+    put(app.home, "stickers.toml", f"sets = [{json.dumps(SET)}]")
+    await app.stickers.refresh()
+    await online(app, OWNER)
+    await deliver(app, tg(OWNER, OWNER, "send me a dog sticker"))
+    assert [call[2] for call in app.bot.of("send")] == ["no dog one in my stickers, sorry"] and not app.bot.of("sticker")
+    put_back = app.script.requests[1]["messages"][-1]["content"]  # asked again without tools
+    assert "promises media that it does not carry" in put_back and '"sticker"' in put_back
+
+
 async def test_unknown_sticker_emoji_ignored_and_logged(make_app, caplog):
     app = make_app()
     await executor.perform(

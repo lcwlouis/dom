@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+import sqlite3
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
 from dom.config import OpenersConfig
 from dom.goals import CATEGORIES, RHYTHMS, STATUSES, prompt_block
 from dom.models import StoredMessage
+from dom.owner_time import day_label
 from dom.presence import parse_habits
 from dom.tools import GOALS_TOOL, REMIND_TOOL, TurnCtx, enabled_tools
 from test_openers import Draw, NO_RESPONSE, always_try, record as opener_record
@@ -122,6 +124,151 @@ async def test_a_goal_update_refuses_a_field_it_would_ignore(make_app):
     padded = json.loads(await GOALS_TOOL.handler(
         {"action": "update", "goal_id": gid, "target_date": "2026-12-22", "reminder_id": "none", "note": "auto"}, ctx))
     assert padded["target_date"] == "2026-12-22"
+
+
+async def test_moving_a_goals_date_moves_its_linked_one_off_reminders_with_it(make_app):
+    """Live R2-2: the goal moved from 28 to 29 Dec, its "day before" check-in was reworded and still fired on the 27th."""
+    from zoneinfo import ZoneInfo
+
+    app = make_app()
+    tz = ZoneInfo(app.config.timezone)
+    today = app.dispatch.now().astimezone(tz).date()
+    target = today + timedelta(days=10)
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, reminders=app.dispatch.reminders, app=app)
+    gid = json.loads(await GOALS_TOOL.handler(
+        {"action": "create", "text": "Finish the batch", "target_date": target.isoformat()}, ctx))["id"]
+    day_before = f"{(target - timedelta(days=1)).isoformat()}T09:00"
+    check_in = json.loads(await REMIND_TOOL.handler({"when": day_before, "text": "Batch due tomorrow", "goal_id": gid}, ctx))
+    weekly = await app.dispatch.reminders.create(f"{(today + timedelta(days=2)).isoformat()}T08:00", "Weigh the stock",
+                                                 repeat="weekly")
+    await app.goals.link_reminder(await app.store.resolve("g", gid), weekly)
+    weekly_due = (await app.store.get_reminder(OWNER, weekly))["due_at"]
+
+    moved = json.loads(await GOALS_TOOL.handler(
+        {"action": "update", "goal_id": gid, "target_date": (target + timedelta(days=1)).isoformat()}, ctx))
+    rows = {row["id"]: row for row in moved["reminders"]}
+    assert rows[check_in["id"]]["moved_with_goal"] is True
+    assert rows[check_in["id"]]["day"] == day_label(f"{target.isoformat()}T09:00", clock=True)  # still the day before
+    reminder = await app.store.get_reminder(OWNER, await app.store.resolve("r", check_in["id"]))
+    assert datetime.fromisoformat(reminder["due_at"]).astimezone(tz).replace(tzinfo=None) == datetime.fromisoformat(
+        f"{target.isoformat()}T09:00")
+    weekly_id = await app.store.public_id("r", weekly)
+    assert rows[weekly_id]["moved_with_goal"] is False  # a repeating reminder keeps its own schedule
+    assert (await app.store.get_reminder(OWNER, weekly))["due_at"] == weekly_due
+
+
+async def test_a_linked_reminder_that_would_move_into_the_past_stays_where_it_is(make_app):
+    from zoneinfo import ZoneInfo
+
+    app = make_app()
+    tz = ZoneInfo(app.config.timezone)
+    now = app.dispatch.now().astimezone(tz)
+    goal = await app.goals.create("Post the parcel", target_date=(now.date() + timedelta(days=1)).isoformat())
+    rid = await app.dispatch.reminders.create((now + timedelta(hours=2)).replace(tzinfo=None).isoformat(), "Parcel")
+    await app.goals.link_reminder(goal["id"], rid)
+    before = (await app.store.get_reminder(OWNER, rid))["due_at"]
+    updated = await app.goals.update(goal["id"], target_date=(now.date() - timedelta(days=3)).isoformat())
+    assert updated["moved_reminders"] == [] and (await app.store.get_reminder(OWNER, rid))["due_at"] == before
+
+
+async def test_a_reminder_being_delivered_stays_and_the_owner_is_told_why(make_app, browser):
+    app = make_app()
+    today = app.dispatch.now().date()
+    goal = await app.goals.create("Finish the batch", target_date=(today + timedelta(days=10)).isoformat())
+    rid = await app.dispatch.reminders.create(f"{(today + timedelta(days=9)).isoformat()}T09:00", "Batch due tomorrow")
+    await app.goals.link_reminder(goal["id"], rid)
+    before = (await app.store.get_reminder(OWNER, rid))["due_at"]
+    app.dispatch.reminders._in_flight.add(rid)  # the scheduler has claimed it
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, reminders=app.dispatch.reminders, app=app)
+    moved = json.loads(await GOALS_TOOL.handler(
+        {"action": "update", "goal_id": goal["public_id"], "target_date": (today + timedelta(days=11)).isoformat()}, ctx))
+    assert moved["target_date"] == (today + timedelta(days=11)).isoformat()
+    [row] = moved["reminders"]
+    assert row["moved_with_goal"] is False and row["not_moved_because"] == "it is being sent right now"
+    assert (await app.store.get_reminder(OWNER, rid))["due_at"] == before
+    async with browser(app) as client:
+        answer = (await client.post("/api/goals/update", headers=JSON, json={
+            "id": goal["public_id"], "target_date": (today + timedelta(days=12)).isoformat()})).json()
+    assert answer["message"] == (
+        f'Updated goal #{goal["public_id"]}. Didn\'t move "Batch due tomorrow": it is being sent right now.')
+
+
+async def test_the_goal_and_its_reminders_are_written_together_under_the_delivery_lock(make_app, monkeypatch):
+    """Review of #388: the goal committed first, so a delivery or a failed reminder write could split them."""
+    app = make_app()
+    today = app.dispatch.now().date()
+    goal = await app.goals.create("Finish the batch", target_date=(today + timedelta(days=10)).isoformat())
+    rid = await app.dispatch.reminders.create(f"{(today + timedelta(days=9)).isoformat()}T09:00", "Batch due tomorrow")
+    await app.goals.link_reminder(goal["id"], rid)
+    before = (await app.store.get_reminder(OWNER, rid))["due_at"]
+    write = app.store.update_goal
+    held = []
+
+    async def watched(*args, **kwargs):
+        held.append(app.dispatch.reminders._delivery_lock.locked())  # the scheduler can't claim a reminder meanwhile
+        return await write(*args, **kwargs)
+
+    monkeypatch.setattr(app.store, "update_goal", watched)
+    await app.goals.update(goal["id"], target_date=(today + timedelta(days=11)).isoformat())
+    assert held == [True]
+    moved = datetime.fromisoformat((await app.store.get_reminder(OWNER, rid))["due_at"])
+    assert moved - datetime.fromisoformat(before) == timedelta(days=1)
+
+    # A second linked reminder whose write fails after the first reminder's write has gone through.
+    later = await app.dispatch.reminders.create(f"{(today + timedelta(days=10)).isoformat()}T18:00", "Batch due today")
+    await app.goals.link_reminder(goal["id"], later)
+    app.store._conn.execute(
+        f"CREATE TRIGGER fail_second BEFORE UPDATE OF due_at ON reminders WHEN OLD.id = {later} "
+        "BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+    )
+    snapshot = {r: (await app.store.get_reminder(OWNER, r))["due_at"] for r in (rid, later)}
+    with pytest.raises(sqlite3.Error, match="disk full"):
+        await app.goals.update(goal["id"], target_date=(today + timedelta(days=12)).isoformat())
+    assert (await app.goals.get(goal["id"]))["target_date"] == (today + timedelta(days=11)).isoformat()  # rolled back
+    assert {r: (await app.store.get_reminder(OWNER, r))["due_at"] for r in (rid, later)} == snapshot  # first undone too
+
+
+async def test_two_moves_at_once_leave_the_reminder_the_day_before_the_final_date(make_app, monkeypatch):
+    """Review of #388: two moves both read the old date, so +1 and +2 shifted the reminder by 3."""
+    app = make_app()
+    today = app.dispatch.now().date()
+    target = today + timedelta(days=10)
+    goal = await app.goals.create("Finish the batch", target_date=target.isoformat())
+    rid = await app.dispatch.reminders.create(f"{(target - timedelta(days=1)).isoformat()}T09:00", "Batch due tomorrow")
+    await app.goals.link_reminder(goal["id"], rid)
+    read = app.store.get_goal
+    stale = await read(goal["id"])  # the second move read the goal before the first one wrote
+    await app.goals.update(goal["id"], target_date=(target + timedelta(days=1)).isoformat())
+
+    async def before_the_first_move(goal_id):
+        return stale
+
+    monkeypatch.setattr(app.store, "get_goal", before_the_first_move)
+    await app.goals.update(goal["id"], target_date=(target + timedelta(days=2)).isoformat())
+    monkeypatch.setattr(app.store, "get_goal", read)
+    assert (await app.goals.get(goal["id"]))["target_date"] == (target + timedelta(days=2)).isoformat()
+    due = datetime.fromisoformat((await app.store.get_reminder(OWNER, rid))["due_at"])
+    assert due.date() == target + timedelta(days=1) and (due.hour, due.minute) == (9, 0)  # the day before, not +3
+
+
+@pytest.mark.parametrize(("wall", "goal_day", "reason"), [
+    ("2026-03-28T01:30", "2026-03-29", "01:30 on Sun 29 Mar 2026 doesn't exist (the clocks change)"),  # spring forward
+    ("2026-10-24T01:30", "2026-10-25", "01:30 on Sun 25 Oct 2026 happens twice (the clocks change)"),  # fall back
+])
+async def test_a_move_onto_a_clock_change_keeps_the_reminder_and_says_why(make_app, wall, goal_day, reason):
+    """Review of #388: 01:30 on a spring-forward day quietly became 02:30."""
+    app = make_app()
+    app.config = app.config.model_copy(update={"timezone": "Europe/London"})
+    app.dispatch.now.at = datetime(2026, 3, 1, 12, tzinfo=timezone.utc)
+    goal = await app.goals.create("Finish the batch", target_date=goal_day)
+    rid = await app.dispatch.reminders.create(wall, "Batch due tomorrow")
+    await app.goals.link_reminder(goal["id"], rid)
+    before = (await app.store.get_reminder(OWNER, rid))["due_at"]
+    updated = await app.goals.update(goal["id"], target_date=(date.fromisoformat(goal_day) + timedelta(days=1)).isoformat())
+    assert updated["moved_reminders"] == []
+    assert updated["unmoved_reminders"] == [{"id": await app.store.public_id("r", rid), "text": "Batch due tomorrow",
+                                             "reason": reason}]
+    assert (await app.store.get_reminder(OWNER, rid))["due_at"] == before
 
 
 def test_dates_dom_reads_carry_their_weekday():
@@ -310,6 +457,18 @@ async def test_goals_owner_only_api(make_app, browser):
 
         # Home shows active count
         assert (await client.get("/api/home")).json()["goals"] == {"active_count": 0}
+
+
+async def test_moving_a_goals_date_on_the_dashboard_says_its_reminder_moved(make_app, browser):
+    app = make_app()
+    today = app.dispatch.now().date()
+    goal = await app.goals.create("Finish the batch", target_date=(today + timedelta(days=10)).isoformat())
+    rid = await app.dispatch.reminders.create(f"{(today + timedelta(days=9)).isoformat()}T09:00", "Batch due tomorrow")
+    await app.goals.link_reminder(goal["id"], rid)
+    async with browser(app) as client:
+        answer = (await client.post("/api/goals/update", headers=JSON, json={
+            "id": goal["public_id"], "target_date": (today + timedelta(days=11)).isoformat()})).json()
+    assert answer["message"] == f"Updated goal #{goal['public_id']}. Moved 1 linked reminder with its date."
 
 
 async def test_the_unused_goal_routes_are_gone(make_app, browser):

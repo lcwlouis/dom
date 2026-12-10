@@ -13,10 +13,11 @@ import json
 import logging
 import re
 import sqlite3
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
     from dom.telegram.handlers import App
 
 log = logging.getLogger(__name__)
+T = TypeVar("T")
 MODEL_TIMEOUT = 20
 MAX_ACTIVE = 50
 IMPORTANCE = ("critical", "normal", "casual")
@@ -235,7 +237,12 @@ _SAVED_ENTITIES = TypeAdapter(list[list[MessageEntity]])
 
 
 class PastReminderTime(ValueError):
-    pass
+    """`when` is not in the future. `earlier_day`: it falls on a day before today in the owner's time zone ("yesterday at
+    5pm"), not on today at an hour that has gone, so its next occurrence would be a day nobody named."""
+
+    def __init__(self, earlier_day: bool = False):
+        super().__init__("when must be in the future")
+        self.earlier_day = earlier_day
 
 
 class Reminders:
@@ -332,6 +339,28 @@ class Reminders:
     def is_delivering(self, reminder_id: int) -> bool:
         return reminder_id in self._in_flight
 
+    def today(self) -> date:
+        """Today's date in the owner's time zone."""
+        return self._now().astimezone(self._tz).date()
+
+    def local_day(self, when: object) -> date | None:
+        """The owner's local date a `when` falls on, or None when it doesn't parse."""
+        try:
+            return _parse_when(when, self._tz).astimezone(self._tz).date()
+        except ValueError:
+            return None
+
+    async def retime(self, write: Callable[[], Awaitable[T]], moved: Callable[[T], Iterable[int]]) -> T:
+        """Run `write`, a store transaction that moves reminders, under the delivery lock, so the scheduler can't claim
+        one of them between its read and its write; then drop the moved reminders' delivery and retry state, as `update`
+        does."""
+        async with self._delivery_lock:
+            result = await write()
+            for reminder_id in moved(result):
+                self._deliveries.pop(reminder_id, None)
+                await self._clear_retry_state(reminder_id)
+        return result
+
     def _now(self) -> datetime:
         return self.app.dispatch.now().astimezone(timezone.utc)
 
@@ -358,7 +387,7 @@ class Reminders:
         due = _parse_when(when, tz)
         now = self._now()
         if due <= now:
-            raise PastReminderTime("when must be in the future")
+            raise PastReminderTime(due.astimezone(tz).date() < now.astimezone(tz).date())
         reminder_id, created = await app.store.create_reminder(
             app.owner_id, text.strip(), due.isoformat(), importance, repeat, now.isoformat(), MAX_ACTIVE, source,
         )
@@ -498,8 +527,8 @@ class Reminders:
             due_at = previous["due_at"]
             if "when" in fields:
                 due = _parse_when(fields["when"], self._tz)
-                if due <= self._now():
-                    raise PastReminderTime("when must be in the future")
+                if due <= (now := self._now()):
+                    raise PastReminderTime(due.astimezone(self._tz).date() < now.astimezone(self._tz).date())
                 due_at = due.isoformat()
             text = text.strip()
             if (text, due_at, importance, repeat) == tuple(previous[key] for key in ("text", "due_at", "importance", "repeat")):

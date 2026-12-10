@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from dom.goals import CATEGORIES, MAX_NOTE, MAX_TEXT, RHYTHMS, STATUSES
+from dom.notice import shorten
 from dom.web.model_settings import _input
 from dom.web.shared import PublicRef, owner_app, ref_key
 
@@ -114,7 +115,11 @@ async def update_goal(request: Request) -> dict:
         )
     except ValueError as exc:
         raise HTTPException(_error_status(str(exc)), str(exc)) from None
-    return {"ok": True, "message": f"Updated goal #{goal['public_id']}.", "goal": _public(goal), **await _listing(app)}
+    moved = len(goal.get("moved_reminders", ()))
+    message = f"Updated goal #{goal['public_id']}." + (
+        f" Moved {moved} linked reminder{'s' if moved != 1 else ''} with its date." if moved else "") + "".join(
+        f" Didn't move \"{shorten(item['text'], 60)}\": {item['reason']}." for item in goal.get("unmoved_reminders", ()))
+    return {"ok": True, "message": message, "goal": _public(goal), **await _listing(app)}
 
 
 @router.post(PREFIX + "/status")

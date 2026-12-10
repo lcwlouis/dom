@@ -10,9 +10,12 @@ import asyncio
 import logging
 import re
 import sqlite3
+from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
+from functools import partial
 from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape
+from zoneinfo import ZoneInfo
 
 from dom import notes
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
@@ -253,19 +256,64 @@ class Goals:
         new_cat = existing["category"] if category is None else validate_category(category)
         new_due = existing["target_date"] if target_date is ... else validate_target_date(target_date)
         new_rhythm = existing["check_in_rhythm"] if check_in_rhythm is None else validate_rhythm(check_in_rhythm)
-        row = await self.app.store.update_goal(
-            goal_id,
-            text=new_text,
-            category=new_cat,
-            target_date=new_due,
-            check_in_rhythm=new_rhythm,
-            at=self._now().isoformat(),
-            source=source,
-        )
+        # Checked even when the date read above is unchanged: a move in flight may have changed it by the time it is written.
+        moving = new_due is not None
+        reminders = self.app.dispatch.reminders
+
+        async def write() -> dict | None:
+            return await self.app.store.update_goal(
+                goal_id,
+                text=new_text,
+                category=new_cat,
+                target_date=new_due,
+                check_in_rhythm=new_rhythm,
+                at=self._now().isoformat(),
+                source=source,
+                retime=partial(self._retime, new_due, reminders.is_delivering) if moving else None,
+            )
+
+        # The goal and its reminders move in one transaction, under the reminders' delivery lock: none is claimed for
+        # delivery between the two, and the shift is worked out from the date that transaction reads, so two moves at
+        # once add up to the later date instead of to the sum of both shifts.
+        def moved(done: dict | None) -> list[int]:
+            return [move["id"] for move in (done or {}).get("reminder_moves", ()) if move["moved"]]
+
+        row = await (reminders.retime(write, moved) if moving else write())
         if row is None:
             raise ValueError("Goal not found.")
         await self.app.store.record_owner_event(f"Updated goal #{row['public_id']}: {new_text[:120]}")
+        moves = row.pop("reminder_moves", [])
+        row["moved_reminders"] = [m["public_id"] for m in moves if m["moved"]]
+        row["unmoved_reminders"] = [{"id": m["public_id"], "text": m["text"], "reason": m["reason"]}
+                                    for m in moves if not m["moved"]]
+        for move in moves:
+            if not move["moved"]:
+                log.info("goal %s: linked reminder %s not moved: %s", goal_id, move["id"], move["reason"])
         return row
+
+    def _retime(self, new_target: str, delivering: Callable[[int], bool], old_target: str | None, reminder: dict
+                ) -> tuple[str | None, str]:
+        """Where a linked one-off reminder goes when its goal's target date moves from `old_target` (as the transaction
+        read it) to `new_target`: as many days on, at the same local time, so a "day before" check-in stays the day before
+        (live R2-2: the text was reworded, the time kept). None and why when it stays: it is being delivered, its new
+        time has passed, or that local time doesn't exist or happens twice on the new day (a clock change), which Dom
+        says rather than shifting the time an hour."""
+        if not old_target or old_target == new_target:
+            return None, ""
+        if delivering(reminder["id"]):
+            return None, "it is being sent right now"
+        tz = ZoneInfo(self.app.config.timezone)
+        wall = datetime.fromisoformat(reminder["due_at"]).astimezone(tz).replace(tzinfo=None)
+        wall += date.fromisoformat(new_target) - date.fromisoformat(old_target)
+        first, second = wall.replace(tzinfo=tz, fold=0), wall.replace(tzinfo=tz, fold=1)
+        clock = f"{wall:%H:%M} on {day_label(wall.date())}"
+        if first.astimezone(timezone.utc).astimezone(tz).replace(tzinfo=None) != wall:
+            return None, f"{clock} doesn't exist (the clocks change)"
+        if first.utcoffset() != second.utcoffset():
+            return None, f"{clock} happens twice (the clocks change)"
+        if first <= self._now():
+            return None, "its new time has already passed"
+        return first.astimezone(timezone.utc).isoformat(), ""
 
     async def set_status(self, goal_id: int, status: object, *, note: object = "", source: str = "owner") -> dict:
         self._require_owner()

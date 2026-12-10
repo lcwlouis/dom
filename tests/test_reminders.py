@@ -1,7 +1,7 @@
 import asyncio
 import json
 import types
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import httpx
 import pytest
@@ -92,6 +92,106 @@ async def test_an_unkept_reminder_gets_one_repair_and_reports_the_result(make_ap
     assert [call[2] for call in app.bot.of("send")] == [
         final if past else "Set for tomorrow at 9pm.",  # the receipt backs it: Jev is absent, so the draft stands
     ]
+
+
+async def test_a_reminder_for_a_day_that_has_gone_is_asked_about_never_moved_to_a_day_dom_picks(make_app):
+    """Live R2-8: "remind me yesterday at 5pm" became a reminder for tomorrow at 17:00 that the owner never asked for."""
+    from dom.tools import PAST_DAY_REMINDER, REMIND_TOOL, TurnCtx
+
+    app = make_app()
+    app.config = app.config.model_copy(update={"timezone": "Asia/Singapore"})
+    app.dispatch.now.at = datetime(2026, 1, 1, 14, 21, tzinfo=timezone.utc)  # 22:21 in Singapore
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, reminders=app.dispatch.reminders, app=app,
+                  owner_texts=("remind me yesterday at 5pm to buy milk",))
+    first = await REMIND_TOOL.handler({"when": "2025-12-31T17:00", "text": "Buy milk"}, ctx)
+    assert first == PAST_DAY_REMINDER and "ask the owner when" in first
+    for text in ("buy milk ", "Get milk", "Milk!"):  # the same reminder on a day Dom chose, however it is worded
+        assert await REMIND_TOOL.handler({"when": "2026-01-02T17:00", "text": text}, ctx) == PAST_DAY_REMINDER
+    assert await app.dispatch.reminders.active() == []
+
+
+async def test_after_a_past_day_refusal_only_a_day_the_owner_named_is_saved(make_app):
+    from dom.tools import PAST_DAY_REMINDER, REMIND_TOOL, TurnCtx
+
+    app = make_app()
+    app.config = app.config.model_copy(update={"timezone": "Asia/Singapore"})
+    app.dispatch.now.at = datetime(2026, 1, 1, 14, 21, tzinfo=timezone.utc)  # Thu 1 Jan, 22:21 in Singapore
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, reminders=app.dispatch.reminders, app=app,
+                  owner_texts=("remind me yesterday at 5pm to buy milk, and on saturday at 9 to call mum",))
+    assert await REMIND_TOOL.handler({"when": "2025-12-31T17:00", "text": "Buy milk"}, ctx) == PAST_DAY_REMINDER
+    assert await REMIND_TOOL.handler({"when": "2026-01-02T17:00", "text": "Buy milk"}, ctx) == PAST_DAY_REMINDER
+    saved = json.loads(await REMIND_TOOL.handler({"when": "2026-01-03T09:00", "text": "Call mum"}, ctx))
+    assert saved["day"] == "Sat 3 Jan 2026, 09:00"
+
+
+@pytest.mark.parametrize("words,named", [
+    ('She said "tomorrow" was fine', False),
+    ("She said “tomorrow” was fine", False),
+    ("she said 'tomorrow' was fine", False),
+    ("she said ‘tomorrow’ was fine", False),
+    ("don't forget, tomorrow at 9", True),  # an apostrophe opens no quote
+    ("the kids' party is tomorrow", True),
+    ("the kids’ party is tomorrow", True),
+    ('remind me "call mum" tomorrow', True),  # the quote is the note; the day outside it is his
+])
+def test_a_day_inside_a_quote_is_not_one_the_owner_named(words, named):
+    from dom.tools import owner_named_day
+
+    assert owner_named_day([words], date(2026, 1, 2), date(2026, 1, 1)) is named
+
+
+async def test_after_a_past_day_refusal_a_quoted_day_is_not_the_owners(make_app):
+    """Re-check of #388: 'She said "tomorrow"' let a reminder for tomorrow through that Dom had only guessed."""
+    from dom.tools import PAST_DAY_REMINDER, REMIND_TOOL, TurnCtx
+
+    app = make_app()
+    app.config = app.config.model_copy(update={"timezone": "Asia/Singapore"})
+    app.dispatch.now.at = datetime(2026, 1, 1, 14, 21, tzinfo=timezone.utc)  # Thu 1 Jan, 22:21 in Singapore
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, reminders=app.dispatch.reminders, app=app,
+                  owner_texts=('remind me yesterday at 5pm to buy milk. She said "tomorrow" works too',))
+    assert await REMIND_TOOL.handler({"when": "2025-12-31T17:00", "text": "Buy milk"}, ctx) == PAST_DAY_REMINDER
+    assert await REMIND_TOOL.handler({"when": "2026-01-02T17:00", "text": "Buy milk"}, ctx) == PAST_DAY_REMINDER
+    assert await app.dispatch.reminders.active() == []
+
+
+async def test_after_a_past_day_refusal_a_reminder_is_not_moved_to_a_day_nobody_named(make_app):
+    """Re-check of #388: update skipped the guard, so Dom could move an existing reminder to a day he picked."""
+    from dom.tools import PAST_DAY_REMINDER, REMIND_TOOL, TurnCtx
+
+    app = make_app()
+    app.config = app.config.model_copy(update={"timezone": "Asia/Singapore"})
+    app.dispatch.now.at = datetime(2026, 1, 1, 14, 21, tzinfo=timezone.utc)  # Thu 1 Jan, 22:21 in Singapore
+    reminder = await add(app, when="2026-01-05T09:00", text="Call the bank")
+    ref = await app.store.public_id("r", reminder)
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, reminders=app.dispatch.reminders, app=app,
+                  owner_texts=("the bank reminder should be yesterday at 5pm, or saturday at 9",))
+    # A move onto a day that has gone is refused like a create, and arms the guard for the rest of the turn.
+    assert await REMIND_TOOL.handler({"action": "update", "id": ref, "when": "2025-12-31T17:00"}, ctx) == PAST_DAY_REMINDER
+    assert await REMIND_TOOL.handler({"action": "update", "id": ref, "when": "2026-01-02T17:00"}, ctx) == PAST_DAY_REMINDER
+    assert await REMIND_TOOL.handler({"action": "create", "when": "2026-01-02T17:00", "text": "Call the bank"}, ctx) == (
+        PAST_DAY_REMINDER
+    )
+    row, = await app.dispatch.reminders.active()
+    assert row["due_at"] == "2026-01-05T01:00:00+00:00"
+    # A change that keeps the time, or a move to the day he named, still goes through.
+    assert json.loads(await REMIND_TOOL.handler({"action": "update", "id": ref, "text": "Ring the bank"}, ctx))["text"] == (
+        "Ring the bank"
+    )
+    moved = json.loads(await REMIND_TOOL.handler({"action": "update", "id": ref, "when": "2026-01-03T09:00"}, ctx))
+    assert moved["day"] == "Sat 3 Jan 2026, 09:00"
+
+
+async def test_an_hour_gone_today_still_moves_to_its_next_occurrence(make_app):
+    from dom.tools import REMIND_TOOL, TurnCtx
+
+    app = make_app()
+    app.config = app.config.model_copy(update={"timezone": "Asia/Singapore"})
+    app.dispatch.now.at = datetime(2026, 1, 1, 14, 21, tzinfo=timezone.utc)
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, reminders=app.dispatch.reminders, app=app,
+                  owner_texts=("remind me to stretch at 9pm",))
+    today = await REMIND_TOOL.handler({"when": "2026-01-01T21:00", "text": "Stretch"}, ctx)
+    assert "retry with its next occurrence" in today
+    assert json.loads(await REMIND_TOOL.handler({"when": "2026-01-02T21:00", "text": "Stretch"}, ctx))["text"] == "Stretch"
 
 
 async def test_a_confirmation_followup_never_reopens_a_saved_reminder(make_app):

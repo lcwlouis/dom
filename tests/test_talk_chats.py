@@ -70,7 +70,7 @@ async def test_another_chats_media_shows_only_its_kind(chats, browser):
     ))
     async with browser(app) as client:
         page = (await client.get(f"/api/talk?chat={GROUP}", headers=SAME_SITE)).json()
-    assert page["messages"][-1]["media"] == {"kind": "photo", "url": None, "description": None}
+    assert page["messages"][-1]["media"] == {"kind": "photo", "url": None, "description": None, "emoji": None}
 
 
 async def test_doms_generated_media_in_another_chat_shows_only_its_kind(chats, browser):
@@ -88,7 +88,7 @@ async def test_doms_generated_media_in_another_chat_shows_only_its_kind(chats, b
         lines = (await client.get(f"/api/chats/{GROUP}/messages", headers=SAME_SITE)).json()["messages"][:3]
         dm = (await client.get("/api/talk", headers=SAME_SITE)).json()["messages"]
     assert [(m["text"], m["media"]) for m in talk] == [
-        (f"[{kind}]", {"kind": kind, "url": None, "description": None}) for kind in ("voice", "video_note", "photo")
+        (f"[{kind}]", {"kind": kind, "url": None, "description": None, "emoji": None}) for kind in ("voice", "video_note", "photo")
     ]
     assert sorted(m["text"] for m in lines) == ["[photo]", "[video_note]", "[voice]"]
     # What someone wrote still reads as its one line; the owner's DM is untouched.

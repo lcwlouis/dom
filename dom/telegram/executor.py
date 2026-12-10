@@ -47,13 +47,15 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 
 log = logging.getLogger("dom.executor")
-MAX_TYPING_SECONDS = 20  # typing time keeps scaling with length up to this; at 8 characters a second that is 160
-MAX_REPLY_TYPING_SECONDS = 30  # all of one reply's typing, the time already shown while thinking included
+# Typing scales with length up to this, so a short reply keeps a human pace (8 characters a second: 4 s is 32 characters)
+# and a long one is not held back for it: at 20 s, an answer the model had written waited 20 s more (live LD9).
+MAX_TYPING_SECONDS = 4
+MAX_REPLY_TYPING_SECONDS = 12  # all of one reply's typing, the time already shown while thinking included
 BUBBLE_GAP_SECONDS = 1.0  # the shortest pause before a later bubble
 # Once the reply's typing budget is spent, a later bubble still takes time for its length, typed twice as fast
-# (up to 6 s): a flat short pause made a long answer arrive several long bubbles a second apart.
+# (up to 3 s): a flat short pause made a long answer arrive several long bubbles a second apart.
 TAIL_SPEEDUP = 2.0
-MAX_TAIL_SECONDS = 6.0
+MAX_TAIL_SECONDS = 3.0
 TYPING_REFRESH_SECONDS = 4  # Telegram's typing indicator lapses after about 5 seconds
 TYPING_EXPIRY_SECONDS = 5
 GROUP_QUIP_CHARS = 32
@@ -454,6 +456,7 @@ async def perform(
     now: Callable[[], datetime] | None = None,
     on_sent: Callable[[int], Awaitable[None]] | None = None,
     stickers: Mapping[str, Sequence[str]] | None = None,
+    sticker_description: Callable[[str], str | None] | None = None,
     gifs: GifSearch | None = None,
     ephemeral_recipient: int | None = None,
     ephemeral_in_chat: bool = True,
@@ -473,6 +476,7 @@ async def perform(
     queue_studio: Callable[[], None] | None = None,
 ) -> PerformResult:
     """Send the bubbles, reaction, sticker and GIF; returns the sent message ids. no_response does nothing at all.
+    `sticker_description` gives what Dom knows of a sticker by its file id, recorded with the sent sticker.
     `commit_with` makes more writes in the transaction that records each sent message (see `Store.record_new_message`)."""
     if actions.no_response:
         return PerformResult()
@@ -650,12 +654,15 @@ async def perform(
             )
         else:
             picked = choice(choices)
+            sent_media = {"kind": "sticker", "emoji": emoji}
+            if sticker_description is not None and (known := sticker_description(picked)):
+                sent_media["description"] = known  # the dashboard shows it, and Dom's window reads what he sent
             try:
                 if not await enter_send_boundary():
                     return PerformResult(sent_ids, reacted=False, reaction_result=None, flood_limited=True)
                 sticker_id = await _send_media(
                     lambda p=picked: bot.send_sticker(chat_id, p, message_thread_id=telegram_thread(thread_id)),
-                    store, chat_id, "sticker", {"kind": "sticker", "emoji": emoji}, now, on_sent,
+                    store, chat_id, "sticker", sent_media, now, on_sent,
                     thread_id=thread_id, sleep=sleep, record=record, budget=flood, trigger_msg_id=trigger_msg_id,
                     authorize_message=authorize_message, pac_heard=pac_heard, commit_with=commit_with,
                 )
@@ -690,7 +697,7 @@ async def perform(
                     return PerformResult(sent_ids, reacted=False, reaction_result=None, flood_limited=True)
                 gif_id = await _send_media(
                     lambda u=url: bot.send_animation(chat_id, u, message_thread_id=telegram_thread(thread_id)),
-                    store, chat_id, "gif", {"kind": "gif", "query": actions.gif}, now, on_sent,
+                    store, chat_id, "gif", {"kind": "gif", "query": actions.gif, "description": actions.gif}, now, on_sent,
                     thread_id=thread_id, sleep=sleep, record=record, budget=flood, trigger_msg_id=trigger_msg_id,
                     authorize_message=authorize_message, pac_heard=pac_heard, commit_with=commit_with,
                 )

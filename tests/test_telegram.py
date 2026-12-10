@@ -379,31 +379,50 @@ async def test_executor_typing_scales_with_length(store):
 
     actions = Actions(bubbles=[Bubble(text="a" * 16), Bubble(text="b" * 400, reply_to=9)])
     ids = await executor.perform(bot, store, GROUP, 9, actions, typing_cps=8.0, sleep=sleep)
-    assert sleeps == [2.0] + [4] * 5  # 400 characters would take 50 s; typing stops scaling at 20 s
-    assert [c[0] for c in bot.calls] == ["action", "send"] + ["action"] * 5 + ["send"]
+    assert sleeps == [2.0, 4]  # 400 characters would take 50 s; typing stops scaling at 4 s
+    assert [c[0] for c in bot.calls] == ["action", "send", "action", "send"]
     assert bot.calls[0][2] == "typing"
     assert bot.calls[1][3].get("reply_parameters") is None
-    assert bot.calls[7][3]["reply_parameters"].message_id == 9
+    assert bot.calls[3][3]["reply_parameters"].message_id == 9
     assert ids == [5001, 5002]
     window = await store.get_recent_chat_window(GROUP)
     assert [(m.msg_id, m.role, m.is_bot) for m in window] == [(5001, "assistant", True), (5002, "assistant", True)]
 
 
-async def test_executor_keeps_typing_alive_and_scales_up_to_the_cap(store):
+async def test_executor_keeps_typing_alive_and_scales_up_to_the_cap(store, monkeypatch):
+    monkeypatch.setattr(executor, "TYPING_REFRESH_SECONDS", 1.5)
     bot, sleeps = FakeBot(), []
 
     async def sleep(s):
         sleeps.append(s)
 
-    actions = Actions(bubbles=[Bubble(text="a" * 80), Bubble(text="b" * 4000)])
+    actions = Actions(bubbles=[Bubble(text="a" * 24), Bubble(text="b" * 4000)])
     await executor.perform(bot, store, GROUP, 9, actions, typing_cps=8.0, sleep=sleep)
-    assert sleeps == [4, 4, 2] + [4] * 5  # 10 s, then the 20 s cap
-    assert sum(sleeps[3:]) == executor.MAX_TYPING_SECONDS
-    assert [c[0] for c in bot.calls] == ["action"] * 3 + ["send"] + ["action"] * 5 + ["send"]
+    assert sleeps == [1.5, 1.5] + [1.5, 1.5, 1.0]  # 3 s, then the 4 s cap, the indicator sent again as it lapses
+    assert sum(sleeps[2:]) == executor.MAX_TYPING_SECONDS
+    assert [c[0] for c in bot.calls] == ["action"] * 2 + ["send"] + ["action"] * 3 + ["send"]
     assert all(c[2] == "typing" for c in bot.calls if c[0] == "action")
 
 
-async def test_one_reply_types_for_at_most_30_seconds_in_all(store):
+@pytest.mark.parametrize(("length", "thinking", "before", "after"), [
+    (300, 5.0, 20.0, 4.0),  # an information answer the model already wrote: 37.5 s of "typing" was cut to 20, now 4
+    (1200, 0.0, 20.0, 4.0),
+    (16, 0.0, 2.0, 2.0),  # a short reply keeps its human pace
+    (40, 2.0, 3.0, 3.0),
+])
+async def test_a_long_answer_is_not_held_back_for_typing(store, length, thinking, before, after):
+    """Live LD9: simulated typing held information answers 20-22 s after the model had written them."""
+    bot, sleeps = FakeBot(), []
+
+    async def sleep(seconds):
+        sleeps.append(seconds)
+
+    actions = Actions(bubbles=[Bubble(text="x" * length)])
+    await executor.perform(bot, store, OWNER, 1, actions, sleep=sleep, typed_already=thinking)
+    assert sum(sleeps) == pytest.approx(after) and after <= before
+
+
+async def test_one_reply_types_for_at_most_12_seconds_in_all(store):
     bot, sleeps = FakeBot(), []
 
     async def sleep(s):
@@ -412,8 +431,8 @@ async def test_one_reply_types_for_at_most_30_seconds_in_all(store):
     # Four 20-second bubbles were 2 minutes of typing after a task-mode reply was already written.
     actions = Actions(bubbles=[Bubble(text="x" * 160) for _ in range(4)])
     await executor.perform(bot, store, GROUP, 9, actions, typing_cps=8.0, sleep=sleep)
-    # 20 + 10, then each later bubble at double pace, capped: 160 characters would be 10 s
-    assert sum(sleeps) == executor.MAX_REPLY_TYPING_SECONDS + 2 * executor.MAX_TAIL_SECONDS
+    # 4 + 4 + 4, then the last bubble at double pace, capped: 160 characters would be 10 s
+    assert sum(sleeps) == executor.MAX_REPLY_TYPING_SECONDS + executor.MAX_TAIL_SECONDS
 
 
 async def test_time_spent_thinking_counts_against_the_reply_typing_budget(store):
@@ -423,19 +442,20 @@ async def test_time_spent_thinking_counts_against_the_reply_typing_budget(store)
         sleeps.append(s)
 
     actions = Actions(bubbles=[Bubble(text="a" * 100), Bubble(text="b" * 16), Bubble(text="c" * 16)])
-    await executor.perform(bot, store, GROUP, 9, actions, typing_cps=8.0, sleep=sleep, typed_already=25.0)
-    # the first bubble's full typing time is already covered; the others type at the same pace within what is left
-    assert sleeps == [2.0, 2.0]
+    await executor.perform(bot, store, GROUP, 9, actions, typing_cps=8.0, sleep=sleep, typed_already=10.0)
+    # 10 s of thinking leaves 2 s of the budget: the first bubble takes it, the others wait only the 1 s gap
+    assert sleeps == [2.0, 1.0, 1.0]
 
 
 @pytest.mark.parametrize(("chat", "length", "thinking", "pace", "expected", "later"), [
-    (OWNER, 80, 1, executor.TYPING_CPS, (9.0, 15.0), 120),  # 10 s to type, 1 s already shown; then 120 characters
-    (OWNER, 80, 17, executor.TYPING_CPS, (0.0, 13.0), 120),  # a slow generation adds nothing; the rest of the 30 s remains
-    (OWNER, 80, 1, executor.ASSISTANT_TYPING_CPS, (4.0, 7.5), 120),
-    (GROUP, 24, 0, executor.TYPING_CPS, (0.6, 15.0), 120),  # a short group quip goes out fast
-    (OWNER, 400, 29, executor.TYPING_CPS, (1.0, 6.0), 120),  # the reply cap is spent: 120 characters at double pace, capped
-    (OWNER, 400, 29, executor.ASSISTANT_TYPING_CPS, (0.0, 3.75), 120),  # 120 characters at 32 a second
-    (OWNER, 400, 29, executor.TYPING_CPS, (1.0, 1.0), 12),  # a short later bubble still waits the 1 s gap
+    (OWNER, 80, 1, executor.TYPING_CPS, (4.0, 4.0), 120),  # 10 s to type, 1 s already shown: capped; then 120 characters
+    (OWNER, 80, 17, executor.TYPING_CPS, (0.0, 3.0), 120),  # a slow generation adds nothing; the budget is spent
+    (OWNER, 20, 1, executor.TYPING_CPS, (1.5, 4.0), 120),  # a short first bubble types for its length
+    (OWNER, 80, 1, executor.ASSISTANT_TYPING_CPS, (4.0, 4.0), 120),
+    (GROUP, 24, 0, executor.TYPING_CPS, (0.6, 4.0), 120),  # a short group quip goes out fast
+    (OWNER, 400, 29, executor.TYPING_CPS, (0.0, 3.0), 120),  # the reply cap is spent: 120 characters at double pace, capped
+    (OWNER, 400, 29, executor.ASSISTANT_TYPING_CPS, (0.0, 3.0), 120),  # 120 characters at 32 a second, capped
+    (OWNER, 400, 29, executor.TYPING_CPS, (0.0, 1.0), 12),  # a short later bubble still waits the 1 s gap
 ])
 async def test_adaptive_typing_subtracts_thinking_and_paces_later_bubbles(
     store, chat, length, thinking, pace, expected, later,
