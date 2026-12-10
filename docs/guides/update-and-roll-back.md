@@ -44,6 +44,15 @@ The steps, in order:
 6. Otherwise repoint `app` to the previous release and start it again. If that
    also fails, Dom messages you through the Bot API directly.
 
+If the deploy itself dies part-way (out of memory, or `systemctl --user stop
+dom-update`), the `dom-update` unit then runs `dom deploy <home> --recover`. A
+new release that is already running and stays up for 10 seconds is kept.
+Otherwise the previous release starts again, and you get the outcome in
+Telegram as usual. If the machine goes down during an update, Dom says at his
+next start how far it got. After a `dom deploy` you ran by hand was interrupted,
+run `.venv/bin/python -m dom deploy "$root/instance" --recover` from `$root/app`
+yourself.
+
 The outcome is saved in the instance home (`update-state.json`) and the Dom
 process that comes up sends it to you in Telegram. After a successful update,
 that installed release's changelog section is also recorded once as an event in

@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tarfile
@@ -46,6 +47,7 @@ HISTORY_NOTES_LIMIT = 12_000
 GIT_TIMEOUT = 300
 SYNC_TIMEOUT = 1800
 RESULT_TIMEOUT = 2400  # how long a starting bot waits for a deploy it finds in progress
+RECOVER_SECONDS = 2 * HEALTH_SECONDS + 300  # `recover` may wait for the new release, then for the previous one
 DASHBOARD = "dom/web/static/app/index.html"  # built into each release tag's own commit; main has no build
 
 
@@ -472,7 +474,10 @@ def _deploy(layout, home, repo_url, tag, expect, sync, backup, systemctl, health
         return Result(False, f"Could not stage {tag}: {reason}. Dom kept running {current.name}.")
 
     previous = os.readlink(layout.app)
-    write_state(home, {"status": "pending", "tag": tag})
+    # Saved before Dom stops, so a recovery (`recover`, `settle`) knows where to go back to if this process dies.
+    pending = {"status": "pending", "tag": tag, "previous": previous}
+    write_state(home, pending)
+    archive = None
     try:
         systemctl(["stop", SERVICE])
         try:
@@ -481,6 +486,7 @@ def _deploy(layout, home, repo_url, tag, expect, sync, backup, systemctl, health
             _start(home, systemctl)
             return Result(False, f"The backup failed ({type(exc).__name__}: {exc}), so {tag} was not deployed. "
                                  f"Dom is running {current.name} again.")
+        write_state(home, {**pending, "backup": str(archive)})
         _switch(layout, f"releases/{tag}")
         _start(home, systemctl)
         if _healthy(home, candidate.resolve(), systemctl, health_seconds, sleep, monotonic):
@@ -488,8 +494,14 @@ def _deploy(layout, home, repo_url, tag, expect, sync, backup, systemctl, health
             return Result(True, f"Updated to {tag}. Backup: {_shown(archive)}. Kept {current.name} for a rollback.")
     except (OSError, subprocess.SubprocessError) as exc:
         log.error("deploy step failed: %s", exc)
-        archive = None
-    # Put the previous release back.
+    if _put_back(layout, home, previous, current, systemctl, health_seconds, sleep, monotonic):
+        return Result(False, f"{tag} did not start cleanly within {health_seconds:g} seconds, so Dom rolled back "
+                             f"to {current.name}. Logs: journalctl --user -u dom.service")
+    return _both_down(home, tag, current, archive, notify)
+
+
+def _put_back(layout, home, previous, current, systemctl, health_seconds, sleep, monotonic) -> bool:
+    """Point app at the previous release again and start it: whether it came up and stays up."""
     try:
         _switch(layout, previous)
         try:
@@ -497,18 +509,90 @@ def _deploy(layout, home, repo_url, tag, expect, sync, backup, systemctl, health
         except (OSError, subprocess.SubprocessError):
             pass
         _start(home, systemctl)
-        back = _healthy(home, current, systemctl, health_seconds, sleep, monotonic)
+        return _healthy(home, current, systemctl, health_seconds, sleep, monotonic)
     except (OSError, subprocess.SubprocessError):
-        back = False
-    logs = "journalctl --user -u dom.service"
-    if back:
-        return Result(False, f"{tag} did not start cleanly within {health_seconds:g} seconds, so Dom rolled back "
-                             f"to {current.name}. Logs: {logs}")
+        return False
+
+
+def _both_down(home: Path, tag: str, current: Path, archive: Path | None, notify: Callable[[Path, str], None]) -> Result:
     restore = f" If {tag} changed the database, restore {_shown(archive)} with the old release's dom restore." if archive else ""
     message = (f"{tag} did not start cleanly and the rollback to {current.name} did not come up either. "
-               f"Logs: {logs}.{restore} See docs/guides/update-and-roll-back.md#roll-back-by-hand to restore by hand.")
+               f"Logs: journalctl --user -u dom.service.{restore} "
+               "See docs/guides/update-and-roll-back.md#roll-back-by-hand to restore by hand.")
     notify(home, message)
     return Result(False, message)
+
+
+def recover(
+    layout: Layout, home: Path, *, systemctl: Callable[[list[str]], str] = _systemctl,
+    health_seconds: float = HEALTH_SECONDS, sleep: Callable[[float], None] = time.sleep,
+    monotonic: Callable[[], float] = time.monotonic, notify: Callable[[Path, str], None] = _notify_owner,
+) -> Result | None:
+    """Finish or roll back a deploy that died part-way, and save how it ended for the bot to report. `/update`'s unit
+    runs this after its deploy process ends, however it ended (ExecStopPost). None when there is nothing to do: the
+    deploy finished and saved its outcome, or one still holds the lock.
+
+    A deploy that died before it stopped Dom changed nothing. One that died after it switched `app` keeps the new
+    release only if it is up and stays up; otherwise, like one that died before the switch, the previous release is
+    started again."""
+    home = Path(home)
+    try:
+        with deploy_lock(layout):
+            state = read_state(home)
+            if not state or state.get("status") != "pending":
+                return None
+            tag = str(state.get("tag"))
+            result = _recover(layout, home, tag, state, systemctl, health_seconds, sleep, monotonic, notify)
+            write_state(home, {"status": "done", "ok": result.ok, "tag": tag, "message": result.message})
+    except DeployBusy:
+        return None
+    (log.info if result.ok else log.error)("%s", result.message)
+    return result
+
+
+def _recover(layout, home, tag, state, systemctl, health_seconds, sleep, monotonic, notify) -> Result:
+    logs = "Logs: journalctl --user -u dom-update"
+    previous = state.get("previous")
+    if not isinstance(previous, str):  # it never stopped Dom
+        return Result(False, f"The update to {tag} stopped before it was installed. Dom kept running. {logs}")
+    current = (layout.root / previous).resolve()
+    if not TAG.fullmatch(tag) or current.parent != layout.releases.resolve() or not current.is_dir():
+        message = (f"The update to {tag} was interrupted, and its saved state does not name a release to go back to "
+                   f"({previous}). See docs/guides/update-and-roll-back.md#roll-back-by-hand.")
+        notify(home, message)
+        return Result(False, message)
+    candidate = (layout.releases / tag).resolve()
+    switched = layout.app.resolve() != current
+    if switched and _healthy(home, candidate, systemctl, health_seconds, sleep, monotonic):
+        prune(layout, {candidate, current})
+        return Result(True, f"Updated to {tag}, though the update was interrupted after the switch. Kept {current.name} "
+                            "for a rollback.")
+    if _put_back(layout, home, previous, current, systemctl, health_seconds, sleep, monotonic):
+        what = f"{tag} did not come up" if switched else "Dom was stopped before the switch"
+        return Result(False, f"The update to {tag} was interrupted and {what}, so Dom is running {current.name} again. {logs}")
+    archive = state.get("backup")
+    return _both_down(home, tag, current, Path(archive) if isinstance(archive, str) else None, notify)
+
+
+def settle(layout: Layout, home: Path, running: str) -> None:
+    """At Dom's start: a deploy still pending that holds no lock died part-way and was not recovered (the machine went
+    down with it). Dom is up, so nothing needs undoing; save how it ended for `deliver_result` to send. A deploy that
+    is running holds the lock from start to finish (it is the one that started this process) and reports itself."""
+    state = read_state(home)
+    if not state or state.get("status") != "pending":
+        return
+    try:
+        with deploy_lock(layout):
+            if read_state(home) != state:
+                return
+            tag = str(state.get("tag"))
+            ok = running == tag
+            message = (f"Updated to {tag}, though the update was interrupted before it checked that {tag} stays up."
+                       if ok else f"The update to {tag} was interrupted. Dom is running {running}. "
+                                  "Logs: journalctl --user -u dom-update")
+            write_state(home, {"status": "done", "ok": ok, "tag": tag, "message": message})
+    except DeployBusy:
+        return
 
 
 def launch(layout: Layout, home: Path, offer: Release, python: Path | None = None) -> None:
@@ -529,8 +613,16 @@ def launch(layout: Layout, home: Path, offer: Release, python: Path | None = Non
     base = own_code.installed_base()
     python = python or base / ".venv" / "bin" / "python"  # the resolved release, not the app symlink
     write_state(home, {"status": "pending", "tag": offer.tag})
+    # However the deploy process ends, the unit then runs `dom deploy --recover`: a deploy that died part-way is
+    # finished or rolled back, and Dom is started again (`recover`). TimeoutStopSec bounds it, with room for two
+    # health checks.
+    recovery = " ".join(
+        shlex.quote(part).replace("%", "%%")
+        for part in (str(python), "-m", "dom", "deploy", str(home), "--recover", "--root", str(layout.root))
+    )
     command = [
         "systemd-run", "--user", f"--unit={UNIT}", "--collect", "--quiet", f"--working-directory={base}",
+        f"--property=ExecStopPost={recovery}", f"--property=TimeoutStopSec={RECOVER_SECONDS}",
         "--", str(python), "-m", "dom", "deploy", str(home), offer.tag,
         "--root", str(layout.root), "--expect", offer.commit,
     ]

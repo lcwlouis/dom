@@ -21,6 +21,7 @@ from aiogram import Bot, Dispatcher
 
 from dom import doctor, habits, journal_archive, lifecycle, reflection, release, service, setup, tracer
 from dom.backup import backup, backup_before, restore
+from dom._version import VERSION
 from dom.claim import write_claim_code
 from dom.config import Config, load_config
 from dom.onboarding import terminal as onboarding_terminal
@@ -435,6 +436,12 @@ async def run(home: Path, *, carried_session: str | None = None) -> bool:
                     release.mark_ready(home)  # a deploy in progress waits for this before it keeps the release
                 except OSError:
                     logging.getLogger("dom").warning("could not write the ready marker for deploys")
+                try:  # a deploy left pending by a machine that went down with it: report how it ended
+                    release.settle(release.Layout.installed(), home, VERSION)
+                except release.DeployError:
+                    pass  # not run from a release folder, so no deploy runs here
+                except OSError:
+                    logging.getLogger("dom").warning("could not check for an interrupted update", exc_info=True)
                 owner.watch_update(app)
                 if app.t3 is not None:
                     app.t3.watch()
@@ -587,7 +594,11 @@ def main(argv: list[str] | None = None) -> int:
         "deploy", help="deploy a vX.Y.Z release tag: stage, back up, switch, check health, roll back on failure",
     )
     deploy_cmd.add_argument("home", type=Path)
-    deploy_cmd.add_argument("tag", help="release tag, exactly vX.Y.Z")
+    deploy_cmd.add_argument("tag", nargs="?", help="release tag, exactly vX.Y.Z")
+    deploy_cmd.add_argument(
+        "--recover", action="store_true",
+        help="instead of deploying: finish or roll back a deploy that died part-way, and save its outcome",
+    )
     deploy_cmd.add_argument("--root", type=Path, help="folder holding app and releases (default: this release's)")
     deploy_cmd.add_argument("--expect", help="refuse unless the tag is still this commit")
     deploy_cmd.add_argument("--health-seconds", type=float, default=release.HEALTH_SECONDS)
@@ -732,8 +743,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "deploy":
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
         try:
-            release.release_tag(args.tag)
+            if args.recover != (args.tag is None):
+                raise ValueError("give a release tag, or --recover without one")
             layout = release.Layout(args.root.resolve()) if args.root else release.Layout.installed()
+            if args.recover:
+                recovered = release.recover(layout, args.home.resolve(), health_seconds=args.health_seconds)
+                print(recovered.message if recovered else "No unfinished deploy.")
+                return 0 if recovered is None or recovered.ok else 1
+            release.release_tag(args.tag)
             repo_url = load_config(args.home).update.repo_url
         except (release.DeployError, OSError, ValueError) as exc:
             print(f"deploy refused: {exc}")

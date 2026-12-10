@@ -420,3 +420,136 @@ def test_ready_marker_records_this_process(layout):
     _, home = layout
     release.mark_ready(home, base=Path("/x/releases/v1.0.0"), pid=7)
     assert json.loads((home / release.READY).read_text()) == {"base": "/x/releases/v1.0.0", "pid": 7}
+
+
+class Killed(BaseException):
+    """The deploy process dies: nothing in it runs on, and the lock goes with it."""
+
+
+def die_at(systemd, verb, nth=1):
+    """The fake systemd kills the deploy at its nth `verb` call, before the call takes effect."""
+    seen = []
+
+    def call(args):
+        if args[0] == verb:
+            seen.append(args)
+            if len(seen) == nth:
+                raise Killed
+        return systemd(args)
+
+    return call
+
+
+def recover(lay, home, systemd, **kwargs):
+    clock = iter(range(0, 100_000, 5))
+    notified = []
+    defaults = dict(systemctl=systemd, sleep=lambda seconds: None, monotonic=lambda: next(clock), health_seconds=60,
+                    notify=lambda h, text: notified.append(text))
+    return release.recover(lay, home, **{**defaults, **kwargs}), notified
+
+
+def test_a_deploy_killed_after_the_switch_is_rolled_back_and_reported(repo, layout):
+    lay, home = layout
+    previous = lay.app.resolve()
+    systemd = FakeSystemd(lay, home, healthy=lambda base: base == previous)
+    with pytest.raises(Killed):
+        run_deploy(lay, home, repo, die_at(systemd, "start"), backup=lambda h: h / "backup.tar.gz")
+    state = release.read_state(home)
+    assert state["status"] == "pending" and state["previous"] == "releases/c0ffee0" and state["backup"]
+    assert lay.app.resolve() == lay.releases / "v0.10.0" and not systemd.active  # stopped, switched, never started
+
+    result, notified = recover(lay, home, systemd)
+    assert not result.ok and "interrupted" in result.message and "running c0ffee0 again" in result.message
+    assert lay.app.resolve() == previous and systemd.active and notified == []
+    assert release.read_state(home) == {"status": "done", "ok": False, "tag": "v0.10.0", "message": result.message}
+    assert recover(lay, home, systemd)[0] is None  # reported once; the next run of the unit finds nothing to do
+
+
+def test_a_deploy_killed_while_the_new_release_starts_keeps_it_if_it_stays_up(repo, layout):
+    lay, home = layout
+    systemd = FakeSystemd(lay, home)
+    with pytest.raises(Killed):
+        run_deploy(lay, home, repo, die_at(systemd, "show"), backup=lambda h: h / "backup.tar.gz")  # in the health check
+    result, _ = recover(lay, home, systemd)
+    assert result.ok and "Updated to v0.10.0" in result.message
+    assert lay.app.resolve() == lay.releases / "v0.10.0"
+    assert {path.name for path in lay.releases.iterdir()} == {"v0.10.0", "c0ffee0"}
+
+
+def test_a_deploy_killed_before_the_switch_starts_the_previous_release_again(repo, layout):
+    lay, home = layout
+    previous = lay.app.resolve()
+    systemd = FakeSystemd(lay, home)
+
+    def killed_during_backup(h):
+        raise Killed
+
+    with pytest.raises(Killed):
+        run_deploy(lay, home, repo, systemd, backup=killed_during_backup)
+    assert not systemd.active and lay.app.resolve() == previous
+    result, _ = recover(lay, home, systemd)
+    assert not result.ok and "stopped before the switch" in result.message
+    assert systemd.active and lay.app.resolve() == previous
+
+
+def test_recovery_leaves_a_running_or_finished_deploy_alone(layout):
+    lay, home = layout
+    systemd = FakeSystemd(lay, home)
+    launched = {"status": "pending", "tag": "v0.10.0"}  # launch's state: the deploy never stopped Dom
+    release.write_state(home, launched)
+    with release.deploy_lock(lay):
+        assert recover(lay, home, systemd)[0] is None
+    assert release.read_state(home) == launched
+    result, _ = recover(lay, home, systemd)
+    assert not result.ok and "before it was installed" in result.message and systemd.calls == []
+    assert recover(lay, home, systemd)[0] is None
+
+
+def test_a_bad_previous_target_is_never_switched_to(layout):
+    lay, home = layout
+    systemd = FakeSystemd(lay, home)
+    for tag, previous in (("v0.10.0", "../../elsewhere"), ("../../v0.10.0", "releases/c0ffee0")):
+        release.write_state(home, {"status": "pending", "tag": tag, "previous": previous})
+        result, notified = recover(lay, home, systemd)
+        assert not result.ok and notified == [result.message] and systemd.calls == []
+    assert lay.app.resolve() == lay.releases / "c0ffee0"
+
+
+@pytest.mark.parametrize(("running", "ok"), [("v0.10.0", True), ("v0.9.0", False)])
+def test_dom_starting_after_the_machine_went_down_mid_deploy_settles_it(layout, running, ok):
+    lay, home = layout
+    pending = {"status": "pending", "tag": "v0.10.0", "previous": "releases/c0ffee0"}
+    release.write_state(home, pending)
+    with release.deploy_lock(lay):  # a deploy that is running (it started this process) reports itself
+        release.settle(lay, home, running)
+    assert release.read_state(home) == pending
+    release.settle(lay, home, running)
+    state = release.read_state(home)
+    assert state["status"] == "done" and state["ok"] is ok and "interrupted" in state["message"]
+    assert not release.in_progress(home)
+
+
+def test_the_update_unit_recovers_whatever_ends_the_deploy(layout, monkeypatch):
+    lay, home = layout
+    commands = []
+    monkeypatch.setattr(release.subprocess, "run", lambda args, **kw: commands.append(args) or subprocess.CompletedProcess(args, 0, "", ""))
+    release.launch(lay, home, release.Release("v0.10.0", "b" * 40, "notes"), python=Path("/opt/dom %/python"))
+    [command] = commands
+    stop_post = next(part for part in command if part.startswith("--property=ExecStopPost="))
+    assert stop_post.removeprefix("--property=ExecStopPost=") == (
+        f"'/opt/dom %%/python' -m dom deploy {home} --recover --root {lay.root}"
+    )
+    assert f"--property=TimeoutStopSec={release.RECOVER_SECONDS}" in command
+    assert command.index(stop_post) < command.index("--")
+
+
+def test_dom_deploy_recover_runs_the_recovery(layout, monkeypatch, capsys):
+    from dom import cli
+
+    lay, home = layout
+    calls = []
+    monkeypatch.setattr(release, "recover", lambda layout, h, **kw: calls.append((layout.root, h)) or None)
+    assert cli.main(["deploy", str(home), "--recover", "--root", str(lay.root)]) == 0
+    assert calls == [(lay.root.resolve(), home.resolve())] and "No unfinished deploy" in capsys.readouterr().out
+    assert cli.main(["deploy", str(home), "--root", str(lay.root)]) == 1  # neither a tag nor --recover
+    assert cli.main(["deploy", str(home), "v0.10.0", "--recover", "--root", str(lay.root)]) == 1
