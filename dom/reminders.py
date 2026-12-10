@@ -179,12 +179,32 @@ def _next_due(due: datetime, repeat: str, now: datetime, tz: ZoneInfo, wall_time
     return occurrence[0] if occurrence is not None else None
 
 
+_LITTLE_WORDS = frozenset({"the", "and", "for", "you", "your", "my", "our", "this", "that", "with", "from", "into", "it"})
+
+
+def _stems(text: str) -> set[str]:
+    """The words of a reminder that carry its meaning, each cut to a rough stem: "moving" and "move" both give "mov"."""
+    stems = set()
+    for word in re.findall(r"\w+", text.casefold()):
+        if len(word) < 3 or word in _LITTLE_WORDS:
+            continue
+        for suffix in ("ing", "ed", "es", "s", "e"):
+            if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+                word = word[: -len(suffix)]
+                break
+        stems.add(word)
+    return stems
+
+
 def _carry(styled: str | None, text: str) -> str:
-    """The model's styled text when it still says what the owner asked to remember, else it followed by the stored text."""
+    """The model's styled text when it still says what the owner asked to remember (every word that matters, in any
+    form or order: "laundry needs moving" carries "Move the laundry"), else it followed by the stored text."""
     plain = f"⏰ {text}"
     if not styled:
         return plain
-    if " ".join(text.split()).casefold() in " ".join(styled.split()).casefold():
+    folded = " ".join(styled.split()).casefold()
+    needed = _stems(text)
+    if " ".join(text.split()).casefold() in folded or (needed and needed <= _stems(styled)):
         return styled
     return f"{styled}\n{plain}"
 
@@ -695,7 +715,8 @@ class Reminders:
                 messages = build_messages(
                     app.home, "owner_dm", owner, [], "",
                     "Send one short in-character reminder using the reminder text below as content. "
-                    "Include what the owner asked to remember. Do not invent a clock time or promise another nudge. "
+                    "Keep every word that matters in the reminder text (the thing to do, names, numbers), in any order. "
+                    "Do not invent a clock time or promise another nudge. "
                     f"This occurrence was scheduled for {due.isoformat()}.\n"
                     f"<reminder>{escape(text)}</reminder>",
                     memory_text=mem_text, notes_blocks=notes_blocks,

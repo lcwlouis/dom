@@ -427,6 +427,8 @@ def _styled(app, *bubbles):
     (("Heads up.", "Time to check the kettle."), "Heads up.\nTime to check the kettle."),
     (("Time for tea!",), "Time for tea!\n⏰ Check the kettle"),
     (("Check the", "other thing"), "Check the\nother thing\n⏰ Check the kettle"),
+    (("Kettle needs checking!",), "Kettle needs checking!"),  # the same words in another form: said once, not twice
+    (("Kettle time!",), "Kettle time!\n⏰ Check the kettle"),
 ])
 async def test_critical_styling_must_carry_the_stored_text_or_it_is_appended(make_app, bubbles, expected):
     app = make_app()

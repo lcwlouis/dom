@@ -4,3 +4,4 @@
 - **Lists survive the claim check.** When Dom's reply loses a line it can't back up, the rest keeps its line breaks instead of running together, and "scheduled jobs" in a list of what Dom can do no longer counts as a claim that he scheduled one.
 - **Dom gets the weekday right.** Goal dates, reminder times, chat message times and Dom's own reminder confirmations now carry the weekday worked out in code ("Mon 21 Dec"), so Dom no longer guesses it (he once called a Monday a Sunday).
 - **/help lists your commands.** `/help` now answers at once with every owner command and approved plugin command (the same list as Telegram's menu), on Telegram and the Talk page, instead of going to the chat model.
+- **Reminder lines read naturally.** A reminder Dom confirms in his own words reads `moved "Check the resin" to Thu 10 Dec, 21:30, every day.`, and a fired reminder no longer repeats itself with a ⏰ line when Dom's message already says the same thing in other words.

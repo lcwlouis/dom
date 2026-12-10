@@ -928,16 +928,19 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> li
     return [Bubble(text="nah, i haven't got that done.")]
 
 
+_REPEAT_WORDS = {"daily": ", every day", "weekdays": ", on weekdays", "weekly": ", every week"}
+
+
 def _receipt_line(item: Receipt) -> str:
     if item.tool == "jobs":
         return f"{'paused' if item.action == 'pause' else 'resumed'} {shorten(item.facts.get('title') or 'that job', 80)}."
     if item.tool == "remind":
-        text = shorten(item.facts.get("text") or "that reminder", 100)
+        text = f'"{shorten(item.facts["text"], 100)}"' if item.facts.get("text") else "that reminder"
         if item.action == "cancel" or not item.facts.get("when"):
             return f"cancelled {text}." if item.action == "cancel" else f"updated {text}."
         clock = day_label(item.facts["when"], clock=True, year=False)
-        repeat = f" ({item.facts['repeat']})" if item.facts.get("repeat") else ""
-        return f"{'moved' if item.action == 'update' else 'set'} {text} for {clock}{repeat}."
+        repeat = _REPEAT_WORDS.get(item.facts.get("repeat") or "", "")
+        return f"moved {text} to {clock}{repeat}." if item.action == "update" else f"set {text} for {clock}{repeat}."
     if result := item.facts.get("result"):
         line = shorten(" ".join(str(result).split()), 160)
         return line[:1].lower() + line[1:]
