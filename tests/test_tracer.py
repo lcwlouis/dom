@@ -540,6 +540,21 @@ async def test_forgetting_a_chat_removes_its_aliases_queued_and_in_flight_traces
     assert await writer.write(later) is not None
 
 
+async def test_forgetting_an_upgraded_groups_old_row_keeps_the_supergroups_traces(traced, browser):
+    app, writer = traced()
+    old, new = -1001, GROUP
+    await app.store.set_chat_auth_status(old, "approved", title="Old group")
+    await app.store.migrate_chat(old, new, title="The Group")  # the old row is now `left`
+    writer.store.insert(*_part(datetime.now(timezone.utc), chat=str(old), turn_id=1), max_bytes=10**9)
+    writer.store.insert(*_part(datetime.now(timezone.utc), chat=str(new), turn_id=2), max_bytes=10**9)
+    async with browser(app) as client:
+        response = await client.post(
+            "/api/chats/forget", json={"chat_id": old, "delete_history": True, "confirm": True}, headers=JSON,
+        )
+    assert response.status_code == 200, response.text
+    assert await writer.store.traced([1, 2]) == {2}
+
+
 async def test_a_failed_trace_deletion_is_reported_not_a_plain_success(traced, browser):
     app, writer = traced()
     await app.store.set_chat_auth_status(GROUP, "approved")
