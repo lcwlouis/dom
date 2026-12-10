@@ -322,6 +322,35 @@ def test_launch_runs_the_deploy_in_its_own_transient_unit(layout, monkeypatch):
     assert release.read_state(home)["status"] == "pending"
 
 
+def test_a_second_launch_while_a_deploy_runs_leaves_its_state_alone(layout, monkeypatch):
+    """A second /update while the first stages: refused before anything is written or run, so the running deploy's
+    state, which the bot waits on to report the outcome, survives."""
+    lay, home = layout
+    commands = []
+    monkeypatch.setattr(release.subprocess, "run", lambda args, **kw: commands.append(args) or subprocess.CompletedProcess(
+        args, 1, "", "Failed to start transient service unit: Unit dom-update.service was already loaded"))
+    newer = release.Release("v0.10.1", "c" * 40, "notes")
+    running = {"status": "pending", "tag": "v0.10.0"}
+    release.write_state(home, running)  # launched by the first tap
+    with pytest.raises(release.DeployBusy, match="already running"):
+        release.launch(lay, home, newer, python=Path("/opt/dom/python"))
+    assert release.read_state(home) == running and commands == []
+
+    (home / release.STATE).unlink()  # a deploy started by hand holds the lock and has no state yet while it stages
+    with release.deploy_lock(lay):
+        with pytest.raises(release.DeployBusy, match="already running"):
+            release.launch(lay, home, newer, python=Path("/opt/dom/python"))
+    assert release.read_state(home) is None and commands == []
+
+
+def test_a_launch_systemd_refuses_saves_no_state(layout, monkeypatch):
+    lay, home = layout
+    monkeypatch.setattr(release.subprocess, "run", lambda args, **kw: subprocess.CompletedProcess(args, 1, "", "no bus"))
+    with pytest.raises(release.DeployError, match="no bus"):
+        release.launch(lay, home, release.Release("v0.10.0", "b" * 40, "notes"), python=Path("/opt/dom/python"))
+    assert release.read_state(home) is None
+
+
 async def test_result_is_sent_once_and_kept_until_sent(layout):
     _, home = layout
     release.write_state(home, {"status": "pending"})

@@ -509,8 +509,18 @@ def _deploy(layout, home, repo_url, tag, expect, sync, backup, systemctl, health
 def launch(layout: Layout, home: Path, offer: Release, python: Path | None = None) -> None:
     """Run `dom deploy` for an offered release in a transient user unit, outside the bot's own service.
 
-    The fixed unit name means a second update cannot start while one runs.
+    The fixed unit name means a second update cannot start while one runs. A deploy already under way (its pending
+    state, or the lock a deploy holds from start to finish) refuses this one before anything is written, so its saved
+    state, which the bot waits on to report the outcome, is never replaced or removed.
     """
+    busy = DeployBusy("An update is already running.")
+    if in_progress(home):
+        raise busy
+    try:
+        with deploy_lock(layout):
+            pass
+    except DeployBusy:
+        raise busy from None
     base = own_code.installed_base()
     python = python or base / ".venv" / "bin" / "python"  # the resolved release, not the app symlink
     write_state(home, {"status": "pending", "tag": offer.tag})
@@ -526,6 +536,6 @@ def launch(layout: Layout, home: Path, offer: Release, python: Path | None = Non
         raise DeployError(f"Could not start the update ({type(exc).__name__}).") from None
     if result.returncode:
         (Path(home) / STATE).unlink(missing_ok=True)
-        busy = "already" in result.stderr or "exists" in result.stderr
-        raise DeployError("An update is already running." if busy else
-                          f"Could not start the update: {result.stderr.strip()[:300]}")
+        if "already" in result.stderr or "exists" in result.stderr:
+            raise busy
+        raise DeployError(f"Could not start the update: {result.stderr.strip()[:300]}")

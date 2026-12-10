@@ -1,0 +1,1 @@
+- **A second /update no longer loses the first one's report.** Tapping Update again while an update was still getting ready used to wipe its progress, so "Updated to …" or "Update failed" never arrived. Now the second tap just says an update is already running.
