@@ -409,6 +409,61 @@ async def test_a_document_sent_before_the_chat_was_approved_is_saved_on_approve(
     assert (await stored_media(app, FRIEND, 1))["saved"] == f"inbox/{FRIEND}/form.txt"
 
 
+async def test_a_document_arriving_during_the_approval_is_downloaded_once(make_app, monkeypatch):
+    import asyncio
+
+    from dom.telegram import owner
+
+    app = make_app()
+    app.config = app.config.model_copy(update={"workspace": WorkspaceConfig(share_with_chats=True)})
+    seen = serve_document(app, monkeypatch)
+    await handle_message(app, tg(FRIEND, FRIEND, text="hi"))
+    await drain_dispatch(app.dispatch)
+    resolve = app.store.resolve_pending_chat
+    arrivals, landed = [], []
+    describe = app.dispatch.describe_media
+
+    def counting_describe(msg):
+        landed.append(msg.msg_id)
+        describe(msg)
+
+    monkeypatch.setattr(app.dispatch, "describe_media", counting_describe)
+    land = app.dispatch._land_document
+
+    async def slow_land(msg):
+        await asyncio.sleep(0.1)  # still saving when the approval looks for held attachments
+        await land(msg)
+
+    monkeypatch.setattr(app.dispatch, "_land_document", slow_land)
+
+    async def resolve_while_a_document_arrives(chat_id, status):
+        chat = await resolve(chat_id, status)
+        arrivals.append(asyncio.create_task(handle_message(
+            app, tg(FRIEND, FRIEND, msg_id=2, text=None, document=document("form.txt")))))
+        await asyncio.sleep(0.05)  # the new message gets every chance to land mid-approval
+        return chat
+
+    monkeypatch.setattr(app.store, "resolve_pending_chat", resolve_while_a_document_arrives)
+    await owner.decide_pending_chat(app, FRIEND, "approve", "You")
+    await asyncio.gather(*arrivals)
+    await drain_dispatch(app.dispatch)
+    assert landed == [2] and seen == ["file"]  # handled once, not by the arrival and again by the approval catch-up
+
+
+async def test_the_approval_stands_when_the_held_attachments_cannot_be_picked_up(make_app, monkeypatch):
+    from dom.telegram import owner
+
+    app = make_app()
+    await handle_message(app, tg(FRIEND, FRIEND, text="hi"))
+
+    async def broken(chat_id, title):
+        raise RuntimeError("store hiccup")
+
+    monkeypatch.setattr(app.dispatch, "media_held_for_approval", broken)
+    chat, label = await owner.decide_pending_chat(app, FRIEND, "approve", "You")
+    assert label == "Approved" and chat is not None
+
+
 async def test_a_second_document_with_the_same_name_does_not_replace_the_first(make_app, monkeypatch):
     app = make_app()
     serve_document(app, monkeypatch)
