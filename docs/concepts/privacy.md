@@ -598,8 +598,9 @@ beyond the models listed above.
 - **Noticing an ask without a mention.** With pings on or in shadow, the Jev
   call that already judges each new message in a group or a friend's DM also
   gets your names and handle and answers one more question: is someone trying
-  to reach you? Only a confident yes (0.8) pings you, and talking about you is
-  not asking for you. A bare reply to one of your messages pings you unless Jev
+  to reach you, asking Dom to check with you or pass something on, or waiting
+  on an answer only you can give? Only a confident yes (0.65) pings you, and
+  talking about you is not asking for you. A bare reply to one of your messages pings you unless Jev
   is sure nobody is asking. While Dom is asleep in a chat, one small Jev call
   asks only that, and only for a message that names you. Without Jev (no key,
   an outage or the spend cap) the old rules apply: a mention or a reply alerts.
@@ -616,8 +617,8 @@ beyond the models listed above.
   DM keeps each ask's fixed line, not his words, so a later turn there never
   reads one chat's ask while writing to another.
 - **Your answer, back to the asking chat.** With pings on, when you reply to a
-  ping, or Jev says (0.8 or more) that your new message answers one of the asks
-  you were told about, Dom's turn is told which ask; he passes your answer on
+  ping, or Jev says (0.65 or more) that your new message answers one of the asks
+  you were told about, Dom's turn is told which ask and that chat's ID; he passes your answer on
   with the usual 30-second preview, or asks you first. For that check Jev gets
   only your own new messages and, for each ask waiting on you, who asked, where,
   and the ping Dom sent you; when one message told you of several asks, each
@@ -655,8 +656,9 @@ beyond the models listed above.
   covers that chat or person. Each is kept in `state.db` (table `mind`): the
   chat, the message ID, who said it (Telegram ID), Dom's one-line gist and when
   it is due. When it falls due, the pinned Jev reads the gist, that message and
-  what the chat said since, and only a confident yes (0.8) to "still open?"
-  and "would a friend bring it up now?" goes ahead; Jev also rates how
+  what the chat said since, and only a confident yes to "still open?" (0.8)
+  and "would a friend bring it up now?" (0.65, asked about the chat it would
+  go to: their own DM, for one carried there from a group) goes ahead; Jev also rates how
   sensitive it is (the word lists read the gist and the message, every list
   at once, so any sensitive word wins; Jev reads them too; the more careful
   of the two counts). A follow-up stays in the chat it was said in, except
@@ -721,8 +723,8 @@ beyond the models listed above.
   still lists them as a member; restricted counts only while they are still
   in it) and has not spoken there since; another group
   only on a card you approve; never back to the group it came from, never to
-  your DM. The pinned Jev decides, with a confident yes only, whether it is
-  worth passing on and to which of those chats. In shadow nothing is sent and
+  your DM. The pinned Jev decides, with a confident yes only (0.65; 0.8 for how
+  sensitive it is), whether it is worth passing on and to which of those chats. In shadow nothing is sent and
   no card is filed: the Between chats page shows "would have asked you on a
   card to tell <chat>", at most two a day, and why. With passing on on, Dom
   writes it himself in a turn that has no tools, sees the gist (as data),

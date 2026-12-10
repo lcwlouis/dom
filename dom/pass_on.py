@@ -35,7 +35,7 @@ from dom.attention import filter_fact
 from dom.follow_ups import (
     CARE, CONFIDENT, FORWARDED_WHY, GIST_MAX, RULE, UNANSWERED, _LINK, _local, _pick, care_of, more_careful, settle_care,
 )
-from dom.jev import JevUnavailable
+from dom.jev import CALIBRATED, JevUnavailable
 from dom.mind import message_chat, news_flow, rule_applies, switch_for
 from dom.models import Scope
 from dom.openers import LAST_MESSAGE
@@ -157,11 +157,13 @@ def judge(answers: dict | None, offered: set[str], lessons: bool) -> Verdict:
     to, to_conf = _pick(answers, "to")
     if kept is None or worth is None or to is None:
         return Verdict(False, "Jev gave no answer", unanswered=True, care=care)
-    if not (kept == "no" and kept_conf >= CONFIDENT):
+    # Its go-aheads count from the shared cut-off, as a ping's and a follow-up's do: live, Jev's right "kept: no" on
+    # plain news came back at 0.72 (LS-4). Care and the owner's words stay at CONFIDENT, and a card asks the owner.
+    if not (kept == "no" and kept_conf >= CALIBRATED):
         return Verdict(False, f"may be meant to stay in the chat (Jev: {kept} {kept_conf:.2f})", care=care)
-    if not (worth == "yes" and worth_conf >= CONFIDENT):
+    if not (worth == "yes" and worth_conf >= CALIBRATED):
         return Verdict(False, f"not news worth passing on (Jev: {worth} {worth_conf:.2f})", care=care)
-    if to not in offered or to_conf < CONFIDENT:
+    if to not in offered or to_conf < CALIBRATED:
         return Verdict(False, f"nobody it should go to (Jev: {to} {to_conf:.2f})", care=care)
     if lessons:
         rule, rule_conf = _pick(answers, "rule")

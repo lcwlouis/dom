@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
 
-from dom.active_context.sensitive_words import SENSITIVE_KINDS, TIME_WORDS
+from dom.active_context.sensitive_words import NOT_SENSITIVE, SENSITIVE_KINDS, TIME_WORDS
 
 STOPWORDS = frozenset({"a", "an", "the", "some", "my", "his", "her", "their", "its", "to", "for", "of", "at", "in", "on"})
 LEADING = ("is", "has")
@@ -63,10 +63,16 @@ def hits(text: str, words: Iterable[str]) -> list[str]:
     return [token for token in tokens(text) if _forms(token) & forms]
 
 
+def sensitive_hits(text: str, words: Iterable[str]) -> list[str]:
+    """`hits` for a sensitive list: a word the list reaches only through a stem, with an ordinary sense of its own
+    (NOT_SENSITIVE), never counts."""
+    return [token for token in hits(text, words) if token not in NOT_SENSITIVE]
+
+
 def sensitive_kind(text: str) -> str | None:
     """The first sensitive kind whose word list `text` hits, or None."""
     for kind, words in SENSITIVE_KINDS.items():
-        if hits(text, words):
+        if sensitive_hits(text, words):
             return kind
     return None
 

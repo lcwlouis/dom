@@ -734,6 +734,23 @@ async def test_an_unrelated_owner_message_names_no_ask(make_app):
     assert "<answering_ask>" not in await owner_says(app, "sure", msg_id=42)
 
 
+async def test_the_answer_to_a_friends_dm_ask_names_that_chat_by_id_and_the_friend(make_app):
+    # LS-10: the note called the chat "a DM with me" and gave no ID, so the model put the ask's number in `chat`
+    app = make_app()
+    await setup(app)
+    await with_jev(app, Jev("asking", 0.85), online=(FRIEND,))
+    await say(app, "is your owner around this weekend?", msg_id=5, chat=FRIEND)
+    await flush(app)
+    [alert] = await app.store.cross_chat_items()
+    app.dispatch.jev = AnswerJev()
+    note = await owner_says(app, "yes, saturday works", msg_id=40, reply_to=alert["sent_msg_id"])
+    answering = note.split("<answering_ask>")[1].split("</answering_ask>")[0]
+    assert f"#{ask_id(app, FRIEND)}:" in answering and f"chat ID {FRIEND}" in answering
+    assert "Fran's DM with you" in answering  # not "a DM with me": the chat it goes back to, by whose it is
+    sent = await draft(app, chat=str(FRIEND), text="he says saturday works", ask=ask_id(app, FRIEND))
+    assert not sent.startswith("error:")
+
+
 async def test_jev_finds_the_answer_without_a_reply(make_app):
     app = make_app()
     await setup(app)

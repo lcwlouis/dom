@@ -270,3 +270,23 @@ async def test_items_of_a_chat_an_older_build_forgot_are_dropped_at_start(tmp_pa
         assert gists == ["still known"]
     finally:
         reopened._conn.close()
+
+
+# The live simulator run on v0.10.0 (LS-2): news and follow-up gists that keep a place or event name with its small
+# words shared six words in a row with the message and were dropped as quotes. A quote copies how someone put it.
+@pytest.mark.parametrize(("line", "message", "drops"), [
+    ("Nina booked pit 12 at East Coast Park for Sunday 2027-03-07 at 4pm and said the trivia gang can be invited",
+     "we booked pit 12 at east coast park sunday 4pm, feel free to invite the trivia gang too", False),
+    ("The group's Saturday 10am climb moved from Westside to North Wall because Westside is closed for route setting.",
+     "westside is closed for route setting saturday, we're switching to north wall 10am instead", False),
+    ("Tonight's quiz is at the Red Lion at 7:30", "tonights quiz is at the red lion at 730", False),
+    # how they put it, copied without quote marks, is still a quote
+    ("Sam said the corner booth smelled like wet carpet last tuesday so sit upstairs",
+     "honestly the corner booth smelled like wet carpet last tuesday so lets sit upstairs", True),
+    # capitalising the copied words does not make them names
+    ("Sam said The Corner Booth Smelled Like Wet Carpet last Tuesday",
+     "honestly the corner booth smelled like wet carpet last tuesday so lets sit upstairs", True),
+    ("Jo is gutted the landlord keeps ghosting every single email", "the landlord keeps ghosting every single email", True),
+])
+def test_a_gist_may_keep_names_and_small_words_but_not_how_they_put_it(line, message, drops):
+    assert bool(filter_fact(line, [message])) is not drops

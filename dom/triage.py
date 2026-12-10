@@ -63,7 +63,9 @@ _FOLLOW_UP_CRITERIA = {
 FOLLOW_UP_MIN = 0.70
 # Is someone trying to reach the owner (cross-chat initiative §2.2)? Taken at the shared cut-off (`CALIBRATED`): talking
 # about him is not asking for him. `urgent` is taken at any confidence: a ping goes to the owner alone, and live Jev
-# called a landlord at his door urgent at only 0.52-0.58.
+# called a landlord at his door urgent at only 0.52-0.58. Asking Dom to check with him, and asking what he wants, are
+# named: without them live Jev said no (0.46) to "can u check if kian saw my text" and asking at only 0.38 to "does
+# kian want me to keep a bowl for him" (LS-9); with them, asking at 0.91 and 0.66-0.70, and talk about him stayed no.
 ForOwner = Literal["no", "asking", "urgent"]
 FOR_OWNER_MIN = CALIBRATED
 _FOR_OWNER_CRITERIA = {
@@ -72,8 +74,9 @@ _FOR_OWNER_CRITERIA = {
         "to him in a conversation he is part of is not that."
     ),
     "asking": (
-        "Someone in the newest messages wants the owner: asks for him, asks whether he is coming or around, or waits on "
-        "an answer only he can give."
+        "Someone in the newest messages wants the owner: asks for him, asks whether he is coming or around, asks Dom to "
+        "check with him or pass something on to him, or waits on an answer only he can give (what he wants, whether he "
+        "saw something, whether he is still doing something)."
     ),
     "urgent": "Someone needs the owner now: an emergency, or something that cannot wait an hour.",
 }
@@ -195,8 +198,9 @@ def for_owner_question(owner: str, lessons: Sequence[str] = ()) -> dict:
     return {
         "type": "choice",
         "instructions": (
-            f"Dom's owner goes by {owner}. Is anyone in the newest messages trying to reach the owner, or waiting on an "
-            "answer only he can give? Talking about him, or replying to him in a conversation he is in, is not that."
+            f"Dom's owner goes by {owner}. Is anyone in the newest messages trying to reach the owner, asking Dom to "
+            "check with him or pass something on to him, or waiting on an answer only he can give? Talking about him, "
+            "or replying to him in a conversation he is in, is not that."
             + taught
         ),
         "criteria": _FOR_OWNER_CRITERIA,

@@ -235,7 +235,7 @@ async def test_a_candidate_resting_on_a_friends_message_is_noted_in_shadow(make_
     ({"due": "2026-01-20T18:00"}, "no time to check back, or more than 14 days out"),
     ({"due": "2025-12-31T18:00"}, "no time to check back, or more than 14 days out"),
     ({"due": "soon"}, "no time to check back, or more than 14 days out"),
-    ({"gist": f"trying out for the team, {TRIP}"}, "the gist quotes the message"),
+    ({"gist": 'ask how "trying out for the team" went'}, "the gist quotes the message"),
     ({"gist": "ask how her chemo went"}, "sensitive, said in a group: never followed up"),
 ])
 async def test_a_candidate_code_refuses_is_logged_dropped(make_app, change, reason):
@@ -1739,6 +1739,10 @@ def test_a_database_at_73_takes_delicate_and_keeps_its_items(tmp_path):
     (("ask how the colonoscopy went",), "sensitive"),
     (("ask about the screening",), "sensitive"),
     (("ask how the tryouts went",), "plain"),
+    (("How the pitch went on 4 March",), "plain"),  # LS-3: a month is no protest march
+    (("ask what they ended up eating",), "plain"),  # nor is eating an eating disorder
+    (("ask if she made the fast ferry", "charging my phone then heading out"), "plain"),
+    (("ask about the eating disorder support group",), "sensitive"),
 ])
 def test_the_word_lists_read_every_kind_and_the_message_too(texts, care):
     assert fu.care_of(*texts) == care
@@ -1859,6 +1863,40 @@ async def test_jev_reads_what_they_told_dom_in_their_dm_since(make_app):
     [(state, _)] = jev.calls
     assert "<since_in_their_dm_with_dom>" in state and "got the offer" in state
     assert items(app)[0]["state"] == "dropped"
+
+
+async def test_jev_is_asked_whether_it_fits_in_their_dm_when_that_is_where_it_would_go(make_app):
+    # LS-6: asked whether a friend would bring it up "in this chat" while the state said Dom would ask them in their DM,
+    # live Jev split yes/no at 0.06-0.42 on every group-to-DM case; asked about their DM, 0.70-0.92.
+    app = make_app()
+    jev = Jev(care="delicate")
+    await setup(app, jev)
+    await say(app, INTERVIEW, msg_id=5)
+    await notice(app, candidate(5, INTERVIEW_GIST))
+    await app.store.mark_chat_read(GROUP, 5)
+    await tick_at(app, at("2026-01-03T18:00"))
+    [(state, questions)] = jev.calls
+    fits = questions["fits"]["instructions"] + " ".join(questions["fits"]["criteria"].values())
+    assert "their own DM" in fits and "this chat" not in fits and " here" not in fits
+    assert "privately, in their own DM with him" in state
+
+
+async def test_the_canary_asks_a_group_case_bound_for_their_dm_as_production_does(make_app):
+    asked = {}
+
+    class Recording(CanaryJev):
+        async def decide(self, state, questions):
+            case = next(case for gist, case in self.cases.items() if f"<follow_up>{gist}</follow_up>" in state.replace("&amp;", "&"))
+            asked[case["id"]] = (state, questions)
+            return await super().decide(state, questions)
+
+    app = make_app()
+    use(app, Recording())
+    assert await app.dispatch.follow_ups.canary() == ([], True)
+    state, questions = asked["driving"]  # a test, said in a group: the words send it to Omar's DM
+    assert "their own DM" in questions["fits"]["instructions"] and "<since_in_their_dm_with_dom>" in state
+    state, questions = asked["sourdough"]  # plain: asked about the group
+    assert "this chat" in questions["fits"]["instructions"] and "privately" not in state
 
 
 async def test_a_message_id_sent_as_a_string_is_still_noted(make_app):

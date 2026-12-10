@@ -35,7 +35,7 @@ from zoneinfo import ZoneInfo
 
 from dom import guard, turn_log
 from dom.active_context.sensitive_words import SENSITIVE_KINDS
-from dom.active_context.words import hits, tokens
+from dom.active_context.words import hits, sensitive_hits, tokens
 from dom.agent import model_id, unfence
 from dom.attention import filter_fact
 from dom.cross_chat import validate_text
@@ -111,6 +111,15 @@ FITS = {
     "later": "Not now, but it may fit later today or tomorrow (it has not happened yet, or the moment is wrong).",
     "yes": "Yes: a thoughtful friend would naturally ask about this here, now, without being prompted.",
 }
+# The same question about a follow-up that would go from a group to the person's own DM. Asked about "this chat"
+# (the group) while the state said Dom would ask them privately, live Jev split yes/no at 0.06-0.42 on every such case
+# (LS-6, Dec 2026); asked about their DM, 0.70-0.92, and one someone already asked about stayed closed.
+FITS_PRIVATE = {
+    "no": "No: a friend would not bring this up with them, or it would be odd, unwelcome or intrusive to.",
+    "later": FITS["later"],
+    "yes": "Yes: a thoughtful friend would naturally ask them about this privately, now, without being prompted.",
+}
+PRIVATE_WHERE = "; Dom would ask them privately, in their own DM with him"
 STILL_OPEN = {
     "no": "No: it was already answered or followed up (by them or someone else), it was called off or changed, or "
           "they asked not to be asked about it.",
@@ -146,7 +155,7 @@ SENSITIVE_WORDS = {
     "health_care": (
         "fertility", "infertility", "iui", "embryo", "postpartum", "chemotherapy", "radiotherapy", "dialysis",
         "transplant", "treatment", "treatments", "medical", "mental", "psychiatric", "hospitalised", "hospitalized",
-        "admitted", "overdose", "suicide", "suicidal", "relapse", "eating", "bulimia", "anorexia",
+        "admitted", "overdose", "suicide", "suicidal", "relapse", "disorder", "bulimia", "anorexia",
     ),
     "money_trouble": (
         "collectors", "owe", "owed", "overdue", "arrears", "eviction", "evicted", "repossession", "repossessed",
@@ -166,7 +175,7 @@ def care_of(*texts: str) -> str:
     """The care level the word lists give a gist and the message it rests on: `plain` when they say nothing (Jev may
     raise it). Every list counts, not the first that matches: any sensitive word makes it sensitive (an interview after
     a funeral is about the funeral), and only job or exam words alone make it delicate."""
-    if any(_x_ray(text) or any(hits(text, words) for words in SENSITIVE_WORDS.values()) for text in texts):
+    if any(_x_ray(text) or any(sensitive_hits(text, words) for words in SENSITIVE_WORDS.values()) for text in texts):
         return "sensitive"
     if any(hits(text, SENSITIVE_KINDS["job_change"]) or DELICATE_WORDS & set(tokens(text)) for text in texts):
         return "delicate"
@@ -196,15 +205,17 @@ RULE = {
 }
 
 
-def questions(lessons: list[str]) -> dict:
-    """Jev's questions about one due follow-up (§3.2). `rule` only when the owner said something in words that may
-    cover it."""
+def questions(lessons: list[str], private: bool = False) -> dict:
+    """Jev's questions about one due follow-up (§3.2). `fits` asks about the chat it would go to: the one it was said
+    in, or (`private`) the person's own DM. `rule` only when the owner said something in words that may cover it."""
     asked = {
         "still_open": {"type": "choice", "instructions": "Is checking back on this still open?", "criteria": STILL_OPEN},
         "fits": {
             "type": "choice",
-            "instructions": "Would a thoughtful friend bring this up in this chat now, unprompted?",
-            "criteria": FITS,
+            "instructions": "Would a thoughtful friend message them privately about this now, in their own DM, "
+                            "unprompted?" if private else "Would a thoughtful friend bring this up in this chat now, "
+                            "unprompted?",
+            "criteria": FITS_PRIVATE if private else FITS,
         },
         "care": {"type": "choice", "instructions": "How sensitive is what this follow-up is about?", "criteria": CARE},
     }
@@ -283,6 +294,12 @@ def target_for(scope: Scope, chat_id: int, care: str, dm: int | None = None) -> 
 
 
 CANARY_SCOPES = {"a DM with the owner": "owner_dm", "a DM with this person": "friend_dm"}  # else "the group ..."
+
+
+def canary_private(case: dict) -> bool:
+    """Whether production would ask about a canary case in the person's own DM: said in a group, and delicate by its
+    words, so noted for their DM (`_take`, `target_for`)."""
+    return CANARY_SCOPES.get(case["where"], "group") == "group" and care_of(case["gist"], case["said"]) == "delicate"
 
 
 def outcomes(case: dict) -> list[str]:
@@ -931,8 +948,9 @@ class FollowUps:
                  "owner_dm": "a DM with the owner"}[item["source_scope"]]
         window = store.format_chat_window_xml(str(chat_id), since, self.tz) if since else "(nothing yet)"
         target = item["target_chat_id"]
-        if target not in (None, chat_id):
-            where += "; Dom would ask them privately, in their own DM with him"
+        private = target not in (None, chat_id)
+        if private:
+            where += PRIVATE_WHERE
             # What they said to Dom there since: "I already told you how it went" closes it too.
             there = await store.messages_since(target, _stamp(message.created_at), 20)
             dm = store.format_chat_window_xml(str(target), there, self.tz) if there else "(nothing yet)"
@@ -945,7 +963,7 @@ class FollowUps:
         try:
             with model_request("guard", chat_id, partial(self.dispatch.model_allowed, chat_id)):
                 await check_model_allowed()
-                return await client.decide(state, questions(lessons))
+                return await client.decide(state, questions(lessons, private))
         except (JevUnavailable, ModelCallSkipped):
             return None
         except Exception:
@@ -981,14 +999,18 @@ class FollowUps:
         return missed, reached
 
     async def _canary_ask(self, client: JevClient, case: dict) -> dict | None:
+        """Ask one case as production would: a group case its words make delicate is noted for the person's own DM
+        (`_take`), so Jev is asked about that DM, with what they said there since (nothing)."""
         since = "\n".join(f"<msg from={quoteattr(who)}>{escape(text)}</msg>" for who, text in case.get("since", []))
+        private = canary_private(case)
         state = decision_state(case["gist"], case["who"], case["said"], case["said_at"], since or "(nothing yet)",
-                               case["now"], case["where"])
+                               case["now"], case["where"] + (PRIVATE_WHERE if private else ""),
+                               "(nothing yet)" if private else None)
         try:
             owner = self.app.owner_id
             with model_request("guard", owner, partial(self.dispatch.model_allowed, owner)):
                 await check_model_allowed()
-                return await client.decide(state, questions(case.get("lessons", [])))
+                return await client.decide(state, questions(case.get("lessons", []), private))
         except (JevUnavailable, ModelCallSkipped):
             return None
         except Exception:

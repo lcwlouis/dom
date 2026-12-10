@@ -194,6 +194,23 @@ def test_v5_matches_stems_on_both_sides():  # N-2
     assert W.sensitive_kind("is on dates") == "relationships"
 
 
+@pytest.mark.parametrize("text", [
+    "dinner on 5 March", "Saturday 6 March at 4pm", "in march", "let's eat at 7", "she eats late", "did you hear",
+    "the fast train", "big screen at the pub", "charging my phone", "two sentences", "the fires in the bbq pit",
+])
+def test_v5_an_ordinary_word_is_not_sensitive(text):  # LS-3: a month, or a word a list reached only through a stem
+    assert W.sensitive_kind(text) is None
+    assert "march" in TIME_WORDS  # a month is still a time word
+
+
+@pytest.mark.parametrize(("text", "kind"), [
+    ("the protest march on saturday", "politics"), ("fasting for ramadan", "religion"), ("the hearing is friday", "legal"),
+    ("he got fired", "job_change"),
+])
+def test_v5_the_sensitive_sense_still_hits(text, kind):
+    assert W.sensitive_kind(text) == kind
+
+
 def test_v6_refuses_time_words():
     for word in ("tomorrow", "tonight", "saturday", "week", "december"):
         assert checks.code_checks(f"is out {word}", inputs()).stage == "V6", word

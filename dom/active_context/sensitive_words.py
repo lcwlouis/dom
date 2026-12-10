@@ -27,7 +27,7 @@ SENSITIVE_KINDS: dict[str, tuple[str, ...]] = {
         "fasting", "ramadan", "confession", "sermon",
     ),
     "politics": (
-        "protest", "rally", "march", "demo", "demonstration", "vote", "voting", "election", "campaign", "union",
+        "protest", "rally", "demo", "demonstration", "vote", "voting", "election", "campaign", "union",
         "strike", "picket", "petition", "activism", "activist",
     ),
     "legal": (
@@ -44,6 +44,12 @@ SENSITIVE_KINDS: dict[str, tuple[str, ...]] = {
     ),
     "identity": ("pride", "gay", "lesbian", "queer", "trans", "transition", "lgbt", "lgbtq", "nonbinary"),
 }
+
+# Words a list reaches only through a list word's stem ("hearing" > "hear", "fasting" > "fast"), whose own sense is
+# ordinary: never sensitive on their own. A month is never on a list ("march" was politics until the live run, LS-3).
+NOT_SENSITIVE = frozenset({
+    "hear", "hears", "fast", "fasts", "screen", "screens", "charging", "sentences", "fires",
+})
 
 MONTHS = (
     "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",
