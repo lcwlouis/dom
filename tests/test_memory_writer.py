@@ -598,3 +598,20 @@ async def test_a_message_id_sent_as_a_string_still_files_the_fact(make_app):
     assert await MemoryPass(app).run(OWNER)
     assert facts(app)["Allergic to peanuts"]["source_chat_id"] == str(OWNER)  # filed, not left as "couldn't tell who said this"
     assert not inbox(app)
+
+
+async def test_a_correction_never_widens_a_fact_the_owner_kept_to_one_group(make_app):
+    """EB1: the page says "Anywhere", the owner kept one fact to this group. Its replacement stays in the group."""
+    app = await layered(make_app)
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "owner", "seed")
+        fran = db.person_entity(conn, OWNER, FRIEND, "Fran")
+        unit.set_default_visibility(fran, "any")
+        kept = unit.add(fran, "Interviewing at a bakery", voice="said", source_kind="owner", override=f"chat:{GROUP}")
+    app.script.contents.append(ops({"op": "update", "fact": kept, "text": "Interviewing at a cafe", "msg": 5}))
+    await put(app, GROUP, 5, "actually it's a cafe, not a bakery")
+    assert await MemoryPass(app).run(GROUP)
+    new = facts(app)["Interviewing at a cafe"]
+    assert db.audience(new, str(OWNER)) == f"chat:{GROUP}"
+    assert new["visibility_override"] == f"chat:{GROUP}"  # explicit, so the page default never takes over
+

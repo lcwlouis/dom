@@ -18,7 +18,7 @@ from dom import interests, projects, selfwork, world_change
 from dom.agent import unfence
 from dom.desktop.receipts import LINK
 from dom.home import Home, PrivateAccessError
-from dom.notes import strip_tags
+from dom.notes import limit_to_chat, strip_tags
 from dom.notice import sentences
 from dom.presence import Habits, read_habits
 from dom.traits import AUTO, NAMES, decode, global_preset_name, numeric, pick_for_mood
@@ -364,8 +364,8 @@ async def _public(app: App, home: Home, owner: int, day: date, start: datetime, 
         messages = await app.store.reflection_messages(start, now, private=False)
         earlier = _this_week(entries, day)
         reading, readings = await _last_reading(app, start)
-        context = _context(
-            soul, _read(home, "memory/MEMORY.md"), _week_topics(earlier), messages,
+        context = _context(  # MEMORY.md's shared lines only: a line tagged to one chat never reaches the public entry
+            soul, limit_to_chat(_read(home, "memory/MEMORY.md"), None), _week_topics(earlier), messages,
             await _day(app, home, start, now, reading),
         )
         context += "\n" + world_change.context(home)  # the background routine; the weekly edit offer reads it too

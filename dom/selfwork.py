@@ -485,7 +485,7 @@ class SelfWork:
         remembered = {}
         for tag, rel in (("notes", "memory/MEMORY.md"), ("world", WORLD)):
             try:
-                remembered[tag] = notes.strip_tags(public.read(rel))
+                remembered[tag] = notes.strip_tags(notes.limit_to_chat(public.read(rel), None))  # shared lines only
             except (PrivateAccessError, ValueError):
                 remembered[tag] = ""
         chats, owner_chat = await self._chats(now)

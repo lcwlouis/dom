@@ -27,7 +27,10 @@ People notes (`memory/people/<id>.md`), chat notes (`memory/chats/<id>.md`), ent
 
 A group counts wherever it stands in the line (`- Secret {chat -100123} (confirmed)` is tagged to that chat), and every
 prompt, search result and summary shows the line without it. Source, entity and core groups never count toward a file's size limit. `MEMORY.md` is
-read in every chat, so it refuses `{chat ...}` tags. The owner can change any tag by editing the file.
+read in every chat, so it refuses `{chat ...}` tags; a tagged line already in it (typed by hand elsewhere) still shows
+only in its chat, and the nightly reflection and Dom's own planning read only its shared lines. In a chat's note, a
+line tagged to another chat shows in neither (only in the owner's DM), in search too. The owner can change any tag by
+editing the file; a dashboard save takes effect in search at once.
 
 People, chat and entity notes carry source tags. When the memory pass writes anywhere else (`MEMORY.md`, the owner's
 `private/` notes) the tags in its text are dropped, and it can never write a `{core ...}` group in any file: a replace
@@ -192,7 +195,8 @@ Dom's life sheet lists home, work, routines and regular spots. It is a note like
   changes nothing until the owner approves it. An approved one is the owner's decision, so it neither waits for nor
   uses up the reflection's week, and its line is written as Dom's (not pinned). Dom's edit can never replace or remove a
   pinned line or one tagged to a chat (checked when Dom proposes it and again when it is approved), and can't write a
-  `{core ...}` or `{chat ...}` group.
+  `{core ...}` or `{chat ...}` group. A reflection change about the same thing as a line `MEMORY.md` or the sheet keeps
+  to one chat is refused, so such a line never spreads to every chat through the sheet.
 - **Who sees it.** The tag rules above apply as for any note: a line tagged `{chat <id>}` (by hand) shows only in that
   chat and in the owner's DM; untagged and `{any}` lines show everywhere. The block is built on every turn and sits
   after the chat window, so it never changes the cached prompt prefix.

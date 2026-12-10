@@ -267,6 +267,9 @@ async def save_file(request: Request) -> dict:
         raise HTTPException(500, "Couldn't save this file. Check that Dom can write to it.") from None
     if not result.ok:
         raise HTTPException(422 if result.over_limit else 409, result.error)
+    # A note's tags say who may find its lines: the old rows go now, and the index reads the note again.
+    await app.knowledge.forget_file(update.file)
+    app.dispatch._spawn(app.knowledge.run_background())
     await owner.record_event(app, f"Saved {update.file} in the dashboard")
     return {"message": f"Saved {listed['label']}.", "content": result.content, "version": content_version(result.content),
             "entities": await entity_labels(app, result.content)}

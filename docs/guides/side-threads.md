@@ -31,6 +31,9 @@ See [Side threads](../reference/dashboard.md#side-threads).
 
 - In a group or a friend's DM, the line a side thread leaves for the main chat never quotes the chat, and a message
   from your private scope never names or opens a thread there.
+- A side thread is named after the start of its message. If that message is deleted, or is a reply Dom made under a
+  status you later withdrew, the thread is just called "Side thread" from then on, everywhere. A turn Dom answers
+  with your status in view leaves no new line for the main chat: the last one stands.
 - A side thread's reply reads the main chat's latest lines and the message it started from. If those hold something
   from outside (a forwarded message, a web page Dom read), the reply's actions ask you first, as in the main chat
   ([Outside content](../concepts/privacy.md#outside-content)).

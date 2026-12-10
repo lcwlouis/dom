@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from dom.store import Store
 
 TITLE_CHARS = 48
+NEUTRAL_TITLE = "Side thread"  # a side thread's name when its anchor can't name it
 LINE_CHARS = 200
 MAIN_LINES = 6  # of the main chat, on a side-thread turn
 SUMMARY_DAYS = 3  # how long a side thread's summary stays in the main chat's turns
@@ -65,7 +66,7 @@ def _one_line(text: str, limit: int) -> str:
 
 def title_from(text: str) -> str:
     """A side thread's name from the message it started from: its start, on one line."""
-    return _one_line(text, TITLE_CHARS) or "Side thread"
+    return _one_line(text, TITLE_CHARS) or NEUTRAL_TITLE
 
 
 _MADE = {"voice": "voice note", "video_note": "video note", "special": "video", "photo": "photo"}
@@ -105,7 +106,7 @@ def anchor_title(store: Store, chat_id: int, anchor: StoredMessage | None) -> st
     script."""
     anchor = readable(store, chat_id, anchor)
     if anchor is None:
-        return "Side thread"
+        return NEUTRAL_TITLE
     if (made := _made_media(anchor)) is not None:
         return f"Side thread on a {made}"
     return title_from(anchor.text)
@@ -138,14 +139,25 @@ def _create(
     return _row(conn, chat_id, thread_id)
 
 
+# A side thread's columns as every read gives them. The stored title is a copy of its anchor's start, so once that
+# message is gone (deleted, or a reply whose status was withdrawn: PAC §6.5) the copy goes too, wherever it is read.
+_COLUMNS = (
+    "s.chat_id, s.thread_id, s.kind, s.anchor_msg_id, s.summary, s.summary_at, s.origin, s.created_at, "
+    "CASE WHEN EXISTS (SELECT 1 FROM messages a WHERE a.chat_id = s.chat_id AND a.msg_id = s.anchor_msg_id "
+    f"AND (a.pac_seen = 2 OR a.is_deleted = 1)) THEN '{NEUTRAL_TITLE}' ELSE s.title END AS title"
+)
+
+
 def _row(conn: sqlite3.Connection, chat_id: str, thread_id: int) -> dict[str, Any] | None:
-    row = conn.execute("SELECT * FROM side_threads WHERE chat_id = ? AND thread_id = ?", (chat_id, thread_id)).fetchone()
+    row = conn.execute(
+        f"SELECT {_COLUMNS} FROM side_threads s WHERE s.chat_id = ? AND s.thread_id = ?", (chat_id, thread_id),
+    ).fetchone()
     return dict(row) if row is not None else None
 
 
 def _listed(conn: sqlite3.Connection, chat_id: str) -> list[dict[str, Any]]:
     return [dict(row) for row in conn.execute(
-        "SELECT s.*, COUNT(m.id) AS messages, MAX(m.created_at) AS last_at FROM side_threads s "
+        f"SELECT {_COLUMNS}, COUNT(m.id) AS messages, MAX(m.created_at) AS last_at FROM side_threads s "
         "LEFT JOIN messages m ON m.chat_id = s.chat_id AND m.thread_id = s.thread_id AND m.is_deleted = 0 "
         "AND m.is_command = 0 AND m.role IN ('user', 'assistant') "
         "WHERE s.chat_id = ? GROUP BY s.chat_id, s.thread_id ORDER BY s.created_at, s.thread_id",
@@ -155,8 +167,8 @@ def _listed(conn: sqlite3.Connection, chat_id: str) -> list[dict[str, Any]]:
 
 def _summaries(conn: sqlite3.Connection, chat_id: str, since: str, limit: int) -> list[dict[str, Any]]:
     return [dict(row) for row in conn.execute(
-        "SELECT * FROM side_threads WHERE chat_id = ? AND summary IS NOT NULL AND summary_at >= ? "
-        "ORDER BY summary_at DESC LIMIT ?",
+        f"SELECT {_COLUMNS} FROM side_threads s WHERE s.chat_id = ? AND s.summary IS NOT NULL AND s.summary_at >= ? "
+        "ORDER BY s.summary_at DESC LIMIT ?",
         (chat_id, since, max(0, limit)),
     )]
 
@@ -183,7 +195,7 @@ async def create(
 ) -> SideThread:
     """A new side thread. Without `thread_id` it is a reply chain with the chat's next negative id; with one it is that
     private chat's topic, kept as it is if already known."""
-    name = _one_line(title, 128) or "Side thread"
+    name = _one_line(title, 128) or NEUTRAL_TITLE
     row = await store.pac_tx(
         _create, str(chat_id), name, origin, anchor_msg_id, thread_id, now or datetime.now(timezone.utc),
     )
