@@ -453,3 +453,63 @@ def test_forgetting_the_supergroup_takes_the_old_groups_leftovers(store):
     for chat in (OLD, NEW):
         assert set(held_by(store, chat).values()) == {0}, chat
     assert one(store, "SELECT COUNT(*) FROM chat_migrations")[0] == 0
+
+
+def test_a_mind_item_keeps_the_chat_its_message_is_in(store):
+    """`mind.source_chat_id` follows the group; the message it rests on stays in the old chat, numbered as it was."""
+    item = store._conn.execute(
+        "INSERT INTO mind (kind, source_chat_id, source_msg_chat_id, source_scope, source_msg_id, gist, created_at, "
+        "updated_at, expires_at) VALUES ('news', ?, ?, 'group', 5, 'quiz moved', ?, ?, ?) RETURNING id",
+        (OLD, OLD, NOW, NOW, LATER),
+    ).fetchone()[0]
+    store._migrate_chat(str(OLD), str(NEW), "Book Club")
+    assert tuple(one(store, "SELECT source_chat_id, source_msg_chat_id FROM mind WHERE id = ?", item)) == (NEW, OLD)
+
+
+def test_a_mind_item_an_earlier_build_moved_finds_its_message_in_the_old_chat(store, tmp_path):
+    """Dominic Dev ran an upgrade with a build that moved `mind.source_chat_id` and had no message chat: an item noted
+    before the upgrade rests on a message in the old chat, one noted after it on the supergroup's own."""
+    store._conn.execute("INSERT INTO chat_migrations (old_chat_id, new_chat_id, migrated_at) VALUES (?, ?, ?)",
+                        (str(OLD), str(NEW), NOW))
+    store._set_chat_auth_status(str(NEW), "approved", "Book Club", None, None)
+    before, after = "2026-12-10T07:00:00+00:00", "2026-12-10T09:00:00+00:00"
+    for created in (before, after):
+        store._conn.execute(
+            "INSERT INTO mind (kind, source_chat_id, source_msg_chat_id, source_scope, source_msg_id, gist, "
+            "created_at, updated_at, expires_at) VALUES ('news', ?, ?, 'group', 5, 'quiz moved', ?, ?, ?)",
+            (NEW, NEW, created, created, LATER),
+        )
+    store._conn.execute("ALTER TABLE mind DROP COLUMN source_msg_chat_id")
+    store._conn.execute("PRAGMA user_version = 76")
+    store.close()
+    reopened = Store(tmp_path, owner_id=OWNER)
+    try:
+        rows = reopened._conn.execute("SELECT source_chat_id, source_msg_chat_id FROM mind ORDER BY id").fetchall()
+        assert [tuple(row) for row in rows] == [(NEW, OLD), (NEW, NEW)]
+    finally:
+        reopened.close()
+
+
+async def test_the_pass_on_switch_follows_the_group_to_its_supergroup(store):
+    store._migrate_chat(str(OLD), str(NEW), "Book Club")
+    assert await store.may_pass_on(OLD) and await store.may_pass_on(NEW)
+    assert await store.set_may_pass_on(OLD, False)  # the old id, from a page or card made before the upgrade
+    assert not await store.may_pass_on(NEW) and not await store.may_pass_on(OLD)
+    assert await store.set_may_pass_on(NEW, True)
+    assert await store.may_pass_on(OLD)
+
+
+async def test_a_chat_dom_has_no_row_for_passes_nothing_on(store):
+    assert not await store.may_pass_on(-777)
+    assert not await store.set_may_pass_on(-777, True)
+
+
+async def test_an_ask_on_the_supergroups_own_message_is_noted_after_the_upgrade(store):
+    """An ask noted on the old group's message 5 is not the supergroup's message 5: that one gets its own item."""
+    at = datetime.fromisoformat(NOW)
+    ask = {"source_scope": "group", "gist": "needs the owner", "expires_at": at + timedelta(days=1), "source_msg_id": 5}
+    assert await store.add_mind_ask(OLD, at, dict(ask)) is not None
+    store._migrate_chat(str(OLD), str(NEW), "Book Club")
+    await store.add_owner_delivery("alert", NEW, "Ping", "", at, sender=FRIEND, msg_id=5, ask=dict(ask))
+    rows = store._conn.execute("SELECT source_chat_id, source_msg_chat_id FROM mind ORDER BY id").fetchall()
+    assert [tuple(row) for row in rows] == [(NEW, OLD), (NEW, NEW)]

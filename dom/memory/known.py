@@ -84,6 +84,16 @@ def private(
     return [fact["text"] for fact in facts if fact["id"] not in seen]
 
 
+def place_known_to(conn: sqlite3.Connection, owner_id: int, slug: str, chat_id: int | str) -> bool | None:
+    """Whether `chat_id` may read a fact Dom is using on the page of the place `slug` (a merged page answers with the
+    page it went into). None when the place has no page: Dom's own place, whose note on his life page decides."""
+    page = db.find_entity(conn, "place", slug)
+    if page is None:
+        return None
+    facts = db.facts(conn, entity_ids=[page["id"]], layers=USED, statuses=LIVE)
+    return bool(db.visible_facts(facts, _where(conn, str(chat_id), ()), str(owner_id)))
+
+
 def known_texts(conn: sqlite3.Connection, owner_id: int) -> list[str]:
     """Every fact's words, whatever its layer or status (an import must not repeat what was filed and set aside)."""
     return [fact["text"] for fact in db.facts(conn, layers=db.LAYERS, statuses=db.STATUSES)]
@@ -128,3 +138,7 @@ class Facts:
     def private(self, chat_id: int | str | None = None, participants: Iterable[int] = ()) -> list[str]:
         with self.store._lock:
             return private(self.store._conn, self.owner_id, chat_id, participants)
+
+    def place_known_to(self, slug: str, chat_id: int | str) -> bool | None:
+        with self.store._lock:
+            return place_known_to(self.store._conn, self.owner_id, slug, chat_id)

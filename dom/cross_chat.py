@@ -17,7 +17,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPrevie
 from dom import asked_send, guard, pings
 from dom.active_context import db as pac_db
 from dom.actions import Actions, Bubble, VideoNote
-from dom.mind import CODE_ASK, ask_gist, asks_first, describe_rule, ping_lessons, switch_for
+from dom.mind import CODE_ASK, ask_gist, asks_first, describe_rule, message_chat, ping_lessons, switch_for
 from dom.store.store import PREVIEW_PATIENCE, UNDO_GRACE
 from dom.style import scrub_dashes
 from dom.turn_ledger import HELD_RESULT
@@ -412,7 +412,7 @@ class CrossChat:
     async def _source_digest(self, mind_id: int) -> str | None:
         """A digest of the message an ask rests on, as it reads now (None when Dom has no copy of it)."""
         item = await self.store.mind_item(mind_id)
-        message = await self.store.get_message(item["source_chat_id"], item["source_msg_id"]) if item else None
+        message = await self.store.get_message(message_chat(item), item["source_msg_id"]) if item else None
         return hashlib.sha256(message.text.encode()).hexdigest() if message is not None else None
 
     async def _answer_still_due(self, mind_id: int, body: dict) -> None:

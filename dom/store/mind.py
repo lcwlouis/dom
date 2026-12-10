@@ -37,10 +37,11 @@ class MindMixin:
         why: str = "", shadow: bool = False,
     ) -> int:
         return conn.execute(
-            "INSERT INTO mind (kind, source_chat_id, source_scope, source_title, source_msg_id, said_by, gist, why, "
-            "shadow, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-            (kind, source_chat_id, source_scope, source_title, source_msg_id, said_by, gist, why, int(shadow),
-             _iso(at), _iso(at), _iso(expires_at)),
+            "INSERT INTO mind (kind, source_chat_id, source_msg_chat_id, source_scope, source_title, source_msg_id, "
+            "said_by, gist, why, shadow, created_at, updated_at, expires_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            (kind, source_chat_id, source_chat_id, source_scope, source_title, source_msg_id, said_by, gist, why,
+             int(shadow), _iso(at), _iso(at), _iso(expires_at)),
         ).fetchone()[0]
 
     async def newest_person_message(self, chat_id: int) -> dict[str, Any] | None:
@@ -150,7 +151,7 @@ class MindMixin:
         def insert() -> int | None:
             with self._tx() as conn:
                 if conn.execute(
-                    "SELECT 1 FROM mind WHERE kind = 'ask' AND source_chat_id = ? AND source_msg_id = ?",
+                    "SELECT 1 FROM mind WHERE kind = 'ask' AND source_msg_chat_id = ? AND source_msg_id = ?",
                     (source_chat_id, ask["source_msg_id"]),
                 ).fetchone():
                     return None
@@ -167,7 +168,7 @@ class MindMixin:
             with self._tx() as conn:
                 row = conn.execute(
                     "UPDATE mind SET why = substr(CASE WHEN why = '' THEN ? ELSE why || '; ' || ? END, 1, 600), "
-                    "updated_at = ? WHERE kind = 'ask' AND source_chat_id = ? AND source_msg_id = ? RETURNING id",
+                    "updated_at = ? WHERE kind = 'ask' AND source_msg_chat_id = ? AND source_msg_id = ? RETURNING id",
                     (why, why, _iso(at), source_chat_id, msg_id),
                 ).fetchone()
                 if row is not None and level:
@@ -308,18 +309,22 @@ class MindMixin:
         return await self._run(revoke)
 
     async def may_pass_on(self, chat_id: int) -> bool:
-        """The chat's own switch: may what is said there be carried elsewhere in Dom's words."""
+        """The chat's own switch: may what is said there be carried elsewhere in Dom's words. A group that became a
+        supergroup answers with the supergroup's switch; a chat Dom has no row for passes nothing on."""
         def select() -> bool:
-            row = self._conn.execute("SELECT may_pass_on FROM chats WHERE chat_id = ?", (str(chat_id),)).fetchone()
-            return row is None or bool(row[0])
+            row = self._conn.execute(
+                "SELECT may_pass_on FROM chats WHERE chat_id = ?", (self._resolve_chat_id(str(chat_id)),),
+            ).fetchone()
+            return row is not None and bool(row[0])
 
         return await self._run(select)
 
     async def set_may_pass_on(self, chat_id: int, on: bool) -> bool:
+        """Set the chat's switch, the supergroup's for a group that became one. False when Dom has no such chat."""
         def update() -> bool:
             with self._tx() as conn:
                 return conn.execute(
-                    "UPDATE chats SET may_pass_on = ? WHERE chat_id = ?", (int(on), str(chat_id)),
+                    "UPDATE chats SET may_pass_on = ? WHERE chat_id = ?", (int(on), self._resolve_chat_id(str(chat_id))),
                 ).rowcount == 1
 
         return await self._run(update)
@@ -353,15 +358,16 @@ class MindMixin:
         def insert() -> int | None:
             with self._tx() as conn:
                 if conn.execute(
-                    "SELECT 1 FROM mind WHERE kind = ? AND source_chat_id = ? AND source_msg_id = ?",
+                    "SELECT 1 FROM mind WHERE kind = ? AND source_msg_chat_id = ? AND source_msg_id = ?",
                     (kind, source_chat_id, item["source_msg_id"]),
                 ).fetchone():
                     return None
                 return conn.execute(
-                    "INSERT INTO mind (kind, source_chat_id, source_scope, source_title, source_msg_id, said_by, gist, "
-                    "care, target_chat_id, due_at, state, why, drop_reason, shadow, created_at, updated_at, expires_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-                    (kind, source_chat_id, item["source_scope"], item["source_title"], item["source_msg_id"],
+                    "INSERT INTO mind (kind, source_chat_id, source_msg_chat_id, source_scope, source_title, "
+                    "source_msg_id, said_by, gist, care, target_chat_id, due_at, state, why, drop_reason, shadow, "
+                    "created_at, updated_at, expires_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                    (kind, source_chat_id, source_chat_id, item["source_scope"], item["source_title"], item["source_msg_id"],
                      item["said_by"], item["gist"], item["care"], item["target_chat_id"], _iso(item["due_at"]),
                      "dropped" if drop_reason else "open",
                      item["why"] + (f"; {not_kept}: {drop_reason}" if drop_reason else ""), drop_reason,
@@ -503,12 +509,15 @@ class MindMixin:
         self, chat_id: int | str, msg_id: int, limit: int | None, *, nearest: bool = False,
     ) -> list[StoredMessage]:
         """What people and Dom wrote in a chat after one message, oldest first: at most `limit` (None: all of them),
-        the newest ones, or with `nearest` the ones said right after it."""
+        the newest ones, or with `nearest` the ones said right after it. A group that became a supergroup since goes on
+        there: everything said in the supergroup came after it."""
         def select() -> list[StoredMessage]:
             rows = self._conn.execute(
-                f"SELECT {_MESSAGE_COLUMNS} FROM messages WHERE chat_id = ? AND msg_id > ? AND is_deleted = 0 "
-                f"AND role IN ('user', 'assistant') ORDER BY id {'ASC' if nearest else 'DESC'} LIMIT ?",
-                (str(chat_id), msg_id, -1 if limit is None else max(0, limit)),
+                f"SELECT {_MESSAGE_COLUMNS} FROM messages WHERE (chat_id = :chat AND msg_id > :msg OR chat_id = :later) "
+                f"AND is_deleted = 0 AND role IN ('user', 'assistant') ORDER BY id {'ASC' if nearest else 'DESC'} "
+                "LIMIT :limit",
+                {"chat": str(chat_id), "msg": msg_id, "later": self._later_chat(chat_id),
+                 "limit": -1 if limit is None else max(0, limit)},
             ).fetchall()
             return [_row_to_message(row) for row in (rows if nearest else reversed(rows))]
 
@@ -525,6 +534,11 @@ class MindMixin:
 
         return await self._run(select)
 
+    def _later_chat(self, chat_id: int | str) -> str | None:
+        """The supergroup a group became, when it did (its messages all came after the group's), else None."""
+        current = self._resolve_chat_id(str(chat_id))
+        return current if current != str(chat_id) else None
+
     async def clear_switched_off_news(self, placeholder: str) -> None:
         """Keep no gist of news dropped from a chat whose things are not passed on (its switch is off)."""
         def update() -> None:
@@ -539,12 +553,15 @@ class MindMixin:
 
     async def speakers_around(self, chat_id: int, msg_id: int) -> dict[int, tuple[bool, bool]]:
         """Who wrote in a chat, for the "was there" check (dom.pass_on): each person (not a bot) with whether they wrote at
-        or before one message and whether they wrote at or after it (and so saw it)."""
+        or before one message and whether they wrote at or after it (and so saw it). Writing in the supergroup the group
+        became since counts as after it."""
         def select() -> dict[int, tuple[bool, bool]]:
             return {int(row[0]): (bool(row[1]), bool(row[2])) for row in self._conn.execute(
-                "SELECT sender_user_id, MIN(msg_id) <= :msg, MAX(msg_id) >= :msg FROM messages WHERE chat_id = :chat "
-                "AND role = 'user' AND is_bot = 0 AND is_deleted = 0 AND msg_id > 0 AND sender_user_id IS NOT NULL "
-                "GROUP BY sender_user_id", {"chat": str(chat_id), "msg": msg_id},
+                "SELECT sender_user_id, MAX(chat_id = :chat AND msg_id <= :msg), "
+                "MAX(chat_id = :chat AND msg_id >= :msg OR chat_id = :later) FROM messages "
+                "WHERE chat_id IN (:chat, :later) AND role = 'user' AND is_bot = 0 AND is_deleted = 0 AND msg_id > 0 "
+                "AND sender_user_id IS NOT NULL GROUP BY sender_user_id",
+                {"chat": str(chat_id), "msg": msg_id, "later": self._later_chat(chat_id)},
             )}
 
         return await self._run(select)

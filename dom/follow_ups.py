@@ -40,7 +40,7 @@ from dom.agent import model_id, unfence
 from dom.attention import filter_fact
 from dom.cross_chat import validate_text
 from dom.jev import CALIBRATED, JevUnavailable
-from dom.mind import rule_applies, switch_for
+from dom.mind import message_chat, rule_applies, switch_for
 from dom.actions import Actions
 from dom.models import Scope
 from dom.telegram import executor
@@ -83,6 +83,12 @@ SEND_NOTE = (
     "You noted earlier that you would check back on this: {gist}. It rests on message {msg}, which your reply will "
     "answer. If it still feels natural, ask about it now, briefly and in your own words, like a friend would: no "
     "quoting them, nothing from your other chats. If it no longer fits, answer no_response."
+)
+SEND_UPGRADED_NOTE = (  # the group became a supergroup since: the message is in the old chat, nothing to reply to
+    "You noted earlier that you would check back on this: {gist}. It was said here before this group was upgraded to a "
+    "supergroup, so your message is not a reply to it. If it still feels natural, ask about it now, briefly and in your "
+    "own words, like a friend would: no quoting them, nothing from your other chats. If it no longer fits, answer "
+    "no_response."
 )
 SEND_DM_NOTE = (  # a follow-up from a group, in the person's own DM: the gist only, never where or who else was there
     "You noted earlier that you would check back with them on this: {gist}. They mentioned it in a group you are both "
@@ -521,7 +527,7 @@ class FollowUps:
         target = item["target_chat_id"]
         if not await store.is_chat_approved(chat_id) or target is None or not await store.is_chat_approved(target):
             return "the chat is no longer approved"
-        message = await store.get_message(chat_id, item["source_msg_id"])
+        message = await store.get_message(message_chat(item), item["source_msg_id"])
         if message is None:
             return "the message it rests on was deleted"
         if message.is_edited:  # edited at any time: a gist read before the edit may no longer be true (fail closed)
@@ -558,7 +564,7 @@ class FollowUps:
                 expires_at=min(due + STAYS_OPEN, _stamp(item["created_at"]) + MAX_AHEAD + STAYS_OPEN),
             )
             return None
-        message = await store.get_message(item["source_chat_id"], item["source_msg_id"])
+        message = await store.get_message(message_chat(item), item["source_msg_id"])
         words = care_of(item["gist"], message.text) if message is not None else "sensitive"
         care = more_careful(verdict.care, item["care"], words)  # Jev never makes it less careful than the words did
         if not verdict.act:
@@ -643,6 +649,7 @@ class FollowUps:
         app, dispatch, store = self.app, self.dispatch, self.store
         chat, scope = item["target_chat_id"], target_scope(item)
         elsewhere = chat != item["source_chat_id"]  # from a group to their own DM: the message it rests on is not here
+        answers = not elsewhere and message_chat(item) == chat  # not across a group's upgrade: its numbers start again
         owner_dm = scope == "owner_dm"
         habits = read_habits(app.home)
         latest = await store.latest_chat_message(chat)
@@ -652,7 +659,8 @@ class FollowUps:
         minutes = dispatch.presence.session_minutes(habits)
         until = dispatch.now() + timedelta(minutes=minutes)
         note = (SEND_DM_NOTE.format(gist=escape(item["gist"])) if elsewhere
-                else SEND_NOTE.format(gist=escape(item["gist"]), msg=item["source_msg_id"]))
+                else SEND_NOTE.format(gist=escape(item["gist"]), msg=item["source_msg_id"]) if answers
+                else SEND_UPGRADED_NOTE.format(gist=escape(item["gist"])))
 
         async def allowed() -> bool:
             return await dispatch.turn_allowed(chat, scope)
@@ -675,9 +683,10 @@ class FollowUps:
                 if elsewhere:
                     return await self._file_for_preview(item, actions, latest)
                 bubbles = [bubble.model_copy(update={"reply_to": None}) for bubble in actions.bubbles]
-                bubbles[0] = bubbles[0].model_copy(update={"reply_to": item["source_msg_id"]})
+                if answers:
+                    bubbles[0] = bubbles[0].model_copy(update={"reply_to": item["source_msg_id"]})
                 actions = Actions(bubbles=bubbles)
-                if not owner_dm and await dispatch._hold_for_leak_check(chat, scope, actions, ""):
+                if not owner_dm and await dispatch._hold_for_leak_check(chat, scope, actions, "", hold_if_unavailable=True):
                     turn_log.outcome("Held back: possible leak")
                     return "held back: possible leak"
                 async with dispatch._dispatch_slot(chat, wait_media=False):
@@ -913,10 +922,10 @@ class FollowUps:
         if client is None:
             return None
         store = self.store
-        message = await store.get_message(chat_id, item["source_msg_id"])
+        message = await store.get_message(message_chat(item), item["source_msg_id"])
         if message is None:
             return None
-        since = await store.messages_after(chat_id, item["source_msg_id"], 20)
+        since = await store.messages_after(message_chat(item), item["source_msg_id"], 20)
         labels = await store.person_labels(item["said_by"]) if item["said_by"] is not None else []
         where = {"group": f'the group "{item["source_title"]}"', "friend_dm": "a DM with this person",
                  "owner_dm": "a DM with the owner"}[item["source_scope"]]

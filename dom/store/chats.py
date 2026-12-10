@@ -90,6 +90,7 @@ CHAT_COLUMNS: dict[tuple[str, str], _Move | str] = {
     ("messages", "visibility_scope"): _HISTORY,
     ("messages_fts", "chat_id"): _HISTORY,
     ("messages_fts", "visibility_scope"): _HISTORY,
+    ("mind", "source_msg_chat_id"): "where the message it rests on lives (source_msg_id): stays on the old id",
     ("noticings", "source_chat_id"): "points at a message (source_msg_id), which stays on the old id",
     ("pac_events", "target"): _LOG,
     ("pending_turns", "chat_id"): _HISTORY,

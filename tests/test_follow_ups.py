@@ -1894,3 +1894,52 @@ async def test_a_follow_up_whose_message_turns_out_forwarded_is_dropped_before_i
     await tick_at(app, at("2026-01-03T18:00"))
     [item] = items(app)
     assert item["state"] == "dropped" and "forward" in item["drop_reason"]
+
+
+# ---- a group that became a supergroup: its message stays in the old chat, numbered as it was ------------------------
+
+
+UPGRADED = -1005050
+
+
+async def test_a_follow_up_from_an_upgraded_group_reads_its_own_message_not_the_supergroups(make_app):
+    app = make_app()
+    await setup(app, Jev())
+    item_id = await noted(app)
+    await app.store.migrate_chat(GROUP, UPGRADED, title="The Group")
+    item = await app.store.mind_item(item_id)
+    assert (item["source_chat_id"], item["target_chat_id"]) == (UPGRADED, UPGRADED)
+    assert await app.dispatch.follow_ups._gone(item) is None  # its message is in the old chat, not deleted
+    await say(app, "who is bringing snacks", msg_id=5, chat=UPGRADED)  # the supergroup's own, unrelated message 5
+    await app.store.record_message_edit(str(GROUP), 5, "trying out for the team, never mind")
+    assert await app.dispatch.follow_ups._gone(item) == "the message it rests on was edited"
+
+
+async def test_a_follow_up_after_the_upgrade_replies_to_no_message_of_another_chat(make_app, monkeypatch):
+    app = make_app(contents=[ASKED])
+    monkeypatch.setattr(type(app.dispatch.openers), "_group_can_send", lambda self, chat: _true())
+    await setup(app, Jev(), mode="on")
+    await noted(app)
+    await app.store.migrate_chat(GROUP, UPGRADED, title="The Group")
+    await tick_at(app, at("2026-01-03T18:00"))
+    [(_, _, text, kw)] = app.bot.of("send", UPGRADED)
+    assert text == "so how did the tryouts go??" and kw.get("reply_parameters") is None
+    assert "message 5" not in json.dumps(app.script.requests[-1])
+
+
+async def test_a_follow_up_in_its_own_chat_is_held_when_the_leak_check_cannot_run(make_app, monkeypatch):
+    from dom import guard
+
+    async def unavailable(*a, **kw):
+        return None
+
+    app = make_app(contents=[ASKED])
+    monkeypatch.setattr(type(app.dispatch.openers), "_group_can_send", lambda self, chat: _true())
+    monkeypatch.setattr(guard, "chat_leak_score", unavailable)
+    app.dispatch.jev = object()
+    await setup(app, Jev(), mode="on")
+    app.config = app.config.model_copy(update={"leak_check": True})
+    await noted(app)
+    await tick_at(app, at("2026-01-03T18:00"))
+    assert app.bot.of("send", GROUP) == []
+    assert items(app)[0]["drop_reason"] == "held back: possible leak"

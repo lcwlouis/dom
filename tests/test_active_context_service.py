@@ -1425,3 +1425,26 @@ async def test_T18_a_relay_restating_a_withdrawn_line_gets_a_card(pac):
     assert "Waiting for the owner's OK" in reply
     [item] = await app.store.cross_chat_items()
     assert item["status"] == "awaiting_approval" and json.loads(item["proposal_body_json"])["leak_score"] == 3.0
+
+
+# ---- a group that became a supergroup: its old id turns the supergroup on and off ------------------------------------
+
+UPGRADED = -1005050
+
+
+async def test_turning_off_an_upgraded_groups_old_id_turns_off_its_supergroup(pac, browser):
+    app = pac()
+    await turn_on(app, GROUP)
+    assert (await app.store.migrate_chat(GROUP, UPGRADED, title="Trivia Night"))[0] == "migrated"
+
+    def on(chat):
+        return app.store._conn.execute("SELECT pac_on FROM chats WHERE chat_id = ?", (str(chat),)).fetchone()[0]
+
+    assert on(UPGRADED) and not on(GROUP)  # the supergroup carries it on
+    assert await app.active_context.notes.callback(f"off:{GROUP}", None) == "Turned off"
+    assert not on(UPGRADED)
+    async with browser(app) as client:
+        made = await client.post("/api/memory/activities/chats", headers=JSON_POST, json={"chat_id": GROUP, "on": True})
+        assert made.status_code == 200 and on(UPGRADED)
+        made = await client.post("/api/memory/activities/chats", headers=JSON_POST, json={"chat_id": GROUP, "on": False})
+        assert made.status_code == 200 and made.json()["message"] == "Turned off" and not on(UPGRADED)

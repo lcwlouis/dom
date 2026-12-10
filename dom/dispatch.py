@@ -31,7 +31,7 @@ from dom.active_context.service import PacTurn
 from dom.attention import FACT_INSTRUCTION, Attention, Tier, filter_fact
 from dom.follow_ups import FollowUps
 from dom.pass_on import PassOn
-from dom.mind import Mind, ping_lessons
+from dom.mind import Mind, message_chat, ping_lessons
 from dom.cross_chat import CrossChat
 from dom.agent import NoFinalAnswer, TurnRepairState, execute_tool_call, parse_actions, run_turn, tool_invocation
 from dom.desktop.receipts import describe_task
@@ -443,13 +443,13 @@ class Dispatcher:
     async def asks_something_new(self, chat_id: int, open_ask: dict, msg_id: int) -> bool:
         """Whether Jev is sure the messages since an open ask began ask the owner something genuinely new, so Dom
         tells him again. The same message, no Jev, no answer or an unsure one leaves it the open ask: one ping."""
-        first = open_ask["source_msg_id"]
-        if self.jev is None or first is None or msg_id == first:
+        first, there = open_ask["source_msg_id"], message_chat(open_ask)
+        if self.jev is None or first is None or msg_id == first and there == chat_id:
             return False
         store, owner = self.app.store, self.app.owner_id
-        earlier = await store.asking_messages(chat_id, first, owner_id=owner, within=ASK_CONTEXT)
+        earlier = await store.asking_messages(there, first, owner_id=owner, within=ASK_CONTEXT)
         newer = [m for m in await store.asking_messages(chat_id, msg_id, owner_id=owner, within=ASK_CONTEXT)
-                 if m["msg_id"] > first]
+                 if m["msg_id"] > first or there != chat_id]  # a supergroup's numbers start again after an upgrade
         if not earlier or not newer:
             return False
         try:

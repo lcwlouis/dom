@@ -373,6 +373,8 @@ class Notes:
                 result = await store.pac_tx(control.resume, "note", now, env)
                 await self._after(result)
                 return result.message
+            if verb in ("on", "onyes", "off") and _int(rest) is not None:
+                rest = await store.resolve_chat_id(int(rest))  # a group that became a supergroup: the supergroup
             if verb == "on" and _int(rest) is not None:
                 await self._starting_table(int(rest))
                 return "See below"

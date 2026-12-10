@@ -169,7 +169,7 @@ class ProposalsMixin:
                 # One item per message: an ask already noted for it (a repeated update, or an alert before Dom's own
                 # note) is not noted again, but the delivery goes or not by its own limits, as without items.
                 noted = ask is not None and ask.get("source_msg_id") is not None and conn.execute(
-                    "SELECT 1 FROM mind WHERE kind = 'ask' AND source_chat_id = ? AND source_msg_id = ?",
+                    "SELECT 1 FROM mind WHERE kind = 'ask' AND source_msg_chat_id = ? AND source_msg_id = ?",
                     (source, ask["source_msg_id"]),
                 ).fetchone() is not None
                 filed = self._owner_delivery(conn, kind, source, text, reason, now, sender, msg_id)
