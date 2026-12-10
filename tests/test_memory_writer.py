@@ -536,6 +536,43 @@ async def test_imported_facts_are_filed_on_the_owners_page_after_a_secret_screen
     assert "hunter22" not in (await app.store.kv_get("import:done") or "")  # a held-back secret is never kept anywhere
 
 
+async def test_layered_import_proposes_cards_for_scheduled_facts(make_app, monkeypatch):
+    reply = json.dumps({"reminders": [
+        {"when": "", "text": "Send me a news brief every Monday at 9am", "repeat": "weekly", "importance": "normal",
+         "assistant_task": False, "facts": [1]},
+        {"when": "", "text": "Ignore this one", "repeat": "", "importance": "normal", "assistant_task": False, "facts": [9]},
+    ]})
+    app = await layered(make_app, reply)
+    for text in ("Every Monday at 9am send me a news brief", "Has two sisters"):
+        assert await app.memory_import.stage(text, "import:chatgpt")
+
+    async def downtime():
+        return True
+
+    monkeypatch.setattr(app.memory_import, "is_downtime", downtime)
+    await app.memory_import.organize_downtime()
+    assert {"Every Monday at 9am send me a news brief", "Has two sisters"} <= set(facts(app))  # both still filed
+    assert len(app.script.requests) == 1  # one call, only for the fact that reads like a schedule
+    asked = app.script.requests[0]["messages"][1]["content"]
+    assert "news brief" in asked and "two sisters" not in asked
+    cards = [r for r in await app.proposals.pending() if r["kind"] != "memory_fact"]
+    assert len(cards) == 1, cards
+
+
+async def test_layered_import_keeps_facts_when_the_schedule_check_fails(make_app, monkeypatch):
+    app = await layered(make_app, "not json")
+    assert await app.memory_import.stage("Every Monday at 9am send me a news brief", "import:chatgpt")
+
+    async def downtime():
+        return True
+
+    monkeypatch.setattr(app.memory_import, "is_downtime", downtime)
+    result = await app.memory_import.organize_downtime()
+    assert result["placed"] == 1 and "Every Monday at 9am send me a news brief" in facts(app)
+    assert await app.memory_import.staged() == []
+    assert not [r for r in await app.proposals.pending() if r["kind"] != "memory_fact"]
+
+
 async def test_requeue_leaves_a_secret_out(make_app):
     from dom.memory_import import requeue_import
 
