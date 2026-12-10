@@ -49,6 +49,41 @@ ORDINARY = [
 ]
 
 
+# Credential lines the guard once let through (BS1): (text, the value that must be gone, what must be kept).
+VALUE = "abcdefghij12345" + "67890"
+PASSWORD = "Hunter2" + "Hunter2xx"
+CREDENTIAL_LINES = [
+    ("PASSWORD=" + PASSWORD, PASSWORD, "PASSWORD="),
+    ("TOKEN=" + VALUE, VALUE, "TOKEN="),
+    ("SECRET='" + VALUE + "'", VALUE, "SECRET="),
+    ("KEY=" + VALUE, VALUE, "KEY="),
+    ("APIKEY=" + VALUE, VALUE, "APIKEY="),
+    ("export DB_PASSWORD=" + PASSWORD, PASSWORD, "export DB_PASSWORD="),
+    ("api_key=" + VALUE, VALUE, "api_key="),
+    ("token=" + VALUE, VALUE, "token="),
+    ("api_token: " + VALUE, VALUE, "api_token: "),
+    ('{"refresh_token": "' + VALUE + '"}', VALUE, '{"refresh_token": "'),
+    ("curl -H 'X-Api-Key: " + VALUE + "' https://api.example.org", VALUE, "curl -H 'X-Api-Key: "),
+    ("https://api.example.org/v1/items?api_key=" + VALUE + "&page=2", VALUE, "&page=2"),
+    ("ya29." + "a0AfH6SMBx" + "Qd8E2kLm9pRt", "a0AfH6SMBx", "here"),
+    ("postgres://app:" + "Sup3rSecret" + "Pass@db.example.org:5432/app", "Sup3rSecret", "postgres://app:"),
+    ("https://bob:" + "hunter2@example.org/admin", "hunter", "example.org/admin"),
+    ("redis://:" + "longpassword@cache.example.org", "longpassword", "redis://:"),
+    ("ghp_" + "AbCdEfGh" * 4, "AbCdEfGh", "here"),
+]
+# Ordinary text that a loose key shape or name would take for a credential (BS2): left untouched.
+NOT_CREDENTIALS = [
+    "see app_abcdefghijklmnopqrstuvwx for the details",
+    "write to john_abcdefghijklmnopqrstu@example.org",
+    "or to mail_abc123def456ghi789jkl@example.org",
+    "the key: 1Z999AA10123456784 is on the label",
+    "the monkey=banana1234567890 trick",
+    "set PASSWORD=changeme in the sample file",
+    "the token expired, the key is lost, and the password is in the vault",
+    "https://example.org:8080/path and ssh://git@example.org/repo",
+]
+
+
 def incoming(chat_id=OWNER, text="hello", *, chat_type=None, is_bot=False, msg_id=41):
     return IncomingMessage(
         chat_id=chat_id, chat_type=chat_type or ("private" if chat_id > 0 else "group"), chat_title="Chat",
@@ -73,6 +108,17 @@ def test_every_credential_shape_is_masked(shape):
 
 @pytest.mark.parametrize("text", [*ORDINARY, *LOOKALIKES])
 def test_ordinary_text_passes_untouched(text):
+    assert mask(text, Secrets()) == (text, 0)
+
+
+@pytest.mark.parametrize(("text", "value", "kept"), CREDENTIAL_LINES)
+def test_a_credential_line_is_masked_and_what_is_around_it_kept(text, value, kept):
+    masked, count = mask(f"here {text}", Secrets())
+    assert count >= 1 and value not in masked and "[redacted]" in masked and kept in masked
+
+
+@pytest.mark.parametrize("text", NOT_CREDENTIALS)
+def test_ordinary_text_with_a_key_like_word_is_not_masked(text):
     assert mask(text, Secrets()) == (text, 0)
 
 
