@@ -273,11 +273,11 @@ def _one(
         out.told.append(f"No longer true: {fact['text']}")
         return ""
     here = vis.ceiling({"source_kind": "chat", "source_chat_id": str(chat_id)}, str(owner_id))
-    override = fact["visibility_override"] and vis.narrowest(fact["visibility_override"], here)
+    override = _replacement_override(conn, owner_id, fact, chat_id, here)
     new_id = unit.add(
         fact["about_entity_id"], text, voice="said", source_kind="chat", source_chat_id=str(chat_id),
         said_by=_speaker(conn, owner_id, sender), message_ids=[row], kind=fact["kind"], layer=fact["layer"],
-        policy=fact["demote_policy"], override=override if override and override != here else None,
+        policy=fact["demote_policy"], override=override,
         confirmed=owners_word and bool(fact["confirmed_by_owner"]), valid_until=_until(op) or fact["valid_until"],
         event_date=fact["event_date"], dedupe=_may_corroborate(conn, owner_id, fact["about_entity_id"], text, here),
         reason="Updated from a chat",
@@ -286,6 +286,21 @@ def _one(
         unit.replace(fact_id, new_id, reason="Updated from a chat")
     out.told.append(f"Updated: {text}")
     return ""
+
+
+def _replacement_override(
+    conn: sqlite3.Connection, owner_id: int, fact: dict[str, Any], chat_id: int | str, here: str,
+) -> str | None:
+    """The override a replacement for `fact`, said in `chat_id`, takes: never wider than the fact it replaces nor than
+    where the correction was said. An explicit override stays explicit, even when it equals `here`, so the page's
+    default can't widen it later; without one, the page's default stands unless it would reach further."""
+    old = db.facts(conn, ids=[fact["id"]], layers=db.LAYERS, statuses=db.STATUSES)
+    bound = vis.narrowest(db.audience(old[0], str(owner_id)) if old else vis.OWNER_DM, here)
+    if fact["visibility_override"]:
+        return bound
+    entity = db.entity_row(conn, fact["about_entity_id"]) or {}
+    by_default = vis.effective({"source_kind": "chat", "source_chat_id": str(chat_id)}, entity, str(owner_id))
+    return bound if vis.wider(bound, by_default) else None
 
 
 def _asks_about(request: frozenset[str] | None, plan: str) -> bool:
