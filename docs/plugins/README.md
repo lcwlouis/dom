@@ -30,7 +30,9 @@ The build is done only when its tests and an offline trial in the plugin sandbox
 card come to you, with the build, its receipt and its tests on the review page. A plugin that reads the web is tested
 against up to three sample pages fetched before the build's internet is cut; after you read the code, **Try it live**
 runs its self-test once with the network on, and Approve waits for a check that passes. To change a plugin, ask
-again: that is another build, and rejecting the update brings the approved version back. See
+again: that is another build, and rejecting the update brings the approved version back. A plugin you installed by
+hand (or one made before plugin projects) gets its project the first time you ask for a change, starting from a copy
+of its installed files. See
 [Plugin builds](../guides/desktop.md#builds-on-doms-projects).
 
 When you keep asking for something he can't do, Dom may offer to build a plugin for it, at most once a week
