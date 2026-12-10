@@ -964,7 +964,7 @@ export type PluginReview = {
   hash: string;
   network: boolean;
   storage: boolean;
-  secrets: { name: string; set: boolean; short: boolean }[];
+  secrets: { name: string; set: boolean; short: boolean; allowed: boolean }[]; // allowed: false = saved again after a delete, waiting for Allow
   secret_network: string | null;
   surfaces_changed: boolean;
   reviewed: boolean;

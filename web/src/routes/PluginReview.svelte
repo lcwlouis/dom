@@ -93,9 +93,11 @@
       <Notices network={item.network} storage={item.storage} notices={item.notices} storageOff />
       {#each item.secrets as secret (secret.name)}
         <p class="flex flex-wrap items-center gap-2 text-sm text-amber">
-          <KeyRound class="size-4 shrink-0" aria-hidden="true" /><span class="break-words">Uses your saved secret: <span class="font-mono">{secret.name}</span>{!secret.set ? " · not set" : secret.short ? " · too short (needs 8+ characters)" : ""}</span>
+          <KeyRound class="size-4 shrink-0" aria-hidden="true" /><span class="break-words">Uses your saved secret: <span class="font-mono">{secret.name}</span>{!secret.set ? " · not set" : secret.short ? " · too short (needs 8+ characters)" : !secret.allowed ? " · set, not allowed for this plugin" : ""}</span>
           {#if !secret.set || secret.short}
             <Button size="sm" variant="outline" disabled={busy} onclick={() => act("/api/system/plugins/secret", { ...same, secret: secret.name }, false)}>Save it securely</Button>
+          {:else if !secret.allowed}
+            <Button size="sm" variant="outline" disabled={busy} onclick={() => act("/api/system/plugins/secret/allow", { ...same, secret: secret.name }, false)}>Allow it</Button>
           {/if}
         </p>
       {/each}

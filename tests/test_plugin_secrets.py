@@ -300,7 +300,7 @@ async def test_the_review_page_names_the_secret_and_whether_it_is_set(make_app, 
     row = await draft(app)
     async with browser(app) as client:
         review = (await client.get(f"/api/system/plugins/{row['name']}/{row['hash']}")).json()
-        assert review["secrets"] == [{"name": NAME, "set": False, "short": False}]
+        assert review["secrets"] == [{"name": NAME, "set": False, "short": False, "allowed": True}]
         sent = await client.post("/api/system/plugins/secret", json=_ref(row) | {"secret": NAME}, headers=JSON)
         assert sent.status_code == 200
         assert [(item["label"], item["target_key"]) for item in await app.secret_requests.pending_list()] == [(NAME, NAME)]
@@ -308,7 +308,7 @@ async def test_the_review_page_names_the_secret_and_whether_it_is_set(make_app, 
         assert undeclared.status_code == 409
         await save(app)
         review = (await client.get(f"/api/system/plugins/{row['name']}/{row['hash']}")).json()
-        assert review["secrets"] == [{"name": NAME, "set": True, "short": False}]
+        assert review["secrets"] == [{"name": NAME, "set": True, "short": False, "allowed": True}]
 
 
 async def test_deleting_the_plugin_takes_its_allowances(make_app, browser, local):
@@ -465,7 +465,7 @@ async def test_a_short_secret_says_so_on_the_card_and_the_review_page(make_app, 
     assert f"Uses your saved secret: {NAME} · too short (needs 8+ characters)" in sent
     async with browser(app) as client:
         review = (await client.get(f"/api/system/plugins/{row['name']}/{row['hash']}")).json()
-        assert review["secrets"] == [{"name": NAME, "set": True, "short": True}]
+        assert review["secrets"] == [{"name": NAME, "set": True, "short": True, "allowed": True}]
         sent = await client.post("/api/system/plugins/secret", json=_ref(row) | {"secret": NAME}, headers=JSON)
         assert sent.status_code == 200  # saving it again replaces it
 
@@ -581,3 +581,39 @@ def test_the_stderr_read_holds_the_longest_form_of_the_longest_secret():
     finally:
         runner._SCRUB.reset(token)
     assert "\\ud83d" not in detail and "[redacted]" in detail
+
+
+async def test_a_secret_saved_again_after_a_delete_waits_for_the_owner_to_allow_it(make_app, browser, local):
+    app = make_app()
+    await save(app)
+    row = await draft(app)
+    await approve(app, browser, row)
+    assert "[redacted]" in await call_echo(app)
+    async with browser(app) as client:
+        deleted = await client.post("/api/access/secrets/delete", json={"key": NAME}, headers=JSON)
+        assert deleted.status_code == 200
+        await save(app, value=CANARY + "2")  # rotated: a new value, saved under the same name
+        url = f"/api/system/plugins/{row['name']}/{row['hash']}"
+        assert (await client.get(url)).json()["secrets"] == [{"name": NAME, "set": True, "short": False, "allowed": False}]
+        assert "no key" in await call_echo(app)  # the plugin gets nothing until the owner says so
+
+        other = await client.post("/api/system/plugins/secret/allow", json=_ref(row) | {"secret": "other"}, headers=JSON)
+        assert other.status_code == 409  # only a secret this version declares
+        allowed = await client.post("/api/system/plugins/secret/allow", json=_ref(row) | {"secret": NAME}, headers=JSON)
+        assert allowed.status_code == 200 and allowed.json()["review"]["secrets"][0]["allowed"] is True
+        assert "[redacted]" in await call_echo(app)
+        again = await client.post("/api/system/plugins/secret/allow", json=_ref(row) | {"secret": NAME}, headers=JSON)
+        assert again.status_code == 409  # nothing left to allow
+    [made] = await app.store.pac_read(allowances.list_all)
+    assert (made["kind"], made["subject"], made["target"], made["made_via"]) == ("plugin_secret", NAME, "bus", "dashboard")
+
+
+async def test_a_pending_version_does_not_ask_for_an_allowance_its_approval_will_make(make_app, browser, local):
+    app = make_app()
+    await save(app)
+    row = await draft(app)
+    async with browser(app) as client:
+        review = (await client.get(f"/api/system/plugins/{row['name']}/{row['hash']}")).json()
+        assert review["status"] == "pending" and review["secrets"][0]["allowed"] is True
+        refused = await client.post("/api/system/plugins/secret/allow", json=_ref(row) | {"secret": NAME}, headers=JSON)
+        assert refused.status_code == 409
