@@ -379,7 +379,8 @@ class GoalsMixin:
     async def dismissed_noticings(self, limit: int = 15) -> list[dict[str, Any]]:
         return await self._run(lambda: [
             dict(row) for row in self._conn.execute(
-                "SELECT * FROM noticings WHERE status = 'dismissed' ORDER BY decided_at DESC, id DESC LIMIT ?",
+                "SELECT * FROM noticings WHERE status = 'dismissed' AND outcome != 'Expired' "  # unanswered is not a no
+                "ORDER BY decided_at DESC, id DESC LIMIT ?",
                 (limit,),
             )
         ])
@@ -496,11 +497,12 @@ class GoalsMixin:
             (since, since),
         )])
 
-    async def expire_plugin_pitches(self, before: str, at: str) -> int:
-        """Plugin pitches still waiting that were made before `before` are put off, as a "Not now" would."""
+    async def expire_noticings(self, before: str, at: str) -> int:
+        """Noticings still waiting that were made before `before` (a plugin pitch or any other) are put off, as a "Not
+        now" would."""
         return await self._run(lambda: self._conn.execute(
             "UPDATE noticings SET status = 'dismissed', outcome = 'Expired', decided_at = ? "
-            "WHERE kind = 'plugin' AND status = 'pending' AND julianday(created_at) < julianday(?)",
+            "WHERE status = 'pending' AND julianday(created_at) < julianday(?)",
             (at, before),
         ).rowcount)
 

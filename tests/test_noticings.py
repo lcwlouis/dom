@@ -153,6 +153,25 @@ async def test_a_failed_noticings_call_is_not_swallowed_so_the_night_is_tried_ag
     assert await app.store.kv_get(noticings.NOTICINGS_LAST_END_KEY) is None
 
 
+async def test_a_noticing_nobody_answered_in_a_week_expires_but_is_no_dislike(make_app):
+    app = make_app(contents=(json.dumps({"goal_updates": [], "noticings": []}),))
+    now = app.dispatch.now()
+    card = {
+        "kind": "idea", "body": "", "action_kind": "chat", "action_payload_json": "{}",
+        "source_kind": "memory", "source_chat_id": None, "source_msg_id": None, "source_label": "Memory",
+    }
+    [old] = await app.store.create_noticings((now - timedelta(days=8)).date().isoformat(), [{**card, "title": "Haircut on 12 Dec"}],
+                                             (now - timedelta(days=8)).isoformat())
+    [fresh] = await app.store.create_noticings((now - timedelta(days=2)).date().isoformat(), [{**card, "title": "Water intake"}],
+                                               (now - timedelta(days=2)).isoformat())
+    await add_msg(app, OWNER, "Hello", msg_id=1)
+    await app.noticings.reflect()
+    expired, kept = await app.noticings.get(old["id"]), await app.noticings.get(fresh["id"])
+    assert (expired["status"], expired["outcome"]) == ("dismissed", "Expired")
+    assert kept["status"] == "pending"
+    assert await app.store.dismissed_noticings() == []  # unanswered is not a "Not now"
+
+
 async def test_group_verbatim_leak_and_r13_privacy_filter(make_app):
     app = make_app()
     await app.store.set_chat_auth_status(GROUP, "approved", title="Weekend Crew")

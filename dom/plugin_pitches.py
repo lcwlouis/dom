@@ -123,7 +123,7 @@ async def ready(app: App, now: datetime, tonight_start: datetime) -> Evidence | 
     if owner is None or app.dispatch.jev is None or not enabled(app):
         return None
     now = now.astimezone(timezone.utc)
-    await app.store.expire_plugin_pitches((now - WEEK).isoformat(), now.isoformat())  # a pitch left a week is over
+    await app.store.expire_noticings((now - WEEK).isoformat(), now.isoformat())  # a pitch left a week is over
     week = (now - WEEK).isoformat()
     if any(row["status"] == "pending" or row["created_at"] >= week for row in await app.store.plugin_pitches_since(week)):
         return None

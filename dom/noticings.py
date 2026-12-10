@@ -526,6 +526,9 @@ class Noticings:
         day = self._waking_day(now_local)
         if await app.store.kv_get(NOTICINGS_DAY_KEY) == day.isoformat():
             return []
+        # A noticing nobody answered in a week is over, as a plugin pitch is: it leaves the pending list.
+        await app.store.expire_noticings((now_local - plugin_pitches.WEEK).astimezone(timezone.utc).isoformat(),
+                                         now_local.astimezone(timezone.utc).isoformat())
         stored = await self._reflect(app, owner, now_local, day)
         if await app.store.kv_get(NOTICINGS_DAY_KEY) == day.isoformat():  # the night is done: never on a retry
             try:  # after the night's noticings and outside their cap, so it never costs one of them
