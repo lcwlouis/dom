@@ -217,7 +217,7 @@ async def home(app: App) -> dict:
                     "id": item["public_id"], "kind": item["kind"], "title": item["title"],
                     "body": format_card(item), "source_label": item["source_label"], "created_at": item["created_at"],
                 }
-                for item in pending_noticings[:3]
+                for item in pending_noticings  # the card shows three and opens the rest
             ],
         },
         "goals": {"active_count": len(active_goals)},

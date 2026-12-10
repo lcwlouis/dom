@@ -23,7 +23,7 @@ from dom.reminders import reminder_proposal_view
 from dom.scheduled import in_sleep_hours, schedule_label
 from dom.telegram import owner
 from dom.web.model_settings import _input
-from dom.web.shared import WHO, PublicRef, _proposals, decide_import_batch, linked_ref, owner_app, ref_key
+from dom.web.shared import WHO, PublicRef, _proposals, decide_import_batch, linked_ref, owner_app, ref_key, source_label
 
 router = APIRouter()
 PREFIX = "/api/waiting"
@@ -189,6 +189,7 @@ async def _view(app, kind: str = "", source: str = "", linked: int | None = None
         "sleep_hours": {"start": sleep_start.strftime("%H:%M"), "end": sleep_end.strftime("%H:%M")},
         "timezone": app.config.timezone,
         "sources": data["sources"],
+        "source_labels": {source: source_label(source) for source in data["sources"]},
         "chats": data["pending_chats"], "sending": data["sending"], "cards": cards,
         "desktop_permissions": desktop_permissions,
         "secret_requests": secret_requests,

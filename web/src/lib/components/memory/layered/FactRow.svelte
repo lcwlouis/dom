@@ -19,14 +19,14 @@
 <li>
   <button
     type="button"
-    class="group flex w-full flex-col gap-1 rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-raised focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+    class="group flex w-full min-w-0 flex-col gap-1 rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-raised focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
     onclick={() => onopen(fact)}
     data-fact={fact.id}
   >
-    <span class="text-[0.95rem] leading-snug">
+    <span class="text-[0.95rem] leading-snug [overflow-wrap:anywhere]">
       {fact.text}{#if fact.valid_until}{" "}<span class="text-muted-foreground">(until {fact.valid_until})</span>{/if}
     </span>
-    <span class="flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-muted-foreground">
+    <span class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-meta text-muted-foreground [overflow-wrap:anywhere]">
       {#each marks as mark, i (i)}
         {#if i > 0}<span aria-hidden="true">·</span>{/if}
         {#if mark === "page"}<span class="font-medium text-foreground/80">{fact.page_label}</span>

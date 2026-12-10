@@ -534,11 +534,13 @@ def test_self_directed_work_reports_the_last_guard_verification(home, monkeypatc
     record(False, "the sandbox can reach 192.0.2.1:443 on the local network")
     main(["doctor", str(home)])
     out = capsys.readouterr().out
-    assert "warn self-directed work: Network guard NOT verified" in out and "192.0.2.1:443" in out
+    # Plain words: what is paused and how to fix it; the probe's reason stays on the Own work page
+    assert "warn self-directed work: Dom's own tasks are paused" in out and "sudo dom desktop-setup" in out
+    assert "192.0.2.1:443" not in out
     assert "2026-01-01T12:00" not in out and " 1 Jan " in out  # the owner's local time, not a raw UTC stamp
     record(True, "verified")
     assert main(["doctor", str(home)]) == 0
-    assert "ok self-directed work: Network guard verified from inside the sandbox" in capsys.readouterr().out
+    assert "ok self-directed work: Dom's sandbox is cut off from your home network" in capsys.readouterr().out
     change_config(home, "[self_work]\nenabled = true", "[self_work]\nenabled = false")
     main(["doctor", str(home)])
     assert "ok self-directed work: Off." in capsys.readouterr().out

@@ -500,3 +500,45 @@ async def test_with_layered_memory_no_old_note_is_reported_full(make_app, browse
     assert summary["full"] == [] and summary["near_full"] == []
     async with browser(app) as client:
         assert "memory" not in [item["id"] for item in (await client.get("/api/home")).json()["surfacing"]]
+
+
+async def test_the_files_view_lists_only_the_files_dom_still_reads(make_app, browser):
+    """R2-6 / MEM1: once the notes moved to the pages, MEMORY.md, USER.md, NOTES.md and the people, chat and place notes
+    are no longer listed, so none offers an Edit or fails to open; SOUL.md, WORLD.md and the journals still are."""
+    async with browser(make_app()) as client:  # before layered memory: every note, as before
+        listed = {f["path"] for s in (await client.get("/api/memory")).json()["sections"] for f in s["files"]}
+        assert {"memory/MEMORY.md", "private/USER.md"} <= listed
+    app = await layered(make_app)
+    async with browser(app) as client:
+        sections = (await client.get("/api/memory")).json()["sections"]
+        listed = {f["path"] for s in sections for f in s["files"]}
+        assert {"SOUL.md", "memory/WORLD.md", "memory/JOURNAL.md", "private/JOURNAL.md"} <= listed
+        assert not listed & {"memory/MEMORY.md", "private/USER.md", "private/NOTES.md"}
+        for path in listed:
+            assert (await client.get("/api/memory/file", params={"file": path})).status_code == 200, path
+        assert (await client.get("/api/memory/file", params={"file": "memory/MEMORY.md"})).status_code == 404
+
+
+def test_the_between_chats_log_reads_in_plain_words():
+    """R2-7 / LU15: the log's turn-log wording ("the owner", Jev's answer and its confidence, "limit") reads plainly."""
+    from dom.web.api_between import plain
+
+    assert plain("mentioned the owner; Jev: asking (0.79); the owner wrote in the chat himself") == (
+        "mentioned you; someone seemed to be asking for you; you wrote in the chat yourself")
+    assert plain("limit") == "too many alerts already today"
+    assert plain("not news worth passing on (Jev: no 0.81)") == "not news worth passing on"
+    assert plain("Jev: still open 0.90, fits 0.80, ordinary") == "still open and a good time; ordinary"
+    assert plain("Jev gave no answer") == "Dom couldn't judge it" and plain(None) == ""
+
+
+def test_waiting_sources_and_context_notes_have_names():
+    """LU25 and LU18: the Waiting filter names where a card came from, and Context names layered memory's blocks."""
+    from dom.context_view import _note_name
+    from dom.web.shared import source_label
+
+    assert source_label("message_chat_undo") == "Sent with an undo"
+    assert source_label("start_desktop_task") == "Desktop tasks Dom started"
+    assert source_label("import:chatgpt") == "Imported from ChatGPT" and source_label("odd_one") == "Odd one"
+    assert source_label("pac:2:-4001") == "Activity sharing"
+    assert _note_name("always_in_mind") == "Always in mind, this chat only"
+    assert _note_name("page:1:You") == "Page: You" and _note_name("memory/HABITS.md") == "memory/HABITS.md"

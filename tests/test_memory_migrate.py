@@ -521,3 +521,31 @@ def test_dom_places_never_become_your_pages(home, store):
     assert result["lost"] == 0 and result["dom_places"] == 2
     assert (home / "memory/places/the-bakery.md").read_text(encoding="utf-8").startswith("- Open from six")
     assert "Dom's own places" in migrate.report(migrate.dry_run(home, OWNER, today=TODAY, hot_budget=2000))
+
+
+def test_pages_named_by_a_number_or_a_file_take_the_name_dom_knows(home, store):
+    """LU02: a person or group page the move named "Person 7…", "Group -100…" or after a handle note's file takes the
+    name the people table, the note's front matter or its heading give; a handle falls back to the handle; a name the
+    owner gave is never changed; nothing else is known, nothing changes (the dashboard then says "Unnamed person")."""
+    from dom.memory import dashboard
+
+    (home / "memory/people/77.md").write_text('---\ntelegram_user_id: 77\npreferred_name: "Ding"\n---\n- Likes dumplings\n')
+    (home / "memory/people/78.md").write_text("# Ruben (@sam_example)\n\n- Does reservist\n")
+    (home / "memory/people/handle_alan.md").write_text('---\ndisplay_name: "Alan"\n---\n- Plays bass\n')
+    (home / "memory/people/handle_captain.md").write_text("- Says little\n")
+    (home / "memory/chats/-1002.md").write_text("# Group -1002\n\n- Meets on Sundays\n")
+    run(home, store)
+    conn = store._conn
+    with store._tx() as tx:
+        db.ensure_entity(tx, "person", "79", "Person 79", str(OWNER))  # nothing anywhere names 79
+        db.ensure_entity(tx, "person", "80", "Bestie", str(OWNER))  # the owner's own name for 80
+        assert migrate.relabel_pages(home, tx) == 4
+    labels = {key: label for key, label in conn.execute("SELECT entity_key, label FROM memory_entities")}
+    assert labels["42"] == "Mei" and labels["77"] == "Ding" and labels["78"] == "Ruben"
+    assert labels["named_handle-alan"] == "Alan" and labels["named_handle-captain"] == "@captain"
+    assert labels["-1002"] == "Group -1002" and labels["79"] == "Person 79" and labels["80"] == "Bestie"
+    with store._tx() as tx:
+        assert migrate.relabel_pages(home, tx) == 0  # once named, it stays
+    assert dashboard.page_label("group", "Group -1002") == "Unnamed group"
+    assert dashboard.page_label("person", "Person 79") == "Unnamed person"
+    assert dashboard.page_label("person", "handle_x") == "@x" and dashboard.page_label("owner", "Louis") == "You"

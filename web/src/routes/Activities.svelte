@@ -74,6 +74,7 @@
     return () => clearInterval(timer);
   });
 
+  let offDetails = $state(false); // with sharing off, everything past Now stays folded until asked for
   let starting = $state<PacChat | null>(null); // the chat whose starting table is open
   let editing = $state<{ id: number; how: "edit" | "move" | "merge" } | null>(null);
   let target = $state(""); // the family or entry a move or merge goes to
@@ -343,6 +344,12 @@
       </div>
     </section>
 
+    {#if settings.mode === "off" && !offDetails}
+      <!-- Off, nothing below does anything: the rest of the page waits behind one button. -->
+      <Button variant="outline" class="justify-self-start" aria-expanded={false} onclick={() => (offDetails = true)}>
+        Show the setup anyway
+      </Button>
+    {:else}
     <!-- 2. Waiting -->
     <section aria-labelledby="activities-waiting" id="activities-waiting-section" class="min-w-0 scroll-mt-20">
       <SectionHeading
@@ -673,6 +680,7 @@
         </Card.Footer>
       </Card.Root>
     </section>
+    {/if}
   </div>
 
   <StartingTable

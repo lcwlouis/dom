@@ -51,7 +51,7 @@
       <h2 id="own-tasks" class="text-title font-semibold">How it runs</h2>
       <InfoGlyph label="About Dom's own work">
         Dom plans a little reading in his nightly daydream, one task unless you allow more. It starts no sooner than {Math.round(data.delay_hours * 10) / 10} hours
-        after it is announced, only while he is asleep and nothing else is going on, and only in the sandbox once the network guard is verified.
+        after it is announced, only while he is asleep and nothing else is going on, and only in the sandbox once he has checked it can't reach your home network.
       </InfoGlyph>
     </div>
     {#if !data.enabled}
@@ -62,13 +62,16 @@
     {#if data.guard}
       <p class="flex flex-wrap items-center gap-2 text-sm {data.guard.ok ? 'text-muted-foreground' : 'text-coral'}" role={data.guard.ok ? undefined : "alert"}>
         {#if data.guard.ok}<ShieldCheck class="size-4 text-signal" aria-hidden="true" />{:else}<ShieldAlert class="size-4" aria-hidden="true" />{/if}
-        Network guard: {data.guard.ok ? "verified from inside the sandbox" : `not verified (${data.guard.detail})`}
-        <span class="font-mono">{data.guard.at}</span>
+        {data.guard.ok ? "His sandbox is cut off from your home network" : "His tasks are paused: he couldn't confirm his sandbox is cut off from your home network"}
+        <span class="text-muted-foreground">(checked {data.guard.at})</span>
+        {#if !data.guard.ok}
+          <InfoGlyph label="Why his tasks are paused">The check from inside the sandbox said: {data.guard.detail}. To fix it, run sudo dom desktop-setup &lt;home&gt; --yes on the machine Dom runs on.</InfoGlyph>
+        {/if}
       </p>
     {:else if data.active}
       <p class="flex items-center gap-1.5 text-sm text-muted-foreground">
-        Network guard: not checked yet.
-        <InfoGlyph label="About the network guard">Dom checks it from inside the sandbox before each task.</InfoGlyph>
+        Not checked yet.
+        <InfoGlyph label="About the sandbox check">Before each task, Dom checks from inside his sandbox that it can't reach your home network.</InfoGlyph>
       </p>
     {/if}
     <p class="text-body">

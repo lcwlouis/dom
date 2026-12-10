@@ -227,7 +227,8 @@ def _desktop(app: App, config: Config) -> ServiceView:
     else:
         bad = [child for child in children if child.state in ("error", "missing")]
         state, detail = ("error" if bad else "ok"), (
-            f"{len(bad)} of {len(children)} hosts need attention." if bad else f"{len(children)} host(s) ready.")
+            f"{len(bad)} of {len(children)} hosts need a look." if bad
+            else "Ready." if len(children) == 1 else f"All {len(children)} hosts ready.")
     return ServiceView(
         id="desktop", label="Desktop hosts", state=state, detail=detail, children=children,
         help="Machines that run Dom's desktop. Hosts, limits and isolation are read when Dom starts, so a change "
@@ -286,8 +287,8 @@ def _host(app: App, config: Config, host: DesktopHost) -> ServiceView:
             state, detail = "error", str(getattr(errored.sandbox, "error", None) or "A container failed to start.")[:200]
         else:
             state = "ok"
-            detail = f"{running} of {host.max_containers} container(s) running." if host.mode == "local" else (
-                "Running." if running else "Idle: it starts when a task needs it.")
+            detail = (f"In use: {running} of {host.max_containers} desktops." if host.max_containers > 1 else "In use.") \
+                if running else "Idle: it starts when a task needs it."
     return ServiceView(
         id=f"desktop:{host.name}", label=host.name, state=state, detail=detail, fields=fields,
         help=f"A {host.mode} desktop host.", restart_required=True,

@@ -236,7 +236,7 @@ def _page_for(rel: str, owner_id: int, labels: dict[str, str]) -> tuple[str, str
             if int(stem) == owner_id:
                 return ("owner", "owner", "You")
             return ("person", stem, labels.get(f"person:{stem}") or f"Person {stem}")
-        return ("person", f"named_{_slug(stem)}", stem)
+        return ("person", f"named_{_slug(stem)}", stem)  # `relabel_pages` names it after the move
     if folder == "chats":
         if stem.lstrip("-").isdigit():
             if stem.startswith("-"):
@@ -439,6 +439,67 @@ def _labels(conn: sqlite3.Connection) -> dict[str, str]:
     except sqlite3.Error:
         pass
     return {k: v for k, v in out.items() if v}
+
+
+# A page still named by a number or a note's file name: what the move, or a page made before the name was known, gave it.
+PLACEHOLDER_LABEL = re.compile(r"(?:Person|Group|DM) -?\d+|handle_\S+|-?\d+")
+_NOTE_NAME_KEYS = ("preferred_name", "display_name", "name", "title")
+_HANDLE_SUFFIX = re.compile(r"\s*\(@[^)]*\)\s*$")
+
+
+def _note_name(home: Path, rel: str) -> str:
+    """The name a person's or chat's note gives itself: its front matter's `preferred_name` (then `display_name`,
+    `name`, `title`), else its `# Name` heading (a handle after the name is dropped). Empty when it has none, or only a number."""
+    path = home / rel
+    if not _readable(path):
+        return ""
+    meta, body = parse_front_matter(path.read_text(encoding="utf-8", errors="replace"))
+    found = [meta.get(key) for key in _NOTE_NAME_KEYS]
+    for raw in body.split("\n"):
+        if raw.strip():
+            if (heading := _HEADING.match(raw)) is not None:
+                found.append(_HANDLE_SUFFIX.sub("", heading.group(1) or ""))
+            break
+    for name in found:
+        name = " ".join(str(name).split()) if isinstance(name, str) else ""
+        if name and not PLACEHOLDER_LABEL.fullmatch(name):
+            return name[:120]
+    return ""
+
+
+def _known_name(home: Path, kind: str, key: str, label: str, labels: dict[str, str]) -> str:
+    if kind == "group":
+        found = (lambda: labels.get(f"chat:{key}", ""), lambda: _note_name(home, f"memory/chats/{key}.md"))
+    elif key.isdigit():
+        found = (
+            lambda: labels.get(f"person:{key}", ""), lambda: _note_name(home, f"memory/people/{key}.md"),
+            lambda: _note_name(home, f"memory/chats/{key}.md"),
+        )
+    elif label.startswith("handle_"):  # a person known by handle only: their note is named after it
+        found = (lambda: _note_name(home, f"memory/people/{label}.md"), lambda: f"@{label.removeprefix('handle_')}")
+    else:
+        return ""
+    return next((name for get in found if (name := get()) and not PLACEHOLDER_LABEL.fullmatch(name)), "")
+
+
+def relabel_pages(home: Path, conn: sqlite3.Connection) -> int:
+    """Person and group pages still named by a number or a note's file name ("Person <id>", "Group <id>",
+    "handle_x") take the name Dom knows now: the people and chats tables first, then the note's own front matter or
+    heading, else `@x` for a handle. Only such a label changes, so a name the owner gave stays. Runs every start (a
+    name can be learned later) and changes nothing Dom knows, so it is not a change unit. Returns how many changed."""
+    labels = _labels(conn)
+    changed = 0
+    rows = conn.execute(
+        "SELECT id, kind, entity_key, label FROM memory_entities WHERE kind IN ('person', 'group') "
+        "AND merged_into_id IS NULL",
+    ).fetchall()
+    for entity_id, kind, key, label in rows:
+        if not PLACEHOLDER_LABEL.fullmatch(label or ""):
+            continue
+        if (name := _known_name(home, kind, str(key), str(label), labels)) and name != label:
+            conn.execute("UPDATE memory_entities SET label = ?, updated_at = ? WHERE id = ?", (name, db.now(), entity_id))
+            changed += 1
+    return changed
 
 
 def _kv(conn: sqlite3.Connection, key: str) -> str | None:

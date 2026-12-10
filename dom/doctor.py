@@ -314,7 +314,7 @@ def _self_work(config: Config, home: Path) -> Check:
         return Check("ok", "self-directed work", "self-work", "desktop", "Off.")
     if not any(host.mode == "local" for host in config.desktop_hosts):
         return Check("ok", "self-directed work", "self-work", "desktop", "Inactive: it runs only on a local desktop host.")
-    hint = "Install the desktop firewall with sudo dom desktop-setup <home> --yes (see docs/guides/desktop.md)."
+    hint = "To fix it, run sudo dom desktop-setup <home> --yes on the machine Dom runs on."
     try:
         with closing(sqlite3.connect(f"{(home / 'state.db').as_uri()}?mode=ro", uri=True, timeout=2)) as db:
             row = db.execute("SELECT value FROM kv WHERE key = ?", (GUARD_KEY,)).fetchone()
@@ -326,8 +326,12 @@ def _self_work(config: Config, home: Path) -> Check:
         return Check("ok", "self-directed work", "self-work", "desktop", "No task has run yet; Dom verifies the network guard before each one.")
     at = _local_stamp(at, config)
     if ok is not True:
-        return Check("warn", "self-directed work", "self-work", "desktop", f"Network guard NOT verified at {at}: {detail}. Tasks are refused. {hint}")
-    return Check("ok", "self-directed work", "self-work", "desktop", f"Network guard verified from inside the sandbox at {at}.")
+        # Plain words for Setup and /setup; the probe's own reason (`detail`) is on the Own work page, behind its glyph.
+        return Check(
+            "warn", "self-directed work", "self-work", "desktop",
+            f"Dom's own tasks are paused: he couldn't confirm his sandbox is cut off from your home network (checked {at}). {hint}",
+        )
+    return Check("ok", "self-directed work", "self-work", "desktop", f"Dom's sandbox is cut off from your home network (checked {at}).")
 
 
 def _local_stamp(stamp: object, config: Config) -> str:

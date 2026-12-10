@@ -17,7 +17,7 @@ from typing import Any
 
 from dom.memory import db, demotion, engine, screen
 from dom.memory import visibility as vis
-from dom.memory.migrate import tokens
+from dom.memory.migrate import PLACEHOLDER_LABEL, tokens
 
 LAYER_ORDER = ("hot", "warm", "cold")
 ACTOR_LABELS = {
@@ -26,13 +26,25 @@ ACTOR_LABELS = {
 }
 
 
+def page_label(kind: str, label: str) -> str:
+    """A page's name as the owner reads it: "You" for his own, and a plain name for a page Dom knows only by a number
+    or a note's file name ("Person <id>", "handle_x"), until `migrate.relabel_pages` learns a real one."""
+    if kind == "owner":
+        return "You"
+    if PLACEHOLDER_LABEL.fullmatch(label or ""):
+        if label.startswith("handle_"):
+            return f"@{label.removeprefix('handle_')}"
+        return "Unnamed group" if kind == "group" else "Unnamed person"
+    return label
+
+
 def _audience_label(audience: str, chat_names: dict[str, str]) -> str:
     if audience == vis.OWNER_DM:
         return "Only your DM"
     if audience == vis.ANY:
         return "Anywhere"
     chat = audience.removeprefix(vis.CHAT)
-    return chat_names.get(chat) or (f"Group {chat}" if vis.is_group_chat(chat) else f"DM {chat}")
+    return chat_names.get(chat) or ("An unnamed group" if vis.is_group_chat(chat) else "A friend's DM")
 
 
 def _chat_names(conn: sqlite3.Connection) -> dict[str, str]:
@@ -48,7 +60,7 @@ def _fact(fact: dict[str, Any], owner_chat: str, names: dict[str, str], speakers
     return {
         "id": fact["id"], "text": fact["text"], "layer": fact["layer"], "status": fact["status"],
         "voice": fact["voice"], "kind": fact["kind"], "page_id": fact["about_entity_id"],
-        "page_label": "You" if fact.get("entity_kind") == "owner" else fact.get("entity_label", ""),
+        "page_label": page_label(fact.get("entity_kind", ""), fact.get("entity_label", "")),
         "page_kind": fact.get("entity_kind", ""), "audience": audience, "audience_label": _audience_label(audience, names),
         "confirmed": bool(fact["confirmed_by_owner"]), "policy": fact["demote_policy"],
         "valid_until": fact["valid_until"], "said_by": speakers.get(said_by) if said_by else None,
@@ -60,7 +72,7 @@ def _speakers(conn: sqlite3.Connection, facts: list[dict[str, Any]]) -> dict[int
     ids = sorted({f["said_by_entity_id"] for f in facts if f.get("said_by_entity_id")})
     if not ids:
         return {}
-    return {int(r[0]): ("You" if r[1] == "owner" else r[2]) for r in conn.execute(
+    return {int(r[0]): page_label(r[1], r[2]) for r in conn.execute(
         f"SELECT id, kind, label FROM memory_entities WHERE id IN ({', '.join('?' for _ in ids)})", ids)}
 
 
@@ -82,7 +94,7 @@ def _units(conn: sqlite3.Connection, limit: int = 30) -> list[dict[str, Any]]:
             "can_undo": row[5] is None and row[1] not in ("undo",) and engine.undoable(conn, row[0]),
             "changes": [
                 {"id": e[0], "op": e[1], "summary": e[2], "reason": e[3], "fact_id": e[4], "undone": e[5] is not None,
-                 "page": ("You" if e[6] == "owner" else e[7]) if e[6] else None}  # whose page: a summary names no one
+                 "page": page_label(e[6], e[7]) if e[6] else None}  # whose page: a summary names no one
                 for e in conn.execute(
                     "SELECT e.id, e.op, e.summary, e.reason, e.fact_id, e.undone_by_unit_id, p.kind, p.label "
                     "FROM memory_events e LEFT JOIN memory_facts f ON f.id = e.fact_id "
@@ -104,7 +116,7 @@ def overview(conn: sqlite3.Connection, owner_id: int, budget: int) -> dict[str, 
         "FROM memory_entities e LEFT JOIN memory_facts f ON f.about_entity_id = e.id "
         "WHERE e.merged_into_id IS NULL GROUP BY e.id ORDER BY e.kind, e.label",
     ):
-        pages.append({"id": row[0], "kind": row[1], "label": "You" if row[1] == "owner" else row[2],
+        pages.append({"id": row[0], "kind": row[1], "label": page_label(row[1], row[2]),
                       "default_visibility": row[3], "facts": row[4] or 0, "always_in_mind": row[5] or 0})
     inbox = conn.execute("SELECT COUNT(*) FROM memory_inbox WHERE state IN ('needs_owner', 'waiting')").fetchone()[0]
     return {
@@ -124,7 +136,7 @@ def search(conn: sqlite3.Connection, tokens: list[str], limit: int = 20) -> list
         haystack = " ".join(fields).lower()
         return all(token in haystack for token in tokens)
 
-    labels = {int(r[0]): ("You" if r[1] == "owner" else r[2]) for r in conn.execute(
+    labels = {int(r[0]): page_label(r[1], r[2]) for r in conn.execute(
         "SELECT id, kind, label FROM memory_entities WHERE merged_into_id IS NULL")}
     hits: list[dict[str, Any]] = [
         {"page_id": page_id, "fact_id": None, "title": label, "text": "A page in Dom's memory", "at": ""}
@@ -149,7 +161,7 @@ def fact_pages(conn: sqlite3.Connection, ids: list[int]) -> dict[int, tuple[int,
         return {}
     marks = ", ".join("?" for _ in ids)
     return {
-        int(fact_id): (int(page_id), "You" if kind == "owner" else label)
+        int(fact_id): (int(page_id), page_label(kind, label))
         for fact_id, page_id, kind, label in conn.execute(
             "SELECT f.id, e.id, e.kind, e.label FROM memory_facts f JOIN memory_entities e ON e.id = f.about_entity_id "
             f"WHERE f.id IN ({marks}) AND f.status IN ('current', 'disputed')", tuple(ids),
@@ -169,7 +181,7 @@ def page(conn: sqlite3.Connection, owner_id: int, entity_id: int) -> dict[str, A
     facts = _facts(conn, owner_id, rows)
     current = [f for f in facts if f["status"] in ("current", "disputed")]
     return {
-        "page": {"id": entity["id"], "kind": entity["kind"], "label": "You" if entity["kind"] == "owner" else entity["label"],
+        "page": {"id": entity["id"], "kind": entity["kind"], "label": page_label(entity["kind"], entity["label"]),
                  "default_visibility": entity["default_visibility"],
                  "defaults": [{"value": v, "label": db_label(v, entity["kind"])} for v in _defaults(entity["kind"])],
                  "merge": _merge_choices(conn, entity)},
@@ -331,7 +343,7 @@ def fact_detail(conn: sqlite3.Connection, owner_id: int, fact_id: int) -> dict[s
         for value in dict.fromkeys(choices)
     ]
     preview = engine.forget_preview(conn, fact_id)
-    pages = [{"id": r[0], "label": "You" if r[1] == "owner" else r[2]} for r in conn.execute(
+    pages = [{"id": r[0], "label": page_label(r[1], r[2])} for r in conn.execute(
         "SELECT id, kind, label FROM memory_entities WHERE merged_into_id IS NULL "
         "ORDER BY kind != 'owner', label COLLATE NOCASE")]  # You first, then by name: a long list stays findable
     return {
@@ -444,7 +456,7 @@ def inbox(conn: sqlite3.Connection, owner_id: int) -> dict[str, Any]:
     targets = {r["target_fact_id"] for r in rows if r["target_fact_id"]}
     facts = {f["id"]: f for f in _facts(conn, owner_id, db.facts(conn, ids=sorted(targets), layers=db.LAYERS,
                                                                   statuses=db.STATUSES))} if targets else {}
-    pages = {r[0]: ("You" if r[1] == "owner" else r[2]) for r in conn.execute(
+    pages = {r[0]: page_label(r[1], r[2]) for r in conn.execute(
         "SELECT id, kind, label FROM memory_entities WHERE merged_into_id IS NULL")}
     for r in rows:  # a card that suggests a page since merged suggests the page it went into
         if r["candidate_entity_id"] and r["candidate_entity_id"] not in pages:

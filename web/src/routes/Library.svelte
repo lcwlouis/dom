@@ -15,6 +15,7 @@
   import * as Card from "$lib/components/ui/card";
   import { Progress } from "$lib/components/ui/progress";
   import type { Destination, Tab } from "$lib/nav";
+  import { shell } from "$lib/shell.svelte";
 
   // R9: what Dom made and kept, in one place. Media comes from the owner-only /api/media/files (same origin, so the
   // CSP's img-src and media-src 'self' allow it); the rest links to where it already lives.
@@ -252,7 +253,11 @@
       <p class="text-muted-foreground">Read them where they live; nothing is copied here.</p>
       <ul class="flex flex-wrap gap-x-5 gap-y-1">
         <li><a href="/app/memory?file=SOUL.md" class="font-medium text-signal-strong underline underline-offset-2">SOUL.md</a> <span class="text-muted-foreground">who he is</span></li>
-        <li><a href="/app/memory?file=memory/MEMORY.md" class="font-medium text-signal-strong underline underline-offset-2">MEMORY.md</a> <span class="text-muted-foreground">what he remembers</span></li>
+        {#if shell.layered}
+          <li><a href="/app/memory" class="font-medium text-signal-strong underline underline-offset-2">Memory</a> <span class="text-muted-foreground">what he remembers</span></li>
+        {:else}
+          <li><a href="/app/memory?file=memory/MEMORY.md" class="font-medium text-signal-strong underline underline-offset-2">MEMORY.md</a> <span class="text-muted-foreground">what he remembers</span></li>
+        {/if}
         <li><a href="/app/work/own-work" class="font-medium text-signal-strong underline underline-offset-2">Skills</a> <span class="text-muted-foreground">procedures he learned</span></li>
       </ul>
     </Card.Content>

@@ -235,7 +235,7 @@ async def test_the_log_lists_asks_with_their_outcome(make_app, browser):
     assert (row["what"], row["source"], row["target"], row["state_label"], row["shadow"]) == (
         "Asked for you", "The Group", "Your DM", "Told you, no answer yet", False,
     )
-    assert row["why"] == "mentioned the owner" and row["deliveries"][0]["status"] == "sent"
+    assert row["why"] == "mentioned you" and row["deliveries"][0]["status"] == "sent"  # the log in the owner's words
 
 
 def test_migration_from_58_links_deliveries_to_items(tmp_path):
