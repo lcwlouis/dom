@@ -116,7 +116,8 @@ v0.8.4 code backs them up with source tags (see `docs/reference/memory-files.md`
   same filter, in code, for every chat: a line tagged to another chat never reaches a group's or friend's prompt, and the
   owner's DM reads all of it. The variety hints are built only from Dom's own recent messages in the chat being
   answered. The nightly reflection that may change the sheet reads only group content and the lines no chat owns (never
-  the owner's DM or `private/`), writes no tag, and cannot touch a pinned or chat-tagged line;
+  the owner's DM or `private/`), writes no tag, cannot touch a pinned or chat-tagged line, and cannot add one about the
+  same thing as a line `MEMORY.md` or the sheet keeps to one chat;
 - Dom's "into lately" line, in every chat's turn note, holds only topics from Into lately in `memory/INTERESTS.md`,
   each screened as a public topic before it was written and, outside the owner's DM, checked again against the names
   of everyone Dom knows when it is shown; opinions, moved-on and removed topics never appear in it, and
