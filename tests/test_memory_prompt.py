@@ -339,6 +339,26 @@ async def test_a_reminder_uses_layered_memory_not_the_old_notes(make_app):
     assert memory_prompt.is_layered_prefix(memory_text) and "OLD-MEMORY-LINE" not in "\n".join(blocks)
 
 
+async def test_a_reminder_never_loads_the_old_notes_into_the_shared_prompt_cache(make_app, monkeypatch):
+    """The prompt cache's notes snapshot is shared with every chat's turn (and the Context page): with layered memory a
+    reminder must not refill it with the frozen MEMORY.md, so its legacy view is never read."""
+    from tghelpers import OWNER
+
+    app = await layered_app(make_app, {"memory/MEMORY.md": "- OLD-MEMORY-LINE\n"})
+    read: list[str] = []
+    cache = app.dispatch.prompt_cache
+    monkeypatch.setattr(cache, "memory_text", lambda *args, **kwargs: read.append("legacy") or "")
+    seen: list[str] = []
+
+    async def complete(messages, *_args, **_kwargs):
+        seen.append(str(messages))
+        return {"content": "Water the plants"}
+
+    monkeypatch.setattr(app.client, "complete", complete)
+    await app.dispatch.reminders._in_character(OWNER, "Water the plants", app.dispatch.now().isoformat())
+    assert seen and read == [] and "OLD-MEMORY-LINE" not in seen[0]
+
+
 def test_the_layered_frame_replaced_both_sentences():
     from dom.prompt import FRAME
 
