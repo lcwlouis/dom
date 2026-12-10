@@ -71,6 +71,10 @@ addopts = "-n auto --dist loadfile"
 # A test still running after five minutes is hung: print every thread's stack (it keeps running), so a hang in a
 # worker says where it is instead of a run that stops at 98%.
 faulthandler_timeout = 300
+# A full run leaves ~5 GB of test databases in the temp folder, and parallel worktrees each keep their own runs: keep
+# only the folders of failed tests, from the last run.
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = 1
 markers = [
     "real_gateway: run the desktop's start-time API gateway check against the test's fake API",
     "real_browser_guard: run the desktop's start-time browser loopback check against the test's fake API",
