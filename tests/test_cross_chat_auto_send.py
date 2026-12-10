@@ -79,6 +79,14 @@ async def test_the_chat_may_be_quoted_and_the_text_keeps_its_own_words(make_app,
     assert [m[2] for m in app.bot.of("send", GROUP)] == ['tell  Sam: "2pm"\nthanks']
 
 
+async def test_a_relay_keeps_markdown_characters_as_typed(make_app, client):
+    app = await ready(make_app, client)
+    await relay(app, "/relay Book club the **plan** is `v2`, _not_ v1")
+    await process_ready(app)
+    [(_, _, text, options)] = app.bot.of("send", GROUP)
+    assert text == "the **plan** is `v2`, _not_ v1" and not options.get("entities")
+
+
 async def test_the_command_may_name_the_bot(make_app, client):
     app = await ready(make_app, client)
     await relay(app, f"/relay@{app.bot_username} Book club hi")
