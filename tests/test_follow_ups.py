@@ -832,6 +832,37 @@ async def test_a_failure_after_the_first_bubble_never_sends_it_twice(make_app, m
     assert items(app)[0]["state"] == "done"
 
 
+async def test_a_crash_after_the_first_bubble_is_recorded_never_sends_it_twice(make_app, monkeypatch):
+    """EA7: the recorded first bubble, the follow-up's completion and its pacing markers commit together, so a process
+    that dies right after the record leaves nothing to send again."""
+    import asyncio
+
+    from dom.telegram import executor
+
+    app = make_app(contents=[ASKED, ASKED])
+    await setup(app, Jev(), mode="on")
+    await noted(app, chat=FRIEND, scope="friend_dm")
+    real = executor.perform
+
+    async def perform(*args, on_sent=None, **kw):
+        async def dies(msg_id):
+            raise asyncio.CancelledError  # the process stops before anything else runs
+
+        return await real(*args, on_sent=dies, **kw)
+
+    monkeypatch.setattr(executor, "perform", perform)
+    with pytest.raises(asyncio.CancelledError):
+        await tick_at(app, at("2026-01-03T18:00"))
+    monkeypatch.undo()
+    [item] = items(app)
+    assert item["state"] == "done"
+    latest = await app.store.latest_chat_message(FRIEND)
+    assert await app.store.kv_get(f"{LAST_MESSAGE}:{FRIEND}") == str(latest[0])
+    assert await app.store.kv_get(STARTED) == "2026-01-03/1"
+    await tick_at(app, at("2026-01-04T18:00"))  # the DM has been quiet long enough
+    assert len(app.bot.of("send", FRIEND)) == 1
+
+
 async def test_a_judge_failure_backs_off(make_app, monkeypatch):
     app = make_app()
     jev = Jev()

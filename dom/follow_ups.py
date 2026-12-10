@@ -654,18 +654,17 @@ class FollowUps:
                     async def on_sent(msg_id: int) -> None:
                         nonlocal first, expected
                         expected = msg_id
-                        if first:  # settled at once, so a failure after this can never send it twice
-                            await store.settle_follow_up(
-                                item["id"], self.now(), state="done", why=f"followed up in {_where(item)}",
-                                due_at=self.now(),
-                            )
-                        await self._count(chat, msg_id, first=first)
                         first = False
 
+                    # Settled with the first bubble's record, so a crash after it can never send it twice.
+                    settle = store.follow_up_sent(
+                        item["id"], self.now(), f"followed up in {_where(item)}", await self._budgets(chat),
+                        self._last_key(chat),
+                    )
                     try:
                         sent = await executor.perform(
                             app.bot, store, chat, None, actions, sleep=app.sleep, now=dispatch.now, on_sent=on_sent,
-                            before_send=commit, authorize_message=authorize_message,
+                            before_send=commit, authorize_message=authorize_message, commit_with=settle,
                         )
                     except ModelCallSkipped:
                         if first:  # nothing went out
@@ -677,16 +676,23 @@ class FollowUps:
                 turn_log.outcome("Checked back")
                 return "sent"
 
+    def _last_key(self, chat: int) -> str:
+        return LAST_MESSAGE + ("" if chat == self.app.owner_id else f":{chat}")
+
+    async def _budgets(self, chat: int) -> dict[str, str]:
+        """The day's budgets a follow-up's first message spends (§3.3)."""
+        owner_dm = chat == self.app.owner_id
+        suffix = "" if owner_dm else f":{chat}"
+        day = self.now().astimezone(self.tz).date().isoformat()
+        return {
+            key: f"{day}/{await self.dispatch.openers._sent_today(day, key) + 1}"
+            for key in [SENT_COUNT + suffix] + ([] if owner_dm else [STARTED])
+        }
+
     async def _count(self, chat: int, msg_id: int, *, first: bool) -> None:
         """A follow-up's message went out: it is his last message there (no double-texting), and the first one counts
         against the day's budgets (§3.3)."""
-        owner_dm = chat == self.app.owner_id
-        suffix = "" if owner_dm else f":{chat}"
-        values = {LAST_MESSAGE + suffix: str(msg_id)}
-        if first:
-            day = self.now().astimezone(self.tz).date().isoformat()
-            for key in [SENT_COUNT + suffix] + ([] if owner_dm else [STARTED]):
-                values[key] = f"{day}/{await self.dispatch.openers._sent_today(day, key) + 1}"
+        values = {self._last_key(chat): str(msg_id), **(await self._budgets(chat) if first else {})}
         await self.store.kv_set_many(values)
 
     async def _file_for_preview(self, item: dict, actions: Actions, latest: tuple | None) -> str | None:

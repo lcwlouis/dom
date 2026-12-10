@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import datetime, timedelta
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from dom.models import StoredMessage
 from dom.store.store import (
@@ -395,17 +395,41 @@ class MindMixin:
         its due time (once acted on, when Dom did it), its care level, its expiry and where it goes."""
         def update() -> bool:
             with self._tx() as conn:
-                return conn.execute(
-                    "UPDATE mind SET state = ?, updated_at = ?, due_at = COALESCE(?, due_at), care = COALESCE(?, care), "
-                    "drop_reason = COALESCE(?, drop_reason), expires_at = COALESCE(?, expires_at), "
-                    "target_chat_id = COALESCE(?, target_chat_id), "
-                    "why = substr(CASE WHEN why = '' THEN ? ELSE why || '; ' || ? END, 1, 600) "
-                    "WHERE id = ? AND kind = ? AND state IN ('open', 'acting')",
-                    (state, _iso(at), _iso(due_at) if due_at else None, care, drop_reason,
-                     _iso(expires_at) if expires_at else None, target_chat_id, why, why, item_id, kind),
-                ).rowcount == 1
+                return self._settle_follow_up(
+                    conn, item_id, at, state=state, why=why, due_at=due_at, care=care, drop_reason=drop_reason,
+                    expires_at=expires_at, target_chat_id=target_chat_id, kind=kind,
+                )
 
         return await self._run(update)
+
+    @staticmethod
+    def _settle_follow_up(
+        conn: sqlite3.Connection, item_id: int, at: datetime, *, state: str, why: str, due_at: datetime | None = None,
+        care: str | None = None, drop_reason: str | None = None, expires_at: datetime | None = None,
+        target_chat_id: int | None = None, kind: str = "follow_up",
+    ) -> bool:
+        return conn.execute(
+            "UPDATE mind SET state = ?, updated_at = ?, due_at = COALESCE(?, due_at), care = COALESCE(?, care), "
+            "drop_reason = COALESCE(?, drop_reason), expires_at = COALESCE(?, expires_at), "
+            "target_chat_id = COALESCE(?, target_chat_id), "
+            "why = substr(CASE WHEN why = '' THEN ? ELSE why || '; ' || ? END, 1, 600) "
+            "WHERE id = ? AND kind = ? AND state IN ('open', 'acting')",
+            (state, _iso(at), _iso(due_at) if due_at else None, care, drop_reason,
+             _iso(expires_at) if expires_at else None, target_chat_id, why, why, item_id, kind),
+        ).rowcount == 1
+
+    def follow_up_sent(
+        self, item_id: int, at: datetime, why: str, pacing: dict[str, str], last_key: str,
+    ) -> Callable[[sqlite3.Connection, StoredMessage], None]:
+        """For `record_new_message(commit_with=...)`: a follow-up's first recorded bubble settles it done and spends
+        `pacing` (the day's budgets) in that same transaction, so a crash right after can't leave it to be sent again;
+        every bubble becomes his last message there (`last_key`, no double-texting)."""
+        def commit(conn: sqlite3.Connection, msg: StoredMessage) -> None:
+            if self._settle_follow_up(conn, item_id, at, state="done", why=why, due_at=at):  # the first bubble only
+                self._write_kv(conn, pacing)
+            self._write_kv(conn, {last_key: str(msg.msg_id)})
+
+        return commit
 
     async def follow_up_waited(self, item_id: int, at: datetime) -> None:
         """A decided follow-up waits for its moment: note when, so lateness counts from here (dom.follow_ups)."""
