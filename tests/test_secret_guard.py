@@ -92,6 +92,28 @@ CREDENTIAL_LINES = [
     # Brackets inside a password are not code.
     ("PASSWORD=Pa$$w0rd" + "[2024]secret", "w0rd", "PASSWORD="),
     ("DB_PASSWORD=x7#K(p2" + "!Lm9{qR4zz", "qR4zz", "DB_PASSWORD="),
+    # Under a password name nothing is code: a bracket or a call shape is part of the password.
+    ("DB_PASSWORD=(x7Fk2" + "!pQ9zLm#4", "pQ9zLm", "DB_PASSWORD="),
+    ("DB_PASSWORD=[9fK2m" + "Q7vL4zR8pN", "Q7vL4zR8pN", "DB_PASSWORD="),
+    ("DB_PASSWORD={9fK2m" + "Q7vL4zR8pN}", "Q7vL4zR8pN", "DB_PASSWORD="),
+    ("ADMIN_PASSWORD=(Adm1n" + "!2024)", "Adm1n", "ADMIN_PASSWORD="),
+    ("DB_PASSWORD=Kp9x2Lm7" + "(Qz4!vR", "Kp9x2Lm7", "DB_PASSWORD="),
+    ("DB_PASSWORD=Pa55word" + "[2024]x", "Pa55word", "DB_PASSWORD="),
+    ("password = hash_password" + "_v2(pw)", "hash_password", "password = "),
+    # Elsewhere only a whole name with balanced brackets is code.
+    ("token=abc(9fK2m" + "Q7vL4zR8pN", "Q7vL4zR8pN", "token="),
+    # Only a whole `$NAME`, `${...}` or `$(...)` is a variable.
+    ("PASSWORD=$uperS3" + "cret2024!", "S3cret", "PASSWORD="),
+    ("DB_PASSWORD=$3cr3t" + "P@ssw0rd99", "P@ssw0rd99", "DB_PASSWORD="),
+    ('password: "$ecure' + '2024Pass!x"', "2024Pass", "password: "),
+    # Under a secret or token name a snake_case value or a date is still a value.
+    ("JWT_SECRET=my_jwt_" + "secret_2024", "secret_2024", "JWT_SECRET="),
+    ("SESSION_SECRET=super_secret_" + "session_key_123", "session_key_123", "SESSION_SECRET="),
+    ("SECRET_KEY=change_me_in_" + "production_2024", "production_2024", "SECRET_KEY="),
+    ("NEXTAUTH_SECRET=nextauth_secret_2024" + "1210", "secret_2024", "NEXTAUTH_SECRET="),
+    ("API_TOKEN=team_alpha_" + "token_2024_12", "token_2024_12", "API_TOKEN="),
+    ("API_KEY=live_8273" + "6482" + "7364" + "8273", "6482", "API_KEY="),
+    ("secret: 2024-12-10" + "T10:00:00Z", "T10:00:00Z", "secret: "),
 ]
 # Ordinary text that a loose key shape or name would take for a credential (BS2): left untouched.
 NOT_CREDENTIALS = [
@@ -105,7 +127,6 @@ NOT_CREDENTIALS = [
     "https://example.org:8080/path and ssh://git@example.org/repo",
     # Code and data whose name says key or token but whose value is no secret.
     "key = hashlib.sha256(data).hexdigest()",
-    "password = hash_password_v2(pw)",
     "token = tokenizer.encode(text)[0:512]",
     "foreign_key=user_id_12345678",
     "https://example.org/list?sort_key=created_at_2024_12_10",
@@ -122,6 +143,26 @@ NOT_CREDENTIALS = [
     "PASSWORD=$DB_PASSWORD_2024",
     "api_key=${API_KEY_2024}",
     'password: "{{ secrets.db_password_v2 }}"',
+    # A dotted path read from somewhere else.
+    "secretAccessKey: process.env.R2_SECRET_ACCESS_KEY,",
+    "const apiKey = process.env.OPENAI_API_KEY_V2;",
+    "jwtSecret: process.env.JWT_SECRET_2024,",
+    # Paging, sync and request ids.
+    '{"nextSyncToken": "CPDAlvWDx70CEPDAlvWDx70CGAU="}',
+    '{"continuationToken": "eyJ0b2tlbiI6IjEyMzQ1Njc4OTAifQ"}',
+    '{"resumeToken": "8263F1A2B3C4D5E6F70001"}',
+    '{"idempotencyKey": "order-2024-12-10-0001"}',
+    '{"meta": {"next_token": "7140dibdnow9c7btw3w29grvxfcgvpb9n9coehpk7xz5i"}}',
+    # A pass that is not a password.
+    "Boarding pass: SQ321-2024" + "1210-12A",
+    "Season pass: 2024-12-10T09:00",
+    "BYPASS: 2024-12-10T10:00:00Z",
+    # A name for where a secret is kept, not the secret.
+    "localStorageKey: 'dom-dashboard-theme-v2',",
+    "existingSecret: my-release-postgresql-2",
+    # A snake_case name under a key name.
+    "user_id_key=user_id_12345678",
+    "cursor_key=created_at_2024_12_10",
 ]
 
 
