@@ -20,7 +20,7 @@ import httpx
 from aiogram import Bot, Dispatcher
 
 from dom import doctor, habits, journal_archive, lifecycle, reflection, release, service, setup, tracer
-from dom.backup import backup, restore
+from dom.backup import backup, backup_before, restore
 from dom.claim import write_claim_code
 from dom.config import Config, load_config
 from dom.onboarding import terminal as onboarding_terminal
@@ -173,7 +173,7 @@ def cmd_memory_migrate(home: Path, *, apply: bool) -> int:
         print(f"memory migrate refused: Dom appears to be running (PID {running_pid} in {release.READY}). Stop Dom first.")
         return 1
     try:
-        archive = backup(home)
+        archive = backup_before(home, "pre-memory")
     except (OSError, EOFError, ValueError, sqlite3.Error, tarfile.TarError) as exc:
         print(f"memory migrate refused: could not back up state.db first: {exc}")
         return 1
@@ -208,7 +208,7 @@ def cmd_requeue_import(home: Path, *, apply: bool) -> int:
             )
             return 1
         try:
-            archive = backup(home)
+            archive = backup_before(home, "pre-memory")
         except (OSError, EOFError, ValueError, sqlite3.Error, tarfile.TarError) as exc:
             print(f"requeue-import refused: could not back up state.db first: {exc}")
             return 1

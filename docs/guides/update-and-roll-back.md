@@ -33,8 +33,9 @@ The steps, in order:
    `uv sync --frozen --no-dev` there. Dom keeps running meanwhile. If this
    fails, nothing else changes. Tags before v0.8.2 have no built dashboard, so
    `dom deploy` refuses them.
-3. Stop `dom.service` and run `dom backup` on the instance home. If the backup
-   fails, the current release starts again and the update stops.
+3. Stop `dom.service` and back up the instance home into `backups/pre-update/`
+   (the latest three are kept there, apart from the nightly archives). If the
+   backup fails, the current release starts again and the update stops.
 4. Repoint `app` to the new release (a new symlink renamed over the old one)
    and start `dom.service`.
 5. Wait up to 120 seconds (`--health-seconds`) for the new process to report
@@ -98,6 +99,7 @@ and is rolled back by restore.
 
 If the newer code migrated the database to an incompatible version, move the
 current instance home aside and use the old release's
-`dom restore <archive> <home>` to restore the pre-update archive before starting
+`dom restore <archive> <home>` to restore the pre-update archive (in
+`backups/pre-update/`, named in the update's report) before starting
 the old service. Preserve the moved home for recovery of data written after the
 update. Keep the bot stopped during the restore.

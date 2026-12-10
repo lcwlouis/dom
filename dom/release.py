@@ -307,9 +307,9 @@ def _uv_sync(path: Path) -> None:
 
 
 def _backup(home: Path) -> Path:
-    from dom.backup import backup
+    from dom.backup import backup_before
 
-    return backup(home)
+    return backup_before(home, "pre-update")
 
 
 def _systemctl(args: list[str]) -> str:
@@ -418,6 +418,11 @@ def prune(layout: Layout, keep: set[Path]) -> None:
             log.warning("could not remove old release %s (%s)", entry.name, exc)
 
 
+def _shown(archive: Path) -> str:
+    """An archive as the owner finds it: under its kind's folder in backups/."""
+    return f"{archive.parent.name}/{archive.name}"
+
+
 def _command_name(error: subprocess.CalledProcessError) -> str:
     command = [str(part) for part in error.cmd] if isinstance(error.cmd, (list, tuple)) else [str(error.cmd)]
     return " ".join([Path(command[0]).name, *command[1:2]])
@@ -480,7 +485,7 @@ def _deploy(layout, home, repo_url, tag, expect, sync, backup, systemctl, health
         _start(home, systemctl)
         if _healthy(home, candidate.resolve(), systemctl, health_seconds, sleep, monotonic):
             prune(layout, {candidate.resolve(), current})
-            return Result(True, f"Updated to {tag}. Backup: {archive.name}. Kept {current.name} for a rollback.")
+            return Result(True, f"Updated to {tag}. Backup: {_shown(archive)}. Kept {current.name} for a rollback.")
     except (OSError, subprocess.SubprocessError) as exc:
         log.error("deploy step failed: %s", exc)
         archive = None
@@ -499,7 +504,7 @@ def _deploy(layout, home, repo_url, tag, expect, sync, backup, systemctl, health
     if back:
         return Result(False, f"{tag} did not start cleanly within {health_seconds:g} seconds, so Dom rolled back "
                              f"to {current.name}. Logs: {logs}")
-    restore = f" If {tag} changed the database, restore {archive.name} with the old release's dom restore." if archive else ""
+    restore = f" If {tag} changed the database, restore {_shown(archive)} with the old release's dom restore." if archive else ""
     message = (f"{tag} did not start cleanly and the rollback to {current.name} did not come up either. "
                f"Logs: {logs}.{restore} See docs/guides/update-and-roll-back.md#roll-back-by-hand to restore by hand.")
     notify(home, message)

@@ -11,7 +11,7 @@ from contextlib import closing
 import pytest
 
 from dom import release
-from dom.backup import DATABASE_FILES, backup
+from dom.backup import DATABASE_FILES, backup, backup_before
 from dom.cli import main
 
 
@@ -220,3 +220,29 @@ def test_only_doms_own_database_files_at_the_top_of_the_home_are_left_out(source
         assert {member.name for member in tar if member.isfile()} == {"state.db", *kept}
     assert all(DATABASE_FILES.fullmatch(name) for name in ("state.db-wal", "state.db-shm", "state.db-journal"))
 
+
+def test_archives_before_an_update_or_a_memory_change_keep_their_own_count(source, tmp_path, monkeypatch):
+    nightly = tmp_path / "backups"
+    nightly.mkdir()
+    for day in range(1, 8):
+        (nightly / f"dom-2026120{day}-040000.tar.gz").touch()
+    archives = []
+    for second in range(5):
+        monkeypatch.setattr("dom.backup.datetime", _clock(second))
+        archives.append(backup_before(source, "pre-update"))
+    assert len(list(nightly.glob("dom-*.tar.gz"))) == 7  # the nightly history is untouched
+    folder = nightly / "pre-update"
+    assert sorted(folder.glob("dom-*.tar.gz")) == archives[-3:]
+    assert backup_before(source, "pre-memory").parent == nightly / "pre-memory"
+    assert release._backup(source).parent == folder  # the update's own backup
+
+
+def _clock(second):
+    from datetime import datetime, timezone
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 10, 4, 0, second, tzinfo=timezone.utc)
+
+    return Clock
