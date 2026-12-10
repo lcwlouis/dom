@@ -80,6 +80,18 @@ CREDENTIAL_LINES = [
     ("connect(token=" + VALUE + "),", VALUE, "connect(token=[redacted]),"),  # the closing `),` stays
     ("https://api.example.org/v1?token=" + VALUE + "#top", VALUE, "#top"),  # a fragment is not part of the value
     ("postgres://app:" + "pa@ss" + "Word1@db.example.org/app", "Word1", "@db.example.org/app"),  # to the last @
+    # Tokens made of snake_case-looking parts: a part mixing letters and digits is a token's, not a name's.
+    ("DIGITALOCEAN_TOKEN=dop_v1_" + "0f1e2d3c4b5a6978" * 4, "0f1e2d3c", "DIGITALOCEAN_TOKEN="),
+    ("SHOPIFY_TOKEN=shpat_" + "0f1e2d3c4b5a6978" * 2, "0f1e2d3c", "SHOPIFY_TOKEN="),
+    ("api_key=prod_live_" + "9f8a7b6c" + "5d4e3f2a", "9f8a7b6c", "api_key="),
+    ("password=hunter2_" + "hunter2_2024", "hunter2_2024", "password="),  # a password is never a name
+    # `#` and `&` belong to a password outside a query string.
+    ("DB_PASSWORD=x7Kp2Lm9" + "#qR4zW8vN", "qR4zW8vN", "DB_PASSWORD="),
+    ("DB_PASSWORD=Xy7Kp2Lm9Qr4" + "#zW8", "zW8", "DB_PASSWORD="),
+    ("POSTGRES_PASSWORD=Tr0ub4dor" + "&3xK9mQ2pL", "3xK9mQ2pL", "POSTGRES_PASSWORD="),
+    # Brackets inside a password are not code.
+    ("PASSWORD=Pa$$w0rd" + "[2024]secret", "w0rd", "PASSWORD="),
+    ("DB_PASSWORD=x7#K(p2" + "!Lm9{qR4zz", "qR4zz", "DB_PASSWORD="),
 ]
 # Ordinary text that a loose key shape or name would take for a credential (BS2): left untouched.
 NOT_CREDENTIALS = [
@@ -99,6 +111,17 @@ NOT_CREDENTIALS = [
     "https://example.org/list?sort_key=created_at_2024_12_10",
     "public_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleOnlyNotARealKey123",
     "the deadline token: 2024-12-10T10:00:00Z",
+    # Code: a call or an index right after a name.
+    "api_key = get_key()",
+    "token = tokens[0]",
+    'secret = os.environ["APP_SECRET_2024"]',
+    # A page of results, a variable, a template.
+    "pageToken=CAoQ1hHq2Yz8Ab",
+    '{"nextPageToken": "CAoQ1hHq2Yz8Ab"}',
+    "page_token=CAoQ1hHq2Yz8Ab",
+    "PASSWORD=$DB_PASSWORD_2024",
+    "api_key=${API_KEY_2024}",
+    'password: "{{ secrets.db_password_v2 }}"',
 ]
 
 

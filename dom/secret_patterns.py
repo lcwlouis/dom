@@ -33,24 +33,29 @@ SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|AUTH|CREDENTIAL
 JWT = re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", re.ASCII)
 PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.DOTALL)
 # A value under a name that says it is a credential, quoted or not: `OPENAI_API_KEY=…`, `PASSWORD=…`, `DB_PASS=…`,
-# `api_key=…` in a query string (to its `&` or `#`), `api_token: …` in YAML, `"refreshToken": "…"` or
-# `{'api_key': '…'}` in code, an `X-Api-Key: …` header. The name is key, token, secret, pass or password: alone, after
-# a prefix ending in `_` or `-`, after an upper-case prefix (`APIKEY`) or as the end of a camelCase name
-# (`clientSecret`), so `monkey=…` is not one. A bare `key:` is left: "the key: …" is ordinary talk.
+# `api_key=…` in a query string (to its `&` or `#`, only there: elsewhere they can be part of a password),
+# `api_token: …` in YAML, `"refreshToken": "…"` or `{'api_key': '…'}` in code, an `X-Api-Key: …` header. The name is
+# key, token, secret, pass or password: alone, after a prefix ending in `_` or `-`, after an upper-case prefix
+# (`APIKEY`) or as the end of a camelCase name (`clientSecret`), so `monkey=…` is not one. A bare `key:` is left:
+# "the key: …" is ordinary talk. Every part is a single character class, so matching stays linear.
 _KEY_NAME = (
     r"(?:(?:[a-z0-9_-]*[_-]|(?-i:[A-Z0-9]+))?(?:key|token|secret|pass(?:w(?:or)?d)?)"
     r"|(?-i:[a-z][a-zA-Z0-9]*(?:Key|Token|Secret|Pass(?:w(?:or)?d)?)))"
 )
+KEY_NAME = re.compile(_KEY_NAME, re.ASCII | re.IGNORECASE)
 ENV_ASSIGNMENT = re.compile(
-    r"(?<![A-Za-z0-9_-])(?!key[\"']?[ \t]*:)"
-    r"(" + _KEY_NAME + r"[\"']?[ \t]*[=:][ \t]*)"
-    r"(\"[^\"\r\n]+\"|'[^'\r\n]+'|[^\s\"'&#]+)", re.ASCII | re.IGNORECASE,
+    r"(?<![A-Za-z0-9_-])(?:(?<=[?&])(?P<query>))?(?!key[\"']?[ \t]*:)"
+    r"(?P<head>" + _KEY_NAME + r"[\"']?[ \t]*[=:][ \t]*)"
+    r"(?P<value>\"[^\"\r\n]+\"|'[^'\r\n]+'|(?(query)[^\s\"'&#]+|[^\s\"']+))", re.ASCII | re.IGNORECASE,
 )
-# Names that hold no secret, however they end: a public key, or a database or sort key.
-_NOT_SECRET_NAME = re.compile(r"(?:public|foreign|primary|sort|partition)[_-]?key", re.ASCII | re.IGNORECASE)
-# Unquoted values that are not secrets: a lower-case snake_case name (`user_id_12345678`), a date or time.
-_NOT_SECRET_VALUE = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+|[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9:.]+(?:Z|[+-][0-9:]+)?)?",
-                               re.ASCII)
+# Names that hold no secret, however they end: a public key, a database or sort key, a page of results.
+_NOT_SECRET_NAME = re.compile(
+    r"(?:public|foreign|primary|sort|partition)[_-]?key|page[_-]?token", re.ASCII | re.IGNORECASE,
+)
+_SNAKE = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+", re.ASCII)
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9:.]+(?:Z|[+-][0-9:]+)?)?", re.ASCII)
+# Code, not a value: a call, an index or a literal (`hashlib.sha256(data)`, `tokens[0]`, `os.environ[…]`, `{…}`).
+_CODE = re.compile(r"[(\[{]|[A-Za-z_][A-Za-z0-9_.]*[(\[]", re.ASCII)
 _CLOSERS = ")]},;."
 # The password in a URL's user part: `postgres://user:…@host`, up to the last `@` before the host. Always a credential.
 URL_PASSWORD = re.compile(r"(?<=://)([^\s:/?#@]*:)([^\s/?#]+)(?=@[^\s@/?#]+)", re.ASCII)
@@ -62,20 +67,39 @@ def credential_like(value: str) -> bool:
     return any(len(word) >= 12 and any(char.isdigit() for char in word) for word in _WORDS.findall(value))
 
 
+def _plain_name(value: str) -> bool:
+    """A snake_case name (`user_id_12345678`, `created_at_2024_12_10`): no part of it mixes letters and digits, as
+    the parts of a token do (`dop_v1_…`, `prod_live_9f8a…`)."""
+    return bool(_SNAKE.fullmatch(value)) and not any(
+        any(char.isdigit() for char in part) and any(char.isalpha() for char in part) for part in value.split("_")
+    )
+
+
+def secret_value(name: str, value: str, *, quoted: bool) -> bool:
+    """Whether `value`, written under a key name `name` (one KEY_NAME matches), is a credential to mask. Not: a name
+    that holds none (a public or sort key, a page token); a variable or a template (`$DB_PASSWORD`, `{{ … }}`); unquoted
+    code; a snake_case name or a date, except under a password; anything that does not look like a credential."""
+    if _NOT_SECRET_NAME.search(name) or value.startswith(("$", "{{")):
+        return False
+    if not quoted and _CODE.match(value):
+        return False
+    if "pass" not in name.lower() and (_plain_name(value) or _DATE.fullmatch(value)):
+        return False
+    return credential_like(value)
+
+
 def _key_line(match: re.Match) -> tuple[str, bool]:
-    """A key line rebuilt with its value masked, and whether it was: a quoted value when it looks like a credential;
-    an unquoted one only when it is not code (a call, an index or a literal), a snake_case name or a date. Closing
-    punctuation after it (`),`) stays."""
-    head, value = match.group(1), match.group(2)
-    if _NOT_SECRET_NAME.search(head):
-        return match.group(0), False
+    """A key line rebuilt with its value masked, and whether it was (secret_value). Closing punctuation after an
+    unquoted value (`),`) stays."""
+    head, value = match.group("head"), match.group("value")
     if value[0] in "\"'":
-        return (head + value[0] + REDACTED + value[0], True) if credential_like(value) else (match.group(0), False)
+        if not secret_value(head, value[1:-1], quoted=True):
+            return match.group(0), False
+        return head + value[0] + REDACTED + value[0], True
     core = value.rstrip(_CLOSERS)
-    tail = value[len(core):]
-    if not core or any(char in core for char in "()[]{}") or _NOT_SECRET_VALUE.fullmatch(core) or not credential_like(core):
+    if not core or not secret_value(head, core, quoted=False):
         return match.group(0), False
-    return head + REDACTED + tail, True
+    return head + REDACTED + value[len(core):], True
 
 
 def mask_shapes(text: str) -> tuple[str, int]:
