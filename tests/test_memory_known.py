@@ -12,7 +12,7 @@ from dom import guard
 from dom.memory import db, engine, known
 from dom.noticings import r13_facts
 from test_memory_writer import layered, put
-from tghelpers import FRIEND, GROUP, OWNER
+from tghelpers import FRIEND, GROUP, OWNER, tg
 
 SECRET = "Is being treated for stage three lymphoma at Mount Elizabeth"
 GROUP_FACT = "The book club meets at Tanjong Pagar on the first Sunday"
@@ -76,7 +76,7 @@ async def test_a_group_message_is_judged_against_the_facts_it_may_not_read(make_
     assert SECRET in seen["private"] and GROUP_FACT not in seen["private"]
 
 
-async def scored_reference(app, monkeypatch, chat_id):
+async def scored_reference(app, monkeypatch, chat_id, thread_id=None):
     seen = {}
 
     async def leak_score(jev, private, text, **kwargs):
@@ -84,7 +84,7 @@ async def scored_reference(app, monkeypatch, chat_id):
         return 0.0
 
     monkeypatch.setattr(guard, "leak_score", leak_score)
-    score = await guard.chat_leak_score(app, object(), chat_id, "Say hi to everyone")
+    score = await guard.chat_leak_score(app, object(), chat_id, "Say hi to everyone", thread_id=thread_id)
     return score, seen.get("private")
 
 
@@ -105,6 +105,40 @@ async def test_a_person_counts_as_present_only_while_in_the_chats_window(make_ap
     assert fran not in private and SECRET in private
 
 
+async def test_a_side_thread_is_judged_with_the_people_in_its_own_window(make_app, monkeypatch):
+    """A topic's or side thread's prompt reads that thread's window, so the leak check counts its people as present:
+    with only Fran in the thread, Dom wishing Fran luck with the move is not a leak there."""
+    from dom.models import StoredMessage
+
+    app = await seeded(make_app)
+    fran = "Is moving to Melbourne in March for a new job"
+    add(app, "friend", fran, source_kind="owner", override="any")
+    await put(app, GROUP, 1, "Morning", sender=4242, name="Sam")  # the main chat: Sam only
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(GROUP), msg_id=2, thread_id=77, sender_user_id=FRIEND, sender_name="Fran", role="user",
+        visibility_scope=app.store.visibility_for(GROUP), text="Packing already", created_at="2026-01-01T10:02:00+00:00",
+    ))
+    _, private = await scored_reference(app, monkeypatch, GROUP)
+    assert fran in private  # the main chat's window: Fran isn't there
+    _, private = await scored_reference(app, monkeypatch, GROUP, thread_id=77)
+    assert fran not in private
+
+
+async def test_the_turn_checks_a_threaded_reply_against_its_threads_window(make_app, monkeypatch):
+    app = await seeded(make_app)
+    seen = []
+
+    async def chat_leak_score(app, jev, chat_id, text, *, title="", view=None, thread_id=None):
+        seen.append(thread_id)
+        return 0.0
+
+    monkeypatch.setattr(guard, "chat_leak_score", chat_leak_score)
+    app.config = app.config.model_copy(update={"leak_check": True})
+    app.dispatch.jev = object()
+    await app.dispatch._hold_text_for_leak_check(GROUP, "Good luck with the move!", "Study Group", thread_id=77)
+    assert seen == [77]
+
+
 async def test_an_unreadable_reference_holds_rather_than_passes(make_app, monkeypatch):
     from dom.plugins import tools as plugin_tools
 
@@ -116,8 +150,8 @@ async def test_an_unreadable_reference_holds_rather_than_passes(make_app, monkey
     monkeypatch.setattr(known.Facts, "private", broken)
     with pytest.raises(guard.PrivateUnreadable):
         guard.private_note_lines(app.home)
-    score, private = await scored_reference(app, monkeypatch, GROUP)
-    assert private is None and score >= 3.0  # Jev isn't asked; the message is held as if it leaked
+    with pytest.raises(guard.PrivateUnreadable):  # Jev isn't asked: the caller holds, saying why
+        await scored_reference(app, monkeypatch, GROUP)
     held = []
 
     async def notify_held(app, notice):
@@ -129,7 +163,26 @@ async def test_an_unreadable_reference_holds_rather_than_passes(make_app, monkey
     plugin = SimpleNamespace(manifest=SimpleNamespace(network=True, name="lookup"))
     ctx = SimpleNamespace(chat_id=OWNER, model_allowed=None)
     assert await plugin_tools._held_by_leak_check(app, ctx, plugin, {"q": "anything"})
-    assert held and "lookup" in held[0]
+    assert held and "lookup" in held[0] and "couldn't be read" in held[0] and "looked like it leaked" not in held[0]
+
+
+async def test_a_reply_the_notes_couldnt_be_checked_for_is_held_and_the_owner_told_why(make_app, monkeypatch):
+    from test_guard import OUTGOING, FakeJev
+    from test_usage import deliver, online
+
+    app = await layered(make_app, OUTGOING)
+    await online(app)
+    app.config = app.config.model_copy(update={"leak_check": True})
+    app.dispatch.jev = fake = FakeJev(0.0)
+
+    def broken(self, chat_id=None, participants=()):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(known.Facts, "private", broken)
+    await deliver(app, tg())
+    assert not fake.scored and not app.bot.of("send", GROUP)
+    [notice] = app.bot.of("send", OWNER)
+    assert "couldn't be read" in notice[2] and "looked like it leaked" not in notice[2]
 
 
 async def test_the_journal_reads_facts_by_audience(make_app):

@@ -32,7 +32,6 @@ MAX_PRIVATE_FILE_CHARS = 3000
 # With layered memory the private facts are one reference: about the two notes' limits together, with room to grow.
 # What doesn't fit loses its oldest Recalled facts first; every private Always in mind fact stays.
 MAX_PRIVATE_FACTS_CHARS = 6000
-UNCHECKED_SCORE = 3.0  # the top of Jev's scale: a message the private notes couldn't be read for is held
 LAYERED_NAME = "the private facts"
 PRIVATE_NOTES = ("private/USER.md", "private/NOTES.md")
 MAX_TITLE_CHARS = 128
@@ -219,7 +218,11 @@ def _bounded(text: str, limit: int, what: str) -> str:
 
 class PrivateUnreadable(OSError):
     """Part of what Dom privately knows couldn't be read, so a check against it can clear nothing: what it would have
-    checked is held, as `private_term_set`'s callers refuse when it is incomplete."""
+    checked is held, as `private_term_set`'s callers refuse when it is incomplete, and the owner is told why
+    (`UNREADABLE`), not that it looked like a leak."""
+
+
+UNREADABLE = "the private notes couldn't be read, so it couldn't be checked"
 
 
 def private_note_lines(home: Home, chat_id: int | str | None = None, participants: Iterable[int] = ()) -> str:
@@ -310,30 +313,29 @@ async def leak_score(
     return float(score) if type(score) in (int, float) and 0 <= score <= 3 else None
 
 
-async def _in_window(app: App, chat_id: int) -> list[int]:
-    """The Telegram ids of the people in the chat's window: the participants a turn there gives the prompt and recall
-    (`Dispatch` takes them from the same window), so the leak check counts as present exactly who the prompt does."""
+async def _in_window(app: App, chat_id: int, thread_id: int | None) -> list[int]:
+    """The Telegram ids of the people in the window of the chat (or its forum topic or side thread, `thread_id`): the
+    participants a turn there gives the prompt and recall (`Dispatch` takes them from the same window), so the leak
+    check counts as present exactly who the prompt does."""
     from dom import window
 
-    rows, _ = await window.peek(app.store, chat_id, app.config)
+    rows, _ = await window.peek(app.store, chat_id, app.config, thread_id)
     return [m.sender_user_id for m in rows.rows if m.role == "user" and m.sender_user_id is not None]
 
 
 async def chat_leak_score(
     app: App, jev: JevClient, chat_id: int, text: str, *, title: str = "", view: View | None = None,
+    thread_id: int | None = None,
 ) -> float | None:
-    """`leak_score` for a message about to go to a chat: the private notes, judged with who is in that chat and its
-    recent messages. Its withdrawn activity lines (PAC §6.4) are private again."""
+    """`leak_score` for a message about to go to a chat (in `thread_id`, the forum topic or side thread it answers in):
+    the private notes, judged with who is in that chat and its recent messages. Its withdrawn activity lines (PAC §6.4)
+    are private again. Raises PrivateUnreadable, without asking Jev, when the private notes couldn't be read."""
     title = title or (await app.store.get_chat_auth_status(str(chat_id)))["title"] or ""
     people = await app.store.chat_participant_names(chat_id)
     recent, _ = await app.store.get_recent_chat_messages(chat_id, 8)
     pac = app.active_context
     withdrawn = await pac.withdrawn_terms(chat_id, view if view is not None else await pac.view_for(chat_id))
-    try:
-        private = await asyncio.to_thread(private_note_lines, app.home, chat_id, await _in_window(app, chat_id))
-    except PrivateUnreadable:
-        log.warning("the private notes couldn't be read for the leak check in chat %s; holding the message", chat_id)
-        return UNCHECKED_SCORE
+    private = await asyncio.to_thread(private_note_lines, app.home, chat_id, await _in_window(app, chat_id, thread_id))
     return await leak_score(
         jev, private, text, who=who_is_here(title, people), recent=list(reversed(recent)), owner_id=app.owner_id,
         withdrawn=withdrawn,

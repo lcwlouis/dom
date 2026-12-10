@@ -192,10 +192,10 @@ async def _held_by_leak_check(app: App, ctx: TurnCtx, plugin: Plugin, args: dict
         try:
             private = guard.private_note_lines(app.home)
         except guard.PrivateUnreadable:
-            log.warning("the private notes couldn't be read for plugin %s's leak check; held", plugin.manifest.name)
-            score = guard.UNCHECKED_SCORE
-        else:
-            score = await guard.leak_score(app.jev, private, text, to_service=True)
+            log.warning("leak check unchecked for plugin %s: the private notes couldn't be read; held", plugin.manifest.name)
+            await guard.notify_held(app, f"Held back a call to plugin {plugin.manifest.name}: {guard.UNREADABLE}\n\n{text}")
+            return True
+        score = await guard.leak_score(app.jev, private, text, to_service=True)
     if score is None:
         log.warning("leak check unavailable for plugin %s; running", plugin.manifest.name)
         return False

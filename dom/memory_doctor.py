@@ -1509,7 +1509,8 @@ class MemoryDoctor:
         read just now. With layered memory a note's line counts as gone: Dom reads the facts, not the note."""
         if (fid := fact_id(rel)) is not None:
             row = await self.app.store.pac_read(memory_db.fact_row, fid)
-            return row is not None and row["status"] in fact_edits.LIVE and row["text"] == raw
+            return (row is not None and row["status"] in fact_edits.LIVE and row["layer"] in fact_edits.USED
+                    and row["text"] == raw)
         if await self._layered():
             return False
         return await asyncio.to_thread(self._still_there, rel, raw)

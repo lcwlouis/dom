@@ -151,6 +151,24 @@ async def test_a_contradiction_between_facts_is_asked_and_a_tap_retires_the_wron
     assert (await app.proposals.settled())[0]["status"] == "approved"
 
 
+async def test_a_question_whose_fact_moved_to_archive_only_closes_as_gone(make_app):
+    """A fact moved to Archive only since the question is out of Dom's sight: the answer changes nothing."""
+    app = doctor_app(make_app, DoctorJev(pairs={frozenset({BIRTHDAY_A, BIRTHDAY_B}): "contradict"}))
+    put(app.home, "private/USER.md", f"- {BIRTHDAY_A}\n- Likes tea\n- {BIRTHDAY_B}\n")
+    await layered(app)
+    assert (await app.memory_doctor.run())["questions"] == 1
+    await online_and_quiet(app)
+    assert await app.memory_doctor.ask_due() is True
+    (card,) = question_cards(app)
+    finding = int(card[3]["reply_markup"].inline_keyboard[0][0].callback_data.rsplit(":", 1)[1])
+    with app.store._tx() as conn:
+        engine.open_unit(conn, "owner", "Moved").set_layer(facts(app)[BIRTHDAY_A]["id"], "cold", reason="archived")
+    answer = await app.memory_doctor.answer(finding, "first", app.bot._next_id)
+    assert "nothing was changed" in answer
+    assert (await app.store.doctor_finding(finding))["status"] == "gone"
+    assert facts(app)[BIRTHDAY_B]["status"] == "current"
+
+
 async def test_a_question_about_note_lines_from_before_the_move_is_closed(make_app):
     app = doctor_app(make_app, DoctorJev(pairs={frozenset({BIRTHDAY_A, BIRTHDAY_B}): "contradict"}))
     put(app.home, "private/USER.md", f"- {BIRTHDAY_A}\n- Likes tea\n- {BIRTHDAY_B}\n")
