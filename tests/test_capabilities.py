@@ -323,6 +323,25 @@ async def test_a_lapsed_google_sign_in_leaves_the_cached_sheet_byte_identical(se
     after, tail_after = await state()
     assert [sheet.encode() for sheet in after.values()] == [sheet.encode() for sheet in before.values()]
     assert "calendar" not in tail_after["owner_dm"] and "booking" not in tail_after["friend_dm"]
+    assert "Google: signed out, needs reconnecting, so no Google Calendar" in tail_after["owner_dm"]
+
+
+async def test_the_owners_dm_is_told_googles_real_state_over_any_note(setup, make_app):
+    """R2-3: with no Google client set up, Dom said Calendar and Gmail were "wired in", from a note that they were
+    connected in November. Each owner-DM turn now says what Google really is."""
+    from test_google import ready
+
+    bare = make_app()
+    tail = await capabilities.live(bare, "owner_dm", OWNER, tools=[])
+    assert "Google: not set up (no Google client yet), so no Google Calendar, Gmail, Drive or Contacts now" in tail
+    assert "whatever a note or an earlier message says" in tail
+    assert "Google" not in await capabilities.live(bare, "group", GROUP, tools=[])
+
+    app, _, _ = setup()
+    assert "Google: not connected, so no Google Calendar" in await capabilities.live(app, "owner_dm", OWNER, tools=[])
+    app, _, _ = await ready(setup, "calendar_read", "gmail_read")
+    tail = await capabilities.live(app, "owner_dm", OWNER, tools=[])
+    assert "Google: connected; on now: reading his calendar, reading his mail" in tail
 
 
 async def test_a_media_model_that_does_not_see_images_is_said_so_in_the_tail_not_the_sheet(make_app, monkeypatch):

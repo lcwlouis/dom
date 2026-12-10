@@ -220,10 +220,36 @@ async def sheet(app: App, scope: Scope, tools: list[Tool]) -> str:
     return "<capabilities>\n" + "\n".join(lines) + "\n</capabilities>"
 
 
+GOOGLE_PARTS = {
+    "calendar_read": "reading his calendar", "calendar_write": "Dom's own calendars", "gmail_read": "reading his mail",
+    "gmail_drafts": "mail drafts", "drive_files": "Drive files", "contacts_read": "contacts",
+}
+
+
+async def google_line(app: App) -> str:
+    """Google's real state for the owner's DM: what is connected and on, or that nothing is. Notes and old messages
+    about connecting Google go stale (R2-3: "connected back in Nov" while no client was set up), so this says so."""
+    from dom.google import CLIENT_ID_ENV, CLIENT_SECRET_ENV, allows
+
+    google = getattr(app, "google", None)
+    if google is None:
+        return ""
+    state = await google.state()
+    if on := [part for name, part in GOOGLE_PARTS.items() if allows(state, name)]:
+        return "Google: connected; on now: " + ", ".join(on)
+    if not all(app.config.secret(name) for name in (CLIENT_ID_ENV, CLIENT_SECRET_ENV)):
+        why = "not set up (no Google client yet)"
+    else:
+        why = {"connected": "connected, with every permission off", "needs_reconnect": "signed out, needs reconnecting"}.get(
+            state["status"], "not connected")
+    return (f"Google: {why}, so no Google Calendar, Gmail, Drive or Contacts now, whatever a note or an earlier message "
+            "says. The owner connects it in Settings → Services → Google")
+
+
 async def live(app: App, scope: Scope, chat_id: int, *, tools: list[Tool], tool_free: bool = False) -> str:
     """What changes during the day and so stays in the turn note, after the cached prefix: the tools that depend on
-    live state, what his chat model takes as it is, the desktop's state, the reachable T3 machines, this chat's timed
-    grants."""
+    live state, what his chat model takes as it is, Google's state, the desktop's state, the reachable T3 machines,
+    this chat's timed grants."""
     lines = []
     if tool_free:
         lines.append("tools this turn: none, so answer in words only")
@@ -235,6 +261,8 @@ async def live(app: App, scope: Scope, chat_id: int, *, tools: list[Tool], tool_
     if (missing := await media_model_gaps(app)):
         lines.append("his media model cannot describe: " + ", ".join(missing) + " (the understands line above counts them as set up)")
     if scope == "owner_dm":
+        if google := await google_line(app):
+            lines.append(google)
         if app.config.desktop_mode != "off":
             lines.append(f"desktop now: {desktop_status(app, scope)}")
         bridge = app.t3
