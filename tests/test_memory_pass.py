@@ -521,16 +521,54 @@ async def test_invalid_ops_are_skipped_and_logged(make_app, tmp_path, caplog):
     assert caplog.text.count("skipped") >= 6
 
 
+def owner_events(app):
+    return [r[0] for r in app.store._conn.execute(
+        "SELECT text FROM messages WHERE chat_id = ? AND role = 'event' ORDER BY id", (str(OWNER),))]
+
+
 @pytest.mark.parametrize("reply", ["sure! I saved it", "", "[1, 2]", '{"ops": "x"}', '{"summary": "x"}'])
-async def test_malformed_reply_writes_nothing_but_the_cursor_still_advances(make_app, tmp_path, reply):
-    app = make_app(contents=(reply,))
+async def test_a_malformed_reply_writes_nothing_and_leaves_the_batch_for_another_try(make_app, tmp_path, reply):
+    """An unreadable reply used to move the cursor on, so a fact the owner asked Dom to keep was never filed."""
+    app = make_app(contents=(reply, ops(add("MEMORY.md", "Fran likes tea"))))
     await approve(app, GROUP)
-    await put(app, GROUP, 7, "hello")
-    assert await MemoryPass(app).run(GROUP) is True
+    await put(app, GROUP, 7, "I like tea")
+    first = MemoryPass(app)
+    assert await first.run(GROUP) is True
     assert not (tmp_path / "memory").exists()
-    assert await cursor(app, GROUP) == 7
-    assert len(app.script.requests) == 1
-    assert await MemoryPass(app).run(GROUP) is False  # the same messages are not offered again
+    assert await cursor(app, GROUP) == 0 and first.again  # the same messages run again after the interval
+    second = MemoryPass(app)
+    assert await second.run(GROUP) is True
+    assert files(tmp_path, "memory/MEMORY.md") == "- Fran likes tea"
+    assert await cursor(app, GROUP) == 7 and not second.again
+    assert owner_events(app) == []
+
+
+async def test_a_batch_that_stays_unreadable_is_let_go_and_the_owner_told(make_app, tmp_path):
+    from dom.memory_pass import UNREADABLE_TRIES
+
+    app = make_app(contents=("not json",) * UNREADABLE_TRIES)
+    await approve(app, GROUP)
+    await put(app, GROUP, 6, "hello")
+    await put(app, GROUP, 7, "again")
+    for _ in range(UNREADABLE_TRIES - 1):
+        assert await MemoryPass(app).run(GROUP) is True
+        assert await cursor(app, GROUP) == 0
+    last = MemoryPass(app)
+    assert await last.run(GROUP) is True
+    assert await cursor(app, GROUP) == 7 and not last.again
+    assert len(app.script.requests) == UNREADABLE_TRIES
+    [event] = owner_events(app)
+    assert "2 messages" in event and "The Group" in event and "still in the chat history" in event
+    assert not (tmp_path / "memory").exists()
+
+
+async def test_the_unreadable_count_starts_again_once_the_cursor_moves(make_app):
+    app = make_app()
+    await approve(app, GROUP)
+    await put(app, GROUP, 1, "hello")
+    assert [await app.store.note_unreadable_memory_reply(GROUP) for _ in range(2)] == [1, 2]
+    await app.store.advance_memory_cursor(GROUP, 1)
+    assert await app.store.note_unreadable_memory_reply(GROUP) == 1
 
 
 async def test_fenced_json_is_accepted(make_app, tmp_path):

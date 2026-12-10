@@ -190,11 +190,29 @@ async def test_capability_lines_and_nags_are_never_saved(make_app):
     assert facts(app) == {}
 
 
-async def test_an_unreadable_reply_writes_nothing_and_still_moves_on(make_app):
-    app = await layered(make_app, "not json")
-    await put(app, GROUP, 5, "hello")
+async def test_an_unreadable_reply_writes_nothing_and_leaves_the_batch_for_another_try(make_app):
+    app = await layered(make_app, "not json", ops(
+        {"op": "add", "about": f"person:{FRIEND}", "text": "Vegetarian", "voice": "said", "msg": 5},
+    ))
+    await put(app, GROUP, 5, "I'm vegetarian")
+    first = MemoryPass(app)
+    assert await first.run(GROUP)
+    assert facts(app) == {} and await app.store.get_memory_cursor(GROUP) == 0 and first.again
     assert await MemoryPass(app).run(GROUP)
-    assert facts(app) == {} and await app.store.get_memory_cursor(GROUP) == 5
+    assert set(facts(app)) == {"Vegetarian"} and await app.store.get_memory_cursor(GROUP) == 5
+
+
+async def test_a_batch_that_stays_unreadable_is_let_go_and_the_owner_told(make_app):
+    from dom.memory_pass import UNREADABLE_TRIES
+
+    app = await layered(make_app, *("not json",) * UNREADABLE_TRIES)
+    await put(app, GROUP, 5, "hello")
+    for _ in range(UNREADABLE_TRIES):
+        assert await MemoryPass(app).run(GROUP)
+    assert await app.store.get_memory_cursor(GROUP) == 5
+    events = [r[0] for r in app.store._conn.execute(
+        "SELECT text FROM messages WHERE chat_id = ? AND role = 'event'", (str(OWNER),))]
+    assert len(events) == 1 and "1 message " in events[0] and "Study Group" in events[0]
 
 
 async def test_a_backlog_past_one_batch_is_read_oldest_first(make_app, monkeypatch):

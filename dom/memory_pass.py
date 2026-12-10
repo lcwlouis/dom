@@ -9,7 +9,7 @@ the shared notes. No pass writes HABITS.md.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import json
@@ -89,6 +89,7 @@ CONSOLIDATE_NOTE = (
     "Leave recent notes alone."
 )
 BATCH_SIZE = 100  # messages per pass, oldest unread first; a longer backlog takes the next passes
+UNREADABLE_TRIES = 3  # unreadable replies in a row before a batch is let go, with a note to the owner
 _OPS = ("add", "replace", "remove", "pin", "unpin")
 
 OWNER_DM_MEMORY_ERROR = (
@@ -471,11 +472,11 @@ class MemoryPass:
             return False
 
         parsed = _parse(reply)
+        if parsed is None and await self.unreadable(chat_id, reply, messages):
+            return True
         await self.notice(chat_id, scope, reply)
         applied, refused, kept = [], [], []
-        if parsed is None:
-            self._discarded(chat_id, reply, "first")
-        else:
+        if parsed is not None:
             applied, refused, kept, _ = await self._apply(home, scope, chat_id, offered, parsed, status, messages, held)
         if refused:
             follow_up = [
@@ -536,6 +537,43 @@ class MemoryPass:
                 await stage.notice(chat_id, scope, reply)
             except Exception:
                 log.exception("could not take candidates from the memory pass in chat %s", chat_id)
+
+    async def unreadable(self, chat_id: int, reply: str, messages: list[StoredMessage]) -> bool:
+        """A first reply that could not be read. True while the batch is kept for another try: the cursor stays, and
+        `again` brings the next pass after the interval. After UNREADABLE_TRIES in a row the batch is let go (False: the
+        caller moves the cursor on), and the owner's DM records which messages were never read, so none is lost
+        silently and Dom can bring it up."""
+        self._discarded(chat_id, reply, "first")
+        store = self.app.store
+        tries = await store.note_unreadable_memory_reply(chat_id)
+        if tries < UNREADABLE_TRIES:
+            self.again = True
+            return True
+        turn_log.event("memory_batch_let_go", tries=tries, messages=len(messages))
+        log.warning("memory pass in chat %s let go of %d messages after %d unreadable replies", chat_id, len(messages), tries)
+        if store._is_owner_chat(chat_id):
+            where = "your DM"
+        else:
+            title = (await store.get_chat_auth_status(str(chat_id))).get("title")
+            where = f"the chat {title}" if title else f"chat {chat_id}"
+        days = []
+        for message in (messages[0], messages[-1]):
+            try:
+                day = f"{datetime.fromisoformat(message.created_at).astimezone(ZoneInfo(self.app.config.timezone)):%-d %b}"
+            except (TypeError, ValueError):
+                continue
+            if day not in days:
+                days.append(day)
+        count = f"{len(messages)} message{'' if len(messages) == 1 else 's'}"
+        try:
+            await store.record_owner_event(
+                f"Dom's memory pass could not read its own answer {tries} times in a row, so it noted nothing from "
+                f"{count} in {where}{' (' + ' to '.join(days) + ')' if days else ''}. They are still in the chat "
+                "history: ask him about them if something there should be remembered."
+            )
+        except Exception:
+            log.exception("could not tell the owner about messages the memory pass let go")
+        return False
 
     @staticmethod
     def _discarded(chat_id: int, reply: str, stage: str) -> None:

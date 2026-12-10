@@ -19,6 +19,9 @@ from dom.store.store import (
 )
 
 
+_UNREADABLE = "memory-unreadable:"  # kv key prefix: "<cursor>:<unreadable replies in a row>" per chat
+
+
 class MemoryMixin:
     # ---- memory doctor (dom/memory_doctor.py) ------------------------------
     async def doctor_known(self, keys: list[str]) -> set[str]:
@@ -174,6 +177,24 @@ class MemoryMixin:
                 "UPDATE chats SET memory_cursor_msg_id = MAX(memory_cursor_msg_id, ?) WHERE chat_id = ?",
                 (msg_id, chat_id),
             )
+            conn.execute("DELETE FROM kv WHERE key = ?", (_UNREADABLE + chat_id,))
+
+    async def note_unreadable_memory_reply(self, chat_id: int | str) -> int:
+        """Count one more unreadable memory-pass reply for the messages past the chat's cursor, and return how many
+        there have been in a row. The count is kept with the cursor it is for, so it survives a restart and starts
+        again once the cursor moves."""
+        return await self._run(self._note_unreadable_memory_reply, str(chat_id))
+
+    def _note_unreadable_memory_reply(self, chat_id: str) -> int:
+        key = _UNREADABLE + chat_id
+        with self._tx() as conn:
+            self._ensure_chat(conn, chat_id)
+            cursor = conn.execute("SELECT memory_cursor_msg_id FROM chats WHERE chat_id = ?", (chat_id,)).fetchone()[0]
+            row = conn.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
+            at, _, count = (row[0] if row is not None else "").partition(":")
+            tries = int(count) + 1 if at == str(cursor) and count.isdecimal() else 1
+            self._write_kv(conn, {key: f"{cursor}:{tries}"})
+        return tries
 
     async def count_new_for_memory(self, chat_id: int | str) -> int:
         """Messages (not events) the memory pass has not read yet."""

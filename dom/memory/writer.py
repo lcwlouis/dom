@@ -414,7 +414,8 @@ def _parse(reply: str | None) -> list[Any] | None:
 
 async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
     """`MemoryPass.run` in layered mode. The same contract: False when there was nothing to do, True when the model
-    was asked; a model failure raises and leaves the cursor."""
+    was asked; a model failure raises and leaves the cursor, and so does an unreadable reply (`MemoryPass.unreadable`)
+    until it has failed too often."""
     from dom.memory_pass import BATCH_SIZE, request_topics
 
     app, store = memory_pass.app, memory_pass.app.store
@@ -455,11 +456,11 @@ async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
         if scope == "owner_dm" else {},
     )
     ops = _parse(reply)
+    if ops is None and await memory_pass.unreadable(chat_id, reply, messages):
+        return True
     await memory_pass.notice(chat_id, scope, reply)
     outcome = Outcome()
-    if ops is None:
-        memory_pass._discarded(chat_id, reply, "first")
-    else:
+    if ops is not None:
         outcome = await store.pac_tx(apply, owner_id, scope, chat_id, ops, window)
         if outcome.refused:
             log.info("memory pass in chat %s dropped %d op(s): %s", chat_id, len(outcome.refused),
