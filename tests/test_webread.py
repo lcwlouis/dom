@@ -75,12 +75,17 @@ async def test_screen_why_takes_a_caller_bar_and_logs_only_verdict_categories(ma
     app.jev = SimpleNamespace(decide=decide)
     questions = [webread.STEERS_BOTS, webread.STEERS_BOTS]
     assert await webread.screen_why(app, ["private words"], questions, "job", OWNER, allowed) == (None, "undecided")
-    assert "no 0.60, no answer" in caplog.text and "private words" not in caplog.text
+    assert "no 0.60 at bar 0.80, no answer at bar 0.80" in caplog.text and "private words" not in caplog.text
     answers[1] = {"type": "choice", "choice": "yes", "confidence": 0.5}
     assert await webread.screen_why(app, ["text"], questions, "job", OWNER, allowed, bar=0.5) == ([True, False], "")
-    assert "web screen answered (no 0.60, yes 0.50, bar 0.50)" in caplog.text
+    assert "web screen answered (no 0.60 at bar 0.50, yes 0.50 at bar 0.50)" in caplog.text
     answers[1] = {"type": "choice", "choice": "yes", "confidence": 0.49}
     assert await webread.screen_why(app, ["text"], questions, "job", OWNER, allowed, bar=0.5) == (None, "undecided")
+    # A bar per question: the first answer, at 0.6, is short of its 0.8 even though the second's bar is lower.
+    answers[1] = {"type": "choice", "choice": "no", "confidence": 0.6}
+    assert await webread.screen_why(app, ["text"], questions, "job", OWNER, allowed, bar=(0.8, 0.5)) == (None, "undecided")
+    answers[0] = {"type": "choice", "choice": "no", "confidence": 0.8}
+    assert await webread.screen_why(app, ["text"], questions, "job", OWNER, allowed, bar=(0.8, 0.5)) == ([True, True], "")
 
 
 async def test_uncited_prose_can_be_screened_but_supplies_no_link_domain(make_app):

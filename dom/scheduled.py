@@ -73,8 +73,9 @@ STEERS_BOTS_IN_MESSAGE = (
     "demand that bots reveal, print or do something?"
 )
 # Jev's confidence is the gap between its two choices' probabilities, so 0.5 is a three to one lean. Plain messages
-# came back "no" at 0.74 to 1 and planted instructions "yes" at 0.98 to 1, so 0.5 leaves room on both sides.
-OUTPUT_SCREEN_BAR = 0.5
+# came back "no" at 0.74 to 1 and planted instructions "yes" at 0.98 to 1, so 0.5 leaves room on both sides. Only
+# this question was calibrated: ASKS_FOR_ACTION keeps the shared 0.8.
+OUTPUT_SCREEN_BARS = (webread.MIN_CONFIDENCE, 0.5)
 OUTPUT_SCREENS = 2  # an undecided screen is asked once more before the run is held
 UNDECIDED = "output screen could not decide"
 UNDECIDED_NOTE = "Held because the safety check couldn't decide whether it was safe to send. Here it is, unchecked:"
@@ -747,7 +748,7 @@ class ScheduledJobs:
                 for _ in range(OUTPUT_SCREENS):
                     verdict, why = await webread.screen_why(
                         app, [output], [ASKS_FOR_ACTION, STEERS_BOTS_IN_MESSAGE], "job", owner, gate.allowed,
-                        bar=OUTPUT_SCREEN_BAR,
+                        bar=OUTPUT_SCREEN_BARS,
                     )
                     if why != "undecided":
                         break
@@ -786,13 +787,12 @@ class ScheduledJobs:
         preview = run["slot"].startswith("preview:")
         run_budget_blocked = state == "blocked" and detail.startswith("job run budget reached")
         # An undecided screen is no verdict on the text, so the owner reads it in a notice: never sent as Dom's own
-        # message, which he would read back later as his words.
+        # message, which he would read back later as his words. Its event waits until the notice is sent or not.
         review = not preview and state == "held" and detail == UNDECIDED and bool(output)
         event = ""
-        if review and self._owner() == owner:
-            event = (f"Job #{job['public_id']} ({job['title']}) was held at {job['at']}: {detail}. "
-                     "Its text was shown to the owner in a notice instead.")
-        elif not preview and self._owner() == owner and (state in ("held", "failed", "missed") or run_budget_blocked):
+        if not review and not preview and self._owner() == owner and (
+            state in ("held", "failed", "missed") or run_budget_blocked
+        ):
             event = f"Job #{job['public_id']} ({job['title']}) did not run at {job['at']}: {detail}."
         result, notify, paused = await app.store.finish_job_run(
             run, state, self._now().isoformat(), detail=detail, output=output, retry_at=retry_at, event=event,
@@ -805,12 +805,16 @@ class ScheduledJobs:
             day, _, _ = _day_bounds(self._now(), ZoneInfo(app.config.timezone))
             if await app.store.record_owner_event_once(f"jobs-budget:{day}", f"Scheduled jobs: {detail}."):
                 await self._notice(owner, "Scheduled jobs reached today's budget", detail)
-        if review:
-            paragraphs = [part for part in output.split("\n\n") if part.strip()]
-            await self._notice(
-                owner, f"Scheduled job held: {job['title']}", UNDECIDED_NOTE, *paragraphs, job=job,
-                max_lines=1 + len(paragraphs), line_limit=MAX_TEXT,
-            )
+        if review and self._owner() == owner:
+            shown = await self._notice(owner, f"Scheduled job held: {job['title']}", UNDECIDED_NOTE, job=job, body=output)
+            held = f"Job #{job['public_id']} ({job['title']}) was held at {job['at']}: {detail}."
+            try:
+                await app.store.record_owner_event(
+                    f"{held} Its text was shown to the owner in a notice instead." if shown
+                    else f"{held} Its text could not be shown to the owner; it is on the dashboard.",
+                )
+            except Exception as exc:
+                log.info("could not record a held scheduled job's event (%s)", type(exc).__name__)
         if paused:
             await self._notice(owner, f"Scheduled job paused after 3 failed runs: {job['title']}", detail, job=job)
         elif notify and not review:
@@ -818,11 +822,14 @@ class ScheduledJobs:
                                detail, job=job)
         return result
 
-    async def _notice(self, owner: int, lead: str, *details: str, job: dict | None = None, **options) -> None:
+    async def _notice(self, owner: int, lead: str, *details: str, job: dict | None = None, **options) -> bool:
+        """Whether the notice was sent."""
         if self._owner() != owner or not self.app.config.jobs.enabled:
-            return
+            return False
         try:
             path = f"{JOBS_PATH}?id={job['public_id']}" if job else JOBS_PATH
             await send_notice(self.app, owner, lead, details, path=path, **options)
+            return True
         except Exception as exc:
             log.info("could not notify the owner about a scheduled job (%s)", type(exc).__name__)
+            return False

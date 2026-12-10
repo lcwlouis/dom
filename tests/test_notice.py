@@ -196,3 +196,9 @@ async def test_without_a_public_url_a_proposal_keeps_its_full_card(make_app):
     proposal_id = await soul_edit(app)
     [(_, _, text, kwargs)] = app.bot.of("send", OWNER)
     assert "curious" in text and kwargs["reply_markup"].inline_keyboard[0][0].callback_data == f"prop:yes:{ref(app, 'p', proposal_id)}"
+
+
+def test_a_body_is_quoted_as_it_is_after_the_details_and_before_the_tag():
+    text, entities = notice.compose("Lead", ["A detail."], tag="unchecked", body="  Line one\nline two\n\nLine three  ")
+    assert text == "Lead\nA detail.\n\nLine one\nline two\n\nLine three\nunchecked"
+    assert [(entity.type, entity.offset) for entity in entities] == [("bold", 0), ("italic", text.index("unchecked"))]

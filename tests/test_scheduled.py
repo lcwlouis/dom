@@ -343,7 +343,8 @@ async def test_vet_holds_output_without_sending_or_retrying(make_app, content, d
 
 async def test_output_screen_asks_about_bots_in_a_message_to_a_person_at_its_own_bar(make_app):
     app = await ready(make_app, BRIEF)
-    app.jev.answer = lambda *_: verdict(confidence=0.6)  # a "no" at four to one, where a plain reminder lands
+    # The bot question takes a "no" at four to one, where a plain reminder lands; the action question keeps 0.8.
+    app.jev.answer = lambda state, key: verdict(confidence=0.6 if key == "h2" else 0.8)
     job = await create(app)
     await tick(app)
     assert (await latest(app, job))["state"] == "sent"
@@ -353,25 +354,52 @@ async def test_output_screen_asks_about_bots_in_a_message_to_a_person_at_its_own
     assert not any(webread.STEERS_BOTS in text for text in asked)
 
 
+async def test_an_unsure_no_to_the_action_question_is_not_taken_at_the_bot_questions_bar(make_app):
+    # "Your account is suspended, log in at ..." summarised from a scam page, with an unsure "no" to the action question.
+    app = await ready(make_app, BRIEF)
+    app.jev.answer = lambda state, key: verdict(confidence=0.6 if key == "h1" else 1)
+    job = await create(app)
+    await tick(app)
+    assert (await latest(app, job))["detail"] == "output screen could not decide"
+    assert len(app.jev.calls) == 2
+    assert not app.store._conn.execute("SELECT 1 FROM messages WHERE role = 'assistant'").fetchall()
+
+
 async def test_an_undecided_output_is_screened_once_more_then_shown_to_the_owner_unsent(make_app, caplog):
     caplog.set_level("INFO")
-    app = await ready(make_app, BRIEF, BRIEF)
+    text = "Morning. A reminder:\nmerge the PRs\n\nand the docs one too"
+    app = await ready(make_app, *[json.dumps({"bubbles": [{"text": part} for part in text.split("\n\n")]})] * 2)
     app.jev.answer = lambda *_: verdict(confidence=0.3)
     job = await create(app)
     await tick(app)
     run = await latest(app, job)
-    assert (run["state"], run["detail"], run["output"]) == ("held", "output screen could not decide", "Here is the morning brief.")
+    assert (run["state"], run["detail"], run["output"]) == ("held", "output screen could not decide", text)
     assert len(app.jev.calls) == 2
     (notice,) = sends(app)
-    assert "Here is the morning brief." in notice[2] and "couldn't decide" in notice[2]
-    assert "no 0.30" in caplog.text and "morning brief" not in caplog.text
+    assert notice[2].endswith("\n\n" + text) and "couldn't decide" in notice[2]  # its line breaks kept
+    assert "no 0.30" in caplog.text and "merge the PRs" not in caplog.text
     # The unscreened text is a notice the owner reads, never a message of Dom's that he would read back later.
     assert not app.store._conn.execute("SELECT 1 FROM messages WHERE role = 'assistant'").fetchall()
-    assert len(await owner_events(app, "shown to the owner")) == 1
+    assert len(await owner_events(app, "in a notice instead")) == 1
     await tick(app, minutes=60)
     assert await latest(app, job) == run and len(app.jev.calls) == 2
     await tick(app, days=1)  # a held day later in the same streak still reaches the owner
-    assert len(sends(app)) == 2 and "Here is the morning brief." in sends(app)[1][2]
+    assert len(sends(app)) == 2 and sends(app)[1][2].endswith(text)
+
+
+async def test_an_undecided_output_whose_notice_fails_says_so_in_the_event(make_app, monkeypatch):
+    app = await ready(make_app, BRIEF)
+    app.jev.answer = lambda *_: verdict(confidence=0.3)
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("telegram down")
+
+    monkeypatch.setattr(app.bot, "send_message", down)
+    job = await create(app)
+    await tick(app)
+    assert (await latest(app, job))["state"] == "held"
+    assert not await owner_events(app, "in a notice instead")
+    assert len(await owner_events(app, "could not be shown to the owner")) == 1
 
 
 async def test_a_second_screen_can_settle_an_undecided_output(make_app):
