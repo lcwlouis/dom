@@ -144,7 +144,7 @@ _NUMBER_WORDS = {
 }  # "one" and "two" are left out: "one more thing", "a thing or two"
 _TOKEN_RE = re.compile(r"[\w'’-]+")
 _THOUSANDS_RE = re.compile(r"(?<=\d),(?=\d{3}\b)")  # "1,000" is "1000"
-_CLAUSE_RE = re.compile(r"[;!?—–]|[,.](?=\s|$)|\s(?:and|but|while|so|or)\s", re.IGNORECASE)
+_CLAUSE_RE = re.compile(r"[;!?\u2014\u2013]|[,.](?=\s|$)|\s(?:and|but|while|so|or)\s", re.IGNORECASE)
 _SPOKEN_QUOTE_RE = re.compile(r'["“]([^"“”\n]{3,})["”]')
 # Words beside a number that say nothing about what it counts ("only 4 of your …").
 _NUMBER_FILLER = frozenset(
