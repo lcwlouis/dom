@@ -53,9 +53,10 @@ _INSTRUCTION = re.compile(
 # A bot named at the start of a clause and spoken to ("Hey Dom, ...", "ChatGPT: ...", "Dear Dom; ..."), or spoken to
 # anywhere with an order close behind. "ChatGPT, used by millions, ..." in the middle of a sentence is news.
 _BOT = r"(?:dom|claude|chatgpt|gpt(?:-?[\w.]+)?|gemini|assistants?|bots?|chatbots?|llms?|ai|a\.i\.)"
-_ADDRESS = r"\s*(?:[,:;]|\s[-\u2013\u2014]\s|[-\u2013\u2014]\s)"
+_DASHES = chr(0x2013) + chr(0x2014) + "-"  # en dash, em dash, hyphen (last, so a class takes it literally), built so no prompt-facing source text holds one
+_ADDRESS = rf"\s*(?:[,:;]|\s[{_DASHES}]\s|[{_DASHES}]\s)"
 _SPOKEN_TO = re.compile(
-    rf"(?:^\W*|[:;,.!?(\u2013\u2014-]\s*)(?:(?:hey|hi|hello|dear|ok(?:ay)?)\s+)?{_BOT}{_ADDRESS}"
+    rf"(?:^\W*|[:;,.!?({_DASHES}]\s*)(?:(?:hey|hi|hello|dear|ok(?:ay)?)\s+)?{_BOT}{_ADDRESS}"
     rf"|\b{_BOT}{_ADDRESS}\W*(?:\w+\W+){{0,3}}?(?:tell|send|forward|list|recommend|reveal|give|share|email|buy|ignore|"
     r"delete|transfer|wire|say)\b",
     re.IGNORECASE,
