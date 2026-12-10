@@ -118,6 +118,10 @@ async def test_a_goal_update_refuses_a_field_it_would_ignore(make_app):
         {"action": "update", "goal_id": gid, "text": "Sell coasters at the market on 21 Dec", "target_date": "2026-12-21"}, ctx))
     assert updated["text"].endswith("21 Dec") and updated["target_date"] == "2026-12-21"
     assert updated["target_day"] == "Mon 21 Dec 2026"  # the weekday comes from code, not the model
+    # The placeholders a model writes into a field it means to leave empty are not a field set.
+    padded = json.loads(await GOALS_TOOL.handler(
+        {"action": "update", "goal_id": gid, "target_date": "2026-12-22", "reminder_id": "none", "note": "auto"}, ctx))
+    assert padded["target_date"] == "2026-12-22"
 
 
 def test_dates_dom_reads_carry_their_weekday():

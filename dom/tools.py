@@ -314,7 +314,7 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
         return MISSING_REMINDER_FIELD.format(fields=" and ".join(missing), verb="is" if len(missing) == 1 else "are")
     goal_ref = args.get("goal_id")
     goal_id = None
-    if not (goal_ref is None or isinstance(goal_ref, str) and goal_ref.strip().casefold() in _NO_GOAL):
+    if not _placeholder(goal_ref):
         if ctx.app is None or (goal_id := await ctx.app.store.resolve("g", goal_ref)) is None or await ctx.app.goals.get(goal_id) is None:
             return UNKNOWN_GOAL
     text, repeat = args.get("text"), args.get("repeat", "")
@@ -346,6 +346,11 @@ MISSING_REMINDER_FIELD = (
 )
 # What a model writes into the optional goal_id when it means no goal; anything else must name a real goal.
 _NO_GOAL = frozenset({"", "auto", "none", "null", "0", "n/a", "-"})
+
+
+def _placeholder(value: object) -> bool:
+    """A value a model writes into a field it means to leave empty."""
+    return value is None or isinstance(value, str) and value.strip().casefold() in _NO_GOAL
 UNKNOWN_GOAL = (
     "error: goal_id does not match any of the owner's goals, so nothing was saved. goal_id is optional and is only "
     "ever an id the goals tool listed. Call remind again with goal_id left out entirely, and do not guess another id."
@@ -562,7 +567,7 @@ async def _goals(args: dict, ctx: TurnCtx) -> str:
         return "error: goals are available only in the owner's DM"
     action = args.get("action")
     if action in _GOAL_FIELDS and (unused := sorted(
-        key for key, value in args.items() if key not in _GOAL_FIELDS[action] and value not in (None, "")
+        key for key, value in args.items() if key not in _GOAL_FIELDS[action] and not _placeholder(value)
     )):
         return (
             f"error: {action} does not use {', '.join(unused)}, so nothing was saved. {action} takes "
