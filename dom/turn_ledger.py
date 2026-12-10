@@ -438,11 +438,17 @@ _JOB_VERBS = {
     "change": r"changed|updated|edited|moved|rescheduled|deleted|removed|cancell?ed",
     "run": r"ran|run|sent",
 }
-_DID = r"(?:^\W*(?:(?:ok(?:ay)?|done|sorted|yep|sure|alright)[\s,.!]+)*|\bi(?:'ve| have)?\s+(?:(?:just|already|now|also)\s+)*)"
+_DID_BARE = r"^\W*(?:(?:ok(?:ay)?|done|sorted|yep|sure|alright)[\s,.!]+)*"
+_DID_I = r"\bi(?:'ve| have)?\s+(?:(?:just|already|now|also)\s+)*"
 _IS = r"(?:\s+(?:is|are|was|has been|have been|got)|'s)?\s+(?:(?:now|all|already)\s+)*"
 # "scheduled jobs" with nothing between is the feature's name, not a claim that Dom scheduled one.
 _JOB_DID = {
-    kind: re.compile(rf"{_DID}(?:{verbs})(?!(?<=scheduled)\s+jobs?\b)\s+{_JOB_THING}", re.I)
+    kind: re.compile(
+        rf"{_DID_I}(?:{verbs})\s+{_JOB_THING}"
+        # With no "I", "scheduled jobs" at the start of a line is the feature's name ("- scheduled jobs like headlines").
+        rf"|{_DID_BARE}(?:{verbs})(?!(?<=\bscheduled)\s+jobs?\b)\s+{_JOB_THING}",
+        re.I,
+    )
     for kind, verbs in _JOB_VERBS.items()
 }
 _JOB_IS = {

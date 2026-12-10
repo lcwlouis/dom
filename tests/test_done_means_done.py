@@ -555,6 +555,18 @@ async def test_nagging_promises_need_a_capability(make_app, owner, draft, blocke
     assert (text == "i can do a one-off or a fixed repeat. i can't keep pinging until you say done.") == blocked
 
 
+@pytest.mark.parametrize("line,claim", [
+    ("- scheduled jobs like headlines", False),
+    ("scheduled jobs can do that", False),
+    ("I've scheduled jobs for your 8am brief", True),
+    ("i rescheduled jobs to 9pm", True),
+    ("Scheduled the morning brief", True),
+])
+def test_only_an_i_subject_makes_scheduled_jobs_a_claim(line, claim):
+    from dom.turn_ledger import TurnLedger, _unbacked_job_claim
+    assert _unbacked_job_claim(line, TurnLedger()) is claim
+
+
 async def test_a_list_keeps_its_lines_and_scheduled_jobs_is_a_feature_not_a_claim(make_app):
     from dom.actions import Actions, Bubble
     from dom.turn_ledger import TurnLedger, verify
