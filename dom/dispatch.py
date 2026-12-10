@@ -620,9 +620,8 @@ class Dispatcher:
                 scope = self.app.store.scope_for(chat_id, "group" if chat_id < 0 else "private")
                 with turn_log.background("memory pass", chat_id, scope):
                     ran = await memory_pass.run(chat_id)
-        except Exception:
+        except Exception:  # `again` stays only when the pass kept its batch for another try (MemoryPass.reply)
             log.exception("memory pass failed in chat %s", chat_id)
-            memory_pass.again = False
         if ran:
             self._memory_last[chat_id] = self.now()
         return ran and memory_pass.again

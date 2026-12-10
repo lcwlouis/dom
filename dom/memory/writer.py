@@ -448,7 +448,7 @@ async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
                 *memory_pass.mind_note(scope),
             ])},
         ]
-    reply = await memory_pass._ask(chat_id, request)
+    reply = await memory_pass.reply(chat_id, request, messages)
     if reply is None or not await store.is_chat_approved(chat_id):
         return False
     window = Window(
@@ -459,7 +459,7 @@ async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
         if scope == "owner_dm" else {},
     )
     ops = _parse(reply)
-    if ops is None and await memory_pass.unreadable(chat_id, reply, messages):
+    if ops is None and not memory_pass.let_go and await memory_pass.unreadable(chat_id, reply, messages):
         return True
     # The ops and the cursor commit together: a restart between them would replay the batch and file it twice.
     # What runs before (follow-up and news candidates, the let-go note) is kept once per message or batch.

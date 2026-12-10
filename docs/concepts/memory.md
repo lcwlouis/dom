@@ -455,7 +455,7 @@ Layered memory replaces the capped note files with facts in the database. Each f
   - A fact that changed while the pass was thinking (you edited it on the dashboard, say) is left as it now is: your change wins.
   - The note files are no longer written.
   - A pass reads at most 100 messages, the oldest unread first. When more are waiting, the next pass follows a few minutes later until the chat is caught up.
-  - When the model's answer can't be read, nothing is filed and the same messages are tried again a few minutes later. After three unreadable answers in a row Dom moves on, and a note in your DM says which chat and days he couldn't take notes on.
+  - When the model's answer can't be read, or the provider refuses those messages (a content-policy refusal, too much text), nothing is filed and the same messages are tried again a few minutes later. After three such tries in a row Dom moves on, and a note in your DM says which chat and days he couldn't take notes on. A busy, down or misconfigured provider never counts.
 - **Imports.** Approved imported facts are filed on your page, *Only your DM*. A fact that looks like a password, PIN, code or key is held back, and its words are kept nowhere: not in its Inbox card, and not in the import queue's records.
 
 **On the dashboard.** With layered memory on and the notes moved, the Memory page (`/app/memory`) shows the layers instead of the note files:

@@ -602,6 +602,60 @@ async def test_a_model_error_leaves_the_cursor_so_the_messages_are_retried(make_
     assert await cursor(app, GROUP) == 0
 
 
+def refusal(status):
+    import httpx
+
+    request = httpx.Request("POST", "https://provider.example/v1/chat/completions")
+    return httpx.HTTPStatusError(f"{status}", request=request, response=httpx.Response(status, request=request))
+
+
+@pytest.mark.parametrize("status", [400, 413, 422])
+async def test_a_batch_the_provider_always_refuses_is_let_go_after_the_tries(make_app, tmp_path, status):
+    """Oldest-first, a batch the provider refuses for what it holds (content policy, too long) would be asked for
+    forever, and nothing newer would ever reach memory."""
+    from dom.memory_pass import UNREADABLE_TRIES
+
+    app = make_app()
+    await approve(app, GROUP)
+    await put(app, GROUP, 6, "hello")
+
+    async def refuse(messages, tools):
+        raise refusal(status)
+
+    app.client.complete = refuse
+    for _ in range(UNREADABLE_TRIES - 1):
+        memory_pass = MemoryPass(app)
+        with pytest.raises(Exception):
+            await memory_pass.run(GROUP)
+        assert await cursor(app, GROUP) == 0 and memory_pass.again
+    last = MemoryPass(app)
+    assert await last.run(GROUP) is True
+    assert await cursor(app, GROUP) == 6 and not last.again
+    [event] = owner_events(app)
+    assert "1 message " in event and "The Group" in event
+    assert not (tmp_path / "memory").exists()
+
+
+@pytest.mark.parametrize("error", [refusal(429), refusal(503), refusal(401), RuntimeError("timed out")])
+async def test_a_busy_down_or_misconfigured_provider_never_lets_a_batch_go(make_app, error):
+    from dom.memory_pass import UNREADABLE_TRIES
+
+    app = make_app()
+    await approve(app, GROUP)
+    await put(app, GROUP, 6, "hello")
+
+    async def fail(messages, tools):
+        raise error
+
+    app.client.complete = fail
+    for _ in range(UNREADABLE_TRIES + 1):
+        memory_pass = MemoryPass(app)
+        with pytest.raises(Exception):
+            await memory_pass.run(GROUP)
+        assert not memory_pass.again
+    assert await cursor(app, GROUP) == 0 and owner_events(app) == []
+
+
 # ---- limits ---------------------------------------------------------------------------------
 
 async def test_over_limit_gets_one_consolidation_request_then_stops(make_app, tmp_path):

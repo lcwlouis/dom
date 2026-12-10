@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
+import httpx
+
 from dom import notes, turn_log, word_diff
 from dom.agent import malformed_shape, unfence
 from dom.capabilities import NO_CAPABILITY_NOTES, states_own_capability
@@ -27,6 +29,7 @@ from dom.interests import NOT_A_SEED
 from dom.memory import service as memory_service, writer as memory_writer
 from dom.home import PrivateAccessError, limit_for
 from dom.models import Scope, StoredMessage
+from dom.llm import ProviderBudgetError, fallback_worthy
 from dom.notice import send_notice, shorten
 from dom.turn_ledger import UNSUPPORTED_NAG, note_request
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
@@ -425,10 +428,20 @@ DATED_QUESTION_FORMAT = (
 )
 
 
+def _refused_batch(error: httpx.HTTPStatusError) -> bool:
+    """A refusal of what the batch holds (a 400, 413 or 422: content policy, a request too long), which asking again
+    the same way repeats. Never a busy or broken provider (408, 429, 5xx), a key, credit or model problem (401-404),
+    or a spend limit: those are not the batch's fault, and letting batches go for them would lose every chat's."""
+    status = error.response.status_code
+    return 400 <= status < 500 and status not in (408, 429) and not fallback_worthy(status) \
+        and not isinstance(error, ProviderBudgetError)
+
+
 class MemoryPass:
     def __init__(self, app: App):
         self.app = app
         self.again = False  # set by run: more is waiting, so the chat's next pass should follow after the interval
+        self.let_go = False  # set by `reply`: the provider refused the batch too often, so it is let go unread
 
     async def run(self, chat_id: int) -> bool:
         """Read what is new in the chat and update its notes. False when there was nothing to do (no new
@@ -467,12 +480,12 @@ class MemoryPass:
                     *(_note_requests(messages, chat_id) if scope == "owner_dm" else ()), *self.mind_note(scope),
                 ])},
             ]
-        reply = await self._ask(chat_id, request)
+        reply = await self.reply(chat_id, request, messages)
         if reply is None or not await store.is_chat_approved(chat_id):
             return False
 
         parsed = _parse(reply)
-        if parsed is None and await self.unreadable(chat_id, reply, messages):
+        if parsed is None and not self.let_go and await self.unreadable(chat_id, reply, messages):
             return True
         await self.notice(chat_id, scope, reply)
         applied, refused, kept = [], [], []
@@ -538,19 +551,40 @@ class MemoryPass:
             except Exception:
                 log.exception("could not take candidates from the memory pass in chat %s", chat_id)
 
+    async def reply(self, chat_id: int, request: list[dict], messages: list[StoredMessage]) -> str | None:
+        """The model's first reply to a pass. None when the call was skipped (spend hold, chat no longer approved). A
+        failed call raises and leaves the cursor. One the provider refuses for what this batch holds (`_refused_batch`:
+        a content-policy or too-long 4xx) counts toward the batch's tries like an unreadable reply, since asking again
+        the same way fails the same way and, oldest first, nothing newer would reach memory; once they are spent the
+        batch is let go: "" is returned with `let_go` set, and the caller moves the cursor on."""
+        try:
+            return await self._ask(chat_id, request)
+        except httpx.HTTPStatusError as error:
+            if not _refused_batch(error) or await self._failed(
+                chat_id, messages, f"the model refused the request ({error.response.status_code})",
+            ):
+                raise
+        self.let_go = True
+        return ""
+
     async def unreadable(self, chat_id: int, reply: str, messages: list[StoredMessage]) -> bool:
-        """A first reply that could not be read. True while the batch is kept for another try: the cursor stays, and
-        `again` brings the next pass after the interval. After UNREADABLE_TRIES in a row the batch is let go (False: the
+        """A first reply that could not be read: one failed try (`_failed`). True while the batch is kept."""
+        self._discarded(chat_id, reply, "first")
+        return await self._failed(chat_id, messages, "its answer could not be read")
+
+    async def _failed(self, chat_id: int, messages: list[StoredMessage], why: str) -> bool:
+        """One more failed try at the batch past the cursor. True while it is kept for another: the cursor stays, and
+        `again` brings the next pass after the interval. After UNREADABLE_TRIES in a row it is let go (False: the
         caller moves the cursor on), and the owner's DM records which messages were never read, so none is lost
         silently and Dom can bring it up."""
-        self._discarded(chat_id, reply, "first")
         store = self.app.store
         tries = await store.note_memory_batch_failure(chat_id)
         if tries < UNREADABLE_TRIES:
             self.again = True
             return True
         turn_log.event("memory_batch_let_go", tries=tries, messages=len(messages))
-        log.warning("memory pass in chat %s let go of %d messages after %d unreadable replies", chat_id, len(messages), tries)
+        log.warning("memory pass in chat %s let go of %d messages after %d failed tries (%s)",
+                    chat_id, len(messages), tries, why)
         if store._is_owner_chat(chat_id):
             where = "your DM"
         else:
@@ -569,7 +603,7 @@ class MemoryPass:
         try:  # once per batch: a restart before the cursor moves runs this again
             await store.record_owner_event_once(
                 f"memory-let-go:{chat_id}:{cursor}",
-                f"Dom's memory pass could not read its own answer {tries} times in a row, so it noted nothing from "
+                f"Dom's memory pass failed {tries} times in a row ({why}), so it noted nothing from "
                 f"{count} in {where}{' (' + ' to '.join(days) + ')' if days else ''}. They are still in the chat "
                 "history: ask him about them if something there should be remembered."
             )
