@@ -339,6 +339,9 @@ async def test_rescued_prose_has_its_dashes_rewritten():
     ("forget the bike note", "Forgot it.", "i'll drop that note."),
     ("remove the bike note", "Removed that note.", "i'll drop that note."),
     ("remind me to check the bike at 8 tonight", "I set the reminder.", "nah, i haven't got that done."),
+    # R2-1: a plain correction is a note request too; the reply can't say the notes are already fixed.
+    ("correction: the flea stall is B-28, not B-27", "noted, B-28 it is.", "got it, i'll jot that down."),
+    ("correction: the flea stall is B-28, not B-27", "fixed it, B-28 now.", "got it, i'll jot that down."),
 ])
 async def test_salvaged_action_claim_needs_a_receipt(env, request_text, prose, fallback):
     script = Script(reply(content=prose), reply(content=prose))
@@ -354,6 +357,7 @@ async def test_salvaged_action_claim_needs_a_receipt(env, request_text, prose, f
     ("note that my bike is the blue one", "Noted, blue bike saved.", "got it, i'll remember that."),
     ("remove the bike note", "Removed the bike note.", "i'll drop that note."),
     ("note that my bike is the blue one", "can't actually save that one myself.", "i'll jot that down."),
+    ("correction: the flea stall is B-28, not B-27", "updated, it's B-28.", "got it, i'll fix that to B-28."),
 ])
 async def test_salvaged_note_reply_promises_background_write(env, request_text, prose, repaired):
     script = Script(reply(content=prose), reply(content=json.dumps({**FINAL, "bubbles": [{"text": repaired}]})))

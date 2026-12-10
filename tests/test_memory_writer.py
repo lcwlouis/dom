@@ -405,6 +405,60 @@ async def test_the_owners_note_replaces_a_dated_plan_and_undo_brings_it_back(mak
     assert f["Dentist"]["status"] == "current" and "Dentist on 20 Dec" not in f
 
 
+@pytest.mark.parametrize("said", [
+    "correction: the flea stall is B-28, not B-27",
+    "the flea stall is B-28, not B-27",
+    "actually I meant stall B-28 not B-27",
+])
+async def test_the_owners_plain_correction_replaces_his_dated_plan(make_app, said):
+    """R2-1: "correction: the flea stall is B-28, not B-27" in the owner's DM became a Disputed card and the plan kept
+    B-27. His own correction of his own plan is applied like a note request."""
+    app = await layered(make_app)
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "owner", "seed")
+        plan = unit.add(db.owner_entity(conn, OWNER), "Has flea market stall B-27 on 3 Jan", voice="said",
+                        source_kind="owner", kind="plan", valid_until="2027-01-03")
+    app.script.contents.append(ops({"op": "update", "fact": plan, "text": "Has flea market stall B-28 on 3 Jan", "msg": 1}))
+    await put(app, OWNER, 1, said, sender=OWNER, name="Lou")
+    assert await MemoryPass(app).run(OWNER)
+    f = facts(app)
+    assert f["Has flea market stall B-27 on 3 Jan"]["status"] == "replaced"
+    assert f["Has flea market stall B-28 on 3 Jan"]["status"] == "current"
+    assert inbox(app) == []
+
+
+@pytest.mark.parametrize(("said", "corrects"), [
+    ("correction: the flea stall is B-28, not B-27", True),
+    ("I meant Tuesday, not Monday", True),
+    ("actually it's the 29th not the 28th", True),
+    ("nope, that was last sat", False),  # F2: a passing contradiction is still asked about
+    ("is it B-28, not B-27?", False),
+    ("the cat is not happy", False),
+    ("Sorry I'm not coming tonight", False),
+])
+def test_only_an_explicit_correction_counts(said, corrects):
+    from dom.turn_ledger import correction
+
+    assert correction(said) is corrects
+
+
+async def test_a_held_plan_change_tells_the_owner_it_waits_for_his_ok(make_app, monkeypatch):
+    """R2-1: a change held for the owner says in his DM that the old plan stays until he answers in the Inbox."""
+    told = []
+
+    async def notice(app, chat_id, title, lines, **kw):
+        told.extend(lines)
+
+    monkeypatch.setattr(writer, "send_notice", notice)
+    app = await layered(make_app)
+    plan = dentist_plan(app)
+    app.script.contents.append(ops({"op": "update", "fact": plan, "text": "Dentist on 20 Dec", "msg": 1}))
+    await put(app, OWNER, 1, "ugh the dentist again", sender=OWNER, name="Lou")
+    assert await MemoryPass(app).run(OWNER)
+    assert facts(app)["Dentist on 18 Dec"]["status"] == "current"
+    assert told == ["Kept, until you OK the change in the Inbox: Dentist on 18 Dec"]
+
+
 def dentist_plan(app):
     with app.store._tx() as conn:
         unit = engine.open_unit(conn, "owner", "seed")

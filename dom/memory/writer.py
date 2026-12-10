@@ -327,7 +327,7 @@ def _ask(
         candidate_entity_id=fact["about_entity_id"],
         payload=json.dumps({"op": op, "message_id": row, "chat_id": str(chat_id)}),
     )
-    out.told.append(f"Asked you about: {fact['text']}")
+    out.told.append(f"Kept, until you OK the change in the Inbox: {fact['text']}")
     return ""
 
 
