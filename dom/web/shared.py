@@ -592,16 +592,18 @@ async def _own_work(app: App, message: str = "", focus: int | None = None) -> di
 
 
 
-async def _reminders(app: App, message: str = "", focus: int | None = None) -> dict:
-    """The reminders the page lists. `focus` is one a link names: an older one than the list holds is added."""
+async def _reminders(app: App, message: str = "", focus: int | None = None, limit: int = 50) -> dict:
+    """The reminders the page lists, active first (`limit` in all). `focus` is one a link names: an older one than the
+    list holds is added."""
     tz = ZoneInfo(app.config.timezone)
-    listed = await app.dispatch.reminders.list_all()
+    listed = await app.dispatch.reminders.list_all(limit)
     if focus is not None and all(row["id"] != focus for row in listed) and app.owner_id is not None:
         if extra := await app.store.get_reminder(app.owner_id, focus):
             listed.append(extra)
     rows = [{
         **row,
         "due_local": f"{datetime.fromisoformat(row['due_at']).astimezone(tz):%Y-%m-%d %H:%M}",
+        "due_at_local": datetime.fromisoformat(row["due_at"]).astimezone(tz).isoformat(),
     } for row in listed]
     return {"rows": rows, "message": message}
 

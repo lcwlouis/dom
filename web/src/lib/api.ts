@@ -612,6 +612,8 @@ export type OwnData = {
 export type Reminder = {
   id: string;
   due: string;
+  /** When it is due, in Dom's time zone, as ISO (older servers send only `due`). */
+  due_at?: string;
   importance: string;
   repeat: string | null;
   status: string;
@@ -622,7 +624,7 @@ export type Reminder = {
   needs_time: boolean;
 };
 /** `linked`: the public id of the row a ?task=, ?own=, ?id= or ?proposal= link named (even by its old number), when it exists. */
-export type RemindersData = { linked?: string | null; reminders: Reminder[] };
+export type RemindersData = { linked?: string | null; reminders: Reminder[]; /** every reminder, listed or not */ total?: number };
 /** One row of the Between chats log: something Dom noticed or did between his chats. `shadow`: only logged, never done. */
 export type FollowUpsMode = "off" | "shadow" | "on";
 /** Passing news between chats: shadow only logs what Dom would have put on a card for you. */

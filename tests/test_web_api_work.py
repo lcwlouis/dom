@@ -460,8 +460,11 @@ async def test_desk_cancel_stops_an_active_task_once_and_refuses_without_a_deskt
         assert (await client.post("/api/work/desk/cancel", headers=JSON, json={"id": 0})).status_code == 422
 
 
-async def test_a_link_to_an_older_task_or_reminder_brings_it_with_the_page(make_app, browser):
+async def test_a_link_to_an_older_task_or_reminder_brings_it_with_the_page(make_app, browser, monkeypatch):
     """Telegram notices link to one item (?task=, ?own=, ?id=): one older than the first page still comes."""
+    from dom.web import api_work
+
+    monkeypatch.setattr(api_work, "HISTORY_SHOWN", 25)  # the 26 cancelled reminders below: the oldest is left out
     app = make_app()
     desk_ids = []
     for index in range(22):
@@ -498,3 +501,24 @@ async def test_a_link_to_an_older_task_or_reminder_brings_it_with_the_page(make_
         # An old link names a row by its number: still honoured for a row from before the update.
         update_happened(app)
         assert first in [t["id"] for t in (await client.get("/api/work/own", params={"own": own[0]["id"]})).json()["tasks"]]
+
+
+async def test_reminders_list_every_active_one_and_recent_history_and_say_how_many_there_are(make_app, browser, monkeypatch):
+    """At the active cap the old list held no done reminders at all, and nothing said it was cut: every active one
+    comes, the newest history after them up to its own limit, and `total` counts them all."""
+    from dom.web import api_work
+
+    app = make_app()
+    monkeypatch.setattr(api_work, "HISTORY_SHOWN", 2)
+    with app.store._tx() as conn:
+        for n in range(4):
+            conn.execute(
+                "INSERT INTO reminders (chat_id, text, due_at, importance, repeat, status, created_at) VALUES (?, ?, ?, 'normal', '', ?, ?)",
+                (str(OWNER), f"Old {n}", f"2026-0{n + 1}-01T09:00:00+00:00", "done", f"2026-0{n + 1}-01T08:00:00+00:00"),
+            )
+    await app.dispatch.reminders.create("2026-06-01T12:00", "Upcoming one")
+    async with browser(app) as client:
+        listed = (await client.get("/api/work/reminders")).json()
+    assert [r["text"] for r in listed["reminders"]] == ["Upcoming one", "Old 3", "Old 2"]
+    assert listed["total"] == 5
+    assert listed["reminders"][0]["due_at"].startswith("2026-06-01T12:00")
