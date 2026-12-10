@@ -423,15 +423,15 @@ async def test_supergroup_migration_refuses_destination_conflict(make_app):
     assert app.home.read(f"memory/chats/{new_id}.md") == "- existing note\n"
     assert any("destination chat already exists" in e["text"] for e in await events(app))
 
-    # Case 2: destination already exists as pending_approval -> also refused without merging.
+    # Case 2: a destination still pending approval is only what arrived before the upgrade ran: it merges (CC5).
     old2, new2 = -778, -10778
     await app.store.set_chat_auth_status(old2, "approved", title="Old Pending Test")
     await app.store.set_chat_auth_status(new2, "pending_approval", title="Pending Dest")
     outcome2 = await app.dispatch.migrate_chat(old2, new2, title="Old Pending Test")
-    assert outcome2 == "conflict"
-    assert await app.store.resolve_chat_id(old2) == str(old2)
-    assert (await app.store.get_chat_auth_status(new2))["authorization_status"] == "pending_approval"
-    assert (await app.store.get_chat_auth_status(old2))["authorization_status"] == "approved"
+    assert outcome2 == "migrated"
+    assert await app.store.resolve_chat_id(old2) == str(new2)
+    assert (await app.store.get_chat_auth_status(new2))["authorization_status"] == "approved"
+    assert (await app.store.get_chat_auth_status(old2))["authorization_status"] == "left"
 
 
 async def test_inflight_memory_pass_on_old_id_does_not_write_cursor_to_new_id(make_app):

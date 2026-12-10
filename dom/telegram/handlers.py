@@ -15,7 +15,15 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from aiogram import Router
-from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
+from aiogram.exceptions import (
+    TelegramBadRequest,
+    TelegramForbiddenError,
+    TelegramMigrateToChat,
+    TelegramNetworkError,
+    TelegramNotFound,
+    TelegramRetryAfter,
+    TelegramServerError,
+)
 from aiogram.types import (
     CallbackQuery, ChatMemberUpdated, InlineKeyboardButton, InlineKeyboardMarkup, Message, ReplyParameters,
 )
@@ -1711,10 +1719,41 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
         await _clear_buttons(app, query)
 
 
+UPGRADE_CHECK_TRIES = 3
+
+
+async def _upgraded_to(app: App, chat_id: int) -> int | None:
+    """The supergroup a basic group became, as Telegram answers for the old id; None if it did not, or if Telegram
+    could not say after a few tries (the store then keeps the group's status for an upgrade that follows)."""
+    for attempt in range(UPGRADE_CHECK_TRIES):
+        try:
+            await app.bot.get_chat(chat_id, request_timeout=5)
+            return None
+        except TelegramMigrateToChat as exc:
+            return exc.migrate_to_chat_id
+        except (TelegramForbiddenError, TelegramBadRequest, TelegramNotFound):
+            return None  # removed: Telegram answered for the old id itself
+        except TelegramRetryAfter as exc:
+            wait = min(exc.retry_after, 5)
+        except (TelegramNetworkError, TelegramServerError, TimeoutError) as exc:
+            log.info("chat %s: could not ask Telegram about an upgrade (%s)", chat_id, type(exc).__name__)
+            wait = 1 + attempt
+        except Exception:
+            log.exception("chat %s: could not ask Telegram about an upgrade", chat_id)
+            return None
+        if attempt + 1 < UPGRADE_CHECK_TRIES:
+            await app.sleep(wait)
+    return None
+
+
 async def _note_removed(app: App, update: ChatMemberUpdated, owner_id: int) -> None:
     """Dom is no longer in a group it knew: stop listening to it and tell the owner once."""
     chat = next((c for c in await app.store.list_chats() if c["chat_id"] == str(update.chat.id)), None)
     if chat is None or chat["authorization_status"] not in owner.LEAVABLE:  # unknown, already left, or blocked
+        return
+    if update.chat.type == "group" and (new_chat_id := await _upgraded_to(app, update.chat.id)) is not None:
+        # The old group's "left" can arrive before the upgrade's own service message: carry the group over instead.
+        await app.dispatch.migrate_chat(update.chat.id, new_chat_id, title=update.chat.title or "")
         return
     await app.store.set_chat_auth_status(chat["chat_id"], "left")
     title = update.chat.title or chat["title"] or chat["chat_id"]
