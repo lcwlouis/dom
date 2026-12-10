@@ -8,7 +8,8 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from collections.abc import Sequence
+from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Awaitable, Callable
 from zoneinfo import ZoneInfo
 
@@ -85,7 +86,7 @@ class TurnCtx:
     scheduled_job: bool = False  # a tool-free scheduled job: its text reports screened sources (turn_ledger.job_claim)
     unwatched_videos: tuple[str, ...] = ()  # video links this turn is about that Dom hasn't watched in this chat
     taint: Taint = field(default_factory=Taint)
-    past_day_reminders: set[str] = field(default_factory=set)  # reminder texts refused for a day gone: ask, not guess
+    past_days_refused: set[date] = field(default_factory=set)  # days gone a reminder was refused for: ask, never guess
 
     @property
     def tainted(self) -> bool:
@@ -324,13 +325,16 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
     text, repeat = args.get("text"), args.get("repeat", "")
     if isinstance(text, str) and await ctx.reminders.holds(text):
         return _instruction_refused(ctx)
-    if text.strip().casefold() in ctx.past_day_reminders:  # a day of Dom's choosing for a day that has gone (live R2-8)
+    # After a time on a day gone, a reminder for any day the owner didn't name is one Dom picked, whatever its wording.
+    if ctx.past_days_refused and not owner_named_day(
+        ctx.owner_texts or (), ctx.reminders.local_day(args.get("when")), ctx.reminders.today(),
+    ):
         return PAST_DAY_REMINDER
     try:
         reminder_id, due = await ctx.reminders.schedule(args.get("when"), text, args.get("importance", "normal"), repeat)
     except PastReminderTime as past:
         if past.earlier_day:
-            ctx.past_day_reminders.add(text.strip().casefold())
+            ctx.past_days_refused.add(ctx.reminders.local_day(args.get("when")))
             return PAST_DAY_REMINDER
         return (
             "error: when must be in the future. This reminder was not saved. If the owner gave a clock time "
@@ -347,6 +351,26 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
         await ctx.app.goals.link_reminder(goal_id, reminder_id, source="dom")
         result["goal_id"] = await ctx.app.store.public_id("g", goal_id)
     return json.dumps(result)
+
+
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+
+
+def owner_named_day(texts: Sequence[str], day: date | None, today: date) -> bool:
+    """Whether the owner's own words name `day`: as today or tomorrow, by its weekday within the coming week (never
+    "last friday"), or by its date. Only such a day stands once a reminder was refused for a day that has gone."""
+    if day is None:
+        return False
+    names = [day.isoformat(), rf"{day.day}(?:st|nd|rd|th)?\s+(?:of\s+)?{_MONTHS[day.month - 1]}\w*",
+             rf"{_MONTHS[day.month - 1]}\w*\s+{day.day}(?:st|nd|rd|th)?\b"]
+    if day == today:
+        names.append(r"today|tonight|this\s+(?:morning|afternoon|evening)")
+    elif day == today + timedelta(days=1):
+        names.append(r"tomorrow|tmrw?|tmr")
+    if 0 < (day - today).days <= 7:
+        names.append(rf"(?<!last\s){day:%A}|(?<!last\s){day:%a}\b")
+    pattern = re.compile(rf"\b(?:{'|'.join(names)})", re.IGNORECASE)
+    return any(pattern.search(text.replace("’", "'")) for text in texts)
 
 
 PAST_DAY_REMINDER = (
@@ -653,12 +677,14 @@ async def _goals(args: dict, ctx: TurnCtx) -> str:
 
 
 def _linked_reminders(goal: dict, tz: str) -> list[dict]:
-    """A goal's active linked reminders as the update result gives them: when each fires, and whether moving the
-    target date moved it (`Goals.update`)."""
+    """A goal's active linked reminders as the update result gives them: when each fires, whether moving the target
+    date moved it, and why not when it couldn't (`Goals.update`)."""
     moved = set(goal.get("moved_reminders", ()))
+    unmoved = {item["id"]: item["reason"] for item in goal.get("unmoved_reminders", ())}
     return [
         {"id": r["public_id"], "text": r["text"], "moved_with_goal": r["public_id"] in moved,
-         "day": day_label(datetime.fromisoformat(r["due_at"]).astimezone(ZoneInfo(tz)), clock=True)}
+         "day": day_label(datetime.fromisoformat(r["due_at"]).astimezone(ZoneInfo(tz)), clock=True),
+         **({"not_moved_because": unmoved[r["public_id"]]} if r["public_id"] in unmoved else {})}
         for r in goal.get("reminders", ()) if r["status"] == "active"
     ]
 
@@ -686,7 +712,8 @@ GOALS_TOOL = Tool(
         "Categories: health, relationships, money, career, interests, productivity, other. "
         "Check-in rhythms: daily, every_few_days, weekly, biweekly, monthly (or empty for no automatic check-ins). "
         "Moving a goal's target_date moves its linked one-off reminders by the same number of days; the result lists "
-        "each linked reminder's time, so tell the owner where they now stand and don't move them again."
+        "each linked reminder's time, so tell the owner where they now stand and don't move them again. One that "
+        "could not move says why (not_moved_because): tell the owner and ask what they want."
     ),
     schema={
         "type": "object",

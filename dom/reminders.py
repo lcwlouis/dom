@@ -13,10 +13,11 @@ import json
 import logging
 import re
 import sqlite3
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
     from dom.telegram.handlers import App
 
 log = logging.getLogger(__name__)
+T = TypeVar("T")
 MODEL_TIMEOUT = 20
 MAX_ACTIVE = 50
 IMPORTANCE = ("critical", "normal", "casual")
@@ -336,6 +338,28 @@ class Reminders:
 
     def is_delivering(self, reminder_id: int) -> bool:
         return reminder_id in self._in_flight
+
+    def today(self) -> date:
+        """Today's date in the owner's time zone."""
+        return self._now().astimezone(self._tz).date()
+
+    def local_day(self, when: object) -> date | None:
+        """The owner's local date a `when` falls on, or None when it doesn't parse."""
+        try:
+            return _parse_when(when, self._tz).astimezone(self._tz).date()
+        except ValueError:
+            return None
+
+    async def retime(self, write: Callable[[], Awaitable[T]], moved: Callable[[T], Iterable[int]]) -> T:
+        """Run `write`, a store transaction that moves reminders, under the delivery lock, so the scheduler can't claim
+        one of them between its read and its write; then drop the moved reminders' delivery and retry state, as `update`
+        does."""
+        async with self._delivery_lock:
+            result = await write()
+            for reminder_id in moved(result):
+                self._deliveries.pop(reminder_id, None)
+                await self._clear_retry_state(reminder_id)
+        return result
 
     def _now(self) -> datetime:
         return self.app.dispatch.now().astimezone(timezone.utc)

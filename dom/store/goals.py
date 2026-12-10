@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -109,7 +110,12 @@ class GoalsMixin:
         check_in_rhythm: str,
         at: str,
         source: str = "owner",
+        retime: Callable[[str | None, dict[str, Any]], tuple[str | None, str]] | None = None,
     ) -> dict[str, Any] | None:
+        """Update a goal. With `retime`, its linked active one-off reminders move in the same transaction: for each,
+        `retime(the goal's target date as read here, the reminder row)` gives the new due_at, or None and why it
+        stays (an empty reason: it has nothing to move for). The goal comes back with `reminder_moves`, one
+        {id, public_id, text, moved, reason} per reminder that moved or could not."""
         def update() -> dict[str, Any] | None:
             with self._tx() as conn:
                 old = conn.execute("SELECT * FROM goals WHERE id = ?", (goal_id,)).fetchone()
@@ -125,10 +131,40 @@ class GoalsMixin:
                     "VALUES (?, 'edited', ?, ?, ?)",
                     (goal_id, text[:300], source, at),
                 )
+                moves = self._retime_goal_reminders(conn, goal_id, old["target_date"], retime) if retime else []
                 row = conn.execute("SELECT * FROM goals WHERE id = ?", (goal_id,)).fetchone()
-                return self._hydrate_goal(conn, row)
+                return {**self._hydrate_goal(conn, row), "reminder_moves": moves}
 
         return await self._run(update)
+
+    def _retime_goal_reminders(
+        self, conn: sqlite3.Connection, goal_id: int, old_target: str | None,
+        retime: Callable[[str | None, dict[str, Any]], tuple[str | None, str]],
+    ) -> list[dict[str, Any]]:
+        moves = []
+        for linked in conn.execute(
+            "SELECT r.* FROM goal_reminders gr JOIN reminders r ON r.id = gr.reminder_id "
+            "WHERE gr.goal_id = ? AND r.chat_id = ? AND r.status = 'active' AND r.repeat = '' ORDER BY r.due_at, r.id",
+            (goal_id, str(self.owner_id) if self.owner_id is not None else ""),
+        ).fetchall():
+            reminder = dict(linked)
+            due_at, reason = retime(old_target, reminder)
+            if due_at is not None and conn.execute(
+                "SELECT 1 FROM reminders WHERE chat_id = ? AND id != ? AND status = 'active' AND due_at = ? AND text = ? "
+                "AND repeat = ''", (reminder["chat_id"], reminder["id"], due_at, reminder["text"]),
+            ).fetchone():
+                due_at, reason = None, "another reminder with the same text is already set for that time"
+            if due_at is not None:
+                # a new time is the owner's own wall time, as `update_reminder` keeps it
+                conn.execute(
+                    "UPDATE reminders SET due_at = ?, undeliverable = 0, wall_time = NULL WHERE id = ? AND status = 'active'",
+                    (due_at, reminder["id"]),
+                )
+            elif not reason:
+                continue
+            moves.append({"id": reminder["id"], "public_id": reminder["public_id"], "text": reminder["text"],
+                          "moved": due_at is not None, "reason": reason})
+        return moves
 
     async def set_goal_status(
         self,

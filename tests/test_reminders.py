@@ -105,10 +105,33 @@ async def test_a_reminder_for_a_day_that_has_gone_is_asked_about_never_moved_to_
                   owner_texts=("remind me yesterday at 5pm to buy milk",))
     first = await REMIND_TOOL.handler({"when": "2025-12-31T17:00", "text": "Buy milk"}, ctx)
     assert first == PAST_DAY_REMINDER and "ask the owner when" in first
-    guessed = await REMIND_TOOL.handler({"when": "2026-01-02T17:00", "text": "buy milk "}, ctx)
-    assert guessed == PAST_DAY_REMINDER  # the same reminder on a day of Dom's choosing, in the same turn
+    for text in ("buy milk ", "Get milk", "Milk!"):  # the same reminder on a day Dom chose, however it is worded
+        assert await REMIND_TOOL.handler({"when": "2026-01-02T17:00", "text": text}, ctx) == PAST_DAY_REMINDER
     assert await app.dispatch.reminders.active() == []
-    # An hour gone today is still a clock time without a date: its next occurrence is fine.
+
+
+async def test_after_a_past_day_refusal_only_a_day_the_owner_named_is_saved(make_app):
+    from dom.tools import PAST_DAY_REMINDER, REMIND_TOOL, TurnCtx
+
+    app = make_app()
+    app.config = app.config.model_copy(update={"timezone": "Asia/Singapore"})
+    app.dispatch.now.at = datetime(2026, 1, 1, 14, 21, tzinfo=timezone.utc)  # Thu 1 Jan, 22:21 in Singapore
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, reminders=app.dispatch.reminders, app=app,
+                  owner_texts=("remind me yesterday at 5pm to buy milk, and on saturday at 9 to call mum",))
+    assert await REMIND_TOOL.handler({"when": "2025-12-31T17:00", "text": "Buy milk"}, ctx) == PAST_DAY_REMINDER
+    assert await REMIND_TOOL.handler({"when": "2026-01-02T17:00", "text": "Buy milk"}, ctx) == PAST_DAY_REMINDER
+    saved = json.loads(await REMIND_TOOL.handler({"when": "2026-01-03T09:00", "text": "Call mum"}, ctx))
+    assert saved["day"] == "Sat 3 Jan 2026, 09:00"
+
+
+async def test_an_hour_gone_today_still_moves_to_its_next_occurrence(make_app):
+    from dom.tools import REMIND_TOOL, TurnCtx
+
+    app = make_app()
+    app.config = app.config.model_copy(update={"timezone": "Asia/Singapore"})
+    app.dispatch.now.at = datetime(2026, 1, 1, 14, 21, tzinfo=timezone.utc)
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, reminders=app.dispatch.reminders, app=app,
+                  owner_texts=("remind me to stretch at 9pm",))
     today = await REMIND_TOOL.handler({"when": "2026-01-01T21:00", "text": "Stretch"}, ctx)
     assert "retry with its next occurrence" in today
     assert json.loads(await REMIND_TOOL.handler({"when": "2026-01-02T21:00", "text": "Stretch"}, ctx))["text"] == "Stretch"
