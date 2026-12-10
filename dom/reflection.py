@@ -137,6 +137,26 @@ def mood(home: Home, today: date) -> str | None:
     return None
 
 
+def shown(entry: str) -> dict[str, str]:
+    """A stored journal entry as the dashboard shows it: its date, its mood and its own words. The topics and slider
+    nudges are bookkeeping and are left out, and so is the `entry: ` marker that keeps the text from reading as a heading.
+    An older entry with no marker shows its plain lines."""
+    lines = entry.splitlines()
+    day = lines[0].removeprefix("## ").strip() if lines and lines[0].startswith("## ") else ""
+    found = {"date": day, "mood": "", "entry": ""}
+    plain = []
+    for line in lines[1:]:
+        key, _, value = line.partition(": ")
+        if key == "mood":
+            found["mood"] = _feeling(value)
+        elif key == "entry":
+            found["entry"] = value.strip()
+        elif key not in ("topics", "nudges") and line.strip():
+            plain.append(line.strip())
+    found["entry"] = found["entry"] or "\n".join(plain)
+    return found
+
+
 def _sliders(values: dict, limit: float) -> dict[str, float]:
     return {
         name: round(min(limit, max(-limit, number)), 12)

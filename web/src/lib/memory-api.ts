@@ -55,7 +55,7 @@ export type Inbox = { items: InboxItem[]; pages: { id: number; label: string }[]
 export type DomLife = {
   reflections: { id: number; text: string; page_label: string | null; journal_date: string }[];
   interests: string[]; // "## " section headings, then that section's "- " lines
-  journal: string[];
+  journal: { date: string; mood: string; entry: string }[]; // newest first, one item per entry
 };
 
 export const memory = {
