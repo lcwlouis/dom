@@ -588,3 +588,17 @@ def test_a_name_the_tables_learn_later_applies_on_the_next_start(home, store):
     with store._tx() as tx:
         assert migrate.relabel_pages(tx) == 1
     assert _labels_by_key(store)["82"] == "Cap"
+
+
+def test_placeholder_page_labels_use_stable_internal_page_numbers(home, store):
+    from dom.memory import dashboard
+
+    with store._tx() as tx:
+        first = db.ensure_entity(tx, "person", "91", "Person 91", str(OWNER))
+        second = db.ensure_entity(tx, "person", "92", "handle_private", str(OWNER))
+    with store._tx() as tx:
+        pages = {p["id"]: p["label"] for p in dashboard.overview(tx, OWNER, 1000)["pages"]}
+        assert pages[first] == f"Unnamed person {first}"
+        assert pages[second] == f"Unnamed person {second}"
+        assert dashboard.page(tx, OWNER, first)["page"]["label"] == pages[first]
+        assert dashboard.search(tx, ["unnamed", "person", str(second)])[0]["title"] == pages[second]

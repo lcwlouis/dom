@@ -1376,3 +1376,19 @@ def test_plugins_are_listed_on_a_mac_too_where_they_run_in_docker(tmp_path, monk
     monkeypatch.setattr(doctor, "choose_runner", lambda *args: runner)
     ctx = replace(ctx_for(tmp_path), platform=platform)
     assert module_status(REGISTRY["plugins"], ctx, []) == "done"
+
+
+def test_setup_checklist_labels_models_and_explains_network_plugins(fresh):
+    from dom.onboarding import status
+
+    ctx = ctx_for(fresh, surface="web")
+    models = status.row(REGISTRY["models"], ctx, [])
+    assert f"Chat model: {ctx.config.models['chat'].model}" in models["detail"]
+    assert f"Jev: {ctx.config.models['triage'].model}" in models["detail"]
+    assert "\nJev:" in models["detail"]
+    problem = doctor.Check("warn", "network plugins", "plugin.sandbox", "plugins", "Off: technical reason")
+    plugins = status.row(REGISTRY["plugins"], ctx, [problem])
+    assert "Plugins that need internet are off" in plugins["detail"]
+    assert "technical reason" not in plugins["detail"]
+    desktop = doctor.Check("warn", "self-directed work", "self-work", "desktop", "Run sudo dom desktop-setup <home> --yes")
+    assert status.row(REGISTRY["desktop"], ctx, [desktop])["command"] == ""

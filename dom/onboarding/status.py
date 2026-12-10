@@ -48,7 +48,11 @@ def _detail(module: Module, ctx: Context, checks: list[doctor.Check]) -> str:
         (check for check in mine if check.status == "warn"), None,
     )
     if worst is not None:
+        if module.id == "plugins" and worst.name == "network plugins":
+            return "Plugins that need internet are off because their network is not ready. Offline plugins still work. Check the desktop setup on the machine Dom runs on."
         return worst.detail
+    if module.id == "models":
+        return "\n".join(f"{label}: {ctx.config.models[role].model}" for label, role in (("Chat model", "chat"), ("Jev", "triage")) if role in ctx.config.models)
     lines = [step.current(ctx).detail for step in module.steps if step.current(ctx).detail]
     return " ".join(lines) or next((check.detail for check in mine), "")
 
@@ -56,12 +60,13 @@ def _detail(module: Module, ctx: Context, checks: list[doctor.Check]) -> str:
 def row(module: Module, ctx: Context, checks: list[doctor.Check]) -> dict:
     status = module_status(module, ctx, checks)
     browser = any(ctx.surface in step.surfaces for step in module.steps)
+    detail = safe_text(_detail(module, ctx, checks), ctx.config)
     return {
         "id": module.id, "title": module.title, "tier": module.tier, "status": status,
-        "detail": safe_text(_detail(module, ctx, checks), ctx.config),
+        "detail": detail,
         # Where a step can't run in the browser (the bot token), the row says what to run on the host instead.
         "set_up": f"/app/setup/{module.id}" if browser else "",
-        "command": "" if browser else module.command,
+        "command": "" if browser or (module.id == "desktop" and "dom desktop-setup" in detail) else module.command,
         "card_href": module.card_href,
         "docs": f"{DOCS}#{module.doc_anchor}" if module.doc_anchor and status == "attention" else "",
         "can_test": bool(module.check_ids),
