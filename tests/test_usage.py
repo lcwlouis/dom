@@ -376,7 +376,7 @@ async def test_a_cloud_provider_with_no_cost_is_reported_to_the_owner_once(make_
 
     app = make_app()
     tokens = {"prompt_tokens": 500, "completion_tokens": 10}
-    for host in ("api.example.org", "api.example.org", "192.168.1.5:8000"):  # a home-lab host is free
+    for host in ("api.example.org", "api.example.org", "127.0.0.1:8000"):  # a home-lab host is free
         await app.dispatch.usage.record_response(completion(FINAL, tokens), "chat", "m", host)
     await app.dispatch.usage.record_response(completion(FINAL, {**tokens, "cost": 0.01}), "chat", "m", "priced.example.org")
     await app.dispatch.usage.record_response(completion(FINAL, {}), "chat", "m", "quiet.example.org")  # no tokens either

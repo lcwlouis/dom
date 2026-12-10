@@ -63,8 +63,8 @@ def test_convert_caption_and_reply():
     ({"location": Location(latitude=1.29, longitude=103.85)}, "[location: 1.29000, 103.85000]"),
     ({"venue": Venue(location=Location(latitude=1.29, longitude=103.85), title="Corner Cafe", address="1 Main St")},
      "[venue: Corner Cafe, 1 Main St (1.29000, 103.85000)]"),
-    ({"contact": Contact(phone_number="+10000000000", first_name="Alex", last_name="Tan")},
-     "[contact: Alex Tan, +10000000000]"),
+    ({"contact": Contact(phone_number="+1 555 0100", first_name="Alex", last_name="Tan")},
+     "[contact: Alex Tan, +1 555 0100]"),
     ({"poll": Poll.model_construct(  # only the fields Dom reads; the full schema changes with each Bot API
         question="Lunch where?", type="regular",
         options=[PollOption.model_construct(text="Cafe"), PollOption.model_construct(text="Noodles")],
