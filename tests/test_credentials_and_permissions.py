@@ -36,7 +36,7 @@ from dom.secrets import (
 )
 from dom.telegram.handlers import handle_callback
 from dom.tools import REQUEST_SECRET_TOOL, TurnCtx, enabled_tools
-from dom.web.api_system import restart_refusal
+from dom.lifecycle import restart_refusal
 from dom.web.app import create_app
 from dom.web.auth import Auth
 from test_desktop_worker import Sandbox, adopt, call, task_row, wait_status, wait_task, worker_for

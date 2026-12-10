@@ -28,7 +28,7 @@ from aiogram.types import (
     Message,
 )
 
-from dom import memory_export, memory_import, proposals, reflection, release, secret_guard, skills, traits
+from dom import lifecycle, memory_export, memory_import, proposals, reflection, release, secret_guard, skills, traits
 from dom import window as chat_window
 from dom.memory.service import export_extra
 from dom.reminders import needs_review
@@ -1309,25 +1309,39 @@ async def offer_update(app: App) -> None:
 
 
 async def decide_update(app: App, decision: str, nonce: str) -> str:
-    """Use the offer at most once: deploy it on "go", drop it on "no". Returns the button toast."""
+    """Use the offer at most once: deploy it on "go", drop it on "no". Returns the button toast.
+
+    The deploy stops Dom once its release is staged, so "go" is refused, with the offer kept for a retry, wherever the
+    dashboard's Restart is (lifecycle.restart_refusal). Admission stays closed from that check until the launched deploy's
+    pending state closes it instead (`App.stopping`), so no desktop task or card can start in between."""
     async with app.locks[UPDATE_OFFER_KEY]:
         raw = await app.store.kv_get(UPDATE_OFFER_KEY)
         offer = json.loads(raw) if raw else None
         if not offer or not hmac.compare_digest(offer["nonce"], nonce):
             return "already handled"
-        if decision == "go" and t3_update.in_progress(app.home.root):  # the offer stays, for a retry
+        if decision != "go":
+            await app.store.kv_set(UPDATE_OFFER_KEY, "")
+            return "Not now"
+        if t3_update.in_progress(app.home.root):  # the offer stays, for a retry
             await _send(app, "The T3 Code bridge is being updated. Tap Update again in a few minutes.")
             return "Not started"
-        await app.store.kv_set(UPDATE_OFFER_KEY, "")
-    if decision != "go":
-        return "Not now"
-    chosen = release.Release(offer["tag"], offer["commit"], "")
-    try:
-        layout = release.Layout.installed()
-        await asyncio.to_thread(release.launch, layout, app.home.root, chosen)
-    except release.DeployError as error:
-        await _send(app, str(error))
-        return "Not started"
+        async with app.restart_gate:
+            if app.restart_requested:
+                await _send(app, "Dom is already restarting. Tap Update again once he is back.")
+                return "Not started"
+            if (reason := await lifecycle.close_for_stop(app)) is not None:
+                await _send(app, f"Not started: {reason}")
+                return "Not started"
+            try:
+                await app.store.kv_set(UPDATE_OFFER_KEY, "")
+                chosen = release.Release(offer["tag"], offer["commit"], "")
+                layout = release.Layout.installed()
+                await asyncio.to_thread(release.launch, layout, app.home.root, chosen)
+            except release.DeployError as error:
+                await _send(app, str(error))
+                return "Not started"
+            finally:
+                app.restart_requested = False  # the deploy's pending state keeps admission closed from here
     await record_event(app, f"Started the update to {chosen.tag}")
     await send_notice(app, app.owner_id, f"Updating to {chosen.tag}", ["I restart on the way and report back here."])
     watch_update(app)

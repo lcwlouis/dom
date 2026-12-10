@@ -36,7 +36,7 @@ from dom.deletion import STALE_MESSAGE, hash_matches, stamp_matches, stamp_token
 from dom.public_id import OUT_OF_DATE
 from dom.dispatch import Dispatcher
 from dom.tracer import TraceWriter
-from dom import secret_guard, workspace
+from dom import release, secret_guard, workspace
 from dom.desktop import files as desktop_files
 from dom.desktop.fleet import DesktopFleet
 from dom.desktop.permissions import DesktopPermissions
@@ -106,7 +106,7 @@ class App:
 
     jev: JevClient | None = None
     # The dashboard's Restart: `dom run` exits with RESTART_EXIT once polling stops, so the service manager starts it again.
-    # Once set, no new desktop task, model switch card or T3 send card starts (each admission checks it).
+    # Once set, no new desktop task, model switch card or T3 send card starts (each admission checks `stopping`).
     restart_requested: bool = False
     restart_gate: asyncio.Lock = field(default_factory=asyncio.Lock)  # one restart decision at a time
     shutdown_announced: bool = False  # dom.lifecycle: one shutdown notice per process
@@ -237,6 +237,12 @@ class App:
         ):
             _collect_api_keys(holder, keys)
         return frozenset(keys)
+
+    @property
+    def stopping(self) -> bool:
+        """Dom is about to stop, so nothing that lives only in memory may start: the dashboard's Restart was asked
+        for, or a deploy is under way (it stops him once its release is staged)."""
+        return self.restart_requested or release.in_progress(self.home.root)
 
     @property
     def owner_id(self) -> int | None:

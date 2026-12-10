@@ -11,6 +11,13 @@ Releases come from `[update] repo_url` (the public repository by default). Only
 tags that are exactly `vX.Y.Z` are offered or deployed, never branches, other
 refs or pre-release tags.
 
+`/update` refuses to start, and keeps the offer for another tap, in the same
+cases as the dashboard's **Restart**: while a desktop task runs or waits at a
+log-in, approval or "Keep going?" card, or a model switch or T3 Code send card
+waits for you. They live in memory and would be lost when the update stops Dom.
+From the tap until the update is over, no new desktop task or card starts. A
+second `/update` while one is running says so and changes nothing.
+
 ```sh
 root=~/dom
 cd "$root/app"
