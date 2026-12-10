@@ -285,7 +285,9 @@ def judge(answers: dict | None, lessons: bool) -> Verdict:
     if not (fits == "yes" and fits_conf >= CALIBRATED):
         if torn((answers or {}).get("fits")):
             return Verdict(False, f"unsure whether now or later (Jev: {fits} {fits_conf:.2f})", reask=True, care=care)
-        return Verdict(False, f"would not fit (Jev: {fits} {fits_conf:.2f})", care=care)
+        if fits == "no":
+            return Verdict(False, f"would not fit (Jev: no {fits_conf:.2f})", care=care)
+        return Verdict(False, f"not sure enough that it fits (Jev: {fits} {fits_conf:.2f}, needs {CALIBRATED})", care=care)
     if lessons:
         rule, rule_conf = _pick(answers, "rule")
         if not (rule == "no" and (rule_conf or 0) >= CONFIDENT):

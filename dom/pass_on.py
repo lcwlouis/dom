@@ -108,6 +108,33 @@ SEND_NOTE = (
     "approves it before it goes. If it no longer fits, answer no_response."
 )
 NO_NEED = "Dom chose not to pass it on after all"
+NEWS_FENCE = re.compile(r"</?news>", re.IGNORECASE)
+ECHO_WHY = "the draft repeats what Dom was told, not just the news"
+_MARKUP = re.compile(r"</?[a-z_]+\b[^>]*>", re.IGNORECASE)  # a prompt's tags: <said by=...>, <since>
+_WORD = re.compile(r"[a-z0-9_']+")
+_ECHO_RUN = 4  # this many words in a row from SEND_NOTE's own wording is an echo, not a coincidence
+
+
+def _note_runs() -> frozenset[tuple[str, ...]]:
+    """Every run of _ECHO_RUN words in SEND_NOTE's fixed wording, outside its placeholders (the gist, the chat, the
+    speaker), which a draft may well repeat."""
+    runs = set()
+    for literal in re.split(r"\{[a-z]+\}", SEND_NOTE):
+        words = _WORD.findall(literal.lower())
+        runs.update(tuple(words[i:i + _ECHO_RUN]) for i in range(len(words) - _ECHO_RUN + 1))
+    return frozenset(runs)
+
+
+_NOTE_RUNS = _note_runs()
+
+
+def echoes_instructions(text: str) -> bool:
+    """Whether a draft repeats its instructions, not just the news: prompt markup left in it, `no_response` written
+    out, or a run of SEND_NOTE's own words. Fails closed: such a draft is dropped, never trimmed."""
+    if _MARKUP.search(text) or "no_response" in text.lower():
+        return True
+    words = _WORD.findall(text.lower())
+    return any(tuple(words[i:i + _ECHO_RUN]) in _NOTE_RUNS for i in range(len(words) - _ECHO_RUN + 1))
 ON_A_CARD = "on a card for you"
 
 WORTH = {
@@ -589,10 +616,17 @@ class PassOn:
                 return None
             if actions.no_response or not actions.bubbles or scope == "group" and actions.private:
                 return NO_NEED
-            if await dispatch._hold_for_leak_check(target, scope, actions, title, hold_if_unavailable=True):
+            # The text the card will carry, settled before any screen reads it: the model sometimes copies SEND_NOTE's
+            # <news> fence into its words, which is taken out; a draft repeating anything else it was told is dropped,
+            # never trimmed. Every check below then reads exactly what the card shows.
+            text = NEWS_FENCE.sub("", "\n\n".join(bubble.text for bubble in actions.bubbles)).strip()
+            if not text:
+                return NO_NEED
+            if echoes_instructions(text):
+                return ECHO_WHY
+            if await dispatch._hold_text_for_leak_check(target, text, title, hold_if_unavailable=True):
                 turn_log.outcome("Held back: possible leak, or no leak check")
                 return "held back: possible leak, or the leak check could not run"
-            text = "\n\n".join(bubble.text for bubble in actions.bubbles)
             if names(text, item["source_title"]):
                 return "the draft names the group it was heard in"
             if (gone := await self.refusal(item, target)) is not None:  # anything said or saved while he wrote it

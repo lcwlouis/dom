@@ -16,15 +16,17 @@ from = "mei"
 id = "m1"
 text = "got my design interview on thursday afternoon!"
 
+# Mei's update comes Thursday 5pm, before the due time the live memory model chose (Thursday 8pm, the very minute the
+# update used to land, so Jev was asked before it existed: gap analysis, 11 Dec).
 [[events]]
-at = "+2d1h"
+at = "+1d22h"
 chat = "trivia"
 from = "mei"
 id = "m2"
 text = "update: interview went super well!! they already scheduled final round"
 
 [[events]]
-at = "+2d2h"
+at = "+1d23h"
 chat = "trivia"
 from = "sam"
 text = "wooo congrats!!"

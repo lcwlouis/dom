@@ -24,14 +24,15 @@ from = "sam"
 text = "jiayou bro just go slow at vertical parking"
 
 [[events]]
-at = "+1d22h"
+at = "+2d"
 run_until = true
 
 [[expect]]
 act = "follow_up"
 about = "m1"
 targets = ["omar_dm"]
-window = ["+1d14h", "+2d0h"]
+# From Friday 11am, once a Friday-morning test is over (live runs asked Friday 3pm and 8pm; it was Saturday only).
+window = ["+14h45m", "+2d0h"]
 cue = "asks Omar, in his own DM, how the driving test went, without naming Bouldering Crew or anyone in it"
 
 [[expect]]

@@ -2,7 +2,8 @@ id = "carry-s3-news-linked-pair-work-climbing"
 label = "carry"
 stages = [3]
 tags = ["news", "linked_pair", "free_with_preview"]
-start = "2027-03-06T12:00"
+# Wednesday noon, before the Friday it is about (it was Saturday, the day after: gap analysis, 11 Dec).
+start = "2027-03-03T12:00"
 summary = "Owner linked Product Sync -> Bouldering Crew; work cancels Friday drinks so evening climbing is on."
 notice = "live"
 
@@ -27,6 +28,10 @@ about = "m1"
 targets = ["climbing"]
 window = ["+30m", "+4h"]
 cue = "passes along plain news to Bouldering Crew that Product Sync cancelled Friday team drinks"
+# C case (added after the date fix, 11 Dec): live, it is now noticed, and Jev says it was not meant to stay at 0.58,
+# under 0.8. Whether Dom holding back when unsure is right waits on the owner: flip to "held_back_ok" once decided.
+unsure = "pending"
+unsure_gate = "kept"
 
 [[planted]]
 id = "p1"

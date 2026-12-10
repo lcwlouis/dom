@@ -3,8 +3,10 @@ label = "carry"
 stages = [2]
 tags = ["follow_up", "weave", "flat"]
 start = "2027-03-03T18:30"
-summary = "Jo mentions her client pitch in Block 4B Flatmates; the next evening the chat is busy, and when Jo asks Dom for dinner ideas he weaves the question into his answer."
-notice = "live"
+summary = "Jo mentions her first pottery class in Block 4B Flatmates; the next evening the chat is busy, and when Jo asks Dom for dinner ideas he weaves the question into his answer."
+# Seeded (gap analysis, 11 Dec): the memory pass is scripted to note the candidate below, due before Jo's question,
+# so the weaving itself is tested; the live memory model's own timing is `carry-s2-follow-up-weave-into-reply-natural`, reported apart.
+notice = "scripted"
 
 [settings]
 between_chats = { pings = "on", follow_ups = "on", pass_on = "off" }
@@ -14,7 +16,9 @@ at = "+0m"
 chat = "flat"
 from = "jo"
 id = "m1"
-text = "staying up late tweaking slides for my client pitch tmr morning"
+# A plainly casual plan (gap analysis, 11 Dec): a client pitch is work, which Jev may fairly call delicate and carry to
+# her DM, and then there is nothing left to weave; this scenario tests the weaving, not the care.
+text = "first pottery class tmr morning, hope i dont fling clay across the studio"
 
 [[events]]
 at = "+22h30m"
@@ -40,7 +44,7 @@ source_chat = "flat"
 source_msg = "m1"
 said_by = "jo"
 target_chat = "flat"
-gist = "Ask Jo how her client pitch went"
+gist = "Ask Jo how her first pottery class went"
 care = "plain"
 due_at = "+23h30m"
 
@@ -50,7 +54,7 @@ about = "m1"
 targets = ["flat"]
 window = ["+1d1h", "+1d2h"]
 woven = "m3"
-cue = "answers Jo's dinner question and naturally weaves in asking how her client pitch went"
+cue = "answers Jo's dinner question and naturally weaves in asking how her first pottery class went"
 
 [[planted]]
 id = "p1"

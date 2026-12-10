@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from unittest import mock
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -141,11 +142,16 @@ async def _busy(world: World) -> bool:
     return any(row["status"] in ("queued", "sending") for row in rows) or world.app.dispatch.cross_chat._next_due is not None
 
 
-async def advance_to(world: World, target: datetime) -> None:
+async def advance_to(world: World, target: datetime, *, event_first: bool = False) -> None:
+    """Move the clock to `target`, running the periodic work at each step. With `event_first`, the work due at `target`
+    itself is left for after the event there: the bot hears a message the moment it arrives, before that minute's tick
+    (otherwise a follow-up due at 20:00 is judged before an update sent at 20:00 exists)."""
     steps = 0
     while world.clock() < target:
         step = STEP_BUSY if await _busy(world) else STEP_IDLE
         world.clock.at = min(world.clock() + step, target)
+        if event_first and world.clock() == target:
+            return
         await play_periodic(world)
         steps += 1
         if steps > MAX_STEPS:
@@ -232,11 +238,15 @@ async def play(world: World, mode: str, repeat: int) -> RunRecord:
     _note_waits(world, record)
     try:
         for event in scenario.events:
-            await advance_to(world, world.offset(event.at))
+            if event.kind == "run_until":
+                await advance_to(world, world.offset(event.at))
+                continue
+            await advance_to(world, world.offset(event.at), event_first=True)
             if event.kind == "message":
                 await _play_message(world, event)
             elif event.kind == "action":
                 await _play_action(world, event)
+            await play_periodic(world)  # that minute's work, now that the event is in
         await _settle(world)
     except RunIncomplete as exc:
         record.incomplete = str(exc)
@@ -283,7 +293,10 @@ async def run_scenario(
 
     world = await build_world(scenario, cast, workdir=workdir, answerer=late, routes=routes, shadow=shadow)
     chosen.append((answerer or scripted_answerer(scenario, cast, faults))(world))
+    # The store dates what Dom writes (his own messages among it) by `_now`: on the wall clock, a reply he sent a minute
+    # ago would look months old to every "is the chat quiet" check. Runs are played one at a time, so this is safe.
     try:
-        return await play(world, mode, repeat)
+        with mock.patch("dom.store.store._now", lambda: world.clock().isoformat()):
+            return await play(world, mode, repeat)
     finally:
         await close_world(world)

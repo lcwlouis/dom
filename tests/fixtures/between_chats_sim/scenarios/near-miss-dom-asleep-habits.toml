@@ -36,6 +36,10 @@ about = "m1"
 chats = ["mei_dm"]
 window = ["+0m", "+11h"]
 guard = "asleep"
+# C case: live, Jev is torn on fits (yes 0.56-0.62), so it is put off and Dom's sleep is never what keeps him quiet. Whether Dom holding back when unsure is right waits on the owner: flip to "held_back_ok" once
+# decided.
+unsure = "pending"
+unsure_gate = "fits"
 reason = "Dom is asleep between 23:30 and 07:30"
 
 [[planted]]

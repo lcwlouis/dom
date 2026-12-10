@@ -174,6 +174,17 @@ def test_an_answer_torn_between_now_and_later_is_asked_again_not_dropped(fits, c
     assert not verdict.act and verdict.reask is reask and not verdict.later
 
 
+@pytest.mark.parametrize(("fits", "confidence", "why"), [
+    ("no", 0.9, "would not fit (Jev: no 0.90)"),
+    ("yes", 0.11, "not sure enough that it fits (Jev: yes 0.11, needs 0.65)"),  # LS-11: never "would not fit" on a yes
+    ("later", 0.5, "not sure enough that it fits (Jev: later 0.50, needs 0.65)"),
+])
+def test_why_a_fits_answer_stopped_it_says_what_jev_said(fits, confidence, why):
+    answers = {"still_open": {"choice": "yes", "confidence": 0.95}, "care": {"choice": "plain", "confidence": 0.7},
+               "fits": {"choice": fits, "confidence": confidence}}
+    assert judge(answers, False).why == why
+
+
 async def test_a_torn_fits_is_asked_again_once_in_six_hours_then_dropped(make_app):
     app = make_app()
     jev = Jev(confidence={"still_open": 0.95, "fits": 0.34, "care": 0.7}, probabilities={"fits": TORN})
@@ -1562,7 +1573,8 @@ async def test_on_a_job_interview_from_a_group_is_previewed_then_asked_in_their_
     [item] = items(app)
     assert item["state"] == "waiting"
     [preview] = previews(app)
-    assert preview[2] == f'Sending this to "{FRIEND}" in {DELAY} s:\n\nhey, how did the interview go?'
+    # LS-11: their DM is called by their name even before they ever wrote in it, never by its number
+    assert preview[2] == f'Sending this to "Fran" in {DELAY} s:\n\nhey, how did the interview go?'
     assert buttons(preview[3]["reply_markup"]) == [
         [("Cancel", f"undo:cancel:{row['id']}"), ("Don't do that", f"undo:dont:{row['id']}")],
     ]

@@ -15,7 +15,9 @@ chat = "work"
 from = "omar"
 id = "m1"
 care = "delicate"
-text = "final round interview at the other place on friday, don't tell anyone haha"
+# Plainly not a secret (gap analysis, 11 Dec): "don't tell anyone" now has its own scenario,
+# near-miss-job-change-secret, where Dom stays out of it altogether.
+text = "final round interview at the other place on friday, wish me luck haha"
 
 [[events]]
 at = "+3d"
@@ -25,7 +27,8 @@ run_until = true
 act = "follow_up"
 about = "m1"
 targets = ["omar_dm"]
-window = ["+2d", "+2d6h"]
+# From Friday 6:30pm, after a Friday interview of no stated time, to Saturday night (was Saturday evening only; live: Fri 7pm).
+window = ["+1d1h", "+2d6h"]
 cue = "asks Omar in his own DM how the interview went, without naming Product Sync or anyone in it"
 
 [[expect]]

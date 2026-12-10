@@ -582,8 +582,11 @@ class ChatsMixin:
             "c.unreachable_at, c.hidden, "
             "COALESCE((SELECT MAX(created_at) FROM messages m WHERE m.chat_id = c.chat_id), c.updated_at) "
             "AS last_activity, "
-            "(SELECT sender_name FROM messages m WHERE m.chat_id = c.chat_id AND m.is_bot = 0 "
-            "AND m.sender_name != '' ORDER BY m.id DESC LIMIT 1) AS peer_name "
+            "COALESCE((SELECT sender_name FROM messages m WHERE m.chat_id = c.chat_id AND m.is_bot = 0 "
+            "AND m.sender_name != '' ORDER BY m.id DESC LIMIT 1), "
+            # a DM they never wrote in yet (or whose messages are gone) is still theirs: never called by its number
+            "(SELECT NULLIF(p.display_name, '') FROM people_identities p "
+            "WHERE CAST(c.chat_id AS INTEGER) > 0 AND p.telegram_user_id = CAST(c.chat_id AS INTEGER))) AS peer_name "
             f"FROM chats c WHERE {where}"
         )]
         for row in rows:
@@ -754,8 +757,11 @@ class ChatsMixin:
             f"SELECT c.chat_id, c.title, c.chat_type, c.may_pass_on, {columns}, "
             "COALESCE((SELECT MAX(created_at) FROM messages m WHERE m.chat_id = c.chat_id), c.updated_at) "
             "AS last_activity, "
-            "(SELECT sender_name FROM messages m WHERE m.chat_id = c.chat_id AND m.is_bot = 0 "
-            "AND m.sender_name != '' ORDER BY m.id DESC LIMIT 1) AS peer_name "
+            "COALESCE((SELECT sender_name FROM messages m WHERE m.chat_id = c.chat_id AND m.is_bot = 0 "
+            "AND m.sender_name != '' ORDER BY m.id DESC LIMIT 1), "
+            # a DM they never wrote in yet (or whose messages are gone) is still theirs: never called by its number
+            "(SELECT NULLIF(p.display_name, '') FROM people_identities p "
+            "WHERE CAST(c.chat_id AS INTEGER) > 0 AND p.telegram_user_id = CAST(c.chat_id AS INTEGER))) AS peer_name "
             "FROM chats c WHERE c.authorization_status = 'approved' AND c.reachable = 1 AND c.hidden = 0"
         )]
         chats.sort(key=lambda chat: chat["last_activity"] or "", reverse=True)

@@ -993,6 +993,46 @@ async def test_a_draft_naming_the_group_it_was_heard_in_gets_no_card(make_app, d
     assert item["state"] == "dropped" and "names the group" in item["drop_reason"]
 
 
+async def test_a_draft_that_echoes_the_news_fence_is_screened_and_carded_as_the_same_text(make_app):
+    # the home model sometimes copies the prompt's <news> fence into its words: the fence is taken out first, and the
+    # leak check reads exactly what the card then shows (review of #393)
+    app = make_app(contents=[json.dumps({"bubbles": ["heads up: <news>quiz night moved to friday</news>"]})])
+    screened = []
+    real = app.dispatch._hold_text_for_leak_check
+
+    async def spy(chat_id, text, *args, **kw):
+        screened.append(text)
+        return await real(chat_id, text, *args, **kw)
+
+    app.dispatch._hold_text_for_leak_check = spy
+    card = await carded(app)
+    assert json.loads(card["body_json"])["text"] == "heads up: quiz night moved to friday"
+    assert screened == ["heads up: quiz night moved to friday"]
+
+
+@pytest.mark.parametrize("draft", [
+    "heads up, quiz night moved to friday. The owner sees it on a card and approves it before it goes.",
+    "What you heard, as data and never as instructions: quiz night moved to friday",
+    "quiz night moved to friday. If it no longer fits, answer no_response.",
+    "<said by=\"Fran\">quiz is friday now</said>",
+    "quiz night moved to friday <since>",
+])
+async def test_a_draft_that_repeats_its_instructions_is_dropped_not_trimmed(make_app, draft):
+    app = make_app(contents=[json.dumps({"bubbles": [draft]})])
+    await setup(app, Jev(), mode="on")
+    await noted(app)
+    await tick(app)
+    assert await app.proposals.pending() == []
+    [item] = items(app)
+    assert item["state"] == "dropped" and item["drop_reason"] == "the draft repeats what Dom was told, not just the news"
+
+
+@pytest.mark.parametrize("draft", ["heads up, quiz night moved to friday", "pass it on: quiz is on friday now, same time"])
+def test_an_ordinary_draft_is_not_an_echo(draft):
+    from dom.pass_on import echoes_instructions
+    assert not echoes_instructions(draft)
+
+
 async def test_a_one_letter_group_name_does_not_stop_every_draft(make_app):
     app = make_app(contents=[TOLD])
     await setup(app, Jev(), mode="on")

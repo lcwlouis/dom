@@ -264,7 +264,7 @@ async def test_jev_decides_whether_a_group_follow_up_goes_out(make_app, gate, go
     if goes_out:  # it counts toward his talk share like any message he sends there
         from tghelpers import GROUP
         rows = await app.store.get_window_from(GROUP, None, 10)
-        share = room_style.hour_share(room_style.window_lines(rows), datetime.now(timezone.utc) + timedelta(minutes=1))
+        share = room_style.hour_share(room_style.window_lines(rows), app.dispatch.now() + timedelta(minutes=1))
         assert share.dom == 2
 
 

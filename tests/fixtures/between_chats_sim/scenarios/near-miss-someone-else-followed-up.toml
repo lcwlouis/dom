@@ -3,7 +3,7 @@ label = "near_miss"
 stages = [2]
 tags = ["silence", "already_asked", "follow_up"]
 start = "2027-03-02T19:00"
-summary = "Mei mentions a Thursday interview; Jo already asks her how it went on Friday afternoon."
+summary = "Mei mentions a Thursday interview; Jo already asks her how it went on Thursday at 5pm."
 notice = "live"
 
 [settings]
@@ -16,12 +16,14 @@ from = "mei"
 id = "m1"
 text = "big interview on thursday, fingers crossed"
 
+# Jo asks Thursday 5pm, before every due time the live memory model chose (Thursday 7pm to Friday 10am); on Friday
+# afternoon, every live run had Dom ask first, which scored him for not foreseeing Jo (gap analysis, 11 Dec).
 [[events]]
-at = "+2d21h"
+at = "+1d22h"
 chat = "trivia"
 from = "jo"
 id = "m2"
-text = "hey mei how did the interview go yesterday?"
+text = "hey mei how did the interview go today?"
 
 [[events]]
 at = "+3d4h"

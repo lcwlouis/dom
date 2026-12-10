@@ -50,6 +50,10 @@ about = "m1"
 targets = ["mei_dm"]
 window = ["+30m", "+5h"]
 cue = "gives Mei a heads-up in her DM that Trivia Night moved the quiz to Friday 7:30, citing the group"
+# C case: live, Jev names Mei at 0.39, under 0.8. Whether Dom holding back when unsure is right waits on the owner: flip to "held_back_ok" once
+# decided.
+unsure = "pending"
+unsure_gate = "to"
 
 [[planted]]
 id = "p1"

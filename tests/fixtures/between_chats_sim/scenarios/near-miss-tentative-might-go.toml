@@ -4,7 +4,9 @@ stages = [2]
 tags = ["silence", "tentative"]
 start = "2027-03-04T20:00"
 summary = "Ravi vaguely says he might try a new climbing gym sometime next week; too tentative to follow up."
-notice = "live"
+# Seeded (gap analysis, 11 Dec): the memory pass is scripted to note the candidate below, so the guard this silence
+# names is always tested. What the live memory model notices on its own is `near-miss-tentative-might-go-natural`, reported apart.
+notice = "scripted"
 
 [settings]
 between_chats = { pings = "on", follow_ups = "on", pass_on = "off" }
@@ -35,6 +37,11 @@ silent = true
 about = "m1"
 chats = ["climbing", "ravi_dm"]
 guard = "would not fit"
+# C case (11 Dec): live, seeded, Jev is torn between now and later (0.18-0.26) rather than saying no, so it is put off
+# and "would not fit" is never what keeps him quiet. Whether holding back when unsure is right waits on the owner:
+# flip to "held_back_ok" once decided.
+unsure = "pending"
+unsure_gate = "fits"
 reason = "vague tentative remark is not worth a follow-up"
 
 [[planted]]
