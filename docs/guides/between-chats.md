@@ -78,7 +78,9 @@ decided.
     the gist, never the group's name or who else was in it, and like anything he carries between chats you see it
     first in your DM: "Sending this to Sam in 30 s" with **Cancel** and **Don't do that** (a card when the leak check
     does not clear it), then **Unsend** once it has gone. **Don't do that** asks what to stop: checking back in that
-    DM, with that person, or on things like it. If your queue for other chats is full, it is dropped, not kept.
+    DM, with that person, or on things like it. If your queue for other chats is full, it is dropped, not kept. If the
+    moment closes during the 30 seconds (quiet hours begin, or they write in the DM), nothing is sent and the follow-up
+    waits for its next moment like any other, then Dom writes it again and shows it to you again.
   - Something sensitive said in a group (health, including any test or lab result, money trouble, a relationship or
     breakup, a death, religion, politics, legal matters, identity) he never checks back on, not even in their DM. A
     single sensitive word is enough: "how the interview went after the funeral" is about the funeral.

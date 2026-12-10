@@ -1407,7 +1407,7 @@ async def test_a_leak_check_that_does_not_clear_it_asks_the_owner_on_a_card(make
     assert text == "hey, how did the interview go?" and items(app)[0]["state"] == "done"
 
 
-@pytest.mark.parametrize("change", ["rule", "shadow", "busy"])
+@pytest.mark.parametrize("change", ["rule", "shadow"])
 async def test_a_change_during_the_preview_is_checked_again_at_the_send(make_app, change):
     app = make_app(contents=[ASKED_DM])
     await previewed(app)
@@ -1416,13 +1416,45 @@ async def test_a_change_during_the_preview_is_checked_again_at_the_send(make_app
                                       source="dashboard")
     elif change == "shadow":
         use(app, app.dispatch.follow_ups.jev(), mode="shadow")
-    else:
-        await say(app, "omw home now", msg_id=9, chat=FRIEND)  # she wrote meanwhile: not its moment
     app.dispatch.now.advance(seconds=DELAY)
     await process_ready(app)
     assert [call for call in app.bot.of("send", FRIEND) if "interview" in call[2]] == []
     [item] = items(app)
     assert item["state"] == "dropped" and item["drop_reason"].startswith("not sent: ")
+
+
+@pytest.mark.parametrize("closes", ["she writes", "quiet hours start"])
+async def test_a_moment_that_closes_during_the_preview_holds_the_follow_up_instead_of_dropping_it(make_app, closes):
+    """A direct follow-up waits for its moment; one carried to their DM does the same, and is shown again then."""
+    app = make_app(contents=[ASKED_DM, ASKED_DM])
+    await previewed(app)
+    if closes == "she writes":
+        await say(app, "omw home now", msg_id=9, chat=FRIEND)  # not its moment
+    else:
+        now = app.dispatch.now()
+        window = f"{now:%H:%M}-{now + timedelta(hours=2):%H:%M}"
+        app.config = app.config.model_copy(update={
+            "between_chats": BetweenChatsConfig(follow_ups="on", pass_on="off", quiet_hours=window),
+        })
+    app.dispatch.now.advance(seconds=DELAY)
+    await process_ready(app)
+    assert [call for call in app.bot.of("send", FRIEND) if "interview" in call[2]] == []
+    [item] = items(app)
+    assert item["state"] == "acting" and item["drop_reason"] is None and item["waited_at"] is not None
+    [held] = await app.store.cross_chat_items()
+    assert held["status"] == "dropped" and held["drop_reason"].startswith("held back: ")
+    # its moment comes: the follow-up is written and shown again, and goes out after the owner's window
+    app.config = app.config.model_copy(update={"between_chats": BetweenChatsConfig(follow_ups="on", pass_on="off")})
+    await app.store.mark_chat_read(FRIEND, 9)
+    app.dispatch.now.advance(hours=2)
+    await app.dispatch.follow_ups.tick()
+    await process_ready(app)
+    app.dispatch.now.advance(seconds=DELAY)
+    await process_ready(app)
+    [(_, _, text, _)] = [call for call in app.bot.of("send", FRIEND) if "interview" in call[2]]
+    assert text == "hey, how did the interview go?"
+    [item] = items(app)
+    assert item["state"] == "done"
 
 
 @pytest.mark.parametrize("where", ["dm", "group"])

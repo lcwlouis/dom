@@ -717,18 +717,19 @@ class FollowUps:
         turn_log.outcome("Shown to the owner first")
         return "filed"
 
-    async def still_wanted(self, item_id: int) -> str | None:
-        """At the send of a follow-up carried to someone's DM (dom.cross_chat, after the owner's preview or card): why
-        it may no longer go, or None. What was checked before it was filed, again: follow-ups still live, nothing in
-        code against it (a rule, the group's switch, an edited message), and still a moment for it."""
+    async def still_wanted(self, item_id: int) -> tuple[str | None, str | None]:
+        """At the send of a follow-up carried to someone's DM (dom.cross_chat, after the owner's preview or card):
+        (why it may no longer go, why it may not go yet). What was checked before it was filed, again: follow-ups still
+        live, nothing in code against it (a rule, the group's switch, an edited message), and still a moment for it. A
+        moment that closed meanwhile (quiet hours, she wrote) is not a refusal: the follow-up waits, as a direct one does."""
         item = await self.store.mind_item(item_id)
         if item is None or item["state"] != "waiting":
-            return "the follow-up was settled meanwhile"
+            return "the follow-up was settled meanwhile", None
         if not await self.live():
-            return await self._not_live_why()
+            return await self._not_live_why(), None
         if (gone := await self._gone(item)) is not None:
-            return gone
-        return await self.wait_reason(item, self.now())
+            return gone, None
+        return None, await self.wait_reason(item, self.now())
 
     async def delivered(self, item: dict, msg_id: int) -> None:
         """A follow-up carried to someone's DM went out (dom.cross_chat's `on_sent`): count it as one he sent himself.
