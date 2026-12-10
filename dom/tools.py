@@ -307,9 +307,17 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
         if row is None or (isinstance(ref, str) and ref.startswith("r") and row["public_id"] != ref):
             return "error: reminder not found; use list to find its id"
         if action == "update":
+            if "when" in args and _day_not_named(ctx, args["when"]):
+                return PAST_DAY_REMINDER
             if isinstance(new_text := args.get("text"), str) and new_text != row["text"] and await ctx.reminders.holds(new_text):
                 return _instruction_refused(ctx)
-            result = await ctx.reminders.update(reminder_id, args, expected_created_at=row["created_at"])
+            try:
+                result = await ctx.reminders.update(reminder_id, args, expected_created_at=row["created_at"])
+            except PastReminderTime as past:
+                if not past.earlier_day:
+                    raise
+                ctx.past_days_refused.add(ctx.reminders.local_day(args.get("when")))
+                return PAST_DAY_REMINDER
         elif await ctx.reminders.cancel(reminder_id, row["created_at"]):
             result = ctx.reminders.describe({**row, "status": "cancelled"})
         else:
@@ -325,10 +333,7 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
     text, repeat = args.get("text"), args.get("repeat", "")
     if isinstance(text, str) and await ctx.reminders.holds(text):
         return _instruction_refused(ctx)
-    # After a time on a day gone, a reminder for any day the owner didn't name is one Dom picked, whatever its wording.
-    if ctx.past_days_refused and not owner_named_day(
-        ctx.owner_texts or (), ctx.reminders.local_day(args.get("when")), ctx.reminders.today(),
-    ):
+    if _day_not_named(ctx, args.get("when")):
         return PAST_DAY_REMINDER
     try:
         reminder_id, due = await ctx.reminders.schedule(args.get("when"), text, args.get("importance", "normal"), repeat)
@@ -353,12 +358,25 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
     return json.dumps(result)
 
 
+def _day_not_named(ctx: TurnCtx, when: object) -> bool:
+    """After a time on a day gone, a reminder set or moved to any day the owner didn't name is one Dom picked, whatever
+    its wording."""
+    return bool(ctx.past_days_refused) and not owner_named_day(
+        ctx.owner_texts or (), ctx.reminders.local_day(when), ctx.reminders.today(),
+    )
+
+
 _MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+# Words someone else said, quoted by the owner: "she said 'tomorrow'" names no day of his. A single quote counts only
+# where it opens and closes a span, never as the apostrophe inside "don't" or after "kids'".
+_QUOTED = re.compile(r'"[^"\n]*"|(?<!\w)\'[^\n]*?\'(?!\w)')
+_QUOTE_MARKS = str.maketrans({"“": '"', "”": '"', "„": '"', "‘": "'", "’": "'"})
 
 
 def owner_named_day(texts: Sequence[str], day: date | None, today: date) -> bool:
-    """Whether the owner's own words name `day`: as today or tomorrow, by its weekday within the coming week (never
-    "last friday"), or by its date. Only such a day stands once a reminder was refused for a day that has gone."""
+    """Whether the owner's own words, outside anything he quotes, name `day`: as today or tomorrow, by its weekday within
+    the coming week (never "last friday"), or by its date. Only such a day stands once a reminder was refused for a day
+    that has gone."""
     if day is None:
         return False
     names = [day.isoformat(), rf"{day.day}(?:st|nd|rd|th)?\s+(?:of\s+)?{_MONTHS[day.month - 1]}\w*",
@@ -370,7 +388,7 @@ def owner_named_day(texts: Sequence[str], day: date | None, today: date) -> bool
     if 0 < (day - today).days <= 7:
         names.append(rf"(?<!last\s){day:%A}|(?<!last\s){day:%a}\b")
     pattern = re.compile(rf"\b(?:{'|'.join(names)})", re.IGNORECASE)
-    return any(pattern.search(text.replace("’", "'")) for text in texts)
+    return any(pattern.search(_QUOTED.sub(" ", text.translate(_QUOTE_MARKS))) for text in texts)
 
 
 PAST_DAY_REMINDER = (

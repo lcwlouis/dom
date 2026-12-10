@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
@@ -210,16 +211,21 @@ async def test_the_goal_and_its_reminders_are_written_together_under_the_deliver
     monkeypatch.setattr(app.store, "update_goal", watched)
     await app.goals.update(goal["id"], target_date=(today + timedelta(days=11)).isoformat())
     assert held == [True]
-
-    def broken(*_):
-        raise RuntimeError("disk full")
-
-    monkeypatch.setattr(app.goals, "_retime", broken)  # a reminder write fails inside the transaction
-    with pytest.raises(RuntimeError):
-        await app.goals.update(goal["id"], target_date=(today + timedelta(days=12)).isoformat())
-    assert (await app.goals.get(goal["id"]))["target_date"] == (today + timedelta(days=11)).isoformat()  # rolled back
     moved = datetime.fromisoformat((await app.store.get_reminder(OWNER, rid))["due_at"])
     assert moved - datetime.fromisoformat(before) == timedelta(days=1)
+
+    # A second linked reminder whose write fails after the first reminder's write has gone through.
+    later = await app.dispatch.reminders.create(f"{(today + timedelta(days=10)).isoformat()}T18:00", "Batch due today")
+    await app.goals.link_reminder(goal["id"], later)
+    app.store._conn.execute(
+        f"CREATE TRIGGER fail_second BEFORE UPDATE OF due_at ON reminders WHEN OLD.id = {later} "
+        "BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+    )
+    snapshot = {r: (await app.store.get_reminder(OWNER, r))["due_at"] for r in (rid, later)}
+    with pytest.raises(sqlite3.Error, match="disk full"):
+        await app.goals.update(goal["id"], target_date=(today + timedelta(days=12)).isoformat())
+    assert (await app.goals.get(goal["id"]))["target_date"] == (today + timedelta(days=11)).isoformat()  # rolled back
+    assert {r: (await app.store.get_reminder(OWNER, r))["due_at"] for r in (rid, later)} == snapshot  # first undone too
 
 
 async def test_two_moves_at_once_leave_the_reminder_the_day_before_the_final_date(make_app, monkeypatch):
