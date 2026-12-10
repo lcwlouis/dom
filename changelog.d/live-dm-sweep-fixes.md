@@ -6,3 +6,4 @@
 - **/help lists your commands.** `/help` now answers at once with every owner command and approved plugin command (the same list as Telegram's menu), on Telegram and the Talk page, instead of going to the chat model.
 - **Reminder lines read naturally.** A reminder Dom confirms in his own words reads `moved "Check the resin" to Thu 10 Dec, 21:30, every day.`, and a fired reminder no longer repeats itself with a ⏰ line when Dom's message already says the same thing in other words.
 - **Clearer /setup.** The network guard's last check shows your local time ("Wed 9 Dec 02:02") instead of a raw UTC stamp, sleep hours read "sleeps 00:00-08:00", and Scheduled jobs needs attention when a job's latest run was held or failed instead of showing ✓.
+- **One length limit on the Talk page.** A message over 4,000 characters is refused with the same plain sentence whatever its length, instead of a raw validation error above 4,100.
