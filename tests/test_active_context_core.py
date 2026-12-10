@@ -195,19 +195,22 @@ def test_v5_matches_stems_on_both_sides():  # N-2
 
 
 @pytest.mark.parametrize("text", [
-    "dinner on 5 March", "Saturday 6 March at 4pm", "in march", "let's eat at 7", "she eats late", "did you hear",
-    "the fast train", "big screen at the pub", "charging my phone", "two sentences", "the fires in the bbq pit",
+    "dinner on 5 March", "Saturday 6 March at 4pm", "Thursday 4 March 2027", "in march", "by mid March", "march 5th",
+    "did you hear", "did u hear the news", "i hear you", "the fast food place", "too much screen time", "phone charging",
+    "charging my phone",
 ])
-def test_v5_an_ordinary_word_is_not_sensitive(text):  # LS-3: a month, or a word a list reached only through a stem
+def test_v5_a_list_word_in_an_exact_ordinary_phrase_is_not_sensitive(text):  # LS-3
     assert W.sensitive_kind(text) is None
     assert "march" in TIME_WORDS  # a month is still a time word
 
 
 @pytest.mark.parametrize(("text", "kind"), [
-    ("the protest march on saturday", "politics"), ("fasting for ramadan", "religion"), ("the hearing is friday", "legal"),
-    ("he got fired", "job_change"),
+    ("the protest march on saturday", "politics"), ("join the march on saturday", "politics"),
+    ("the climate march", "politics"), ("march for climate on 5 March", "politics"),  # one month use, one march
+    ("I am going to fast tomorrow", "religion"), ("fasting for ramadan", "religion"), ("we fast for lent", "religion"),
+    ("the hearing is friday", "legal"), ("did you hear his hearing got moved", "legal"), ("he got fired", "job_change"),
 ])
-def test_v5_the_sensitive_sense_still_hits(text, kind):
+def test_v5_the_sensitive_sense_still_hits(text, kind):  # review of #386: fail-safe toward sensitive
     assert W.sensitive_kind(text) == kind
 
 

@@ -1,12 +1,14 @@
 - **Follow-ups from a group reach the friend's DM.** Dom now asks the classifier whether a check-in fits in the
   friend's own DM when that is where it would go. Before, it asked about the group, so the classifier was unsure and
   most of these were dropped.
-- **News gets passed on.** News is no longer refused as "quoting the message" just because it keeps a place or event
-  name ("pit 12 at East Coast Park"); copying how someone put it is still refused. News also goes ahead at the same
-  confidence as pings and follow-ups (0.65, not 0.8). How sensitive it is still needs 0.8, and every piece of news
-  still goes on a card for you to approve.
-- **Fewer false "sensitive" words.** "March" no longer counts as politics, and "hear", "fast", "screen", "charging" and
-  "eating" no longer count as sensitive. An eating disorder still does, and so do the real sensitive words.
+- **Whether something is news counts at 0.65.** News is passed on when the classifier is fairly sure it is news (0.65,
+  as for pings and follow-ups). Whether it was meant to stay in the group, who it goes to and how sensitive it is still
+  need 0.8, and every piece of news still goes on a card for you to approve.
+- **A gist may keep names and times, never someone's words.** Six words in a row copied from a message still count as
+  a quote unless three of them are names Dom knows from that chat, numbers or times. Capital letters prove nothing.
+- **Fewer false "sensitive" words.** "5 March", "in March", "phone charging", "screen time", "fast food" and "did you
+  hear" no longer count as sensitive. Any other use of those words still does ("the march on Saturday", "charging me",
+  "a breast screen", "going to fast tomorrow").
 - **More asks reach you.** A friend asking Dom to check with you ("can u check if he saw my text"), or asking what you
   want, now pings you.
 - **Your answer to a friend's DM gets back to them.** When you answer an ask from a friend's DM, Dom is now told that

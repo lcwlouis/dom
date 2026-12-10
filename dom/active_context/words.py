@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
 
-from dom.active_context.sensitive_words import NOT_SENSITIVE, SENSITIVE_KINDS, TIME_WORDS
+from dom.active_context.sensitive_words import ORDINARY_PHRASES, SENSITIVE_KINDS, TIME_WORDS
 
 STOPWORDS = frozenset({"a", "an", "the", "some", "my", "his", "her", "their", "its", "to", "for", "of", "at", "in", "on"})
 LEADING = ("is", "has")
@@ -63,10 +63,13 @@ def hits(text: str, words: Iterable[str]) -> list[str]:
     return [token for token in tokens(text) if _forms(token) & forms]
 
 
+_ORDINARY = re.compile(r"\b(?:" + "|".join(ORDINARY_PHRASES) + r")\b")
+
+
 def sensitive_hits(text: str, words: Iterable[str]) -> list[str]:
-    """`hits` for a sensitive list: a word the list reaches only through a stem, with an ordinary sense of its own
-    (NOT_SENSITIVE), never counts."""
-    return [token for token in hits(text, words) if token not in NOT_SENSITIVE]
+    """`hits` for a sensitive list, once the exact phrases in which a list word is ordinary (ORDINARY_PHRASES) are
+    taken out: "5 March", "phone charging". Any other use of the word still hits."""
+    return hits(_ORDINARY.sub(" ", text.casefold()), words)
 
 
 def sensitive_kind(text: str) -> str | None:

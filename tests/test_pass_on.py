@@ -172,7 +172,7 @@ def test_said_openly(text):
     (None, "Jev gave no answer"),
     ({"worth": ("yes", .9), "kept": ("no", .9), "to": ("t1", .9)}, "sensitive: never passed on"),  # no care answer
     ({"care": ("sensitive", .9), "worth": ("yes", .9), "kept": ("no", .9), "to": ("t1", .9)}, "sensitive: never passed on"),
-    ({"care": ("plain", .9), "worth": ("yes", .9), "kept": ("no", .6), "to": ("t1", .9)}, "may be meant to stay"),
+    ({"care": ("plain", .9), "worth": ("yes", .9), "kept": ("no", .72), "to": ("t1", .9)}, "may be meant to stay"),
     ({"care": ("plain", .9), "worth": ("yes", .9), "kept": ("yes", .9), "to": ("t1", .9)}, "may be meant to stay"),
     ({"care": ("plain", .9), "worth": ("no", .9), "kept": ("no", .9), "to": ("t1", .9)}, "not news"),
     ({"care": ("plain", .9), "worth": ("yes", .9), "kept": ("no", .9), "to": ("t9", .9)}, "nobody it should go to"),
@@ -197,11 +197,16 @@ def test_news_takes_the_shared_care_rule_and_stays_as_careful_as_before(care, co
     assert verdict.act is acts and (acts or "never passed on" in verdict.why)
 
 
-def test_news_go_aheads_count_from_the_calibrated_cut_off():
-    # LS-4: live, Jev answered `kept` no at 0.72 on plain news; its go-aheads count from 0.65, as pings and fits do
+def test_worth_counts_from_the_calibrated_cut_off_and_the_privacy_gates_from_08():
+    # LS-4: whether it is news counts from 0.65, as pings and fits do; whether it was meant to stay and who may hear it
+    # are privacy gates and stay at 0.8 (review of #386)
     answers = {k: {"choice": c, "confidence": p} for k, (c, p) in
-               {"care": ("plain", .9), "worth": ("yes", .66), "kept": ("no", .72), "to": ("t1", .65)}.items()}
+               {"care": ("plain", .9), "worth": ("yes", .66), "kept": ("no", .8), "to": ("t1", .8)}.items()}
     assert judge(answers, {"t1"}, False).act
+    unsure_kept = judge({**answers, "kept": {"choice": "no", "confidence": .79}}, {"t1"}, False)
+    assert not unsure_kept.act and unsure_kept.why.startswith("may be meant to stay")
+    unsure_to = judge({**answers, "to": {"choice": "t1", "confidence": .79}}, {"t1"}, False)
+    assert not unsure_to.act and unsure_to.why.startswith("nobody it should go to")
 
 
 def test_a_confident_yes_picks_the_offered_target():

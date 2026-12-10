@@ -1740,9 +1740,15 @@ def test_a_database_at_73_takes_delicate_and_keeps_its_items(tmp_path):
     (("ask about the screening",), "sensitive"),
     (("ask how the tryouts went",), "plain"),
     (("How the pitch went on 4 March",), "plain"),  # LS-3: a month is no protest march
-    (("ask what they ended up eating",), "plain"),  # nor is eating an eating disorder
-    (("ask if she made the fast ferry", "charging my phone then heading out"), "plain"),
+    (("ask how the fast food stall did", "charging my phone then heading out"), "plain"),
     (("ask about the eating disorder support group",), "sensitive"),
+    # review of #386: each sense a stem reaches still counts unless the phrase is exactly an ordinary one
+    (("ask how the breast screen went", "I have a breast screen tomorrow"), "sensitive"),
+    (("ask how it went with the landlord", "they are charging me tomorrow"), "sensitive"),
+    (("ask how the fast went", "I am going to fast tomorrow"), "sensitive"),
+    (("ask how the march went", "joining the march on saturday"), "sensitive"),
+    (("ask how friday went", "my sentences come up friday"), "sensitive"),
+    (("ask how lunch went", "not eating much lately"), "sensitive"),
 ])
 def test_the_word_lists_read_every_kind_and_the_message_too(texts, care):
     assert fu.care_of(*texts) == care
@@ -1841,6 +1847,17 @@ async def test_a_gist_for_their_dm_may_name_them(make_app):
     await say_as(app, "good luck!!", msg_id=4, sender=333, name="Priya")
     await say(app, INTERVIEW, msg_id=5)
     assert len(await notice(app, candidate(5, "ask Fran how the job interview went"))) == 1
+
+
+async def test_a_gist_may_copy_the_chats_known_names_but_not_its_wording(make_app):
+    app = make_app()
+    await setup(app)
+    await say(app, "fran meets the group at 6pm friday for the tryouts", msg_id=5)
+    # "Fran" and "The Group" are known names, "6pm" and "friday" times: facts, not a quote
+    assert len(await notice(app, candidate(5, "Fran meets The Group at 6pm Friday"))) == 1
+    await say(app, "honestly i am not ready to tell them about the tryouts", msg_id=6)
+    assert await notice(app, candidate(6, "Fran is not ready to tell them about the tryouts")) == []
+    assert items(app)[-1]["drop_reason"] == "the gist quotes the message"
 
 
 async def test_a_gist_that_stays_in_the_group_may_name_it(make_app):

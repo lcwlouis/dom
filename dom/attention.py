@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -24,12 +25,12 @@ _QUOTED = re.compile(r"""["“]([^"”]+)["”]|(?<!\w)'([^']+)'(?!\w)|‘([^’
 _WORDS = re.compile(r"[^\W_]+(?:['’][^\W_]+)*")
 
 
-# A line quotes a message when it shares RUN words in a row with it and at least WORDING of them are how the person
-# put it: not a name, a number, a time or a small word. Live (LS-2, Dec 2026), right gists kept "pit 12 at east coast
-# park" (2 such words), "westside is closed for route setting" (3) and "quiz is at the red lion" (1); a copied
-# "the corner booth smelled like wet carpet" has 5.
+# A line quotes a message when it shares RUN words in a row with it, unless at least FACTS of them are provably facts:
+# a known name (the chat's title and the names its people go by, never a guess from capitals), a number or a time word.
+# Small words count as copied: "i am not ready to tell him" is a quote. Fails closed: a place name Dom does not know
+# ("east coast park") counts as copied wording too (review of #386, over LS-2's recall).
 RUN = 6
-WORDING = 4
+FACTS = 3
 SMALL_WORDS = frozenset({
     "a", "an", "the", "and", "or", "but", "so", "if", "to", "of", "at", "in", "on", "for", "from", "by", "with", "as",
     "into", "onto", "about", "up", "out", "is", "are", "was", "were", "be", "been", "am", "do", "does", "did", "has",
@@ -51,29 +52,20 @@ def _runs(words: list[str]) -> set[tuple[str, ...]]:
     return {tuple(words[index:index + RUN]) for index in range(len(words) - RUN + 1)}
 
 
-def _names(line: str) -> set[str]:
-    """The words a line capitalises past its first: names of places, people and events. None when a third or more of
-    its words are capitalised, so capitals never make copied words look like names."""
-    tokens = _WORDS.findall(line)
-    capitals = [token for token in tokens[1:] if token[:1].isupper()]
-    return set() if 3 * len(capitals) >= len(tokens) else {_word(token) for token in capitals}
+def _facts(run: tuple[str, ...], names: frozenset[str]) -> int:
+    return sum(word in names or any(ch.isdigit() for ch in word) or bool(time_words(word)) for word in run)
 
 
-def _wording(run: tuple[str, ...], names: set[str]) -> int:
-    return sum(
-        word not in SMALL_WORDS and word not in names and not any(ch.isdigit() for ch in word) and not time_words(word)
-        for word in run
-    )
-
-
-def filter_fact(line: str, messages: list[str]) -> str:
-    """The line, cut to 120 characters, or "" when it quotes: four or more words inside quote marks, or a run of the
-    messages' own wording (RUN, WORDING). Names, numbers, times and small words it shares with them are facts."""
+def filter_fact(line: str, messages: list[str], names: Iterable[str] = ()) -> str:
+    """The line, cut to 120 characters, or "" when it quotes: four or more words inside quote marks, or RUN words in a
+    row copied from the messages with fewer than FACTS of them provably facts. `names` are the known names whose words
+    count as facts (a small word in a name never does)."""
     line = " ".join(line.split())
     if any(len(_words(part)) >= 4 for match in _QUOTED.finditer(line) for part in match.groups() if part):
         return ""
-    runs, names = _runs(_words(line)), _names(line)
-    if runs and any(_wording(run, names) >= WORDING for text in messages for run in runs & _runs(_words(text))):
+    known = frozenset(word for name in names for word in _words(name) if word not in SMALL_WORDS)
+    runs = _runs(_words(line))
+    if runs and any(_facts(run, known) < FACTS for text in messages for run in runs & _runs(_words(text))):
         return ""
     return line[:120]
 

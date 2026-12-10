@@ -723,8 +723,10 @@ beyond the models listed above.
   still lists them as a member; restricted counts only while they are still
   in it) and has not spoken there since; another group
   only on a card you approve; never back to the group it came from, never to
-  your DM. The pinned Jev decides, with a confident yes only (0.65; 0.8 for how
-  sensitive it is), whether it is worth passing on and to which of those chats. In shadow nothing is sent and
+  your DM. The pinned Jev decides, with a confident yes only (0.65 that it is
+  news; 0.8 that it was not meant to stay in the group, for which chat it goes
+  to and for how sensitive it is), whether it is worth passing on and to which
+  of those chats. In shadow nothing is sent and
   no card is filed: the Between chats page shows "would have asked you on a
   card to tell <chat>", at most two a day, and why. With passing on on, Dom
   writes it himself in a turn that has no tools, sees the gist (as data),

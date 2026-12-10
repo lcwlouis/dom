@@ -155,7 +155,7 @@ SENSITIVE_WORDS = {
     "health_care": (
         "fertility", "infertility", "iui", "embryo", "postpartum", "chemotherapy", "radiotherapy", "dialysis",
         "transplant", "treatment", "treatments", "medical", "mental", "psychiatric", "hospitalised", "hospitalized",
-        "admitted", "overdose", "suicide", "suicidal", "relapse", "disorder", "bulimia", "anorexia",
+        "admitted", "overdose", "suicide", "suicidal", "relapse", "eating", "disorder", "bulimia", "anorexia",
     ),
     "money_trouble": (
         "collectors", "owe", "owed", "overdue", "arrears", "eviction", "evicted", "repossession", "repossessed",
@@ -180,6 +180,13 @@ def care_of(*texts: str) -> str:
     if any(hits(text, SENSITIVE_KINDS["job_change"]) or DELICATE_WORDS & set(tokens(text)) for text in texts):
         return "delicate"
     return "plain"
+
+
+async def known_names(store, chat_id: int) -> list[str]:
+    """The names a gist may copy from its message as facts (`filter_fact`): the chat's title and every name and handle
+    its people go by there."""
+    title = (await store.get_chat_auth_status(str(chat_id)))["title"] or ""
+    return [title, *(name for person in await store.chat_participant_names(chat_id) for name in person)]
 
 
 def more_careful(*levels: str) -> str:
@@ -415,7 +422,7 @@ class FollowUps:
             return None
         if message.forwarded:  # someone else's interview, forwarded, would be followed up with the forwarder
             refused = FORWARDED_WHY
-        elif not filter_fact(gist, [message.text]):
+        elif not filter_fact(gist, [message.text], await known_names(store, chat_id)):
             refused = "the gist quotes the message"
         elif _LINK.search(gist) or guard._CONTACT.search(gist):
             refused = "a link, handle or contact detail"

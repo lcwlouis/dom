@@ -27,7 +27,7 @@ SENSITIVE_KINDS: dict[str, tuple[str, ...]] = {
         "fasting", "ramadan", "confession", "sermon",
     ),
     "politics": (
-        "protest", "rally", "demo", "demonstration", "vote", "voting", "election", "campaign", "union",
+        "protest", "rally", "march", "demo", "demonstration", "vote", "voting", "election", "campaign", "union",
         "strike", "picket", "petition", "activism", "activist",
     ),
     "legal": (
@@ -45,11 +45,15 @@ SENSITIVE_KINDS: dict[str, tuple[str, ...]] = {
     "identity": ("pride", "gay", "lesbian", "queer", "trans", "transition", "lgbt", "lgbtq", "nonbinary"),
 }
 
-# Words a list reaches only through a list word's stem ("hearing" > "hear", "fasting" > "fast"), whose own sense is
-# ordinary: never sensitive on their own. A month is never on a list ("march" was politics until the live run, LS-3).
-NOT_SENSITIVE = frozenset({
-    "hear", "hears", "fast", "fasts", "screen", "screens", "charging", "sentences", "fires",
-})
+# Exact phrases in which a list word has its ordinary sense ("5 March", "phone charging", "screen time"): taken out
+# before a sensitive list is read. Only these exact phrases: any other use of the word still counts (fail-safe), so
+# "the march on saturday", "charging me", "a breast screen" and "fast tomorrow" stay sensitive (LS-3, review of #386).
+ORDINARY_PHRASES = (
+    r"\d{1,2}(?:st|nd|rd|th)?\s+march", r"march\s+\d{1,4}(?:st|nd|rd|th)?",
+    r"(?:in|since|until|till|by|from|of|early|mid|late|end|next|last|this)\s+march",
+    r"phone\s+charging", r"charging\s+(?:my\s+|the\s+|his\s+|her\s+|your\s+)?(?:phone|laptop|cable|port|station|battery)",
+    r"screen\s+time", r"fast\s+food", r"i\s+hear\s+you", r"did\s+(?:you|u)\s+hear",
+)
 
 MONTHS = (
     "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",

@@ -1,6 +1,7 @@
 """Between chats, stage 1: pings to the owner that Dom remembers (cross-chat initiative §5.1, PR 1a onwards)."""
 
 import json
+import re
 import sqlite3
 import types
 from datetime import timedelta
@@ -745,10 +746,16 @@ async def test_the_answer_to_a_friends_dm_ask_names_that_chat_by_id_and_the_frie
     app.dispatch.jev = AnswerJev()
     note = await owner_says(app, "yes, saturday works", msg_id=40, reply_to=alert["sent_msg_id"])
     answering = note.split("<answering_ask>")[1].split("</answering_ask>")[0]
-    assert f"#{ask_id(app, FRIEND)}:" in answering and f"chat ID {FRIEND}" in answering
     assert "Fran's DM with you" in answering  # not "a DM with me": the chat it goes back to, by whose it is
-    sent = await draft(app, chat=str(FRIEND), text="he says saturday works", ask=ask_id(app, FRIEND))
-    assert not sent.startswith("error:")
+    # The model takes the target and the ask from the note alone, as live Dom has to: it reaches Fran's DM.
+    number, chat = re.search(r"#(\d+): .*, chat ID (-?\d+) ", answering.replace("\\", "")).groups()
+    sent = await draft(app, chat=chat, text="he says saturday works", ask=number)
+    assert not sent.startswith("error:") and "sent yet" in sent
+    await process_ready(app)
+    app.dispatch.now.advance(seconds=DELAY)
+    await process_ready(app)
+    assert [call[2] for call in app.bot.of("send", FRIEND)][-1] == "he says saturday works"
+    assert [item for item in items(app) if item["id"] == int(number)][0]["state"] == "done"
 
 
 async def test_jev_finds_the_answer_without_a_reply(make_app):
