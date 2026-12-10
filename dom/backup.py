@@ -15,8 +15,9 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-from dom import projects, workspace
+from dom import projects, release, workspace
 from dom.plugins import uploads
+from dom.web import login
 
 log = logging.getLogger(__name__)
 
@@ -24,6 +25,13 @@ ARCHIVE_NAME = re.compile(r"dom-[0-9]{8}-[0-9]{6}\.tar\.gz")
 # At the top of the home only. The database goes in as the consistent snapshot `backup` takes, never as the files
 # SQLite is writing or the pre-migration snapshots `store.migrate_database` keeps beside it (state.db.vNN.bak).
 DATABASE_FILES = re.compile(r"state\.db(?:-wal|-shm|-journal)?|state\.db\.v[0-9]+\.bak(?:\.[0-9a-f]+\.tmp)?")
+# Bookkeeping of the process that was running, which a restore must not bring back: an update's progress (a restored
+# "pending" makes the next start wait for a deploy that is not running), the ready marker with its PID, the setup
+# claim code, a pending dashboard log-in code, a setup listener's address and lock files.
+RUNTIME_FILES = frozenset({
+    release.STATE, release.READY, ".claim", login.LOGIN_FILE, login.LOCK_FILE, ".setup-listening", ".env.lock",
+    ".config.lock",
+})
 
 
 UNREADABLE = "links, pipes and files with several names"
@@ -175,7 +183,7 @@ def _archive_file(
 def _home_files(tar: tarfile.TarFile, home: Path, folder: Path, destination: Path, work: Path) -> None:
     for path in sorted(folder.iterdir()):
         name = path.name
-        if path == work or folder == home and (DATABASE_FILES.fullmatch(name) or name == ".claim"):
+        if path == work or folder == home and (DATABASE_FILES.fullmatch(name) or name in RUNTIME_FILES):
             continue
         if folder == destination and ARCHIVE_NAME.fullmatch(name):
             continue

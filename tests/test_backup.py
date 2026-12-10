@@ -10,6 +10,7 @@ from contextlib import closing
 
 import pytest
 
+from dom import release
 from dom.backup import DATABASE_FILES, backup
 from dom.cli import main
 
@@ -194,6 +195,19 @@ def test_backup_never_follows_a_media_link_out_of_the_home(source, tmp_path):
             assert "media/places/secret.jpg" not in tar.getnames()
 
 
+def test_a_restored_backup_brings_back_no_update_or_process_bookkeeping(source, tmp_path):
+    """The pre-update archive is taken while the deploy's state says pending: restoring it must not make the next
+    start wait for a deploy that is not running, or carry the old process's ready marker, codes and locks."""
+    release.write_state(source, {"status": "pending", "tag": "v0.10.0"})
+    release.mark_ready(source, base=tmp_path, pid=4242)
+    for name in (".dashboard-login", ".dashboard-login.lock", ".env.lock", ".config.lock", ".setup-listening"):
+        (source / name).write_text("{}")
+    (source / "SOUL.md").write_text("A synthetic soul")
+    archive = backup(source)
+    with tarfile.open(archive) as tar:
+        assert {member.name for member in tar if member.isfile()} == {"state.db", "SOUL.md"}
+
+
 def test_only_doms_own_database_files_at_the_top_of_the_home_are_left_out(source):
     (source / "skills").mkdir()
     kept = {
@@ -205,3 +219,4 @@ def test_only_doms_own_database_files_at_the_top_of_the_home_are_left_out(source
     with tarfile.open(backup(source)) as tar:
         assert {member.name for member in tar if member.isfile()} == {"state.db", *kept}
     assert all(DATABASE_FILES.fullmatch(name) for name in ("state.db-wal", "state.db-shm", "state.db-journal"))
+
