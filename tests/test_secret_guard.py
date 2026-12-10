@@ -53,6 +53,7 @@ ORDINARY = [
 VALUE = "abcdefghij12345" + "67890"
 PASSWORD = "Hunter2" + "Hunter2xx"
 CREDENTIAL_LINES = [
+    ("subscriptionKey: " + VALUE, VALUE, "subscriptionKey: "),
     ("PASSWORD=" + PASSWORD, PASSWORD, "PASSWORD="),
     ("TOKEN=" + VALUE, VALUE, "TOKEN="),
     ("SECRET='" + VALUE + "'", VALUE, "SECRET="),
@@ -133,6 +134,16 @@ CREDENTIAL_LINES = [
 ]
 # Ordinary text that a loose key shape or name would take for a credential (BS2): left untouched.
 NOT_CREDENTIALS = [
+    "accessToken: oauth2Client.credentials.access_token,",
+    "const accessToken = oauth2Client.credentials.access_token;",
+    "clientSecret: oauth2Config.clientSecret,",
+    "apiKey: web3Provider.apiKey,",
+    "authToken: s3Credentials.sessionToken,",
+    "sessionToken: http2Session.token,",
+    "secretKey: sha256Digest.hex,",
+    "{'api_key': oauth2Client.key}",
+    '"apiKey": oauth2Client.key,',
+    "accessToken: tokens2024Response.access_token,",
     "see app_abcdefghijklmnopqrstuvwx for the details",
     "write to john_abcdefghijklmnopqrstu@example.org",
     "or to mail_abc123def456ghi789jkl@example.org",

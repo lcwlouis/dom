@@ -44,9 +44,9 @@ PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z
 _KEY_NAME = (
     r"(?:(?:[a-z0-9_-]*[_-]|(?-i:[A-Z0-9]+))?(?:key|token|secret|passw(?:or)?d|passphrase)"
     r"|[a-z0-9_-]*[_-]pass|(?-i:PASS)(?=[ \t]*=|\Z)"
-    r"|(?-i:(?:api|secret|private|access|client|signing|encryption|master|account|auth|primary|secondary)Key"
+    r"|(?-i:(?:api|secret|private|access|client|signing|encryption|master|account|auth|primary|secondary|subscription)Key"
     r"|[a-z][a-zA-Z0-9]*(?:Token|Secret|Passw(?:or)?d|Passphrase"
-    r"|(?:Api|Secret|Private|Access|Client|Signing|Encryption|Master|Account|Auth|Primary|Secondary)Key)))"
+    r"|(?:Api|Secret|Private|Access|Client|Signing|Encryption|Master|Account|Auth|Primary|Secondary|Subscription)Key)))"
 )
 KEY_NAME = re.compile(_KEY_NAME, re.ASCII | re.IGNORECASE)
 ENV_ASSIGNMENT = re.compile(
@@ -86,6 +86,9 @@ _CLOSERS = ")]},;."
 URL_PASSWORD = re.compile(r"(?<=://)([^\s:/?#@]*:)([^\s/?#]+)(?=@[^\s@/?#]+)", re.ASCII)
 _WORDS = re.compile(r"[^\s;,\"']+")
 _RUNS = re.compile(r"[A-Za-z0-9]+")
+# A camelCase or lower-case name with short version digits (`oauth2Client`, `sha256Digest`, `tokens2024Response`): code,
+# not a credential, however long. A random token almost never has this shape.
+_IDENTIFIER = re.compile(r"[a-z]+[0-9]{0,4}(?:[A-Z][a-z]+[0-9]{0,4})*", re.ASCII)
 
 
 def credential_like(value: str) -> bool:
@@ -98,7 +101,7 @@ def _code(value: str, *, cut: bool) -> bool:
     that could be a credential in it. Trailing `,`, `;` or `.` is punctuation after it."""
     trimmed = value.rstrip(",;.")
     return bool(_CODE.fullmatch(trimmed) or (cut and _CODE_CUT.fullmatch(value))) and not any(
-        credential_like(run) for run in _RUNS.findall(value)
+        credential_like(run) and not _IDENTIFIER.fullmatch(run) for run in _RUNS.findall(value)
     )
 
 
