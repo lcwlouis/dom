@@ -167,9 +167,10 @@ test.describe("reminders: reinstate and the bulk actions", () => {
     expect((writes[1].body.items as { id: string }[]).map((entry) => entry.id)).toEqual(["r04", "r06"]);
   });
 
-  test("with only done and cancelled reminders the page still shows its sections", async ({ page }) => {
+  test("with only done and cancelled reminders the page still shows its sections, and Upcoming says nothing is coming", async ({ page }) => {
     await remindersFixture(page, fixture().filter((entry) => entry.status !== "active"));
     await page.goto("/app/work/reminders");
-    await expect(headings(page)).toHaveText(["Done", "Cancelled"]);
+    await expect(headings(page)).toHaveText(["Upcoming", "Done", "Cancelled"]);
+    await expect(page.getByText("Nothing coming up.", { exact: false })).toBeVisible();
   });
 });

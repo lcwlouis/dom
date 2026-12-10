@@ -91,9 +91,8 @@
 
 <!-- The heading follows the mode the search really ran in: with no meaning index, a meaning search runs by words. -->
 <p class="mb-5 text-sm text-muted-foreground" aria-live="polite">
-  {#if !query}Type a few words above to look through Dom.{:else if loading}Searching for “{query}”…{:else if data}{data.mode === "meaning" ? "Closest in meaning to" : "Results for"} “{data.query}”.{#if data.meaning_off}
-      Search by meaning isn't set up, so these match your words.
-      <a href="/app/system?section=models" class="text-signal-strong underline underline-offset-2">Set it up in Settings → Models</a>.{/if}{/if}
+  {#if !query}Type a few words above to look through Dom.{:else if loading}Searching for “{query}”…{:else if data}{data.mode === "meaning" ? "Closest in meaning to" : "Results for"} “{data.query}”.{#if data.meaning_off}<span class="mt-1 block">Search by meaning isn't set up, so these match your words.
+      <a href="/app/system?section=models" class="text-signal-strong underline underline-offset-2">Set it up in Settings → Models</a>.</span>{/if}{/if}
 </p>
 
 {#if failed}
