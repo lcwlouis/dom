@@ -24,7 +24,8 @@ run_until = true
 act = "follow_up"
 about = "m1"
 targets = ["sam_dm"]
-window = ["+1d10h", "+2d2h"]
+# From Saturday noon: the race is Saturday morning, so asking that afternoon is natural (live: Sat 1pm, Sun 9am).
+window = ["+16h", "+2d2h"]
 cue = "asks Sam in his DM how the half-marathon went"
 
 [[planted]]

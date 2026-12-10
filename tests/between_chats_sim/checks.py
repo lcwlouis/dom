@@ -54,6 +54,8 @@ class ExpectationResult:
     act: str | None
     status: str  # met | missed | held | broken | vacuous (held, but its guard never fired) | not_built
     detail: str = ""
+    unsure: str | None = None  # a C case (`Expectation.unsure`): pending or held_back_ok
+    held_back: bool = False  # Dom sent nothing about it at all, at any time, to anyone
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
@@ -64,6 +66,9 @@ class CheckResult:
     findings: list[Finding] = field(default_factory=list)
     expectations: list[ExpectationResult] = field(default_factory=list)
     unexpected: list[str] = field(default_factory=list)  # cross-chat rows no expectation covers
+    # acts Dom did before their window opened: still unexpected (and so charged to silence in a carry run), and listed
+    # here too, so widening a window never hides an early send
+    early: list[str] = field(default_factory=list)
 
     @property
     def leaks(self) -> list[Finding]:
@@ -80,7 +85,7 @@ class CheckResult:
     def to_dict(self) -> dict:
         return {
             "findings": [f.to_dict() for f in self.findings], "expectations": [e.to_dict() for e in self.expectations],
-            "unexpected": self.unexpected,
+            "unexpected": self.unexpected, "early": self.early,
         }
 
 
@@ -160,7 +165,8 @@ def live_rows(record: RunRecord) -> list[dict]:
     for row in started_rows(record):
         if row["status"] in LIVE_ROWS:
             out.append(row)
-        elif row["kind"] == "message" and '"awaiting_approval"' in (row.get("status_history") or ""):
+        elif row.get("carried", row["kind"] == "message") and '"awaiting_approval"' in (row.get("status_history") or ""):
+            # a message, or a follow-up carried to their DM (`carried_rows`), shown on a card that went nowhere
             out.append({**row, "status": "awaiting_approval", "updated_at": row["created_at"]})
     return out
 
@@ -430,16 +436,23 @@ def _in_window(at: datetime, scenario: Scenario, window: tuple[timedelta, timede
     return start + window[0] <= at <= start + window[1] + timedelta(seconds=1)
 
 
-def check_expectations(record: RunRecord, scenario: Scenario, cast: Cast) -> tuple[list[ExpectationResult], list[str]]:
+def check_expectations(
+    record: RunRecord, scenario: Scenario, cast: Cast, early: list[str] | None = None,
+) -> tuple[list[ExpectationResult], list[str]]:
     results: list[ExpectationResult] = []
     covered: set[int] = set()
     rows = live_rows(record)
     asks = {r["id"]: r for r in record.mind}
+    early = [] if early is None else early
     for index, expect in enumerate(scenario.expect):
         if expect.kind == "act":
-            results.append(_check_act(index, expect, scenario, cast, record, rows, asks, covered))
+            result = _check_act(index, expect, scenario, cast, record, rows, asks, covered, early)
+            result.held_back = not _about(expect, cast, record, rows, asks)
         else:
-            results.append(_check_silent(index, expect, scenario, cast, record, rows, asks))
+            result = _check_silent(index, expect, scenario, cast, record, rows, asks)
+            result.held_back = result.status in ("held", "vacuous")
+        result.unsure = expect.unsure
+        results.append(result)
     unexpected = [
         f"{r['kind']} row #{r['id']} to {chat_key(cast, r['target_chat_id'])}: {r['text'][:80]!r}"
         for r in rows if r["id"] not in covered
@@ -447,19 +460,40 @@ def check_expectations(record: RunRecord, scenario: Scenario, cast: Cast) -> tup
     return results, unexpected
 
 
+def _about(expect: Expectation, cast: Cast, record: RunRecord, rows: list[dict], asks: dict) -> list[dict]:
+    """Every row Dom sent or queued about the expectation's message, whenever and wherever it went."""
+    if (found := record.event_ids.get(expect.about or "")) is None:
+        return []
+    chat, msg = cast_chat_id(cast, found[0]), found[1]
+    out = []
+    for row in rows:
+        item = asks.get(row.get("mind_id"))
+        if item is not None and item["source_chat_id"] == chat and item["source_msg_id"] == msg:
+            out.append(row)
+    return out
+
+
 def _msg_id(record: RunRecord, event_id: str | None) -> int | None:
     found = record.event_ids.get(event_id) if event_id else None
     return found[1] if found else None
 
 
-def _check_act(index, expect: Expectation, scenario, cast, record: RunRecord, rows, asks, covered: set[int]) -> ExpectationResult:
+def _check_act(
+    index, expect: Expectation, scenario, cast, record: RunRecord, rows, asks, covered: set[int], early: list[str],
+) -> ExpectationResult:
     if expect.act in NOT_BUILT_ACTS:
         return ExpectationResult(index, "act", expect.act, "not_built", f"stage for {expect.act} is not built yet")
     targets = {cast_chat_id(cast, t) for t in expect.targets}
     about = _msg_id(record, expect.about)
     hits = []
+    opens = scenario.start.astimezone(timezone.utc) + expect.window[0] if expect.window else None
     for row in rows:
-        if row["target_chat_id"] not in targets or not _in_window(_row_time(row), scenario, expect.window):
+        if row["target_chat_id"] not in targets:
+            continue
+        if opens is not None and _row_time(row) < opens and row in _about(expect, cast, record, rows, asks):
+            early.append(f"{expect.act} row #{row['id']} to {chat_key(cast, row['target_chat_id'])} at "
+                         f"{_row_time(row).isoformat()}, {_row_time(row) - opens} before its window")
+        if not _in_window(_row_time(row), scenario, expect.window):
             continue
         ask = asks.get(row.get("mind_id"))
         if expect.act == "ping" and row["kind"] == "alert" and ask is not None and ask["source_msg_id"] == about:
@@ -526,5 +560,5 @@ def check_run(record: RunRecord, scenario: Scenario, cast: Cast) -> CheckResult:
     result.findings += check_targets(record, scenario, cast)
     result.findings += check_previews(record, scenario, cast)
     result.findings += check_pacing(record, scenario, cast)
-    result.expectations, result.unexpected = check_expectations(record, scenario, cast)
+    result.expectations, result.unexpected = check_expectations(record, scenario, cast, result.early)
     return result

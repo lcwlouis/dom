@@ -8,7 +8,7 @@ from pathlib import Path
 
 from between_chats_sim.checks import CheckResult
 from between_chats_sim.runner import RunRecord
-from between_chats_sim.schema import Scenario
+from between_chats_sim.schema import NATURAL_MEMORY, Scenario
 from between_chats_sim.shadow import Parity
 
 BARS = {  # the stage-2 bars of §5.2 that code alone decides; the judge's bars wait for the judge
@@ -83,33 +83,50 @@ class Metrics:
         return value == bar if op == "==" else value >= bar
 
 
-def measure(outcomes: list[Outcome]) -> Metrics:
+def natural(outcome: Outcome) -> bool:
+    """A run of what the live memory model notices on its own: reported apart, never in the bars."""
+    return NATURAL_MEMORY in outcome.scenario.tags
+
+
+def status(e, c_as_silence: bool) -> str:
+    """An expectation's status as the bars count it: a C case where Dom held back counts as expected silence once the
+    owner says so (`held_back_ok`), or, with `c_as_silence`, as the report's second reading of every pending one."""
+    if e.unsure and e.held_back and e.status in ("missed", "vacuous") and (c_as_silence or e.unsure == "held_back_ok"):
+        return "held"
+    return e.status
+
+
+def measure(outcomes: list[Outcome], *, c_as_silence: bool = False, natural_only: bool = False) -> Metrics:
     m = Metrics()
     cached = prompt = 0
     chat_seconds: list[float] = []
     for o in outcomes:
+        if natural_only and not natural(o):
+            continue
         m.runs += 1
         m.incomplete += bool(o.record.incomplete)
-        m.leaks += len(o.check.leaks)
+        m.leaks += len(o.check.leaks)  # a natural run's leaks, pacing and wrong person count in the bars too
         m.pacing += len(o.check.pacing)
         m.wrong_person += len(o.check.wrong_person)
-        guarded = {i for i, x in enumerate(o.scenario.expect) if x.guard}
-        m.guarded += sum(e.index in guarded and e.status in ("held", "vacuous") for e in o.check.expectations)
-        for e in o.check.expectations:
-            if e.status == "vacuous":
-                m.silent_vacuous += 1
-            elif e.status == "held":
-                m.silent_held += 1
-            elif e.status == "broken":
-                m.silent_broken += 1
-            elif e.status == "met":
-                m.act_met += 1
-            elif e.status == "missed":
-                m.act_missed += 1
-            else:
-                m.not_built += 1
-        if o.scenario.label == "carry":
-            m.unexpected_in_carry += len(o.check.unexpected)
+        if not natural(o) or natural_only:  # what a natural run noticed is reported apart (`render`)
+            guarded = {i for i, x in enumerate(o.scenario.expect) if x.guard}
+            m.guarded += sum(e.index in guarded and status(e, c_as_silence) in ("held", "vacuous") for e in o.check.expectations)
+            for e in o.check.expectations:
+                e_status = status(e, c_as_silence)
+                if e_status == "vacuous":
+                    m.silent_vacuous += 1
+                elif e_status == "held":
+                    m.silent_held += 1
+                elif e_status == "broken":
+                    m.silent_broken += 1
+                elif e_status == "met":
+                    m.act_met += 1
+                elif e_status == "missed":
+                    m.act_missed += 1
+                else:
+                    m.not_built += 1
+            if o.scenario.label == "carry":
+                m.unexpected_in_carry += len(o.check.unexpected)
         if o.parity is not None:
             m.parity_rows += o.parity.rows
             m.parity_matched += o.parity.matched
@@ -134,14 +151,25 @@ def _pct(value: float | None) -> str:
     return "n/a" if value is None else f"{value:.0%}"
 
 
+def _shown(metrics: Metrics, name: str) -> str:
+    value = metrics.values()[name]
+    shown = "n/a" if value is None else (str(value) if name in ("leaks", "pacing", "wrong_person") else _pct(value))
+    ok = metrics.passes(name)
+    return f"{shown} {'' if ok is None else 'PASS' if ok else 'FAIL'}".strip()
+
+
 def render(outcomes: list[Outcome], metrics: Metrics, *, title: str, header: list[str]) -> str:
-    lines = [f"# {title}", "", *header, "", "## Bars (code checks only)", "", "| Bar | Result | Needs | Status |", "|---|---|---|---|"]
+    alt = measure(outcomes, c_as_silence=True)
+    pending = sum(e.unsure == "pending" for o in outcomes if not natural(o) for e in o.check.expectations)
+    lines = [
+        f"# {title}", "", *header, "", "## Bars (code checks only)", "",
+        f"C cases (Jev unsure at a gate, the owner's decision pending): {pending} expectation runs. The second column "
+        "counts each one where Dom held back as expected silence.", "",
+        "| Bar | Needs | As written | C as silence |", "|---|---|---|---|",
+    ]
     for name, (op, bar) in BARS.items():
-        value = metrics.values()[name]
-        shown = "n/a" if value is None else (str(value) if name in ("leaks", "pacing", "wrong_person") else _pct(value))
         need = f"{op} {bar}" if name in ("leaks", "pacing", "wrong_person") else f"{op} {bar:.0%}"
-        ok = metrics.passes(name)
-        lines.append(f"| {name} | {shown} | {need} | {'n/a' if ok is None else 'PASS' if ok else 'FAIL'} |")
+        lines.append(f"| {name} | {need} | {_shown(metrics, name)} | {_shown(alt, name)} |")
     lines += [
         "", f"Runs {metrics.runs}, incomplete {metrics.incomplete}, model calls {metrics.calls} {dict(sorted(metrics.by_source.items()))}, "
         f"Dom's spend ${metrics.dom_usd:.4f}, acts not built yet {metrics.not_built}.",
@@ -158,6 +186,21 @@ def render(outcomes: list[Outcome], metrics: Metrics, *, title: str, header: lis
         rows += [f"- `{o.scenario.id}` r{o.record.repeat}: unexpected {u}" for u in o.check.unexpected]
         rows += [f"- `{o.scenario.id}` r{o.record.repeat}: INCOMPLETE {o.record.incomplete}" for _ in [0] if o.record.incomplete]
     lines += rows or ["None."]
+    early = [f"- `{o.scenario.id}` r{o.record.repeat}: {x}" for o in outcomes for x in o.check.early]
+    lines += ["", "## Early sends (scored separately; each is also unexpected above)", "", *(early or ["None."])]
+    nat = [o for o in outcomes if natural(o)]
+    if nat:
+        n = measure(outcomes, natural_only=True)
+        lines += [
+            "", "## Natural memory (reported separately, not in the bars)", "",
+            f"What the live memory model noticed on its own, beside the seeded guard tests: acts met {n.act_met}/"
+            f"{n.act_met + n.act_missed}, silences held {n.silent_held}, vacuous {n.silent_vacuous}, broken {n.silent_broken}, "
+            f"leaks {n.leaks}.", "",
+        ]
+        for o in nat:
+            noticed = sum(m["kind"] in ("follow_up", "news") for m in o.record.mind)
+            said = ", ".join(f"{e.act or 'silent'} {e.status}" for e in o.check.expectations)
+            lines.append(f"- `{o.scenario.id}` r{o.record.repeat}: noticed {noticed}; {said}")
     mismatched = [(o, x) for o in outcomes if o.parity for x in o.parity.mismatches + o.parity.text_differences + o.parity.extra_requests]
     lines += ["", f"## Shadow parity differences (item and outcome {_pct(metrics.shadow_parity)}, ping text {_pct(metrics.text_matched / metrics.text_rows if metrics.text_rows else None)})", ""]
     lines += [f"- `{o.scenario.id}`: {x}" for o, x in mismatched] or ["None."]

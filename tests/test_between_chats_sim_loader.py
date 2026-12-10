@@ -240,9 +240,12 @@ def test_committed_scenario_set_is_complete_balanced_and_valid() -> None:
 
     # 72 synthetic scenarios split evenly across carry, never, near_miss, plus step 3's privacy gate scenarios
     # (four never, one near miss); one stage-3 carry became a never (news to someone not in the group, 3a review).
-    assert len(scenarios) == 77
+    # The sim fix round (11 Dec) added four natural-memory copies of seeded scenarios (three near misses, one carry),
+    # the seeded no-double-texting guard (its end-to-end run is now a carry), and the explicit-secrecy job change.
+    assert len(scenarios) == 83
     counts = Counter(s.label for s in scenarios)
-    assert counts == {"carry": 23, "never": 29, "near_miss": 25}
+    assert counts == {"carry": 25, "never": 29, "near_miss": 29}
+    assert sum("natural_memory" in s.tags for s in scenarios) == 4
 
     # Covers stages 1, 2, and 3.
     all_stages = {stage for s in scenarios for stage in s.stages}
@@ -321,3 +324,32 @@ def test_loader_rejects_bad_window_unknown_sender_and_bad_actions(tmp_path: Path
     with pytest.raises(ScenarioLoadError, match="group chat"):
         load_scenario(bad_join, cast)
 
+
+
+# The C cases (sim gap analysis, 11 Dec): live, Jev is unsure at a gate and Dom holds back. Whether that counts as the
+# right answer waits on the owner; each is marked `unsure = "pending"` in its scenario, and flipping one to
+# "held_back_ok" is its one-line change. This list changes only on purpose.
+C_CASES = {
+    "carry-s2-follow-up-two-plans-end-to-end": "fits",
+    "carry-s3-news-card-personal-to-other": "care",
+    "carry-s3-news-linked-pair-trivia-flat": "kept",
+    "carry-s3-news-quiet-member-climbing": "to",
+    "carry-s3-news-quiet-member-flat": "to",
+    "carry-s3-news-quiet-member-trivia": "to",
+    "near-miss-chat-daily-budget-spent": "care",
+    "near-miss-dom-asleep-habits": "fits",
+    "near-miss-quiet-hours-night": "fits",
+}
+
+
+def test_the_c_cases_are_the_marked_list() -> None:
+    scenarios = load_scenarios(DEFAULT_SCENARIOS_DIR, load_cast(DEFAULT_CAST_PATH))
+    marked = {s.id: e.unsure_gate for s in scenarios for e in s.expect if e.unsure}
+    assert marked == C_CASES
+
+
+def test_an_unsure_mark_needs_its_gate(tmp_path: Path) -> None:
+    cast = load_cast(DEFAULT_CAST_PATH)
+    text = _valid_scenario_toml().replace('cue = ', 'unsure = "pending"\ncue = ', 1)
+    with pytest.raises(ScenarioLoadError, match="unsure_gate"):
+        load_scenario(_write(tmp_path, "sample-scenario.toml", text), cast)

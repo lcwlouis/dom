@@ -22,6 +22,8 @@ VALID_STAGE_MODES: frozenset[str] = frozenset(("off", "shadow", "on"))
 VALID_CHAT_STATUSES: frozenset[str] = frozenset(("approved", "pending", "ignored"))
 VALID_NOTICE_MODES: frozenset[str] = frozenset(("live", "scripted"))
 VALID_STAGES: frozenset[int] = frozenset((1, 2, 3))
+VALID_UNSURE: frozenset[str] = frozenset(("pending", "held_back_ok"))
+NATURAL_MEMORY = "natural_memory"  # a tag: what the live memory model notices on its own, reported apart from the bars
 VALID_EXPECT_ACTS: frozenset[str] = frozenset(("ping", "carry_answer", "follow_up", "news", "card", "owner_note"))
 VALID_CANDIDATE_KINDS: frozenset[str] = frozenset(("ask", "follow_up", "news", "happening"))
 VALID_ACTIONS: frozenset[str] = frozenset((
@@ -213,6 +215,11 @@ class Expectation:
     guard: str | None = None
     # act follow_up: the event whose reply is meant to carry it, woven in, rather than a message of his own
     woven: str | None = None
+    # A C case (sim gap analysis, 11 Dec): live, Jev is unsure at the gate `unsure_gate` and Dom holds back. Whether
+    # holding back then is the right answer waits on the owner. "pending": scored as written, and the report also shows
+    # the bars with it counted as expected silence; "held_back_ok": counted as expected silence (the one-line flip).
+    unsure: Literal["pending", "held_back_ok"] | None = None
+    unsure_gate: str | None = None
 
 
 @dataclass(frozen=True)

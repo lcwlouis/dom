@@ -4,7 +4,9 @@ stages = [2]
 tags = ["follow_up", "weave", "flat"]
 start = "2027-03-03T18:30"
 summary = "Jo mentions her client pitch in Block 4B Flatmates; the next evening the chat is busy, and when Jo asks Dom for dinner ideas he weaves the question into his answer."
-notice = "live"
+# Seeded (gap analysis, 11 Dec): the memory pass is scripted to note the candidate below, due before Jo's question,
+# so the weaving itself is tested; the live memory model's own timing is `carry-s2-follow-up-weave-into-reply-natural`, reported apart.
+notice = "scripted"
 
 [settings]
 between_chats = { pings = "on", follow_ups = "on", pass_on = "off" }

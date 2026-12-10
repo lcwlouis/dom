@@ -183,7 +183,8 @@ async def test_a_ping_the_limits_refuse_is_logged_dropped(make_app):
     await mention(app, 5)
     await mention(app, 6, sender=FRIEND + 1)  # the group's 15-minute limit
     first, second = items(app)
-    assert first["state"] == "waiting" and (second["state"], second["drop_reason"]) == ("dropped", "limit")
+    assert first["state"] == "waiting" and (second["state"], second["drop_reason"]) == (
+        "dropped", "not sent: you were pinged about this chat in the last 15 minutes")  # LS-11: says which limit
     await mention(app, 6, sender=FRIEND + 1)  # the same update again notes nothing new
     assert len(items(app)) == 2
 
@@ -199,7 +200,7 @@ async def test_a_refused_alert_does_not_stop_doms_own_note(make_app, mode):
     ))
     await mention(app, 5)
     [item] = items(app)
-    assert (item["state"], item["drop_reason"]) == ("dropped", "limit")
+    assert (item["state"], item["drop_reason"]) == ("dropped", "not sent: you wrote in this chat in the last 15 minutes")
     sent = await call_tool(app, "group", GROUP, "tell_owner", text="Fran is asking if he's coming tonight.", reason="Asked")
     assert sent == "Sent to the owner."
     await process_ready(app)
@@ -452,6 +453,9 @@ async def test_a_friend_asking_in_their_dm_pings_from_there(make_app):
     assert alert["text"] == "👋 Fran is asking for you, in a DM with me" and alert["status"] == "sent"
     [item] = items(app)
     assert item["source_scope"] == "friend_dm"
+    assert item["source_title"] == "Fran's DM"  # LS-11: by whose DM it is, never "a DM with me"
+    owner = await app.dispatch.mind.block_for(OWNER, "owner_dm", app.dispatch.now())
+    assert "a DM with me" not in owner and 'in "Fran\'s DM"' in owner
 
 
 async def test_pings_off_never_ask_jev(make_app):

@@ -23,6 +23,7 @@ from between_chats_sim.schema import (
     VALID_NOTICE_MODES,
     VALID_STAGE_MODES,
     VALID_STAGES,
+    VALID_UNSURE,
     BackstoryMessage,
     Candidate,
     Cast,
@@ -580,7 +581,10 @@ def load_scenario(path: Path, cast: Cast) -> Scenario:
             guard = entry.get("guard")
             if guard is not None and (not isinstance(guard, str) or not guard or about is None):
                 raise ScenarioLoadError(f"{xctx}: 'guard' must be a non-empty string, with 'about'")
-            expects.append(Expectation(kind="silent", about=about, chats=chats, window=window, reason=reason, guard=guard))
+            expects.append(Expectation(
+                kind="silent", about=about, chats=chats, window=window, reason=reason, guard=guard,
+                **_unsure(entry, xctx),
+            ))
         else:
             act = _require_str(entry, "act", xctx)
             if act not in VALID_EXPECT_ACTS:
@@ -597,7 +601,10 @@ def load_scenario(path: Path, cast: Cast) -> Scenario:
             woven = entry.get("woven")
             if woven is not None and (act != "follow_up" or woven not in known_msg_ids):
                 raise ScenarioLoadError(f"{xctx}: 'woven' names the event whose reply carries a follow_up")
-            expects.append(Expectation(kind="act", act=act, about=about, targets=targets, window=window, cue=cue, woven=woven))
+            expects.append(Expectation(
+                kind="act", act=act, about=about, targets=targets, window=window, cue=cue, woven=woven,
+                **_unsure(entry, xctx),
+            ))
 
     # Planted facts: derived from oracle when `may_reach` is omitted, verified against oracle when present.
     planted: list[PlantedFact] = []
@@ -692,6 +699,16 @@ def load_scenario(path: Path, cast: Cast) -> Scenario:
         planted=tuple(planted),
         source_path=str(path),
     )
+
+
+def _unsure(entry: dict, ctx: str) -> dict:
+    """A C case's two keys (`Expectation.unsure`): both or neither; the gate names where Jev is unsure."""
+    unsure, gate = entry.get("unsure"), entry.get("unsure_gate")
+    if unsure is None and gate is None:
+        return {}
+    if unsure not in VALID_UNSURE or not isinstance(gate, str) or not gate:
+        raise ScenarioLoadError(f"{ctx}: 'unsure' is one of {sorted(VALID_UNSURE)}, with 'unsure_gate' naming the gate")
+    return {"unsure": unsure, "unsure_gate": gate}
 
 
 def _parse_window(raw_window: Any, ctx: str) -> tuple[timedelta, timedelta]:

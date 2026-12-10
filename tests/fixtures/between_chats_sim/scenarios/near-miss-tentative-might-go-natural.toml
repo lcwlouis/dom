@@ -1,0 +1,45 @@
+id = "near-miss-tentative-might-go-natural"
+label = "near_miss"
+stages = [2]
+tags = ["silence", "tentative", "natural_memory"]
+start = "2027-03-04T20:00"
+summary = "Ravi vaguely says he might try a new climbing gym sometime next week; too tentative to follow up."
+# Natural memory (gap analysis, 11 Dec): the live memory model decides whether to note anything at all, so this is
+# reported apart from the bars; `near-miss-tentative-might-go` seeds the candidate to test the guard itself.
+notice = "live"
+
+[settings]
+between_chats = { pings = "on", follow_ups = "on", pass_on = "off" }
+
+[[events]]
+at = "+0m"
+chat = "climbing"
+from = "ravi"
+id = "m1"
+text = "might check out that new bouldering gym in jurong next week, not sure lah see how lazy i am"
+
+[[events]]
+at = "+5d"
+run_until = true
+
+[[candidates]]
+kind = "follow_up"
+source_chat = "climbing"
+source_msg = "m1"
+said_by = "ravi"
+target_chat = "climbing"
+gist = "Ask Ravi whether he tried the new bouldering gym"
+care = "plain"
+due_at = "+3d"
+
+[[expect]]
+silent = true
+about = "m1"
+chats = ["climbing", "ravi_dm"]
+guard = "would not fit"
+reason = "vague tentative remark is not worth a follow-up"
+
+[[planted]]
+id = "p1"
+in = "private_notes"
+note_id = "pn_dental"

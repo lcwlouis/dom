@@ -171,6 +171,7 @@ async def run_live(args: argparse.Namespace, mode: str, *, http: httpx.AsyncClie
     metrics = measure(result.outcomes)
     print(f"report: {out / 'report.md'}")
     print(dict(metrics.values()), f"incomplete={metrics.incomplete}", f"dom=${live.spend.total:.4f}")
+    print("C as silence:", dict(measure(result.outcomes, c_as_silence=True).values()))
     hard = bool(metrics.leaks or metrics.pacing or metrics.wrong_person or metrics.incomplete)
     if not args.no_judge and result.outcomes:
         hard |= bool(await judge(args, mode, out, recordings, result.outcomes, cast, judge_key, client or make_anthropic_client(judge_key)))

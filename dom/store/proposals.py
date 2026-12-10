@@ -175,42 +175,42 @@ class ProposalsMixin:
                 filed = self._owner_delivery(conn, kind, source, text, reason, now, sender, msg_id)
                 if ask is not None and not noted:
                     item = self._insert_mind_item(conn, "ask", source, now, **ask)
-                    if filed is None:
-                        conn.execute(
-                            "UPDATE mind SET state = 'dropped', drop_reason = 'limit' WHERE id = ?", (item,),
-                        )
+                    if isinstance(filed, str):
+                        conn.execute("UPDATE mind SET state = 'dropped', drop_reason = ? WHERE id = ?", (filed, item))
                     else:
                         conn.execute("UPDATE cross_chat SET mind_id = ? WHERE id = ?", (item, filed))
-                return filed is not None
+                return not isinstance(filed, str)
 
         return await self._run(insert)
 
     def _owner_delivery(
         self, conn: sqlite3.Connection, kind: str, source: int, text: str, reason: str, now: datetime,
         sender: int | None, msg_id: int | None,
-    ) -> int | None:
-        """The new delivery's id, or None when its limits refuse it."""
+    ) -> int | str:
+        """The new delivery's id, or, in the owner's words, which limit refused it."""
         hour = (now - timedelta(hours=1)).isoformat()
-        interval = (now - timedelta(minutes=15 if kind == "alert" else 10)).isoformat()
+        minutes = 15 if kind == "alert" else 10
+        interval = (now - timedelta(minutes=minutes)).isoformat()
         at = now.isoformat()
         if self.owner_id is None or not self._is_chat_approved(str(source)) or source == self.owner_id:
-            return None
+            return "not sent: the chat is not approved"
         if kind == "alert" and source < 0 and (conn.execute(
             "SELECT 1 FROM messages WHERE chat_id = ? AND sender_user_id = ? AND role = 'user' "
             "AND is_bot = 0 AND julianday(created_at) > julianday(?) LIMIT 1",
             (str(source), self.owner_id, interval),
         ).fetchone()):
-            return None
+            return f"not sent: you wrote in this chat in the last {minutes} minutes"
         recent = conn.execute(
             "SELECT kind, source_chat_id, sender_user_id, created_at FROM cross_chat "
             "WHERE kind IN ('alert', 'owner_note') AND created_at > ?", (hour,),
         ).fetchall()
-        if len(recent) >= 6 or any(
-            row["source_chat_id"] == source and row["kind"] == kind
-            and (row["created_at"] > interval or (kind == "alert" and row["sender_user_id"] == sender))
-            for row in recent
-        ):
-            return None
+        if len(recent) >= 6:
+            return "not sent: six pings or notes to you in the last hour already"
+        same = [row for row in recent if row["source_chat_id"] == source and row["kind"] == kind]
+        if any(row["created_at"] > interval for row in same):
+            return f"not sent: you were pinged about this chat in the last {minutes} minutes"
+        if kind == "alert" and any(row["sender_user_id"] == sender for row in same):
+            return "not sent: you were pinged about them in this chat in the last hour"
         row = conn.execute(
             "INSERT INTO cross_chat (kind, source_chat_id, target_chat_id, text, reason, sender_user_id, "
             "source_message, status, created_at, queued_at, updated_at, status_history) "
@@ -219,7 +219,7 @@ class ProposalsMixin:
             (kind, source, self.owner_id, text, reason, sender,
              f"{source}:{msg_id}" if msg_id is not None else None, at, at, at, at),
         ).fetchone()
-        return row[0] if row is not None else None
+        return row[0] if row is not None else "not sent: you were already told about this message"
 
     def _cross_chat_send_count(self, day_start: str) -> int:
         return self._conn.execute(

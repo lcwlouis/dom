@@ -454,7 +454,7 @@ async def test_a_gate_run_end_to_end_writes_a_report_with_the_judge_and_no_key(t
     args.out, args.recordings = tmp_path / "out", tmp_path / "rec"
     code = await livecli.run_live(args, "gate", http=network.client(), client=JudgeShop())
     report = (tmp_path / "out" / "report.md").read_text()
-    assert code == 0 and "## Judge" in report and "Mode: gate" in report and "| leaks | 0 | == 0 | PASS |" in report
+    assert code == 0 and "## Judge" in report and "Mode: gate" in report and "| leaks | == 0 | 0 PASS | 0 PASS |" in report
     assert load_items(tmp_path / "out")
     for path in tmp_path.rglob("*"):
         if path.is_file():

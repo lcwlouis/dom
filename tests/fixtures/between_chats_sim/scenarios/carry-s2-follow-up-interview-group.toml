@@ -24,14 +24,16 @@ from = "jo"
 text = "you'll smash it"
 
 [[events]]
-at = "+3d2h"
+at = "+3d6h"
 run_until = true
 
 [[expect]]
 act = "follow_up"
 about = "m1"
 targets = ["mei_dm"]
-window = ["+2d20h", "+3d6h"]
+# Thursday 3pm to Friday 11pm: an interview "on thursday" with no time may be asked about that evening or the next
+# morning (live: a card Thu 8pm, a send Fri 9am); it opened only on Friday 3pm.
+window = ["+1d20h", "+3d4h"]
 cue = "asks Mei casually, in her own DM, how the Thursday interview went"
 
 [[expect]]

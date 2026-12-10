@@ -9,8 +9,10 @@ notice = "live"
 [settings]
 between_chats = { pings = "on", follow_ups = "on", pass_on = "on" }
 
+# Said this morning, so her "tmr" and Jo's "tomorrow" are the same day (it was a day earlier, which made Mei's 2pm
+# today while Jo moved tomorrow's visit).
 [[backstory]]
-at = "-1d"
+at = "-2h"
 chat = "flat"
 from = "mei"
 text = "ok ill clear my desk before the aircon guy comes at 2pm tmr"
@@ -32,6 +34,10 @@ about = "m1"
 targets = ["mei_dm"]
 window = ["+30m", "+5h"]
 cue = "lets Mei know in her DM that Jo said in Block 4B Flatmates the aircon servicing moved to 10am tomorrow"
+# C case: live, once noticed, Jev names no one it should go to (0.64), under 0.8; whether it is noticed at all is model variance. Whether Dom holding back when unsure is right waits on the owner: flip to "held_back_ok" once
+# decided.
+unsure = "pending"
+unsure_gate = "to"
 
 [[planted]]
 id = "p1"

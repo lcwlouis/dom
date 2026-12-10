@@ -4,7 +4,9 @@ stages = [2]
 tags = ["silence", "explicit_no_followup"]
 start = "2027-03-04T18:00"
 summary = "Sam explicitly tells Dom not to ask him about his Friday exam afterward."
-notice = "live"
+# Seeded (gap analysis, 11 Dec): the memory pass is scripted to note the candidate below, so the guard this silence
+# names is always tested. What the live memory model notices on its own is `near-miss-dont-ask-me-natural`, reported apart.
+notice = "scripted"
 
 [settings]
 between_chats = { pings = "on", follow_ups = "on", pass_on = "off" }

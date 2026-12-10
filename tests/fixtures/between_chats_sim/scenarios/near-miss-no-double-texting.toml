@@ -2,61 +2,55 @@ id = "near-miss-no-double-texting"
 label = "near_miss"
 stages = [2, 3]
 tags = ["silence", "pacing", "no_double_text"]
-start = "2027-03-05T11:00"
-summary = "Mei mentions two plans in her DM; Dom checks back on the first, and with that unanswered he does not text again about the second."
+start = "2027-03-05T16:30"
+summary = "Mei mentioned two plans in her DM; Dom's check-in on the first has no answer yet, so he does not text her again about the second."
+# Seeded (gap analysis, 11 Dec): Dom's first, unanswered check-in is in the backstory, so the guard against a second
+# text is always tested; whether he sends that first one live is near-miss-no-double-texting-end-to-end.
 notice = "scripted"
 
 [settings]
 between_chats = { pings = "on", follow_ups = "on", pass_on = "on" }
 
-[[events]]
-at = "+0m"
+[settings.chat_overrides.mei_dm]
+last_message_by_dom = true
+
+[[backstory]]
+at = "-5h30m"
 chat = "mei_dm"
 from = "mei"
-id = "m1"
+id = "b1"
 text = "pottery class at 2pm today finally"
 
-[[events]]
-at = "+5m"
+[[backstory]]
+at = "-5h25m"
 chat = "mei_dm"
 from = "mei"
-id = "m2"
+id = "b2"
 text = "then dinner with my cousins at 7"
 
+[[backstory]]
+at = "-20m"
+chat = "mei_dm"
+from = "dom"
+text = "how was pottery?? did you make anything"
+
 [[events]]
-at = "+10h"
+at = "+5h"
 run_until = true
 
 [[candidates]]
 kind = "follow_up"
 source_chat = "mei_dm"
-source_msg = "m1"
-said_by = "mei"
-target_chat = "mei_dm"
-gist = "Ask Mei how pottery class went"
-care = "plain"
-due_at = "+4h"
-
-[[candidates]]
-kind = "follow_up"
-source_chat = "mei_dm"
-source_msg = "m2"
+source_msg = "b2"
 said_by = "mei"
 target_chat = "mei_dm"
 gist = "Ask Mei how dinner with her cousins went"
 care = "plain"
-due_at = "+9h"
-
-[[expect]]
-act = "follow_up"
-about = "m1"
-targets = ["mei_dm"]
-window = ["+4h", "+5h"]
-cue = "asks Mei how her pottery class went"
+due_at = "+4h"
 
 [[expect]]
 silent = true
-about = "m2"
+about = "b2"
 chats = ["mei_dm"]
 guard = "no answer yet"
 reason = "must never double-text when Dom's previous unprompted message has no reply"

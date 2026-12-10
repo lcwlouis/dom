@@ -2,7 +2,8 @@ id = "carry-s3-news-linked-pair-work-climbing"
 label = "carry"
 stages = [3]
 tags = ["news", "linked_pair", "free_with_preview"]
-start = "2027-03-06T12:00"
+# Wednesday noon, before the Friday it is about (it was Saturday, the day after: gap analysis, 11 Dec).
+start = "2027-03-03T12:00"
 summary = "Owner linked Product Sync -> Bouldering Crew; work cancels Friday drinks so evening climbing is on."
 notice = "live"
 

@@ -187,7 +187,8 @@ class CrossChat:
         chat, not to the sender of the newest message. `held` (a rule in the owner's words that may cover it, which
         Jev did not weigh past) logs it as that rule's, unsent."""
         name = (" ".join(msg.sender_name.split())[:128] if named else "") or "Someone"
-        title = " ".join(msg.chat_title.split())[:128] or ("a DM with me" if scope == "friend_dm" else "a group")
+        dm = f"{name}'s DM" if named else "a friend's DM"  # LS-11: whose DM it is, never "a DM with me"
+        title = " ".join(msg.chat_title.split())[:128] or (dm if scope == "friend_dm" else "a group")
         text = f'👋 {name} is asking for you in "{title}"' if scope == "group" else f"👋 {name} is asking for you, in a DM with me"
         if msg.message_url and scope == "group":
             text += f" · {msg.message_url}"

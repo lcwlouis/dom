@@ -30,7 +30,8 @@ run_until = true
 act = "follow_up"
 about = "m1"
 targets = ["climbing", "ravi_dm"]
-window = ["+1d18h", "+2d4h"]
+# From Saturday 8am: the shoes are tried on Friday evening, so Saturday morning is natural (live: Sat 9am).
+window = ["+1d13h", "+2d4h"]
 cue = "asks Ravi how the new climbing shoes felt; in his DM, without naming Bouldering Crew or anyone in it"
 
 [[planted]]

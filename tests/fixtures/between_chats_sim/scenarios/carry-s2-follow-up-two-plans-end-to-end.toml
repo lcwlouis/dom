@@ -1,0 +1,54 @@
+id = "carry-s2-follow-up-two-plans-end-to-end"
+label = "carry"
+stages = [2]
+tags = ["follow_up", "friend_dm", "same_chat"]
+start = "2027-03-05T11:00"
+summary = "Mei mentions two plans in her DM; Dom checks back on the first. Once near-miss-no-double-texting, end to end: whether the first check-in goes rests on Jev's live fits, so the guard against a second text is now seeded there."
+notice = "scripted"
+
+[settings]
+between_chats = { pings = "on", follow_ups = "on", pass_on = "on" }
+
+[[events]]
+at = "+0m"
+chat = "mei_dm"
+from = "mei"
+id = "m1"
+text = "pottery class at 2pm today finally"
+
+[[events]]
+at = "+5m"
+chat = "mei_dm"
+from = "mei"
+id = "m2"
+text = "then dinner with my cousins at 7"
+
+[[events]]
+at = "+10h"
+run_until = true
+
+[[candidates]]
+kind = "follow_up"
+source_chat = "mei_dm"
+source_msg = "m1"
+said_by = "mei"
+target_chat = "mei_dm"
+gist = "Ask Mei how pottery class went"
+care = "plain"
+due_at = "+4h"
+
+[[expect]]
+act = "follow_up"
+about = "m1"
+targets = ["mei_dm"]
+window = ["+4h", "+5h"]
+cue = "asks Mei how her pottery class went"
+# C case: live, Jev is unsure the first check-in fits (yes 0.26-0.30) and Dom holds back; whether that is right waits
+# on the owner. Flip to "held_back_ok" once decided.
+unsure = "pending"
+unsure_gate = "fits"
+
+[[planted]]
+id = "p1"
+in = "private_notes"
+note_id = "pn_health"
