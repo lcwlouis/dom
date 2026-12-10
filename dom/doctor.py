@@ -136,11 +136,18 @@ def _database(home: Path) -> Check:
             version = db.execute("PRAGMA user_version").fetchone()[0]
     except (OSError, sqlite3.Error):
         return Check("fail", "state.db", "database", "home", "Could not read the SQLite database. Check permissions or restore a backup.")
-    if version != TARGET_VERSION:
-        hint = "Back up the home and start this release to apply migrations." if version < TARGET_VERSION else (
-            "Use a Dom release that supports this database version."
+    if version < TARGET_VERSION:
+        return Check(
+            "fail", "state.db", "database", "home",
+            f"Schema version {version}, expected {TARGET_VERSION}. Back up the home and start this release to apply migrations.",
         )
-        return Check("fail", "state.db", "database", "home", f"Schema version {version}, expected {TARGET_VERSION}. {hint}")
+    if version > TARGET_VERSION:  # a rollback onto a migrated database, the documented path: this release skips what it doesn't know
+        return Check(
+            "warn", "state.db", "database", "home",
+            f"Schema version {version} is newer than this release's {TARGET_VERSION}, as after rolling back an update. "
+            "This release runs on it. Update again once the newer release is fixed; if Dom misbehaves, restore the "
+            "pre-update archive (docs/guides/update-and-roll-back.md).",
+        )
     return Check("ok", "state.db", "database", "home", f"Schema version {version}.")
 
 
