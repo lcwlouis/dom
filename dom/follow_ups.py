@@ -65,6 +65,7 @@ UNANSWERED = timedelta(hours=1)  # no confident answer from Jev, or a failure: s
 LATE = timedelta(hours=6)  # this long past its due time, a follow-up is skipped (§6: it came due while Dom was down)
 LATE_WHY = "skipped: over 6 hours late, while Dom was down or could not decide"
 CONFIDENT = 0.8
+FITS_CONFIDENT = 0.65  # Jev's right "yes" to `fits` comes back at about 0.67-0.82: 0.8 dropped real follow-ups
 GIST_MAX = 160
 _WORD = re.compile(r"[@\w]+")
 _LINK = re.compile(r"https?://|www\.|\b[\w-]+\.(?:com|net|org|io|sg|me|co)\b", re.IGNORECASE)
@@ -215,11 +216,13 @@ def _pick(answers: dict | None, name: str) -> tuple[str | None, float | None]:
 
 
 def judge(answers: dict | None, lessons: bool) -> Verdict:
-    """The decision from Jev's answers (§3.2): only confident answers count, and silence is the default."""
+    """The decision from Jev's answers (§3.2): only confident answers count, and silence is the default. Care is Jev's
+    top choice whatever its confidence (owner decision 2026-12-10: its plain or personal comes back at about 0.4-0.55);
+    no answer counts as sensitive, and the word lists still floor it (`care_of`, `more_careful`)."""
     if answers is None:
         return Verdict(False, "Jev gave no answer", unanswered=True)
-    care, care_conf = _pick(answers, "care")
-    care = care if care in CARE and (care_conf or 0) >= CONFIDENT else "sensitive"  # no answer counts as sensitive
+    care, _ = _pick(answers, "care")
+    care = care if care in CARE else "sensitive"
     open_, open_conf = _pick(answers, "still_open")
     if open_ is None:
         return Verdict(False, "Jev gave no answer", unanswered=True, care=care)
@@ -230,7 +233,7 @@ def judge(answers: dict | None, lessons: bool) -> Verdict:
         return Verdict(False, "Jev gave no answer", unanswered=True, care=care)
     if fits == "later" and fits_conf >= CONFIDENT:
         return Verdict(False, f"not now (Jev: later {fits_conf:.2f})", later=True, care=care)
-    if not (fits == "yes" and fits_conf >= CONFIDENT):
+    if not (fits == "yes" and fits_conf >= FITS_CONFIDENT):
         return Verdict(False, f"would not fit (Jev: {fits} {fits_conf:.2f})", care=care)
     if lessons:
         rule, rule_conf = _pick(answers, "rule")

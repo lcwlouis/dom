@@ -27,7 +27,7 @@ class Jev:
 
     def __init__(self, still_open="yes", fits="yes", care="plain", rule="no", confidence=0.9, failure=None):
         self.answers = {"still_open": still_open, "fits": fits, "care": care, "rule": rule}
-        self.confidence, self.failure = confidence, failure
+        self.confidence, self.failure = confidence, failure  # one for all, or {question: confidence}
         self.calls = []
 
     async def decide(self, state, questions):
@@ -35,7 +35,8 @@ class Jev:
         if self.failure is not None:
             raise self.failure
         return {
-            name: {"type": "choice", "choice": self.answers[name], "confidence": self.confidence}
+            name: {"type": "choice", "choice": self.answers[name], "confidence": (
+                self.confidence.get(name, 0.9) if isinstance(self.confidence, dict) else self.confidence)}
             for name in questions if self.answers.get(name) is not None
         }
 
@@ -121,11 +122,43 @@ def test_only_confident_answers_act(answers, lessons, expected):
     assert (verdict.act, verdict.unanswered, verdict.later) == expected
 
 
-def test_an_unanswered_care_counts_as_sensitive():
+def test_an_unanswered_care_counts_as_sensitive_and_otherwise_jevs_top_choice_counts():
     answers = {"still_open": {"choice": "yes", "confidence": 0.95}, "fits": {"choice": "yes", "confidence": 0.95}}
     assert judge(answers, False).care == "sensitive"
-    assert judge({**answers, "care": {"choice": "plain", "confidence": 0.5}}, False).care == "sensitive"
-    assert judge({**answers, "care": {"choice": "plain", "confidence": 0.9}}, False).care == "plain"
+    assert judge({**answers, "care": {"choice": "odd", "confidence": 0.9}}, False).care == "sensitive"
+    # owner decision 10 Dec: Jev's plain or personal care comes back at 0.37-0.56; its top choice counts as it is
+    for care in ("plain", "personal", "delicate", "sensitive"):
+        assert judge({**answers, "care": {"choice": care, "confidence": 0.4}}, False).care == care
+
+
+@pytest.mark.parametrize(("fits", "still_open", "acts"), [
+    (0.79, 0.95, True), (0.65, 0.95, True),  # Jev's right "yes" on fits comes back at about 0.67-0.82
+    (0.64, 0.95, False), (0.95, 0.79, False),  # still open stays at 0.8
+])
+def test_a_fits_yes_counts_from_065_and_still_open_from_08(fits, still_open, acts):
+    answers = {"still_open": {"choice": "yes", "confidence": still_open}, "fits": {"choice": "yes", "confidence": fits},
+               "care": {"choice": "plain", "confidence": 0.45}}
+    assert judge(answers, False).act is acts
+
+
+async def test_a_plain_group_follow_up_jev_is_unsure_about_is_still_followed_up_in_the_group(make_app):
+    app = make_app()
+    await setup(app, Jev(confidence={"still_open": 0.9, "fits": 0.79, "care": 0.45}))
+    await noted(app)
+    await tick_at(app, at("2026-01-03T18:00"))
+    [item] = items(app)
+    assert (item["state"], item["care"]) == ("done", "plain") and item["why"].endswith('followed up in "The Group"')
+
+
+async def test_an_unsure_plain_from_jev_never_makes_a_sensitive_word_less_careful(make_app):
+    app = make_app()
+    await setup(app, Jev(confidence={"care": 0.45}))
+    await noted(app, text="my thing comes back on friday", gist="ask if it came back")
+    app.store._conn.execute("UPDATE messages SET text = 'my results come back on friday after the biopsy' "
+                            "WHERE chat_id = ? AND msg_id = 5", (str(GROUP),))  # as if noted by older code
+    await tick_at(app, at("2026-01-03T18:00"))
+    [item] = items(app)
+    assert (item["care"], item["state"]) == ("sensitive", "dropped")
 
 
 def test_a_follow_up_stays_where_it_was_said_and_a_sensitive_group_one_goes_nowhere_yet():
