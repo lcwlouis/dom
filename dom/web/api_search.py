@@ -46,6 +46,9 @@ async def search(
     from dom.memory import service
 
     layered = await service.ready(app)
+    # A meaning search with no embedding index to answer would only match words: say it ran by words instead.
+    meaning_off = mode == "meaning" and not (app.knowledge is not None and await app.knowledge.meaning_ready())
+    mode = "keyword" if meaning_off else mode
     found = await global_search.search_all(
         app.store, app.home, q, titles, mode=mode, knowledge=app.knowledge, layered=layered,
     )
@@ -65,7 +68,8 @@ async def search(
         groups["memory"] = first + [hit for hit in groups["memory"] if hit["href"] not in opened]
     return {
         "query": " ".join(q.split()),
-        "mode": mode,
+        "mode": mode,  # the mode the search ran in
+        "meaning_off": meaning_off,  # a meaning search was asked for, but no meaning index is set up
         "groups": [
             {"kind": kind, "label": global_search.LABELS[kind], "hits": hits} for kind, hits in groups.items() if hits
         ],

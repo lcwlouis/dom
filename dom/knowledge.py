@@ -462,6 +462,14 @@ class KnowledgeIndex:
             return self._by_score(self._hits(keyword))[:limit]
         return self._blend(keyword, semantic, limit)
 
+    async def meaning_ready(self) -> bool:
+        """Whether a meaning search can use meaning now: an embedding model with a complete index to answer from.
+        Without one, `search` in meaning mode falls back to the words."""
+        if self.router is None or not self.store.vec_ok:
+            return False
+        providers = [(provider.model_key, provider.endpoint.model) for provider in self.router.providers]
+        return any([await self.store._run(self._servable, key, model) for key, model in providers])
+
     @staticmethod
     def _by_score(hits: list[KnowledgeHit]) -> list[KnowledgeHit]:
         """Best first, strictly by score; hits of equal score keep the order they came in."""

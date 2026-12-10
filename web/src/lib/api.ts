@@ -436,7 +436,9 @@ export type MemoryHealth = {
 /** GET /api/search (dom/web/api_search.py): hits by kind; `full` is false for another chat's one-line preview. */
 export type SearchData = {
   query: string;
+  /** The mode the search ran in: a meaning search with no meaning index runs by words, with `meaning_off`. */
   mode?: "keyword" | "meaning" | "entity";
+  meaning_off?: boolean;
   groups: { kind: string; label: string; hits: SearchHit[] }[];
 };
 /** One hit. A meaning search adds `score` (higher is closer) and `match`, a coarse "strong", "good" or "weak";

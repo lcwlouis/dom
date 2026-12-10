@@ -310,3 +310,20 @@ async def test_export_command_sends_the_owner_a_zip_and_only_the_owner(make_app,
     await handle_message(app, tg(OWNER, OWNER, "/export"))
     (chat_id, filename, found), = sent
     assert chat_id == OWNER and filename.startswith("dom-memory-") and ".env" not in found and "private/USER.md" in found
+
+
+async def test_a_meaning_search_without_a_meaning_index_says_it_searched_by_words(make_app, browser):
+    """No embedding model (or no usable index): the search runs by words, and says so, never as "closest in meaning"
+    with match labels it doesn't have."""
+    from dom.knowledge import KnowledgeIndex
+
+    app = make_app()
+    seed_home(app.home.root)
+    app.knowledge = KnowledgeIndex(app.store, app.home)  # no embedding router
+    await app.knowledge.refresh()
+    async with browser(app) as client:
+        data = (await client.get("/api/search", params={"q": WORD, "mode": "meaning"})).json()
+        by_words = (await client.get("/api/search", params={"q": WORD})).json()
+    assert data["mode"] == "keyword" and data["meaning_off"] is True
+    assert data["groups"] == by_words["groups"] and by_words["meaning_off"] is False
+    assert all(hit["match"] == "" and hit["score"] is None for group in data["groups"] for hit in group["hits"])
