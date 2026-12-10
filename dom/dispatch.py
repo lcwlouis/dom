@@ -277,6 +277,9 @@ class Dispatcher:
         # Restarted attempts and follow-up message ids, per chat and then per forum topic (None: General or no forum),
         # so a restart in one topic never counts against, or resumes into, another topic's turn.
         self._interrupted: dict[int, dict[int | None, list[TurnAttempt]]] = {}
+        # The finished tool results of a turn that failed (a model error, say), per chat and topic: the retry composes
+        # the same turn again and must not repeat a send or a booking the failed attempt already made.
+        self._failed_tools: dict[int, dict[int | None, dict[tuple[str, str, int], str]]] = {}
         self._followups: dict[int, dict[int | None, list[int]]] = {}
         self._committed_tasks: set[asyncio.Task] = set()
         self._closing = False
@@ -1466,12 +1469,14 @@ class Dispatcher:
                     self._failures = {k: v for k, v in self._failures.items() if k[0] != chat_id}
                     for rem_tid, _, rem_newest in unread_topics[idx:]:
                         await store.mark_chat_read(chat_id, rem_newest.msg_id, thread_id=rem_tid)
+                    self._discard_interrupted(chat_id)
                     await self._tell_owner_gave_up(chat_id, exc, True)
                     return
                 if topic_gone or failures >= MAX_TURN_FAILURES:
                     log.warning("giving up on the unread messages in chat %s (%s)", chat_id, type(exc).__name__)
                     self._failures.pop(fkey, None)
                     await store.mark_chat_read(chat_id, topic_newest.msg_id, thread_id=topic_thread_id)
+                    self._discard_topic_interrupted(chat_id, topic_thread_id)
                     await self._tell_owner_gave_up(chat_id, exc, topic_gone)
                     continue
                 return
@@ -1557,8 +1562,10 @@ class Dispatcher:
             if escalation_retry.repair_state is not None:  # a withdrawn nudge and a used put-back stay so (P2)
                 attempt.repair_state = escalation_retry.repair_state
         prior = self._interrupted_in(chat_id, topic_thread_id)
+        if escalation_retry is None:
+            attempt.tool_results = self._take_failed_tools(chat_id, topic_thread_id)
         if escalation_retry is None and prior:
-            attempt.tool_results = prior[-1].tool_results
+            attempt.tool_results = prior[-1].tool_results  # it already carried any failed attempt's results
             attempt.repair_state = prior[-1].repair_state  # the same turn composed again: its repairs carry (P2)
             attempt.notices, prior[-1].notices = prior[-1].notices, []
             attempt.credit = prior[-1].credit + prior[-1].shown
@@ -1574,6 +1581,7 @@ class Dispatcher:
         completed = False
         restarting = False
         migrating = False
+        failed = False
         woke = state == "online"
         new_until = until
         flood_limited = False
@@ -1651,6 +1659,9 @@ class Dispatcher:
         except asyncio.CancelledError:
             restarting = trace.superseded and not self._closing
             raise
+        except Exception:
+            failed = True
+            raise
         finally:
             del self._active[chat_id]
             if attempt.retry_offer is not None:
@@ -1684,6 +1695,8 @@ class Dispatcher:
                     topics.pop(topic_thread_id, None)
                 if not topics:
                     del self._followups[chat_id]
+            if failed and attempt.escalation_retry is None and attempt.tool_results:
+                self._failed_tools.setdefault(chat_id, {})[topic_thread_id] = attempt.tool_results
             if bot_key is not None:
                 self._bots_in_flight.remove(bot_key)
             if not restarting and not migrating:
@@ -1761,15 +1774,24 @@ class Dispatcher:
     def _interrupted_in(self, chat_id: int, thread_id: int | None) -> list[TurnAttempt]:
         return self._interrupted.get(chat_id, {}).get(thread_id, [])
 
+    def _take_failed_tools(self, chat_id: int, thread_id: int | None) -> dict[tuple[str, str, int], str]:
+        topics = self._failed_tools.get(chat_id, {})
+        results = topics.pop(thread_id, {})
+        if not topics:
+            self._failed_tools.pop(chat_id, None)
+        return results
+
     def _discard_interrupted(self, chat_id: int, *, notice_chat_id: int | None = None) -> None:
-        """Drop every restarted attempt in the chat, sending any notices they held."""
+        """Drop every restarted or failed attempt in the chat, sending any notices they held."""
+        self._failed_tools.pop(chat_id, None)
         target = chat_id if notice_chat_id is None else notice_chat_id
         for attempts in self._interrupted.pop(chat_id, {}).values():
             for attempt in attempts:
                 self._finish_notices(target, attempt)
 
     def _discard_topic_interrupted(self, chat_id: int, thread_id: int | None) -> None:
-        """Drop one topic's restarted attempts; the chat's other topics keep theirs."""
+        """Drop one topic's restarted or failed attempts; the chat's other topics keep theirs."""
+        self._take_failed_tools(chat_id, thread_id)
         topics = self._interrupted.get(chat_id, {})
         attempts = topics.pop(thread_id, [])
         if not topics:

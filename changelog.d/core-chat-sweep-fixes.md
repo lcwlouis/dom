@@ -1,0 +1,1 @@
+- **A retried turn never sends twice.** When the chat model failed partway through a turn, the retry ran it again from the start, so a message Dom had already sent or queued for another chat went out a second time (or you got two identical cards). The retry now reuses what the failed attempt already did.
