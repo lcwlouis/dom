@@ -88,7 +88,7 @@ CONSOLIDATE_NOTE = (
     "edits that consolidate older entries while keeping all current facts, followed by the refused writes that fit. "
     "Leave recent notes alone."
 )
-BATCH_SIZE = 100  # messages per pass; older unread ones are skipped, the cursor moves past them
+BATCH_SIZE = 100  # messages per pass, oldest unread first; a longer backlog takes the next passes
 _OPS = ("add", "replace", "remove", "pin", "unpin")
 
 OWNER_DM_MEMORY_ERROR = (
@@ -427,11 +427,14 @@ DATED_QUESTION_FORMAT = (
 class MemoryPass:
     def __init__(self, app: App):
         self.app = app
+        self.again = False  # set by run: more is waiting, so the chat's next pass should follow after the interval
 
     async def run(self, chat_id: int) -> bool:
         """Read what is new in the chat and update its notes. False when there was nothing to do (no new
         messages, or the chat is not approved); True when the model was asked. A model failure raises and
-        leaves the cursor, so the same messages are offered again next time.
+        leaves the cursor, so the same messages are offered again next time. One pass reads at most BATCH_SIZE
+        messages, the oldest unread first; when a full batch was read `again` is set, so the backlog is drained over
+        the next passes.
 
         The chat lock is held only to read the chat and notes. The spend check and model call run after it
         is released. Approval is checked again before anything is written."""
@@ -506,6 +509,7 @@ class MemoryPass:
                         turn_log.event("memory_consolidation_dropped", ops=len(again))
                         log.warning("memory pass in chat %s dropped a tidy-up that was not written whole", chat_id)
         await store.advance_memory_cursor(chat_id, max(m.msg_id for m in messages if m.msg_id is not None))
+        self.again = len(messages) >= BATCH_SIZE
         # The graph refresh and embeddings run beside this pass, never inside it: a first-time backlog can take long,
         # and a provider outage or database error only pauses the index.
         app.dispatch._spawn(app.knowledge.run_background())

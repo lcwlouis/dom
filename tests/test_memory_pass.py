@@ -805,6 +805,8 @@ class FakePass:
     gate: asyncio.Event
     fail = False
 
+    again = False
+
     def __init__(self, app):
         pass
 
@@ -919,6 +921,23 @@ async def test_sleep_soon_after_a_pass_still_reads_the_chat(make_app, fake_pass,
     assert fake_pass.started == [GROUP, GROUP] and waited == [120]
 
 
+async def test_a_pass_with_more_waiting_runs_again_after_the_interval(make_app, monkeypatch, fake_pass, waits):
+    """A backlog past one batch, or a reply worth asking for again, keeps the chat's passes going without a new ask."""
+    app = make_app()
+    waited = waits(app)
+    more = iter([True, True, False])
+
+    async def run(self, chat_id):
+        FakePass.started.append(chat_id)
+        self.again = next(more)
+        return True
+
+    monkeypatch.setattr(FakePass, "run", run)
+    app.dispatch.request_memory_pass(GROUP)
+    await drain_dispatch(app.dispatch)
+    assert fake_pass.started == [GROUP] * 3 and waited == [300, 300]
+
+
 async def test_a_pass_that_found_nothing_to_do_does_not_use_up_the_interval(make_app, monkeypatch, fake_pass, waits):
     app = make_app()
     waited = waits(app)
@@ -974,12 +993,29 @@ async def test_cursor_only_moves_forward_and_batches_skip_what_it_passed(make_ap
     assert await app.store.count_new_for_memory(GROUP) == 1
 
 
-async def test_a_batch_is_capped_to_the_newest_messages(make_app):
+async def test_a_batch_is_the_oldest_unread_messages(make_app):
     app = make_app()
     await approve(app, GROUP)
     for msg_id in range(1, 6):
         await put(app, GROUP, msg_id, f"m{msg_id}")
-    assert [m.msg_id for m in await app.store.get_memory_batch(GROUP, 3)] == [3, 4, 5]
+    assert [m.msg_id for m in await app.store.get_memory_batch(GROUP, 3)] == [1, 2, 3]
+
+
+async def test_a_backlog_past_one_batch_is_read_oldest_first_until_it_is_drained(make_app, monkeypatch):
+    """Over a batch of unread messages used to read only the newest and move the cursor past the rest for good."""
+    monkeypatch.setattr("dom.memory_pass.BATCH_SIZE", 2)
+    app = make_app(contents=(ops(), ops(), ops()))
+    await approve(app, GROUP)
+    for msg_id in range(1, 6):
+        await put(app, GROUP, msg_id, f"word{msg_id}z")
+    read = []
+    for expected_cursor, more in ((2, True), (4, True), (5, False)):
+        memory_pass = MemoryPass(app)
+        assert await memory_pass.run(GROUP)
+        read.append([m for m in range(1, 6) if f"word{m}z" in user_content(app, len(read))])
+        assert await cursor(app, GROUP) == expected_cursor and memory_pass.again is more
+    assert read == [[1, 2], [3, 4], [5]]
+    assert await MemoryPass(app).run(GROUP) is False
 
 
 async def test_deleted_messages_are_not_remembered(make_app):

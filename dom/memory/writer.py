@@ -415,12 +415,12 @@ def _parse(reply: str | None) -> list[Any] | None:
 async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
     """`MemoryPass.run` in layered mode. The same contract: False when there was nothing to do, True when the model
     was asked; a model failure raises and leaves the cursor."""
-    from dom.memory_pass import request_topics
+    from dom.memory_pass import BATCH_SIZE, request_topics
 
     app, store = memory_pass.app, memory_pass.app.store
     owner_id = int(app.config.owner_id)  # type: ignore[arg-type]
     async with app.locks[chat_id]:
-        batch = await store.get_memory_batch(chat_id, 100)
+        batch = await store.get_memory_batch(chat_id, BATCH_SIZE)
         messages = [m for m in batch if m.role != "event"]
         if not messages:
             return False
@@ -465,6 +465,7 @@ async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
             log.info("memory pass in chat %s dropped %d op(s): %s", chat_id, len(outcome.refused),
                      "; ".join(sorted(set(outcome.refused))))
     await store.advance_memory_cursor(chat_id, max(m.msg_id for m in messages if m.msg_id is not None))
+    memory_pass.again = len(messages) >= BATCH_SIZE
     app.dispatch._spawn(app.knowledge.run_background())
     if scope == "owner_dm" and outcome.told:
         await _tell_owner(memory_pass, outcome.told)

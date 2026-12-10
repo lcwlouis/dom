@@ -453,6 +453,7 @@ Layered memory replaces the capped note files with facts in the database. Each f
   - **Your note wins over an old plan.** When you ask Dom to note something in your DM ("note that my dentist is on 20 Dec", "jot down…", "remember that…") and it clashes with a dated plan he already had, your note replaces that plan, as a change you can undo from *Recent changes*. Only the plan your request is about can change: something else in the same chat, a forwarded message, a question, a "remember to…", anything from someone else, or a group chat can't change a dated plan.
   - An update keeps the fact's lock, dates and kind, and never lets more chats see it than before.
   - The note files are no longer written.
+  - A pass reads at most 100 messages, the oldest unread first. When more are waiting, the next pass follows a few minutes later until the chat is caught up.
 - **Imports.** Approved imported facts are filed on your page, *Only your DM*. A fact that looks like a password, PIN, code or key is held back, and its words are kept nowhere: not in its Inbox card, and not in the import queue's records.
 
 **On the dashboard.** With layered memory on and the notes moved, the Memory page (`/app/memory`) shows the layers instead of the note files:

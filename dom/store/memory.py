@@ -185,16 +185,17 @@ class MemoryMixin:
         ).fetchone()[0]
 
     async def get_memory_batch(self, chat_id: int | str, limit: int) -> list[StoredMessage]:
-        """The newest `limit` messages past the memory cursor, oldest first. In the owner's DM the events
-        between them come along, so the pass sees what the owner did as well as what they said."""
+        """The oldest `limit` messages past the memory cursor, oldest first, so a backlog longer than one batch is read
+        in order over several passes and none is skipped. In the owner's DM the events between them come along, so the
+        pass sees what the owner did as well as what they said."""
         return await self._run(self._get_memory_batch, str(chat_id), limit)
 
     def _get_memory_batch(self, chat_id: str, limit: int) -> list[StoredMessage]:
         rows = self._conn.execute(
             f"SELECT {_MESSAGE_COLUMNS} FROM messages WHERE {self._memory_filter(chat_id)} "
-            "ORDER BY msg_id DESC LIMIT ?",
+            "ORDER BY msg_id LIMIT ?",
             (chat_id, chat_id, max(0, limit)),
-        ).fetchall()[::-1]
+        ).fetchall()
         if rows and self._is_owner_chat(chat_id):
             rows += self._conn.execute(
                 f"SELECT {_MESSAGE_COLUMNS} FROM messages WHERE chat_id = ? AND role = 'event' AND id > ? AND id < ? "

@@ -197,6 +197,20 @@ async def test_an_unreadable_reply_writes_nothing_and_still_moves_on(make_app):
     assert facts(app) == {} and await app.store.get_memory_cursor(GROUP) == 5
 
 
+async def test_a_backlog_past_one_batch_is_read_oldest_first(make_app, monkeypatch):
+    monkeypatch.setattr("dom.memory_pass.BATCH_SIZE", 2)
+    app = await layered(make_app, ops(), ops())
+    for msg_id in (5, 6, 7):
+        await put(app, GROUP, msg_id, f"word{msg_id}z")
+    first = MemoryPass(app)
+    assert await first.run(GROUP)
+    assert await app.store.get_memory_cursor(GROUP) == 6 and first.again
+    assert "word5z" in json.dumps(app.script.requests[0]["messages"]) and "word7z" not in json.dumps(app.script.requests[0]["messages"])
+    second = MemoryPass(app)
+    assert await second.run(GROUP)
+    assert await app.store.get_memory_cursor(GROUP) == 7 and not second.again
+
+
 async def test_a_pass_is_one_unit_the_owner_can_undo(make_app):
     app = await layered(make_app, ops(
         {"op": "add", "about": f"person:{FRIEND}", "text": "Vegetarian", "voice": "said", "msg": 5},
