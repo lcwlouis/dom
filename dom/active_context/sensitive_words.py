@@ -54,13 +54,15 @@ SENSITIVE_KINDS: dict[str, tuple[str, ...]] = {
 # (fail-safe), so "the march on saturday", "charging me", "a breast screen" and "fast tomorrow" stay sensitive (LS-3,
 # reviews of #386).
 _DAY = r"(?:[1-9]|[12]\d|3[01])"
+_TIME_UNIT = r"(?:minutes?|mins?|hours?|hrs?|days?|d|weeks?|wks?|months?|mo|years?|yrs?)"
 ORDINARY_PHRASES = (
     rf"{_DAY}(?:st|nd|rd|th)?\s+march", rf"march\s+(?:{_DAY}(?:st|nd|rd|th)|(?:19|20)\d\d)",
     r"phone\s+charging", r"charging\s+(?:my|his|her|your|their|our)\s+(?:phone|laptop|battery)",
     r"fast\s+food", r"i\s+hear\s+you", r"did\s+(?:you|u)\s+hear",
     # a court to play on or eat at (owner decision 2026-12-11): "court 12", "tennis courts", "the food court"; "court
-    # date", "in court", "court hearing" and every other court stay legal
-    r"court\s+\d+", r"(?:tennis|badminton|basketball|squash|volleyball|netball|futsal|pickleball|padel|food)\s+courts?",
+    # date", "in court", "court hearing" and every other court stay legal, and so does a number that is a span of
+    # time ("in court 12 days ago"): the whole number, then no time unit after it
+    rf"court\s+\d+\b(?!\s*{_TIME_UNIT}\b)", r"(?:tennis|badminton|basketball|squash|volleyball|netball|futsal|pickleball|padel|food)\s+courts?",
 )
 
 # Exact phrases that carry a sensitive sense of a word the lists leave out ("ill", "wake": owner decision 2026-12-11),

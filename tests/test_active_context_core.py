@@ -204,7 +204,7 @@ def test_v5_a_list_word_in_an_exact_ordinary_phrase_is_not_sensitive(text):  # L
 
 
 @pytest.mark.parametrize("text", [
-    "booked court 12 at east coast park", "Court 3 at 7pm", "the tennis court is free", "tennis courts by the pool",
+    "booked court 12 at east coast park", "Court 3 at 7pm", "court 12", "court 12 at 7pm", "court 4 is free", "the tennis court is free", "tennis courts by the pool",
     "badminton court", "basketball courts", "squash court", "volleyball court", "netball court", "futsal court",
     "pickleball courts", "padel court", "meet at the food court", "the food courts near work",
 ])
@@ -215,6 +215,10 @@ def test_v5_a_sports_or_food_court_is_not_legal(text):  # owner decision 2026-12
 @pytest.mark.parametrize("text", [
     "court date next week", "he was in court", "court hearing on monday", "the court ruled", "going to court",
     "a court order", "court date at court 3", "the tennis coach's court case", "a food fight in court",
+    # a number then a time unit is a span of time in court, not a court's number (follow-up to #396)
+    "in court 12 days ago", "court 3 hours", "in court 2 weeks later", "court 6 months", "court 1 year", "court 10 min",
+    "court 2 hrs", "court 1 hr", "court 3 d", "court 5 wk", "court 2 mo", "court 1 yr", "court 9 mins", "court 4 yrs",
+    "court 3 minutes",
 ])
 def test_v5_every_other_court_stays_legal(text):  # only the exact forms above are ordinary
     assert "court" in W.sensitive_hits(text, SENSITIVE_KINDS["legal"])  # "court date" lists under "date" first
