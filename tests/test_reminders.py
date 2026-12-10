@@ -439,6 +439,19 @@ async def test_critical_styling_must_carry_the_stored_text_or_it_is_appended(mak
     assert [call[2] for call in app.bot.of("send", OWNER)] == [expected]
 
 
+@pytest.mark.parametrize("text,styled,kept", [
+    ("Take 2 pills", "pills time!", False),  # a number always counts
+    ("Take 2 pills", "time to take your 2 pills", True),
+    ("Pay Al back", "time to pay back that loan", False),  # a short name counts too
+    ("Call mum at 5", "call your mum!", False),
+    ("Call mum at 5", "5 already, call mum", True),
+    ("Move the laundry", "laundry needs moving", True),
+])
+def test_a_styled_reminder_keeps_its_numbers_and_short_names(text, styled, kept):
+    from dom.reminders import _carry
+    assert _carry(styled, text) == (styled if kept else f"{styled}\n⏰ {text}")
+
+
 def _flaky_sends(app, fail_on):
     """Make the bot's send_message raise on the given 1-based call numbers. Returns the counter of attempts."""
     send, attempts = app.bot.send_message, []

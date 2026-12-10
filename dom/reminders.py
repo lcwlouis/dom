@@ -179,14 +179,21 @@ def _next_due(due: datetime, repeat: str, now: datetime, tz: ZoneInfo, wall_time
     return occurrence[0] if occurrence is not None else None
 
 
-_LITTLE_WORDS = frozenset({"the", "and", "for", "you", "your", "my", "our", "this", "that", "with", "from", "into", "it"})
+_LITTLE_WORDS = frozenset({
+    "the", "and", "for", "you", "your", "my", "our", "this", "that", "with", "from", "into", "it",
+    "a", "an", "to", "at", "on", "in", "of", "is", "be", "me", "do", "by", "or", "so", "as", "if", "up",
+})
 
 
 def _stems(text: str) -> set[str]:
-    """The words of a reminder that carry its meaning, each cut to a rough stem: "moving" and "move" both give "mov"."""
+    """The words of a reminder that carry its meaning, each cut to a rough stem: "moving" and "move" both give "mov".
+    A word with a digit always counts as it is ("2", "5pm"), and so does a short name ("Al")."""
     stems = set()
     for word in re.findall(r"\w+", text.casefold()):
-        if len(word) < 3 or word in _LITTLE_WORDS:
+        if any(char.isdigit() for char in word):
+            stems.add(word)
+            continue
+        if len(word) < 2 or word in _LITTLE_WORDS:
             continue
         for suffix in ("ing", "ed", "es", "s", "e"):
             if word.endswith(suffix) and len(word) - len(suffix) >= 3:
