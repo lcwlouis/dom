@@ -924,6 +924,11 @@ class DesktopConfig(BaseModel):
         "dom desktop-setup creates it with inter-container traffic off.",
     )
     plugin_subnet: str = Field("172.30.1.0/24", description="IPv4 CIDR of the plugin bridge. It must not overlap subnet or your LAN.")
+    plugin_dns: list[str] = Field(
+        ["1.1.1.1", "9.9.9.9"], min_length=1, max_length=3,
+        description="Public IPv4 DNS servers that network plugins look names up with. Docker asks them from inside the "
+        "plugin container, where a LAN or Tailscale resolver is cut off with the rest of the LAN.",
+    )
     port: int = Field(18080, ge=1, le=65535, description="Loopback host port for the default local container. Further containers take the next free ports.")
     max_steps: int = Field(
         50, ge=MIN_DESKTOP_STEPS, le=MAX_DESKTOP_STEPS,
@@ -974,6 +979,18 @@ class DesktopConfig(BaseModel):
             else:
                 _ipv4_target(target)
         return targets
+
+    @field_validator("plugin_dns")
+    @classmethod
+    def _plugin_dns(cls, servers: list[str]) -> list[str]:
+        for server in servers:
+            try:
+                public = ipaddress.IPv4Address(server).is_global
+            except ValueError:
+                public = False
+            if not public:
+                raise ValueError("plugin_dns must list public IPv4 addresses: the plugin firewall drops private ones")
+        return servers
 
     @field_validator("probe_control")
     @classmethod

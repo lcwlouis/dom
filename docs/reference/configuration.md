@@ -132,6 +132,7 @@ Init creates the tables below. Omitted triage, media and drafting tables use the
 | `desktop.subnet` | `"172.30.0.0/24"` | IPv4 CIDR of the desktop bridge. Choose a subnet separate from your LAN and other bridges. |
 | `desktop.plugin_network` | `"dom-plugins"` | Docker bridge for network plugins: they run in the container runner on every host, reaching the internet but not the LAN. dom desktop-setup creates it with inter-container traffic off. |
 | `desktop.plugin_subnet` | `"172.30.1.0/24"` | IPv4 CIDR of the plugin bridge. It must not overlap subnet or your LAN. |
+| `desktop.plugin_dns` | `["1.1.1.1", "9.9.9.9"]` | Public IPv4 DNS servers that network plugins look names up with. Docker asks them from inside the plugin container, where a LAN or Tailscale resolver is cut off with the rest of the LAN. |
 | `desktop.port` | `18080` | Loopback host port for the default local container. Further containers take the next free ports. |
 | `desktop.max_steps` | `50` | Step budget (tool calls and model turns) of a desktop task the owner asked for. A task that runs out of steps or time is extended once without asking, then the owner is asked, up to three times this budget and 150 steps in all. Guest tasks follow this budget too while [desktop.guest] max_steps is unset. Dom's own tasks keep their planned budgets. |
 | `desktop.max_minutes` | `20` | Working-time budget, in minutes, of a desktop task the owner asked for; waiting for the owner does not count. The task is wrapped up shortly before it ends, and each extension adds a matching share. |

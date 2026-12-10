@@ -66,8 +66,14 @@ the first one missing on its `network plugins` line.
 
 Before network calls Dom proves the cut from inside a container on the plugin bridge: the public test address connects,
 while every `lan_probes` service, this host and the bridge's gateway on Dom's ports, a sample of private addresses and
-the cloud metadata service's well-known link-local address do not answer, and the container has no IPv6 address or route (IPv6 is
-switched off in every plugin container). A proof holds for a minute, and only for the bridge it ran on.
+the cloud metadata service's well-known link-local address do not answer, the container has no IPv6 address or route (IPv6 is
+switched off in every plugin container), and a public name resolves. A proof holds for a minute, and only for the bridge it ran on.
+
+Network plugins look names up through public DNS servers, `[desktop] plugin_dns` (default `["1.1.1.1", "9.9.9.9"]`,
+up to three public IPv4 addresses). Docker asks a container's DNS servers from inside the container, so the
+resolver in this host's `/etc/resolv.conf`, usually your router or Tailscale's `100.100.100.100`, is cut off with the
+rest of the LAN. If your network blocks outside DNS, set `plugin_dns` to a public resolver it allows; until a public
+name resolves, `dom doctor` says network plugins are off.
 
 ## Docker Desktop on a Mac
 

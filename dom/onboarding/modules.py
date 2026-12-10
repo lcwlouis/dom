@@ -93,7 +93,7 @@ REGISTRY = {
         Module("stt", "Voice in", "optional", check_ids=("stt",), card_href="/app/system?section=providers", doc_anchor="stt"),
         Module("desktop", "Desktop", "optional", check_ids=("desktop", "workspace", "self-work"), card_href="/app/system?section=services",
                doc_anchor="desktop", host_command="dom desktop-setup <home>"),
-        Module("plugins", "Plugins", "optional", check_ids=("bwrap", "plugin.sandbox"), doc_anchor="bwrap", platforms=frozenset({"linux"})),
+        Module("plugins", "Plugins", "optional", check_ids=("bwrap", "plugin.sandbox"), doc_anchor="bwrap"),
         Module("t3", "T3 Code", "optional", check_ids=("t3",), card_href="/app/system?section=services", doc_anchor="t3",
                host_command="dom t3-service <home>"),
         Module("assistant", "Assistant mode", "optional", card_href="/app/system?section=permissions"),

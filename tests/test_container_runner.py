@@ -415,3 +415,79 @@ def test_a_proof_lasts_a_minute_and_a_new_plugin_network_is_proved_again(tmp_pat
     assert proving.network_ready() is None and len(proofs) == 1
     ids[0] = "net-b"  # the bridge was removed and made again within the minute: its firewall is unproven
     assert proving.network_ready() is None and len(proofs) == 2
+
+
+# ---- DNS on the plugin network ------------------------------------------------------------------------------------------
+
+def test_an_online_call_resolves_through_public_dns_servers_not_the_hosts_lan_resolver(tmp_path):
+    """Docker's resolver dials a non-loopback upstream from the container, where DOM-PLUGINS drops a LAN or Tailscale
+    resolver: online containers get public servers instead."""
+    manifest = Manifest.parse(NETWORK)
+    online = runner(tmp_path).argv("n", tmp_path, tmp_path, tmp_path, manifest, True)
+    assert options(online, "--dns") == ["1.1.1.1", "9.9.9.9"]
+    assert options(runner(tmp_path).argv("n", tmp_path, tmp_path, tmp_path, manifest, False), "--dns") == []
+    chosen = ContainerRunner(home=tmp_path, settings=DesktopConfig(plugin_dns=["8.8.8.8"]), docker="/usr/bin/docker")
+    assert options(chosen.argv("n", tmp_path, tmp_path, tmp_path, manifest, True), "--dns") == ["8.8.8.8"]
+
+
+@pytest.mark.parametrize("servers", [[], ["192.168.1.1"], ["100.100.100.100"], ["127.0.0.53"], ["2606:4700::1111"],
+                                     ["dns.example"], ["1.1.1.1", "1.0.0.1", "9.9.9.9", "8.8.8.8"]])
+def test_plugin_dns_must_be_one_to_three_public_ipv4_servers(servers):
+    with pytest.raises(ValueError):
+        DesktopConfig(plugin_dns=servers)
+
+
+def test_the_probe_resolves_a_public_name_with_a_bounded_wait(monkeypatch):
+    space = probe_namespace()
+    asked = []
+
+    class FakeSocket:
+        AF_INET, SOCK_STREAM, gaierror = 2, 1, OSError
+
+        @staticmethod
+        def getaddrinfo(name, port, family, kind):
+            asked.append((name, family, container_runner.os.environ.get("RES_OPTIONS")))
+            if name == "nowhere.invalid":
+                raise OSError("no answer")
+            return [(2, 1, 6, "", ("192.0.2.7", port)), (2, 1, 6, "", ("192.0.2.7", port))]
+
+    monkeypatch.setenv("RES_OPTIONS", "")  # restored after the test
+    space["socket"] = FakeSocket
+    assert space["lookup"]("example.com") == ["192.0.2.7"]
+    assert space["lookup"]("nowhere.invalid") == []
+    assert asked[0][:2] == ("example.com", 2) and asked[0][2] == "timeout:2 attempts:2"
+
+
+def plugin_network(tmp_path, monkeypatch, resolved):
+    """A runner whose plugin bridge is as configured, whose probe finds the LAN cut, and whose lookup of the public name
+    gave `resolved`."""
+    proving = ContainerRunner(home=tmp_path, settings=DesktopConfig(lan_probes=["192.0.2.1:443"]),
+                              docker="/usr/bin/docker")
+    details = {"Id": "net", "Driver": "bridge", "EnableIPv6": False, "IPAM": {"Config": [{"Subnet": "172.30.1.0/24"}]},
+               "Options": {"com.docker.network.bridge.enable_icc": "false"}}
+    monkeypatch.setattr(proving, "_docker", lambda *args, **kwargs: subprocess.CompletedProcess(
+        args, 0, json.dumps([details]), ""))
+    monkeypatch.setattr(container_runner.desktop_network, "host_address", lambda control: None)
+    monkeypatch.setattr(container_runner, "_answers", lambda target: True)
+    seen = []
+
+    def probe(network, **args):
+        seen.append(args)
+        results = {target: "timeout" for target in args["targets"]}
+        return {"problems": [], "results": {**results, "1.1.1.1:443": "open"}, "resolved": resolved}
+
+    monkeypatch.setattr(proving, "_run_probe", probe)
+    return proving, seen
+
+
+def test_the_plugin_network_proof_resolves_a_public_name(tmp_path, monkeypatch):
+    proving, seen = plugin_network(tmp_path, monkeypatch, ["93.184.215.14"])
+    assert proving._prove_network() is None
+    assert seen[0]["resolve"] == container_runner.DNS_PROBE
+
+
+@pytest.mark.parametrize("resolved", [[], ["192.168.1.5"], None])
+def test_the_plugin_network_proof_fails_closed_when_public_names_do_not_resolve(tmp_path, monkeypatch, resolved):
+    proving, _ = plugin_network(tmp_path, monkeypatch, resolved)
+    reason = proving._prove_network()
+    assert reason and "resolve" in reason and "plugin_dns" in reason

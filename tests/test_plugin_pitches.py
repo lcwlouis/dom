@@ -67,10 +67,11 @@ def gap(msg_ids, *, name="bus_times", network=True):
     }
 
 
-async def run_night(app, reply: dict, jev=None, desktop=True):
+async def run_night(app, reply: dict, jev=None, desktop="local"):
     """One noticings pass whose model call answers `reply`; returns the request it was sent."""
     if desktop and app.desktop_worker is None:
         app.desktop_worker = FakeDesktop()
+        app.config = app.config.model_copy(update={"desktop_mode": desktop})  # builds need a local one
     if jev is not None:
         app.jev = app.dispatch.jev = jev
     seen = []
@@ -205,7 +206,7 @@ async def test_a_pitch_this_week_means_none_tonight(make_app):
     assert await app.store.create_plugin_pitch("d", item, app.dispatch.now().isoformat(), "pending", week_start) is None
 
 
-@pytest.mark.parametrize("case", ["builds_off", "away", "no_jev", "no_desktop"])
+@pytest.mark.parametrize("case", ["builds_off", "away", "no_jev", "no_desktop", "remote_desktop_only"])
 async def test_builds_off_away_or_no_jev_mean_no_pitch_is_asked_for(make_app, case):
     app = make_app()
     if case == "builds_off":
@@ -218,7 +219,7 @@ async def test_builds_off_away_or_no_jev_mean_no_pitch_is_asked_for(make_app, ca
     else:
         await two_days(app)
     requests = await run_night(app, {"plugin_gap": gap([201, 301])}, None if case == "no_jev" else PitchJev(),
-                               desktop=case != "no_desktop")
+                               desktop={"no_desktop": None, "remote_desktop_only": "remote"}.get(case, "local"))
     assert '"plugin_gap"' not in requests[0]["messages"][0]["content"] and await rows(app) == []
 
 

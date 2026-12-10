@@ -236,8 +236,8 @@ def test_doctor_on_a_bubblewrap_host_names_where_network_plugins_run(home, monke
     assert main(["doctor", str(home)]) == 0
     out = capsys.readouterr().out
     assert "ok plugin runner: Bubblewrap for offline plugins; network plugins in containers" in out
-    assert "ok network plugins: Last check from the plugin network: the public test address connects; the " \
-        "lan_probes services, this host, the bridge's gateway, sampled private addresses and the cloud metadata " \
+    assert "ok network plugins: Last check from the plugin network: the public test address connects and a public " \
+        "name resolves; the lan_probes services, this host, the bridge's gateway, sampled private addresses and the cloud metadata " \
         "address do not answer." in out
     state["network"] = "the plugin network can reach 192.0.2.1:443"
     main(["doctor", str(home)])
