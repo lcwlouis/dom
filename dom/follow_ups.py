@@ -66,6 +66,10 @@ LATE = timedelta(hours=6)  # this long past its due time, a follow-up is skipped
 LATE_WHY = "skipped: over 6 hours late, while Dom was down or could not decide"
 FORWARDED_WHY = "forwarded: not the sender's own words"  # a forward, an inline bot's text, a quote from elsewhere
 CONFIDENT = 0.8  # Jev's answers that let nothing out on their own (still open, later, the owner's words)
+# Below this a plain or personal care answer counts as delicate (one-to-one only). Owner decision 2026-12-10: "about
+# 0.45", set from the live canary run: Jev's right plain answers for group cases came at 0.44-0.65, its unsure ones at
+# 0.19-0.37, so 0.40 keeps plain group follow-ups in the group with a margin and still moves the unsure ones to the DM.
+PLAIN_FLOOR = 0.40
 GIST_MAX = 160
 _WORD = re.compile(r"[@\w]+")
 _LINK = re.compile(r"https?://|www\.|\b[\w-]+\.(?:com|net|org|io|sg|me|co)\b", re.IGNORECASE)
@@ -167,7 +171,7 @@ def more_careful(*levels: str) -> str:
     return max(levels, key=LEVELS.index)
 
 
-def settle_care(answers: dict | None, floor: float = CALIBRATED) -> str:
+def settle_care(answers: dict | None, floor: float = PLAIN_FLOOR) -> str:
     """The care level Jev's answer to `care` gives, for follow-ups and news alike (owner decision 2026-12-10): its top
     choice, except that no usable answer is sensitive and a plain or personal one under `floor` is delicate, one-to-one
     only (the word lists miss things, so an unsure plain never takes something to a group). Callers floor it with the

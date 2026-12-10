@@ -98,7 +98,7 @@ decided.
   "<chat>" may be passed on**. "Stop checking in on
   Sam" in your DM makes a rule, like the ones for pings; for checking back only "never" is kept.
 - How careful to be is Jev's own pick (plain, personal, delicate or sensitive), never less careful than the words
-  say: a single sensitive word in the follow-up or the message it rests on still wins. When Jev is unsure something
+  say: a single sensitive word in the follow-up or the message it rests on still wins. When Jev is really unsure something
   said in a group is plain, it is treated as one-to-one: checked on only in their own DM, through your preview.
 - Something forwarded, sent through an inline bot or quoted from another chat isn't the sender's own news, so Dom never
   checks back on it with them, and never passes it on.
