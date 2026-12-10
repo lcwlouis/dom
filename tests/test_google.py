@@ -701,7 +701,8 @@ async def test_adding_an_event_waits_for_the_card_and_allow_once_does_not_stick(
     card = app.bot.of("send", OWNER)[-1]
     assert "Add: Dentist" in card[2] and "15:00-16:00" in card[2] and "pat@example.org" in card[2]
     labels = [b.text for r in card[3]["reply_markup"].inline_keyboard for b in r]
-    assert {"Allow once", "Allow always", "Reject"} <= set(labels)
+    # A guest event asks whatever the kind is set to, so its card offers no Allow always (its invites button does that)
+    assert {"Allow once", "Reject"} <= set(labels) and "Allow always" not in labels
     assert row["action"] == "calendar_add"
 
     await tap(app, "once")
@@ -727,7 +728,7 @@ async def test_adding_an_event_waits_for_the_card_and_allow_once_does_not_stick(
 
 async def test_allow_always_applies_per_kind(setup):
     app, fake, client = await ready(setup, "calendar_write")
-    fake.events = [event("e9", "Retro", "2099-03-04T10:00:00+00:00", "2099-03-04T11:00:00+00:00", ["pat@example.org"])]
+    fake.events = [event("e9", "Retro", "2099-03-04T10:00:00+00:00", "2099-03-04T11:00:00+00:00", [])]  # no guests
     await _calendar({"action": "add", "title": "Dentist", "start": "2099-03-02T15:00"}, owner_ctx(app))
     await tap(app, "always")
     assert (await app.desktop_permissions.get_policies())["calendar_add"] == "allow"
@@ -745,7 +746,7 @@ async def test_allow_always_applies_per_kind(setup):
     await _calendar({"action": "delete", "event_id": "e9"}, owner_ctx(app))
     await pending(app)
     card = app.bot.of("send", OWNER)[-1][2]
-    assert "Delete: Retro" in card and "pat@example.org" in card
+    assert "Delete: Retro" in card
     assert not fake.sent("DELETE", "/e9")
     await tap(app, "always")
     assert len(fake.sent("DELETE", "/e9")) == 1
@@ -1024,7 +1025,7 @@ async def test_b2_a_card_shows_every_attendee_and_the_zone_or_only_the_dashboard
     card = app.bot.of("send", OWNER)[-1][2]
     for shown in ("Move: Retro", "From:", "To:", "UTC", "pat@example.org, sam@example.org"):
         assert shown in card, shown  # the old and new time, the zone and every attendee
-    assert {"Allow once", "Allow always", "Reject"} <= set(await card_buttons(app))
+    assert {"Allow once", "Reject"} <= set(await card_buttons(app))  # guests: no Allow always
     await tap(app, "reject")
 
     # Ten recipients with long addresses cannot be listed in full on the card: it summarises and only Reject is there.

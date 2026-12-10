@@ -200,7 +200,7 @@ A build typed by Claude Code or Codex on your subscription, with its tools on, i
 | `desktop.builds.subscription.sbx` | `"sbx"` | Docker's Sandboxes CLI, by name on PATH or as a full path. |
 | `desktop.builds.subscription.command` | `[]` | The agent's ACP adapter inside the sandbox, as a command and its arguments. Empty: claude-agent-acp for claude, codex-acp for codex. The sandbox installs nothing, so its template must already hold it. |
 | `desktop.builds.subscription.template` | `""` | The sandbox template image (`sbx create --template`). Empty: the agent's own image. |
-| `desktop.builds.subscription.hosts` | `[]` | The only hosts the sandbox may reach. Empty: api.anthropic.com for claude, api.openai.com for codex. Before each run Dom checks that these are allowed and that common other hosts are denied. |
+| `desktop.builds.subscription.hosts` | `[]` | The only hosts the sandbox may reach. Empty: api.anthropic.com for claude; api.openai.com, chatgpt.com and auth.openai.com for codex (an API key or a ChatGPT-plan login). Before each run Dom checks that these are allowed and that common other hosts are denied. |
 | `desktop.builds.subscription.minutes` | `20` | Wall-clock minutes one run may take; then it is stopped. |
 | `desktop.builds.subscription.max_steps` | `50` | Tool calls the agent may make in one run (counted from its updates); then it is stopped. |
 | `desktop.builds.subscription.cpus` | `2` | CPUs the sandbox gets. |

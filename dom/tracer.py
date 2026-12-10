@@ -37,7 +37,8 @@ from pydantic import BaseModel
 
 from dom import turn_log
 from dom.secret_patterns import (
-    API_KEY, BASIC_AUTH, BEARER_TOKEN, CREDENTIAL_FIELD, CREDENTIAL_FIELDS, SECRET_NAME, TELEGRAM_BOT_TOKEN,
+    API_KEY, BASIC_AUTH, BEARER_TOKEN, CREDENTIAL_FIELD, CREDENTIAL_FIELDS, KEY_NAME, REDACTED, SECRET_NAME,
+    TELEGRAM_BOT_TOKEN, guarded_name, mask_shapes, secret_value,
 )
 
 log = logging.getLogger("dom.tracer")
@@ -50,7 +51,6 @@ MEDIA_MIN_CHARS = 4096  # a base64 string this long or longer is media, kept as 
 MIN_SECRET_CHARS = 8  # shorter secret values are redacted only as a whole token, never inside a word
 SUMMARY_LIMIT = 200
 FILE_MODE = 0o600
-REDACTED = "[redacted]"
 _BASE64 = re.compile(r"[A-Za-z0-9+/=\s_-]+")
 _DATA_URL = re.compile(r"data:([\w.+-]+/[\w.+-]+)?(?:;[\w=.-]+)*;base64,", re.IGNORECASE)
 
@@ -222,6 +222,10 @@ class _Cleaner:
             text = self._sub(pattern, lambda match: match.group(0).replace(match.group(1), REDACTED), text)
         for pattern in (API_KEY, TELEGRAM_BOT_TOKEN):
             text = self._sub(pattern, REDACTED, text)
+        # Then what the pasted-secret guard masks (dom.secret_guard): key lines, URL passwords, JWTs, private keys. A
+        # model's answer can hold them, such as the media model reading out a `.env` in a screenshot.
+        text, found = mask_shapes(text)
+        self.redactions += found
         return text
 
     def string(self, text: str) -> str:
@@ -268,6 +272,15 @@ class _Cleaner:
             for key, item in value.items():
                 key = str(key)
                 if key.lower() in CREDENTIAL_FIELDS and item not in (None, ""):
+                    self.redactions += 1
+                    cleaned[key] = REDACTED
+                elif key.lower() != "key" and KEY_NAME.fullmatch(key) and (
+                    (guarded_name(key) and item not in (None, "") and not isinstance(item, bool))
+                    or (isinstance(item, str) and secret_value(key, item, quoted=True))
+                ):
+                    # A credential under its name in JSON (`{"api_key": …}` in tool arguments, an OAuth
+                    # `access_token`), as the guard masks it in text; under a password or secret name, whatever it
+                    # holds (`{"password": "hunter2"}`, `{"secret": {…}}`). A bare "key" is left, as it is there.
                     self.redactions += 1
                     cleaned[key] = REDACTED
                 else:

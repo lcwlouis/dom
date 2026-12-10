@@ -49,6 +49,161 @@ ORDINARY = [
 ]
 
 
+# Credential lines the guard once let through (BS1): (text, the value that must be gone, what must be kept).
+VALUE = "abcdefghij12345" + "67890"
+PASSWORD = "Hunter2" + "Hunter2xx"
+CREDENTIAL_LINES = [
+    ("subscriptionKey: " + VALUE, VALUE, "subscriptionKey: "),
+    ("PASSWORD=" + PASSWORD, PASSWORD, "PASSWORD="),
+    ("TOKEN=" + VALUE, VALUE, "TOKEN="),
+    ("SECRET='" + VALUE + "'", VALUE, "SECRET="),
+    ("KEY=" + VALUE, VALUE, "KEY="),
+    ("APIKEY=" + VALUE, VALUE, "APIKEY="),
+    ("export DB_PASSWORD=" + PASSWORD, PASSWORD, "export DB_PASSWORD="),
+    ("api_key=" + VALUE, VALUE, "api_key="),
+    ("token=" + VALUE, VALUE, "token="),
+    ("api_token: " + VALUE, VALUE, "api_token: "),
+    ('{"refresh_token": "' + VALUE + '"}', VALUE, '{"refresh_token": "'),
+    ("curl -H 'X-Api-Key: " + VALUE + "' https://api.example.org", VALUE, "curl -H 'X-Api-Key: "),
+    ("https://api.example.org/v1/items?api_key=" + VALUE + "&page=2", VALUE, "&page=2"),
+    ("ya29." + "a0AfH6SMBx" + "Qd8E2kLm9pRt", "a0AfH6SMBx", "here"),
+    ("postgres://app:" + "Sup3rSecret" + "Pass@db.example.org:5432/app", "Sup3rSecret", "postgres://app:"),
+    ("https://bob:" + "hunter2@example.org/admin", "hunter", "example.org/admin"),
+    ("redis://:" + "longpassword@cache.example.org", "longpassword", "redis://:"),
+    ("ghp_" + "AbCdEfGh" * 4, "AbCdEfGh", "here"),
+    ('{"refreshToken": "' + VALUE + '"}', VALUE, '{"refreshToken": "'),
+    ("accessToken=" + VALUE, VALUE, "accessToken="),
+    ('apiKey: "' + VALUE + '"', VALUE, 'apiKey: "'),
+    ("clientSecret=" + VALUE, VALUE, "clientSecret="),
+    ("{'api_key': '" + VALUE + "'}", VALUE, "{'api_key': '"),
+    ("PASS=" + PASSWORD, PASSWORD, "PASS="),
+    ("DB_PASS=" + PASSWORD, PASSWORD, "DB_PASS="),
+    ("connect(token=" + VALUE + "),", VALUE, "connect(token=[redacted]),"),  # the closing `),` stays
+    ("https://api.example.org/v1?token=" + VALUE + "#top", VALUE, "#top"),  # a fragment is not part of the value
+    ("postgres://app:" + "pa@ss" + "Word1@db.example.org/app", "Word1", "@db.example.org/app"),  # to the last @
+    # Tokens made of snake_case-looking parts: a part mixing letters and digits is a token's, not a name's.
+    ("DIGITALOCEAN_TOKEN=dop_v1_" + "0f1e2d3c4b5a6978" * 4, "0f1e2d3c", "DIGITALOCEAN_TOKEN="),
+    ("SHOPIFY_TOKEN=shpat_" + "0f1e2d3c4b5a6978" * 2, "0f1e2d3c", "SHOPIFY_TOKEN="),
+    ("api_key=prod_live_" + "9f8a7b6c" + "5d4e3f2a", "9f8a7b6c", "api_key="),
+    ("password=hunter2_" + "hunter2_2024", "hunter2_2024", "password="),  # a password is never a name
+    # `#` and `&` belong to a password outside a query string.
+    ("DB_PASSWORD=x7Kp2Lm9" + "#qR4zW8vN", "qR4zW8vN", "DB_PASSWORD="),
+    ("DB_PASSWORD=Xy7Kp2Lm9Qr4" + "#zW8", "zW8", "DB_PASSWORD="),
+    ("POSTGRES_PASSWORD=Tr0ub4dor" + "&3xK9mQ2pL", "3xK9mQ2pL", "POSTGRES_PASSWORD="),
+    # Brackets inside a password are not code.
+    ("PASSWORD=Pa$$w0rd" + "[2024]secret", "w0rd", "PASSWORD="),
+    ("DB_PASSWORD=x7#K(p2" + "!Lm9{qR4zz", "qR4zz", "DB_PASSWORD="),
+    # Under a password name nothing is code: a bracket or a call shape is part of the password.
+    ("DB_PASSWORD=(x7Fk2" + "!pQ9zLm#4", "pQ9zLm", "DB_PASSWORD="),
+    ("DB_PASSWORD=[9fK2m" + "Q7vL4zR8pN", "Q7vL4zR8pN", "DB_PASSWORD="),
+    ("DB_PASSWORD={9fK2m" + "Q7vL4zR8pN}", "Q7vL4zR8pN", "DB_PASSWORD="),
+    ("ADMIN_PASSWORD=(Adm1n" + "!2024)", "Adm1n", "ADMIN_PASSWORD="),
+    ("DB_PASSWORD=Kp9x2Lm7" + "(Qz4!vR", "Kp9x2Lm7", "DB_PASSWORD="),
+    ("DB_PASSWORD=Pa55word" + "[2024]x", "Pa55word", "DB_PASSWORD="),
+    ("password = hash_password" + "_v2(pw)", "hash_password", "password = "),
+    # Elsewhere only a whole name with balanced brackets is code.
+    ("token=abc(9fK2m" + "Q7vL4zR8pN", "Q7vL4zR8pN", "token="),
+    # Only a whole `$NAME`, `${...}` or `$(...)` is a variable.
+    ("PASSWORD=$uperS3" + "cret2024!", "S3cret", "PASSWORD="),
+    ("DB_PASSWORD=$3cr3t" + "P@ssw0rd99", "P@ssw0rd99", "DB_PASSWORD="),
+    ('password: "$ecure' + '2024Pass!x"', "2024Pass", "password: "),
+    # Under a secret or token name a snake_case value or a date is still a value.
+    ("JWT_SECRET=my_jwt_" + "secret_2024", "secret_2024", "JWT_SECRET="),
+    ("SESSION_SECRET=super_secret_" + "session_key_123", "session_key_123", "SESSION_SECRET="),
+    ("SECRET_KEY=change_me_in_" + "production_2024", "production_2024", "SECRET_KEY="),
+    ("NEXTAUTH_SECRET=nextauth_secret_2024" + "1210", "secret_2024", "NEXTAUTH_SECRET="),
+    ("API_TOKEN=team_alpha_" + "token_2024_12", "token_2024_12", "API_TOKEN="),
+    ("API_KEY=live_8273" + "6482" + "7364" + "8273", "6482", "API_KEY="),
+    ("secret: 2024-12-10" + "T10:00:00Z", "T10:00:00Z", "secret: "),
+    # A dotted or called value is code only when no run in it looks like a credential.
+    ("VAULT_TOKEN=hvs.CAESIJlU8dGx2b2" + "xwZ3R3d3h5ejEyMzQ1", "CAESIJlU8dGx2b2", "VAULT_TOKEN="),
+    ("VAULT_TOKEN: s.Kx8Hd92kLm3Q" + "p7Zr1Ws5Yt0b", "Kx8Hd92kLm3Q", "VAULT_TOKEN: "),
+    ("DOPPLER_TOKEN=dp.st.prd.Xk82kdj3" + "K2kd9Lq01abcd", "Xk82kdj3", "DOPPLER_TOKEN="),
+    ("TFE_TOKEN=abcdef1234" + "5678.atlasv1.Xk82kdj3K2kd9Lq01", "atlasv1", "TFE_TOKEN="),
+    ("MAPBOX_SECRET_TOKEN=sk.eyJ1IjoiYWJj" + "In0.Xk82kdj3K2kd9Lq01", "Xk82kdj3", "MAPBOX_SECRET_TOKEN="),
+    ("SESSION_SECRET=a1b2c3d4e5f6" + ".g7h8", "a1b2c3d4e5f6", "SESSION_SECRET="),
+    ("client_secret: abc123def456" + "ghi789.jkl", "ghi789", "client_secret: "),
+    ("token=fn(abc123456" + "789xyz)", "789xyz", "token="),
+    ("API_KEY=Foo(Xk82kdj3" + "K2kd9Lq01)", "K2kd9Lq01", "API_KEY="),
+    # A primary key or a storage account's key is a credential; a sync token inside a longer name is not exempt.
+    ("AZURE_STORAGE_KEY=Xk82kdj3K2kd9" + "Lq01abcdEFGH==", "Lq01abcd", "AZURE_STORAGE_KEY="),
+    ("COSMOS_PRIMARY_KEY=Xk82kdj3K2kd9" + "Lq01abcdEFGH==", "Lq01abcd", "COSMOS_PRIMARY_KEY="),
+    ('"primaryKey": "Xk82kdj3K2kd9' + 'Lq01abcdEFGH="', "Lq01abcd", '"primaryKey": "'),
+    ("MY_SYNC_TOKEN_SECRET=Xk82kdj3" + "K2kd9Lq01abcd", "K2kd9Lq01", "MY_SYNC_TOKEN_SECRET="),
+    ("async_token=Xk82kdj3" + "K2kd9Lq01abcd", "K2kd9Lq01", "async_token="),
+]
+# Ordinary text that a loose key shape or name would take for a credential (BS2): left untouched.
+NOT_CREDENTIALS = [
+    "accessToken: oauth2Client.credentials.access_token,",
+    "const accessToken = oauth2Client.credentials.access_token;",
+    "clientSecret: oauth2Config.clientSecret,",
+    "apiKey: web3Provider.apiKey,",
+    "authToken: s3Credentials.sessionToken,",
+    "sessionToken: http2Session.token,",
+    "secretKey: sha256Digest.hex,",
+    "{'api_key': oauth2Client.key}",
+    '"apiKey": oauth2Client.key,',
+    "accessToken: tokens2024Response.access_token,",
+    "see app_abcdefghijklmnopqrstuvwx for the details",
+    "write to john_abcdefghijklmnopqrstu@example.org",
+    "or to mail_abc123def456ghi789jkl@example.org",
+    "the key: 1Z999AA10123456784 is on the label",
+    "the monkey=banana1234567890 trick",
+    "set PASSWORD=changeme in the sample file",
+    "the token expired, the key is lost, and the password is in the vault",
+    "https://example.org:8080/path and ssh://git@example.org/repo",
+    # Code and data whose name says key or token but whose value is no secret.
+    "key = hashlib.sha256(data).hexdigest()",
+    "token = tokenizer.encode(text)[0:512]",
+    "foreign_key=user_id_12345678",
+    "https://example.org/list?sort_key=created_at_2024_12_10",
+    "public_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleOnlyNotARealKey123",
+    "the deadline token: 2024-12-10T10:00:00Z",
+    # Code: a call or an index right after a name.
+    "api_key = get_key()",
+    "token = tokens[0]",
+    'secret = os.environ["APP_SECRET_2024"]',
+    # A page of results, a variable, a template.
+    "pageToken=CAoQ1hHq2Yz8Ab",
+    '{"nextPageToken": "CAoQ1hHq2Yz8Ab"}',
+    "page_token=CAoQ1hHq2Yz8Ab",
+    "PASSWORD=$DB_PASSWORD_2024",
+    "api_key=${API_KEY_2024}",
+    'password: "{{ secrets.db_password_v2 }}"',
+    # A dotted path read from somewhere else.
+    "secretAccessKey: process.env.R2_SECRET_ACCESS_KEY,",
+    "const apiKey = process.env.OPENAI_API_KEY_V2;",
+    "jwtSecret: process.env.JWT_SECRET_2024,",
+    # Paging, sync and request ids.
+    '{"nextSyncToken": "CPDAlvWDx70CEPDAlvWDx70CGAU="}',
+    '{"continuationToken": "eyJ0b2tlbiI6IjEyMzQ1Njc4OTAifQ"}',
+    '{"resumeToken": "8263F1A2B3C4D5E6F70001"}',
+    '{"idempotencyKey": "order-2024-12-10-0001"}',
+    '{"meta": {"next_token": "7140dibdnow9c7btw3w29grvxfcgvpb9n9coehpk7xz5i"}}',
+    # A pass that is not a password.
+    "Boarding pass: SQ321-2024" + "1210-12A",
+    "Season pass: 2024-12-10T09:00",
+    "BYPASS: 2024-12-10T10:00:00Z",
+    # A name for where a secret is kept, not the secret.
+    "localStorageKey: 'dom-dashboard-theme-v2',",
+    "existingSecret: my-release-postgresql-2",
+    # A snake_case name under a key name.
+    "user_id_key=user_id_12345678",
+    "cursor_key=created_at_2024_12_10",
+    # A camelCase name ending in Key is a credential's only after a credential's word.
+    "dataKey: user_profile_settings_v2",
+    'i18nKey="menu.items.settings_v2_beta"',
+    'rowKey="order-2024-12-10-000123"',
+    "tokenizerKey=bert-base-uncased-v2",
+    'hotKey: "ctrl+shift+k2024"',
+    "cacheKey = `user:${id}:profile1234567890`",
+    "sessionStorageKey=dom_theme_v2_2024ab",
+    # The code's own closing brackets and punctuation after it.
+    "key = hashlib.sha256(data_v2).hexdigest(),",
+    "connect(token=get_token_v2()),",
+]
+
+
 def incoming(chat_id=OWNER, text="hello", *, chat_type=None, is_bot=False, msg_id=41):
     return IncomingMessage(
         chat_id=chat_id, chat_type=chat_type or ("private" if chat_id > 0 else "group"), chat_title="Chat",
@@ -73,6 +228,17 @@ def test_every_credential_shape_is_masked(shape):
 
 @pytest.mark.parametrize("text", [*ORDINARY, *LOOKALIKES])
 def test_ordinary_text_passes_untouched(text):
+    assert mask(text, Secrets()) == (text, 0)
+
+
+@pytest.mark.parametrize(("text", "value", "kept"), CREDENTIAL_LINES)
+def test_a_credential_line_is_masked_and_what_is_around_it_kept(text, value, kept):
+    masked, count = mask(f"here {text}", Secrets())
+    assert count >= 1 and value not in masked and "[redacted]" in masked and kept in masked
+
+
+@pytest.mark.parametrize("text", NOT_CREDENTIALS)
+def test_ordinary_text_with_a_key_like_word_is_not_masked(text):
     assert mask(text, Secrets()) == (text, 0)
 
 

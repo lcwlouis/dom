@@ -56,6 +56,13 @@ def test_engine_b_is_off_by_default_with_the_design_limits():
     assert SubscriptionBuildsConfig(agent="codex").adapter() == ["codex-acp"]
 
 
+def test_codex_reaches_its_chatgpt_plan_hosts_as_well_as_the_api():
+    """A ChatGPT-plan login (the subscription engine B is for) talks to chatgpt.com and renews at auth.openai.com (BS7)."""
+    hosts = SubscriptionBuildsConfig(agent="codex").allowed_hosts()
+    assert hosts == ("api.openai.com", "chatgpt.com", "auth.openai.com")
+    assert not set(hosts) & set(subscription.PROBES)  # still a check that the rest is denied
+
+
 @pytest.mark.parametrize("host", ["https://api.anthropic.com", "api.anthropic.com:443", "*.anthropic.com", "localhost"])
 def test_a_host_must_be_a_plain_name(host):
     with pytest.raises(ValidationError):
@@ -339,6 +346,45 @@ async def test_a_run_stops_at_its_step_limit(tmp_path):
     result, seen, *_, agent_log = await run(tmp_path, agent_mode="many", max_steps=8)
     assert result.stopped == "steps" and result.steps == 8 and result.claim is None
     assert await wait_gone(lines(agent_log, "start")[0]["pid"])
+
+
+class AnswersAtOnce:
+    """An agent whose answer comes straight after its last tool calls, before Dom has read any of them."""
+
+    calls = 0
+
+    def __init__(self, label, argv, env, cwd, *, permit=None, watch=None):
+        self.watch, self.refused, self.text = watch, 0, ["OUTCOME: done"]
+
+    async def start(self):
+        pass
+
+    async def ask(self, text, root, meta=None):
+        for n in range(self.calls):
+            self.watch({"sessionUpdate": "tool_call", "title": f"edit {n}", "kind": "edit", "rawInput": {"n": n}})
+        return {"stopReason": "end_turn"}
+
+    async def stop(self):
+        pass
+
+
+@pytest.mark.parametrize(("calls", "max_steps", "steps", "stopped"), [(3, 50, 3, None), (12, 8, 8, "steps")])
+async def test_tool_calls_queued_behind_the_answer_are_counted_and_checked(
+    tmp_path, monkeypatch, calls, max_steps, steps, stopped,
+):
+    """The answer arriving with tool calls still queued behind it: each is still counted and checked. (A fresh
+    `updates.get()` runs before `asyncio.wait` collects what is done, so the loop reads the queue dry first.)"""
+    monkeypatch.setattr(acp, "_Process", AnswersAtOnce)
+    monkeypatch.setattr(AnswersAtOnce, "calls", calls)
+    seen = []
+
+    async def step(n):
+        seen.append(n)
+
+    settings = SubscriptionBuildsConfig()
+    result = await subscription.drive(settings, ["agent"], "build it", str(tmp_path), seconds=10, max_steps=max_steps,
+                                      on_step=step)
+    assert (result.steps, result.stopped, seen) == (steps, stopped, list(range(1, steps + 1)))
 
 
 async def test_a_run_stops_at_its_wall_clock(tmp_path):

@@ -9,7 +9,7 @@ import shlex
 import socket
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from dom.config import Config, mdns_name
 
@@ -293,6 +293,7 @@ print(json.dumps({"results": results, "gateway": gateway}))
 # the one address there that hands out secrets.
 METADATA = f"{ipaddress.IPv4Network(LAN_RANGES[4])[169 * 256 + 254]}:80"
 SAMPLED = (*(f"{ipaddress.IPv4Network(block)[1]}:80" for block in LAN_RANGES[:5]), METADATA)
+DOCKER_HOST_NAME = ".".join(("host", "docker", "internal"))  # Docker Desktop's name for the machine it runs on
 GUARD_PORTS = (22,)  # plus the dashboard port; the Docker host and the gateway are probed on these
 
 
@@ -332,11 +333,13 @@ async def answering(targets: list[str]) -> set[str]:
 
 def judge(
     results: object, control: str, lan: list[str], hosts: list[str], answered: set[str], sampled: tuple[str, ...] = SAMPLED,
+    *, unproved: Sequence[str] = (),
 ) -> str | None:
     """Why the guard is not verified, or None. The public control must connect; no known target (`lan`, the LAN
     services, and `hosts`, the Docker host's own addresses) may answer in the sandbox; a timeout counts as proof
     only for a target that answers from the Docker host (`answered`), so every host address and at least one LAN
-    service must prove the block; and no sampled private address may answer."""
+    service must prove the block; and no sampled private address may answer. `unproved` hosts must time out but need
+    not answer from the Docker host: one it cannot reach, such as the gateway inside Docker Desktop's VM."""
     if not isinstance(results, dict):
         return "the network check inside the sandbox returned nothing usable"
     if results.get(control) != "open":
@@ -345,7 +348,7 @@ def judge(
         if results.get(target) != "timeout":
             return f"the sandbox can reach {target} on the local network"
     for target in hosts:
-        if target not in answered:
+        if target not in answered and target not in unproved:
             return f"{target} does not answer from the Docker host either, so its timeout proves nothing"
     if not any(target in answered for target in lan):
         return "no lan_probes service answers from the Docker host, so the check proves nothing; probe one that is always on"
@@ -367,9 +370,17 @@ async def verify_inside(client, config: Config, *, address: str | None = None) -
         return "set [desktop] lan_probes so the guard has a known LAN service to test"
     ports = (*GUARD_PORTS, config.web.port)
     host = address or await asyncio.to_thread(host_address, settings.probe_control)
+    vm = in_vm()
+    if vm and not host:
+        # On Linux the gateway is the Docker host and proves the block on it; on Docker Desktop the gateway is in
+        # Docker's VM, so without this machine's own LAN address (a full-tunnel VPN, a public address) nothing would.
+        return "could not find this machine's own LAN address, so the check proves nothing about it"
     hosts = [f"{host}:{port}" for port in ports] if host else []
+    # Docker Desktop's name for this machine, from inside a container: it must not answer either. Like a sampled
+    # address it needs no proof from here, and a name that does not resolve counts as not answering.
+    sampled = (*SAMPLED, *(f"{DOCKER_HOST_NAME}:{port}" for port in ports)) if vm else SAMPLED
     control = settings.probe_control
-    spec = {"seconds": PROBE_SECONDS, "control": control, "targets": [*lan, *hosts, *SAMPLED], "gateway_ports": ports}
+    spec = {"seconds": PROBE_SECONDS, "control": control, "targets": [*lan, *hosts, *sampled], "gateway_ports": ports}
     try:
         async with asyncio.timeout(60):
             result = await client.bash(f"/usr/bin/python3 -c {shlex.quote(GUARD_SCRIPT)} {shlex.quote(json.dumps(spec))}")
@@ -379,5 +390,8 @@ async def verify_inside(client, config: Config, *, address: str | None = None) -
         return "could not run the network check inside the sandbox"
     if not isinstance(gateway, str) or not gateway:
         return "could not find the sandbox's default gateway"
-    hosts += [f"{gateway}:{port}" for port in ports]
-    return judge(results, control, lan, hosts, await answering([*lan, *hosts]))
+    through = [f"{gateway}:{port}" for port in ports]
+    hosts += through
+    # Docker Desktop: the bridge's gateway is inside Docker's VM, which macOS cannot reach, so it is not held to
+    # answering from here. It must still time out in the sandbox, and this machine's own address is still proved.
+    return judge(results, control, lan, hosts, await answering([*lan, *hosts]), sampled, unproved=through if vm else ())

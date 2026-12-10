@@ -116,7 +116,7 @@ def test_finding_in_tracked_filename_redacts_that_name(repository):
     ("sk-or-v1-" + "Ab_" * 10, "API key"),
     ("gsk_" + "B" * 24, "API key"),
     ("hf_" + "C" * 24, "API key"),
-    ("abcd_" + "D" * 20, "API key"),
+    ("abcd_" + "D7" * 10, "API key"),
     ("Authorization: " + "Bearer " + "token.with-a_test~signature", "Bearer token"),
     ("123456" + ":" + "E_-" * 12, "Telegram bot token"),
     ("https://t.me/" + "example_handle", "Telegram link"),

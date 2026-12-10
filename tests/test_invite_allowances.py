@@ -110,7 +110,7 @@ async def test_the_guest_card_offers_always_allow_invites_and_the_dev_check_flow
     await _calendar(add_args("First", "Pat@Example.org", day=2), owner_ctx(app))
     await pending(app)
     labels = [text for text, _ in card_buttons(app)]
-    assert "Always allow invites to this address" in labels and "Allow always" in labels
+    assert "Always allow invites to this address" in labels and "Allow always" not in labels
     await tap(app, "invites")
     assert len(fake.sent("POST", "/events")) == 1  # it ran once
     assert (await app.desktop_permissions.get_policies())["calendar_add"] == "allow"  # the kind is unchanged
@@ -141,6 +141,27 @@ async def test_several_guests_are_allowed_together_and_a_card_without_guests_off
     await _calendar(add_args("Alone", day=6), owner_ctx(app))
     await pending(app)
     assert not any(":invites:" in data for _, data in card_buttons(app))
+
+
+@pytest.mark.parametrize("policy", ["ask", "allow"])
+async def test_a_card_that_asks_whatever_the_policy_offers_no_allow_always(setup, policy):
+    """Allow always sets the kind to Allow, which never stops a guest event asking: the guest card offers only "Always
+    allow invites" (which does), here and on the dashboard, and an Allow always sent anyway is refused (BS4)."""
+    app, fake, client = await ready(setup, "calendar_write")
+    await app.desktop_permissions.set_policy("calendar_add", policy)
+    await _calendar(add_args("Lunch", "pat@example.org"), owner_ctx(app))
+    row = await pending(app)
+    assert row["can_allow_always"] is False and row["invitees"] == ["pat@example.org"]
+    assert [text for text, _ in card_buttons(app)] == ["Allow once", "Reject", "Always allow invites to this address"]
+    ok, why = await app.desktop_permissions.decide(row["id"], "always", via="dashboard")
+    assert (ok, why) == (False, "this one is always asked") and await app.desktop_permissions.pending_requests()
+    assert (await app.desktop_permissions.get_policies())["calendar_add"] == policy
+
+    await tap(app, "reject")
+    await _calendar(add_args("Alone", day=7), owner_ctx(app))  # no guests: Allow always does stop it asking
+    if policy == "ask":
+        row = await pending(app)
+        assert row["can_allow_always"] is True and "Allow always" in [text for text, _ in card_buttons(app)]
 
 
 async def test_invites_are_only_allowed_once_the_event_really_ran(setup):

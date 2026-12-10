@@ -100,6 +100,62 @@ def test_encode_redacts_secret_values_and_shapes_and_strips_media():
     assert "[media image/jpeg, 15 kB, sha256 " in text
 
 
+def test_a_media_models_answer_is_masked_with_the_guards_shapes_in_the_trace():
+    """The media model reading out a `.env` in a screenshot: what the trace keeps of its answer is masked as a pasted
+    key is (key lines, URL passwords), not only the provider key formats."""
+    password = "Hunter2" + "Hunter2xx"  # made up
+    url_password = "Sup3rSecret" + "Pass"
+    answer = f"A .env file: DB_PASSWORD={password} and DATABASE_URL=postgres://app:{url_password}@db.example.org/app"
+    trace = turn_log.TurnTrace(chat_id=OWNER, scope="owner_dm")
+    call = turn_log.ModelCall("media", "m", False, "", "", None, None)
+    call.received(httpx.Response(200, json={"choices": [{"message": {"content": answer}}]}))
+    trace.add_event("model_call", {"call": call, "url": "", "request": {"messages": []}, "error": None})
+    text = json.dumps(tracer.encode(trace, []))
+    assert password not in text and url_password not in text
+    assert "DB_PASSWORD=[redacted]" in text and "postgres://app:[redacted]@db.example.org/app" in text
+
+
+def test_credentials_under_their_names_in_json_are_masked_in_the_trace():
+    """A tool call's JSON arguments and an OAuth token response: each value under a credential's name is masked; a
+    page token, a token type, a bare "key" and an expiry are left."""
+    api_key = "Zq8x" + "Lm2Np4Qr6St8"  # made up
+    access, refresh, client = "Ab12" + "CdEf34GhIj56", "Rf98" + "XyZw76VuTs54", "Cs11" + "QwEr22TyUi33"
+    trace = turn_log.TurnTrace(chat_id=OWNER, scope="owner_dm")
+    trace.add_event("tool", {
+        "name": "http_request",
+        "arguments": json.dumps({"url": "https://api.example.org", "api_key": api_key, "client_secret": client}),
+        "result": json.dumps({"access_token": access, "refresh_token": refresh, "token_type": "Bearer",
+                              "expires_in": 3599, "nextPageToken": "CAoQ1hHq2Yz8Ab",
+                              "key": "uploads/img123456789012.png"}),
+    })
+    body = tracer.encode(trace, [])
+    text = json.dumps(body)
+    for leaked in (api_key, access, refresh, client):
+        assert leaked not in text
+    for kept in ("Bearer", "3599", "CAoQ1hHq2Yz8Ab", "uploads/img123456789012.png", "https://api.example.org"):
+        assert kept in text
+    assert body["redactions"] == 4
+
+
+def test_any_value_under_a_password_or_secret_name_in_json_is_masked_in_the_trace():
+    """A password may be short, may start with `$` and may be a nested object; under a pass or secret name in JSON
+    the whole value goes. A non-secret name beside them is left."""
+    nested = "Vx" + "9kQ2mL7pR4zN"  # all made up
+    trace = turn_log.TurnTrace(chat_id=OWNER, scope="owner_dm")
+    trace.add_event("tool", {
+        "name": "http_request",
+        "arguments": json.dumps({"password": "hunter" + "2", "passphrase": "Kp9x2Lm7" + "Qz4vR8nB",
+                                 "db_password": "$uper" + "S3cret2024!", "secret": {"value": nested},
+                                 "PASS": "tiger" + "7", "remember": True, "user": "fran",
+                                 "dataKey": "user_profile_settings_v2"}),
+    })
+    body = tracer.encode(trace, [])
+    text = json.dumps(body)
+    for leaked in ("hunter" + "2", "Kp9x2Lm7", "S3cret2024", nested, "tiger" + "7"):
+        assert leaked not in text
+    assert "fran" in text and "true" in text and "user_profile_settings_v2" in text and body["redactions"] == 5
+
+
 def test_a_cut_string_never_leaves_half_a_secret():
     trace = turn_log.TurnTrace()
     trace.add_event("note", {"text": "x" * 90 + PLAIN_SECRET + "y" * 200})

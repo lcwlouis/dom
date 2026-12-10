@@ -693,7 +693,7 @@ Dom:
 - refuses to go on unless `sbx settings get ssh.agentForwardingEnabled` is `false` (sbx forwards the caller's SSH
   agent into sandboxes by default), and never passes `SSH_AUTH_SOCK` or any of its own keys to `sbx`;
 - adds an allow rule scoped to the sandbox for each vendor host (`hosts`; by default `api.anthropic.com` for Claude,
-  `api.openai.com` for Codex), then asks `sbx policy check network` that each is allowed and that `github.com`,
+  and `api.openai.com`, `chatgpt.com` and `auth.openai.com` for Codex, which a ChatGPT-plan login needs), then asks `sbx policy check network` that each is allowed and that `github.com`,
   `registry.npmjs.org`, `pypi.org` and `example.com` are denied. If any probe is allowed, the machine's sbx policy is
   broader than the vendor and the run does not start. Each check is read as JSON (`--json`) and needs an explicit
   allowed or denied decision that agrees with its exit code; any other answer stops the run too.
@@ -1167,8 +1167,12 @@ own shell. The check must show that:
 A timeout counts as proof only for a target that answers from the Docker host itself:
 a switched-off `lan_probes` device times out whether or not the firewall is there. Every
 host address and at least one `lan_probes` service must prove the block, so probe a
-service that is always on, such as the router. The startup firewall check for every
-local container applies the same rule to `lan_probes`.
+service that is always on, such as the router. On Docker Desktop (a Mac) the gateway
+is inside Docker's VM, which the Mac cannot reach: it must still time out in the
+container, but it is not held to the proof, while the Mac's own address still is, so a
+Mac with no LAN address (a full-tunnel VPN, a public address) is refused. There
+the name Docker Desktop gives the Mac inside containers must not answer either.
+The startup firewall check for every local container applies the same rule to `lan_probes`.
 
 If any of this fails, or the check cannot run, the task is refused, nothing else
 runs, and Dom tells you why in your DM. The result of the last check is stored and

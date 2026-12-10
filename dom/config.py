@@ -752,7 +752,9 @@ MIN_DESKTOP_STEPS, MAX_DESKTOP_STEPS = 10, 100
 SubscriptionAgent = Literal["claude", "codex"]
 SUBSCRIPTION_HOSTS: dict[str, tuple[str, ...]] = {  # the vendor endpoints each agent may reach, and nothing else
     "claude": ("api.anthropic.com",),
-    "codex": ("api.openai.com",),
+    # A ChatGPT-plan login talks to chatgpt.com/backend-api/codex and renews its token at auth.openai.com; an API key
+    # talks to api.openai.com.
+    "codex": ("api.openai.com", "chatgpt.com", "auth.openai.com"),
 }
 _HOST = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 
@@ -784,8 +786,9 @@ class SubscriptionBuildsConfig(BaseModel):
     )
     hosts: list[str] = Field(
         default_factory=list,
-        description="The only hosts the sandbox may reach. Empty: api.anthropic.com for claude, api.openai.com for "
-        "codex. Before each run Dom checks that these are allowed and that common other hosts are denied.",
+        description="The only hosts the sandbox may reach. Empty: api.anthropic.com for claude; api.openai.com, "
+        "chatgpt.com and auth.openai.com for codex (an API key or a ChatGPT-plan login). Before each run Dom checks that "
+        "these are allowed and that common other hosts are denied.",
     )
     minutes: int = Field(20, ge=1, le=60, description="Wall-clock minutes one run may take; then it is stopped.")
     max_steps: int = Field(
