@@ -599,6 +599,7 @@ async def test_a_reply_inside_the_sticker_cooldown_still_sends_its_text_without_
     ("one more sticker pls", OWNER, True),
     ("send another sticker", FRIEND, False),  # only the owner's request skips the cooldown
     ("that sticker was ugly lol", OWNER, False),
+    ("don't send stickers", OWNER, False),  # asking for none is not asking for one
 ])
 async def test_a_sticker_the_owner_asks_for_skips_the_cooldown(make_app, text, sender, sent):
     app = make_app(contents=('{"bubbles":[{"text":"sticker incoming"}],"sticker":"📚"}',))

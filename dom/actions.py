@@ -185,16 +185,23 @@ def _asks_for(nouns: str, objects: str = "") -> re.Pattern[str]:
 
 _ASKS_FOR_MEDIA = _asks_for(_ANY_MEDIA, r"|\b(?:your|ur)\s+(?:face|voice|outfit|fit)\b|\b(?:yourself|urself)\b")
 _ASKS_FOR_STICKER = _asks_for(r"stickers?")
+# A request turned down in its own clause: "don't send me a pic", "no need to show your outfit".
+_NEGATED_ASK = re.compile(r"\b(?:don'?t|do\s+not|never|no\s+need\s+to|not|without|stop|quit)\b[^.!?\n,;]*$", re.I)
+
+
+def _asks(pattern: re.Pattern[str], text: str) -> bool:
+    text = text.replace("’", "'")
+    return any(not _NEGATED_ASK.search(text[:match.start()]) for match in pattern.finditer(text))
 
 
 def asks_for_media(text: str) -> bool:
-    """Whether a message asks Dom for a photo, a voice note or a video."""
-    return bool(_ASKS_FOR_MEDIA.search(text.replace("’", "'")))
+    """Whether a message asks Dom for a photo, a voice note or a video, and not in a negated clause."""
+    return _asks(_ASKS_FOR_MEDIA, text)
 
 
 def asks_for_sticker(text: str) -> bool:
-    """Whether a message asks Dom for a sticker ("send another sticker", "sticker pls")."""
-    return bool(_ASKS_FOR_STICKER.search(text.replace("’", "'")))
+    """Whether a message asks Dom for a sticker ("send another sticker", "sticker pls"), not "don't send stickers"."""
+    return _asks(_ASKS_FOR_STICKER, text)
 
 
 # A bubble that says Dom is about to do something with a tool ("i'll add it", "let me check", "on it") on a turn that
