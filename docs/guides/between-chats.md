@@ -34,7 +34,8 @@ little too ([Privacy](../concepts/privacy.md#between-chats)).
 With pings on, Dom remembers each ask for a day. Asked again in the same chat, he says he already told you instead of
 pinging you twice, and the ask closes when you write in that group yourself. He also notices an ask that doesn't name
 you ("anyone know if he's coming?"), in a group or a friend's DM, and lets a reply to you that only chats with you go
-by. Talking about you is not asking for you.
+by. Talking about you is not asking for you. While Dom is asleep in a chat (or offline in a friend's DM) he checks
+only messages that name you, so an ask that doesn't name you is not noticed then.
 
 The ping reads like a text from a friend ("Sam's asking in Trivia Night if you're still coming tonight"). Asks within
 two minutes arrive as one message. Asks that come while your activity line says you are away wait for the time you

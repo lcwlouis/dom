@@ -1437,7 +1437,7 @@ class BetweenChatsConfig(BaseModel):
     )
     quiet_hours: str = Field(
         "22:00-08:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$",
-        description="Local hours (HH:MM-HH:MM) in which Dom starts nothing on his own: no follow-ups.",
+        description="Local hours (HH:MM-HH:MM) in which Dom sends no follow-ups and asks you about no news on a card. Openers have their own timing and ignore it.",
     )
 
 
