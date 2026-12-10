@@ -191,11 +191,11 @@ async def _held_by_leak_check(app: App, ctx: TurnCtx, plugin: Plugin, args: dict
         # No chat hears these: nothing is public to an online service, so only the private notes go with them.
         try:
             private = guard.private_note_lines(app.home)
-        except guard.PrivateUnreadable:
-            log.warning("leak check unchecked for plugin %s: the private notes couldn't be read; held", plugin.manifest.name)
+            score = await guard.leak_score(app.jev, private, text, to_service=True)
+        except guard.PrivateUnreadable:  # unreadable, or only partly checked (CheckIncomplete): never run on part
+            log.warning("leak check unchecked for plugin %s: the private notes couldn't all be checked; held", plugin.manifest.name)
             await guard.notify_held(app, f"Held back a call to plugin {plugin.manifest.name}: {guard.UNREADABLE}\n\n{text}")
             return True
-        score = await guard.leak_score(app.jev, private, text, to_service=True)
     if score is None:
         log.warning("leak check unavailable for plugin %s; running", plugin.manifest.name)
         return False

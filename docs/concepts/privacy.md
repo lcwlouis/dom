@@ -534,22 +534,25 @@ read and set it.
 
 ### What one check sends
 
-Each check is one request to the Jev endpoint of `[models.triage]` (its fallbacks are asked when it fails). Through
+Each check is one request (one per part, when the private notes are long) to the Jev endpoint of `[models.triage]` (its fallbacks are asked when it fails). Through
 OpenRouter it asks for zero data retention; an endpoint you configure elsewhere keeps what its own terms allow. Every
 field is marked as data, not instructions:
 
-- the lines of `private/USER.md` and `private/NOTES.md`, whole, without source and pin marks: up to 3,000 characters of
-  each, which is more than their own limits (1,375 and 2,200). A file grown past that by hand keeps its newest lines,
-  the ones at the bottom, and the log says so once. All of both files goes, whoever is in the chat. The private journal
-  and its archive are not sent. With [layered memory](memory.md#layered-memory) on and the notes moved, the frozen
-  files are not sent either: the facts Dom uses that this chat may not read go instead (a fact said in this group, or
-  shown everywhere, is not private here; a fact about a person shown everywhere counts as readable only while that
-  person is in the recent window of the chat, or of the forum topic or side thread the reply goes to: the same rule
-  the prompt uses), up to 6,000 characters, keeping every Always in
-  mind fact and dropping the oldest Recalled when needed facts first. A plugin call (no chat) sends every fact not shown
-  everywhere. The local checks for verbatim private notes in public files, plugin inputs and URLs read the same facts.
-  When the private notes or facts can't all be read, nothing is sent to Jev: the message, plugin call or own-work topic
-  is held rather than checked against part of them, and the owner's notice says the private notes couldn't be read;
+- every line of `private/USER.md` and `private/NOTES.md`, whole, without source and pin marks. All of both files goes,
+  whoever is in the chat. The private journal and its archive are not sent. With [layered memory](memory.md#layered-memory)
+  on and the notes moved, the frozen files are not sent either: every fact Dom uses that this chat may not read goes
+  instead (a fact said in this group, or shown everywhere, is not private here; a fact about a person shown everywhere
+  counts as readable only while that person is in the recent window of the chat, or of the forum topic or side thread
+  the reply goes to: the same rule the prompt uses). A plugin call (no chat) sends every fact not shown everywhere. The
+  local checks for verbatim private notes in public files, plugin inputs and URLs read the same facts. Nothing is left
+  out: when the notes or facts are over 6,000 characters they are split, at whole lines (one fact is one line, never
+  split), into parts of up to 6,000, and each part is its own request with the rest of the fields below; the highest
+  score counts. When some parts are answered and others aren't, the check is treated like notes that can't be read,
+  on every path, ordinary replies and plugin calls too: a partial check never passes. When no part is answered, it is
+  the same as no answer to a one-part check (below). So is a single line over 6,000
+  characters, and over 12 parts (about 600 facts), which is more than one check asks about. When the private notes or facts can't all be read, nothing is sent to Jev:
+  the message, plugin call or own-work topic is held rather than checked against part of them, and the owner's notice
+  says the private notes couldn't all be read;
 - who is in the chat: its title (up to 128 characters) and the names and handles its people have written under, and
   Dom's (up to 800). Members can write both, so neither counts as making anything public. The chat's own note,
   `memory/chats/<id>.md`, is not sent: members' claims can end up in it;

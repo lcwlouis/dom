@@ -32,7 +32,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from dom import goals as goals_mod
 from dom import public_id
-from dom import interests, notes, plugin_pitches, projects, reflection, selfwork
+from dom import fact_match, interests, notes, plugin_pitches, projects, reflection, selfwork
 from dom.agent import unfence
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
 from dom.desktop.receipts import shown_status
@@ -136,6 +136,113 @@ def contains_group_verbatim(candidate: str, group_texts: Iterable[str]) -> bool:
     return False
 
 
+_NUMBER_WORDS = {
+    word: number for number, word in enumerate(
+        "three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen "
+        "nineteen twenty".split(), start=3,
+    )
+}  # "one" and "two" are left out: "one more thing", "a thing or two"
+_TOKEN_RE = re.compile(r"[\w'’-]+")
+_THOUSANDS_RE = re.compile(r"(?<=\d),(?=\d{3}\b)")  # "1,000" is "1000"
+_CLAUSE_RE = re.compile(r"[;!?\u2014\u2013]|[,.](?=\s|$)|\s(?:and|but|while|so|or)\s", re.IGNORECASE)
+# A quoted span: in double quotes, curly or straight, or in single quotes, curly or straight. An apostrophe is no quote
+# mark: inside a word (don't, Sam's) it is part of the span, and one with a word character before an opening mark or
+# after a closing one ('90s on its own, Sam's) never opens or closes a span.
+_INNER_APOSTROPHE = r"(?<=\w)['’](?=\w)"
+_SPOKEN_QUOTE_RE = re.compile(
+    r'["“]([^"“”\n]{3,})["”]'
+    rf"|(?<![\w'’])['‘](?=\S)((?:[^'‘’\n]|{_INNER_APOSTROPHE}){{3,}}?)(?<=\S)['’](?![\w'’])"
+)
+# Words beside a number that say nothing about what it counts ("only 4 of your …").
+_NUMBER_FILLER = frozenset(
+    "a an the of my your his her our their its at on in by to for from with only just about around nearly almost "
+    "over under than per is are was were be been and or out up all more less some half past quarter o'clock".split()
+)
+# A number beside a month or weekday is part of a date, which the date tokens check.
+_CALENDAR_WORDS = frozenset(
+    "jan feb mar apr may jun jul aug sep sept oct nov dec january february march april june july august september "
+    "october november december mon tue tues wed thu thur thurs fri sat sun monday tuesday wednesday thursday friday "
+    "saturday sunday".split()
+)
+# What the reflection prompt shows of each source (`_build_context`), so a card is checked against what it saw.
+SHOWN_SOUL_CHARS, SHOWN_OWNER_MSGS, SHOWN_OWNER_CHARS = 2000, 30, 500
+SHOWN_GROUP_MSGS, SHOWN_GROUP_CHARS, SHOWN_GROUP_NOTES, SHOWN_GROUP_NOTE_CHARS = 20, 300, 15, 200
+
+
+def _specifics(text: str) -> set[str]:
+    """The numbers, dates and times `text` states (`fact_match` tokens: "#4", "@d12-29", "@t09:00"), counting a number
+    word from three to twenty as its number."""
+    text = _THOUSANDS_RE.sub("", text)
+    found = {token for token, _ in fact_match.tokens(text).fixed}
+    found.update(f"#{_NUMBER_WORDS[word]}" for word in _TOKEN_RE.findall(text.casefold()) if word in _NUMBER_WORDS)
+    return found
+
+
+def _word(token: str) -> str:
+    token = token.casefold().strip("'’-")
+    return token[:-1] if len(token) > 3 and token.endswith("s") and not token.endswith("ss") else token
+
+
+def _counted(text: str) -> list[tuple[int, str]]:
+    """Each number `text` states as a bare count ("4", "seven", not part of a date) with the noun it counts: the word
+    right after it, singular ("tried 4 ideas": (4, "idea")). A number followed by no such word ("4 of your …", "at
+    9") counts nothing in particular and is left out."""
+    tokens = [_word(token) for token in _TOKEN_RE.findall(_THOUSANDS_RE.sub("", text))]
+    out = []
+    for at, token in enumerate(tokens):
+        if not (token.isdigit() or token in _NUMBER_WORDS):
+            continue
+        before, after = tokens[at - 1] if at else "", tokens[at + 1] if at + 1 < len(tokens) else ""
+        if {before, after} & _CALENDAR_WORDS:
+            continue
+        if len(after) >= 3 and after not in _NUMBER_FILLER and not after.isdigit():
+            out.append((int(token) if token.isdigit() else _NUMBER_WORDS[token], after))
+    return out
+
+
+class _Item:
+    def __init__(self, text: str):
+        self.normalized = _normalize(_THOUSANDS_RE.sub("", text))
+        self.counts = set(_counted(text))
+        self.specifics = _specifics(text)
+        for token in list(self.specifics):  # "29 Dec" also backs "the 29th", "09:00" backs "9"
+            if token.startswith("@d"):
+                self.specifics.add(f"#{int(token[-2:])}")
+            elif token.startswith("@t"):
+                hour = int(token[2:4])
+                self.specifics.update({f"#{hour}", f"#{hour % 12 or 12}"})
+            elif token.startswith("@y"):
+                self.specifics.add(f"#{token[2:]}")
+
+
+class Sources:
+    """What one night's reflection was shown, one item per message, note line, goal or task, for checking that a card
+    states nothing specific it wasn't (R2-11: an Idea card said "only 4 of your first 7 came out usable", found in no
+    message or fact). Each clause's numbers, dates and times must all come from one item, and a count's noun ("4
+    ideas") must follow the same number there: "I tried 4 ideas" and "I have 7 books" can't back "4 of your 7 ideas",
+    nor "I have 4 ideas and have 7 books" back "you have 4 books"."""
+
+    def __init__(self, texts: Iterable[str]):
+        self.items = [_Item(text) for text in texts if text and text.strip()]
+
+    def _clause(self, clause: str) -> bool:
+        wanted, counts = _specifics(clause), _counted(clause)
+        if not wanted:
+            return True
+        return any(
+            wanted <= item.specifics
+            and all(count in item.counts for count in counts)
+            for item in self.items
+        )
+
+    def back(self, text: str) -> bool:
+        """Whether every number, date, time and quote in `text` is in the sources, each clause's from one item."""
+        quoted = [_normalize(match.group(1) or match.group(2)) for match in _SPOKEN_QUOTE_RE.finditer(text)]
+        if not all(any(span in item.normalized for item in self.items) for span in quoted if span):
+            return False
+        return all(self._clause(clause) for clause in _CLAUSE_RE.split(text) if clause and clause.strip())
+
+
 def _group_handles(group_texts: Iterable[str], owner_texts: Iterable[str]) -> set[str]:
     owner_handles = {m.group(0).casefold() for text in owner_texts for m in _HANDLE_RE.finditer(text)}
     return {
@@ -194,8 +301,10 @@ def validate_noticing_item(
     max_minutes: int,
     max_steps: int,
     search: bool = False,
+    sources: Sources | None = None,
 ) -> dict | None:
-    """Validate and sanitize one model-proposed noticing. Enforces source & R13 group rules in code."""
+    """Validate and sanitize one model-proposed noticing. Enforces source & R13 group rules in code, and with `sources`,
+    that it states no number, date, time or quote they don't hold."""
     if not isinstance(raw, dict):
         return None
     kind = str(raw.get("kind") or "").strip().lower()
@@ -251,6 +360,9 @@ def validate_noticing_item(
     title = clean_noticing_text(raw.get("title"), MAX_TITLE)
     body = clean_noticing_text(raw.get("body"), limit)
     if not title or not body:
+        return None
+    if sources is not None and not (sources.back(title) and sources.back(body)):
+        log.info("dropped a noticing that states a detail its sources don't hold: %s", title[:80])
         return None
 
     # No group content may leak verbatim in ANY noticing (even one claiming another source).
@@ -602,11 +714,20 @@ class Noticings:
             })
             return []
 
+        _, soul = app.home.scoped(allow_private=False).soul()
+        sources = Sources([  # what `_build_context` shows, item by item
+            *soul[:SHOWN_SOUL_CHARS].splitlines(), *notes_text.splitlines(),
+            *(str(m.get("text") or "")[:SHOWN_OWNER_CHARS] for m in owner_msgs[:SHOWN_OWNER_MSGS]),
+            *(str(m.get("text") or "")[:SHOWN_GROUP_CHARS] for m in group_msgs[:SHOWN_GROUP_MSGS]),
+            *(line[:SHOWN_GROUP_NOTE_CHARS] for line in group_note_lines[:SHOWN_GROUP_NOTES]),
+            *(f"{g['text']} {g.get('progress_note') or ''} {day_label(g['target_date']) if g.get('target_date') else ''}"
+              for g in active_goals),
+            *(f"{t['goal']} {shown_status(t)}" for t in recent_self),
+        ])
         owner_msg_ids = {int(m["msg_id"]) for m in owner_msgs if m.get("msg_id") is not None}
         owner_texts = [str(m.get("text") or "") for m in owner_msgs]
         leaked_handles = _group_handles(group_texts, owner_texts)
 
-        _, soul = app.home.scoped(allow_private=False).soul()
         context = self._build_context(
             soul, notes_text, owner_msgs, group_msgs, group_note_lines, active_goals, recent_self, dismissed,
         )
@@ -657,7 +778,7 @@ class Noticings:
                 if gid is None or gid in seen_goals:
                     continue
                 note = goals_mod.clean_text(item.get("note"), goals_mod.MAX_NOTE)
-                if not note or contains_group_verbatim(note, group_texts):
+                if not note or contains_group_verbatim(note, group_texts) or not sources.back(note):
                     continue
                 seen_goals.add(gid)
                 try:
@@ -682,6 +803,7 @@ class Noticings:
                     max_minutes=app.config.self_work.max_minutes,
                     max_steps=app.config.self_work.max_steps,
                     search=app.self_work.searchable(),
+                    sources=sources,
                 )
                 if validated is not None:
                     valid_items.append(validated)
@@ -715,18 +837,19 @@ class Noticings:
     ) -> str:
         owner_xml = "\n".join(
             f'<msg chat_id="{escape(str(m["chat_id"]))}" msg_id="{m["msg_id"] or 0}" role="{escape(str(m["role"]))}">'
-            f'{escape(str(m.get("text") or "")[:500])}</msg>'
-            for m in owner_msgs[:30]
+            f'{escape(str(m.get("text") or "")[:SHOWN_OWNER_CHARS])}</msg>'
+            for m in owner_msgs[:SHOWN_OWNER_MSGS]
         )
         group_xml = "\n".join(
             f'<group_msg chat_id="{escape(str(m["chat_id"]))}" msg_id="{m["msg_id"] or 0}" '
             f'title="{escape(str(m.get("title") or "")[:80])}">'
-            f'{escape(str(m.get("text") or "")[:300])}</group_msg>'
-            for m in group_msgs[:20]
+            f'{escape(str(m.get("text") or "")[:SHOWN_GROUP_CHARS])}</group_msg>'
+            for m in group_msgs[:SHOWN_GROUP_MSGS]
         )
         if group_note_lines:
             group_xml += ("\n" if group_xml else "") + "\n".join(
-                f"<group_note>{escape(line[:200])}</group_note>" for line in group_note_lines[:15]
+                f"<group_note>{escape(line[:SHOWN_GROUP_NOTE_CHARS])}</group_note>"
+                for line in group_note_lines[:SHOWN_GROUP_NOTES]
             )
         goals_xml = "\n".join(
             f'<goal id="{g["public_id"]}" category="{escape(g.get("category") or "")}" '
@@ -743,7 +866,7 @@ class Noticings:
             f"- [{d['kind']}] {escape(d['title'])}" for d in dismissed
         )
         return (
-            f"<soul>\n{escape(soul[:2000])}\n</soul>\n"
+            f"<soul>\n{escape(soul[:SHOWN_SOUL_CHARS])}\n</soul>\n"
             f"<notes>\n{escape(notes_text)}\n</notes>\n"
             f"<active_goals>\n{goals_xml}\n</active_goals>\n"
             f"<owner_dm_messages>\n{owner_xml}\n</owner_dm_messages>\n"

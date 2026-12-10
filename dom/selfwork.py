@@ -372,6 +372,8 @@ class SelfWork:
                 score = await guard.leak_score(jev, private, "\n".join(texts), to_service=True)
         except ModelCallSkipped:
             pass
+        except guard.CheckIncomplete:  # some parts of the private notes went unanswered: a partial check clears nothing
+            return "It could not be checked against all the private notes."
         if score is None:
             return "The leak check could not run."
         return None if score < min(TOPIC_MAX_LEAK, cutoff) else "The leak check did not clear it."

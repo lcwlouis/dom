@@ -374,12 +374,33 @@ _MEMORY_REQUEST = re.compile(
 )
 _NOTE_REMOVAL = re.compile(r"^\s*(?:please\s+)?(?:forget|remove|delete|drop)\b", re.I)
 _NOTE_PROMISE = re.compile(
-    r"\b(?:i'll|i will|let me|lemme|gonna)\s+(?:remember|note|jot|forget|keep that in mind|"
+    r"\b(?:i'll|i will|let me|lemme|gonna)\s+(?:remember|note|jot|forget|keep that in mind|fix|correct|update|"
     r"(?:save|remove|delete|drop) (?:it|that|the note))\b", re.I,
 )
 _NOTE_DENIAL = re.compile(
     r"\b(?:can'?t|cannot|couldn'?t|unable to|no way|no (?:note|memory) tool|on you)\b", re.I,
 )
+
+
+# An explicit correction ("correction: the stall is B-28, not B-27", "I meant Tuesday, not Monday"), as words alone can
+# tell (R2-1). It is a cheap trigger: whose correction it is (the owner's own, or what someone else said, quoted or
+# reported) only Jev can tell, so the memory pass asks it before a correction changes anything
+# (`memory_pass.owners_corrections`). A turn's reply check uses the trigger alone, which only ever holds a reply to a
+# promise. A question asks, it corrects nothing, and a passing contradiction ("nope, that was last sat") is no
+# correction: a dated plan it touches is still asked about (F2, v0.9.6).
+_CORRECTION = re.compile(
+    r"^\s*(?:(?:a\s+)?(?:small|quick|one)\s+)?correction\b"
+    r"|\b(?:actually|i\s+meant)\b[^?\n]*\bnot\s+(?:the\s+|a\s+|an\s+)?[\w'-]+\s*[.!]*\s*$"
+    r"|,[\"”']?\s*not\s+[\"“']?(?:the\s+|a\s+|an\s+)?[\w'-]+(?:\s+[\w'-]+)?\s*[.!\"”']*\s*$"
+    r"|\bbut\s+(?:it'?s|it\s+is)\b[^?\n]*$",
+    re.I,
+)
+_CORRECTED = re.compile(r"\b(?:fixed|updated|corrected|changed|swapped)\b", re.I)
+
+
+def correction(text: str) -> bool:
+    """Whether a message reads like a correction (the trigger; see above for who decides whose it is)."""
+    return bool(_CORRECTION.search(text)) and not text.rstrip().endswith("?")
 
 
 def note_request(text: str) -> str | None:
@@ -390,12 +411,15 @@ def note_request(text: str) -> str | None:
 
 
 def memory_request(ctx) -> str | None:
-    """The owner DM's background memory pass can act on an explicit note request."""
+    """The owner DM's background memory pass can act on an explicit note request, or a correction: a reply to either
+    promises the change and never says it is made."""
     if ctx.scope != "owner_dm" or ctx.chat_id != ctx.owner_id or ctx.sender_id not in (None, ctx.owner_id):
         return None
     for text in reversed(ctx.owner_texts or ()):
         if kind := note_request(text):
             return kind
+        if correction(text):
+            return "keep"
     return None
 
 
@@ -710,14 +734,16 @@ def _verdict(
     if (build := _build_claim(clean, ledger, ctx)) is not None:
         return build
     # The asynchronous memory pass reports applied writes itself. Chat replies have no receipt for those writes.
-    memory_requested = _MEMORY_REQUEST.search(owner_text)
+    note_request = memory_request(ctx)
+    corrected = note_request == "keep" and any(map(correction, ctx.owner_texts or ()))
+    memory_requested = _MEMORY_REQUEST.search(owner_text) or corrected
     if (
         _claimed(_MEMORY, clean)
         or (_NOTE_OBJECT.search(clean) and _claimed(_MEMORY_COMPLETION, clean))
         or (memory_requested and (_claimed(_MEMORY_COMPLETION, clean) or _BARE_DONE.search(clean)))
+        or (corrected and _claimed(_CORRECTED, clean))
     ):
         return False, "memory"
-    note_request = memory_request(ctx)
     if note_request and _NOTE_DENIAL.search(clean):
         return False, "memory"
     if _claimed(_CHECKED, clean) and not ledger.match("web_search", "run"):

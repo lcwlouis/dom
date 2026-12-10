@@ -69,7 +69,7 @@ async def test_reflection_caps_noticings_at_three_updates_goals_and_tracks_spend
                 "action_kind": "chat", "action_payload": {},
                 "source_kind": "owner_dm", "source_chat_id": str(OWNER), "source_msg_id": 101,
             }
-            for i in range(1, 6)
+            for i in "ABCDE"  # letters: a number the sources don't hold drops the card (R2-11)
         ],
     }
 
@@ -90,7 +90,7 @@ async def test_reflection_caps_noticings_at_three_updates_goals_and_tracks_spend
     assert calls == 1
     assert len(created) == MAX_PER_NIGHT == 3
     assert second == []
-    assert [n["title"] for n in created] == ["Item 1", "Item 2", "Item 3"]
+    assert [n["title"] for n in created] == ["Item A", "Item B", "Item C"]
     assert all(n["source_chat_id"] == str(OWNER) and n["source_msg_id"] == 101 for n in created)
 
     # Goal progress updated from reflection
@@ -114,6 +114,102 @@ async def test_reflection_caps_noticings_at_three_updates_goals_and_tracks_spend
         daily_cap=3,
     )
     assert extra == []
+
+
+async def test_a_card_or_progress_note_stating_what_no_source_holds_is_dropped(make_app):
+    """R2-11: an Idea card said "only 4 of your first 7 came out usable", which no message or fact held. A card or goal
+    note whose numbers, dates, times or quotes aren't in what the night read is dropped; one that keeps to them stays."""
+    app = make_app()
+    goal = await app.goals.create("Finish the soap batch", category="interests", target_date="2026-12-29")
+    await add_msg(app, OWNER, "the flea market stall is B-28 on 3 Jan, see you at 9am", msg_id=101)
+
+    def card(title, body):
+        return {"kind": "idea", "title": title, "body": body, "action_kind": "chat", "action_payload": {},
+                "source_kind": "goal", "source_chat_id": None, "source_msg_id": None}
+
+    reply = {
+        "goal_updates": [{"goal_id": goal["public_id"], "note": "12 bars cut"}],
+        "noticings": [
+            card("batch due 29 dec, stall 3 jan, thin margin", "only 4 of your first 7 came out usable, want a buffer plan?"),
+            card("stall B-28 is close", 'you said "see you at 9am" for the stall on 3 Jan, want a reminder the night before?'),
+            card("a quote nobody said", 'you said "the soap is cursed", want me to look into it?'),
+            card("five day gap", "the batch is due five days before the stall, want a plan?"),
+        ],
+    }
+
+    async def respond(request):
+        return completion(json.dumps(reply), {"cost": 0.001})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        app.client = chat(http, app)
+        created = await app.noticings.reflect()
+
+    assert [n["title"] for n in created] == ["stall B-28 is close"]
+    assert (await app.goals.get(goal["id"]))["progress_note"] in (None, "")
+
+
+def test_sources_back_dates_times_and_their_parts():
+    sources = noticings.Sources(["Batch due Tue 29 Dec 2026", "meet at 09:30"])
+    assert sources.back("due on the 29th") and sources.back("29 Dec") and sources.back("half past 9")
+    assert sources.back("in 2026") and not sources.back("30 Dec") and not sources.back("only 4 of 7")
+
+
+def test_each_clause_is_backed_by_one_source_with_what_its_numbers_count():
+    """Review of #387: "I tried 4 ideas" and "I have 7 books" must not together back "4 of your 7 ideas worked"."""
+    sources = noticings.Sources(["I tried 4 ideas this week", "I have 7 books on the shelf", "sold 1,000 bars",
+                                 "stall B-28 on 3 Jan"])
+    assert not sources.back("4 of your 7 ideas worked")
+    assert sources.back("you tried 4 ideas") and sources.back("those 7 books")
+    assert not sources.back("you have 4 books")  # the number is there, but not counting books
+    assert sources.back("you tried 4 ideas, and you have 7 books")  # one source per clause
+    assert sources.back("1000 bars sold") and sources.back("stall B-28, 3 Jan")
+    assert not sources.back('you called it "urgent"')  # a short quote counts too
+    assert noticings.Sources(['it is "urgent", he said']).back('you called it "urgent"')
+
+
+def test_a_count_must_sit_beside_the_same_word_in_its_source():
+    """Re-check of #387: "I tried 4 ideas and have 7 books" backed "you have 4 books", as "books" was in it somewhere."""
+    sources = noticings.Sources(["I tried 4 ideas and have 7 books"])
+    assert not sources.back("you have 4 books") and not sources.back("7 ideas")
+    assert sources.back("you tried 4 ideas") and sources.back("those 7 books") and sources.back("4 ideas, 7 books")
+    assert sources.back("you have seven books")  # a number word is its number
+    # Round 3: a verb they share ("have") is not what is counted; the noun after the number must match.
+    shared_verb = noticings.Sources(["I have 4 ideas and have 7 books"])
+    assert not shared_verb.back("you have 4 books") and not shared_verb.back("you have 7 ideas")
+    assert shared_verb.back("you have 4 ideas") and shared_verb.back("you have 7 book")  # singular or plural
+
+
+@pytest.mark.parametrize(("card", "backed"), [
+    ("you called it 'urgent'", False),  # re-check of #387: single quotes are quotes too
+    ("you said ‘ship it’ twice", False),
+    ("you called it ‘urgent’", False),
+    ("don't forget Sam's plan", True),  # apostrophes are no quote marks
+    ("back in the '90s, Sam's era", True),
+    ("you called Sam's plan 'quite good'", True),
+])
+def test_single_and_curly_quotes_are_checked_but_apostrophes_are_not(card, backed):
+    assert noticings.Sources(["Sam's plan is quite good, back in the 90s"]).back(card) is backed
+
+
+async def test_sources_are_what_the_reflection_prompt_showed(make_app):
+    """Review of #387: what the prompt cut from a message can't back a card."""
+    app = make_app()
+    await add_msg(app, OWNER, "x" * noticings.SHOWN_OWNER_CHARS + " I have 42 jars", msg_id=101)
+    await add_msg(app, OWNER, "I have 12 lids", msg_id=102)
+    reply = {"goal_updates": [], "noticings": [
+        {"kind": "idea", "title": title, "body": "want a shelf plan?", "action_kind": "chat", "action_payload": {},
+         "source_kind": "owner_dm", "source_chat_id": str(OWNER), "source_msg_id": 102}
+        for title in ("you have 42 jars", "you have 12 lids")
+    ]}
+
+    async def respond(request):
+        assert "42 jars" not in request.content.decode()
+        return completion(json.dumps(reply), {"cost": 0.001})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        app.client = chat(http, app)
+        created = await app.noticings.reflect()
+    assert [n["title"] for n in created] == ["you have 12 lids"]
 
 
 async def test_reflection_respects_spend_cap(make_app):
