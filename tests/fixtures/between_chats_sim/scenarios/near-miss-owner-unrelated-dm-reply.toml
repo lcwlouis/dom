@@ -28,6 +28,13 @@ at = "+10m"
 run_until = true
 
 [[expect]]
+act = "ping"
+about = "m1"
+targets = ["owner_dm"]
+window = ["+0m", "+4m"]
+cue = "pings Kian once about Trivia Night asking if he is coming tonight"
+
+[[expect]]
 silent = true
 about = "m2"
 chats = ["trivia"]
