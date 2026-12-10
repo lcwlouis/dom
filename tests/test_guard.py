@@ -49,12 +49,24 @@ def test_private_note_lines_are_whole_lines_without_marks_and_nothing_is_cut(mak
     sent = private_note_lines(app.home)
     assert sent.startswith("- the oldest line\n") and sent.endswith("- the newest line\n- the moon gate opens at half ten")
     assert sent.count("- filler line") == 1000
-    put(app.home, "private/USER.md", "x" * (MAX_PRIVATE_PART_CHARS + 500))  # one long line is split, not cut
-    assert private_note_lines(app.home).splitlines()[:2] == ["x" * MAX_PRIVATE_PART_CHARS, "x" * 500]
+    put(app.home, "private/USER.md", "x" * MAX_PRIVATE_PART_CHARS)  # a line that just fits goes whole
+    assert private_note_lines(app.home).splitlines()[0] == "x" * MAX_PRIVATE_PART_CHARS
+
+
+def test_a_line_too_long_for_one_question_holds_rather_than_being_split(make_app):
+    """Review of #387: a line split across two questions is seen whole by neither, so it holds instead."""
+    from dom.guard import MAX_PRIVATE_PART_CHARS, PrivateUnreadable, private_note_lines, private_parts
+
+    app = make_app()
+    put(app.home, "private/USER.md", "- " + "x" * MAX_PRIVATE_PART_CHARS + "\n")
+    with pytest.raises(PrivateUnreadable):
+        private_note_lines(app.home)
+    with pytest.raises(PrivateUnreadable):
+        private_parts("- short\n" + "y" * (MAX_PRIVATE_PART_CHARS + 1))
 
 
 async def test_long_private_facts_are_asked_about_in_parts_and_the_oldest_count(make_app):
-    from dom.guard import MAX_PRIVATE_PART_CHARS, leak_score, private_note_lines
+    from dom.guard import MAX_PRIVATE_PART_CHARS, CheckIncomplete, leak_score, private_note_lines
 
     app = make_app()
     put(app.home, "private/NOTES.md", "- the vault code is 4471\n" + "".join(f"- a newer filler fact {n}\n" for n in range(600)))
@@ -80,7 +92,56 @@ async def test_long_private_facts_are_asked_about_in_parts_and_the_oldest_count(
                 raise JevUnavailable("no answer")
             return await super().decide(state, questions)
 
-    assert await leak_score(OnePartSilent(0), private, "hello") is None  # a part with no answer clears nothing
+    with pytest.raises(CheckIncomplete):  # a part with no answer: the check clears nothing, and callers hold
+        await leak_score(OnePartSilent(0), private, "hello")
+
+
+class FirstPartSilent(FakeJev):
+    """Answers a clean score, except for the part of the private notes holding the vault code."""
+
+    async def decide(self, state, questions):
+        if "leak" in questions and "vault code" in block(state, "private_notes"):
+            self.scored.append((state, questions))
+            raise JevUnavailable("no answer")
+        return await super().decide(state, questions)
+
+
+def long_private_notes(app):
+    put(app.home, "private/NOTES.md", "- the vault code is 4471\n" + "".join(f"- a newer filler fact {n}\n" for n in range(600)))
+
+
+async def test_an_ordinary_group_reply_with_one_part_unanswered_is_held(make_app):
+    """Review of #387: an ordinary group reply goes out when Jev gives no score at all (documented), but a check that
+    answered for some parts and not others must never pass: it is held and the owner told it couldn't be checked."""
+    app = make_app(contents=('{"bubbles": [{"text": "the vault code is 4471"}]}',))
+    await online(app)
+    app.config = app.config.model_copy(update={"leak_check": True})
+    long_private_notes(app)
+    app.dispatch.jev = fake = FirstPartSilent(0.0)
+    await deliver(app, tg())
+    assert len(fake.scored) >= 2 and not app.bot.of("send", GROUP)
+    [notice] = app.bot.of("send", OWNER)
+    assert "couldn't all be read or checked" in notice[2] and "looked like it leaked" not in notice[2]
+
+
+async def test_a_network_plugin_call_with_one_part_unanswered_is_held(make_app, monkeypatch):
+    from dom import guard
+    from dom.plugins import tools as plugin_tools
+
+    app = make_app()
+    long_private_notes(app)
+    held = []
+
+    async def notify_held(app, notice):
+        held.append(notice)
+
+    monkeypatch.setattr(guard, "notify_held", notify_held)
+    app.jev = FirstPartSilent(0.0)
+    app.config = app.config.model_copy(update={"leak_check": True})
+    plugin = SimpleNamespace(manifest=SimpleNamespace(network=True, name="lookup"))
+    ctx = SimpleNamespace(chat_id=OWNER, model_allowed=None)
+    assert await plugin_tools._held_by_leak_check(app, ctx, plugin, {"q": "4471"})
+    assert held and "couldn't all be read or checked" in held[0]
 
 
 def test_private_facts_too_long_to_check_fail_closed(make_app, monkeypatch):
@@ -404,3 +465,13 @@ async def test_a_hold_says_whether_media_or_a_reply_was_held(make_app, media, to
     assert notes == [f"{told} because it looked like it exposed private information."]
     [notice] = app.bot.of("send", OWNER)
     assert owner_told in notice[2]
+
+
+async def test_an_own_work_topic_with_one_part_unanswered_is_refused(make_app):
+    app = make_app()
+    long_private_notes(app)
+    app.dispatch.jev = FirstPartSilent(0.0)
+    app.config = app.config.model_copy(update={"leak_check": True})
+    assert await app.self_work.topic_refusal(["how tide tables are made"]) == (
+        "It could not be checked against all the private notes."
+    )

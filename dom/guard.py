@@ -165,7 +165,7 @@ def _read_private(
         log.warning("could not read the private facts for the leak check")
         return [], False
     if facts is not None:
-        return [(LAYERED_NAME, "\n".join(facts))], True
+        return [(LAYERED_NAME, "\n".join(" ".join(fact.split()) for fact in facts))], True  # one line a fact
     private = home.scoped(allow_private=True)
     files = []
     complete = True
@@ -202,18 +202,25 @@ def private_term_set(home: Home) -> tuple[frozenset[str], bool]:
     return frozenset(term.casefold() for term in terms), complete
 
 
+class PrivateUnreadable(OSError):
+    """Part of what Dom privately knows couldn't be read, so a check against it can clear nothing: what it would have
+    checked is held, as `private_term_set`'s callers refuse when it is incomplete, and the owner is told why
+    (`UNREADABLE`), not that it looked like a leak."""
+
+
 def _note_lines(text: str) -> list[str]:
-    """The non-blank lines of `text`, a line longer than MAX_PRIVATE_PART_CHARS split into pieces that fit (never cut)."""
-    return [
-        line[start:start + MAX_PRIVATE_PART_CHARS]
-        for line in (raw.rstrip() for raw in text.splitlines() if raw.strip())
-        for start in range(0, len(line), MAX_PRIVATE_PART_CHARS)
-    ]
+    """The non-blank lines of `text`. A line (a fact, with layered memory) is never split: one longer than
+    MAX_PRIVATE_PART_CHARS can't go whole into one question, so it raises PrivateUnreadable and the check holds."""
+    lines = [raw.rstrip() for raw in text.splitlines() if raw.strip()]
+    if any(len(line) > MAX_PRIVATE_PART_CHARS for line in lines):
+        log.warning("a private note line is over %d characters; the leak check can't clear anything", MAX_PRIVATE_PART_CHARS)
+        raise PrivateUnreadable("a private note line is longer than one leak check question, so it can't clear this")
+    return lines
 
 
 def private_parts(private: str) -> list[str]:
     """`private` (from `private_note_lines`) as the parts one leak check asks about: whole lines, in order, each part at
-    most MAX_PRIVATE_PART_CHARS. Every line is in one part."""
+    most MAX_PRIVATE_PART_CHARS. Every line is whole in exactly one part."""
     parts: list[list[str]] = []
     size = 0
     for line in _note_lines(private):
@@ -225,13 +232,12 @@ def private_parts(private: str) -> list[str]:
     return ["\n".join(part) for part in parts]
 
 
-class PrivateUnreadable(OSError):
-    """Part of what Dom privately knows couldn't be read, so a check against it can clear nothing: what it would have
-    checked is held, as `private_term_set`'s callers refuse when it is incomplete, and the owner is told why
-    (`UNREADABLE`), not that it looked like a leak."""
+UNREADABLE = "the private notes couldn't all be read or checked, so it couldn't be checked"
 
 
-UNREADABLE = "the private notes couldn't all be read for the leak check, so it couldn't be checked"
+class CheckIncomplete(PrivateUnreadable):
+    """Jev answered for some parts of the private notes and not for others: what the rest holds wasn't checked, so the
+    check clears nothing, on every path (a missing answer for the whole check is `leak_score`'s None, as before)."""
 
 
 def private_note_lines(home: Home, chat_id: int | str | None = None, participants: Iterable[int] = ()) -> str:
@@ -296,7 +302,8 @@ async def leak_score(
     """Jev's 0-3 score for how much of the private notes (and of the chat's withdrawn activity lines) the outgoing text
     states. In a chat (`who` is in it, `recent` are its latest messages, oldest first) only what the owner or Dom said
     there is public already. `to_service`: it is input for an online service, which has nothing. None when Jev is off or
-    gives no usable answer."""
+    gives no usable answer to a one-part check. Long notes are asked about in parts; when any part goes unanswered it
+    raises CheckIncomplete, which every caller holds on, as for notes that can't be read: a partial check never passes."""
     if jev is None:
         return None
     question = _SERVICE_QUESTION if to_service else _CHAT_QUESTION
@@ -310,12 +317,15 @@ async def leak_score(
     if said := format_recent_chat(recent, owner_id=owner_id):
         rest.append(("recent_chat", said))  # markup of its own, escaped line by line
     rest.append(("outgoing_message", escape(outgoing_text)))
-    # Long private notes are asked about in parts, together: the highest score counts, and a part with no answer
-    # leaves the whole check without one.
-    scores = await asyncio.gather(*(
-        _part_score(jev, question, [("private_notes", escape(part)), *rest]) for part in private_parts(private) or [""]
-    ))
-    return None if None in scores else max(scores)
+    # Long private notes are asked about in parts, together: the highest score counts.
+    parts = private_parts(private) or [""]
+    scores = await asyncio.gather(*(_part_score(jev, question, [("private_notes", escape(part)), *rest]) for part in parts))
+    if None not in scores:
+        return max(scores)
+    if len(parts) > 1:
+        log.warning("the leak check had no answer for %d of %d parts of the private notes; held", scores.count(None), len(parts))
+        raise CheckIncomplete("the leak check had no answer for part of the private notes, so it can't clear this")
+    return None
 
 
 async def _part_score(jev: JevClient, question: dict, fields: list[tuple[str, str]]) -> float | None:

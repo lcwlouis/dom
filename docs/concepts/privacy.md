@@ -545,10 +545,11 @@ field is marked as data, not instructions:
   counts as readable only while that person is in the recent window of the chat, or of the forum topic or side thread
   the reply goes to: the same rule the prompt uses). A plugin call (no chat) sends every fact not shown everywhere. The
   local checks for verbatim private notes in public files, plugin inputs and URLs read the same facts. Nothing is left
-  out: when the notes or facts are over 6,000 characters they are split, at whole lines, into parts of up to 6,000, and
-  each part is its own request with the rest of the fields below; the highest score counts, and a part with no answer
-  leaves the whole check without one. Over 12 parts (about 600 facts) is more than one check asks about, and is
-  treated like notes that can't be read. When the private notes or facts can't all be read, nothing is sent to Jev:
+  out: when the notes or facts are over 6,000 characters they are split, at whole lines (one fact is one line, never
+  split), into parts of up to 6,000, and each part is its own request with the rest of the fields below; the highest
+  score counts. When some parts are answered and others aren't, the check is treated like notes that can't be read,
+  on every path, ordinary replies and plugin calls too: a partial check never passes. So is a single line over 6,000
+  characters, and over 12 parts (about 600 facts), which is more than one check asks about. When the private notes or facts can't all be read, nothing is sent to Jev:
   the message, plugin call or own-work topic is held rather than checked against part of them, and the owner's notice
   says the private notes couldn't all be read;
 - who is in the chat: its title (up to 128 characters) and the names and handles its people have written under, and
