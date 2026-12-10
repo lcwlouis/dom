@@ -47,6 +47,7 @@ PERIODIC: dict[str, str] = {
     "self.app.memory_import.tick": "skip: WhatsApp and note imports",
     "self.app.memory_doctor.tick": "skip: the memory doctor works on notes in downtime",
     "self.openers.maybe": "run: in `play_periodic`; switched off by the starter config, so it asks nothing unless a scenario turns it on",
+    "self._memory_catch_up": "run: in `play_periodic`; a quiet chat's unread messages get the pass that notices follow-ups and news",
     "self.follow_ups.tick": "run: in `play_periodic`, every round, as the bot's minute tick does",
     "self.pass_on.tick": "run: in `play_periodic`, every round, as the bot's minute tick does",
     "self.app.assistant.tick": "skip: assistant mode is off in the cast",
@@ -123,6 +124,8 @@ async def play_periodic(world: World) -> None:
     """One round of what the bot does on its timers (see `PERIODIC`)."""
     dispatch = world.app.dispatch
     await dispatch.tick()
+    await _settle(world)
+    await dispatch._memory_catch_up()
     await _settle(world)
     await dispatch.follow_ups.tick(dispatch.now())
     await _settle(world)

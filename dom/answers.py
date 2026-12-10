@@ -3,7 +3,7 @@
 Someone in a group or a friend's DM wanted the owner, and Dom pinged him. When the owner's message is a Telegram reply to
 that ping, it answers that ask. Otherwise one small Jev call asks which waiting ask, if any, his own messages answer, in
 the `asked_send` pattern: Jev sees only the owner's own texts and, for each ask, who wanted him, where, and the ping Dom
-sent him; nothing else from any chat. Only a confident answer (≥ 0.8) counts; anything else, a Jev outage included,
+sent him; nothing else from any chat. Only a confident answer (≥ ANSWER_MIN) counts; anything else, a Jev outage included,
 finds no answer, and Dom carries on as before.
 
 What an answer changes is one note in that turn: it names the ask, so Dom may pass the answer on with `message_chat` and
@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape, quoteattr
 
 from dom import turn_log
-from dom.jev import JevUnavailable
+from dom.jev import CALIBRATED, JevUnavailable
 from dom.usage import ModelCallSkipped, model_request
 
 if TYPE_CHECKING:
@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-ANSWER_MIN = 0.8
+ANSWER_MIN = CALIBRATED  # what an answer changes goes behind the usual preview
 TEXT_LIMIT = 4000  # characters of the owner's texts; longer ones are not checked whole, so not at all
 WAIT = 3.0  # seconds; past it the turn goes on without the note
 NONE = "none"

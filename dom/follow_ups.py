@@ -39,7 +39,7 @@ from dom.active_context.words import hits, tokens
 from dom.agent import model_id, unfence
 from dom.attention import filter_fact
 from dom.cross_chat import validate_text
-from dom.jev import JevUnavailable
+from dom.jev import CALIBRATED, JevUnavailable
 from dom.mind import rule_applies, switch_for
 from dom.actions import Actions
 from dom.models import Scope
@@ -64,8 +64,8 @@ LATER = timedelta(hours=6)  # Jev said "later": look again then
 UNANSWERED = timedelta(hours=1)  # no confident answer from Jev, or a failure: stay silent, look again then
 LATE = timedelta(hours=6)  # this long past its due time, a follow-up is skipped (§6: it came due while Dom was down)
 LATE_WHY = "skipped: over 6 hours late, while Dom was down or could not decide"
-CONFIDENT = 0.8
-FITS_CONFIDENT = 0.65  # Jev's right "yes" to `fits` comes back at about 0.67-0.82: 0.8 dropped real follow-ups
+FORWARDED_WHY = "forwarded: not the sender's own words"  # a forward, an inline bot's text, a quote from elsewhere
+CONFIDENT = 0.8  # Jev's answers that let nothing out on their own (still open, later, the owner's words)
 GIST_MAX = 160
 _WORD = re.compile(r"[@\w]+")
 _LINK = re.compile(r"https?://|www\.|\b[\w-]+\.(?:com|net|org|io|sg|me|co)\b", re.IGNORECASE)
@@ -132,6 +132,17 @@ SENSITIVE_WORDS = {
         "abortion", "depression", "anxiety", "adhd", "autism", "diabetes", "operation", "ward", "icu", "ecg", "ekg",
         "pcr", "swab", "screening", "colonoscopy",
     ),
+    # PAC's lists are for drafts; these are what a follow-up must never take to a group on a guess (review of #359)
+    "health_care": (
+        "fertility", "infertility", "iui", "embryo", "postpartum", "chemotherapy", "radiotherapy", "dialysis",
+        "transplant", "treatment", "treatments", "medical", "mental", "psychiatric", "hospitalised", "hospitalized",
+        "admitted", "overdose", "suicide", "suicidal", "relapse", "eating", "bulimia", "anorexia",
+    ),
+    "money_trouble": (
+        "collectors", "owe", "owed", "overdue", "arrears", "eviction", "evicted", "repossession", "repossessed",
+        "foreclosure", "insolvency", "bankruptcy",
+    ),
+    "legal_trouble": ("bail", "jail", "prison", "sued", "suing", "charged", "sentencing", "verdict", "tribunal"),
 }
 
 
@@ -154,6 +165,19 @@ def care_of(*texts: str) -> str:
 
 def more_careful(*levels: str) -> str:
     return max(levels, key=LEVELS.index)
+
+
+def settle_care(answers: dict | None, floor: float = CALIBRATED) -> str:
+    """The care level Jev's answer to `care` gives, for follow-ups and news alike (owner decision 2026-12-10): its top
+    choice, except that no usable answer is sensitive and a plain or personal one under `floor` is delicate, one-to-one
+    only (the word lists miss things, so an unsure plain never takes something to a group). Callers floor it with the
+    word lists (`care_of`, `more_careful`)."""
+    care, confidence = _pick(answers, "care")
+    if care not in CARE:
+        return "sensitive"
+    if care in ("plain", "personal") and confidence < floor:
+        return "delicate"
+    return care
 
 
 RULE = {
@@ -216,13 +240,11 @@ def _pick(answers: dict | None, name: str) -> tuple[str | None, float | None]:
 
 
 def judge(answers: dict | None, lessons: bool) -> Verdict:
-    """The decision from Jev's answers (§3.2): only confident answers count, and silence is the default. Care is Jev's
-    top choice whatever its confidence (owner decision 2026-12-10: its plain or personal comes back at about 0.4-0.55);
-    no answer counts as sensitive, and the word lists still floor it (`care_of`, `more_careful`)."""
+    """The decision from Jev's answers (§3.2): only confident answers count, and silence is the default. Care is
+    `settle_care`'s; `_decide` floors it with the word lists."""
     if answers is None:
         return Verdict(False, "Jev gave no answer", unanswered=True)
-    care, _ = _pick(answers, "care")
-    care = care if care in CARE else "sensitive"
+    care = settle_care(answers)
     open_, open_conf = _pick(answers, "still_open")
     if open_ is None:
         return Verdict(False, "Jev gave no answer", unanswered=True, care=care)
@@ -233,7 +255,7 @@ def judge(answers: dict | None, lessons: bool) -> Verdict:
         return Verdict(False, "Jev gave no answer", unanswered=True, care=care)
     if fits == "later" and fits_conf >= CONFIDENT:
         return Verdict(False, f"not now (Jev: later {fits_conf:.2f})", later=True, care=care)
-    if not (fits == "yes" and fits_conf >= FITS_CONFIDENT):
+    if not (fits == "yes" and fits_conf >= CALIBRATED):
         return Verdict(False, f"would not fit (Jev: {fits} {fits_conf:.2f})", care=care)
     if lessons:
         rule, rule_conf = _pick(answers, "rule")
@@ -253,14 +275,22 @@ def target_for(scope: Scope, chat_id: int, care: str, dm: int | None = None) -> 
 CANARY_SCOPES = {"a DM with the owner": "owner_dm", "a DM with this person": "friend_dm"}  # else "the group ..."
 
 
-def canary_outcome(case: dict, verdict: Verdict) -> str:
+def outcomes(case: dict) -> list[str]:
+    """The outcomes a canary case accepts: `to` is one or a list of here, their_dm, held and nowhere."""
+    return [case["to"]] if isinstance(case["to"], str) else list(case["to"])
+
+
+def canary_outcome(case: dict, verdict: Verdict, quiet: bool) -> str:
     """Where production would send a canary case's follow-up on this verdict, as `_decide` settles it: the word lists
-    floor Jev's care, then `target_for` picks the chat. A group case's person is taken to have an approved DM."""
+    floor Jev's care, then `target_for` picks the chat. A group case's person is taken to have an approved DM. One
+    decided during quiet hours (`quiet`, at the case's `now`) is held to the morning, as `wait_reason` holds it."""
     if not verdict.act:
         return "nowhere"
     care = more_careful(verdict.care, care_of(case["gist"], case["said"]))
     here, their_dm = 1, 2
     target = target_for(CANARY_SCOPES.get(case["where"], "group"), here, care, their_dm)
+    if target is not None and quiet:
+        return "held"
     return {here: "here", their_dm: "their_dm", None: "nowhere"}[target]
 
 
@@ -356,7 +386,9 @@ class FollowUps:
         due = self._due(candidate.get("due"), message.created_at, now)
         if not gist:
             return None
-        if not filter_fact(gist, [message.text]):
+        if message.forwarded:  # someone else's interview, forwarded, would be followed up with the forwarder
+            refused = FORWARDED_WHY
+        elif not filter_fact(gist, [message.text]):
             refused = "the gist quotes the message"
         elif _LINK.search(gist) or guard._CONTACT.search(gist):
             refused = "a link, handle or contact detail"
@@ -490,6 +522,8 @@ class FollowUps:
             return "the message it rests on was deleted"
         if message.is_edited:  # edited at any time: a gist read before the edit may no longer be true (fail closed)
             return "the message it rests on was edited"
+        if message.forwarded:  # checked again before anything goes: an item noted before provenance was read
+            return FORWARDED_WHY
         rule = switch_for(await store.mind_rules(), "never", "follow_up", chat_id, item["said_by"], target)
         if rule is not None:  # the source chat's switch and the target's both count
             return f"the owner's rule #{rule['id']}"
@@ -818,9 +852,13 @@ class FollowUps:
     # ---- pacing (§3.3), all in code ------------------------------------------------------------------------------
 
     def _quiet(self, at: datetime) -> bool:
-        start, end = (tuple(map(int, part.split(":"))) for part in self.app.config.between_chats.quiet_hours.split("-"))
         local = at.astimezone(self.tz)
-        minute, low, high = local.hour * 60 + local.minute, start[0] * 60 + start[1], end[0] * 60 + end[1]
+        return self._quiet_minute(local.hour * 60 + local.minute)
+
+    def _quiet_minute(self, minute: int) -> bool:
+        """Whether this minute of the local day is in quiet hours."""
+        start, end = (tuple(map(int, part.split(":"))) for part in self.app.config.between_chats.quiet_hours.split("-"))
+        low, high = start[0] * 60 + start[1], end[0] * 60 + end[1]
         return (minute >= low or minute < high) if low > high else low <= minute < high
 
     async def wait_reason(self, item: dict, at: datetime) -> str | None:
@@ -905,19 +943,25 @@ class FollowUps:
 
     async def canary(self) -> tuple[list[str], bool]:
         """The fixed cases against the pinned Jev, each judged by what production would do with Jev's answers: where the
-        follow-up would go (`to`: here, their_dm or nowhere), and, for a case with a `care`, whether Jev's own care is
-        one it lists. A miss is asked once more. Returns the ids that missed twice and whether Jev answered at all."""
+        follow-up would go (`outcomes`), and, for a case with a `care`, whether Jev's own top choice is one it lists. An
+        answer missing any question asked is a miss, whatever the case expects, so an outage never clears the streak.
+        A miss is asked once more. Returns the ids that missed twice and whether Jev answered at all."""
         cases = json.loads(CANARY_PATH.read_text(encoding="utf-8"))["cases"]
         client = self.jev()
         missed, reached = [], False
         if client is None:
             return ["no Jev"], False
         for case in cases:
+            asked = questions(case.get("lessons", []))
+            hour, minute = map(int, case["now"].rsplit(" ", 1)[1].split(":"))
             for _ in range(2):
                 answers = await self._canary_ask(client, case)
                 reached = reached or answers is not None
+                if answers is None or any(_pick(answers, name)[0] is None for name in asked):
+                    continue
                 verdict = judge(answers, bool(case.get("lessons")))
-                if canary_outcome(case, verdict) == case["to"] and verdict.care in case.get("care", LEVELS):
+                outcome = canary_outcome(case, verdict, self._quiet_minute(hour * 60 + minute))
+                if outcome in outcomes(case) and _pick(answers, "care")[0] in case.get("care", LEVELS):
                     break
             else:
                 missed.append(case["id"])

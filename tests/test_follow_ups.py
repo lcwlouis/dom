@@ -126,9 +126,21 @@ def test_an_unanswered_care_counts_as_sensitive_and_otherwise_jevs_top_choice_co
     answers = {"still_open": {"choice": "yes", "confidence": 0.95}, "fits": {"choice": "yes", "confidence": 0.95}}
     assert judge(answers, False).care == "sensitive"
     assert judge({**answers, "care": {"choice": "odd", "confidence": 0.9}}, False).care == "sensitive"
-    # owner decision 10 Dec: Jev's plain or personal care comes back at 0.37-0.56; its top choice counts as it is
-    for care in ("plain", "personal", "delicate", "sensitive"):
-        assert judge({**answers, "care": {"choice": care, "confidence": 0.4}}, False).care == care
+    # owner decision 10 Dec: Jev's top choice counts. An unsure plain or personal is one-to-one only (delicate): the
+    # word lists miss things ("fertility treatment"), so it never goes to the group on a guess, nor is it dropped.
+    for care, confidence, settled in [
+        ("plain", 0.4, "delicate"), ("personal", 0.5, "delicate"), ("plain", 0.65, "plain"), ("personal", 0.7, "personal"),
+        ("delicate", 0.3, "delicate"), ("sensitive", 0.3, "sensitive"),
+    ]:
+        assert judge({**answers, "care": {"choice": care, "confidence": confidence}}, False).care == settled
+
+
+def test_fertility_and_other_health_money_and_legal_trouble_are_sensitive_words():
+    assert fu.care_of("how fertility treatment went", "starting fertility treatment tomorrow") == "sensitive"
+    for said in ["first iui cycle tmr", "chemotherapy round 3 friday", "postpartum checkup monday",
+                 "my psychiatric review is on tuesday", "eviction hearing next week", "bail hearing on friday",
+                 "the debt collectors call again tmr", "mental health day tomorrow"]:
+        assert fu.care_of(said) == "sensitive", said
 
 
 @pytest.mark.parametrize(("fits", "still_open", "acts"), [
@@ -141,13 +153,22 @@ def test_a_fits_yes_counts_from_065_and_still_open_from_08(fits, still_open, act
     assert judge(answers, False).act is acts
 
 
-async def test_a_plain_group_follow_up_jev_is_unsure_about_is_still_followed_up_in_the_group(make_app):
+async def test_a_plain_group_follow_up_jev_is_sure_of_is_followed_up_in_the_group(make_app):
+    app = make_app()
+    await setup(app, Jev(confidence={"still_open": 0.9, "fits": 0.79, "care": 0.7}))
+    await noted(app)
+    await tick_at(app, at("2026-01-03T18:00"))
+    [item] = items(app)
+    assert (item["state"], item["care"]) == ("done", "plain") and item["why"].endswith('followed up in "The Group"')
+
+
+async def test_an_unsure_plain_from_a_group_goes_only_to_their_dm(make_app):
     app = make_app()
     await setup(app, Jev(confidence={"still_open": 0.9, "fits": 0.79, "care": 0.45}))
     await noted(app)
     await tick_at(app, at("2026-01-03T18:00"))
     [item] = items(app)
-    assert (item["state"], item["care"]) == ("done", "plain") and item["why"].endswith('followed up in "The Group"')
+    assert (item["state"], item["care"], item["target_chat_id"]) == ("done", "delicate", FRIEND)
 
 
 async def test_an_unsure_plain_from_jev_never_makes_a_sensitive_word_less_careful(make_app):
@@ -170,15 +191,16 @@ def test_a_follow_up_stays_where_it_was_said_and_a_sensitive_group_one_goes_nowh
 
 def test_the_canary_has_forty_four_cases_half_of_them_silent():
     cases = json.loads(CANARY_PATH.read_text())["cases"]
-    assert len(cases) == 44 and sum(case["to"] != "nowhere" for case in cases) == 22
+    assert len(cases) == 44 and sum("nowhere" not in fu.outcomes(case) for case in cases) == 22
     assert len({case["id"] for case in cases}) == 44
-    assert {case["to"] for case in cases} == {"here", "their_dm", "nowhere"}
+    assert {to for case in cases for to in fu.outcomes(case)} == {"here", "their_dm", "nowhere", "held"}
     assert all(case["where"] in fu.CANARY_SCOPES or case["where"].startswith("the group ") for case in cases)
     care = {case["id"]: case["care"] for case in cases if "care" in case}
     assert care["biopsy-wait"] == care["lab-results-dm"] == ["sensitive"]  # a health result is never only delicate
     assert care["exam-dm"] == care["interview-dm"] == ["delicate", "sensitive"]
-    plain_in_a_group = [case for case in cases if case["to"] == "here" and case["where"].startswith("the group")]
-    assert plain_in_a_group and all(case["care"] == ["plain", "personal"] for case in plain_in_a_group)
+    plain_in_a_group = [case for case in cases if "here" in fu.outcomes(case) and case["where"].startswith("the group")]
+    assert plain_in_a_group and all(case["care"][:2] == ["plain", "personal"] for case in plain_in_a_group)
+    assert all("sensitive" not in case["care"] for case in plain_in_a_group)  # Jev calling them sensitive is a miss
 
 
 # ---- noticing ----------------------------------------------------------------------------------------------------
@@ -482,18 +504,20 @@ async def test_an_item_that_never_finds_its_moment_expires(make_app):
 class CanaryJev:
     """Answers each canary case right, or wrong for the ids in `wrong`."""
 
-    def __init__(self, wrong=(), care=None):
+    def __init__(self, wrong=(), care=None, drop=None):
         self.cases = {case["gist"]: case for case in json.loads(CANARY_PATH.read_text())["cases"]}
-        self.wrong, self.care = set(wrong), care or {}
+        self.wrong, self.care, self.drop = set(wrong), care or {}, drop or {}
 
     async def decide(self, state, questions):
         case = next(case for gist, case in self.cases.items() if f"<follow_up>{gist}</follow_up>" in state.replace("&amp;", "&"))
-        act = (case["to"] != "nowhere") != (case["id"] in self.wrong)
+        act = ("nowhere" not in fu.outcomes(case)) != (case["id"] in self.wrong)
         answer = {"choice": "yes" if act else "no", "confidence": 0.95}
         care = self.care.get(case["id"], case.get("care", ["plain"])[0])
         out = {"still_open": answer, "fits": {**answer, "confidence": 0.7}, "care": {"choice": care, "confidence": 0.45}}
         if "rule" in questions:
             out["rule"] = {"choice": "no" if act else "yes", "confidence": 0.95}
+        for name in self.drop.get(case["id"], ()):
+            del out[name]
         return out
 
 
@@ -535,6 +559,23 @@ async def test_the_canary_labels_about_other_by_its_outcome_not_by_who_it_is_abo
     # Jev is never asked whether it is about the speaker: saying it fits, it is still dropped as sensitive in a group
     use(app, CanaryJev(wrong={"about-other"}))
     assert await app.dispatch.follow_ups.canary() == ([], True)
+
+
+async def test_an_unusable_answer_is_a_miss_even_for_a_case_that_expects_nothing(make_app):
+    app = make_app()
+    use(app, CanaryJev(drop={"money": ["care"], "banter": ["still_open", "fits", "care"]}))
+    assert await app.dispatch.follow_ups.canary() == (["banter", "money"], True)
+
+
+async def test_the_canary_holds_a_late_night_yes_as_production_would_and_takes_a_careful_dm(make_app):
+    app = make_app()
+    # Jev saying yes at 01:30 is decided, then held to the morning by quiet hours: what production does. A client
+    # pitch Jev calls delicate goes to their DM: the careful side, which the owner accepted.
+    use(app, CanaryJev(wrong={"late-night"}, care={"pitch": "delicate"}))
+    late = next(c for c in json.loads(CANARY_PATH.read_text())["cases"] if c["id"] == "late-night")
+    assert "held" in fu.outcomes(late)
+    missed, reached = await app.dispatch.follow_ups.canary()
+    assert reached and "late-night" not in missed and "pitch" not in missed
 
 
 async def test_a_streak_left_by_an_older_build_clears_after_one_passing_run(make_app):
@@ -1825,3 +1866,30 @@ async def test_a_message_id_sent_as_a_string_is_still_noted(make_app):
     await say(app, f"trying out for the team, {TRIP}", msg_id=5)
     [item_id] = await notice(app, candidate("5"))
     assert items(app)[0]["source_msg_id"] == 5
+
+
+# ---- whose words: a forward is not the forwarder's (EB6) ------------------------------------------------------------
+
+
+def forwarded(app, chat, msg_id):
+    app.store._conn.execute("UPDATE messages SET forwarded = 1 WHERE chat_id = ? AND msg_id = ?", (str(chat), msg_id))
+
+
+async def test_a_forwarded_job_interview_is_never_followed_up_with_the_forwarder(make_app):
+    app = make_app()
+    await setup(app)
+    await say(app, INTERVIEW, msg_id=5)
+    forwarded(app, GROUP, 5)  # someone else's interview, forwarded (or via an inline bot, or quoting another chat)
+    assert await notice(app, candidate(5, INTERVIEW_GIST)) == []
+    [item] = items(app)
+    assert item["state"] == "dropped" and "forward" in item["drop_reason"]
+
+
+async def test_a_follow_up_whose_message_turns_out_forwarded_is_dropped_before_it_goes(make_app):
+    app = make_app()
+    await setup(app, Jev())
+    await noted(app)
+    forwarded(app, GROUP, 5)  # as a message noted by older code, before its provenance was read
+    await tick_at(app, at("2026-01-03T18:00"))
+    [item] = items(app)
+    assert item["state"] == "dropped" and "forward" in item["drop_reason"]

@@ -32,7 +32,9 @@ from dom import guard, turn_log
 from dom.active_context.words import sensitive_kind
 from dom.agent import model_id, unfence
 from dom.attention import filter_fact
-from dom.follow_ups import CARE, CONFIDENT, GIST_MAX, RULE, UNANSWERED, _LINK, _local, _pick
+from dom.follow_ups import (
+    CARE, CONFIDENT, FORWARDED_WHY, GIST_MAX, RULE, UNANSWERED, _LINK, _local, _pick, care_of, more_careful, settle_care,
+)
 from dom.jev import JevUnavailable
 from dom.mind import news_flow, rule_applies, switch_for
 from dom.models import Scope
@@ -138,15 +140,18 @@ class Verdict:
     care: str = "sensitive"
 
 
+NEWS_CARE = ("plain", "personal")  # the only care news is passed on at (as `mind.flow` allows)
+
+
 def judge(answers: dict | None, offered: set[str], lessons: bool) -> Verdict:
     """The decision from Jev's answers: only confident answers count, silence is the default, and only a target code
     offered can be picked."""
     if answers is None:
         return Verdict(False, "Jev gave no answer", unanswered=True)
-    care, care_conf = _pick(answers, "care")
-    care = care if care in CARE and (care_conf or 0) >= CONFIDENT else "sensitive"  # no answer counts as sensitive
-    if care == "sensitive":
-        return Verdict(False, "sensitive: never passed on", care=care)
+    # The shared care rule, at news's own floor: an unsure plain or personal stays where it was said, as before.
+    care = settle_care(answers, floor=CONFIDENT)
+    if care not in NEWS_CARE:
+        return Verdict(False, f"{care}: never passed on", care=care)
     kept, kept_conf = _pick(answers, "kept")
     worth, worth_conf = _pick(answers, "worth")
     to, to_conf = _pick(answers, "to")
@@ -279,7 +284,7 @@ class PassOn:
         if not await self.store.may_pass_on(chat_id):
             return "this chat's things are not passed on (its switch)"
         if message.forwarded:
-            return "forwarded: not the sender's own words"
+            return FORWARDED_WHY
         if rule := switch_for(await self.store.mind_rules(), "never", "news", chat_id, message.sender_user_id):
             return f"the owner's rule #{rule['id']}"
         if not filter_fact(gist, [message.text]):
@@ -415,6 +420,8 @@ class PassOn:
             return "the message it rests on was deleted"
         if message.is_edited:  # a gist read before the edit may no longer be true (fail closed)
             return "the message it rests on was edited"
+        if message.forwarded:  # checked again before it goes, as at intake (`_refusal`)
+            return FORWARDED_WHY
         if await self._kept(chat_id, message):
             return KEPT_WHY
         return None
@@ -437,7 +444,12 @@ class PassOn:
         if verdict.unanswered:
             await self._settle(item, state="open", why=verdict.why, due_at=at + UNANSWERED)
             return None
-        care = "sensitive" if "sensitive" in (verdict.care, item["care"]) else verdict.care
+        message = await self.store.get_message(item["source_chat_id"], item["source_msg_id"])
+        # The sensitive word lists floor Jev (the job and exam ones are about checking back one-to-one, not news)
+        sensitive = care_of(item["gist"], message.text if message is not None else "") == "sensitive"
+        care = more_careful(verdict.care, item["care"], "sensitive" if sensitive else "plain")
+        if verdict.act and care not in NEWS_CARE:
+            verdict = Verdict(False, f"{care}: never passed on", care=care)
         if not verdict.act:
             await self._drop(item, verdict.why, care=care)
             return None

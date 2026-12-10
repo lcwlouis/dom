@@ -224,6 +224,31 @@ class MemoryMixin:
             f"SELECT COUNT(*) FROM messages WHERE {self._memory_filter(chat_id)}", (chat_id, chat_id)
         ).fetchone()[0]
 
+    async def memory_backlog(self) -> dict[int, datetime]:
+        """Each approved chat with messages the memory pass has not read yet, and when the newest of them was said. One
+        index seek per chat."""
+        return await self._run(self._memory_backlog)
+
+    def _memory_backlog(self) -> dict[int, datetime]:
+        owner = str(self.owner_id) if self.owner_id is not None else ""
+        rows = self._conn.execute(
+            "SELECT c.chat_id, (SELECT MAX(m.created_at) FROM messages m WHERE m.chat_id = c.chat_id "
+            "AND m.msg_id > c.memory_cursor_msg_id AND m.is_deleted = 0 AND m.is_command = 0 AND m.role != 'event' "
+            f"AND (c.chat_id = ? OR m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL})) "
+            "FROM chats c WHERE c.authorization_status = 'approved'",
+            (owner,),
+        ).fetchall()
+        backlog = {}
+        for chat_id, newest in rows:
+            if newest is None:
+                continue
+            try:
+                at = datetime.fromisoformat(newest)
+            except ValueError:
+                continue
+            backlog[int(chat_id)] = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+        return backlog
+
     async def get_memory_batch(self, chat_id: int | str, limit: int) -> list[StoredMessage]:
         """The oldest `limit` messages past the memory cursor, oldest first, so a backlog longer than one batch is read
         in order over several passes and none is skipped. In the owner's DM the events between them come along, so the

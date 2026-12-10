@@ -1619,3 +1619,22 @@ async def test_forgetting_a_chat_with_its_history_deletes_what_dom_passed_betwee
     async with browser(app) as client:
         shown = json.dumps([(await client.get(path)).json() for path in ("/api/between-chats", "/api/system/turns")])
     assert "GROUP-SECRET" not in shown and "OWNER-TO-GROUP" not in shown
+
+
+def test_an_urgent_answer_always_pings_and_an_ask_counts_from_the_shared_cut_off():
+    from dom.triage import Triage
+
+    def call(choice, confidence):
+        return Triage(None, None, None, False, for_owner=choice, for_owner_confidence=confidence).owner_call
+
+    # live Jev: "URGENT Alex the landlord is at your door" came back urgent at 0.52 and 0.58; a ping goes to him alone
+    assert call("urgent", 0.52) == "urgent" and call("urgent", None) == "urgent"
+    assert call("asking", 0.76) == "asking" and call("asking", 0.65) == "asking"  # a real ask on Dev scored 0.79
+    assert call("asking", 0.6) is None and call("no", 0.95) == "no"
+
+
+def test_an_answer_counts_from_the_shared_cut_off():
+    from dom.answers import _chosen
+
+    assert _chosen({"type": "choice", "choice": "7", "confidence": 0.7}, {"7"}) == 7
+    assert _chosen({"type": "choice", "choice": "7", "confidence": 0.6}, {"7"}) is None

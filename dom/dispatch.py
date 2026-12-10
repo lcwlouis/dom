@@ -114,6 +114,7 @@ _CHAT_GONE = re.compile(
 )
 CODING_NOTICE_FLOOD_BUDGET = 3.0  # bounded so shutdown (`close()`) never stalls on a long flood wait
 MEMORY_PASS_INTERVAL = timedelta(minutes=5)  # per chat
+MEMORY_IDLE = timedelta(minutes=30)  # unread by the memory pass and this quiet, with no session to end: catch it up
 BOT_EXIT_NOTE = "Leave this bot conversation now, in character, in one short message."
 PRIVATELY_ANSWERED = (
     "You answered the owner's latest message here privately; only he saw it. Don't repeat that answer to the group."
@@ -594,6 +595,24 @@ class Dispatcher:
             return
         self._memory_running[chat_id] = self._spawn(self._memory_passes(chat_id))
 
+    async def _memory_catch_up(self) -> None:
+        """A session's end asks for a memory pass (`presence.on_session_end`), but a chat Dom never went online in has
+        no session to end, and an ask made just before a restart is lost with it. So a chat whose messages the pass has
+        not read, quiet for MEMORY_IDLE and not online now, is asked for one here; one that just had a pass (which may
+        have failed) waits MEMORY_IDLE before it is asked again. Follow-ups and news are noticed only by the pass."""
+        now = self.now()
+        backlog = await self.app.store.memory_backlog()
+        habits = None
+        for chat_id, newest in backlog.items():
+            if chat_id in self._memory_running or now - newest < MEMORY_IDLE:
+                continue
+            if (last := self._memory_last.get(chat_id)) is not None and now - last < MEMORY_IDLE:
+                continue
+            habits = habits or self._habits()
+            if self.presence.peek(await self.app.store.get_presence(chat_id), habits)[0] == "online":
+                continue  # its session's end asks for the pass
+            self.request_memory_pass(chat_id)
+
     async def _memory_passes(self, chat_id: int) -> None:
         try:
             while True:
@@ -1008,6 +1027,10 @@ class Dispatcher:
             log.exception("could not run activity sharing's upkeep")
         self._spawn(self.app.memory_import.tick())
         self._spawn(self.app.memory_doctor.tick())  # after the organizer's tick: it waits while that has work
+        try:
+            await self._memory_catch_up()
+        except Exception:
+            log.exception("could not look for chats the memory pass has not read")
         try:
             await self.follow_ups.tick(self.now())
         except Exception:
