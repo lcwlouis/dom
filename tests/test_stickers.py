@@ -657,7 +657,7 @@ def prompt_of(call):
     return call[0]["content"][0]["text"]
 
 
-async def test_the_describer_reads_the_set_title_emoji_and_only_matching_memory_every_chat_may_see(make_app):
+async def test_the_describer_reads_the_set_title_emoji_and_only_matching_shared_notes(make_app):
     app = make_app()
     titled_bot(app, "Biscuit the dog", [("🐶", "file-a")])
     put(app.home, "memory/MEMORY.md", "- Biscuit is a black labrador\n- Likes jazz on Sundays\n")
@@ -672,9 +672,10 @@ async def test_the_describer_reads_the_set_title_emoji_and_only_matching_memory_
     prompt = prompt_of(calls[0])
     assert prompt.startswith(STICKER_PREVIEW_PROMPT)
     assert '"Biscuit the dog"' in prompt and "🐶" in prompt
-    assert "Biscuit is a black labrador" in prompt and "Biscuit naps by the heater" in prompt
+    assert "Biscuit is a black labrador" in prompt
     assert "jazz" not in prompt  # not about this set
-    assert "vet" not in prompt  # a group's line stays in that group
+    # A person's note reaches only chats that person is in, and a description reaches every chat: none of it comes in.
+    assert "heater" not in prompt and "vet" not in prompt
     assert "my dog" not in prompt  # the owner's private notes stay in the DM
 
 
@@ -756,3 +757,32 @@ async def test_under_layered_memory_the_describer_reads_no_note_files(make_app):
     await app.stickers.change("add", SET)
     await drain_dispatch(app.dispatch)
     assert '"Biscuit the dog"' in prompt_of(calls[0]) and "labrador" not in prompt_of(calls[0])
+
+
+async def test_a_name_that_cannot_be_saved_changes_nothing(make_app, monkeypatch):
+    app = make_app()
+    titled_bot(app, "Pets", [("🐶", "file-a")])
+    await app.stickers.change("add", SET)
+
+    def full_disk(names):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(app.stickers.home, "write_sticker_names", full_disk)
+    for index in (None, 0):
+        with pytest.raises(OSError):
+            await app.stickers.label(SET, index, "Biscuit")
+    assert app.stickers.dashboard_set(SET)["name"] is None
+    assert app.stickers.dashboard_set(SET)["stickers"][0]["name"] is None
+    assert "Biscuit" not in app.stickers.turn_note()
+
+
+async def test_a_name_loses_control_characters(make_app):
+    app = make_app()
+    titled_bot(app, "Pets", [("🐶", "file-a")])
+    await app.stickers.change("add", SET)
+    await app.stickers.label(SET, 0, "Bis\u0000cuit\u200b \u202eyawn\x1b[31m\nnow")
+    assert app.stickers.dashboard_set(SET)["stickers"][0]["name"] == "Biscuit yawn[31m now"
+    with pytest.raises(ValueError):
+        await app.stickers.label(SET, 0, "x" * 81)
+    await app.stickers.label(SET, 0, "\u200b\u0007")  # nothing left: clears it
+    assert app.stickers.dashboard_set(SET)["stickers"][0]["name"] is None

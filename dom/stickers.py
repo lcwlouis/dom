@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import tomllib
+import unicodedata
 from collections.abc import Callable, Coroutine
 from contextlib import nullcontext
 from collections.abc import Mapping, Sequence
@@ -74,11 +75,15 @@ def set_name(value: str) -> str:
     return text
 
 
+def _name_line(text: str) -> str:
+    """An owner name on one line, without control or format characters (Unicode category C)."""
+    kept = "".join(ch for ch in " ".join(text.split()) if not unicodedata.category(ch).startswith("C"))
+    return " ".join(kept.split())
+
+
 def _clean_name(text: object) -> str | None:
-    """An owner name on one line, or None when it is blank or too long."""
-    if not isinstance(text, str):
-        return None
-    line = " ".join(text.split())
+    """A saved owner name as `_name_line` gives it, or None when nothing is left or it is too long."""
+    line = _name_line(text) if isinstance(text, str) else ""
     return line if line and len(line) <= MAX_NAME_CHARS else None
 
 
@@ -580,20 +585,19 @@ class Stickers:
         return sha256("\x00".join(parts).encode()).hexdigest()[:16]
 
     def _shared_memory(self) -> list[tuple[str, frozenset[str]]]:
-        """Note lines every chat may read, with their topic words: MEMORY.md's, and people notes' untagged and {any}
-        lines. A line tagged to one chat, the owner's private notes and place, project or goal notes never come in:
-        a description shows in every chat's turn note."""
+        """MEMORY.md's lines, with their topic words: the one note every chat reads. A description shows in every
+        chat's turn note, so no other note comes in: a person's note reaches only chats that person is in, and the
+        owner's private notes and place, project or goal notes only his DM."""
         lines: list[tuple[str, frozenset[str]]] = []
         if not self._notes_in_files():
             return lines
-        for rel in ("memory/MEMORY.md", *self.home.list_memory_notes()[0]):
-            try:
-                text = self.home.read(rel)
-            except (OSError, ValueError):
-                continue
-            for raw in notes.limit_to_chat(text, None).split("\n"):
-                if (fact := notes.fact_text(raw)):
-                    lines.append((fact[:MAX_MEMORY_LINE_CHARS], notes.topic_words(fact)))
+        try:
+            text = self.home.read("memory/MEMORY.md")
+        except (OSError, ValueError):
+            return lines
+        for raw in notes.limit_to_chat(text, None).split("\n"):
+            if (fact := notes.fact_text(raw)):
+                lines.append((fact[:MAX_MEMORY_LINE_CHARS], notes.topic_words(fact)))
         return lines
 
     def _describe_context(self, item: StickerItem, memory: list[tuple[str, frozenset[str]]]) -> str:
@@ -752,32 +756,36 @@ class Stickers:
                 self._save_descriptions()
             return self.schedule_descriptions()
 
-    async def label(self, set_name: str, index: int | None, text: str) -> None:
-        """Save the owner's own name for a listed set (`index` None) or one of its stickers; blank clears it. A
+    async def label(self, set_name: str, index: int | None, text: str) -> str:
+        """Save the owner's own name for a listed set (`index` None) or one of its stickers, and return it as saved;
+        blank clears it (""). A
         sticker's name stands in for Dom's description wherever he reads one, and a set's name has its stickers
         described again with it in mind. Raises ValueError for a set that isn't listed, a sticker not in it, or a name
-        over MAX_NAME_CHARS."""
-        name = _clean_name(text)
-        if name is None and text.strip():
+        over MAX_NAME_CHARS, and OSError, changing nothing, when the file can't be written."""
+        name = _name_line(text)
+        if len(name) > MAX_NAME_CHARS:
             raise ValueError(f"Keep a sticker name to {MAX_NAME_CHARS} characters.")
         async with self._lock:
             if set_name not in self._names()[:MAX_SETS]:
                 raise ValueError("That sticker set isn't listed.")
             if not self._descriptions_loaded:
                 self._load_descriptions()
+            sets, stickers = dict(self._set_labels), dict(self._sticker_labels)
             if index is None:
-                table, key = self._set_labels, set_name
+                table, key = sets, set_name
             else:
                 loaded = self._loaded.get(set_name)
                 if loaded is None or not 0 <= index < len(loaded.stickers):
                     raise ValueError("That sticker isn't in the set.")
-                table, key = self._sticker_labels, loaded.stickers[index].key
+                table, key = stickers, loaded.stickers[index].key
             if name:
                 table[key] = name
             else:
                 table.pop(key, None)
-            self.home.write_sticker_names({"sets": self._set_labels, "stickers": self._sticker_labels})
+            self.home.write_sticker_names({"sets": sets, "stickers": stickers})  # an OSError leaves the names as they were
+            self._set_labels, self._sticker_labels = sets, stickers
             self.schedule_descriptions()
+            return name
 
     async def change(self, action: str, name: str) -> str:
         name = set_name(name)

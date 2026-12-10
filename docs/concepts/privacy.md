@@ -365,8 +365,8 @@ Cloudflare. Keep local bearer-token testing on loopback.
   triage model, which reads text only), screenshots when the desktop worker requests a description, and
   the sticker images from the sticker sets you list, to write the short previews
   Dom reads when choosing a sticker. Each image goes with the set's title and emoji, your names for the set and its
-  stickers, and up to five matching lines of the notes every chat may read (never a line tagged to one chat or your
-  `private/` notes). See [What Dom knows about a sticker](../guides/stickers-and-gifs.md#what-dom-knows-about-a-sticker).
+  stickers, and up to five matching lines of `memory/MEMORY.md`, the note every chat reads (never people notes,
+  your `private/` notes or any other note). See [What Dom knows about a sticker](../guides/stickers-and-gifs.md#what-dom-knows-about-a-sticker).
 - **Web search** tries the providers configured under `[models.search]` and
   `[[models.search.fallbacks]]` in order. Self-hosted **SearXNG** keeps queries
   on your own network until SearXNG forwards them to its configured upstream

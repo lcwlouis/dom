@@ -64,10 +64,10 @@ The media model describes each sticker once, in one short line. Beside the pictu
 
 - the set's title (or its short name), and its emoji
 - your name for the set, and your names for up to five of its other stickers
-- up to five lines of Dom's notes, 480 characters in all, that share words with the set's title, short name or your
-  names. Only lines every chat may read come in: `memory/MEMORY.md`, and the untagged and `{any}` lines of people
-  notes. A line tagged to one chat, your `private/` notes and place, project and goal notes never do, because a
-  description shows in every chat's turn note.
+- up to five lines of `memory/MEMORY.md`, 480 characters in all, that share words with the set's title, short name
+  or your names. `MEMORY.md` is the one note every chat reads, and a description shows in every chat's turn note, so
+  no other note comes in: not people notes (a person's note reaches only chats that person is in), not your
+  `private/` notes, and not place, project or goal notes. With layered memory on, no notes come in at all.
 
 A description is written again when that context changes: when you name or rename the set, when the set's title
 changes, or after an update that changes what the describer is told. Until the new one lands Dom keeps using the old
@@ -76,7 +76,8 @@ one. A change in Dom's notes alone never starts one; **Refresh descriptions** wr
 ### Naming sets and stickers
 
 In a set's detail view, the pencil beside the title names the whole set ("Biscuit, my black lab"), and the pencil on a
-sticker names that sticker ("Biscuit yawning"). Save an empty name to clear one. A sticker's name always wins over
+sticker names that sticker ("Biscuit yawning"). Save an empty name to clear one. Control and invisible formatting
+characters are dropped from a name. A sticker's name always wins over
 Dom's description: it is what he reads in the turn note and what lets him pick that exact sticker, and the model is
 no longer asked to describe it. Your names are saved in `DOM_HOME/sticker_names.json` and stay when you refresh
 descriptions or remove and add the set again. `POST /api/stickers/name` takes `{"set": "<short name>", "name": "..."}`
