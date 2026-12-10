@@ -5,6 +5,7 @@ Decorate functions, then call run():
 - command: def name(text, scope) -> str, a slash command; text follows /name, scope is the chat kind.
 - panel: def id() -> dict, a dashboard panel with only "title", "paragraphs", "items" and "table".
 secret(name) gives a saved secret plugin.toml declares under secrets, or None.
+online() is true only while the self-test runs in the owner's live check (Try it live), with the internet on.
 """
 
 import json
@@ -18,6 +19,7 @@ _storage_enabled = False
 _storage_changed = False
 _storage = None
 _secrets = {}
+_online = False
 
 
 def tool(function):
@@ -45,6 +47,13 @@ def secret(name):
     """The owner's saved secret `name`, which plugin.toml declares under secrets, or None: not declared, not saved, or
     its allowance removed. A trial gets a fixed fake value. Never return it or store it: Dom removes it from both."""
     return _secrets.get(name)
+
+
+def online():
+    """True only while the self-test runs in the owner's live check of a network plugin, with the internet on: a
+    self-test should then fetch from the real address and check the answer. Offline (its build, its trial) it is
+    False, and the self-test checks saved samples instead."""
+    return _online
 
 
 def load_storage():
@@ -76,7 +85,7 @@ def _call(request):
 
 
 def run():
-    global _storage_enabled, _storage_changed, _storage, _secrets
+    global _storage_enabled, _storage_changed, _storage, _secrets, _online
     stored = None
     try:
         request = json.loads(sys.stdin.readline())
@@ -84,6 +93,7 @@ def run():
         _storage = request.get("storage")
         _storage_changed = False
         _secrets = request.pop("secrets", None) or {}
+        _online = request.pop("online", None) is True and request.get("trial") is True
         if request.get("trial"):
             if _self_test is None:
                 result = {"output": _call(request), "self_test": False}

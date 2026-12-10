@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from aiogram.exceptions import TelegramAPIError
 
-from dom import turn_log
+from dom import plugin_pitches, turn_log
 from dom.goals import checkin_opener_note
 from dom.models import Scope, StoredMessage
 from dom.noticings import card_markup, format_card
@@ -64,10 +64,27 @@ class Openers:
         """Whether the day's messages Dom starts outside the owner's DM, follow-ups included, are spent."""
         return await self._sent_today(self._day(now), STARTED) >= self.app.config.between_chats.daily_budget
 
+    def _pitch_only(self) -> bool:
+        """Openers are off in the owner's DM, but a plugin pitch still goes there as its card: `[plugins] pitches` is
+        its own switch, and his DM is where it is offered (plugin_pitches). Nothing else goes out then."""
+        return not self.app.config.openers.enabled and plugin_pitches.enabled(self.app)
+
+    def _daily_cap(self, scope: Scope) -> int:
+        """Messages a day this chat may get first. A lone pitch card is one a day at most (`Noticings.opener_due`)."""
+        return 1 if scope == "owner_dm" and self._pitch_only() else self.app.config.openers.max_per_day
+
+    def _still_on(self, chat_id: int, scope: Scope, card: dict | None = None) -> bool:
+        """Whether the switch that let this opener start is still on, read right before each thing it sends (a switch
+        turned off while Dom came online, between bubbles or while media was made stops the rest): openers in this
+        chat, or for a plugin pitch `card` in the owner's DM, pitches."""
+        if scope == "owner_dm" and not self.app.config.openers.enabled:
+            return card is not None and card["kind"] == plugin_pitches.KIND and self._enabled(chat_id, scope)
+        return self._enabled(chat_id, scope)
+
     def _enabled(self, chat_id: int, scope: Scope) -> bool:
         config = self.app.config.openers
         if scope == "owner_dm":
-            return config.enabled and chat_id == self.app.owner_id
+            return (config.enabled or self._pitch_only()) and chat_id == self.app.owner_id
         if self.app.owner_id is None or chat_id == self.app.owner_id:
             return False
         return config.groups if scope == "group" else config.friends
@@ -76,11 +93,12 @@ class Openers:
         app = self.app
         owner = app.owner_id
         settings = app.config.openers
-        if self._running or not (settings.enabled or settings.groups or settings.friends) or owner is None or owner <= 0:
+        owner_dm = settings.enabled or self._pitch_only()
+        if self._running or not (owner_dm or settings.groups or settings.friends) or owner is None or owner <= 0:
             return
         self._running = True
         try:
-            if settings.enabled:
+            if owner_dm:
                 await self._check_chat(owner, "owner_dm", now)
             settings = app.config.openers
             if not (settings.groups or settings.friends) or settings.max_per_day == 0:
@@ -154,13 +172,16 @@ class Openers:
         app = self.app
         dispatch, store = app.dispatch, app.store
         owner_dm = scope == "owner_dm"
+        pitch_only = owner_dm and self._pitch_only()
         suffix = "" if owner_dm else f":{chat_id}"
         attempt_key, message_key, count_key = (key + suffix for key in (LAST_ATTEMPT, LAST_MESSAGE, SENT_COUNT))
         quiet = GROUP_QUIET_PERIOD if scope == "group" else QUIET_PERIOD
         async with app.locks[chat_id]:
             habits = read_habits(app.home)
             present, until = await self._presence(chat_id, scope, habits)
-            if not present or await self._sent_today(self._day(now), count_key) >= app.config.openers.max_per_day:
+            if not present or await self._sent_today(self._day(now), count_key) >= self._daily_cap(scope):
+                return
+            if pitch_only and await app.noticings.opener_due(now, pitch_only=True) is None:
                 return
             if not owner_dm and await self._budget_spent(now):
                 return
@@ -185,8 +206,9 @@ class Openers:
             if until is None:
                 minutes = dispatch.presence.session_minutes(habits)
                 until = dispatch.now() + timedelta(minutes=minutes)
-            noticing = await app.noticings.opener_due(now) if owner_dm else None
-            goal_checkin = await app.goals.due_checkin(now) if (owner_dm and noticing is None) else None
+            noticing = await app.noticings.opener_due(now, pitch_only=pitch_only) if owner_dm else None
+            checkin = owner_dm and noticing is None and not pitch_only
+            goal_checkin = await app.goals.due_checkin(now) if checkin else None
 
         if owner_dm and noticing is not None:
             async with dispatch._dispatch_slot(chat_id, wait_media=False):
@@ -195,13 +217,16 @@ class Openers:
                     return
                 day = self._day(dispatch.now())
                 sent = await self._sent_today(day, count_key)
-                if not self._enabled(chat_id, scope) or sent >= app.config.openers.max_per_day:
+                if not self._enabled(chat_id, scope) or sent >= self._daily_cap(scope):
                     return
-                live_noticing = await app.noticings.opener_due(dispatch.now())
+                # Read again now: openers turned off since means only a pitch card may still go out.
+                live_noticing = await app.noticings.opener_due(dispatch.now(), pitch_only=self._pitch_only())
                 if live_noticing is None or live_noticing["id"] != noticing["id"]:
                     return
                 if minutes is not None:
                     await dispatch.presence.go_online(chat_id, habits, minutes)
+                if not self._still_on(chat_id, scope, live_noticing):
+                    return
                 commit()
                 card_text = format_card(live_noticing)
                 delivered = await executor.send_text(
@@ -224,6 +249,8 @@ class Openers:
                     })
                     await app.noticings.mark_opener_sent(live_noticing["id"], delivered_now, delivered.message_id)
                     turn_log.outcome("Sent a noticing")
+            return
+        if pitch_only:  # openers are off: the pitch card was all that could go out
             return
 
         async def allowed() -> bool:
@@ -269,6 +296,8 @@ class Openers:
             sent = await self._sent_today(day, count_key)
             if not self._enabled(chat_id, scope) or sent >= app.config.openers.max_per_day:
                 return
+            if owner_dm and not app.config.openers.enabled:  # turned off since: a composed opener needs them on
+                return
             if not owner_dm and await self._budget_spent(dispatch.now()):
                 return
             if minutes is not None:
@@ -276,7 +305,12 @@ class Openers:
             first = True
             expected_id = latest[0] if latest else None
 
+            async def still_on() -> None:
+                if not self._still_on(chat_id, scope):
+                    raise ModelCallSkipped
+
             async def authorize_message() -> None:
+                await still_on()
                 # Membership was checked before composing; check it once more before the first message only, so a
                 # slow Telegram can't hold this chat's dispatch slot for every bubble.
                 if scope == "group" and first and not await self._group_can_send(chat_id):
@@ -322,7 +356,7 @@ class Openers:
                 return True
 
             async def owner_media_wanted() -> bool:
-                return app.config.studio.proactive
+                return app.config.studio.proactive and self._still_on(chat_id, scope)
 
             queue_studio = None
             queued = False
@@ -339,7 +373,7 @@ class Openers:
             sent_ids = await executor.perform(
                 app.bot, store, chat_id, None, actions, sleep=app.sleep, now=dispatch.now, on_sent=on_sent,
                 stickers=app.stickers.sendable(), gifs=app.gifs, before_send=commit,
-                authorize_message=None if owner_dm else authorize_message, queue_studio=queue_studio,
+                authorize_message=still_on if owner_dm else authorize_message, queue_studio=queue_studio,
             )
             if sent_ids and not (owner_dm and goal_checkin is not None):
                 turn_log.outcome("Texted first")

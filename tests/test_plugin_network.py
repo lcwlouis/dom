@@ -384,6 +384,23 @@ def test_only_a_network_plugins_live_trial_goes_online(monkeypatch, tmp_path):
     assert asked == [False, True, False]
 
 
+def test_only_the_live_trial_tells_the_self_test_it_is_online(monkeypatch, tmp_path):
+    from dom.plugins import runner as plugin_runner
+    from dom.plugins.manifest import validate_plugin
+
+    sandbox = plugin_runner.PluginRunner(home=tmp_path)
+    sandbox.online = sandbox
+    sent = []
+    monkeypatch.setattr(sandbox, "self_test", lambda: True)
+    monkeypatch.setattr(sandbox, "_invoke", lambda plugin, request, network, **_: sent.append(request) or {"output": "x", "self_test": True})
+    online = validate_plugin("convert", {"plugin.toml": ONLINE.encode(), "main.py": b"pass\n"})
+    offline = validate_plugin("convert", {"plugin.toml": MANIFEST.encode(), "main.py": b"pass\n"})
+    sandbox.trial(online, {"tool": "x", "args": {}})
+    sandbox.trial(online, {"tool": "x", "args": {}}, network=True)
+    sandbox.trial(offline, {"tool": "x", "args": {}}, network=True)
+    assert [request.get("online") for request in sent] == [None, True, None]
+
+
 async def test_the_live_check_runs_the_self_test_only(make_app, monkeypatch):
     app = make_app()
     row, live = await staged(app, monkeypatch, {"output": "the first tool ran", "self_test": False})

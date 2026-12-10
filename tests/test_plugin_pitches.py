@@ -497,6 +497,7 @@ async def test_private_notes_in_the_why_stop_the_build(make_app):
 async def test_a_pitch_left_a_week_expires_and_frees_the_next(make_app):
     app = make_app()
     row = await pitched(app)
+    await app.noticings.mark_opener_sent(row["id"], app.dispatch.now() - timedelta(days=8), 900)  # sent, then left
     await app.store._run(app.store._conn.execute, "UPDATE noticings SET created_at = ? WHERE id = ?",
                          ((app.dispatch.now() - timedelta(days=8)).isoformat(), row["id"]))
     await app.store.kv_set_many({"job:reflection:noticings:last": "", "noticings:last_end": ""})
@@ -523,3 +524,168 @@ def test_the_fallback_only_hears_the_pitches_themselves(text):
     from dom.actions import requested_actions
 
     assert "plugin_pitches" not in [action.kind for action in requested_actions(text)]
+
+
+async def test_a_pitch_reaches_the_owner_dm_with_openers_off(make_app):
+    """`[plugins] pitches` is the pitch's own switch: with the default `[openers] enabled = false` its card still goes
+    to the owner's DM, and nothing else does (no ordinary noticing, no composed opener)."""
+    from dom.config import OpenersConfig
+    from test_openers import Draw
+
+    app = make_app()
+    row = await pitched(app)
+    await app.store.create_noticings(row["day"], [{
+        "kind": "idea", "title": "Other", "body": "Something else", "action_kind": "chat", "action_payload_json": "{}",
+        "source_kind": "memory", "source_chat_id": None, "source_msg_id": None, "source_label": "Memory",
+    }], app.dispatch.now().isoformat())  # newer than the pitch: an opener would send it first
+    app.config = app.config.model_copy(update={"openers": OpenersConfig(enabled=False)})
+    app.dispatch.openers.rng = Draw(0)
+    await app.store.mark_chat_read(OWNER, 301)  # Dom has read the owner's last message, two hours ago
+    await app.dispatch.openers.maybe(app.dispatch.now())
+    [send] = app.bot.of("send", OWNER)
+    assert send[2] == plugin_pitches.card_text(row)
+    assert [button.text for button in send[3]["reply_markup"].inline_keyboard[0]] == ["Build it", "Not now", "Not that"]
+    assert (await app.store.get_noticing(row["id"]))["sent_as_opener_at"] is not None
+    app.dispatch.now.advance(days=1, hours=4)  # the next day: no pitch is due, so nothing at all goes out
+    await app.dispatch.openers.maybe(app.dispatch.now())
+    assert len(app.bot.of("send", OWNER)) == 1
+
+
+@pytest.mark.parametrize("pending", ["noticing", "nothing"])
+async def test_openers_turned_off_mid_turn_send_nothing_but_a_pitch(make_app, monkeypatch, pending):
+    """Openers switched off while an opener is under way: with pitches on, the owner's DM is still checked, but only a
+    pitch card may go out, so the ordinary noticing (or the composed opener) it had picked is not sent."""
+    from tghelpers import FINAL
+    from dom.config import OpenersConfig
+    from test_openers import Draw
+
+    app = make_app(contents=(FINAL,))
+    await two_days(app)
+    monkeypatch.setattr(plugin_pitches, "enabled", lambda app: True)  # pitches on, no desktop needed to compose
+    if pending == "noticing":
+        await app.store.create_noticings(app.dispatch.now().date().isoformat(), [{
+            "kind": "idea", "title": "Other", "body": "Something else", "action_kind": "chat",
+            "action_payload_json": "{}", "source_kind": "memory", "source_chat_id": None, "source_msg_id": None,
+            "source_label": "Memory",
+        }], app.dispatch.now().isoformat())
+    app.config = app.config.model_copy(update={"openers": OpenersConfig(enabled=True)})
+    app.dispatch.openers.rng = Draw(0)
+    await app.store.mark_chat_read(OWNER, 301)
+    picked = app.goals.due_checkin if pending == "nothing" else app.noticings.opener_due
+
+    async def then_off(*args, **kwargs):
+        found = await picked(*args, **kwargs)
+        app.config = app.config.model_copy(update={"openers": OpenersConfig(enabled=False)})
+        return found
+
+    if pending == "nothing":
+        app.goals.due_checkin = then_off
+    else:
+        app.noticings.opener_due = then_off
+    await app.dispatch.openers.maybe(app.dispatch.now())
+    assert app.bot.of("send", OWNER) == []
+    if pending == "nothing":
+        assert len(app.script.requests) == 1  # it did compose an opener, and then sent nothing
+
+
+async def test_an_unsent_pitch_expires_as_never_sent_not_as_not_now(make_app):
+    app = make_app()
+    row = await pitched(app)
+    await app.store._run(app.store._conn.execute, "UPDATE noticings SET created_at = ? WHERE id = ?",
+                         ((app.dispatch.now() - timedelta(days=8)).isoformat(), row["id"]))
+    await plugin_pitches.ready(app, app.dispatch.now(), app.dispatch.now())
+    after = await app.store.get_noticing(row["id"])
+    assert (after["status"], after["outcome"]) == ("shadow", "Never sent")
+    gap_ = plugin_pitches.Gap("g", "bus_times", "b", "p", True, (), ())
+    assert await plugin_pitches._refusal(app, gap_, app.dispatch.now()) is None  # a like pitch may come again
+
+
+async def test_an_internet_pitch_carries_its_sample_pages_into_the_build(make_app):
+    """Build it on a pitch that needs the internet hands the build up to three public sample pages, as draft_plugin
+    does, so its offline tests have the API's real format; the card shows them first."""
+    from dom.noticings import format_card
+    from dom.telegram.handlers import handle_callback
+
+    app = make_app()
+    await two_days(app)
+    urls = ["https://bus.example.org/arrivals?stop=1", "http://insecure.example.org/x", "https://192.0.2.7/a",
+            "https://bus.example.org/stops", "https://bus.example.org/routes", "https://bus.example.org/more"]
+    await run_night(app, {"plugin_gap": {**gap([201, 301]), "sample_urls": urls}}, PitchJev())
+    [row] = await rows(app)
+    kept = ["https://bus.example.org/arrivals?stop=1", "https://bus.example.org/stops", "https://bus.example.org/routes"]
+    assert plugin_pitches.payload(row)["sample_urls"] == kept  # public https:// only, at most three
+    assert f"Sample pages I'd save for its offline tests: {', '.join(kept)}" in format_card(row)
+    await handle_callback(app, callback(f"notice:do:{row['public_id']}"))
+    [(_, _, build)] = app.desktop_worker.calls
+    assert build["samples"] == kept
+
+
+async def test_an_offline_pitch_carries_no_sample_pages(make_app):
+    app = make_app()
+    await two_days(app)
+    await run_night(app, {"plugin_gap": {**gap([201, 301], network=False), "sample_urls": ["https://a.example.org/"]}},
+                    PitchJev())
+    [row] = await rows(app)
+    assert "sample_urls" not in plugin_pitches.payload(row) and "Sample pages" not in plugin_pitches.card_text(row)
+
+
+async def test_sample_pages_with_private_or_group_text_never_reach_the_pitch_or_the_build(make_app, monkeypatch):
+    """A sample URL is checked when the pitch is made, as written and percent-decoded: no instance credential, no
+    private-note line, no group line or group-only handle. It is left off the card, so Build it never fetches it."""
+    from dom.telegram.handlers import handle_callback
+
+    app = make_app()
+    monkeypatch.setenv("KLIPY_API_KEY", "fake-secret-value-123")
+    (app.home.root / "private").mkdir(exist_ok=True)
+    (app.home.root / "private" / "NOTES.md").write_text("- Saving up for the Kyoto trip\n")
+    await app.store.set_chat_auth_status(GROUP, "approved", title="Crew")
+    await two_days(app)
+    await add_msg(app, GROUP, "the reunion is at the old pier on Friday", 401, delta=timedelta(hours=1))
+    await add_msg(app, GROUP, "ask @sam_example for tickets", 402, sender=FRIEND, delta=timedelta(hours=1))
+    clean = "https://bus.example.org/arrivals?stop=1"
+    urls = [
+        "https://bus.example.org/a?key=fake-secret-value-123",  # an instance credential
+        "https://bus.example.org/b?q=saving%20up%20for%20the%20kyoto%20trip",  # a private-note line, encoded
+        "https://bus.example.org/c?q=the%2520reunion%2520is%2520at%2520the%2520old%2520pier%2520on%2520friday",  # a group line, twice
+        "https://bus.example.org/d?who=%40sam_example",  # a group-only handle, encoded
+        clean,
+    ]
+    await run_night(app, {"plugin_gap": {**gap([201, 301]), "sample_urls": urls}}, PitchJev())
+    [row] = await rows(app)
+    assert plugin_pitches.payload(row)["sample_urls"] == [clean]
+    assert "kyoto" not in plugin_pitches.card_text(row).casefold() and "pier" not in plugin_pitches.card_text(row)
+    await handle_callback(app, callback(f"notice:do:{row['public_id']}"))
+    [(_, _, build)] = app.desktop_worker.calls
+    assert build["samples"] == [clean]
+
+
+async def test_build_it_checks_the_pitchs_sample_pages_again(make_app):
+    """A note written after the pitch was made still stops Build it from fetching a page that spells it."""
+    app = make_app()
+    await two_days(app)
+    url = "https://bus.example.org/b?q=saving+up+for+the+kyoto+trip"
+    await run_night(app, {"plugin_gap": {**gap([201, 301]), "sample_urls": [url]}}, PitchJev())
+    [row] = await rows(app)
+    assert plugin_pitches.payload(row)["sample_urls"] == [url]
+    (app.home.root / "private").mkdir(exist_ok=True)
+    (app.home.root / "private" / "NOTES.md").write_text("- Saving up for the Kyoto trip\n")
+    ok, message, after = await app.noticings.decide(row["id"], accept=True)
+    assert not ok and "private notes" in message and after["status"] == "pending"
+    assert app.desktop_worker.calls == []
+
+
+async def test_sample_pages_are_dropped_when_the_notes_cannot_be_read(make_app, monkeypatch):
+    """The private-text check fails closed: notes that can't be read leave every sample URL off the pitch."""
+    from dom import guard
+
+    app = make_app()
+    await two_days(app)
+
+    def unreadable(home):
+        raise OSError("notes unreadable")
+
+    monkeypatch.setattr(guard, "_private_lines", unreadable)
+    await run_night(app, {"plugin_gap": {**gap([201, 301]), "sample_urls": ["https://bus.example.org/stops"]}},
+                    PitchJev())
+    [row] = await rows(app)
+    assert "sample_urls" not in plugin_pitches.payload(row) and "Sample pages" not in plugin_pitches.card_text(row)

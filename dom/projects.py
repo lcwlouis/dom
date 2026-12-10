@@ -33,6 +33,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import stat
 import tarfile
 import time
@@ -221,15 +222,52 @@ def save_sample(home: Path, kind: str, name: str, path: str, text: str) -> None:
     Tree(ensure_projects(home), writable=True).write_text(f"{rel(kind, name)}/{path}", text)
 
 
+def _installed(home: Path, plugin: str) -> dict[str, bytes] | None:
+    """The files of plugins/<plugin>/ as the plugin rules read them; None when there is no such folder. ValueError or
+    OSError when it is there but cannot be read as a plugin, or plugins/ is a link (Dom's plugins never are)."""
+    parent = Path(home) / "plugins"
+    if parent.is_symlink():
+        raise ValueError("plugins/ is a link")
+    installed = parent / plugin
+    if not installed.exists():
+        return None
+    return read_plugin(installed).files
+
+
+def _seed_plugin(home: Path, kind: str, name: str, plugin: str) -> None:
+    """A new project for a plugin that is already installed (made before plugin projects, or put there by hand) starts
+    from its files, so a change builds on that code instead of writing the plugin anew from a one-line brief."""
+    try:
+        files = _installed(home, plugin)
+    except (OSError, ValueError, RecursionError):
+        return  # the start card said so (plugin_drift): the build writes the plugin anew
+    if files:
+        target = Tree(ensure_projects(home), writable=True)
+        try:
+            for path, data in files.items():  # every file the plugin rules accept is UTF-8 text
+                target.write_text(f"{rel(kind, name)}/plugin/{path}", data.decode("utf-8"))
+        except WorkspaceError as error:
+            raise ProjectError(f"plugins/{plugin}/ could not be copied into its new project: {error}") from None
+
+
 def plugin_drift(home: Path, spec: dict) -> str | None:
-    """For a build on an existing plugin project: a line saying so when plugins/<plugin>/ is not what the project's
-    plugin/ holds (a hand edit there, or a version the owner rejected), because the build starts from the project."""
-    if spec.get("create") or spec.get("checks") != PLUGIN_CHECKS:
+    """For a plugin build, a line for its start card when it does not start from the installed plugin: plugins/<plugin>/
+    is not what the project's plugin/ holds (a hand edit there, or a version the owner rejected), because the build
+    starts from the project. For a new project of an installed plugin, where it starts (see `_seed_plugin`)."""
+    if spec.get("checks") != PLUGIN_CHECKS:
         return None
     try:
         manifest = read_manifest(home, spec["kind"], spec["name"])
     except ProjectError:
         return None
+    if manifest is None and (plugin := (spec.get("create") or {}).get("plugin")):
+        try:
+            found = _installed(home, plugin) is not None
+        except (OSError, ValueError, RecursionError):
+            return (f"plugins/{plugin}/ could not be read, so this build starts from an empty project and writes the "
+                    "plugin anew.")
+        return (f"plugins/{plugin}/ had no project yet: this build starts from a copy of its installed files."
+                if found else None)
     if manifest is None or not manifest.plugin:
         return None
     installed = Path(home) / "plugins" / manifest.plugin
@@ -843,6 +881,12 @@ def prepare(home: Path, spec: dict, approved: Manifest | None = None) -> dict:
         raise ProjectError(f"there is no project {name} yet: to make it, give why (and test_command, or run_command and port)")
     if write == "create":
         _create(ensure_projects(home) / kind, name, render_manifest(manifest).encode())
+        if manifest.plugin:
+            try:
+                _seed_plugin(home, kind, name, manifest.plugin)
+            except ProjectError:  # no half-copied plugin left behind: asking again makes and seeds it anew
+                shutil.rmtree(ensure_projects(home) / kind / name, ignore_errors=True)
+                raise
     elif write == "rewrite":
         _rewrite(ensure_projects(home) / kind, name, render_manifest(manifest).encode())
     created = write == "create"

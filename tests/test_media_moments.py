@@ -431,6 +431,20 @@ async def test_an_opener_sends_no_media_or_nudge_when_proactive_is_off(
     assert await app.store.kv_get(f"{NUDGE_KEY}{OWNER}") is None
 
 
+async def test_openers_turned_off_while_the_media_is_made_drop_it(make_app, studio_server):  # noqa: F811
+    """Media is made after the opener's text went out: openers turned off meanwhile, it is never sent."""
+    from dom.config import OpenersConfig
+
+    app = make_app(contents=('{"bubbles":["morning"],"voice":"Morning, just got coffee"}',))
+    await connect(app, studio_server)
+    often(app, "often", proactive=True)
+    openers, now = always_try(app)
+    await openers.maybe(now())
+    app.config = app.config.model_copy(update={"openers": OpenersConfig(enabled=False)})
+    await drain_dispatch(app.dispatch)
+    assert [c[0] for c in app.bot.calls if c[0] != "action"] == ["send"]
+
+
 async def test_a_media_only_opener_sends_nothing_when_proactive_is_off(make_app, studio_server):  # noqa: F811
     app = make_app(contents=('{"voice":"Morning, just got coffee"}',))
     await connect(app, studio_server)

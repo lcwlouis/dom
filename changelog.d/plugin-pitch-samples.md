@@ -1,0 +1,1 @@
+- **Offered internet plugins are built with sample pages.** When Dom offers to build a plugin that needs the internet, the offer now lists up to three public sample pages, and Build it saves them for the build's offline tests, so the plugin no longer has to guess what the site returns.

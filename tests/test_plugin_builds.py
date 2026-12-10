@@ -93,6 +93,63 @@ def test_a_plugin_project_is_built_only_with_the_plugin_checks(tmp_path):
     assert "Plugin: dice" in projects.spec_detail(projects.build_spec({"plugin": "dice", "why": "x"}))
 
 
+def test_a_new_project_for_an_installed_plugin_starts_from_its_files(tmp_path):
+    """A plugin made before plugin projects (or copied in by hand) is changed from its installed code, never rewritten
+    from the brief in an empty folder, and the start card says where the build starts."""
+    installed = tmp_path / "plugins" / "dice"
+    installed.mkdir(parents=True)
+    (installed / "plugin.toml").write_text(MANIFEST)
+    (installed / "main.py").write_text(MAIN)
+    spec = projects.build_spec({"plugin": "dice", "why": "Roll dice"})
+    assert projects.plugin_drift(tmp_path, spec) == (
+        "plugins/dice/ had no project yet: this build starts from a copy of its installed files.")
+    projects.prepare(tmp_path, spec)
+    project = projects.projects_dir(tmp_path) / "owner" / "plugin-dice" / "plugin"
+    assert projects.read_plugin(project, "dice").hash == projects.read_plugin(installed).hash
+    assert projects.plugin_drift(tmp_path, projects.build_spec({"plugin": "dice"})) is None  # the two now match
+
+
+def test_an_unreadable_installed_plugin_is_said_to_be_rewritten(tmp_path):
+    installed = tmp_path / "plugins" / "dice"
+    installed.mkdir(parents=True)
+    (installed / "main.py").write_text(MAIN)  # no plugin.toml
+    spec = projects.build_spec({"plugin": "dice", "why": "Roll dice"})
+    assert projects.plugin_drift(tmp_path, spec) == (
+        "plugins/dice/ could not be read, so this build starts from an empty project and writes the plugin anew.")
+    projects.prepare(tmp_path, spec)
+    assert not (projects.projects_dir(tmp_path) / "owner" / "plugin-dice" / "plugin").exists()
+
+
+def test_a_linked_plugins_folder_is_never_copied(tmp_path):
+    elsewhere = tmp_path / "elsewhere" / "dice"
+    elsewhere.mkdir(parents=True)
+    (elsewhere / "plugin.toml").write_text(MANIFEST)
+    (elsewhere / "main.py").write_text(MAIN)
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home" / "plugins").symlink_to(tmp_path / "elsewhere")
+    spec = projects.build_spec({"plugin": "dice", "why": "Roll dice"})
+    assert projects.plugin_drift(tmp_path / "home", spec).startswith("plugins/dice/ could not be read")
+    projects.prepare(tmp_path / "home", spec)
+    assert not (projects.projects_dir(tmp_path / "home") / "owner" / "plugin-dice" / "plugin").exists()
+
+
+def test_a_plugin_that_cannot_be_copied_leaves_no_half_made_project(tmp_path):
+    installed = tmp_path / "plugins" / "dice"
+    installed.mkdir(parents=True)
+    (installed / "plugin.toml").write_text(MANIFEST)
+    (installed / "main.py").write_text(MAIN)
+    (installed / ".hidden.py").write_text("x = 1\n")  # the plugin rules take it; the projects folder refuses the name
+    spec = projects.build_spec({"plugin": "dice", "why": "Roll dice"})
+    with pytest.raises(projects.ProjectError, match="could not be copied"):
+        projects.prepare(tmp_path, spec)
+    assert not (projects.projects_dir(tmp_path) / "owner" / "plugin-dice").exists()
+    projects.precheck(tmp_path, spec)  # asking again starts clean: a new project, seeded again
+
+
+def test_a_brand_new_plugin_has_no_start_note(tmp_path):
+    assert projects.plugin_drift(tmp_path, projects.build_spec({"plugin": "dice", "why": "Roll dice"})) is None
+
+
 def test_the_engine_is_told_the_layout_the_format_and_about_domtest():
     manifest = projects.manifest_from({"name": "plugin-dice", "why": "x", "plugin": "dice"})
     note = building.Build("owner", "plugin-dice", "build_plugin", manifest, "d1").note()
@@ -384,3 +441,42 @@ def test_the_check_container_puts_doms_lib_beside_the_project_read_only(tmp_path
         check_helper.write_lib({"../escape.py": ""}, str(tmp_path / "other"))
     for path in [folder, *folder.rglob("*")]:
         path.chmod(0o755)  # so tmp_path can be cleaned
+
+
+def test_a_self_test_sees_whether_it_runs_online(tmp_path):
+    """`_dom.online()` is true only in the owner's live check, so a network plugin's self-test can make a real fetch
+    there and check a saved sample offline; domtest's online=True tries that branch against saved pages."""
+    project = tmp_path / "plugin-dice"
+    (project / "plugin").mkdir(parents=True)
+    (project / "plugin" / "plugin.toml").write_text(MANIFEST)
+    (project / "plugin" / "main.py").write_text("""import urllib.request
+from _dom import online, run, self_test, tool
+
+
+@tool
+def roll(sides=6):
+    return "online" if online() else "4"
+
+
+\x40self_test
+def check():
+    if online():
+        return urllib.request.urlopen("https://api.example.org/now").read().decode()
+    return "offline"
+
+
+run()
+""")
+    done = run_tests(project, """import unittest
+
+import domtest
+
+
+class Plugin(unittest.TestCase):
+    def test_both_ways(self):
+        self.assertEqual(domtest.call("self_test"), "offline")
+        self.assertEqual(domtest.call("self_test", online=True, web={"https://api.example.org/now": "12:00"}), "12:00")
+        self.assertEqual(domtest.call("tool", "roll", online=True), "4")  # only a self-test runs online
+""")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "only the self_test runs" in building.PLUGIN_NOTE and "online=True" in building.PLUGIN_NOTE

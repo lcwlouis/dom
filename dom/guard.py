@@ -472,20 +472,25 @@ def check_local_private_text(config: Config, home: Home, texts: list[str]) -> No
 URL_DECODINGS = 3  # %2520 is a space encoded twice
 
 
+def url_readings(url: str) -> list[str]:
+    """A URL as written and percent-decoded (%20 and + as spaces), up to URL_DECODINGS times: each way a check must
+    read it, since a fetch sends it as it is."""
+    readings = []
+    for _ in range(URL_DECODINGS + 1):
+        readings.append(url)
+        decoded = unquote_plus(url)
+        if decoded == url:
+            break
+        url = decoded
+    return readings
+
+
 def check_url_private_text(config: Config, home: Home, urls: list[str]) -> None:
     """Keep credentials and private notes out of URLs Dom fetches (a build's sample pages): a URL leaves this computer
     as it is, so it is read as written and decoded (%20 and + as spaces, up to URL_DECODINGS times), and every note line
     of two words or more counts, short ones too ("Watches costs."), matched as whole words so punctuation and the
     separators of a query string do not hide one. A one-word line is left out: it would refuse ordinary words."""
-    texts = []
-    for url in urls:
-        text = url
-        for _ in range(URL_DECODINGS + 1):
-            texts.append(text)
-            decoded = unquote_plus(text)
-            if decoded == text:
-                break
-            text = decoded
+    texts = [reading for url in urls for reading in url_readings(url)]
     check_local_private_text(config, home, texts)
     spoken = [_spoken(text) for text in texts]
     for line in _private_lines(home):

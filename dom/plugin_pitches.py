@@ -12,7 +12,9 @@ A pitch is a noticing of kind `plugin`, made in the nightly noticings pass:
 - Pace: one pitch a week and one open at a time, none while the owner is away (no message from him for three days)
   and none while builds are off.
 
-The pitch goes out as the day's noticing card, with Build it, Not now and Not that. Build it is the owner's start
+The pitch goes out as the day's noticing card, with Build it, Not now and Not that, even with openers off
+(dom.openers: then it is the only card that does). A pitch never sent and left a week is settled as never sent, which
+is no refusal. Build it is the owner's start
 approval: Dom's code starts the plugin build (spec §3), and the plugin card afterwards is the second gate. Not now puts
 it off for 30 days; Not that declines it for 180 days and Jev is told so. The `[plugins] pitches` switch (Settings, or
 "stop pitching plugins" in words) is read here, so no pitch is made or sent while it is off.
@@ -23,13 +25,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape, quoteattr
 from zoneinfo import ZoneInfo
 
-from dom import projects
+from dom import guard, projects
 from dom.jev import JevUnavailable, probability
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
@@ -69,6 +71,8 @@ GAP_FORMAT = (
     "that a small Python plugin of your own (its own tools; public data only; no logins, accounts or private data) "
     'could do: {"gap": "one line: what he asks for that you could not do", "name": "snake_case_plugin_name", '
     '"brief": "what the plugin does, the tools it offers, and whether it needs the internet", "network": false, '
+    '"sample_urls": [for a network plugin, up to 3 public https:// pages or API calls it would read, with no key or '
+    'personal detail in them: its build has no internet and is tested against them], '
     '"pitch": "one short message in your voice offering to build it, e.g. \'You\'ve asked me for bus times twice this '
     'week and I couldn\'t. Want me to build a small plugin for it?\'", '
     '"msg_ids": [the msg_id of each owner_dm_messages or earlier_owner_dm message it rests on]}. '
@@ -110,6 +114,8 @@ def card_text(row: dict) -> str:
     since the tap is the start approval."""
     body = payload(row)
     what = f"I'd build the plugin {body.get('name', '?')}: {body.get('brief', '')}".strip()
+    if samples := body.get("sample_urls"):
+        what += f"\n\nSample pages I'd save for its offline tests: {', '.join(map(str, samples))}"
     return f"{(row.get('body') or row.get('title') or '').strip()}\n\n{what}"
 
 
@@ -173,6 +179,39 @@ class Gap:
     network: bool
     cited: tuple[dict, ...]
     days: tuple[str, ...]  # the local days the owner's own cited messages were written on
+    # A network plugin's public sample pages, for its offline build (draft_plugin's): up to `projects.SAMPLES` once
+    # `consider` has checked them for private text.
+    samples: tuple[str, ...] = ()
+
+
+SAMPLE_CANDIDATES = 10  # proposed sample URLs looked at, before the checks keep up to projects.SAMPLES
+
+
+def _samples(raw: object, safe) -> tuple[str, ...]:
+    """The proposed sample URLs that are public https:// addresses and pass `safe` however they are read (as written
+    and percent-decoded, as a fetch would send them); the others are left out."""
+    kept: list[str] = []
+    for url in raw[:SAMPLE_CANDIDATES] if isinstance(raw, list) else []:
+        try:
+            url = projects.check_sample_url(url)
+        except projects.ProjectError:
+            continue
+        if url not in kept and all(safe(reading) for reading in guard.url_readings(url)):
+            kept.append(url)
+    return tuple(kept)
+
+
+def _private_free(app: App, urls: tuple[str, ...]) -> tuple[str, ...]:
+    """Up to `projects.SAMPLES` of `urls` with no instance credential or private-note line in them, read as a fetch
+    sends them; a URL the notes can't be checked against is left out too. Blocks: call it through a thread."""
+    kept = []
+    for url in urls:
+        try:
+            guard.check_url_private_text(app.config, app.home, [url])
+        except Exception:  # private, or the notes could not be read: never kept
+            continue
+        kept.append(url)
+    return tuple(kept[:projects.SAMPLES])
 
 
 def check_gap(raw: object, evidence: Evidence, tz: ZoneInfo, safe=lambda text: True) -> Gap | None:
@@ -198,7 +237,9 @@ def check_gap(raw: object, evidence: Evidence, tz: ZoneInfo, safe=lambda text: T
     days = sorted({_local_day(row["created_at"], tz) for row in cited if row["role"] == "user"})
     if len(days) < MIN_DAYS:
         return None
-    return Gap(gap, name, brief, pitch, raw.get("network") is True, tuple(cited), tuple(days))
+    network = raw.get("network") is True
+    samples = _samples(raw.get("sample_urls"), safe) if network else ()
+    return Gap(gap, name, brief, pitch, network, tuple(cited), tuple(days), samples)
 
 
 async def _known_plugins(app: App) -> list[str]:
@@ -299,6 +340,8 @@ async def consider(app: App, raw: object, evidence: Evidence | None, day: str, n
     if gap is None:
         log.info("plugin gap refused: no owner-DM evidence on %s or more days, or group text in it; no pitch", MIN_DAYS)
         return None
+    if gap.samples:  # shown on the card and fetched by the build: never with private text in them
+        gap = replace(gap, samples=await asyncio.to_thread(_private_free, app, gap.samples))
     if reason := await _refusal(app, gap, now):
         log.info("plugin pitch for %s stopped by code: %s", gap.name, reason)
         return None
@@ -313,7 +356,7 @@ async def consider(app: App, raw: object, evidence: Evidence | None, day: str, n
     payload = {
         "name": gap.name, "brief": gap.brief, "gap": gap.gap, "network": gap.network, "days": list(gap.days),
         "msg_ids": [int(row["msg_id"]) for row in gap.cited], "refused": evidence.refused, "jev": round(confidence, 3),
-    }
+    } | ({"sample_urls": list(gap.samples)} if gap.samples else {})
     item = {
         "title": gap.gap, "body": body, "action_payload_json": json.dumps(payload, ensure_ascii=False),
         "source_chat_id": str(app.owner_id), "source_msg_id": int(latest["msg_id"]),
@@ -348,8 +391,6 @@ async def start_build(app: App, row: dict, claim) -> str:
     approval. `claim` takes the pitch (pending → accepted) and returns an error or None; it is called only once the
     desktop can start the build, so a busy desktop leaves the pitch waiting. Returns what to tell the owner. Raises
     ValueError with the reason it could not start."""
-    from dom.guard import check_local_private_text
-
     if not app.config.desktop.builds.enabled or app.desktop_worker is None:
         raise ValueError("builds are off here, so I can't make a plugin now")
     body = payload(row)
@@ -361,7 +402,10 @@ async def start_build(app: App, row: dict, claim) -> str:
     task: dict = {"brief": f"Make the plugin {name}. {brief}", "plugin": name}
     if existing is None:
         task["why"] = " ".join(str(body.get("gap") or brief).split())[:projects.WHY_LIMIT]
-    check_local_private_text(app.config, app.home, [name, brief, task.get("why", "")])
+    if samples := body.get("sample_urls"):  # checked again with the build spec: public https:// only
+        task["sample_urls"] = samples
+        await asyncio.to_thread(guard.check_url_private_text, app.config, app.home, projects.check_samples(samples))
+    await asyncio.to_thread(guard.check_local_private_text, app.config, app.home, [name, brief, task.get("why", "")])
     build = projects.build_spec(task)
     task_id = await app.desktop_worker.enqueue(app.owner_id, task["brief"], None, claim=claim, build=build)
     ref = await app.store.public_id("d", task_id)

@@ -10,6 +10,7 @@ fresh `python3 -I -S -B` running plugin/main.py, and one JSON line back.
     domtest.call("self_test")                        # the self-test's text or None
     domtest.call_storage("tool", "add", {"n": 1}, storage={"total": 2})  # (text, the storage it saved or None)
     domtest.call("tool", "now", web={"https://api.example.org/now": "fixtures/sample-1.txt"})  # a network plugin
+    domtest.call("self_test", online=True, web={...})  # the self-test as in the owner's live check: online() is True
 
 A network plugin is tested offline: `web` maps each URL it may open to a page saved in the project (Dom's header line
 dropped) or to text, and urllib.request.urlopen in the plugin's process serves only those, through unittest.mock;
@@ -179,10 +180,12 @@ def _exchange(request, folder, structured, storage, web=None):
     return result, (_storage(stored) if stored else _NO_STORAGE)
 
 
-def call(kind, name=None, args=None, *, scope="owner_dm", folder="plugin", web=None):
+def call(kind, name=None, args=None, *, scope="owner_dm", folder="plugin", web=None, online=False):
     """Call the plugin in `folder` (plugin/ of the project the tests run in) once; return its result. `web` serves
-    saved pages to urlopen, for a network plugin."""
-    result, _ = _exchange(_request(kind, name, args, scope), folder, kind in ("panel", "self_test"), False, web)
+    saved pages to urlopen, for a network plugin. `online` runs the self-test as the owner's live check does, where
+    `_dom.online()` is true (still offline here: give `web` the pages its real fetch opens)."""
+    request = _request(kind, name, args, scope) | ({"online": True} if online else {})
+    result, _ = _exchange(request, folder, kind in ("panel", "self_test"), False, web)
     if kind == "self_test":
         if not result.get("self_test"):
             raise PluginError("the plugin has no self_test")
