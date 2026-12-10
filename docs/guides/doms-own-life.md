@@ -34,10 +34,10 @@ back. See
 
 ## His places
 
-With layered memory, **Dom's life → Places** lists only Dom's own places: the ones his life sheet names, or that have
-his reference photo. Your own places (your home, your work) are your pages in **Memory**, and a photo can't be added
-to them, since a photo is what makes a place his. A place you add here is pinned on his life sheet under **Places**,
-so it stays his.
+With layered memory, **Dom's life → Places** lists only Dom's own places: the ones his life sheet names, that have
+his reference photo, or that you added there. Your own places (your home, your work) are your pages in **Memory**, and a
+photo can't be added to them, since a photo is what makes a place his. A place you add here is kept as his beside the
+sheet, not on it, so no chat is told it on every turn: like his other places, it comes up when his routine names it.
 
 ## Things he noticed
 

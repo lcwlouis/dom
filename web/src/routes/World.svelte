@@ -193,8 +193,8 @@
           Places
           <InfoGlyph label="About places">
             {#if embedded}
-              The places in Dom's own life: the ones his life sheet names, or that have his photo. Your own places are on
-              your pages in Memory.
+              The places in Dom's own life: the ones his life sheet names, that have his photo, or that you added here.
+              Your own places are on your pages in Memory.
             {:else}
               Real places Dom knows, from his notes.
             {/if}
@@ -265,7 +265,7 @@
           <Button type="submit" disabled={busy || !newName.trim() || !newNote.trim()}><Plus aria-hidden="true" /> Add place</Button>
         </form>
         <p class="text-sm text-muted-foreground">
-          A place you add is pinned{#if embedded}, named on his life sheet{/if}, and every chat that hears of it may know it.
+          A place you add is pinned{#if embedded} and kept as his{/if}, and every chat that hears of it may know it.
         </p>
       </Card.Content>
     </Card.Root>

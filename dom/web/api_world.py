@@ -1,8 +1,10 @@
 """JSON API for the World page: Dom's life sheet, his known places and their reference photos.
 
 With layered memory on, the page sits inside Dom's own life, so its places are only his own (`migrate.dom_places`:
-the places his sheet names, or with his photo): the owner's places are the owner's pages. A photo, which would make a
-place his, is refused on the owner's places, and a place added here is named on his sheet so it stays his.
+the places his sheet names, with his photo, or added here): the owner's places are the owner's pages. A photo, which
+would make a place his, is refused on the owner's places. A place added here is recorded as his in
+`migrate.ADDED_PLACES`, beside the sheet and never in a prompt, so it reaches a chat only as his other places do:
+when his routine names it.
 
 The sheet itself is `memory/WORLD.md`, opened and saved through the Memory API like any note (the owner's edits are
 pinned there). This module adds what that API doesn't have: the last change Dom made and why, the place notes with
@@ -16,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import json
 import logging
 from datetime import date
 from pathlib import Path
@@ -126,39 +129,33 @@ async def add_place(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, NewPlace, 4096)
     slug = slugify(update.name)
-    name, note = (" ".join(text.replace("{", "(").replace("}", ")").split()) for text in (update.name, update.note))
+    note = " ".join(update.note.replace("{", "(").replace("}", ")").split())
     if not slug or not note:
         raise HTTPException(422, "Give the place a name and one line about it.")
     rel = f"memory/places/{slug}.md"
     home = app.home.scoped(allow_private=False)
     if await asyncio.to_thread(home.read_memory_file, rel):
         raise HTTPException(409, "There is already a place with that name.")
-    if await service.ready(app):  # named on his sheet, or the next start files it as the owner's page
-        named = await asyncio.to_thread(_name_on_sheet, home, f"- {name}: {note} {{entities place:{slug}}}", _today(app))
-        if not named.ok:
-            raise HTTPException(422 if named.over_limit else 409, named.error)
     # Tagged `{any}` and linked to itself: the owner chose to write it down, so every chat that hears of the place may know it.
     text = f"- {note} {{any}} {{entities place:{slug}}}"
     result = await asyncio.to_thread(home.save_memory, rel, text, content_version(""), today=_today(app))
     if not result.ok:
         raise HTTPException(422 if result.over_limit else 409, result.error)
+    if await service.ready(app):  # his, or the next start files the note as the owner's page
+        try:
+            await asyncio.to_thread(_mark_his, home, slug)
+        except OSError:
+            log.exception("could not record an added place as Dom's")
+            raise HTTPException(500, "Saved the place, but couldn't keep it as Dom's. Check that Dom can write to his home.") from None
     await owner.record_event(app, f"Added the place {slug} in the dashboard")
     return await _world(app)
 
 
-def _name_on_sheet(home, line: str, today: date):
-    """Add `line` to the sheet's Places section (made at the end if it has none), as the owner's pinned line."""
-    current = home.read_memory_file(WORLD)
-    rows = current.rstrip("\n").split("\n") if current.strip() else []
-    start = next((i for i, row in enumerate(rows) if row.strip().lower() in ("## places", "# places")), None)
-    if start is None:
-        rows += ([""] if rows else []) + ["## Places", line]
-    else:
-        end = next((i for i in range(start + 1, len(rows)) if rows[i].lstrip().startswith("#")), len(rows))
-        while end > start + 1 and not rows[end - 1].strip():
-            end -= 1
-        rows.insert(end, line)
-    return home.save_memory(WORLD, "\n".join(rows) + "\n", content_version(current), today=today)
+def _mark_his(home, slug: str) -> None:
+    """Record a place added on Dom's life page as his (`migrate.ADDED_PLACES`), once."""
+    added = migrate.added_places(home.root)
+    if slug not in added:
+        home.write_file(migrate.ADDED_PLACES, json.dumps([*added, slug]))
 
 
 async def _existing(app, slug: str) -> str:

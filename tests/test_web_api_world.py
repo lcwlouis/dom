@@ -162,13 +162,28 @@ async def test_with_layered_memory_a_photo_cannot_make_the_owners_place_his(make
     assert not app.place_photos.has("owners-home")
 
 
-async def test_with_layered_memory_a_place_added_on_his_page_is_his(make_app, browser):
-    from dom.memory.migrate import dom_places
+async def test_with_layered_memory_a_place_added_on_his_page_is_his_and_told_to_no_chat(make_app, browser):
+    """Added on his life page, a place is his (`migrate.dom_places`), so no restart files it as the owner's page. It is
+    recorded beside the sheet, not on it: no chat's world block is told it, on any turn."""
+    from datetime import datetime, timezone
+
+    from dom.memory.migrate import ADDED_PLACES, dom_places
+    from dom.world import sheet_block
+    from tghelpers import GROUP, OWNER
 
     app = await layered(make_app)
+    put(app.home, WORLD, "## Routine\n- Monday morning: a run by the river\n- Tuesday evening: dinner at home\n")
+    sheet = app.home.read(WORLD)
     async with browser(app) as client:
         made = await client.post("/api/world/place", headers=JSON, json={"name": "Blue Door Gym", "note": "Small gym"})
         assert made.status_code == 200 and [p["slug"] for p in made.json()["places"]] == ["blue-door-gym"]
+        assert (await client.post("/api/world/place", headers=JSON, json={"name": "blue door gym", "note": "x"})).status_code == 409
     assert "blue-door-gym" in dom_places(app.home.root)
-    sheet = app.home.read(WORLD)
-    assert "- Blue Door Gym: Small gym {entities place:blue-door-gym} {core owner" in sheet
+    assert json.loads((app.home.root / ADDED_PLACES).read_text()) == ["blue-door-gym"]  # once
+    assert app.home.read(WORLD) == sheet  # the sheet every chat is told is unchanged
+    for day in range(7):  # every part of every day: never in a world block, the owner's DM's or a group's
+        for hour in (8, 12, 15, 19, 23):
+            now = datetime(2026, 12, 7 + day, hour, tzinfo=timezone.utc)
+            for scope, chat in (("owner_dm", OWNER), ("group", GROUP)):
+                block = sheet_block(app.home, scope, chat, [], now, now)
+                assert "Blue Door" not in block and "blue-door-gym" not in block and "Small gym" not in block
