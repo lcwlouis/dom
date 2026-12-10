@@ -95,6 +95,14 @@ async def test_long_private_facts_are_asked_about_in_parts_and_the_oldest_count(
     with pytest.raises(CheckIncomplete):  # a part with no answer: the check clears nothing, and callers hold
         await leak_score(OnePartSilent(0), private, "hello")
 
+    class AllSilent(Judge):
+        async def decide(self, state, questions):
+            raise JevUnavailable("down")
+
+    # Re-check of #387: no answer for any part is the same as no answer for a one-part check (each caller's policy).
+    assert await leak_score(AllSilent(0), private, "hello") is None
+    assert await leak_score(AllSilent(0), "- a short note", "hello") is None
+
 
 class FirstPartSilent(FakeJev):
     """Answers a clean score, except for the part of the private notes holding the vault code."""

@@ -1,7 +1,7 @@
 - **The leak check reads every private fact.** It used to send the decisions model only the newest 6,000 characters
   of what Dom knows privately (3,000 of each private note), so a message repeating an older private fact went out
   unchecked. Long private notes or facts are now checked in parts of whole facts, together, and the highest score
-  counts. A part with no answer holds the message, as does a single fact too long for one part, or more than 12 parts
+  counts. Some parts answered and others not holds the message, as does a single fact too long for one part, or more than 12 parts
   (about 600 facts): it is never checked against only some of them.
 - **Your corrections stick.** "correction: the stall is B-28, not B-27", "I meant Tuesday, not Monday" and the like in
   your DM now replace the dated plan they are about, as a note request does, and Dom's reply says he'll fix it

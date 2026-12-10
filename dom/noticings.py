@@ -145,11 +145,24 @@ _NUMBER_WORDS = {
 _TOKEN_RE = re.compile(r"[\w'’-]+")
 _THOUSANDS_RE = re.compile(r"(?<=\d),(?=\d{3}\b)")  # "1,000" is "1000"
 _CLAUSE_RE = re.compile(r"[;!?\u2014\u2013]|[,.](?=\s|$)|\s(?:and|but|while|so|or)\s", re.IGNORECASE)
-_SPOKEN_QUOTE_RE = re.compile(r'["“]([^"“”\n]{3,})["”]')
+# A quoted span: in double quotes, curly or straight, or in single quotes, curly or straight. An apostrophe is no quote
+# mark: inside a word (don't, Sam's) it is part of the span, and one with a word character before an opening mark or
+# after a closing one ('90s on its own, Sam's) never opens or closes a span.
+_INNER_APOSTROPHE = r"(?<=\w)['’](?=\w)"
+_SPOKEN_QUOTE_RE = re.compile(
+    r'["“]([^"“”\n]{3,})["”]'
+    rf"|(?<![\w'’])['‘](?=\S)((?:[^'‘’\n]|{_INNER_APOSTROPHE}){{3,}}?)(?<=\S)['’](?![\w'’])"
+)
 # Words beside a number that say nothing about what it counts ("only 4 of your …").
 _NUMBER_FILLER = frozenset(
     "a an the of my your his her our their its at on in by to for from with only just about around nearly almost "
     "over under than per is are was were be been and or out up all more less some half past quarter o'clock".split()
+)
+# A number beside a month or weekday is part of a date, which the date tokens check.
+_CALENDAR_WORDS = frozenset(
+    "jan feb mar apr may jun jul aug sep sept oct nov dec january february march april june july august september "
+    "october november december mon tue tues wed thu thur thurs fri sat sun monday tuesday wednesday thursday friday "
+    "saturday sunday".split()
 )
 # What the reflection prompt shows of each source (`_build_context`), so a card is checked against what it saw.
 SHOWN_SOUL_CHARS, SHOWN_OWNER_MSGS, SHOWN_OWNER_CHARS = 2000, 30, 500
@@ -170,23 +183,27 @@ def _word(token: str) -> str:
     return token[:-1] if len(token) > 3 and token.endswith("s") and not token.endswith("ss") else token
 
 
-def _counted(text: str) -> list[set[str]]:
-    """For each number `text` states as a bare count ("4", "seven"), the words beside it that say what it counts."""
+def _counted(text: str) -> list[tuple[int, set[str]]]:
+    """Each number `text` states as a bare count ("4", "seven", not part of a date), with the words right beside it
+    that say what it counts ("tried 4 ideas": 4, {"tried", "idea"})."""
     tokens = [_word(token) for token in _TOKEN_RE.findall(_THOUSANDS_RE.sub("", text))]
     out = []
     for at, token in enumerate(tokens):
-        if token.isdigit() or token in _NUMBER_WORDS:
-            out.append({
-                word for word in (tokens[at - 1] if at else "", tokens[at + 1] if at + 1 < len(tokens) else "")
-                if len(word) >= 3 and word not in _NUMBER_FILLER and not word.isdigit()
-            })
+        if not (token.isdigit() or token in _NUMBER_WORDS):
+            continue
+        beside = {tokens[at - 1] if at else "", tokens[at + 1] if at + 1 < len(tokens) else ""}
+        if beside & _CALENDAR_WORDS:
+            continue
+        out.append((int(token) if token.isdigit() else _NUMBER_WORDS[token], {
+            word for word in beside if len(word) >= 3 and word not in _NUMBER_FILLER and not word.isdigit()
+        }))
     return out
 
 
 class _Item:
     def __init__(self, text: str):
         self.normalized = _normalize(_THOUSANDS_RE.sub("", text))
-        self.words = {_word(token) for token in _TOKEN_RE.findall(_THOUSANDS_RE.sub("", text))}
+        self.counts = {(number, word) for number, beside in _counted(text) for word in beside}
         self.specifics = _specifics(text)
         for token in list(self.specifics):  # "29 Dec" also backs "the 29th", "09:00" backs "9"
             if token.startswith("@d"):
@@ -201,8 +218,9 @@ class _Item:
 class Sources:
     """What one night's reflection was shown, one item per message, note line, goal or task, for checking that a card
     states nothing specific it wasn't (R2-11: an Idea card said "only 4 of your first 7 came out usable", found in no
-    message or fact). Each clause's numbers, dates and times must all come from one item, with the word beside each
-    count ("4 ideas"), so two unrelated sources ("I tried 4 ideas", "I have 7 books") can't back "4 of your 7 ideas"."""
+    message or fact). Each clause's numbers, dates and times must all come from one item, and a count with a word right
+    beside it ("4 ideas") must have that word right beside the same number there: "I tried 4 ideas" and "I have 7
+    books" can't back "4 of your 7 ideas", nor "I tried 4 ideas and have 7 books" back "you have 4 books"."""
 
     def __init__(self, texts: Iterable[str]):
         self.items = [_Item(text) for text in texts if text and text.strip()]
@@ -212,13 +230,14 @@ class Sources:
         if not wanted:
             return True
         return any(
-            wanted <= item.specifics and all(not beside or beside & item.words for beside in counts)
+            wanted <= item.specifics
+            and all(not beside or any((number, word) in item.counts for word in beside) for number, beside in counts)
             for item in self.items
         )
 
     def back(self, text: str) -> bool:
         """Whether every number, date, time and quote in `text` is in the sources, each clause's from one item."""
-        quoted = [_normalize(match.group(1)) for match in _SPOKEN_QUOTE_RE.finditer(text)]
+        quoted = [_normalize(match.group(1) or match.group(2)) for match in _SPOKEN_QUOTE_RE.finditer(text)]
         if not all(any(span in item.normalized for item in self.items) for span in quoted if span):
             return False
         return all(self._clause(clause) for clause in _CLAUSE_RE.split(text) if clause and clause.strip())

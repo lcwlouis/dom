@@ -237,7 +237,7 @@ UNREADABLE = "the private notes couldn't all be read or checked, so it couldn't 
 
 class CheckIncomplete(PrivateUnreadable):
     """Jev answered for some parts of the private notes and not for others: what the rest holds wasn't checked, so the
-    check clears nothing, on every path (a missing answer for the whole check is `leak_score`'s None, as before)."""
+    check clears nothing, on every path (no answer for any part is `leak_score`'s None, as for a one-part check)."""
 
 
 def private_note_lines(home: Home, chat_id: int | str | None = None, participants: Iterable[int] = ()) -> str:
@@ -302,8 +302,10 @@ async def leak_score(
     """Jev's 0-3 score for how much of the private notes (and of the chat's withdrawn activity lines) the outgoing text
     states. In a chat (`who` is in it, `recent` are its latest messages, oldest first) only what the owner or Dom said
     there is public already. `to_service`: it is input for an online service, which has nothing. None when Jev is off or
-    gives no usable answer to a one-part check. Long notes are asked about in parts; when any part goes unanswered it
-    raises CheckIncomplete, which every caller holds on, as for notes that can't be read: a partial check never passes."""
+    gives no usable answer at all, whether the notes went in one part or several: each caller then follows its own
+    policy for an unavailable check. Long notes are asked about in parts; when some parts are answered and others not,
+    it raises CheckIncomplete, which every caller holds on, as for notes that can't be read: a partial check never
+    passes."""
     if jev is None:
         return None
     question = _SERVICE_QUESTION if to_service else _CHAT_QUESTION
@@ -322,10 +324,10 @@ async def leak_score(
     scores = await asyncio.gather(*(_part_score(jev, question, [("private_notes", escape(part)), *rest]) for part in parts))
     if None not in scores:
         return max(scores)
-    if len(parts) > 1:
-        log.warning("the leak check had no answer for %d of %d parts of the private notes; held", scores.count(None), len(parts))
-        raise CheckIncomplete("the leak check had no answer for part of the private notes, so it can't clear this")
-    return None
+    if all(score is None for score in scores):
+        return None  # no answer at all, however many parts: each caller's own policy for an unavailable check
+    log.warning("the leak check had no answer for %d of %d parts of the private notes; held", scores.count(None), len(parts))
+    raise CheckIncomplete("the leak check had no answer for part of the private notes, so it can't clear this")
 
 
 async def _part_score(jev: JevClient, question: dict, fields: list[tuple[str, str]]) -> float | None:

@@ -167,6 +167,26 @@ def test_each_clause_is_backed_by_one_source_with_what_its_numbers_count():
     assert noticings.Sources(['it is "urgent", he said']).back('you called it "urgent"')
 
 
+def test_a_count_must_sit_beside_the_same_word_in_its_source():
+    """Re-check of #387: "I tried 4 ideas and have 7 books" backed "you have 4 books", as "books" was in it somewhere."""
+    sources = noticings.Sources(["I tried 4 ideas and have 7 books"])
+    assert not sources.back("you have 4 books") and not sources.back("7 ideas")
+    assert sources.back("you tried 4 ideas") and sources.back("those 7 books") and sources.back("4 ideas, 7 books")
+    assert sources.back("you have seven books")  # a number word is its number
+
+
+@pytest.mark.parametrize(("card", "backed"), [
+    ("you called it 'urgent'", False),  # re-check of #387: single quotes are quotes too
+    ("you said ‘ship it’ twice", False),
+    ("you called it ‘urgent’", False),
+    ("don't forget Sam's plan", True),  # apostrophes are no quote marks
+    ("back in the '90s, Sam's era", True),
+    ("you called Sam's plan 'quite good'", True),
+])
+def test_single_and_curly_quotes_are_checked_but_apostrophes_are_not(card, backed):
+    assert noticings.Sources(["Sam's plan is quite good, back in the 90s"]).back(card) is backed
+
+
 async def test_sources_are_what_the_reflection_prompt_showed(make_app):
     """Review of #387: what the prompt cut from a message can't back a card."""
     app = make_app()
