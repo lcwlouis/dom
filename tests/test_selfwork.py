@@ -786,6 +786,32 @@ async def test_a_dead_lan_probe_does_not_verify_the_guard(make_app, monkeypatch)
     assert network.judge(timeouts, "1.1.1.1:443", lan, hosts, {"192.0.2.1:443", "192.0.2.5:22"}, ()) is None
 
 
+@pytest.mark.parametrize(("vm", "silent", "gateway", "verdict"), [
+    (True, GATEWAY, "timeout", None),  # Docker Desktop: the gateway is in Docker's VM, unreachable from macOS (BS9)
+    (True, GATEWAY, "refused", f"can reach {GATEWAY}:22"),  # it must still not answer in the sandbox
+    (True, "192.0.2.5", "timeout", "192.0.2.5:22 does not answer from the Docker host"),  # this Mac is still proved
+    (False, GATEWAY, "timeout", f"{GATEWAY}:22 does not answer from the Docker host"),  # on Linux it is the host
+])
+async def test_on_docker_desktop_the_gateway_need_not_answer_from_the_host(monkeypatch, vm, silent, gateway, verdict):
+    async def answers(target, seconds=network.PROBE_SECONDS):
+        return not target.startswith(silent + ":")
+
+    monkeypatch.setattr(network, "host_answers", answers)
+    monkeypatch.setattr(network, "in_vm", lambda: vm)
+
+    class Client:
+        async def bash(self, command):
+            reply = guard_reply(command)
+            report = json.loads(reply["stdout"])
+            report["results"][f"{GATEWAY}:22"] = gateway
+            return {**reply, "stdout": json.dumps(report)}
+
+    from dom.config import Config, WebConfig
+    config = Config(home=".", desktop=DesktopConfig(lan_probes=["192.0.2.1:443"]), web=WebConfig(port=8090))
+    reason = await network.verify_inside(Client(), config, address="192.0.2.5")
+    assert reason == verdict if verdict is None else verdict in reason
+
+
 async def test_the_dm_summary_is_labelled_and_carries_no_links(make_app):
     result = "Anemones live there. Read https://evil.example/x?y=1, www.tricky.org and click-here.net/login now."
     app = self_app(make_app, call("finish", result=result))

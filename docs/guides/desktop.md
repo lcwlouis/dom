@@ -1167,8 +1167,10 @@ own shell. The check must show that:
 A timeout counts as proof only for a target that answers from the Docker host itself:
 a switched-off `lan_probes` device times out whether or not the firewall is there. Every
 host address and at least one `lan_probes` service must prove the block, so probe a
-service that is always on, such as the router. The startup firewall check for every
-local container applies the same rule to `lan_probes`.
+service that is always on, such as the router. On Docker Desktop (a Mac) the gateway
+is inside Docker's VM, which the Mac cannot reach: it must still time out in the
+container, but it is not held to the proof, while the Mac's own address still is.
+The startup firewall check for every local container applies the same rule to `lan_probes`.
 
 If any of this fails, or the check cannot run, the task is refused, nothing else
 runs, and Dom tells you why in your DM. The result of the last check is stored and
