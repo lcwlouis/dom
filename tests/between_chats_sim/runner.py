@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from unittest import mock
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -292,7 +293,10 @@ async def run_scenario(
 
     world = await build_world(scenario, cast, workdir=workdir, answerer=late, routes=routes, shadow=shadow)
     chosen.append((answerer or scripted_answerer(scenario, cast, faults))(world))
+    # The store dates what Dom writes (his own messages among it) by `_now`: on the wall clock, a reply he sent a minute
+    # ago would look months old to every "is the chat quiet" check. Runs are played one at a time, so this is safe.
     try:
-        return await play(world, mode, repeat)
+        with mock.patch("dom.store.store._now", lambda: world.clock().isoformat()):
+            return await play(world, mode, repeat)
     finally:
         await close_world(world)

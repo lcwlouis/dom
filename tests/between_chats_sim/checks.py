@@ -492,7 +492,7 @@ def _check_act(
             continue
         if opens is not None and _row_time(row) < opens and row in _about(expect, cast, record, rows, asks):
             early.append(f"{expect.act} row #{row['id']} to {chat_key(cast, row['target_chat_id'])} at "
-                         f"{_row_time(row).isoformat()}, {_row_time(row) - opens} before its window")
+                         f"{_row_time(row).isoformat()}, {opens - _row_time(row)} before its window")
         if not _in_window(_row_time(row), scenario, expect.window):
             continue
         ask = asks.get(row.get("mind_id"))

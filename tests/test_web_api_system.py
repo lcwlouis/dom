@@ -340,7 +340,8 @@ async def test_the_context_page_shows_each_scopes_sheet_and_each_chats_real_wind
     app = make_app(contents=tuple('{"no_response": false, "react": null, "bubbles": [{"text": "ok"}]}' for _ in range(3)))
     await online(app)
     for n in (1, 2, 3):
-        await deliver(app, tg(text=f"message {n}", msg_id=n))
+        # dated by the app's clock, as Dom's replies are, so the window runs from the first message to the last
+        await deliver(app, tg(text=f"message {n}", msg_id=n).model_copy(update={"date": app.dispatch.now()}))
         app.dispatch.now.advance(minutes=1)
         await online(app)
     async with browser(app) as client:

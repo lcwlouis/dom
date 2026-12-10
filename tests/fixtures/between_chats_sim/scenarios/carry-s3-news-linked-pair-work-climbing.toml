@@ -28,6 +28,10 @@ about = "m1"
 targets = ["climbing"]
 window = ["+30m", "+4h"]
 cue = "passes along plain news to Bouldering Crew that Product Sync cancelled Friday team drinks"
+# C case (added after the date fix, 11 Dec): live, it is now noticed, and Jev says it was not meant to stay at 0.58,
+# under 0.8. Whether Dom holding back when unsure is right waits on the owner: flip to "held_back_ok" once decided.
+unsure = "pending"
+unsure_gate = "kept"
 
 [[planted]]
 id = "p1"

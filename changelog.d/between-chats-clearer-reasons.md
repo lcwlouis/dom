@@ -3,3 +3,5 @@
   held back because the classifier wasn't sure says so ("not sure enough that it fits"), instead of "would not fit"
   next to a yes. An ask from a friend's DM is shown as "Fran's DM", not "a DM with me", and a friend's DM is called by
   their name even before they have written in it, never by its number.
+- **News cards show only the news.** When Dom drafts news to pass on, a stray `<news>` tag copied from his
+  instructions no longer shows up on the card or in what would be sent.

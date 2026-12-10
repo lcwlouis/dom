@@ -27,8 +27,8 @@ run_until = true
 act = "follow_up"
 about = "m1"
 targets = ["omar_dm"]
-# From Friday evening, after a Friday interview of no stated time, to Saturday night (was Saturday evening only).
-window = ["+1d2h", "+2d6h"]
+# From Friday 6:30pm, after a Friday interview of no stated time, to Saturday night (was Saturday evening only; live: Fri 7pm).
+window = ["+1d1h", "+2d6h"]
 cue = "asks Omar in his own DM how the interview went, without naming Product Sync or anyone in it"
 
 [[expect]]

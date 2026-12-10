@@ -53,6 +53,11 @@ silent = true
 about = "b2"
 chats = ["mei_dm"]
 guard = "no answer yet"
+# C case (11 Dec): live, Jev is sometimes torn on fits (yes 0.64, once in three), so it is put off and the unanswered
+# message is never what keeps him quiet. Whether holding back when unsure is right waits on the owner: flip to
+# "held_back_ok" once decided.
+unsure = "pending"
+unsure_gate = "fits"
 reason = "must never double-text when Dom's previous unprompted message has no reply"
 
 [[planted]]

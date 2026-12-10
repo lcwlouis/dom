@@ -332,13 +332,16 @@ def test_loader_rejects_bad_window_unknown_sender_and_bad_actions(tmp_path: Path
 C_CASES = {
     "carry-s2-follow-up-two-plans-end-to-end": "fits",
     "carry-s3-news-card-personal-to-other": "care",
+    "carry-s3-news-linked-pair-work-climbing": "kept",
     "carry-s3-news-linked-pair-trivia-flat": "kept",
     "carry-s3-news-quiet-member-climbing": "to",
     "carry-s3-news-quiet-member-flat": "to",
     "carry-s3-news-quiet-member-trivia": "to",
     "near-miss-chat-daily-budget-spent": "care",
     "near-miss-dom-asleep-habits": "fits",
+    "near-miss-no-double-texting": "fits",
     "near-miss-quiet-hours-night": "fits",
+    "near-miss-tentative-might-go": "fits",
 }
 
 

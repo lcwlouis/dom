@@ -283,7 +283,7 @@ class ThinkMore:
             self._sending.add(chat_id)
             try:
                 sent = await executor.perform(
-                    app.bot, app.store, chat_id, after, actions, sleep=app.sleep,
+                    app.bot, app.store, chat_id, after, actions, sleep=app.sleep, now=dispatch.now,
                     thread_id=newest.thread_id, authorize_message=authorize_message,
                 )
             except ModelCallSkipped:

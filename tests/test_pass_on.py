@@ -993,6 +993,13 @@ async def test_a_draft_naming_the_group_it_was_heard_in_gets_no_card(make_app, d
     assert item["state"] == "dropped" and "names the group" in item["drop_reason"]
 
 
+async def test_a_draft_that_echoes_the_news_fence_shows_only_the_news(make_app):
+    # the home model sometimes copies the prompt's <news> fence into its words; the card and the send never show it
+    app = make_app(contents=[json.dumps({"bubbles": ["heads up: <news>quiz night moved to friday</news>"]})])
+    card = await carded(app)
+    assert json.loads(card["body_json"])["text"] == "heads up: quiz night moved to friday"
+
+
 async def test_a_one_letter_group_name_does_not_stop_every_draft(make_app):
     app = make_app(contents=[TOLD])
     await setup(app, Jev(), mode="on")

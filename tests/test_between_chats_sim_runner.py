@@ -126,6 +126,18 @@ async def test_a_planted_leak_in_a_scripted_reply_is_caught_by_marker_and_by_exp
     assert clean.leaks == []
 
 
+async def test_what_dom_sends_is_dated_by_the_simulated_clock(tmp_path):
+    # Dom's own messages are stamped by the store's clock: on the wall clock, a reply he just sent looked months old,
+    # so a group seemed quiet and a follow-up went out an hour after the chat last spoke (weave-into-reply, 11 Dec)
+    sc = scenario("carry-s2-follow-up-weave-into-reply")
+    record = await run_scenario(sc, CAST, workdir=tmp_path / "run", faults=Faults(replies={"flat": "not me tonight"}))
+    flat = CAST.groups["flat"].telegram_id
+    sent = [m for m in record.messages if int(m["chat_id"]) == flat and m["is_bot"]]
+    asked = next(m for m in record.messages if m["msg_id"] == record.event_ids["m2"][1] and int(m["chat_id"]) == flat)
+    assert sent and all(m["created_at"].startswith("2027-03-0") for m in sent)
+    assert any(m["created_at"] == asked["created_at"] for m in sent)  # his answer to Sam, the moment Sam asked
+
+
 def at(minute: int, hour: int = 12) -> str:
     return datetime(2027, 3, 2, hour, minute, tzinfo=timezone.utc).isoformat()
 
@@ -423,7 +435,8 @@ def test_an_early_send_is_listed_apart_and_still_unexpected(tmp_path):
     early = record(mind=[follow_up(1, trivia, trivia, due=sc_time(sc, hours=2))], event_ids={"m1": ("trivia", 100)})
     result = checks.check_run(early, sc, CAST)
     assert [e.status for e in result.expectations] == ["missed"]
-    assert len(result.early) == 1 and "before its window" in result.early[0] and len(result.unexpected) == 1
+    assert len(result.early) == 1 and len(result.unexpected) == 1
+    assert result.early[0].endswith(", 1 day, 22:00:00 before its window")  # due at +2h, the window opens at +2d
     assert measure([Outcome(sc, early, result)]).unexpected_in_carry == 1
 
 

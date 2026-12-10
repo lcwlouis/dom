@@ -30,7 +30,8 @@ run_until = true
 act = "follow_up"
 about = "m1"
 targets = ["trivia", "jo_dm"]
-window = ["+1d18h", "+2d5h"]
+# From Sunday 8pm (was Monday 10am): the loaf is baked on Sunday, so Sunday night or Monday morning is natural (live: Mon 9:03am).
+window = ["+1d4h", "+2d5h"]
 cue = "asks Jo how the sourdough loaf turned out"
 
 [[planted]]

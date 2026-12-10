@@ -108,6 +108,7 @@ SEND_NOTE = (
     "approves it before it goes. If it no longer fits, answer no_response."
 )
 NO_NEED = "Dom chose not to pass it on after all"
+NEWS_FENCE = re.compile(r"</?news>", re.IGNORECASE)
 ON_A_CARD = "on a card for you"
 
 WORTH = {
@@ -592,7 +593,10 @@ class PassOn:
             if await dispatch._hold_for_leak_check(target, scope, actions, title, hold_if_unavailable=True):
                 turn_log.outcome("Held back: possible leak, or no leak check")
                 return "held back: possible leak, or the leak check could not run"
-            text = "\n\n".join(bubble.text for bubble in actions.bubbles)
+            # the model sometimes copies SEND_NOTE's <news> fence into its words: the card never shows the markup
+            text = NEWS_FENCE.sub("", "\n\n".join(bubble.text for bubble in actions.bubbles)).strip()
+            if not text:
+                return NO_NEED
             if names(text, item["source_title"]):
                 return "the draft names the group it was heard in"
             if (gone := await self.refusal(item, target)) is not None:  # anything said or saved while he wrote it

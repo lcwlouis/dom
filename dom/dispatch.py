@@ -1371,7 +1371,8 @@ class Dispatcher:
             with self.protect_send() as commit:
                 try:
                     await executor.perform(
-                        app.bot, app.store, target_id, None, reply.actions, sleep=app.sleep, pac_heard=pac_heard,
+                        app.bot, app.store, target_id, None, reply.actions, sleep=app.sleep, now=self.now,
+                        pac_heard=pac_heard,
                         thread_id=None, stickers=app.stickers.sendable(), gifs=app.gifs,
                         sticker_description=app.stickers.known_description,
                         ephemeral_recipient=reply.ephemeral_recipient, ephemeral_in_chat=in_group,
@@ -2399,7 +2400,7 @@ class Dispatcher:
 
             pac_heard = await app.active_context.heard_at_send(chat_id) if attempt.pac_turn is not None else ()
             sent = await executor.perform(
-                app.bot, app.store, chat_id, newest.msg_id, actions, sleep=app.sleep, pac_heard=pac_heard,
+                app.bot, app.store, chat_id, newest.msg_id, actions, sleep=app.sleep, now=self.now, pac_heard=pac_heard,
                 thread_id=thread_id, stickers=app.stickers.sendable(), sticker_description=app.stickers.known_description,
                 gifs=app.gifs, ephemeral_recipient=recipient, ephemeral_in_chat=in_group,
                 ephemeral_ineligible_reason=ineligible_reason, typed_already=attempt.credit + typing.seconds,
@@ -2701,7 +2702,7 @@ class Dispatcher:
                 return
             await executor.perform(
                 app.bot, app.store, chat_id, None, Actions(bubbles=[Bubble(text=actions.bubbles[0].text)]),
-                sleep=app.sleep, link_previews=False,
+                sleep=app.sleep, now=self.now, link_previews=False,
             )
 
     async def _active_work(self, chat_id: int) -> tuple[list[dict], list[dict]]:
