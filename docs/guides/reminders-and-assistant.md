@@ -66,6 +66,8 @@ reminder or ask for missing details. Check, cancel or delete reminders on the da
 `/reminders`. The page groups them as upcoming, repeating, done and cancelled; you can select several to cancel,
 reinstate or delete them at once, and reinstate a done or cancelled one. A reinstated reminder keeps its time when that
 is still ahead, a repeating one picks up at its next time, and a one-off whose time has passed asks you for a new one.
+A repeating reminder whose time falls in the hour skipped when clocks go forward fires at the first valid time that
+day and is back at its own time the next day.
 A reminder Dom held for your review stays with its card under Waiting for you. Finished desktop tasks,
 finished self-directed tasks (with their saved screenshots) and settled
 approval cards can be deleted from their dashboard pages and via `/tasks`,

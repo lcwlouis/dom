@@ -538,6 +538,36 @@ async def test_repeat_into_a_spring_forward_gap_fires_at_the_first_valid_time_th
     assert row["due_at"] == next_due
 
 
+async def test_a_spring_forward_gap_does_not_move_a_daily_reminder_for_good(make_app):
+    """EA6: 01:30 falls in the gap once, so that day it fires at 02:00; the next day it is back at 01:30."""
+    app = make_app()
+    app.config = app.config.model_copy(update={"timezone": "Europe/London"})
+    key = await add(app, "critical", when="2027-03-27T01:30", repeat="daily")
+    for at, next_due in (
+        ("2027-03-27T01:30:00+00:00", "2027-03-28T01:00:00+00:00"),  # 02:00 BST, the first valid time after the gap
+        ("2027-03-28T01:00:00+00:00", "2027-03-29T00:30:00+00:00"),  # 01:30 BST again
+        ("2027-03-29T00:30:00+00:00", "2027-03-30T00:30:00+00:00"),
+    ):
+        app.dispatch.now.at = datetime.fromisoformat(at)
+        await app.dispatch.tick()
+        assert (await app.store.get_reminder(OWNER, key))["due_at"] == next_due
+
+
+async def test_editing_a_reminder_time_forgets_the_wall_time_a_gap_kept(make_app):
+    app = make_app()
+    app.config = app.config.model_copy(update={"timezone": "Europe/London"})
+    key = await add(app, "critical", when="2027-03-27T01:30", repeat="daily")
+    app.dispatch.now.at = datetime.fromisoformat("2027-03-27T01:30:00+00:00")
+    await app.dispatch.tick()
+    row = await app.store.get_reminder(OWNER, key)
+    assert row["wall_time"] == "01:30:00"
+    await app.dispatch.reminders.update(key, {"when": "2027-03-28T09:00"}, expected_created_at=row["created_at"])
+    assert (await app.store.get_reminder(OWNER, key))["wall_time"] is None
+    app.dispatch.now.at = datetime.fromisoformat("2027-03-28T08:00:00+00:00")
+    await app.dispatch.tick()
+    assert (await app.store.get_reminder(OWNER, key))["due_at"] == "2027-03-29T08:00:00+00:00"
+
+
 async def test_recent_casual_restart_backlog_survives_until_awake(make_app):
     app = make_app(contents=('{"no_response":true}',))
     clock = app.dispatch.now

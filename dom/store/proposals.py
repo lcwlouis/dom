@@ -988,7 +988,7 @@ class ProposalsMixin:
             if count >= limit:
                 raise ValueError(f"There are already {limit} active reminders.")
             if self._conn.execute(
-                "UPDATE reminders SET status = 'active', due_at = ?, undeliverable = 0 "
+                "UPDATE reminders SET status = 'active', due_at = ?, wall_time = NULL, undeliverable = 0 "
                 "WHERE chat_id = ? AND id = ? AND status = 'cancelled' AND text = ?",
                 (due_at, str(chat_id), reminder_id, body["text"]),
             ).rowcount != 1:
@@ -1050,6 +1050,7 @@ class ProposalsMixin:
 
     async def reinstate_reminder(
         self, chat_id: int, reminder_id: int, expected_created_at: str, due_at: str, limit: int,
+        wall_time: str | None = None,
     ) -> str:
         """Make a done or cancelled reminder active again at `due_at`, if it is still the one created at
         `expected_created_at`: "reinstated", or why not ("not_found", "stale", "active", "held" while a review card
@@ -1082,8 +1083,9 @@ class ProposalsMixin:
                 ).fetchone():
                     return "duplicate"
                 conn.execute(
-                    "UPDATE reminders SET status = 'active', due_at = ?, undeliverable = 0 WHERE chat_id = ? AND id = ?",
-                    (due_at, str(chat_id), reminder_id),
+                    "UPDATE reminders SET status = 'active', due_at = ?, wall_time = ?, undeliverable = 0 "
+                    "WHERE chat_id = ? AND id = ?",
+                    (due_at, wall_time, str(chat_id), reminder_id),
                 )
                 return "reinstated"
 
@@ -1096,35 +1098,42 @@ class ProposalsMixin:
         """Update the same active occurrence, preserving its id, links and delivery history."""
         def update() -> dict[str, Any] | None:
             row = self._conn.execute(
-                "UPDATE reminders SET text = ?, due_at = ?, importance = ?, repeat = ?, undeliverable = 0 "
+                "UPDATE reminders SET text = ?, due_at = ?, importance = ?, repeat = ?, undeliverable = 0, "
+                "wall_time = CASE WHEN due_at = ? THEN wall_time END "  # a new time is the owner's own wall time
                 "WHERE chat_id = ? AND id = ? AND status = 'active' AND created_at = ? "
                 "AND due_at = ? AND text = ? AND importance = ? AND repeat = ? "
                 "AND NOT EXISTS (SELECT 1 FROM reminders other WHERE other.chat_id = reminders.chat_id "
                 "AND other.id != reminders.id AND other.status = 'active' "
                 "AND other.due_at = ? AND other.text = ? AND other.repeat = ?) RETURNING *",
-                (text, due_at, importance, repeat, str(chat_id), reminder_id, previous["created_at"],
+                (text, due_at, importance, repeat, due_at, str(chat_id), reminder_id, previous["created_at"],
                  previous["due_at"], previous["text"], previous["importance"], previous["repeat"], due_at, text, repeat),
             ).fetchone()
             return dict(row) if row else None
 
         return await self._run(update)
 
-    async def finish_reminder(self, reminder_id: int, fired_at: str, next_due: str | None) -> None:
+    async def finish_reminder(
+        self, reminder_id: int, fired_at: str, next_due: str | None, wall_time: str | None = None,
+    ) -> None:
+        """Mark one occurrence fired; a repeat moves to `next_due`, with the `wall_time` it was resolved from."""
         await self._run(self._conn.execute,
             "UPDATE reminders SET fired_at = ?, status = ?, due_at = COALESCE(?, due_at), undeliverable = 0, "
-            "delivery_confirmed = 1 "
+            "delivery_confirmed = 1, wall_time = CASE WHEN ? IS NULL THEN wall_time ELSE ? END "
             "WHERE id = ? AND status = 'active'",
-            (fired_at, "active" if next_due else "done", next_due, reminder_id),
+            (fired_at, "active" if next_due else "done", next_due, next_due, wall_time, reminder_id),
         )
 
-    async def skip_reminder(self, reminder_id: int, due_at: str, next_due: str | None) -> bool:
+    async def skip_reminder(
+        self, reminder_id: int, due_at: str, next_due: str | None, wall_time: str | None = None,
+    ) -> bool:
         """Pass over one occurrence without sending it: a one-off ends unconfirmed, a repeat moves to `next_due`."""
         def run() -> bool:
             with self._conn:
                 return self._conn.execute(
-                    "UPDATE reminders SET status = ?, due_at = COALESCE(?, due_at) "
+                    "UPDATE reminders SET status = ?, due_at = COALESCE(?, due_at), "
+                    "wall_time = CASE WHEN ? IS NULL THEN wall_time ELSE ? END "
                     "WHERE id = ? AND status = 'active' AND importance = 'casual' AND due_at = ?",
-                    ("active" if next_due else "done", next_due, reminder_id, due_at),
+                    ("active" if next_due else "done", next_due, next_due, wall_time, reminder_id, due_at),
                 ).rowcount == 1
 
         return await self._run(run)
