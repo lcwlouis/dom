@@ -2,15 +2,17 @@
   friend's own DM when that is where it would go. Before, it asked about the group, so the classifier was unsure and
   most of these were dropped.
 - **A check-in that may just be early waits.** When the classifier can't tell whether now or later is right (say, an
-  hour after a class started), Dom looks again about 6 hours later instead of dropping it, once only. It still needs
-  the same confident yes to go ahead.
+  hour after a class started), Dom looks again about 6 hours later instead of dropping it, once only and never past
+  the day it would have expired anyway. It still needs the same confident yes to go ahead.
 - **Whether something is news counts at 0.65.** News is passed on when the classifier is fairly sure it is news (0.65,
   as for pings and follow-ups). Whether it was meant to stay in the group, who it goes to and how sensitive it is still
   need 0.8, and every piece of news still goes on a card for you to approve.
-- **A gist may keep names and times, never someone's words.** Six words in a row copied from a message still count as
-  a quote unless three of them are names Dom knows from that chat, numbers or times. Capital letters prove nothing.
-- **Fewer false "sensitive" words.** "5 March", "in March", "phone charging", "screen time", "fast food" and "did you
-  hear" no longer count as sensitive. Any other use of those words still does ("the march on Saturday", "charging me",
+- **News that repeats someone's words gets one rewrite.** Six words in a row copied from a message still always count
+  as a quote. When news is dropped for that, Dom rewrites the one line in his own words once and checks it again in
+  full; if it still quotes, it stays dropped.
+- **Fewer false "sensitive" words.** A date ("5 March", "March 5", "March 2027"), "phone charging",
+  "charging my phone", "fast food" and "did you hear" no longer count as sensitive. "In March" without a day still
+  does, since it could be a march. Any other use of those words still does ("the march on Saturday", "charging me",
   "a breast screen", "going to fast tomorrow"). As you decided, "ill" (usually "I'll") and "wake" alone no longer
   count; "I'm ill", "feeling ill", "been ill", "seriously ill", "the wake", "a wake for" and the like still do, while
   "ill clear my desk" and "wake me up" don't.

@@ -187,13 +187,6 @@ def care_of(*texts: str) -> str:
     return "plain"
 
 
-async def known_names(store, chat_id: int) -> list[str]:
-    """The names a gist may copy from its message as facts (`filter_fact`): the chat's title and every name and handle
-    its people go by there."""
-    title = (await store.get_chat_auth_status(str(chat_id)))["title"] or ""
-    return [title, *(name for person in await store.chat_participant_names(chat_id) for name in person)]
-
-
 def more_careful(*levels: str) -> str:
     return max(levels, key=LEVELS.index)
 
@@ -440,7 +433,7 @@ class FollowUps:
             return None
         if message.forwarded:  # someone else's interview, forwarded, would be followed up with the forwarder
             refused = FORWARDED_WHY
-        elif not filter_fact(gist, [message.text], await known_names(store, chat_id)):
+        elif not filter_fact(gist, [message.text]):
             refused = "the gist quotes the message"
         elif _LINK.search(gist) or guard._CONTACT.search(gist):
             refused = "a link, handle or contact detail"
@@ -589,7 +582,7 @@ class FollowUps:
         if (gone := await self._gone(item)) is not None:
             await store.settle_follow_up(item["id"], at, state="dropped", why=gone, drop_reason=gone)
             return None
-        if self._late(item, at):
+        if await self._late(item, at):
             why = LATE_WHY
             await store.settle_follow_up(item["id"], at, state="dropped", why=why, drop_reason=why)
             return None
@@ -602,9 +595,12 @@ class FollowUps:
         reasked = f"{REASKED}:{item['id']}"
         if verdict.reask and await store.kv_get(reasked):
             verdict = Verdict(False, f"{verdict.why}; asked again once already", care=verdict.care)
-        elif verdict.reask:
-            await store.kv_set(reasked, at.isoformat())
-        if verdict.later or verdict.reask:  # a new plan: lateness counts from it; it stays open as long, within bounds
+        elif verdict.reask:  # look once more, never past its expiry, and keep it no longer (review of #386)
+            due = min(at + LATER, _stamp(item["expires_at"]))
+            await store.kv_set(reasked, due.isoformat())  # lateness counts from here (`_late`)
+            await store.settle_follow_up(item["id"], at, state="open", why=verdict.why, due_at=due)
+            return None
+        if verdict.later:  # a new plan: lateness counts from it; it stays open as long, within bounds
             due = at + LATER
             await store.settle_follow_up(
                 item["id"], at, state="open", why=verdict.why, due_at=due,
@@ -667,12 +663,15 @@ class FollowUps:
         elif outcome != "sent":  # he looked at it and chose not to, or it was held: no second try
             await self.store.settle_follow_up(item["id"], self.now(), state="dropped", why=outcome, drop_reason=outcome)
 
-    def _late(self, item: dict, at: datetime) -> bool:
+    async def _late(self, item: dict, at: datetime) -> bool:
         """Hours past the last time Dom could not have acted on it anyway (§6: it came due while Dom was down): its due
-        time as noted or as Jev moved it ("later"), or, once decided, the last time it waited for a moment. A block
-        (quiet hours, a busy chat, the day's budget) is not lateness: a blocked item waits until it expires (§3.3).
-        Never the due time a failure or an unanswered question pushed back, or a long outage would keep it on time."""
+        time as noted or as Jev moved it ("later", or once more when torn), or, once decided, the last time it waited
+        for a moment. A block (quiet hours, a busy chat, the day's budget) is not lateness: a blocked item waits until
+        it expires (§3.3). Never the due time a failure or an unanswered question pushed back, or a long outage would
+        keep it on time."""
         planned = _stamp(item["expires_at"]) - STAYS_OPEN
+        if again := await self.store.kv_get(f"{REASKED}:{item['id']}"):
+            planned = max(planned, _stamp(again))
         waited = _stamp(item["waited_at"]) if item.get("waited_at") else planned
         return at - max(planned, waited) > LATE
 
@@ -680,7 +679,7 @@ class FollowUps:
         """The decided item as it stands now, or None when it is no longer to be acted on: hours late is skipped (§6),
         and if a person has written in its chat since it was decided, Jev decides again over what they said (§3.2)."""
         at = self.now()
-        if self._late(item, at):
+        if await self._late(item, at):
             why = LATE_WHY
             await self.store.settle_follow_up(item["id"], at, state="dropped", why=why, drop_reason=why)
             return None

@@ -195,9 +195,8 @@ def test_v5_matches_stems_on_both_sides():  # N-2
 
 
 @pytest.mark.parametrize("text", [
-    "dinner on 5 March", "Saturday 6 March at 4pm", "Thursday 4 March 2027", "in march", "by mid March", "march 5th",
-    "did you hear", "did u hear the news", "i hear you", "the fast food place", "too much screen time", "phone charging",
-    "charging my phone",
+    "dinner on 5 March", "Saturday 6 March at 4pm", "Thursday 4 March 2027", "march 5th", "5th march", "March 5",
+    "did you hear", "did u hear the news", "i hear you", "the fast food place", "phone charging", "charging my phone",
 ])
 def test_v5_a_list_word_in_an_exact_ordinary_phrase_is_not_sensitive(text):  # LS-3
     assert W.sensitive_kind(text) is None
@@ -236,6 +235,8 @@ def test_v5_the_other_ordinary_sense_words_stay(text, kind):  # only "ill" and "
 @pytest.mark.parametrize(("text", "kind"), [
     ("the protest march on saturday", "politics"), ("join the march on saturday", "politics"),
     ("the climate march", "politics"), ("march for climate on 5 March", "politics"),  # one month use, one march
+    ("in march for climate", "politics"), ("thousands march 1000 strong", "politics"), ("by mid march", "politics"), ("see you in march", "politics"),  # no date:
+    # a month without a day could be a march, so it errs sensitive (review of #386)
     ("I am going to fast tomorrow", "religion"), ("fasting for ramadan", "religion"), ("we fast for lent", "religion"),
     ("the hearing is friday", "legal"), ("did you hear his hearing got moved", "legal"), ("he got fired", "job_change"),
 ])

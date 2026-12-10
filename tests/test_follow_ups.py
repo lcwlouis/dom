@@ -189,6 +189,60 @@ async def test_a_torn_fits_is_asked_again_once_in_six_hours_then_dropped(make_ap
     assert len(jev.calls) == 2
 
 
+async def test_asking_again_never_keeps_an_item_longer(make_app):  # review of #386: expiry stays as it was noted
+    app = make_app()
+    jev = Jev(confidence={"still_open": 0.95, "fits": 0.34, "care": 0.7}, probabilities={"fits": TORN})
+    await setup(app, jev)
+    await noted(app)
+    [before] = items(app)
+    await tick_at(app, at("2026-01-03T18:00"))
+    [item] = items(app)
+    assert item["expires_at"] == before["expires_at"] and item["due_at"] == "2026-01-04T00:00:00+00:00"
+
+
+async def test_asking_again_is_never_later_than_the_item_expires(make_app, monkeypatch):
+    monkeypatch.setattr(fu, "LATE", timedelta(days=3))  # only the expiry is under test, not lateness
+    app = make_app()
+    jev = Jev(confidence={"still_open": 0.95, "fits": 0.34, "care": 0.7}, probabilities={"fits": TORN})
+    await setup(app, jev)
+    item_id = await noted(app)
+    app.store._conn.execute("UPDATE mind SET expires_at = ? WHERE id = ?", ("2026-01-03T20:00:00+00:00", item_id))
+    await tick_at(app, at("2026-01-03T18:00"))
+    [item] = items(app)
+    assert item["state"] == "open"
+    assert (item["due_at"], item["expires_at"]) == ("2026-01-03T20:00:00+00:00", "2026-01-03T20:00:00+00:00")
+    await tick_at(app, at("2026-01-03T20:00"))
+    [item] = items(app)
+    assert item["state"] == "dropped" and item["drop_reason"] == "expired" and len(jev.calls) == 1
+
+
+async def test_an_answer_before_the_second_look_means_nothing_is_sent(make_app):
+    app = make_app()
+    jev = Jev(confidence={"still_open": 0.95, "fits": 0.34, "care": 0.7}, probabilities={"fits": TORN})
+    await setup(app, jev)
+    await noted(app)
+    await tick_at(app, at("2026-01-03T18:00"))
+    app.dispatch.now.advance(seconds=2 * 3600)
+    await say(app, "tryouts went great, i made the team!", msg_id=6)
+    jev.answers["still_open"], jev.probabilities = "no", {}  # Jev reads the answer on the second look
+    await tick_at(app, at("2026-01-04T00:00"))
+    [item] = items(app)
+    assert "i made the team" in jev.calls[-1][0]
+    assert item["state"] == "dropped" and item["drop_reason"].startswith("no longer open")
+
+
+async def test_a_torn_fits_asked_again_is_not_late_for_having_waited(make_app):
+    app = make_app()
+    jev = Jev(confidence={"still_open": 0.95, "fits": 0.34, "care": 0.7}, probabilities={"fits": TORN})
+    await setup(app, jev)
+    await noted(app)
+    await tick_at(app, at("2026-01-03T21:00"))  # decided three hours after it came due: looks again at 03:00
+    jev.confidence["fits"], jev.probabilities = 0.66, {}
+    await tick_at(app, at("2026-01-04T03:00"))  # nine hours past its due time, but only just at its new one
+    [item] = items(app)
+    assert item["state"] == "acting" and len(jev.calls) == 2
+
+
 async def test_a_torn_fits_asked_again_may_go_ahead_on_a_confident_yes(make_app):
     app = make_app()
     jev = Jev(confidence={"still_open": 0.95, "fits": 0.34, "care": 0.7}, probabilities={"fits": TORN})
@@ -1793,6 +1847,9 @@ def test_a_database_at_73_takes_delicate_and_keeps_its_items(tmp_path):
     # review of #386: each sense a stem reaches still counts unless the phrase is exactly an ordinary one
     (("ask how the breast screen went", "I have a breast screen tomorrow"), "sensitive"),
     (("ask how it went with the landlord", "they are charging me tomorrow"), "sensitive"),
+    (("ask how it went", "my breast screen time is 3pm"), "sensitive"),  # "screen time" is not always the phone's
+    (("ask how it went", "they're charging phone thieves now"), "sensitive"),  # nor "charging phone"
+    (("ask how it went", "they are charging the phone thieves"), "sensitive"),
     (("ask how the fast went", "I am going to fast tomorrow"), "sensitive"),
     (("ask how the march went", "joining the march on saturday"), "sensitive"),
     (("ask how friday went", "my sentences come up friday"), "sensitive"),
@@ -1900,14 +1957,11 @@ async def test_a_gist_for_their_dm_may_name_them(make_app):
     assert len(await notice(app, candidate(5, "ask Fran how the job interview went"))) == 1
 
 
-async def test_a_gist_may_copy_the_chats_known_names_but_not_its_wording(make_app):
-    app = make_app()
+async def test_a_gist_copying_six_words_is_a_quote_even_when_they_are_names_and_times(make_app):
+    app = make_app()  # review of #386: the chat's known names shield nothing
     await setup(app)
     await say(app, "fran meets the group at 6pm friday for the tryouts", msg_id=5)
-    # "Fran" and "The Group" are known names, "6pm" and "friday" times: facts, not a quote
-    assert len(await notice(app, candidate(5, "Fran meets The Group at 6pm Friday"))) == 1
-    await say(app, "honestly i am not ready to tell them about the tryouts", msg_id=6)
-    assert await notice(app, candidate(6, "Fran is not ready to tell them about the tryouts")) == []
+    assert await notice(app, candidate(5, "Fran meets The Group at 6pm Friday")) == []
     assert items(app)[-1]["drop_reason"] == "the gist quotes the message"
 
 

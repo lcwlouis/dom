@@ -272,29 +272,21 @@ async def test_items_of_a_chat_an_older_build_forgot_are_dropped_at_start(tmp_pa
         reopened._conn.close()
 
 
-# The quote filter fails closed (review of #386): a run of six copied words is a quote unless three of them are
-# provably facts, a known name, a number or a time word. Small words count as copied; capitals prove nothing.
+# The quote filter is strict (review of #386): any six words in a row copied from a message make the line a quote,
+# whatever they are. Small words count as copied; names, numbers and capitals shield nothing.
 NOT_READY = "honestly i am not ready to tell him yet"
 
 
-@pytest.mark.parametrize(("line", "message", "names", "drops"), [
-    ("Mei said i am not ready to tell him yet", NOT_READY, (), True),
-    ("Mei Said I Am Not Ready To Tell Him", NOT_READY, (), True),  # Title Case is no name
-    ("Kian, I am not ready to tell Mei about the move", "kian i am not ready to tell mei about the move yet",
-     ("Kian", "Mei"), True),  # padded with real names: still mostly copied
-    ("Sam said the corner booth smelled like wet carpet last tuesday so sit upstairs",
-     "honestly the corner booth smelled like wet carpet last tuesday so lets sit upstairs", (), True),
-    ("Kian and Mei meet Jo at 5pm Friday", "kian and mei meet jo at 5pm friday", ("Kian", "Mei", "Jo"),
-     False),  # known names and a number: facts
-    ("Kian and Mei meet Jo at 5pm Friday", "kian and mei meet jo at 5pm friday", (), True),
-    # LS-2's live rows: a place Dom does not know counts as copied, so these stay refused (privacy over recall)
-    ("Nina booked pit 12 at East Coast Park for Sunday 2027-03-07 at 4pm and said the trivia gang can be invited",
-     "we booked pit 12 at east coast park sunday 4pm, feel free to invite the trivia gang too", ("Nina", "Trivia Night"),
-     True),
-    ("The group's Saturday 10am climb moved from Westside to North Wall because Westside is closed for route setting.",
-     "westside is closed for route setting saturday, we're switching to north wall 10am instead", (), True),
-    ("Tonight's quiz is at the Red Lion at 7:30", "tonights quiz is at the red lion at 730", (), True),
-    ("Quiz moved to 8pm at the Red Lion", "tonights quiz is at the red lion at 730", (), False),  # a paraphrase
+@pytest.mark.parametrize(("line", "message", "drops"), [
+    ("Mei said i am not ready to tell him yet", NOT_READY, True),
+    ("Mei Said I Am Not Ready To Tell Him", NOT_READY, True),  # Title Case is no name
+    ("Kian, I am not ready to tell Mei about the move", "kian i am not ready to tell mei about the move yet", True),
+    ("Sam Mei 5 he is pregnant", "sam mei 5 he is pregnant", True),  # padded with names and a number: still a copy
+    ("The Group: he is pregnant again", "the group he is pregnant again", True),  # a group title shields nothing
+    ("Kian and Mei meet Jo at 5pm Friday", "kian and mei meet jo at 5pm friday", True),
+    ("Tonight's quiz is at the Red Lion at 7:30", "tonights quiz is at the red lion at 730", True),
+    ("Quiz moved to 8pm at the Red Lion", "tonights quiz is at the red lion at 730", False),  # a paraphrase
+    ("Kian and Mei meet at 5pm", "kian and mei meet jo at 5pm friday", False),  # five words in a row: not a quote
 ])
-def test_a_copied_run_is_a_quote_unless_it_is_mostly_known_names_numbers_and_times(line, message, names, drops):
-    assert bool(filter_fact(line, [message], names)) is not drops
+def test_any_six_copied_words_in_a_row_are_a_quote(line, message, drops):
+    assert bool(filter_fact(line, [message])) is not drops

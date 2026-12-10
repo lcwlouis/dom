@@ -33,7 +33,7 @@ from dom.active_context.words import sensitive_kind
 from dom.agent import model_id, unfence
 from dom.attention import filter_fact
 from dom.follow_ups import (
-    CARE, CONFIDENT, FORWARDED_WHY, GIST_MAX, RULE, UNANSWERED, _LINK, _local, _pick, care_of, known_names, more_careful,
+    CARE, CONFIDENT, FORWARDED_WHY, GIST_MAX, RULE, UNANSWERED, _LINK, _local, _pick, care_of, more_careful,
     settle_care,
 )
 from dom.jev import CALIBRATED, JevUnavailable
@@ -68,6 +68,14 @@ _KEPT = re.compile(
     re.IGNORECASE,
 )
 KEPT_WHY = "someone asked to keep it in the chat, or it is a surprise"
+QUOTES_WHY = "the gist quotes the message"
+# A gist that quotes its message (six words in a row: `filter_fact`) is reworded once by the same model, from the gist
+# alone, and checked again in full; if it still quotes, it is dropped (review of #386, LS-2: "pit 12 at east coast park").
+REWORD = (
+    "Reword this one line of news in plain words of your own. Keep its names, places, numbers and times, add nothing, "
+    "quote no one, and never keep six words in a row from it. Reply with JSON only: "
+    '{"gist": "<the reworded line>"}'
+)
 SWITCHED_OFF = "(not kept: this chat's things are not passed on)"  # the gist of news dropped from a switched-off chat
 
 NEWS_NOTE = (
@@ -265,6 +273,9 @@ class PassOn:
             return None
         now = self.now()
         refused = await self._refusal(chat_id, scope, message, gist)
+        if refused == QUOTES_WHY and (fresh := await self._reword(chat_id, gist)):
+            gist = fresh
+            refused = await self._refusal(chat_id, scope, message, gist)
         care = "sensitive" if sensitive_kind(gist) or sensitive_kind(message.text) else "plain"
         if refused is None and care == "sensitive":
             refused = "sensitive: never passed on"
@@ -291,8 +302,8 @@ class PassOn:
             return FORWARDED_WHY
         if rule := switch_for(await self.store.mind_rules(), "never", "news", chat_id, message.sender_user_id):
             return f"the owner's rule #{rule['id']}"
-        if not filter_fact(gist, [message.text], await known_names(self.store, chat_id)):
-            return "the gist quotes the message"
+        if not filter_fact(gist, [message.text]):
+            return QUOTES_WHY
         if _LINK.search(gist) or guard._CONTACT.search(gist):
             return "a link, handle or contact detail"
         try:
@@ -304,6 +315,22 @@ class PassOn:
         if await self._kept(chat_id, message):
             return KEPT_WHY
         return None
+
+    async def _reword(self, chat_id: int, gist: str) -> str:
+        """The gist in fresh words (REWORD), or "" when the model gives none. The model sees only the gist."""
+        request = [{"role": "system", "content": REWORD}, {"role": "user", "content": gist}]
+        try:
+            with model_request("memory", chat_id, partial(self.dispatch.background_allowed, chat_id)):
+                await check_model_allowed()
+                reply = await self.app.client.complete(request, [])
+            data = json.loads(unfence(reply.get("content") or ""))
+        except (ModelCallSkipped, ValueError):
+            return ""
+        except Exception:
+            log.warning("could not reword news in chat %s", chat_id, exc_info=True)
+            return ""
+        fresh = data.get("gist") if isinstance(data, dict) else None
+        return " ".join(fresh.split())[:GIST_MAX] if isinstance(fresh, str) else ""
 
     async def _kept(self, chat_id: int, message) -> bool:
         """Whether anyone asked to keep it in the chat: in a lead-in just before it, in it, or in anything said since

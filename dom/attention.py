@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-from dom.active_context.words import time_words
 from dom.models import Scope
 
 Tier = Literal["next", "later"]
@@ -25,47 +23,20 @@ _QUOTED = re.compile(r"""["“]([^"”]+)["”]|(?<!\w)'([^']+)'(?!\w)|‘([^’
 _WORDS = re.compile(r"[^\W_]+(?:['’][^\W_]+)*")
 
 
-# A line quotes a message when it shares RUN words in a row with it, unless at least FACTS of them are provably facts:
-# a known name (the chat's title and the names its people go by, never a guess from capitals), a number or a time word.
-# Small words count as copied: "i am not ready to tell him" is a quote. Fails closed: a place name Dom does not know
-# ("east coast park") counts as copied wording too (review of #386, over LS-2's recall).
-RUN = 6
-FACTS = 3
-SMALL_WORDS = frozenset({
-    "a", "an", "the", "and", "or", "but", "so", "if", "to", "of", "at", "in", "on", "for", "from", "by", "with", "as",
-    "into", "onto", "about", "up", "out", "is", "are", "was", "were", "be", "been", "am", "do", "does", "did", "has",
-    "have", "had", "will", "would", "can", "could", "not", "no", "it", "its", "this", "that", "these", "those", "there",
-    "here", "i", "we", "you", "he", "she", "they", "me", "us", "him", "her", "them", "my", "our", "your", "his", "their",
-    "then", "than", "too", "just",
-})
-
-
-def _word(token: str) -> str:
-    return token.casefold().replace("'", "").replace("’", "")
-
-
 def _words(text: str) -> list[str]:
-    return [_word(token) for token in _WORDS.findall(text)]
+    return [word.replace("'", "").replace("’", "") for word in _WORDS.findall(text.casefold())]
 
 
 def _runs(words: list[str]) -> set[tuple[str, ...]]:
-    return {tuple(words[index:index + RUN]) for index in range(len(words) - RUN + 1)}
+    return {tuple(words[index:index + 6]) for index in range(len(words) - 5)}
 
 
-def _facts(run: tuple[str, ...], names: frozenset[str]) -> int:
-    return sum(word in names or any(ch.isdigit() for ch in word) or bool(time_words(word)) for word in run)
-
-
-def filter_fact(line: str, messages: list[str], names: Iterable[str] = ()) -> str:
-    """The line, cut to 120 characters, or "" when it quotes: four or more words inside quote marks, or RUN words in a
-    row copied from the messages with fewer than FACTS of them provably facts. `names` are the known names whose words
-    count as facts (a small word in a name never does)."""
+def filter_fact(line: str, messages: list[str]) -> str:
     line = " ".join(line.split())
     if any(len(_words(part)) >= 4 for match in _QUOTED.finditer(line) for part in match.groups() if part):
         return ""
-    known = frozenset(word for name in names for word in _words(name) if word not in SMALL_WORDS)
     runs = _runs(_words(line))
-    if runs and any(_facts(run, known) < FACTS for text in messages for run in runs & _runs(_words(text))):
+    if runs and any(runs & _runs(_words(text)) for text in messages):
         return ""
     return line[:120]
 

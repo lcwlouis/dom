@@ -11,7 +11,7 @@ import pytest
 
 from dom.config import BetweenChatsConfig
 from dom.mind import Mind, may_hear, news_flow
-from dom.pass_on import CARDS_A_DAY, KEPT_WHY, NEWS_NOTE, judge, kept_here
+from dom.pass_on import CARDS_A_DAY, KEPT_WHY, NEWS_NOTE, REWORD, judge, kept_here
 from dom.telegram.handlers import handle_message
 from test_cross_chat import approve_chat
 from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg
@@ -268,6 +268,53 @@ async def test_a_candidate_code_refuses_is_logged_dropped(make_app, text, gist, 
     [item] = items(app)
     assert item["state"] == "dropped" and item["drop_reason"].startswith(reason)
     assert "not passed on" in item["why"]
+
+
+# A gist that quotes the message is reworded once by the model and checked again in full (review of #386, LS-2).
+PIT = "we booked pit 12 at east coast park sunday 4pm, feel free to invite the trivia gang too"
+PIT_GIST = "Nina booked pit 12 at East Coast Park for Sunday 4pm"
+
+
+def rewords(app):
+    return [r for r in app.script.requests if r["messages"][0]["content"] == REWORD]
+
+
+async def test_a_gist_that_quotes_the_message_is_reworded_once_and_noted(make_app):
+    app = make_app()
+    await setup(app)
+    await say(app, PIT, msg_id=5)
+    app.script.contents = [json.dumps({"gist": "Nina has East Coast Park's pit 12 for a Sunday 4pm barbecue"})]
+    [item_id] = await notice(app, {"msg": 5, "gist": PIT_GIST})
+    [item] = items(app)
+    assert item["state"] == "open" and item["gist"] == "Nina has East Coast Park's pit 12 for a Sunday 4pm barbecue"
+    [request] = rewords(app)
+    assert request["messages"][1]["content"] == PIT_GIST and PIT not in json.dumps(request)  # only the gist goes
+
+
+@pytest.mark.parametrize(("reworded", "reason"), [
+    ("Nina booked pit 12 at East Coast Park on Sunday", "the gist quotes the message"),  # still a copy
+    ("not json at all", "the gist quotes the message"),
+    ("Pit 12, see eastcoast.example.com for the barbecue", "a link, handle or contact detail"),
+    ("Nina has a pit for Sunday, then the hospital after", "sensitive"),
+])
+async def test_a_reworded_gist_meets_every_gate_again(make_app, reworded, reason):
+    app = make_app()
+    await setup(app)
+    await say(app, PIT, msg_id=5)
+    app.script.contents = [reworded if reworded == "not json at all" else json.dumps({"gist": reworded})]
+    assert await notice(app, {"msg": 5, "gist": PIT_GIST}) == []
+    [item] = items(app)
+    assert item["state"] == "dropped" and item["drop_reason"].startswith(reason)
+    assert len(rewords(app)) == 1  # once, never again
+
+
+async def test_nothing_is_reworded_when_an_earlier_gate_refuses(make_app):
+    app = make_app()
+    await setup(app)
+    await say(app, PIT, msg_id=5)
+    await app.store.set_may_pass_on(GROUP, False)
+    assert await notice(app, {"msg": 5, "gist": PIT_GIST}) == []
+    assert items(app)[0]["drop_reason"] == "this chat's things are not passed on (its switch)" and not rewords(app)
 
 
 async def test_a_secret_said_just_after_counts_too(make_app):

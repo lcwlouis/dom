@@ -47,14 +47,16 @@ SENSITIVE_KINDS: dict[str, tuple[str, ...]] = {
     "identity": ("pride", "gay", "lesbian", "queer", "trans", "transition", "lgbt", "lgbtq", "nonbinary"),
 }
 
-# Exact phrases in which a list word has its ordinary sense ("5 March", "phone charging", "screen time"): taken out
-# before a sensitive list is read. Only these exact phrases: any other use of the word still counts (fail-safe), so
-# "the march on saturday", "charging me", "a breast screen" and "fast tomorrow" stay sensitive (LS-3, review of #386).
+# Exact phrases in which a list word can only have its ordinary sense ("5 March", "phone charging"): taken out before a
+# sensitive list is read. Only phrases with no sensitive reading: a month with a day or year next to it, never "in
+# March" (it could be a march); "charging my phone", never "charging phone thieves". Any other use of the word still
+# counts (fail-safe), so "the march on saturday", "charging me", "a breast screen" and "fast tomorrow" stay sensitive
+# (LS-3, review of #386).
+_DAY = r"(?:[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?"
 ORDINARY_PHRASES = (
-    r"\d{1,2}(?:st|nd|rd|th)?\s+march", r"march\s+\d{1,4}(?:st|nd|rd|th)?",
-    r"(?:in|since|until|till|by|from|of|early|mid|late|end|next|last|this)\s+march",
-    r"phone\s+charging", r"charging\s+(?:my\s+|the\s+|his\s+|her\s+|your\s+)?(?:phone|laptop|cable|port|station|battery)",
-    r"screen\s+time", r"fast\s+food", r"i\s+hear\s+you", r"did\s+(?:you|u)\s+hear",
+    rf"{_DAY}\s+march", rf"march\s+(?:{_DAY}|(?:19|20)\d\d)",
+    r"phone\s+charging", r"charging\s+(?:my|his|her|your|their|our)\s+(?:phone|laptop|battery)",
+    r"fast\s+food", r"i\s+hear\s+you", r"did\s+(?:you|u)\s+hear",
 )
 
 # Exact phrases that carry a sensitive sense of a word the lists leave out ("ill", "wake": owner decision 2026-12-11),
