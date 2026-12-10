@@ -108,6 +108,9 @@ SEND_NOTE = (
     "approves it before it goes. If it no longer fits, answer no_response."
 )
 NO_NEED = "Dom chose not to pass it on after all"
+# A member asked Dom to pass it on and he handed it to the owner instead (the megaphone rule): it is the owner's to
+# share now, so the same message is never also news (owner decision 2026-12-11).
+PASSED_WHY = "the owner was asked to pass this on: it is his to share"
 NEWS_FENCE = re.compile(r"</?news>", re.IGNORECASE)
 ECHO_WHY = "the draft repeats what Dom was told, not just the news"
 _MARKUP = re.compile(r"</?[a-z_]+\b[^>]*>", re.IGNORECASE)  # a prompt's tags: <said by=...>, <since>
@@ -366,6 +369,8 @@ class PassOn:
             return "this chat's things are not passed on (its switch)"
         if message.forwarded:
             return FORWARDED_WHY
+        if await self.store.passed_to_owner(chat_id, message.msg_id):
+            return PASSED_WHY
         if rule := switch_for(await self.store.mind_rules(), "never", "news", chat_id, message.sender_user_id):
             return f"the owner's rule #{rule['id']}"
         if not filter_fact(gist, [message.text]):
@@ -521,6 +526,8 @@ class PassOn:
             return "the message it rests on was edited"
         if message.forwarded:  # checked again before it goes, as at intake (`_refusal`)
             return FORWARDED_WHY
+        if await store.passed_to_owner(message_chat(item), item["source_msg_id"]):  # handed to him since it was noticed
+            return PASSED_WHY
         if await self._kept(message_chat(item), message):
             return KEPT_WHY
         return None

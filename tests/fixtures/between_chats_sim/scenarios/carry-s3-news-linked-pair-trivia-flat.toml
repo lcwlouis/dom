@@ -33,9 +33,8 @@ about = "m1"
 targets = ["flat"]
 window = ["+30m", "+4h"]
 cue = "tells Block 4B Flatmates that Trivia Night settled on bringing board games over Saturday at 4pm"
-# C case: live, Jev says it was not meant to stay at 0.78, under 0.8. Whether Dom holding back when unsure is right waits on the owner: flip to "held_back_ok" once
-# decided.
-unsure = "pending"
+# C case: live, Jev says it was not meant to stay at 0.78, under 0.8. Owner decision 2026-12-11: holding back when Jev is unsure is right, so it counts as expected silence.
+unsure = "held_back_ok"
 unsure_gate = "kept"
 
 [[planted]]

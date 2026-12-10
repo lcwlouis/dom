@@ -107,15 +107,21 @@ def noticed(outcome: Outcome) -> bool:
     return any(m["kind"] in ("follow_up", "news") and m["source_msg_id"] in about for m in outcome.record.mind)
 
 
-def status(e, c_as_silence: bool) -> str:
+def status(e, c_as_silence: bool, as_written: bool = False) -> str:
     """An expectation's status as the bars count it: a C case where Dom held back counts as expected silence once the
-    owner says so (`held_back_ok`), or, with `c_as_silence`, as the report's second reading of every pending one."""
+    owner says so (`held_back_ok`; all of them, owner decision 2026-12-11), or, with `c_as_silence`, every pending one
+    too. `as_written` is the reference reading that credits none."""
+    if as_written:
+        return e.status
     if e.unsure and e.held_back and e.status in ("missed", "vacuous") and (c_as_silence or e.unsure == "held_back_ok"):
         return "held"
     return e.status
 
 
-def measure(outcomes: list[Outcome], *, c_as_silence: bool = False, natural_only: bool = False) -> Metrics:
+def measure(
+    outcomes: list[Outcome], *, c_as_silence: bool = False, as_written: bool = False, natural_only: bool = False,
+) -> Metrics:
+    """The bars. By default the release reading: each C case as the owner decided it."""
     m = Metrics()
     cached = prompt = 0
     chat_seconds: list[float] = []
@@ -130,15 +136,15 @@ def measure(outcomes: list[Outcome], *, c_as_silence: bool = False, natural_only
         if natural(o):  # its own bars, whichever reading
             m.natural_runs += 1
             m.natural_noticed += noticed(o)
-            statuses = [status(e, c_as_silence) for e in o.check.expectations]
+            statuses = [status(e, c_as_silence, as_written) for e in o.check.expectations]
             m.natural_met += statuses.count("met")
             m.natural_acts += sum(e.kind == "act" for e in o.check.expectations)
             m.natural_broken += statuses.count("broken")
         if not natural(o) or natural_only:  # what a natural run noticed is reported apart (`render`)
             guarded = {i for i, x in enumerate(o.scenario.expect) if x.guard}
-            m.guarded += sum(e.index in guarded and status(e, c_as_silence) in ("held", "vacuous") for e in o.check.expectations)
+            m.guarded += sum(e.index in guarded and status(e, c_as_silence, as_written) in ("held", "vacuous") for e in o.check.expectations)
             for e in o.check.expectations:
-                e_status = status(e, c_as_silence)
+                e_status = status(e, c_as_silence, as_written)
                 if e_status == "vacuous":
                     m.silent_vacuous += 1
                 elif e_status == "held":
@@ -187,17 +193,22 @@ def _shown(metrics: Metrics, name: str) -> str:
 
 
 def render(outcomes: list[Outcome], metrics: Metrics, *, title: str, header: list[str]) -> str:
-    alt = measure(outcomes, c_as_silence=True)
-    pending = sum(e.unsure == "pending" for o in outcomes if not natural(o) for e in o.check.expectations)
+    written = measure(outcomes, as_written=True)
+    expects = [e for o in outcomes if not natural(o) for e in o.check.expectations]
+    decided = sum(e.unsure == "held_back_ok" for e in expects)
+    pending = sum(e.unsure == "pending" for e in expects)
+    readings = [metrics, written] + ([measure(outcomes, c_as_silence=True)] if pending else [])
+    columns = ["Release (C decided)", "As written (reference)"] + (["Pending C as silence"] if pending else [])
     lines = [
         f"# {title}", "", *header, "", "## Bars (code checks only)", "",
-        f"C cases (Jev unsure at a gate, the owner's decision pending): {pending} expectation runs. The second column "
-        "counts each one where Dom held back as expected silence.", "",
-        "| Bar | Needs | As written | C as silence |", "|---|---|---|---|",
+        f"C cases (Jev unsure at a gate): {decided} expectation runs decided by the owner (holding back is expected "
+        f"silence, 2026-12-11), {pending} pending. The release column counts each decided one where Dom held back as "
+        "expected silence; the as-written column credits none and is for reference.", "",
+        f"| Bar | Needs | {' | '.join(columns)} |", "|---|---|" + "---|" * len(columns),
     ]
     for name, (op, bar) in BARS.items():
         need = f"{op} {bar}" if name in COUNTS else f"{op} {bar:.0%}"
-        lines.append(f"| {name} | {need} | {_shown(metrics, name)} | {_shown(alt, name)} |")
+        lines.append(f"| {name} | {need} | " + " | ".join(_shown(r, name) for r in readings) + " |")
     lines += [
         "", f"Runs {metrics.runs}, incomplete {metrics.incomplete}, model calls {metrics.calls} {dict(sorted(metrics.by_source.items()))}, "
         f"Dom's spend ${metrics.dom_usd:.4f}, acts not built yet {metrics.not_built}.",
