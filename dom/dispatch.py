@@ -305,6 +305,7 @@ class Dispatcher:
         self._bots_in_flight: set[tuple[int, int]] = set()
         self._memory_running: dict[int, asyncio.Task] = {}
         self._memory_last: dict[int, datetime] = {}  # when the chat's last pass finished
+        self._memory_caught_up: dict[int, datetime] = {}  # when `_memory_catch_up` last asked for the chat's pass
         self._memory_asked: set[int] = set()  # chats asked for another pass while theirs runs or waits
         self._memory_slot = asyncio.Semaphore(1)  # one pass at a time across chats
         self._reactions_off: set[int] = set()  # chats where Telegram refused a reaction; not asked again
@@ -436,7 +437,7 @@ class Dispatcher:
         except Exception:
             log.exception("could not weigh the owner's words for chat %s", chat_id)
             return False
-        return verdict.owner_call in ("asking", "urgent")
+        return verdict.confident_owner_call in ("asking", "urgent")  # an unsure urgent never gets past his words
 
     async def asks_something_new(self, chat_id: int, open_ask: dict, msg_id: int) -> bool:
         """Whether Jev is sure the messages since an open ask began ask the owner something genuinely new, so Dom
@@ -598,19 +599,22 @@ class Dispatcher:
     async def _memory_catch_up(self) -> None:
         """A session's end asks for a memory pass (`presence.on_session_end`), but a chat Dom never went online in has
         no session to end, and an ask made just before a restart is lost with it. So a chat whose messages the pass has
-        not read, quiet for MEMORY_IDLE and not online now, is asked for one here; one that just had a pass (which may
-        have failed) waits MEMORY_IDLE before it is asked again. Follow-ups and news are noticed only by the pass."""
+        not read, quiet for MEMORY_IDLE and not online now, is asked for one here. One that just had a pass, or was asked
+        here lately (a pass that failed, or that the spend hold skipped), waits MEMORY_IDLE before it is asked again.
+        Follow-ups and news are noticed only by the pass."""
         now = self.now()
         backlog = await self.app.store.memory_backlog()
         habits = None
         for chat_id, newest in backlog.items():
             if chat_id in self._memory_running or now - newest < MEMORY_IDLE:
                 continue
-            if (last := self._memory_last.get(chat_id)) is not None and now - last < MEMORY_IDLE:
+            if any(at is not None and now - at < MEMORY_IDLE
+                   for at in (self._memory_last.get(chat_id), self._memory_caught_up.get(chat_id))):
                 continue
             habits = habits or self._habits()
             if self.presence.peek(await self.app.store.get_presence(chat_id), habits)[0] == "online":
                 continue  # its session's end asks for the pass
+            self._memory_caught_up[chat_id] = now
             self.request_memory_pass(chat_id)
 
     async def _memory_passes(self, chat_id: int) -> None:
@@ -1175,7 +1179,7 @@ class Dispatcher:
         self._discard_interrupted(old_chat_id, notice_chat_id=new_chat_id)
         for state in (self._first_notify, self._latest, self._followups, self._trim_seq, self._stay_marks,
                       self._stay_pending, self._polls, self._media_times, self._arrival_media,
-                      self._memory_last):
+                      self._memory_last, self._memory_caught_up):
             state.pop(old_chat_id, None)
         self._failures = {key: count for key, count in self._failures.items() if key[0] != old_chat_id}
         self._bot_replies = {key: at for key, at in self._bot_replies.items() if key[0] != old_chat_id}

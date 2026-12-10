@@ -175,6 +175,12 @@ class Triage:
         decision."""
         if self.for_owner == "urgent":
             return "urgent"
+        return self.confident_owner_call
+
+    @property
+    def confident_owner_call(self) -> ForOwner | None:
+        """Jev's answer to `for_owner` only when confident (at FOR_OWNER_MIN), `urgent` too: what may ping the owner past
+        his own words about pings, which an unsure "urgent" never does."""
         return self.for_owner if _confident(self.for_owner_confidence, FOR_OWNER_MIN) else None
 
 

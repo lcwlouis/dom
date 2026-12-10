@@ -1368,6 +1368,39 @@ async def test_never_words_hold_a_mention_until_jev_weighs_them(make_app):
     assert len(app.bot.of("send", OWNER)) == 1  # a real ask still pings
 
 
+async def test_an_unsure_urgent_never_gets_past_the_owners_words(make_app):
+    app = make_app()
+    await setup(app)
+    await rule(app, action="add", effect="never", description="don't ping me about memes")
+    jev = await with_jev(app, Jev("urgent", 0.31))  # "URGENT lol come look": urgent 0.31, no 0.30, asking 0.29
+    await mention(app, 5, text=f"URGENT lol {HANDLE} come look")
+    assert app.bot.of("send", OWNER) == []  # his words hold it; only a confident answer pings past them
+    jev.confidence = 0.9
+    app.dispatch.now.advance(hours=1)
+    await mention(app, 6, sender=FRIEND + 1)
+    assert len(app.bot.of("send", OWNER)) == 1  # a confident urgent still does
+
+
+async def test_an_unsure_urgent_without_the_owners_words_still_pings(make_app):
+    app = make_app()
+    await setup(app)
+    await with_jev(app, Jev("urgent", 0.31))
+    await say(app, "URGENT someone get him, the landlord is at his door", msg_id=5)
+    assert len(app.bot.of("send", OWNER)) == 1  # a ping goes to him alone: an urgent one is never lost
+
+
+async def test_an_unsure_urgent_never_lets_doms_own_note_past_the_owners_words(make_app):
+    app = make_app()
+    await setup(app)
+    await rule(app, action="add", effect="never", chat=str(FRIEND), description="don't ping me about her memes")
+    await with_jev(app, Jev("urgent", 0.31), online=())
+    await handle_message(app, tg(chat_id=FRIEND, sender=FRIEND, msg_id=3, text="URGENT lol look at this meme").model_copy(
+        update={"date": app.dispatch.now()},
+    ))
+    note = await call_tool(app, "friend_dm", FRIEND, "tell_owner", text="Fran sent you a meme.", reason="Fun")
+    assert note.startswith("error:") and "asked not to be told" in note
+
+
 async def test_without_jev_never_words_keep_a_mention_from_pinging(make_app):
     from dom.jev import JevUnavailable
 
@@ -1431,8 +1464,9 @@ async def test_never_words_weigh_on_doms_own_note_too(make_app):
     assert (await call_tool(app, "friend_dm", FRIEND, "tell_owner", text="One more meme.", reason="Fun")).startswith("error:")
 
 
+@pytest.mark.parametrize("answer", [("asking", 0.6), ("urgent", 0.31)])
 @pytest.mark.parametrize("reply", [False, True])
-async def test_a_held_mention_whose_rule_goes_while_jev_decides_still_pings(make_app, reply):
+async def test_a_held_mention_whose_rule_goes_while_jev_decides_still_pings(make_app, reply, answer):
     app = make_app()
     await setup(app)
     await rule(app, action="add", effect="never", description="don't ping me about memes")
@@ -1442,7 +1476,7 @@ async def test_a_held_mention_whose_rule_goes_while_jev_decides_still_pings(make
             await app.store.revoke_mind_rule(1, app.dispatch.now())  # the owner removes it while Jev weighs it
             return await super().decide(state, questions)
 
-    await with_jev(app, RemovingJev("asking", 0.6))  # unsure: no say either way
+    await with_jev(app, RemovingJev(*answer))  # unsure: no say either way
     if reply:
         await say(app, "and what about you?", msg_id=5, reply_to=owner_message(app))
     else:
