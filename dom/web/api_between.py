@@ -6,19 +6,21 @@ from __future__ import annotations
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from dom.mind import CODE_ASK, describe_rule
 from dom.store.store import UNSEND_WINDOW
+from dom.telegram import owner
 from dom.web.model_settings import _input
 from dom.web.shared import owner_app
 
 router = APIRouter()
 PREFIX = "/api/between-chats"
-GUARDED_GETS = {PREFIX}  # gists and names from other chats: same-site browsers only, like the chat list
+GUARDED_GETS = {PREFIX, f"{PREFIX}/older"}  # gists and names from other chats: same-site browsers only, like the chat list
 JSON_POSTS = {f"{PREFIX}/unsend", f"{PREFIX}/rule/remove", f"{PREFIX}/pass-on"}
 ID = Field(gt=0, lt=2**63)
+PAGE = 100  # rows per page of the log
 
 
 class Unsend(BaseModel):
@@ -115,7 +117,6 @@ async def _row(app, item: dict, tz: ZoneInfo, now: datetime) -> dict:
         "source": item["chat_title"] or item["source_title"],
         "source_scope": item["source_scope"],
         "chat_id": item["source_chat_id"],
-        "pass_on": await app.store.may_pass_on(item["source_chat_id"]),
         "source_msg_id": item["source_msg_id"],
         "target": "Your DM" if item["kind"] == "ask" else await _target(app, item),
         "due": _local(item["due_at"], tz) if follow_up else None,
@@ -152,9 +153,35 @@ async def _target(app, item: dict) -> str:
     return f"{labels[0]}'s DM" if labels else ""
 
 
-async def _view(app) -> dict:
+async def _rows(app, before: int | None) -> dict:
+    """One page of the log, newest first: the rows older than `before` (the newest when None), and `next_before`, the
+    last row's number, when older ones remain."""
     tz = ZoneInfo(app.config.timezone)
     now = app.dispatch.now()
+    items = await app.store.mind_log(PAGE + 1, before)
+    page = items[:PAGE]
+    return {
+        "items": [await _row(app, item, tz, now) for item in page],
+        "next_before": page[-1]["id"] if len(items) > PAGE else None,
+    }
+
+
+async def _chats(app) -> list[dict]:
+    """Every approved chat other than the owner's DM, with its own switch: the log may show none of its rows."""
+    chats = []
+    for chat in await app.store.list_approved_chats():
+        chat_id = int(chat["chat_id"])
+        if chat_id == app.owner_id:
+            continue  # nothing is passed on from the owner's own DM, so there is no switch to draw
+        chats.append({
+            "chat_id": chat_id, "title": owner.display_title(chat, app.owner_id),
+            "scope": app.store.scope_for(chat_id, chat["chat_type"]), "pass_on": bool(chat["may_pass_on"]),
+        })
+    return chats
+
+
+async def _view(app) -> dict:
+    tz = ZoneInfo(app.config.timezone)
     rules = []
     for rule in await app.store.mind_rules():
         labels = await app.store.person_labels(rule["person_id"]) if rule["person_id"] is not None else []
@@ -167,13 +194,20 @@ async def _view(app) -> dict:
         "follow_ups": app.config.between_chats.follow_ups,
         "pass_on": app.config.between_chats.pass_on,
         "rules": rules,
-        "items": [await _row(app, item, tz, now) for item in await app.store.mind_log()],
+        "chats": await _chats(app),
+        **await _rows(app, None),
     }
 
 
 @router.get(PREFIX)
 async def read_between_chats(request: Request) -> dict:
     return await _view(owner_app(request))
+
+
+@router.get(PREFIX + "/older")
+async def read_older(request: Request, before: int = Query(ge=1, lt=2**63)) -> dict:
+    """The page of rows older than `before`: the `next_before` of the page the owner is looking at."""
+    return await _rows(owner_app(request), before)
 
 
 @router.post(PREFIX + "/unsend")

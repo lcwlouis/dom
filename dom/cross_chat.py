@@ -71,6 +71,11 @@ class DeliveryRefused(Exception):
     pass
 
 
+class DeliveryHeld(DeliveryRefused):
+    """The send is not wanted yet, not never: a follow-up's moment closed while the owner's preview ran. Its delivery is
+    dropped and the follow-up goes back to waiting for its moment, to be written and shown again then."""
+
+
 def validate_text(text: object, reason: object) -> tuple[str, str]:
     if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT or "\x00" in text:
         raise ValueError(f"Write one text message of up to {MAX_TEXT} characters.")
@@ -1029,8 +1034,11 @@ class CrossChat:
                     if not await self.store.is_chat_approved(target):
                         raise DeliveryRefused("chat gone")
                     if follow_up:  # checked again as a follow-up: still live, still allowed, still its moment
-                        if (why := await self.dispatch.follow_ups.still_wanted(row["mind_id"])) is not None:
-                            raise DeliveryRefused(why)
+                        refusal, wait = await self.dispatch.follow_ups.still_wanted(row["mind_id"])
+                        if refusal is not None:
+                            raise DeliveryRefused(refusal)
+                        if wait is not None:
+                            raise DeliveryHeld(wait)
                         return
                     if news:  # news: its gate again, as things stand now
                         if (why := await self.dispatch.pass_on.refusal(await self._news_item(row), target)) is not None:
@@ -1098,8 +1106,10 @@ class CrossChat:
                     migration = error.migrate_to_chat_id
                     await self.store.change_cross_chat(item_id, "sending", "queued", self.now().isoformat())
                 except DeliveryRefused as error:
+                    held = isinstance(error, DeliveryHeld)
                     await self.store.change_cross_chat(
-                        item_id, "sending", "dropped", self.now().isoformat(), reason=str(error),
+                        item_id, "sending", "dropped", self.now().isoformat(),
+                        reason=f"held back: {error}" if held else str(error), held=held,
                     )
                     settle = str(error) == "expired" or row.get("mind_id") is not None
                 except Exception as error:

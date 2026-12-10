@@ -490,9 +490,10 @@ class ProposalsMixin:
     async def change_cross_chat(
         self, item_id: int, before: str, after: str, at: str, *, target: int | None = None,
         day_start: str | None = None, reason: str | None = None, sent_msg_id: int | None = None,
-        text: str | None = None, quiet: bool = False, note: str | None = None,
+        text: str | None = None, quiet: bool = False, note: str | None = None, held: bool = False,
     ) -> bool:
-        """Move one delivery from `before` to `after`. `text` replaces what it says (a ping sent in Dom's own words);
+        """Move one delivery from `before` to `after`. `held` (a drop that is a wait): the follow-up it carries goes back
+        to waiting for its moment instead of being dropped with it. `text` replaces what it says (a ping sent in Dom's own words);
         `quiet` adds no note to the owner's DM (it is there already, as Dom's own message); `note` is the note to add
         instead of the row's own (the fixed lines of several pings sent as one message)."""
         def change() -> bool:
@@ -557,7 +558,7 @@ class ProposalsMixin:
                 if event and self.owner_id is not None:
                     self._insert_owner_event(conn, event, at)
                 if row["mind_id"] is not None and status in ("sent", "dropped"):
-                    self._follow_delivery(conn, row["mind_id"], row["kind"], status, why, at)
+                    self._follow_delivery(conn, row["mind_id"], row["kind"], status, why, at, held=held)
             if event:
                 self._append_owner_event_transcript(event, at)
             return status == after
@@ -565,7 +566,9 @@ class ProposalsMixin:
         return await self._run(change)
 
     @staticmethod
-    def _follow_delivery(conn: sqlite3.Connection, item_id: int, kind: str, status: str, why: str | None, at: str) -> None:
+    def _follow_delivery(
+        conn: sqlite3.Connection, item_id: int, kind: str, status: str, why: str | None, at: str, *, held: bool = False,
+    ) -> None:
         """An item follows the delivery that carries it: a ping that reached the owner waits for his answer; one that
         did not is dropped with the delivery's reason. The owner's answer, once it reached the asking chat, closes the
         ask; one that did not go (cancelled, refused) leaves it waiting for another try."""
@@ -590,6 +593,14 @@ class ProposalsMixin:
                     "why = substr(CASE WHEN why = '' THEN ? ELSE why || '; ' || ? END, 1, 600) "
                     "WHERE id = ? AND state IN ('open', 'acting', 'waiting')",
                     (at, at, FOLLOWED_UP_IN_DM, FOLLOWED_UP_IN_DM, item_id),
+                )
+            elif held:  # its moment closed during the owner's preview: it waits for the next, like a direct one
+                note = why or "held back"
+                conn.execute(
+                    "UPDATE mind SET state = 'acting', waited_at = ?, "
+                    "why = substr(CASE WHEN why = '' THEN ? ELSE why || '; ' || ? END, 1, 600) "
+                    "WHERE id = ? AND state = 'waiting'",
+                    (at, note, note, item_id),
                 )
             else:
                 why = f"not sent: {why or 'not sent'}"

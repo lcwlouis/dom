@@ -34,7 +34,8 @@ little too ([Privacy](../concepts/privacy.md#between-chats)).
 With pings on, Dom remembers each ask for a day. Asked again in the same chat, he says he already told you instead of
 pinging you twice, and the ask closes when you write in that group yourself. He also notices an ask that doesn't name
 you ("anyone know if he's coming?"), in a group or a friend's DM, and lets a reply to you that only chats with you go
-by. Talking about you is not asking for you.
+by. Talking about you is not asking for you. While Dom is asleep in a chat (or offline in a friend's DM) he checks
+only messages that name you, so an ask that doesn't name you is not noticed then.
 
 The ping reads like a text from a friend ("Sam's asking in Trivia Night if you're still coming tonight"). Asks within
 two minutes arrive as one message. Asks that come while your activity line says you are away wait for the time you
@@ -58,9 +59,10 @@ The preview of an answer Dom is passing on also has **Don't do that**. It stops 
 late) and asks what to stop: **This chat** and **This person** make their next answers wait for your card, **Things
 like this** makes every answer wait for it until you remove the rule, and **Never mind** saves nothing.
 
-**Today → Between chats** lists your rules under **What you told Dom**, each with **Remove**. Each chat's newest row
-there also has a switch, **Things said in "<chat>" may be passed on**: off, that chat's pings always come as the fixed
-line and are never put in Dom's words, and no news from it is passed on.
+**Today → Between chats** lists your rules under **What you told Dom**, each with **Remove**. Under **What may be
+passed on** every approved chat except your own DM has a switch, **Things said in "<chat>" may be passed on**, whether
+or not the log shows a row for it: off, that chat's pings always come as the fixed line and are never put in Dom's
+words, and no news from it is passed on. The log shows the newest 100 rows; **Show older** loads the next 100.
 
 Rules come only from you. A turn that read outside content (a forward, a link's page) cannot add or remove one.
 
@@ -77,7 +79,9 @@ decided.
     the gist, never the group's name or who else was in it, and like anything he carries between chats you see it
     first in your DM: "Sending this to Sam in 30 s" with **Cancel** and **Don't do that** (a card when the leak check
     does not clear it), then **Unsend** once it has gone. **Don't do that** asks what to stop: checking back in that
-    DM, with that person, or on things like it. If your queue for other chats is full, it is dropped, not kept.
+    DM, with that person, or on things like it. If your queue for other chats is full, it is dropped, not kept. If the
+    moment closes during the 30 seconds (quiet hours begin, or they write in the DM), nothing is sent and the follow-up
+    waits for its next moment like any other, then Dom writes it again and shows it to you again.
   - Something sensitive said in a group (health, including any test or lab result, money trouble, a relationship or
     breakup, a death, religion, politics, legal matters, identity) he never checks back on, not even in their DM. A
     single sensitive word is enough: "how the interview went after the funeral" is about the funeral.

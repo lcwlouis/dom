@@ -1316,3 +1316,40 @@ async def test_follow_ups_between_chats_save_to_config_at_once(dashboard):
         assert result.status_code == 200, result.text
         assert result.json()["between_chats_follow_ups"] == "off" and app.config.between_chats.follow_ups == "off"
     assert tomllib.loads(path.read_text())["between_chats"] == {"follow_ups": "off"}
+
+
+@pytest.mark.parametrize("field,route", [
+    ("pings", ""), ("follow_ups", "/follow-ups"), ("pass_on", "/pass-on"),
+])
+@pytest.mark.parametrize("mode", ["off", "shadow", "on"])
+async def test_between_chats_every_mode_saves_and_reloads(dashboard, field, route, mode):
+    """Each mode the page offers must survive the save and the next load of the permissions page."""
+    app, path, browser = dashboard
+    async with browser() as client:
+        revision = (await client.get(PERMISSIONS)).json()["revision"]
+        result = await client.post(PINGS + route, headers=ORIGIN_HEADER, json={"revision": revision, field: mode})
+        assert result.status_code == 200, result.text
+        assert result.json()[f"between_chats_{field}"] == mode
+        reloaded = await client.get(PERMISSIONS)
+        assert reloaded.status_code == 200, reloaded.text
+        assert reloaded.json()[f"between_chats_{field}"] == mode
+    assert tomllib.loads(path.read_text())["between_chats"][field] == mode
+
+
+def test_permissions_response_types_hold_every_config_value():
+    """A setting's response type must be able to hold whatever the config allows, or a save breaks the page."""
+    from typing import get_args
+
+    from dom.config import BetweenChatsConfig, StudioConfig
+    from dom.web.model_settings import Permissions
+
+    pairs = [
+        ("between_chats_pings", BetweenChatsConfig, "pings"),
+        ("between_chats_follow_ups", BetweenChatsConfig, "follow_ups"),
+        ("between_chats_pass_on", BetweenChatsConfig, "pass_on"),
+        ("profile_photo_every_days", StudioConfig, "profile_photo_every_days"),
+    ]
+    for view_field, source, source_field in pairs:
+        assert set(get_args(Permissions.model_fields[view_field].annotation)) == set(
+            get_args(source.model_fields[source_field].annotation)
+        ), view_field

@@ -12,6 +12,7 @@ from dom import pings
 from dom.config import BetweenChatsConfig, Config
 from dom.mind import CODE_ASK, Mind
 from dom.presence import parse_habits
+from dom.web import api_between
 from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, migrate_database
 from dom.telegram.handlers import handle_message
 from test_cross_chat import approve_chat, call_tool, process_ready
@@ -1049,6 +1050,44 @@ async def test_the_log_lists_rules_and_the_owner_removes_one_or_seals_a_chat(mak
         assert not await app.store.may_pass_on(GROUP)
         bad = await web.post("/api/between-chats/pass-on", json={"chat_id": "x", "on": False}, headers=POST_HEADERS)
         assert bad.status_code == 422
+
+
+async def test_every_approved_chat_but_the_owners_has_its_own_switch(make_app, browser):
+    """The switch belongs to the chat, not to a row: a chat with nothing logged has one, the owner's DM has none."""
+    app = make_app()
+    await setup(app)
+    await approve_chat(app, OWNER, "Owner DM")
+    await approve_chat(app, GROUP - 1, "Book Club")
+    async with browser(app) as web:
+        view = (await web.get("/api/between-chats")).json()
+        assert view["items"] == []
+        by_id = {chat["chat_id"]: chat for chat in view["chats"]}
+        assert OWNER not in by_id
+        assert {GROUP, GROUP - 1, FRIEND} <= set(by_id)
+        assert (by_id[GROUP]["title"], by_id[GROUP]["scope"], by_id[GROUP]["pass_on"]) == ("The Group", "group", True)
+        assert by_id[FRIEND]["scope"] == "friend_dm"
+        done = (await web.post(
+            "/api/between-chats/pass-on", json={"chat_id": GROUP - 1, "on": False}, headers=POST_HEADERS,
+        )).json()
+        assert {chat["chat_id"]: chat["pass_on"] for chat in done["chats"]}[GROUP - 1] is False
+
+
+async def test_the_log_pages_back_through_older_rows(make_app, browser):
+    app = make_app()
+    await setup(app)
+    now = app.dispatch.now()
+    for number in range(api_between.PAGE + 30):
+        await app.store.add_mind_item(
+            "ask", GROUP, "group", f"Ask {number}", now, now + timedelta(days=1), source_title="The Group",
+        )
+    async with browser(app) as web:
+        first = (await web.get("/api/between-chats")).json()
+        assert len(first["items"]) == api_between.PAGE and first["items"][0]["what"] == f"Ask {api_between.PAGE + 29}"
+        assert first["next_before"] == first["items"][-1]["id"]
+        older = (await web.get(f"/api/between-chats/older?before={first['next_before']}")).json()
+        assert [row["what"] for row in older["items"]] == [f"Ask {n}" for n in range(29, -1, -1)]
+        assert older["next_before"] is None
+        assert (await web.get("/api/between-chats/older?before=0")).status_code == 422
 
 
 async def test_this_person_from_dont_do_that_makes_her_next_answer_a_card(make_app):
