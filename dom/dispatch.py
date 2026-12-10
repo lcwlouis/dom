@@ -198,6 +198,7 @@ class TurnAttempt:
     visited: bool = False
     queued: bool = False  # reached the attention queue; superseded there without a visit, it costs no restart
     resume_visit: bool = False
+    tier: Tier = "later"  # its attention tier (dom.attention); a restart of a chosen answer keeps it
     stay_check: bool = False  # a reply went out, so Jev owes the after-turn staying-online decision
     think_more: bool = False  # ... and Jev chose now_then_more, so a deep second look follows (dom.think_more)
     escalation_retry: RetryTask | None = None
@@ -1613,6 +1614,7 @@ class Dispatcher:
             resumed = prior[-1].answering
             attempt.resume_visit = prior[-1].visited or prior[-1].resume_visit
             if resumed:  # the restarted answer was already chosen: a newer message must not turn it into a skip
+                attempt.tier = prior[-1].tier  # nor drop it down the attention queue (it is not judged again)
                 catch_up, count = catch_up or prior[-1].catch_up, prior[-1].away
                 # and so does this attempt, even if it is itself restarted before reaching the model
                 attempt.answering, attempt.catch_up, attempt.away = True, catch_up, count if catch_up else 0
@@ -2009,7 +2011,7 @@ class Dispatcher:
             await check_model_allowed()
         if bot_depth is not None and not await store.advance_bot_depth(chat_id, newest.id, bot_depth):
             return True, until, False
-        tier: Tier = "later"
+        tier = attempt.tier
         if (followup or attempt.late_document) and bot_depth is None:
             tier = "next"
         elif not (catch_up or background or bot_depth is not None):
@@ -2018,6 +2020,7 @@ class Dispatcher:
                 verdict is not None and verdict.confident and verdict.action == "reply"
             ):
                 tier = "next"
+        attempt.tier = tier
         # One reasoning level for the whole turn (adaptive effort §3.2): Jev's choice when this turn was judged, else light.
         with model_request("chat", chat_id, partial(self.model_allowed, chat_id)), \
                 turn_effort(settle_effort(triage, group=scope == "group")) as level:

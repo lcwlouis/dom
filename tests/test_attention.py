@@ -169,9 +169,20 @@ async def test_failed_visit_frees_token_and_spend_cap_skips_compose(setup_dispat
                for row in await app.store.recent_turns())
 
 
-async def test_waiting_supersedes_keep_age_and_do_not_use_restart_budget(setup_dispatch, monkeypatch):
+@pytest.mark.parametrize("slow_triage", [False, True])
+async def test_waiting_supersedes_keep_age_and_do_not_use_restart_budget(setup_dispatch, monkeypatch, slow_triage):
     app, dispatch, clock = await setup_dispatch(FakeJev(done=1))
     await dispatch.presence.go_online(GROUP, parse_habits(""))
+    judged = asyncio.Event()
+    if slow_triage:  # Jev answers the newer messages only after their restarted turn has queued: it keeps its tier
+        triage = dispatch._triage_arrival_body
+
+        async def held(arrival):
+            if arrival.msg.msg_id > 1:
+                await judged.wait()
+            await triage(arrival)
+
+        monkeypatch.setattr(dispatch, "_triage_arrival_body", held)
     async with dispatch.attention.visit(FRIEND, "friend_dm", "next", clock()):
         since = clock()
         for msg_id in (1, 2, 3, 4):
@@ -181,6 +192,7 @@ async def test_waiting_supersedes_keep_age_and_do_not_use_restart_budget(setup_d
             assert not dispatch.attention.main.waiting[GROUP].resume
             clock.advance(seconds=1)
         assert sum(attempt.visited for attempt in dispatch._interrupted[GROUP][None]) == 0
+    judged.set()
     await asyncio.wait_for(drain_dispatch(dispatch), 2)
     [row] = await app.store.recent_turns()
     [visit] = turn_log.visits_in(json.loads(row["trace"]))
