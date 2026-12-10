@@ -706,7 +706,7 @@ PROPOSE_MEMORY_EDIT_TOOL = Tool(
                     "remove: delete lines matching unique `old`; set: replace the whole file with `text`."
                 ),
             },
-            "text": {"type": "string", "description": "Entry to add, replacement text, or full file content for `set`."},
+            "reason": {"type": "string", "maxLength": REASON_LIMIT, "description": "One-line reason shown on the approval card."},
             "old": {
                 "type": "string",
                 "description": (
@@ -714,11 +714,11 @@ PROPOSE_MEMORY_EDIT_TOOL = Tool(
                     "`in_line` line. For `replace`, keep it as short as the change."
                 ),
             },
+            "text": {"type": "string", "description": "Entry to add, replacement text, or full file content for `set`."},
             "in_line": {
                 "type": "string",
                 "description": "For `replace`: a few words found on only one line, when `old` is on several.",
             },
-            "reason": {"type": "string", "maxLength": REASON_LIMIT, "description": "One-line reason shown on the approval card."},
         },
         "required": ["file", "op", "reason"],
     },

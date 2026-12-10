@@ -114,8 +114,21 @@ class Tool:
     def openai_schema(self) -> dict:
         return {
             "type": "function",
-            "function": {"name": self.name, "description": self.description, "parameters": self.schema},
+            "function": {"name": self.name, "description": self.description, "parameters": required_first(self.schema)},
         }
+
+
+def required_first(schema: dict) -> dict:
+    """The schema with its required properties ahead of the optional ones, each group in declared order. Some local
+    servers constrain a call's arguments to the schema's property order, so a model that writes an optional field
+    first can no longer write a required one after it (the home model left out a reminder's `when` this way). Built-in
+    tools declare this order already; this also holds it for plugin and other generated schemas."""
+    properties, required = schema.get("properties"), schema.get("required")
+    if not isinstance(properties, dict) or not isinstance(required, list):
+        return schema
+    ordered = {key: value for key, value in properties.items() if key in required}
+    ordered.update((key, value) for key, value in properties.items() if key not in required)
+    return schema if list(ordered) == list(properties) else {**schema, "properties": ordered}
 
 
 # ---- search ----------------------------------------------------------------------
@@ -296,9 +309,11 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
         else:
             return "error: that reminder is no longer active"
         return json.dumps({"action": action, **result}, ensure_ascii=False)
+    if missing := [key for key in ("text", "when") if not (isinstance(args.get(key), str) and args[key].strip())]:
+        return MISSING_REMINDER_FIELD.format(fields=" and ".join(missing), verb="is" if len(missing) == 1 else "are")
     goal_ref = args.get("goal_id")
     goal_id = None
-    if goal_ref is not None:
+    if not (goal_ref is None or isinstance(goal_ref, str) and goal_ref.strip().casefold() in _NO_GOAL):
         if ctx.app is None or (goal_id := await ctx.app.store.resolve("g", goal_ref)) is None or await ctx.app.goals.get(goal_id) is None:
             return UNKNOWN_GOAL
     text, repeat = args.get("text"), args.get("repeat", "")
@@ -323,6 +338,12 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
     return json.dumps(result)
 
 
+MISSING_REMINDER_FIELD = (
+    "error: {fields} {verb} missing, so nothing was saved. create needs text (the note sent to the owner) and when "
+    "(the local date and time, ISO-8601 such as 2026-12-10T21:30). Call remind again with both."
+)
+# What a model writes into the optional goal_id when it means no goal; anything else must name a real goal.
+_NO_GOAL = frozenset({"", "auto", "none", "null", "0", "n/a", "-"})
 UNKNOWN_GOAL = (
     "error: goal_id does not match any of the owner's goals, so nothing was saved. goal_id is optional and is only "
     "ever an id the goals tool listed. Call remind again with goal_id left out entirely, and do not guess another id."
@@ -375,13 +396,13 @@ REMIND_TOOL = Tool(
         "type": "object",
         "properties": {
             "action": {"type": "string", "enum": ["list", "create", "update", "cancel"]},
-            "id": {"type": "string", "description": "An existing reminder id from list or the active state"},
-            "include_history": {"type": "boolean"},
-            "when": {"type": "string"},
-            "text": {"type": "string"},
+            "id": {"type": "string", "description": "update and cancel: an existing reminder id from list or the active state"},
+            "text": {"type": "string", "description": "create: the note sent to the owner (required)"},
+            "when": {"type": "string", "description": "create: local date and time, ISO-8601 such as 2026-12-10T21:30 (required)"},
             "importance": {"type": "string", "enum": ["critical", "normal", "casual"], "default": "normal"},
             "repeat": {"type": "string", "enum": ["", "daily", "weekdays", "weekly"], "default": ""},
             "repeat_phrase": {"type": "string", "description": "Quote the owner's exact words specifying the recurring cadence in their language."},
+            "include_history": {"type": "boolean"},
             "goal_id": {"type": "string", "description": "Optional. Omit it. Only an existing goal's id exactly as the goals tool listed it; never invent one, and never pass a placeholder such as auto, none or 0."},
         },
         "required": ["action"],
@@ -434,14 +455,14 @@ PROPOSE_JOB_TOOL = Tool(
         "properties": {
             "title": {"type": "string", "maxLength": 60},
             "instruction": {"type": "string", "maxLength": 1000},
+            "days": {"type": "integer", "minimum": 1, "maximum": 127},
+            "at": {"type": "string", "description": "Local 24-hour time HH:MM"},
             "queries": {
                 "type": "array",
                 "items": {"type": "string", "maxLength": 120},
                 "maxItems": 2,
                 "default": [],
             },
-            "days": {"type": "integer", "minimum": 1, "maximum": 127},
-            "at": {"type": "string", "description": "Local 24-hour time HH:MM"},
         },
         "required": ["title", "instruction", "days", "at"],
         "additionalProperties": False,
@@ -1402,11 +1423,11 @@ MESSAGE_CHAT = Tool(
         "type": "object",
         "properties": {
             "chat": {"type": "string", "description": "The chat title or numeric ID"},
+            **_DELIVERY_FIELDS,
             "voice": {"type": "boolean", "description": "Send as a voice note instead of plain text (uses Studio TTS)"},
             "video_note": {"type": "boolean", "description": "Send as a round video note / telebubble (uses Studio video)"},
             "scene": {"type": "string", "maxLength": 200, "description": "Optional scene description when video_note=true"},
             "ask": {"type": "integer", "description": "When this passes on the owner's answer to an ask, its number"},
-            **_DELIVERY_FIELDS,
         },
         "required": ["chat", "text", "reason"],
     },

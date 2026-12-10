@@ -75,8 +75,8 @@ DRAFT_PLUGIN_TOOL = Tool(
         "type": "object",
         "properties": {
             "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]{1,31}$"},
-            "why": {"type": "string", "maxLength": projects.WHY_LIMIT},
             "brief": {"type": "string", "maxLength": BRIEF_LIMIT},
+            "why": {"type": "string", "maxLength": projects.WHY_LIMIT},
             "sample_urls": {"type": "array", "items": {"type": "string", "maxLength": 500}, "maxItems": projects.SAMPLES},
         },
         "required": ["name", "brief"],

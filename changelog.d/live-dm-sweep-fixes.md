@@ -1,0 +1,1 @@
+- **Reminders work on the home model.** Every tool now lists its required fields first and a reminder asks for its text before its time, so a home-lab server that writes arguments in schema order no longer loses the time. A left-out time or text is named in the error, and a placeholder goal (empty, "auto", "none") counts as no goal instead of refusing the reminder.

@@ -83,14 +83,17 @@ def _after_gap(wall: datetime, tz: ZoneInfo) -> datetime | None:
     return None
 
 
+WHEN_FORMAT = "when must be an ISO-8601 local date and time such as 2026-12-10T21:30"
+
+
 def _parse_when(when: str, tz: ZoneInfo) -> datetime:
     if not isinstance(when, str) or when[10:11] not in ("T", " "):
-        raise ValueError("when must be an ISO-8601 date and time")
+        raise ValueError(WHEN_FORMAT)
     try:
         instant = datetime.fromisoformat(when)
         due = instant.astimezone(timezone.utc) if instant.tzinfo else _utc_local(instant, tz)
     except (OverflowError, ValueError):
-        raise ValueError("when must be an ISO-8601 date and time") from None
+        raise ValueError(WHEN_FORMAT) from None
     if due is None:
         raise ValueError("when is a local time that does not exist")
     return due

@@ -331,13 +331,38 @@ async def test_an_invented_goal_id_is_refused_the_same_way_and_says_to_leave_it_
     ctx = await tool_context(app)
     refusals = {
         await REMIND_TOOL.handler({"when": "2099-01-01T09:00:00+00:00", "text": "x", "goal_id": bad}, ctx)
-        for bad in ("auto", "none", "0", "weekdays")
+        for bad in ("weekdays", "g7", "goal-1")
     }
     [refusal] = refusals  # no echo of the invented id, so a repeat is recognisably the same refusal
     assert refusal.startswith("error:") and "left out" in refusal and "optional" in refusal
     assert await app.dispatch.reminders.active() == []
     ok = json.loads(await REMIND_TOOL.handler({"when": "2099-01-01T09:00:00+00:00", "text": "x"}, ctx))
     assert ok["action"] == "create" and "goal_id" not in ok
+
+
+@pytest.mark.parametrize("placeholder", ["", "auto", "None", " 0 ", "null"])
+async def test_a_placeholder_goal_id_means_no_goal(make_app, placeholder):
+    from dom.tools import REMIND_TOOL
+    app = make_app()
+    ctx = await tool_context(app)
+    saved = json.loads(await REMIND_TOOL.handler(
+        {"action": "create", "text": "Move the laundry", "importance": "normal", "goal_id": placeholder,
+         "when": "2099-01-01T09:00"}, ctx))
+    assert saved["text"] == "Move the laundry" and "goal_id" not in saved
+
+
+@pytest.mark.parametrize("args,missing", [
+    ({"text": "Move the laundry", "goal_id": ""}, "when is missing"),
+    ({"when": "2099-01-01T09:00"}, "text is missing"),
+    ({"text": " ", "when": ""}, "text and when are missing"),
+])
+async def test_a_reminder_without_text_or_when_names_the_missing_field(make_app, args, missing):
+    from dom.tools import REMIND_TOOL
+    app = make_app()
+    ctx = await tool_context(app)
+    refusal = await REMIND_TOOL.handler({"action": "create", **args}, ctx)
+    assert refusal.startswith(f"error: {missing}, so nothing was saved") and "2026-12-10T21:30" in refusal
+    assert await app.dispatch.reminders.active() == []
 
 
 def test_the_remind_schema_marks_goal_id_optional_and_says_not_to_invent_it():
