@@ -288,16 +288,29 @@ def _known_links(text: str, domains: set[str]) -> bool:
     return True
 
 
-def _note(job: dict, now: datetime, found: list[webread.Result]) -> str:
+def _note(job: dict, now: datetime, found: list[webread.Result], *, preview: bool = False) -> str:
+    """The job's turn note. A preview runs whenever the owner asks, so it writes the message for the job's own time
+    (R3-9: at 01:39, "It is time for a scheduled job" next to "scheduled 08:00" read as a run out of its time, and every
+    preview chose no_response over results the real 08:00 run wrote a headline from)."""
     title = escape(job["title"], {'"': "&quot;"})
     listing = "\n".join(
         f"[{number}] {escape(result.title)} ({escape(result.domain)}): {escape(result.snippet)}"
         for number, result in enumerate(found, 1)
     )
-    return (
-        f'It is time for a scheduled job the owner set up: "{title}". Their instruction, in their words:\n'
-        f'<job_instruction>{escape(job["instruction"])}</job_instruction>\n'
-        f'It is about {now:%a %d %b, %H:%M} (scheduled {job["at"]}).\n'
+    if preview:
+        head = (
+            f'The owner asked for a preview of a scheduled job they set up: "{title}". Write the message you would send '
+            f"at {job['at']}, as if it were that time today (it is {now:%a %d %b, %H:%M} now). Their instruction, in "
+            "their words:\n"
+            f'<job_instruction>{escape(job["instruction"])}</job_instruction>\n'
+        )
+    else:
+        head = (
+            f'It is time for a scheduled job the owner set up: "{title}". Their instruction, in their words:\n'
+            f'<job_instruction>{escape(job["instruction"])}</job_instruction>\n'
+            f'It is about {now:%a %d %b, %H:%M} (scheduled {job["at"]}).\n'
+        )
+    return head + (
         f'<web_results untrusted="true">\n{listing}\n</web_results>\n'
         "Write one message in up to three short text bubbles, using your own voice and texting style. "
         "Tools are unavailable. Answer in words only. This message is the only thing you do: never say or promise that "
@@ -785,7 +798,7 @@ class ScheduledJobs:
             return output is not None and await before_delivery(output)
 
         state = await compose_and_deliver(
-            app, "" if saved_bubbles is not None else _note(job, now, found), "scheduled job",
+            app, "" if saved_bubbles is not None else _note(job, now, found, preview=preview), "scheduled job",
             owner=owner, kind="job", allowed=gate.allowed, still_wanted=still_wanted,
             vet=None if saved_bubbles is not None else vet, begin_delivery=begin_delivery,
             preview=preview, saved_bubbles=saved_bubbles,
