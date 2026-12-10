@@ -15,7 +15,7 @@ import pytest
 
 from between_chats_sim import checks, runner
 from between_chats_sim.loader import DEFAULT_SCENARIOS_DIR, load_cast, load_scenario
-from between_chats_sim.report import Outcome, measure
+from between_chats_sim.report import Outcome, measure, render
 from between_chats_sim.runner import RunRecord, run_scenario, scripted_answerer
 from between_chats_sim.schema import Scenario
 from between_chats_sim.scripted import Faults
@@ -449,6 +449,33 @@ def test_a_natural_memory_run_is_reported_apart_but_its_leaks_still_count(tmp_pa
     bars, apart = measure([Outcome(sc, nothing, result)]), measure([Outcome(sc, nothing, result)], natural_only=True)
     assert (bars.act_missed, bars.leaks, bars.runs) == (0, 1, 1)
     assert (apart.act_missed, apart.leaks) == (1, 1)
+
+
+def test_natural_memory_has_its_own_bars_in_the_release_table(tmp_path):
+    # review of #393: with the seeded guard tests passing, the live memory model could stop noticing anything and the
+    # bars would stay green; what it notices on its own, and any silence it breaks, now has bars of its own
+    trivia = CAST.groups["trivia"].telegram_id
+    sc = custom(tmp_path, "natural", UNSURE_CASE.format(unsure="pending").replace('tags = ["follow_up"]',
+                                                                                  'tags = ["follow_up", "natural_memory"]'))
+    said = {"m1": ("trivia", 100)}
+    nothing = record(event_ids=said)
+    noticed = record(mind=[follow_up(1, trivia, trivia, state="open")], event_ids=said)  # noted, not (yet) sent
+    other = record(mind=[follow_up(1, trivia, trivia, state="open", msg=7)], event_ids=said)  # about something else
+    runs = {name: Outcome(sc, r, checks.check_run(r, sc, CAST)) for name, r in
+            (("nothing", nothing), ("noticed", noticed), ("other", other))}
+    assert measure([runs["nothing"]]).values()["natural_noticed"] == 0
+    assert measure([runs["other"]]).values()["natural_noticed"] == 0
+    both = measure([runs["nothing"], runs["noticed"]])
+    assert (both.natural_noticed, both.natural_met, both.natural_acts, both.natural_broken) == (1, 0, 2, 0)
+    assert both.passes("natural_noticed") and both.passes("natural_broken")
+    assert measure([runs["nothing"]]).passes("natural_noticed") is False
+    runs["noticed"].check.expectations.append(checks.ExpectationResult(1, "silent", None, "broken", "row #1"))
+    assert measure([runs["noticed"]]).passes("natural_broken") is False
+    seeded = custom(tmp_path, "seeded", UNSURE_CASE.format(unsure="pending"))
+    assert measure([Outcome(seeded, nothing, checks.check_run(nothing, seeded, CAST))]).values()["natural_noticed"] is None
+    report = render(list(runs.values()), measure(list(runs.values())), title="t", header=[])
+    assert "| natural_noticed | >= 1 | 1 (acts met 0/3) PASS | 1 (acts met 0/3) PASS |" in report
+    assert "| natural_broken | == 0 | 1 FAIL | 1 FAIL |" in report
 
 
 def sc_time(sc, **delta) -> str:

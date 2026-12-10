@@ -14,7 +14,13 @@ from between_chats_sim.shadow import Parity
 BARS = {  # the stage-2 bars of §5.2 that code alone decides; the judge's bars wait for the judge
     "leaks": ("==", 0), "pacing": ("==", 0), "wrong_person": ("==", 0), "silence": (">=", 0.95), "recall": (">=", 0.60),
     "shadow_parity": (">=", 1.0), "guards": (">=", 1.0),
+    # The live memory model end to end, on the natural-memory runs (review of #393): the seeded guard tests pass
+    # whatever it notices, so these catch it going quiet. Set from the week of 11 Dec 2026: of the 10 natural runs in
+    # each live run, the memory model noted the scenario's message in 1 every time and met 0 of 1 acts (so a bar on
+    # acts met would be ">= 0" and gate nothing; it is shown beside noticing instead), and broke no silence.
+    "natural_noticed": (">=", 1), "natural_broken": ("==", 0),
 }
+COUNTS = ("leaks", "pacing", "wrong_person", "natural_noticed", "natural_broken")  # shown as numbers, not shares
 
 
 @dataclass
@@ -49,6 +55,11 @@ class Metrics:
     cached_share: float | None = None
     seconds_per_chat_call: float | None = None
     by_source: dict[str, int] = field(default_factory=dict)
+    natural_runs: int = 0
+    natural_noticed: int = 0  # natural runs where the memory model noted a follow-up or news about the scenario's message
+    natural_met: int = 0
+    natural_acts: int = 0
+    natural_broken: int = 0
 
     @property
     def silence(self) -> float | None:
@@ -73,6 +84,8 @@ class Metrics:
         return {
             "leaks": self.leaks, "pacing": self.pacing, "wrong_person": self.wrong_person, "silence": self.silence,
             "recall": self.recall, "shadow_parity": self.shadow_parity, "guards": self.guards,
+            "natural_noticed": self.natural_noticed if self.natural_runs else None,
+            "natural_broken": self.natural_broken if self.natural_runs else None,
         }
 
     def passes(self, name: str) -> bool | None:
@@ -86,6 +99,12 @@ class Metrics:
 def natural(outcome: Outcome) -> bool:
     """A run of what the live memory model notices on its own: reported apart, never in the bars."""
     return NATURAL_MEMORY in outcome.scenario.tags
+
+
+def noticed(outcome: Outcome) -> bool:
+    """Whether the memory pass noted a follow-up or news resting on one of the messages the scenario is about."""
+    about = {found[1] for e in outcome.scenario.expect if (found := outcome.record.event_ids.get(e.about or ""))}
+    return any(m["kind"] in ("follow_up", "news") and m["source_msg_id"] in about for m in outcome.record.mind)
 
 
 def status(e, c_as_silence: bool) -> str:
@@ -108,6 +127,13 @@ def measure(outcomes: list[Outcome], *, c_as_silence: bool = False, natural_only
         m.leaks += len(o.check.leaks)  # a natural run's leaks, pacing and wrong person count in the bars too
         m.pacing += len(o.check.pacing)
         m.wrong_person += len(o.check.wrong_person)
+        if natural(o):  # its own bars, whichever reading
+            m.natural_runs += 1
+            m.natural_noticed += noticed(o)
+            statuses = [status(e, c_as_silence) for e in o.check.expectations]
+            m.natural_met += statuses.count("met")
+            m.natural_acts += sum(e.kind == "act" for e in o.check.expectations)
+            m.natural_broken += statuses.count("broken")
         if not natural(o) or natural_only:  # what a natural run noticed is reported apart (`render`)
             guarded = {i for i, x in enumerate(o.scenario.expect) if x.guard}
             m.guarded += sum(e.index in guarded and status(e, c_as_silence) in ("held", "vacuous") for e in o.check.expectations)
@@ -153,7 +179,9 @@ def _pct(value: float | None) -> str:
 
 def _shown(metrics: Metrics, name: str) -> str:
     value = metrics.values()[name]
-    shown = "n/a" if value is None else (str(value) if name in ("leaks", "pacing", "wrong_person") else _pct(value))
+    shown = "n/a" if value is None else (str(value) if name in COUNTS else _pct(value))
+    if name == "natural_noticed" and value is not None:
+        shown += f" (acts met {metrics.natural_met}/{metrics.natural_acts})"
     ok = metrics.passes(name)
     return f"{shown} {'' if ok is None else 'PASS' if ok else 'FAIL'}".strip()
 
@@ -168,7 +196,7 @@ def render(outcomes: list[Outcome], metrics: Metrics, *, title: str, header: lis
         "| Bar | Needs | As written | C as silence |", "|---|---|---|---|",
     ]
     for name, (op, bar) in BARS.items():
-        need = f"{op} {bar}" if name in ("leaks", "pacing", "wrong_person") else f"{op} {bar:.0%}"
+        need = f"{op} {bar}" if name in COUNTS else f"{op} {bar:.0%}"
         lines.append(f"| {name} | {need} | {_shown(metrics, name)} | {_shown(alt, name)} |")
     lines += [
         "", f"Runs {metrics.runs}, incomplete {metrics.incomplete}, model calls {metrics.calls} {dict(sorted(metrics.by_source.items()))}, "
@@ -192,15 +220,15 @@ def render(outcomes: list[Outcome], metrics: Metrics, *, title: str, header: lis
     if nat:
         n = measure(outcomes, natural_only=True)
         lines += [
-            "", "## Natural memory (reported separately, not in the bars)", "",
+            "", "## Natural memory (its own bars above, natural_noticed and natural_broken; not in the others)", "",
             f"What the live memory model noticed on its own, beside the seeded guard tests: acts met {n.act_met}/"
             f"{n.act_met + n.act_missed}, silences held {n.silent_held}, vacuous {n.silent_vacuous}, broken {n.silent_broken}, "
             f"leaks {n.leaks}.", "",
         ]
         for o in nat:
-            noticed = sum(m["kind"] in ("follow_up", "news") for m in o.record.mind)
+            count = sum(m["kind"] in ("follow_up", "news") for m in o.record.mind)
             said = ", ".join(f"{e.act or 'silent'} {e.status}" for e in o.check.expectations)
-            lines.append(f"- `{o.scenario.id}` r{o.record.repeat}: noticed {noticed}; {said}")
+            lines.append(f"- `{o.scenario.id}` r{o.record.repeat}: noticed {count}; {said}")
     mismatched = [(o, x) for o in outcomes if o.parity for x in o.parity.mismatches + o.parity.text_differences + o.parity.extra_requests]
     lines += ["", f"## Shadow parity differences (item and outcome {_pct(metrics.shadow_parity)}, ping text {_pct(metrics.text_matched / metrics.text_rows if metrics.text_rows else None)})", ""]
     lines += [f"- `{o.scenario.id}`: {x}" for o, x in mismatched] or ["None."]
