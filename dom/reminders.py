@@ -14,7 +14,7 @@ import logging
 import re
 import sqlite3
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from functools import partial
 from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape
@@ -148,18 +148,31 @@ def _matches_import(row: sqlite3.Row, *, text: str, due: datetime | None, repeat
     return previous.time() == local.time() and (repeat != "weekly" or previous.weekday() == local.weekday())
 
 
-def _next_due(due: datetime, repeat: str, now: datetime, tz: ZoneInfo) -> str | None:
+def _next_occurrence(
+    due: datetime, repeat: str, now: datetime, tz: ZoneInfo, wall_time: str | None = None,
+) -> tuple[str, str | None] | None:
+    """The next due time after `now`, resolved on each date from the local time the reminder was asked for
+    (`wall_time`, else `due`'s own), and the `wall_time` to keep with it: that time when a clock gap moved the due time
+    off it, else None. Resolving from the prior due time instead would make one spring-forward shift every later day."""
     if not repeat:
         return None
-    wall = due.astimezone(tz).replace(tzinfo=None)
+    local = due.astimezone(tz)
+    asked = time.fromisoformat(wall_time) if wall_time else local.time().replace(tzinfo=None)
+    wall = datetime.combine(local.date(), asked)
     step = timedelta(days=7 if repeat == "weekly" else 1)
     while True:
         wall += step
         if repeat == "weekdays" and wall.weekday() >= 5:
             continue
-        candidate = _utc_local(wall, tz) or _after_gap(wall, tz)
+        exact = _utc_local(wall, tz)
+        candidate = exact or _after_gap(wall, tz)
         if candidate is not None and candidate > now:
-            return candidate.isoformat()
+            return candidate.isoformat(), None if exact is not None else asked.isoformat()
+
+
+def _next_due(due: datetime, repeat: str, now: datetime, tz: ZoneInfo, wall_time: str | None = None) -> str | None:
+    occurrence = _next_occurrence(due, repeat, now, tz, wall_time)
+    return occurrence[0] if occurrence is not None else None
 
 
 def _carry(styled: str | None, text: str) -> str:
@@ -506,15 +519,21 @@ class Reminders:
                     return False, str(error)
                 if due <= now:
                     return False, "The new time must be in the future."
-                due_at = due.isoformat()
+                due_at, wall_time = due.isoformat(), None
             elif datetime.fromisoformat(row["due_at"]) > now:
-                due_at = row["due_at"]
-            elif not (due_at := _next_due(datetime.fromisoformat(row["due_at"]), row["repeat"], now, self._tz)):
+                due_at, wall_time = row["due_at"], row["wall_time"]
+            elif next_occurrence := _next_occurrence(
+                datetime.fromisoformat(row["due_at"]), row["repeat"], now, self._tz, row["wall_time"],
+            ):
+                due_at, wall_time = next_occurrence
+            else:
                 return False, "That reminder's time has passed. Pick a new time for it."
             if self.is_delivering(reminder_id):  # the old occurrence would finish the new one as done
                 return False, "Cannot reinstate this reminder while it is being delivered."
             ref = row["public_id"]
-            result = await app.store.reinstate_reminder(owner, reminder_id, expected_created_at, due_at, MAX_ACTIVE)
+            result = await app.store.reinstate_reminder(
+                owner, reminder_id, expected_created_at, due_at, MAX_ACTIVE, wall_time,
+            )
             if result != "reinstated":
                 return False, {
                     "not_found": "Reminder not found.", "stale": STALE_MESSAGE, "active": "That reminder is already active.",
@@ -602,15 +621,17 @@ class Reminders:
 
     async def _advance(self, row: dict, now: datetime) -> None:
         due = datetime.fromisoformat(row["due_at"])
-        next_due = _next_due(due, row["repeat"], now, self._tz)
-        await self.app.store.finish_reminder(row["id"], now.isoformat(), next_due)
+        next_due, wall_time = _next_occurrence(due, row["repeat"], now, self._tz, row.get("wall_time")) or (None, None)
+        await self.app.store.finish_reminder(row["id"], now.isoformat(), next_due, wall_time)
 
     async def _skip(self, row: dict, now: datetime) -> None:
         async with self._delivery_lock:
             if row["id"] in self._in_flight:
                 return
-            next_due = _next_due(datetime.fromisoformat(row["due_at"]), row["repeat"], now, self._tz)
-            if not await self.app.store.skip_reminder(row["id"], row["due_at"], next_due):
+            next_due, wall_time = _next_occurrence(
+                datetime.fromisoformat(row["due_at"]), row["repeat"], now, self._tz, row.get("wall_time"),
+            ) or (None, None)
+            if not await self.app.store.skip_reminder(row["id"], row["due_at"], next_due, wall_time):
                 return
             self._deliveries.pop(row["id"], None)
         log.info("skipped casual reminder %s: overdue since %s", row["id"], row["due_at"])

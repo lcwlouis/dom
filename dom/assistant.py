@@ -7,10 +7,12 @@ block in the owner DM's turn note. Off, nothing here runs.
 - Each message is one model call through the chat route with the owner-DM persona, attributed to the `assistant` kind
   and gated by `background_allowed` (the monthly cap and the area limits, not the daily cap).
 - Each (message, local date) has one claim in the store, taken atomically before anything is generated: `generating`,
-  then `sent` (or a final `nothing`, `blocked`, `failed` or `off`). The claim is kept when the send fails, so a message
-  goes out at most once a day, restarts and concurrent ticks included. A message is sent late only within `WINDOW` of
-  its scheduled instant (resolved in the owner's timezone and compared in UTC, so DST cannot stretch it); after that
-  the day is skipped.
+  then `delivering` just before Telegram can receive the first bubble, then `sent` (or a final `nothing`, `blocked`,
+  `failed` or `off`). The claim is kept when the send fails, so a message goes out at most once a day, restarts and
+  concurrent ticks included. A restart that stops a `generating` message, when nothing can have been sent, writes it
+  again on a later tick; a `delivering` one may have reached the owner and is never sent again. A message is sent late
+  only within `WINDOW` of its scheduled instant (resolved in the owner's timezone and compared in UTC, so DST cannot
+  stretch it); after that the day is skipped.
 - Dom asleep defers the message until he is up, within the window; if he falls asleep, or the owner writes, while it
   is being written the claim goes back to `deferred`. Offline is not a reason to wait: like an opener, the message brings him online.
 - Facts and the calendar are gathered for the claimed date, so a late wrap-up still covers the day it belongs to.
@@ -103,6 +105,7 @@ def _phrase(text: object) -> str:
 class Assistant:
     def __init__(self, app: App):
         self.app = app
+        self._writing: set[str] = set()  # claims this process is generating now; a restart forgets them
 
     # ---- the scheduled messages -----------------------------------------------------------------------------------
 
@@ -130,14 +133,14 @@ class Assistant:
         day, due = latest_slot(now, clock, tz)
         claim = f"assistant:{kind}:{day.isoformat()}"
         held = await app.store.kv_get(claim)
-        if held not in (None, "deferred"):
+        if held not in (None, "deferred", "generating") or claim in self._writing:
             return
         if now - due > WINDOW:
             # Too late: the day is skipped. Say so for today's slot, and for an earlier day that was waiting (Dom
             # asleep, the owner mid-conversation) when its window ended, which can be after midnight. A day nobody
             # was waiting on is just over, and the status says nothing about it.
             last = await self._last(kind)
-            waiting = held == "deferred" or (
+            waiting = held in ("deferred", "generating") or (
                 last is not None and last.get("day") == day.isoformat() and last.get("state") in WAITING
             )
             if day == now.astimezone(tz).date() or waiting:
@@ -160,29 +163,42 @@ class Assistant:
             return
         if not await self._take(claim, held):  # another tick got there first
             return
-        await self._prune(kind, day)
-        outcome = "failed"
         try:
-            if not await dispatch.background_allowed(owner):
+            await self._prune(kind, day)
+            outcome = "failed"
+            try:
+                if not await dispatch.background_allowed(owner):
+                    outcome = "blocked"
+                else:
+                    outcome = await self._send(kind, day, tz, now, claim)
+            except ModelCallSkipped:
                 outcome = "blocked"
+            except Exception:
+                log.exception("could not send the assistant's %s message", kind)
+            if outcome in WAITING:  # he fell asleep, or the owner wrote, while it was written: try again in the window
+                await app.store.kv_swap(claim, "generating", "deferred")
             else:
-                outcome = await self._send(kind, day, tz, now)
-        except ModelCallSkipped:
-            outcome = "blocked"
-        except Exception:
-            log.exception("could not send the assistant's %s message", kind)
-        if outcome in WAITING:  # he fell asleep, or the owner wrote, while it was written: try again in the window
-            await app.store.kv_swap(claim, "generating", "deferred")
-        else:
-            await app.store.kv_set(claim, outcome)
-        await self._record(kind, day, outcome, now)
+                await app.store.kv_set(claim, outcome)
+            await self._record(kind, day, outcome, now)
+        finally:
+            self._writing.discard(claim)
 
     async def _take(self, claim: str, held: str | None) -> bool:
-        """Move the day's claim to `generating`, atomically, from nothing or from `deferred`."""
+        """Move the day's claim to `generating`, atomically, from nothing or from `deferred`. A `generating` claim no
+        tick of this process is writing was stopped by a restart before anything could be sent: it is taken again."""
+        if claim in self._writing:
+            return False
+        self._writing.add(claim)
         store = self.app.store
         if held is None:
-            return await store.kv_claim(claim, "generating")
-        return await store.kv_swap(claim, "deferred", "generating")
+            taken = await store.kv_claim(claim, "generating")
+        elif held == "generating":
+            taken = await store.kv_get(claim) == "generating"
+        else:
+            taken = await store.kv_swap(claim, "deferred", "generating")
+        if not taken:
+            self._writing.discard(claim)
+        return taken
 
     async def _prune(self, kind: Kind, day: date) -> None:
         """Forget claims older than a week; the latest days stay, so a clock moved back cannot send a day twice."""
@@ -210,7 +226,7 @@ class Assistant:
                 "day": label, "state": state, "at": now.astimezone(timezone.utc).isoformat(),
             }))
 
-    async def _send(self, kind: Kind, day: date, tz: ZoneInfo, now: datetime) -> str:
+    async def _send(self, kind: Kind, day: date, tz: ZoneInfo, now: datetime, claim: str) -> str:
         app = self.app
         owner = self._owner()
         dispatch, store = app.dispatch, app.store
@@ -224,10 +240,15 @@ class Assistant:
         async def still_wanted() -> bool:
             return app.config.assistant.enabled and self._owner() == owner
 
+        async def begin_delivery() -> bool:
+            """Durable before Telegram can receive the first bubble: from here a restart never sends it again."""
+            return await store.kv_swap(claim, "generating", "delivering")
+
         async with turn_log.capture(store, now, owner, "owner_dm"):
             return await compose_and_deliver(
                 app, note, f"{kind} plan", owner=owner, kind="assistant",
                 allowed=partial(dispatch.background_allowed, owner), still_wanted=still_wanted, delivered=self.delivered,
+                begin_delivery=begin_delivery,
             )
 
     # ---- what each message is about -------------------------------------------------------------------------------

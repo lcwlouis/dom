@@ -28,13 +28,22 @@ from dom.store.store import (
 )
 
 
+RecordHook = Callable[[sqlite3.Connection, StoredMessage], None]  # see `MessagesMixin.record_new_message`
+
+
 class MessagesMixin:
     # ---- messages ---------------------------------------------------------
 
-    async def record_new_message(self, msg: StoredMessage) -> int:
-        return await self._run(self._record_new_message, msg)
+    async def record_new_message(self, msg: StoredMessage, *, commit_with: RecordHook | None = None) -> int:
+        """Store one message. `commit_with(conn, msg)` makes more writes in the same transaction (`marks_read`,
+        `follow_up_sent`): what a delivered message settles can't disagree with its record after a restart."""
+        return await self._run(self._record_new_message, msg, commit_with)
 
-    def _record_new_message(self, msg: StoredMessage) -> int:
+    def marks_read(self, chat_id: int | str, up_to_msg_id: int, thread_id: int | None = None) -> RecordHook:
+        """For `commit_with`: the chat and topic are read through `up_to_msg_id`, as `mark_chat_read` does."""
+        return lambda conn, _msg: self._advance_read(conn, str(chat_id), up_to_msg_id, thread_id, _now())
+
+    def _record_new_message(self, msg: StoredMessage, commit_with: RecordHook | None = None) -> int:
         with self._tx() as conn:
             if msg.msg_id is not None:
                 key = PENDING_ERA + msg.chat_id
@@ -46,12 +55,16 @@ class MessagesMixin:
                     "SELECT id FROM messages WHERE chat_id = ? AND msg_id = ?", (msg.chat_id, msg.msg_id)
                 ).fetchone()
                 if existing is not None:
+                    if commit_with is not None:
+                        commit_with(conn, msg)
                     return existing["id"]
             if not msg.is_command:
                 self._ensure_chat(conn, msg.chat_id, msg.visibility_scope)
             row_id = self._insert_message(conn, msg)
             if msg.role == "user" and not msg.is_bot and not msg.is_command:
                 conn.execute("UPDATE chats SET bot_depth = 0 WHERE chat_id = ?", (msg.chat_id,))
+            if commit_with is not None:
+                commit_with(conn, msg)
         self._append_transcript(
             msg.chat_id,
             "message_created",
@@ -231,13 +244,15 @@ class MessagesMixin:
 
         await self._run(commit)
 
-    async def record_chat_event(self, chat_id: int | str, text: str, *, thread_id: int | None = None) -> int:
+    async def record_chat_event(
+        self, chat_id: int | str, text: str, *, thread_id: int | None = None, commit_with: RecordHook | None = None,
+    ) -> int:
         """A one-line note for Dom in one chat's history (no msg_id, never unread). Only the main model sees it.
-        Returns its row id."""
+        `commit_with` as in `record_new_message`. Returns its row id."""
         return await self.record_new_message(StoredMessage(
             chat_id=str(chat_id), role="event", visibility_scope=self.visibility_for(chat_id), text=text,
             thread_id=thread_id, created_at=_now(),
-        ))
+        ), commit_with=commit_with)
 
     async def record_chat_event_limited(
         self, chat_id: int | str, category: str, text: str, *, thread_id: int | None = None,
@@ -536,24 +551,28 @@ class MessagesMixin:
         await self._run(self._mark_chat_read, str(chat_id), up_to_msg_id, thread_id)
 
     def _mark_chat_read(self, chat_id: str, up_to_msg_id: int, thread_id: int | None = None) -> None:
-        now = _now()
-        topic = _topic_key(thread_id)
         with self._tx() as conn:
-            self._ensure_chat(conn, chat_id)
-            self._seed_topic_reads(conn, chat_id, now)
-            conn.execute(
-                "INSERT INTO chat_topic_reads (chat_id, thread_id, last_read_msg_id, catch_up_pending, updated_at) "
-                "VALUES (?, ?, ?, 0, ?) "
-                "ON CONFLICT(chat_id, thread_id) DO UPDATE SET "
-                "last_read_msg_id = MAX(chat_topic_reads.last_read_msg_id, excluded.last_read_msg_id), "
-                "catch_up_pending = 0, updated_at = excluded.updated_at",
-                (chat_id, topic, up_to_msg_id, now),
-            )
-            conn.execute(
-                "UPDATE chats SET last_read_msg_id = MAX(COALESCE(last_read_msg_id, 0), ?), updated_at = ? "
-                "WHERE chat_id = ?",
-                (up_to_msg_id, now, chat_id),
-            )
+            self._advance_read(conn, chat_id, up_to_msg_id, thread_id, _now())
+
+    def _advance_read(
+        self, conn: sqlite3.Connection, chat_id: str, up_to_msg_id: int, thread_id: int | None, now: str,
+    ) -> None:
+        topic = _topic_key(thread_id)
+        self._ensure_chat(conn, chat_id)
+        self._seed_topic_reads(conn, chat_id, now)
+        conn.execute(
+            "INSERT INTO chat_topic_reads (chat_id, thread_id, last_read_msg_id, catch_up_pending, updated_at) "
+            "VALUES (?, ?, ?, 0, ?) "
+            "ON CONFLICT(chat_id, thread_id) DO UPDATE SET "
+            "last_read_msg_id = MAX(chat_topic_reads.last_read_msg_id, excluded.last_read_msg_id), "
+            "catch_up_pending = 0, updated_at = excluded.updated_at",
+            (chat_id, topic, up_to_msg_id, now),
+        )
+        conn.execute(
+            "UPDATE chats SET last_read_msg_id = MAX(COALESCE(last_read_msg_id, 0), ?), updated_at = ? "
+            "WHERE chat_id = ?",
+            (up_to_msg_id, now, chat_id),
+        )
 
     async def adopt_bot(self, bot_id: int) -> int:
         """Remember which bot this database talks to and handle a bot change; returns how many chats were set aside now.

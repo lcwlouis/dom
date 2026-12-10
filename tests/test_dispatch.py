@@ -2397,3 +2397,28 @@ async def test_over_his_share_a_mention_earlier_in_the_burst_still_counts(setup_
     await handle_message(app, tg(msg_id=201, text="and the time"))
     await drain_dispatch(dispatch)
     assert turn_requests(app) and not app.bot.of("react")
+
+
+async def test_a_reply_recorded_before_a_crash_is_not_sent_again_after_restart(setup_dispatch, monkeypatch):
+    """EA3: the delivered reply and the answered-through marker are one transaction, so a crash after the reply is
+    stored can't leave its request unread for the next tick to answer again."""
+    app, dispatch, clock = await setup_dispatch()
+    await dispatch.presence.go_online(GROUP, parse_habits(""))
+
+    async def crash(*args, **kwargs):
+        raise RuntimeError("process died before mark_chat_read")
+
+    monkeypatch.setattr(app.store, "mark_chat_read", crash)
+    await deliver(app, chat_id=GROUP, text="did you see this?")
+    assert len(app.bot.of("send", GROUP)) == 1
+    assert any(row.role == "assistant" for row in await app.store.get_recent_chat_window(GROUP))
+    monkeypatch.undo()
+
+    restarted = Dispatcher(app, Presence(app.store, dispatch.presence.tz, FixedRandom(), clock), None, no_sleep, clock)
+    app.dispatch = restarted
+    clock.advance(minutes=5)
+    await restarted.tick()
+    await drain_dispatch(restarted)
+    assert (await app.store.get_unread(GROUP))[0] == 0
+    assert len(app.bot.of("send", GROUP)) == 1
+    await restarted.close()

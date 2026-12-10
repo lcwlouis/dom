@@ -13,7 +13,8 @@ applies at once, with no restart. On, Dom keeps your day in view, in your DM onl
   `timezone`; an empty time turns that message off. The calendar is included only while Google is connected and
   Calendar read is on ([Google](../guides/google.md)).
 - Each message is one text-only chat-model call in Dom's voice (no tools, media, stickers or GIFs), sent as a normal DM
-  message. It goes out once a day, restarts included, and late only within three hours of its time. It is composed and
+  message. It goes out once a day, restarts included, and late only within three hours of its time. A restart while it
+  is being written means it is written again inside that window; once sending has begun it is never sent again. It is composed and
   sent in your DM's turn, so it never overlaps one of your own turns, and it holds back if you write meanwhile. A
   message waits while Dom is asleep (and is sent when Dom wakes, inside that window) but not while Dom is offline: like an opener, it brings Dom online. It covers the day it was
   scheduled for, even when it goes out just after midnight. With nothing worth saying Dom sends nothing and no model
@@ -65,6 +66,8 @@ reminder or ask for missing details. Check, cancel or delete reminders on the da
 `/reminders`. The page groups them as upcoming, repeating, done and cancelled; you can select several to cancel,
 reinstate or delete them at once, and reinstate a done or cancelled one. A reinstated reminder keeps its time when that
 is still ahead, a repeating one picks up at its next time, and a one-off whose time has passed asks you for a new one.
+A repeating reminder whose time falls in the hour skipped when clocks go forward fires at the first valid time that
+day and is back at its own time the next day.
 A reminder Dom held for your review stays with its card under Waiting for you. Finished desktop tasks,
 finished self-directed tasks (with their saved screenshots) and settled
 approval cards can be deleted from their dashboard pages and via `/tasks`,
