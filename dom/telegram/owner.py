@@ -367,6 +367,8 @@ async def decide_pending_chat(app: App, chat_id: int, decision: str, who: str) -
         return None, "already handled"
     label = "Approved" if decision == "approve" else "Ignored"
     await record_event(app, f"{who} {label.lower()} {display_title(chat, app.owner_id)}")
+    if status == "approved":
+        await app.dispatch.media_held_for_approval(int(chat["chat_id"]), chat["title"] or "")
     return chat, label
 
 

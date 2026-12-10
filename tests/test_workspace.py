@@ -393,6 +393,22 @@ async def test_an_owner_dm_document_lands_in_the_inbox_and_dom_is_told(make_app,
     assert "hello document" in await files(app, {"action": "read", "path": "inbox/Q3_plan.txt"})
 
 
+async def test_a_document_sent_before_the_chat_was_approved_is_saved_on_approve(make_app, monkeypatch):
+    from dom.telegram import owner
+
+    app = make_app()
+    app.config = app.config.model_copy(update={"workspace": WorkspaceConfig(share_with_chats=True)})
+    seen = serve_document(app, monkeypatch)
+    await handle_message(app, tg(FRIEND, FRIEND, text=None, caption="can you check this?", document=document("form.txt")))
+    await drain_dispatch(app.dispatch)
+    assert seen == [] and (await stored_media(app, FRIEND, 1))["description"] is None  # held: nothing downloaded
+
+    await owner.decide_pending_chat(app, FRIEND, "approve", "You")
+    await drain_dispatch(app.dispatch)
+    assert seen == ["file"]
+    assert (await stored_media(app, FRIEND, 1))["saved"] == f"inbox/{FRIEND}/form.txt"
+
+
 async def test_a_second_document_with_the_same_name_does_not_replace_the_first(make_app, monkeypatch):
     app = make_app()
     serve_document(app, monkeypatch)

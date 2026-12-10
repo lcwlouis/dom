@@ -660,6 +660,24 @@ class Dispatcher:
         self._media_tasks.setdefault(msg.chat_id, set()).add(task)
         task.add_done_callback(lambda done: self._clear_media_task(msg.chat_id, done))
 
+    async def media_held_for_approval(self, chat_id: int, title: str) -> None:
+        """The owner approved a chat: the attachments in its unread messages were held without a download until now.
+        Each is handled as if it had just arrived (a document is saved to the workspace), so the first turn has them."""
+        store = self.app.store
+        held = await store.get_unread_media_to_describe(
+            chat_id, CATCH_UP_MEDIA, include_bots=self.app.config.dispatch.bot_media,
+        )
+        for msg_id, media in held:
+            row = await store.get_message(chat_id, msg_id)
+            if row is None or row.sender_user_id is None:
+                continue
+            self.describe_media(IncomingMessage(
+                chat_id=chat_id, chat_type="private" if chat_id > 0 else "group", chat_title=title, msg_id=msg_id,
+                sender_id=row.sender_user_id, sender_handle=row.sender_handle or None, sender_name=row.sender_name,
+                is_bot=row.is_bot, text=row.text, reply_to=row.reply_to_msg_id, media=media,
+                date=datetime.fromisoformat(row.created_at), thread_id=row.thread_id, forwarded=row.forwarded,
+            ))
+
     async def _land_document(self, msg: IncomingMessage) -> None:
         """Save a document to the workspace. If a turn went ahead without it ("still arriving"), tell Dom once it is there."""
         chat_id, msg_id = msg.chat_id, msg.msg_id
