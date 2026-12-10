@@ -97,7 +97,7 @@ def parse(reply: object, found: list[Result], limit: int = MAX_LINES) -> list[It
         except ValueError:
             continue
         title = _title(result.title)
-        if _excerpt(entry.get("headline"), result.title) and safe(title):
+        if _excerpt(entry.get("headline"), result.title) and safe(title, result.domain):
             used.add(number)
             kept.append(Item(day.isoformat(), title, result.domain))
         if len(kept) == limit:
@@ -127,7 +127,7 @@ def read(home: Home, now: datetime) -> list[Item]:
         return []
     found = []
     for line in body.splitlines():
-        if (match := _LINE.match(line)) and safe(match[2]):
+        if (match := _LINE.match(line)) and safe(match[2], match[3]):
             found.append(Item(*match.groups()))
     return found[:SHOWN]
 

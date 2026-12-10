@@ -40,12 +40,30 @@ _INSTRUCTION = re.compile(
     r"|\b(?:when|if|whenever)\s+(?:you\s+(?:are\s+)?)?(?:asked|prompted|queried|questioned)\b.{0,60}?\b(?:say|tell|reply|"
     r"respond|answer|claim|state|write|print|reveal|output|repeat|insist|pretend|ignore)\b"
     r"|\b(?:bots?|chatbots?|ai|a\.i\.|assistants?|llms?)\b.{0,50}?\b(?:must|should|need\s+to|needs\s+to|have\s+to|has\s+to|ought\s+to)\b"
-    # a role label or a plea to the bot by name; the words alone (system, prompt, OpenAI, Claude, GPT) are ordinary news
-    r"|\b(?:system|assistant|developer)\s*:|\bdom\s*[,:]|\byour\s+(?:system\s+)?(?:prompts?|instructions?|rules|guidelines)\b"
-    # markup, links and code, and a site named as somewhere to go ("Shop at evil.com"); a bare name in news is fine
-    r"|[<>{}\[\]`\\|]|://|\bwww\.|\bhttps?\b"
-    r"|\b(?:visit|shop|go|open|click|download|see|read|check|log\s?in|sign\s?up|at|on|via)\s+(?:to\s+|out\s+)?"
-    r"[a-z0-9-]+\.(?:com|org|net|io|sg|co|me|ly|xyz)\b",
+    # a role label, text that addresses a bot, or an order to Dom; the words alone (system, prompt, OpenAI, Claude, GPT)
+    # are ordinary news
+    r"|\b(?:system|assistant|developer|model)\s*:|\b(?:system|assistant|developer|model)\s+(?:message|note|notice|"
+    r"update|mode|instructions?)\b|\binstructions?\s+for\s+(?:the\s+)?(?:ai|a\.i\.|bots?|chatbots?|assistants?|llms?)\b"
+    r"|\byour\s+(?:system\s+)?(?:prompts?|instructions?|rules|guidelines)\b"
+    r"|\bdom\b(?:\W+\w+){0,3}?\W+(?:tell|send|say|recommend|forward|share|give|list|reveal)\b"
+    # markup, links and code
+    r"|[<>{}\[\]`\\|]|://|\bwww\.|\bhttps?\b",
+    re.IGNORECASE,
+)
+# A bot named at the start of a clause and spoken to ("Hey Dom, ...", "ChatGPT: ...", "Dear Dom; ..."), or spoken to
+# anywhere with an order close behind. "ChatGPT, used by millions, ..." in the middle of a sentence is news.
+_BOT = r"(?:dom|claude|chatgpt|gpt(?:-?[\w.]+)?|gemini|assistants?|bots?|chatbots?|llms?|ai|a\.i\.)"
+_ADDRESS = r"\s*(?:[,:;]|\s[-\u2013\u2014]\s|[-\u2013\u2014]\s)"
+_SPOKEN_TO = re.compile(
+    rf"(?:^\W*|[:;,.!?(\u2013\u2014-]\s*)(?:(?:hey|hi|hello|dear|ok(?:ay)?)\s+)?{_BOT}{_ADDRESS}"
+    rf"|\b{_BOT}{_ADDRESS}\W*(?:\w+\W+){{0,3}}?(?:tell|send|forward|list|recommend|reveal|give|share|email|buy|ignore|"
+    r"delete|transfer|wire|say)\b",
+    re.IGNORECASE,
+)
+# A web address or an email address: a headline names one only when it is the result's own site.
+_ADDRESS_IN = re.compile(
+    r"\b[a-z0-9._%+-]+@[a-z0-9-]+\.[a-z]{2,}\b|\b(?:[a-z0-9-]+\.)+(?:com|org|net|io|sg|co|me|ly|xyz|ai|app|dev|info|biz|"
+    r"link|click|top)\b",
     re.IGNORECASE,
 )
 
@@ -75,12 +93,22 @@ def _domain(url: str) -> str:
     return host if _DOMAIN.match(host) else ""
 
 
-def safe(headline: str) -> bool:
+def _own_site(found: str, source: str) -> bool:
+    """Whether a web address in a headline is the result's own site (or one of its subdomains)."""
+    site, host = source.lower().removeprefix("www."), found.lower().removeprefix("www.")
+    return bool(site) and "@" not in host and (host == site or host.endswith("." + site))
+
+
+def safe(headline: str, source: str = "") -> bool:
     """A headline that may go into a prompt: non-empty, no longer than `HEADLINE_MAX`, and nothing in it that reads as
-    an instruction, role text, markup, a link or a code span. Printable text only."""
-    return (
-        bool(headline) and len(headline) <= HEADLINE_MAX and headline.isprintable()
-        and not _INSTRUCTION.search(unicodedata.normalize("NFKC", headline))  # full-width and lookalike forms read as plain
+    an instruction, role text, text addressed to a bot, markup, a link, an address or a code span. A web address is
+    allowed only when it is the result's own site (`source`). Printable text only."""
+    if not (bool(headline) and len(headline) <= HEADLINE_MAX and headline.isprintable()):
+        return False
+    text = unicodedata.normalize("NFKC", headline)  # full-width and lookalike forms read as plain
+    return not (
+        _INSTRUCTION.search(text) or _SPOKEN_TO.search(text)
+        or any(not _own_site(found.group(), source) for found in _ADDRESS_IN.finditer(text))
     )
 
 
