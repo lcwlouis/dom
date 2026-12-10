@@ -1542,7 +1542,8 @@ async def test_forgetting_a_chat_with_its_history_deletes_what_dom_passed_betwee
     make_app, browser, delete_history,
 ):
     """"Its history is deleted, so search won't find it either": that includes the messages Dom carried from the chat
-    or into it (cross_chat), which the turn log's Cross-chat list shows. An undo card keeps how its send ended."""
+    or into it (cross_chat), which the turn log's Cross-chat list shows. An undo card keeps how its send ended. One
+    still on its way is dropped, not deleted, so the worker sending it finds it ended, and it keeps no words."""
     from dom.store.store import UNDO_SENT_SOURCE
 
     app = make_app()
@@ -1550,21 +1551,30 @@ async def test_forgetting_a_chat_with_its_history_deletes_what_dom_passed_betwee
     await store.set_chat_auth_status(str(GROUP), "left")
     proposal = await store.create_proposal("cross_chat", "Undo", {}, UNDO_SENT_SOURCE, "2026-12-01T00:00:00+00:00")
     with store._tx() as conn:
-        for kind, source, target, text, linked in (
-            ("alert", GROUP, OWNER, "GROUP-SECRET party at the flat", None),
-            ("message", OWNER, GROUP, "OWNER-TO-GROUP see you there", proposal),
-            ("alert", FRIEND, OWNER, "FRIEND-KEEP unrelated", None),
+        for kind, source, target, text, linked, status in (
+            ("alert", GROUP, OWNER, "GROUP-SECRET party at the flat", None, "sent"),
+            ("message", OWNER, GROUP, "OWNER-TO-GROUP see you there", proposal, "sent"),
+            ("alert", FRIEND, OWNER, "FRIEND-KEEP unrelated", None, "sent"),
+            ("alert", GROUP, OWNER, "GROUP-SECRET queued", None, "queued"),
+            ("message", OWNER, GROUP, "OWNER-TO-GROUP sending", None, "sending"),
         ):
             conn.execute(
                 "INSERT INTO cross_chat (kind, source_chat_id, target_chat_id, text, reason, status, created_at, updated_at,"
-                " proposal_id) VALUES (?, ?, ?, ?, 'r', 'sent', 't', 't', ?)", (kind, source, target, text, linked),
+                " proposal_id) VALUES (?, ?, ?, ?, 'GROUP-SECRET why', ?, 't', 't', ?)",
+                (kind, source, target, text, status, linked),
             )
     assert await store.forget_chat(GROUP, delete_history=delete_history)
-    left = [row[0] for row in store._conn.execute("SELECT text FROM cross_chat ORDER BY id")]
+    left = [tuple(row) for row in store._conn.execute(
+        "SELECT text, reason, status, drop_reason FROM cross_chat ORDER BY id",
+    )]
     if not delete_history:
-        assert len(left) == 3
+        assert len(left) == 5
         return
-    assert left == ["FRIEND-KEEP unrelated"]
+    assert left == [
+        ("FRIEND-KEEP unrelated", "GROUP-SECRET why", "sent", None),
+        ("", "", "dropped", "chat forgotten"),
+        ("", "", "dropped", "chat forgotten"),
+    ]
     body = json.loads(store._conn.execute("SELECT body_json FROM proposals WHERE id = ?", (proposal,)).fetchone()[0])
     assert body["send_outcome"] == {"status": "sent", "drop_reason": None}
     async with browser(app) as client:

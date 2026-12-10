@@ -679,6 +679,17 @@ class ChatsMixin:
 
         marks = ",".join("?" * len(ids))
         where = f"(c.source_chat_id IN ({marks}) OR c.target_chat_id IN ({marks}))"
+        # One still on its way ends as dropped, without its words, so whatever is sending it finds it over.
+        unfinished = [row[0] for row in conn.execute(
+            f"SELECT id FROM cross_chat c WHERE {where} AND status IN ('awaiting_approval', 'queued', 'sending')",
+            (*ids, *ids),
+        )]
+        now = datetime.now(timezone.utc).isoformat()
+        conn.executemany(
+            "UPDATE cross_chat SET status = 'dropped', drop_reason = 'chat forgotten', text = '', reason = '', "
+            "send_after = NULL, updated_at = ?, status_history = json_insert(status_history, '$[#]', "
+            "json_object('status', 'dropped', 'at', ?)) WHERE id = ?", [(now, now, item) for item in unfinished],
+        )
         for row in conn.execute(
             f"SELECT p.id, p.body_json, c.status, c.drop_reason FROM cross_chat c JOIN proposals p ON p.id = c.proposal_id "
             f"WHERE {where} AND p.source = ?", (*ids, *ids, UNDO_SENT_SOURCE),
@@ -686,7 +697,10 @@ class ChatsMixin:
             body = json.loads(row["body_json"] or "{}")
             body["send_outcome"] = {"status": row["status"], "drop_reason": row["drop_reason"]}
             conn.execute("UPDATE proposals SET body_json = ? WHERE id = ?", (json.dumps(body), row["id"]))
-        conn.execute(f"DELETE FROM cross_chat WHERE {where.replace('c.', '')}", (*ids, *ids))
+        kept = ",".join("?" * len(unfinished))
+        conn.execute(
+            f"DELETE FROM cross_chat WHERE {where.replace('c.', '')} AND id NOT IN ({kept})", (*ids, *ids, *unfinished),
+        )
 
     async def get_chat_personality(self, chat_id: int | str) -> tuple[str, str]:
         return await self._run(self._get_chat_personality, str(chat_id))
