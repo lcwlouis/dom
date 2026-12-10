@@ -388,6 +388,21 @@ async def test_a_send_that_fell_due_while_dom_was_down_becomes_a_card(make_app, 
     assert settled_outcome(settled) == "Became a card, then approved"
 
 
+async def test_a_card_filed_after_a_long_outage_can_still_be_approved_and_sent(make_app, client):
+    """EA5: the fresh card's lifetime governs delivery too, not the original draft's timestamp."""
+    app = await ready(make_app, client)
+    await draft(app)
+    await process_ready(app)
+    app.dispatch.now.advance(hours=3)  # Dom was down longer than a card lives
+    restarted = await restart(app, make_app)
+    await restarted.dispatch.cross_chat.reconcile()
+    [card] = await restarted.proposals.pending()
+    await restarted.proposals.decide(card["id"], True)
+    await process_ready(restarted)
+    assert len(restarted.bot.of("send", GROUP)) == 1
+    assert (await only_item(restarted))["status"] == "sent"
+
+
 async def test_a_send_found_late_by_a_running_worker_becomes_a_card(make_app, client):
     app = await ready(make_app, client)
     await draft(app)

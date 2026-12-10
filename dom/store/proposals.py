@@ -499,7 +499,7 @@ class ProposalsMixin:
             event = None
             with self._tx() as conn:
                 row = conn.execute(
-                    "SELECT c.*, p.status AS approval_status, "
+                    "SELECT c.*, p.status AS approval_status, p.created_at AS card_created_at, "
                     "(SELECT title FROM chats WHERE chat_id = CAST(c.target_chat_id AS TEXT)) AS target_title "
                     "FROM cross_chat c LEFT JOIN proposals p ON c.proposal_id = p.id WHERE c.id = ? AND c.status = ?",
                     (item_id, before),
@@ -517,7 +517,11 @@ class ProposalsMixin:
                     elif row["kind"] == "message":
                         if row["approval_status"] != "approved":
                             status, why = "dropped", "refused"
-                        elif datetime.fromisoformat(at) - datetime.fromisoformat(row["created_at"]) >= timedelta(hours=2):
+                        # The card's own clock, as its display and approval use (`CrossChat.expired`): a card filed
+                        # again after an outage starts a fresh lifetime.
+                        elif datetime.fromisoformat(at) - datetime.fromisoformat(
+                            row["card_created_at"] or row["created_at"]
+                        ) >= timedelta(hours=2):
                             status, why = "dropped", "expired"
                         elif day_start is not None and self._cross_chat_send_count(day_start) >= 10:
                             status, why = "dropped", "daily limit"
