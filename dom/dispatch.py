@@ -1095,8 +1095,12 @@ class Dispatcher:
                         f"Could not migrate group {effective_title} (ID {old_chat_id} -> {new_chat_id}): "
                         "destination chat already exists; left both unchanged"
                     )
+                    await notice.send_notice(self.app, self.app.owner_id, f"{effective_title} became a supergroup", [
+                        "You had already decided about its new chat, so its settings, notes and memory stayed with "
+                        "the old group.",
+                    ])
                 except Exception:
-                    log.exception("could not record migration conflict event for %s -> %s", old_chat_id, new_chat_id)
+                    log.exception("could not tell the owner about migration conflict %s -> %s", old_chat_id, new_chat_id)
             return outcome
         if outcome != "migrated":
             return outcome

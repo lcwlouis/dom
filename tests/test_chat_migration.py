@@ -4,10 +4,12 @@ the new id in the migration's one transaction, and a destination that only holds
 from __future__ import annotations
 
 import asyncio
+import json
 import re
+from datetime import datetime, timedelta, timezone
 
 import pytest
-from aiogram.exceptions import TelegramForbiddenError, TelegramMigrateToChat
+from aiogram.exceptions import TelegramForbiddenError, TelegramMigrateToChat, TelegramNetworkError
 from aiogram.methods import GetChat
 from aiogram.types import Chat
 from test_telegram import membership
@@ -17,7 +19,8 @@ from dom.memory import db, engine
 from dom.memory import prompt as layered
 from dom.models import StoredMessage
 from dom.store import Store
-from dom.store.chats import CHAT_COLUMNS
+from dom.store import chats
+from dom.store.chats import CHAT_COLUMNS, CHAT_KEYS_ELSEWHERE, UPGRADE_LEFT
 from dom.telegram import handlers
 
 OLD, NEW = -4242, -1004242
@@ -259,3 +262,114 @@ async def test_removed_from_a_basic_group_still_says_so(make_app):
     assert (await app.store.get_chat_auth_status(OLD))["authorization_status"] == "left"
     assert [c[2] for c in app.bot.of("send", OWNER)] == ["Dom was removed from Book Club"]
 
+
+
+def test_chat_ids_inside_json_and_kv_keys_are_listed_by_hand():
+    """No schema shows these, so the column check cannot find them: a new one must be added here and to the map."""
+    assert set(CHAT_KEYS_ELSEWHERE) == {
+        "memory_inbox.payload_json $.chat_id",
+        "proposals.body_json $.target_chat_id",
+        "kv pending_era:<chat>",
+        "kv era_suspect:<chat>",
+        f"kv {UPGRADE_LEFT}<chat>",
+    }
+
+
+def test_upgrade_moves_an_inbox_cards_chat(store):
+    def card(conn):
+        unit = engine.open_unit(conn, "memory_pass", "test", chat_id=str(OLD))
+        unit.inbox_create("unfiled", "someone is moving", "who said it?", payload=json.dumps({"chat_id": str(OLD)}))
+    tx(store, card)
+    store._migrate_chat(str(OLD), str(NEW), "Book Club")
+    assert json.loads(one(store, "SELECT payload_json FROM memory_inbox")[0]) == {"chat_id": str(NEW)}
+
+
+def recorded_upgrade(store):
+    """An upgrade an older release recorded: only the alias and the supergroup's row."""
+    store._conn.execute("INSERT INTO chat_migrations (old_chat_id, new_chat_id, migrated_at) VALUES (?, ?, ?)",
+                        (str(OLD), str(NEW), NOW))
+
+
+def test_start_up_never_overwrites_what_the_supergroup_already_has(store, tmp_path):
+    seed(store, tmp_path)
+    recorded_upgrade(store)
+    store._set_chat_auth_status(str(NEW), "approved", "Book Club", None, None)
+    store._conn.execute("INSERT INTO plugin_chat_storage (name, chat_id, value_json) VALUES ('tally', ?, "
+                        "'{\"count\": 99}')", (str(NEW),))
+    for chat in (OLD, NEW):
+        store._conn.execute("INSERT INTO video_watched (chat_id, url, at) VALUES (?, 'https://v.test/1', ?)",
+                            (str(chat), NOW))
+    store.close()
+    reopened = Store(tmp_path, owner_id=OWNER)
+    try:
+        kept = dict(reopened._conn.execute("SELECT chat_id, value_json FROM plugin_chat_storage").fetchall())
+        assert kept == {str(NEW): '{"count": 99}', str(OLD): '{"count": 3}'}  # newer wins; the old stays put
+        assert one(reopened, "SELECT COUNT(*) FROM video_watched WHERE chat_id = ?", str(NEW))[0] == 1
+        assert one(reopened, "SELECT chat_id FROM mind_rules WHERE scope = 'chat'")[0] == NEW  # the rest still moved
+    finally:
+        reopened.close()
+
+
+def test_start_up_skips_a_supergroup_the_owner_forgot(store, tmp_path):
+    seed(store, tmp_path)  # an open online session would need the supergroup's chat row
+    recorded_upgrade(store)
+    store.close()
+    reopened = Store(tmp_path, owner_id=OWNER)
+    try:
+        assert one(reopened, "SELECT chat_id FROM online_sessions")[0] == str(OLD)
+        assert one(reopened, "SELECT chat_id FROM mind_rules WHERE scope = 'chat'")[0] == OLD  # nothing comes back
+    finally:
+        reopened.close()
+
+
+def test_a_failing_start_up_repair_never_keeps_dom_from_starting(store, tmp_path, monkeypatch, caplog):
+    recorded_upgrade(store)
+    store._set_chat_auth_status(str(NEW), "approved", "Book Club", None, None)
+    store.close()
+
+    def broken(*args):
+        raise RuntimeError("disk on fire")
+
+    monkeypatch.setattr(chats.ChatsMixin, "_move_chat_rows", staticmethod(broken))
+    reopened = Store(tmp_path, owner_id=OWNER)
+    reopened.close()
+    assert "could not finish moving group" in caplog.text
+
+
+async def test_a_transient_telegram_error_is_asked_again(make_app):
+    app = make_app()
+    await app.store.set_chat_auth_status(OLD, "approved", title="Book Club")
+    answers = [TelegramNetworkError(method=GetChat(chat_id=OLD), message="timeout"),
+               TelegramMigrateToChat(method=GetChat(chat_id=OLD), message="upgraded", migrate_to_chat_id=NEW)]
+
+    async def get_chat(chat_id, **kw):
+        raise answers.pop(0)
+
+    app.bot.get_chat = get_chat
+    update = membership("left", chat_id=OLD, title="Book Club").model_copy(
+        update={"chat": Chat(id=OLD, type="group", title="Book Club")})
+    await handlers.handle_my_chat_member(app, update)
+    assert answers == []
+    assert (await app.store.get_chat_auth_status(NEW))["authorization_status"] == "approved"
+
+
+@pytest.mark.parametrize(("minutes_ago", "expected"), [(1, "approved"), (30, "left")])
+def test_a_group_marked_left_just_before_its_upgrade_keeps_its_status(store, minutes_ago, expected):
+    """Telegram could not say the group was upgraded, so the "left" went through; the upgrade's own message moments
+    later still carries the approval, not "left". A group that left long ago stays left."""
+    store._set_chat_auth_status(str(OLD), "left", None, None, None)
+    at = (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).isoformat()
+    store._conn.execute("UPDATE kv SET value = ? WHERE key = ?",
+                        (json.dumps({"status": "approved", "at": at}), UPGRADE_LEFT + str(OLD)))
+    assert store._migrate_chat(str(OLD), str(NEW), "")[0] == "migrated"
+    assert store._read_chat_auth(store._conn, str(NEW))["authorization_status"] == expected
+    assert one(store, "SELECT COUNT(*) FROM kv WHERE key = ?", UPGRADE_LEFT + str(OLD))[0] == 0
+
+
+async def test_the_owner_hears_when_an_upgrade_cannot_carry_the_group(make_app):
+    app = make_app()
+    await app.store.set_chat_auth_status(OLD, "approved", title="Book Club")
+    await app.store.set_chat_auth_status(NEW, "approved", title="Book Club")
+    assert await app.dispatch.migrate_chat(OLD, NEW, "Book Club") == "conflict"
+    [sent] = [c[2] for c in app.bot.of("send", OWNER)]
+    assert "Book Club became a supergroup" in sent

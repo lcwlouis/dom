@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
 from dataclasses import dataclass
@@ -22,6 +23,8 @@ from dom.store.store import (
     _now_here as _now,
 )
 
+log = logging.getLogger("dom.store")
+
 
 @dataclass(frozen=True)
 class _Move:
@@ -39,7 +42,9 @@ _NOT_A_CHAT = "not a chat id"
 
 # Every column that holds a chat id or a `chat:<id>` key, and what a group -> supergroup upgrade does with it: a
 # `_Move` re-keys it in the migration's transaction (and at start-up, for upgrades an older release recorded); a string
-# says why it stays or what moves it. tests/test_chat_migration.py fails when the schema gains a column missing here.
+# says why it stays or what moves it. A row the supergroup already has under the same key wins: the old group's stays
+# on the old id, logged. tests/test_chat_migration.py fails when the schema gains a column missing here. A chat id
+# inside JSON or a kv key is invisible to that check: list it in CHAT_KEYS_ELSEWHERE by hand.
 CHAT_COLUMNS: dict[tuple[str, str], _Move | str] = {
     # What belongs to the group from now on.
     ("booking_offers", "chat_id"): _Move(),
@@ -98,6 +103,19 @@ CHAT_COLUMNS: dict[tuple[str, str], _Move | str] = {
     ("secret_requests", "target"): _NOT_A_CHAT,
     ("t3_audit", "target"): _NOT_A_CHAT,
 }
+
+
+UPGRADE_LEFT = "left_before_upgrade:"  # kv key prefix: the status a group had when it was marked left, and when
+
+# Chat ids no schema shows (inside JSON, or in kv keys), and what an upgrade does with them. Listed by hand.
+CHAT_KEYS_ELSEWHERE: dict[str, str] = {
+    "memory_inbox.payload_json $.chat_id": "moved by _move_chat_rows (where an Inbox card's fact was said)",
+    "proposals.body_json $.target_chat_id": "moved by _rekey_cross_chat (a cross-chat card's target)",
+    "kv pending_era:<chat>": _HISTORY + ": it sets aside that chat's own old-bot rows",
+    "kv era_suspect:<chat>": _HISTORY + ": it judges that chat's own message numbers",
+    f"kv {UPGRADE_LEFT}<chat>": "read and cleared by _migrate_chat",
+}
+_LEFT_GRACE_SECONDS = 600  # a group marked left this recently, then upgraded, was only being upgraded
 
 
 class ChatsMixin:
@@ -190,6 +208,7 @@ class ChatsMixin:
             values = {
                 **{column: old_row[column] for column in carried},
                 "chat_type": "supergroup", "visibility_scope": new_scope, "updated_at": now, "title": effective_title,
+                "authorization_status": self._status_before_upgrade(conn, old_id, old_row["authorization_status"], now),
             }
             conn.execute(
                 f"INSERT INTO chats (chat_id, {', '.join(carried)}) VALUES (?, {', '.join('?' * len(carried))}) "
@@ -222,14 +241,23 @@ class ChatsMixin:
         return "migrated", effective_title
 
     def _move_migrated_rows(self) -> None:
-        """Move what an older release left on the old id of an upgrade it recorded (it re-keyed fewer columns).
-        Re-keying is idempotent, so this finds nothing once every upgrade has moved."""
-        with self._tx() as conn:
-            moves = conn.execute("SELECT old_chat_id, new_chat_id FROM chat_migrations").fetchall()
-            for old_id, new_id in moves:
-                self._move_chat_rows(conn, old_id, new_id, _now())
+        """At start-up, move what an older release left on the old id of an upgrade it recorded (it re-keyed fewer
+        columns). Re-keying is idempotent, so this finds nothing once every upgrade has moved. A supergroup the owner
+        has since forgotten is skipped, so nothing comes back; a failure is logged and never keeps Dom from starting."""
+        try:
+            moves = self._conn.execute(
+                "SELECT m.old_chat_id, m.new_chat_id FROM chat_migrations m JOIN chats c ON c.chat_id = m.new_chat_id",
+            ).fetchall()
+        except sqlite3.Error:
+            log.exception("could not list recorded group upgrades")
+            return
         for old_id, new_id in moves:
-            uploads.move_chat(self.home, old_id, new_id)
+            try:
+                with self._tx() as conn:
+                    self._move_chat_rows(conn, old_id, new_id, _now())
+                uploads.move_chat(self.home, old_id, new_id)
+            except Exception:
+                log.exception("could not finish moving group %s to its supergroup %s", old_id, new_id)
 
     @staticmethod
     def _move_chat_rows(conn: sqlite3.Connection, old_id: str, new_id: str, now: str) -> None:
@@ -238,12 +266,31 @@ class ChatsMixin:
             if not isinstance(how, _Move):
                 continue
             old, new = (f"chat:{old_id}", f"chat:{new_id}") if how.key else (old_id, new_id)
-            conn.execute(
-                f"UPDATE OR REPLACE {table} SET {column} = :new WHERE {column} = :old"
-                + (f" AND {how.where}" if how.where else ""),
-                {"new": new, "old": old, "now": now},
-            )
+            match = f"{column} = :old" + (f" AND {how.where}" if how.where else "")
+            args = {"new": new, "old": old, "now": now}
+            conn.execute(f"UPDATE OR IGNORE {table} SET {column} = :new WHERE {match}", args)
+            if left := conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {match}", args).fetchone()[0]:
+                log.warning("group upgrade %s -> %s: the supergroup already had %d of the group's %s rows; kept its own "
+                            "and left the old group's on the old id", old_id, new_id, left, table)
+        conn.execute(
+            "UPDATE memory_inbox SET payload_json = json_set(payload_json, '$.chat_id', ?) "
+            "WHERE json_valid(payload_json) AND json_extract(payload_json, '$.chat_id') = ?", (new_id, old_id),
+        )
         ChatsMixin._move_group_page(conn, old_id, new_id)
+
+    def _status_before_upgrade(self, conn: sqlite3.Connection, old_id: str, status: str, now: str) -> str:
+        """The status the supergroup takes. Telegram can report Dom leaving the old group just before the upgrade's
+        own message: a group marked left moments ago keeps the status it had before."""
+        row = conn.execute("SELECT value FROM kv WHERE key = ?", (UPGRADE_LEFT + old_id,)).fetchone()
+        conn.execute("DELETE FROM kv WHERE key = ?", (UPGRADE_LEFT + old_id,))
+        if status != "left" or row is None:
+            return status
+        try:
+            before = json.loads(row[0])
+            age = (datetime.fromisoformat(now) - datetime.fromisoformat(before["at"])).total_seconds()
+        except (ValueError, KeyError, TypeError):
+            return status
+        return before.get("status", status) if 0 <= age <= _LEFT_GRACE_SECONDS else status
 
     @staticmethod
     def _move_group_page(conn: sqlite3.Connection, old_id: str, new_id: str) -> None:
@@ -336,6 +383,7 @@ class ChatsMixin:
     ) -> dict[str, Any]:
         with self._tx() as conn:
             self._ensure_chat(conn, chat_id)
+            before = conn.execute("SELECT authorization_status FROM chats WHERE chat_id = ?", (chat_id,)).fetchone()[0]
             conn.execute(
                 """
                 UPDATE chats SET authorization_status = ?, title = COALESCE(?, title),
@@ -349,6 +397,9 @@ class ChatsMixin:
                 # Unapproving, leaving, blocking or returning a chat to pending turns its activity sharing off in the
                 # same transaction, as a withdrawal like the owner's own turning off (PAC §2; owner decision Q1).
                 control.chat_off(conn, int(chat_id), "unapproved", datetime.fromisoformat(now), None)
+            if status == "left" and chat_id.startswith("-") and before != "left":
+                # An upgrade to a supergroup arriving just after keeps what the group was (_status_before_upgrade).
+                self._write_kv(conn, {UPGRADE_LEFT + chat_id: json.dumps({"status": before, "at": now})})
             return self._read_chat_auth(conn, chat_id)
 
     async def set_chat_title(self, chat_id: int | str, title: str) -> None:
