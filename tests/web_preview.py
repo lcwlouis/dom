@@ -509,10 +509,7 @@ async def seed(app: handlers.App) -> None:
     for path in (workspace / "inbox" / "train-times.csv", workspace / "inbox", workspace / "notes.md", workspace / "harbour.png"):
         os.utime(path, (listed, listed))
     await _sticker_previews(app)
-    await app.proposals.create(
-        "memory_edit", "", {"file": "memory/MEMORY.md", "op": "add", "text": "- Check weekend times too.", "reason": "The next trip is on Saturday."},
-        "chat", notify=False,
-    )
+    await app.proposals.create("memory_edit", "", dict(WEEKEND_EDIT), "chat", notify=False)
     # Two more edits to the same note, so Waiting for you shows them as one group with its own Approve all.
     for text, reason in (("- Harbour trains run every 20 minutes.", "River checked the timetable."), ("- Bring snacks for the long ride.", "The crew asked for it.")):
         await app.proposals.create("memory_edit", "", {"file": "memory/MEMORY.md", "op": "add", "text": text, "reason": reason}, "chat", notify=False)
@@ -1095,6 +1092,9 @@ async def seed_jobs(app: handlers.App) -> None:
     store._conn.commit()
 
 
+WEEKEND_EDIT = {"file": "memory/MEMORY.md", "op": "add", "text": "- Check weekend times too.", "reason": "The next trip is on Saturday."}
+
+
 async def seed_layered(app: handlers.App) -> None:
     """Layered memory (--layered): the seeded notes moved to pages, then a few made-up facts on each kind of page, an
     owner's correction and one overnight move in Recent changes, an Inbox card of every kind, Dom's feelings about
@@ -1107,6 +1107,9 @@ async def seed_layered(app: handlers.App) -> None:
     await service.start(app)
     if not await service.ready(app):
         raise SystemExit("layered memory didn't start in the preview")
+    # The move closed the note edits waiting from before it (they would change a copy Dom no longer reads): the same
+    # edit, filed again, is a card on the facts, and waits in the Inbox like any memory edit.
+    await app.proposals.create("memory_edit", "", dict(WEEKEND_EDIT), "chat", notify=False)
     app.home._write_regular("memory/INTERESTS.md", "# Interests\n- Picture books with no words\n- Bouldering\n- Night trains\n")
     with app.store._tx() as conn:
         me = mdb.owner_entity(conn, OWNER)

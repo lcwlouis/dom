@@ -209,11 +209,22 @@ class _Staged:
     today: date
 
 
+class LayeredFacts:
+    """Where Dom's memory lives once layered memory is ready: `facts` (`dom.memory.known.Facts`) is set then
+    (`dom.memory.service.start`), and the guards that compare outgoing text with what he privately knows read the facts
+    instead of the frozen private notes. None while the notes are his memory. Shared by every scoped copy of a Home."""
+
+    def __init__(self) -> None:
+        self.facts: Any = None
+
+
 class Home:
-    def __init__(self, root: Path, allow_private: bool = False, dates: LineDates | None = None):
+    def __init__(self, root: Path, allow_private: bool = False, dates: LineDates | None = None,
+                 layered: LayeredFacts | None = None):
         self.root = Path(root)
         self.allow_private = allow_private
         self.dates = dates if dates is not None else LineDates()
+        self.layered = layered if layered is not None else LayeredFacts()
         self._stage: dict[str, _Staged] | None = None
         self._stage_marks: list[tuple[str, str, date]] = []
 
@@ -221,7 +232,7 @@ class Home:
         """A Home whose note writes are held, not written: each write sees the ones before it, and `commit_staged`
         writes them all or none. The memory pass's tidy-up uses it, so a refused part of a merge can't let the
         removals that went with it through."""
-        home = Home(self.root, self.allow_private, self.dates)
+        home = Home(self.root, self.allow_private, self.dates, self.layered)
         home._stage = {}
         return home
 
@@ -249,7 +260,7 @@ class Home:
         return True
 
     def scoped(self, allow_private: bool) -> Home:
-        return Home(self.root, allow_private, self.dates)
+        return Home(self.root, allow_private, self.dates, self.layered)
 
     def _resolve(self, rel: str) -> Path:
         pure = PurePosixPath(rel)

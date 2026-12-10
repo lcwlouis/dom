@@ -467,6 +467,8 @@ class CrossChat:
                     score = await guard.chat_leak_score(self.app, self.dispatch.jev, target, checked, title=title)
             except ModelCallSkipped:
                 pass
+            except guard.PrivateUnreadable:  # unchecked: never sent on its own, the card waits for the owner
+                log.warning("leak check unchecked for chat %s: the private notes couldn't be read", target)
         cleared = score is not None and score < AUTO_SEND_MAX_LEAK
         if relay and not cleared:
             raise ValueError("The leak check did not clear it, so it was not sent. Ask Dom to draft it for a card instead.")

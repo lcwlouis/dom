@@ -60,14 +60,15 @@ def test_private_note_lines_are_whole_lines_without_marks_and_bounded(make_app, 
     assert private_note_lines(app.home).splitlines()[0] == "x" * MAX_PRIVATE_FILE_CHARS
 
 
-def test_an_unreadable_private_file_is_left_out_and_the_other_is_still_sent(make_app, caplog):
-    from dom.guard import private_note_lines
+def test_an_unreadable_private_file_holds_the_check_rather_than_checking_the_other_alone(make_app, caplog):
+    from dom.guard import PrivateUnreadable, private_note_lines
 
     app = make_app()
     (app.home.root / "private").mkdir(exist_ok=True)
     (app.home.root / "private" / "USER.md").write_bytes(b"\xff\xfe broken")
     put(app.home, "private/NOTES.md", "- the keypad code is 7319\n")
-    assert private_note_lines(app.home) == "- the keypad code is 7319"
+    with pytest.raises(PrivateUnreadable):  # a check on NOTES.md alone would pass what USER.md holds
+        private_note_lines(app.home)
     assert "could not read private/USER.md" in caplog.text
 
 

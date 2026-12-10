@@ -2305,7 +2305,9 @@ class Dispatcher:
                                 chat_id, scope, newest, live, window, until, away_count, final_bot_turn, habits,
                                 extra_note=note, attempt=attempt, skill=skill, pac=pac,
                             )
-                            if await self._hold_for_leak_check(chat_id, scope, actions, title, attempt.pac_turn):
+                            if await self._hold_for_leak_check(
+                                chat_id, scope, actions, title, attempt.pac_turn, thread_id=newest.thread_id,
+                            ):
                                 turn_log.outcome("Held back: possible leak")
                                 return False, False
                             if attempt.pac_turn is not None and not await app.active_context.still_valid(attempt.pac_turn):
@@ -2315,14 +2317,18 @@ class Dispatcher:
                                     chat_id, scope, newest, live, window, until, away_count, final_bot_turn, habits,
                                     extra_note=note, attempt=attempt, skill=skill, pac=pac,
                                 )
-                                if await self._hold_for_leak_check(chat_id, scope, actions, title, attempt.pac_turn):
+                                if await self._hold_for_leak_check(
+                                    chat_id, scope, actions, title, attempt.pac_turn, thread_id=newest.thread_id,
+                                ):
                                     turn_log.outcome("Held back: possible leak")
                                     return False, False
                                 if attempt.pac_turn is not None and not await app.active_context.still_valid(attempt.pac_turn):
                                     log.info("reply in chat %s dropped: its activity lines changed twice", chat_id)
                                     turn_log.outcome("Dropped: what this chat may know changed")
                                     return False, False
-                            actions = await self._screen_studio(chat_id, scope, actions, title, attempt.pac_turn)
+                            actions = await self._screen_studio(
+                                chat_id, scope, actions, title, attempt.pac_turn, thread_id=newest.thread_id,
+                            )
                             if scope != "owner_dm" and actions.elsewhere:
                                 if not title:
                                     title = (await app.store.get_chat_auth_status(chat_id))["title"]
@@ -2478,6 +2484,7 @@ class Dispatcher:
 
     async def _screen_studio(
         self, chat_id: int, scope: Scope, actions: Actions, title: str, pac_turn: PacTurn | None = None,
+        *, thread_id: int | None = None,
     ) -> Actions:
         if not (actions.voice or actions.video_note or actions.image):
             return actions
@@ -2532,6 +2539,7 @@ class Dispatcher:
             # Like text, media for the owner's own DM skips the model check: the owner may see anything Dom knows.
             if scope != "owner_dm" and await self._hold_text_for_leak_check(
                 chat_id, "\n".join(texts), title, hold_if_unavailable=True, pac_turn=pac_turn, media=True,
+                thread_id=thread_id,
             ):
                 turn_log.step("Held back media: possible leak")
                 return actions.model_copy(update=dict.fromkeys(update))
@@ -2539,19 +2547,21 @@ class Dispatcher:
 
     async def _hold_for_leak_check(
         self, chat_id: int, scope: Scope, actions: Actions, title: str, pac_turn: PacTurn | None = None,
-        *, hold_if_unavailable: bool = False,
+        *, hold_if_unavailable: bool = False, thread_id: int | None = None,
     ) -> bool:
         if scope == "owner_dm" or actions.no_response or not (actions.bubbles or actions.gif):
             return False
         text = "\n".join([bubble.text for bubble in actions.bubbles] + ([actions.gif] if actions.gif else []))
         return await self._hold_text_for_leak_check(
-            chat_id, text, title, hold_if_unavailable=hold_if_unavailable, pac_turn=pac_turn,
+            chat_id, text, title, hold_if_unavailable=hold_if_unavailable, pac_turn=pac_turn, thread_id=thread_id,
         )
 
     async def _hold_text_for_leak_check(
         self, chat_id: int, text: str, title: str, *, hold_if_unavailable: bool = False,
-        pac_turn: PacTurn | None = None, media: bool = False,
+        pac_turn: PacTurn | None = None, media: bool = False, thread_id: int | None = None,
     ) -> bool:
+        """Whether `text`, about to go to `chat_id` (in `thread_id`, the forum topic or side thread the turn answers
+        in: the leak check reads the same window as its prompt), is held back."""
         app = self.app
         screened = pac_turn is not None and pac_turn.screened
         if self.jev is None or app.config.leak_cutoff is None:
@@ -2566,7 +2576,9 @@ class Dispatcher:
                 pac = app.active_context
                 view = pac_turn.view if pac_turn is not None else await pac.view_for(chat_id)
                 scored = pac.mask_carried(scored, view)
-                scoring = guard.chat_leak_score(app, self.jev, chat_id, scored, title=title, view=view)
+                scoring = guard.chat_leak_score(
+                    app, self.jev, chat_id, scored, title=title, view=view, thread_id=thread_id,
+                )
                 if screened:
                     score, beyond = await asyncio.gather(scoring, pac.beyond_view(pac_turn, text))
                 else:
@@ -2577,6 +2589,12 @@ class Dispatcher:
             if screened:
                 return await self._screen_unavailable(chat_id, text, "the spend rules held the check back")
             return hold_if_unavailable  # a paused guard still lets ordinary bubbles through
+        except guard.PrivateUnreadable:
+            # Unchecked, not scored: held, and the owner told the notes couldn't be read, not that it looked like a leak.
+            log.warning("leak check unchecked in chat %s: the private notes couldn't be read; held", chat_id)
+            turn_log.event("leak_check", score=None, held=True, text=text, note="unchecked: private notes unreadable")
+            await self._tell_held(chat_id, title, text, media, guard.UNREADABLE)
+            return True
 
         if not await app.store.is_chat_approved(chat_id):
             raise ModelCallSkipped
@@ -2595,18 +2613,23 @@ class Dispatcher:
         if cutoff is None or score < cutoff:
             return False
 
+        await self._tell_held(chat_id, title, text, media)
+        return True
+
+    async def _tell_held(self, chat_id: int, title: str, text: str, media: bool, unchecked: str = "") -> None:
+        """Tell the owner a reply or media was held back, and why: it looked like a leak, or (`unchecked`) it couldn't
+        be checked."""
+        app = self.app
+        what = "media" if media else "a message"
         if app.owner_id is not None:
             chat = title or (await app.store.get_chat_auth_status(chat_id))["title"] or str(chat_id)
-            what = "media" if media else "a message"
-            self._spawn(
-                guard.notify_held(app, f"Held back {what} in {chat} that looked like it leaked private info\n\n{text}"),
-                committed=True,
-            )
+            why = f": {unchecked}" if unchecked else " that looked like it leaked private info"
+            self._spawn(guard.notify_held(app, f"Held back {what} in {chat}{why}\n\n{text}"), committed=True)
         await self._note_failure(
             chat_id, "media-leak-guard" if media else "leak-guard",  # the bubbles are checked apart and may still go out
-            f"{'Requested media' if media else 'A reply'} was held back because it looked like it exposed private information.",
+            f"{'Requested media' if media else 'A reply'} was held back because "
+            + (f"{unchecked}." if unchecked else "it looked like it exposed private information."),
         )
-        return True
 
     async def _screen_unavailable(self, chat_id: int, text: str, why: str) -> bool:
         """A reply composed with this chat's activity lines whose check can't run is held, never sent unchecked, and

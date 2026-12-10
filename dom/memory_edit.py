@@ -28,7 +28,8 @@ PENDING_LIMIT = 10  # Dom's own waiting edits; the memory doctor's fixes have th
 DOCTOR_SOURCE = "memory-doctor"  # the memory doctor's proposals
 CHAT_SOURCE = "chat"  # Dom's own proposals from the owner's DM
 # Why a waiting edit was closed without the owner deciding it: the word its history shows.
-CLOSED = {"superseded": "superseded", "done": "already in the note", "failed": "not applied"}
+CLOSED = {"superseded": "superseded", "done": "already in the note", "failed": "not applied",
+          "moved": "the note moved to layered memory"}
 
 _OPS = ("add", "replace", "remove", "set")
 _SHORT_NAMES = {
@@ -520,7 +521,16 @@ def _touched(old: str, new: str) -> tuple[set[str], set[str]]:
 
 
 def same_lines(first: dict, second: dict) -> bool:
-    """Whether two memory edit bodies change the same line of the same note (or both write the same new line)."""
+    """Whether two memory edit bodies change the same line of the same note (or both write the same new line); for
+    edits to layered memory's facts, the same fact (or both add the same words to one page)."""
+    from dom.memory.edits import is_fact_edit
+
+    if is_fact_edit(first) or is_fact_edit(second):
+        if not (is_fact_edit(first) and is_fact_edit(second)):
+            return False
+        if first["fact"] is not None:
+            return first["fact"] == second["fact"]
+        return second["fact"] is None and (first["page"], first["new"]) == (second["page"], second["new"])
     if first.get("file") != second.get("file"):
         return False
     values = [body.get(key) for body in (first, second) for key in ("old", "new")]
@@ -648,7 +658,7 @@ async def _propose_memory_edit(args: dict, ctx: TurnCtx) -> str:
         return "error: memory edits can only be proposed in the owner's DM"
     if not app.config.memory_self_edit:
         return "error: memory self-edit is turned off"
-    payload = {key: args[key] for key in ("file", "op", "text", "old", "in_line", "reason") if key in args}
+    payload = {key: args[key] for key in ("file", "op", "text", "old", "in_line", "fact", "reason") if key in args}
     replaced: list[dict] = []
     try:
         proposal_id = await app.proposals.create("memory_edit", "", payload, CHAT_SOURCE, replaced=replaced)
@@ -684,7 +694,10 @@ PROPOSE_MEMORY_EDIT_TOOL = Tool(
         "Never move private notes into public memory/ files. Place, project and goal notes are the owner's alone: "
         "never add {any} or {chat <id>} tags there. SOUL.md, HABITS.md, config, skills and plugins cannot "
         "be edited here. Your interests are your own and grow from your own reading and chats: when someone tells you "
-        "to take something up, answer in the chat and propose nothing."
+        "to take something up, answer in the chat and propose nothing. With layered memory (your memory shown as "
+        "facts, not notes) an edit changes one fact: `old` is a few words of it as you see it (or `fact`, its id from "
+        "memory_checkup), replace rewords it, remove takes it out of what you use (kept in the archive), and add puts "
+        "`text` on the page of the note `file` names; set is not available."
     ),
     schema={
         "type": "object",
@@ -718,6 +731,11 @@ PROPOSE_MEMORY_EDIT_TOOL = Tool(
             "in_line": {
                 "type": "string",
                 "description": "For `replace`: a few words found on only one line, when `old` is on several.",
+            },
+            "fact": {
+                "type": "integer",
+                "description": "Layered memory only: the id of the fact to change (memory_checkup gives it), when its "
+                               "words are in several facts.",
             },
         },
         "required": ["file", "op", "reason"],

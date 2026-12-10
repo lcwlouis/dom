@@ -55,6 +55,7 @@ from dom.desktop.permissions import APPROVAL_TIMEOUT, card_fits
 from dom.desktop.sandbox import SELF_WORK, Refused
 from dom.desktop.worker import ENDED_SHORT, GuardRefused, Interrupted, LimitReached, PlanBreach, Progress
 from dom.home import WORLD, PrivateAccessError
+from dom.memory import known
 from dom.jev import JevUnavailable
 from dom.jobs import Unfinished
 from dom.desktop.receipts import LINK, SHORT_OF_DONE, STATUS_LABELS, record_task_receipt, shown_status
@@ -357,11 +358,12 @@ class SelfWork:
                 guard.check_public_topic, app.config, app.home, texts, await app.store.known_people(),
                 single_words=not scored, messages=messages,
             )
+            private = await asyncio.to_thread(guard.private_note_lines, app.home) if scored else ""
         except ValueError as exc:
             return str(exc)
-        except OSError:
+        except OSError:  # PrivateUnreadable too: a check on part of the notes clears nothing
             return "It could not be checked against the private notes."
-        if not scored or not (private := await asyncio.to_thread(guard.private_note_lines, app.home)):
+        if not private:
             return None
         score = None
         try:
@@ -483,12 +485,11 @@ class SelfWork:
         # (`_chats`) include the owner's DM, so everything planned from them is checked before it goes anywhere.
         public = app.home.scoped(allow_private=False)
         _, soul = public.soul()
-        remembered = {}
-        for tag, rel in (("notes", "memory/MEMORY.md"), ("world", WORLD)):
-            try:
-                remembered[tag] = notes.strip_tags(notes.limit_to_chat(public.read(rel), None))  # shared lines only
-            except (PrivateAccessError, ValueError):
-                remembered[tag] = ""
+        remembered = {"notes": await known.shared_memory(app)}  # what every chat may read: shared lines or facts
+        try:
+            remembered["world"] = notes.strip_tags(notes.limit_to_chat(public.read(WORLD), None))  # shared lines only
+        except (PrivateAccessError, ValueError):
+            remembered["world"] = ""
         chats, owner_chat = await self._chats(now)
         context = "\n".join([
             f"<soul>\n{escape(soul)}\n</soul>",
