@@ -533,13 +533,14 @@ def add_reflections(
                         (journal_file, journal_date, text)).fetchone():
             continue
         about = " ".join(str(item.get("about") or "").split()).casefold()
-        pages = conn.execute(
-            "SELECT id FROM memory_entities WHERE kind IN ('person', 'group') AND merged_into_id IS NULL "
-            "AND lower(label) = ?", (about,),
-        ).fetchall() if about else []
+        pages = [  # compared here: SQLite's lower() only folds ASCII
+            row[0] for row in conn.execute(
+                "SELECT id, label FROM memory_entities WHERE kind IN ('person', 'group') AND merged_into_id IS NULL")
+            if about and " ".join(str(row[1]).split()).casefold() == about
+        ]
         conn.execute(
             "INSERT INTO dom_reflections (about_entity_id, text, journal_file, journal_date, created_at) "
-            "VALUES (?, ?, ?, ?, ?)", (pages[0][0] if len(pages) == 1 else None, text, journal_file, journal_date, db.now()),
+            "VALUES (?, ?, ?, ?, ?)", (pages[0] if len(pages) == 1 else None, text, journal_file, journal_date, db.now()),
         )
         added += 1
     return added

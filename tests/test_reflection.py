@@ -193,6 +193,19 @@ async def test_feelings_about_people_land_on_doms_page_when_memory_is_layered(ma
     assert [r["page_label"] for r in dashboard.reflections(app.store._conn)] == ["Fran", None, "Fran"][::-1]
 
 
+async def test_a_feeling_finds_a_page_whose_name_is_not_plain_ascii(make_app):
+    from dom import reflection
+    from dom.memory import db
+    from test_memory_writer import layered
+
+    public = {**PUBLIC, "feelings": [{"about": "  ÉLODIE ", "text": "I look forward to what Élodie says."}]}
+    app = await layered(make_app, json.dumps(public))
+    with app.store._tx() as conn:
+        elodie = db.person_entity(conn, OWNER, FRIEND, "Élodie")  # SQLite's lower() would not fold the É
+    await reflection.run(app)
+    assert [tuple(r) for r in app.store._conn.execute("SELECT about_entity_id FROM dom_reflections")] == [(elodie,)]
+
+
 async def test_feelings_are_not_asked_for_without_layered_memory(make_app):
     from dom import reflection
 
