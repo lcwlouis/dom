@@ -5,10 +5,9 @@ closed as moved, never applied to the frozen notes."""
 
 import json
 
-from dom.memory import db, service
+from dom.memory import db, engine, service
 from dom.memory import prompt as layered_prompt
 from dom.memory_checkup import MEMORY_CHECKUP_TOOL
-from dom.memory_doctor import SOURCE
 from dom.memory_edit import CHAT_SOURCE, PROPOSE_MEMORY_EDIT_TOOL
 from dom.telegram.handlers import handle_callback
 from test_memory_doctor import DoctorJev, body, doctor_app, doctor_rows, online_and_quiet, private, question_cards
@@ -258,6 +257,22 @@ async def test_a_second_edit_to_one_fact_replaces_the_waiting_card(make_app):
     assert len(answer["replaced"]) == 1
     (row,) = await app.proposals.pending()
     assert body(row)["new"] == "Likes oolong"
+
+
+async def test_a_copy_in_archive_only_is_not_a_second_match(make_app):
+    """Dom reads Always in mind and Recalled when needed: words he quotes from there match the fact he saw, not an old
+    copy kept in Archive only, and a card can't be made on an archived fact."""
+    app = doctor_app(make_app)
+    put(app.home, "private/USER.md", "- Likes green tea\n")
+    await layered(app)
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "owner", "seed")
+        old = unit.add(db.owner_entity(conn, OWNER), "Likes green tea in the morning", voice="said", source_kind="owner",
+                       layer="cold")
+    answer = json.loads(await propose(app, file="private/USER.md", op="remove", old="green tea"))
+    assert "id" in answer
+    assert body((await app.proposals.pending())[0])["fact"] == facts(app)["Likes green tea"]["id"]
+    assert "error:" in await propose(app, file="private/USER.md", op="remove", old="green", fact=old)
 
 
 async def test_an_edit_whose_words_are_in_several_facts_asks_for_more(make_app):

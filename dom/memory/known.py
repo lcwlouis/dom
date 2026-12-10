@@ -19,6 +19,7 @@ the guards, which only have the Home (`Home.facts`, None while the notes are wha
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -59,27 +60,27 @@ def by_audience(conn: sqlite3.Connection, owner_id: int) -> list[tuple[str, str]
     return [(db.audience(fact, owner_chat), fact["text"]) for fact in facts]
 
 
-def _where(conn: sqlite3.Connection, chat_id: str) -> vis.Where:
-    """The chat as a prompt there sees it, with the people who have written in it present."""
-    users = [row[0] for row in conn.execute(
-        "SELECT DISTINCT sender_user_id FROM messages WHERE chat_id = ? AND role = 'user' AND sender_user_id IS NOT NULL",
-        (chat_id,),
-    )]
-    present = frozenset(db.entities_for_users(conn, users).values())
+def _where(conn: sqlite3.Connection, chat_id: str, participants: Iterable[int]) -> vis.Where:
+    """The chat as a prompt there sees it: `participants` (the Telegram ids of the people in its window, as the turn
+    passes them to the prompt and recall) are present."""
+    present = frozenset(db.entities_for_users(conn, participants).values())
     return vis.Where(chat_id, "group" if vis.is_group_chat(chat_id) else "friend_dm", present)
 
 
-def private(conn: sqlite3.Connection, owner_id: int, chat_id: int | str | None = None) -> list[str]:
-    """The facts `chat_id` may not read; with no chat, every fact that isn't shared with every chat. Recalled when
-    needed first, then Always in mind, each oldest first: a reader that keeps only the newest lines of a long list
-    keeps every fact Dom always has in mind."""
+def private(
+    conn: sqlite3.Connection, owner_id: int, chat_id: int | str | None = None, participants: Iterable[int] = (),
+) -> list[str]:
+    """The facts `chat_id` may not read, with `participants` in its window (an Anywhere fact about a person is read
+    only while they are); with no chat, every fact that isn't shared with every chat. Recalled when needed first, then
+    Always in mind, each oldest first: a reader that keeps only the newest lines of a long list keeps every fact Dom
+    always has in mind."""
     owner_chat = str(owner_id)
     facts = sorted(_facts(conn), key=lambda fact: (fact["layer"] == "hot", fact["id"]))
     if chat_id is None:
         return [fact["text"] for fact in facts if not _is_shared(fact, owner_chat)]
     if str(chat_id) == owner_chat:
         return []  # the owner's DM reads everything
-    seen = {fact["id"] for fact in db.visible_facts(facts, _where(conn, str(chat_id)), owner_chat)}
+    seen = {fact["id"] for fact in db.visible_facts(facts, _where(conn, str(chat_id), participants), owner_chat)}
     return [fact["text"] for fact in facts if fact["id"] not in seen]
 
 
@@ -124,6 +125,6 @@ class Facts:
     store: Store
     owner_id: int
 
-    def private(self, chat_id: int | str | None = None) -> list[str]:
+    def private(self, chat_id: int | str | None = None, participants: Iterable[int] = ()) -> list[str]:
         with self.store._lock:
-            return private(self.store._conn, self.owner_id, chat_id)
+            return private(self.store._conn, self.owner_id, chat_id, participants)

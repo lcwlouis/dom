@@ -34,6 +34,7 @@ from dom.style import scrub_dashes
 
 OPS = ("add", "correct", "retire", "age_out", "merge")
 LIVE = ("current", "disputed")  # a fact Dom may be using, so one a card may change
+USED = ("hot", "warm")  # the layers Dom reads (Always in mind, Recalled when needed): Archive only is out of his sight
 PRIVATE_PHRASE = 12  # an owner-only fact this long, copied into a shared fact's new words, is refused
 
 # What the propose_memory_edit tool asks for, as the stored op.
@@ -77,7 +78,7 @@ def _live_fact(conn: sqlite3.Connection, fact_id: object) -> dict[str, Any]:
     if isinstance(fact_id, bool) or not isinstance(fact_id, int):
         raise ValueError("`fact` must be a fact id")
     row = db.fact_row(conn, fact_id)
-    if row is None or row["status"] not in LIVE:
+    if row is None or row["status"] not in LIVE or row["layer"] not in USED:
         raise ValueError(f"fact {fact_id} is not in memory now")
     return row
 
@@ -104,7 +105,7 @@ def _find(conn: sqlite3.Connection, owner_id: int, rel: str | None, words: str) 
     """The one fact Dom means by `words` (a few words of it, as the prompt showed them): on the page of the note he
     named first, then anywhere. Raises ValueError when none or several hold them."""
     wanted = _same(words)
-    found = [f for f in db.facts(conn, statuses=LIVE) if wanted in _same(f["text"])]
+    found = [f for f in db.facts(conn, layers=USED, statuses=LIVE) if wanted in _same(f["text"])]
     if rel is not None and len(found) > 1 and (page := migrate._page_for(rel, owner_id, {})) is not None:
         here = db.find_entity(conn, page[0], page[1])
         found = [f for f in found if here is not None and f["about_entity_id"] == here["id"]] or found
@@ -217,13 +218,13 @@ def overtaken(conn: sqlite3.Connection, body: dict) -> str | None:
     row = db.fact_row(conn, body["fact"])
     if row is None:
         return "superseded"
-    if row["status"] not in LIVE:
+    if row["status"] not in LIVE or row["layer"] not in USED:  # out of Dom's sight since: as good as taken out
         return "done" if body["op"] in ("retire", "age_out", "merge") else "superseded"
     if row["content_hash"] != body.get("version"):
         return "done" if body["op"] == "correct" and row["text"] == body["new"] else "superseded"
     if body["op"] == "merge":
         into = db.fact_row(conn, body.get("into"))
-        if into is None or into["status"] not in LIVE:
+        if into is None or into["status"] not in LIVE or into["layer"] not in USED:
             return "superseded"
     return None
 

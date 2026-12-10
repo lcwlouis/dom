@@ -32,6 +32,7 @@ MAX_PRIVATE_FILE_CHARS = 3000
 # With layered memory the private facts are one reference: about the two notes' limits together, with room to grow.
 # What doesn't fit loses its oldest Recalled facts first; every private Always in mind fact stays.
 MAX_PRIVATE_FACTS_CHARS = 6000
+UNCHECKED_SCORE = 3.0  # the top of Jev's scale: a message the private notes couldn't be read for is held
 LAYERED_NAME = "the private facts"
 PRIVATE_NOTES = ("private/USER.md", "private/NOTES.md")
 MAX_TITLE_CHARS = 128
@@ -138,25 +139,29 @@ def _heading_terms(label: str) -> list[str]:
     return [" ".join(words[:6])[:64]]
 
 
-def _private_facts(home: Home, chat_id: int | str | None = None) -> list[str] | None:
-    """With layered memory, the facts `chat_id` may not read (no chat: every fact not shared with every chat), Always in
-    mind last (`dom.memory.known.private`); None while the private notes are what Dom reads. Raises OSError when the
-    facts couldn't be read."""
+def _private_facts(
+    home: Home, chat_id: int | str | None = None, participants: Iterable[int] = (),
+) -> list[str] | None:
+    """With layered memory, the facts `chat_id` may not read with `participants` in its window (no chat: every fact not
+    shared with every chat), Always in mind last (`dom.memory.known.private`); None while the private notes are what
+    Dom reads. Raises OSError when the facts couldn't be read."""
     facts = home.layered.facts
     if facts is None:
         return None
     try:
-        return facts.private(chat_id)
+        return facts.private(chat_id, participants)
     except sqlite3.Error as error:
         raise OSError(f"could not read the facts: {error}") from error
 
 
-def _read_private(home: Home, chat_id: int | str | None = None) -> tuple[list[tuple[str, str]], bool]:
+def _read_private(
+    home: Home, chat_id: int | str | None = None, participants: Iterable[int] = (),
+) -> tuple[list[tuple[str, str]], bool]:
     """(name, text without pin marks and source tags) of private/USER.md and private/NOTES.md, and whether both could
     be read. With layered memory, the private facts instead (for `chat_id`, those it may not read): the notes are frozen
     copies then, and a fact learned since is only in the facts."""
     try:
-        facts = _private_facts(home, chat_id)
+        facts = _private_facts(home, chat_id, participants)
     except OSError:
         log.warning("could not read the private facts for the leak check")
         return [], False
@@ -212,11 +217,19 @@ def _bounded(text: str, limit: int, what: str) -> str:
     return "\n".join(lines[first:])
 
 
-def private_note_lines(home: Home, chat_id: int | str | None = None) -> str:
-    """The owner's private notes as the leak check sends them: the lines of private/USER.md and private/NOTES.md. A
-    file that can't be read is left out with a warning, and the check runs on the other. With layered memory, the
-    private facts (for `chat_id`: the facts that chat may not read)."""
-    files, _ = _read_private(home, chat_id)
+class PrivateUnreadable(OSError):
+    """Part of what Dom privately knows couldn't be read, so a check against it can clear nothing: what it would have
+    checked is held, as `private_term_set`'s callers refuse when it is incomplete."""
+
+
+def private_note_lines(home: Home, chat_id: int | str | None = None, participants: Iterable[int] = ()) -> str:
+    """The owner's private notes as the leak check sends them: the lines of private/USER.md and private/NOTES.md. With
+    layered memory, the private facts (for `chat_id`, with `participants` in its window: the facts that chat may not
+    read). Raises PrivateUnreadable when a note or the facts couldn't be read: a check on part of them would pass what
+    the rest holds."""
+    files, complete = _read_private(home, chat_id, participants)
+    if not complete:
+        raise PrivateUnreadable("the private notes couldn't all be read, so the leak check can't clear this")
     return "\n".join(filter(None, (
         _bounded(text, MAX_PRIVATE_FACTS_CHARS if name == LAYERED_NAME else MAX_PRIVATE_FILE_CHARS, name)
         for name, text in files
@@ -297,6 +310,15 @@ async def leak_score(
     return float(score) if type(score) in (int, float) and 0 <= score <= 3 else None
 
 
+async def _in_window(app: App, chat_id: int) -> list[int]:
+    """The Telegram ids of the people in the chat's window: the participants a turn there gives the prompt and recall
+    (`Dispatch` takes them from the same window), so the leak check counts as present exactly who the prompt does."""
+    from dom import window
+
+    rows, _ = await window.peek(app.store, chat_id, app.config)
+    return [m.sender_user_id for m in rows.rows if m.role == "user" and m.sender_user_id is not None]
+
+
 async def chat_leak_score(
     app: App, jev: JevClient, chat_id: int, text: str, *, title: str = "", view: View | None = None,
 ) -> float | None:
@@ -307,7 +329,11 @@ async def chat_leak_score(
     recent, _ = await app.store.get_recent_chat_messages(chat_id, 8)
     pac = app.active_context
     withdrawn = await pac.withdrawn_terms(chat_id, view if view is not None else await pac.view_for(chat_id))
-    private = await asyncio.to_thread(private_note_lines, app.home, chat_id)
+    try:
+        private = await asyncio.to_thread(private_note_lines, app.home, chat_id, await _in_window(app, chat_id))
+    except PrivateUnreadable:
+        log.warning("the private notes couldn't be read for the leak check in chat %s; holding the message", chat_id)
+        return UNCHECKED_SCORE
     return await leak_score(
         jev, private, text, who=who_is_here(title, people), recent=list(reversed(recent)), owner_id=app.owner_id,
         withdrawn=withdrawn,

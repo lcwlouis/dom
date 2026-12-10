@@ -541,9 +541,12 @@ field is marked as data, not instructions:
   the ones at the bottom, and the log says so once. All of both files goes, whoever is in the chat. The private journal
   and its archive are not sent. With [layered memory](memory.md#layered-memory) on and the notes moved, the frozen
   files are not sent either: the facts Dom uses that this chat may not read go instead (a fact said in this group, or
-  shown everywhere, is not private here), up to 6,000 characters, keeping every Always in mind fact and dropping the
-  oldest Recalled when needed facts first. A plugin call (no chat) sends every fact not shown everywhere. The local
-  checks for verbatim private notes in public files, plugin inputs and URLs read the same facts;
+  shown everywhere, is not private here; a fact about a person shown everywhere counts as readable only while that
+  person is in the chat's recent window, the same rule the prompt uses), up to 6,000 characters, keeping every Always in
+  mind fact and dropping the oldest Recalled when needed facts first. A plugin call (no chat) sends every fact not shown
+  everywhere. The local checks for verbatim private notes in public files, plugin inputs and URLs read the same facts.
+  When the private notes or facts can't all be read, nothing is sent to Jev: the message, plugin call or own-work topic
+  is held, as if it had scored 3, rather than checked against part of them;
 - who is in the chat: its title (up to 128 characters) and the names and handles its people have written under, and
   Dom's (up to 800). Members can write both, so neither counts as making anything public. The chat's own note,
   `memory/chats/<id>.md`, is not sent: members' claims can end up in it;

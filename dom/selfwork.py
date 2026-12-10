@@ -358,11 +358,12 @@ class SelfWork:
                 guard.check_public_topic, app.config, app.home, texts, await app.store.known_people(),
                 single_words=not scored, messages=messages,
             )
+            private = await asyncio.to_thread(guard.private_note_lines, app.home) if scored else ""
         except ValueError as exc:
             return str(exc)
-        except OSError:
+        except OSError:  # PrivateUnreadable too: a check on part of the notes clears nothing
             return "It could not be checked against the private notes."
-        if not scored or not (private := await asyncio.to_thread(guard.private_note_lines, app.home)):
+        if not private:
             return None
         score = None
         try:
