@@ -256,6 +256,9 @@ class NativeMedia:
             return
         self._remember((chat_id, msg_id), mime, data)
 
+    def forget(self, chat_id: int, msg_id: int) -> None:
+        self._bytes.pop((chat_id, msg_id), None)
+
     def forget_chat(self, chat_id: int) -> None:
         for key in [key for key in self._bytes if key[0] == chat_id]:
             del self._bytes[key]

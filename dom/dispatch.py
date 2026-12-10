@@ -642,6 +642,9 @@ class Dispatcher:
         return chat_id in self._debounces and first is not None and self.now() - first <= DEBOUNCE_CAP
 
     def describe_media(self, msg: IncomingMessage) -> None:
+        """Describe (or save, for a document) a message's attachment in the background. Bytes fetched before for the
+        message belonged to a file an edit has since replaced: they are dropped."""
+        self.native.forget(msg.chat_id, msg.msg_id)
         if msg.is_bot and (not self.app.config.dispatch.bot_media or (msg.media and msg.media.get("kind") == "document")):
             return
         if msg.media and msg.media.get("kind") == "document":

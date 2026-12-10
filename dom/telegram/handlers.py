@@ -363,6 +363,11 @@ async def record_incoming(
     await _record(app, msg, describe_media=True, notify=True, origin=origin)
 
 
+def _stored_text(msg: IncomingMessage) -> str:
+    """A message's text as stored: an attachment without a caption stands in as `[kind]`."""
+    return msg.text or (f"[{msg.media['kind']}]" if msg.media else "")
+
+
 async def _record(
     app: App, msg: IncomingMessage, *, describe_media: bool = False, notify: bool = False, origin: str | None = None,
 ) -> None:
@@ -384,7 +389,7 @@ async def _record(
             sender_name=msg.sender_name,
             is_bot=msg.is_bot,
             visibility_scope=app.store.visibility_for(msg.chat_id),
-            text=msg.text or (f"[{msg.media['kind']}]" if msg.media else ""),
+            text=_stored_text(msg),
             media_json=json.dumps({"description": None, **msg.media}) if msg.media else None,
             created_at=msg.date.isoformat(),
             origin=origin,
@@ -849,14 +854,20 @@ async def handle_edited_message(app: App, message: Message) -> None:
     async with app.ingest_locks[msg.chat_id]:  # after the original's own decide + record has finished
         if _command_name(msg.text, app.bot_username) == side.COMMAND and (msg := await side.edited(app, msg)) is None:
             return
+        before = await app.store.get_message(msg.chat_id, msg.msg_id) if msg.media else None
         edited = await app.store.record_message_edit(
-            msg.chat_id, msg.msg_id, msg.text, dom_was_online_and_read=False,
+            msg.chat_id, msg.msg_id, _stored_text(msg), dom_was_online_and_read=False, media=msg.media,
         )
         if edited is None:
             decision = await gate.decide(app.store, msg, app.owner_id)
             if decision != "drop":
                 # The original never reached us. Keep this version as a new message.
                 await _record(app, msg, describe_media=decision == "process")
+        elif (
+            before is not None and edited.media_json != before.media_json
+            and await gate.decide(app.store, msg, app.owner_id) == "process"
+        ):
+            app.dispatch.describe_media(msg)  # the edit replaced the file itself
 
 
 # ---- owner decisions -----------------------------------------------------------------
