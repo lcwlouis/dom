@@ -693,7 +693,7 @@ Dom:
 - refuses to go on unless `sbx settings get ssh.agentForwardingEnabled` is `false` (sbx forwards the caller's SSH
   agent into sandboxes by default), and never passes `SSH_AUTH_SOCK` or any of its own keys to `sbx`;
 - adds an allow rule scoped to the sandbox for each vendor host (`hosts`; by default `api.anthropic.com` for Claude,
-  `api.openai.com` for Codex), then asks `sbx policy check network` that each is allowed and that `github.com`,
+  and `api.openai.com`, `chatgpt.com` and `auth.openai.com` for Codex, which a ChatGPT-plan login needs), then asks `sbx policy check network` that each is allowed and that `github.com`,
   `registry.npmjs.org`, `pypi.org` and `example.com` are denied. If any probe is allowed, the machine's sbx policy is
   broader than the vendor and the run does not start. Each check is read as JSON (`--json`) and needs an explicit
   allowed or denied decision that agrees with its exit code; any other answer stops the run too.

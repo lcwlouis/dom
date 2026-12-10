@@ -55,6 +55,13 @@ def test_engine_b_is_off_by_default_with_the_design_limits():
     assert settings.adapter() == ["claude-agent-acp"]
     assert SubscriptionBuildsConfig(agent="codex").adapter() == ["codex-acp"]
 
+def test_codex_reaches_its_chatgpt_plan_hosts_as_well_as_the_api():
+    """A ChatGPT-plan login (the subscription engine B is for) talks to chatgpt.com and renews at auth.openai.com (BS7)."""
+    hosts = SubscriptionBuildsConfig(agent="codex").allowed_hosts()
+    assert hosts == ("api.openai.com", "chatgpt.com", "auth.openai.com")
+    assert not set(hosts) & set(subscription.PROBES)  # still a check that the rest is denied
+
+
 
 @pytest.mark.parametrize("host", ["https://api.anthropic.com", "api.anthropic.com:443", "*.anthropic.com", "localhost"])
 def test_a_host_must_be_a_plain_name(host):
