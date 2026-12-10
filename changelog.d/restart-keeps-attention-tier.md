@@ -1,0 +1,1 @@
+- **A new message no longer pushes Dom's reply back in the queue.** When someone added a message while Dom was waiting to answer a group or friend's DM, the restarted reply could lose its priority and wait behind other chats. This happened when Jev hadn't judged the new message yet, or judged it as something that needs no reply, such as a "lol". It now keeps its place.
