@@ -647,6 +647,11 @@ async def test_a_reply_inside_the_sticker_cooldown_still_sends_its_text_without_
 @pytest.mark.parametrize("text,sender,sent", [
     ("send another sticker", OWNER, True),
     ("one more sticker pls", OWNER, True),
+    # R4-3, live: asked by what it shows
+    ("a fish sticker this time", OWNER, True),
+    ("now a penguin sticker pls", OWNER, True),
+    ("got a pizza sticker?", OWNER, True),
+    ("another one, a dog sticker this time", OWNER, True),
     ("send another sticker", FRIEND, False),  # only the owner's request skips the cooldown
     ("that sticker was ugly lol", OWNER, False),
     ("don't send stickers", OWNER, False),  # asking for none is not asking for one
@@ -662,6 +667,20 @@ async def test_a_sticker_the_owner_asks_for_skips_the_cooldown(make_app, text, s
     await deliver(app, tg(GROUP, sender, text))
     calls = [call[0] for call in app.bot.calls if call[0] != "action"]
     assert ("sticker" in calls) == sent and calls[0] == "send"
+
+
+async def test_the_cooldown_never_takes_the_sticker_a_reply_hands_over(make_app):
+    """R4-3, live: "here you go" went out and its sticker didn't: the cooldown took it. A sticker the reply's own words
+    hand over always goes with them."""
+    app = make_app(contents=('{"bubbles":[{"text":"here you go"}],"sticker":"📚"}',))
+    sticker_bot(app, {SET: [("📚", "file-a")]})
+    put(app.home, "stickers.toml", f"sets = [{json.dumps(SET)}]")
+    await app.stickers.refresh()
+    app.config = app.config.model_copy(update={"dispatch": app.config.dispatch.model_copy(update={"sticker_cooldown_seconds": 180})})
+    await online(app)
+    app.dispatch._last_sticker[GROUP] = app.dispatch.now()
+    await deliver(app, tg(GROUP, FRIEND, "send another sticker"))
+    assert [call[0] for call in app.bot.calls if call[0] != "action"] == ["send", "sticker"]
 
 
 async def test_the_turn_note_spells_out_a_few_stickers_of_a_big_collection(make_app):

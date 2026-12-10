@@ -200,8 +200,21 @@ def _asks_for(nouns: str, objects: str = "") -> re.Pattern[str]:
 
 
 _ASKS_FOR_MEDIA = _asks_for(_ANY_MEDIA, r"|\b(?:your|ur)\s+(?:face|voice|outfit|fit)\b|\b(?:yourself|urself)\b")
-_ASKS_FOR_STICKER = _asks_for(r"stickers?")
-_ASKS_FOR_GIF = _asks_for(r"gifs?")
+def _asks_for_one(nouns: str) -> re.Pattern[str]:
+    """`_asks_for`, and a request named by what it shows (R4-3: "a fish sticker this time", "now a penguin sticker
+    pls", "got a pizza sticker?", "another one, a dog sticker this time"): a clause that ends on the noun, led by an
+    article or "another" and up to two words. A remark ("that sticker was ugly lol") is none."""
+    return re.compile(
+        _asks_for(nouns).pattern
+        + r"|(?:^|[.!?\n,]\s*)(?:(?:ok(?:ay)?|now|and|so|then|got|have|(?:do\s+)?(?:u|you)\s+(?:got|have))\s+)*"
+        rf"(?:a|an|another|one(?:\s+more)?|some|any)\s+(?:[^\s.!?,]+\s+){{0,2}}?(?:{nouns})"
+        r"\s*(?:(?:this\s+time|now|too|again|instead|then)\s*)?(?:pls|plz|please)?\s*[?!]*\s*$",
+        re.IGNORECASE | re.MULTILINE,
+    )
+
+
+_ASKS_FOR_STICKER = _asks_for_one(r"stickers?")
+_ASKS_FOR_GIF = _asks_for_one(r"gifs?")
 # A request turned down in its own clause: "don't send me a pic", "no need to show your outfit".
 _NEGATED_ASK = re.compile(r"\b(?:don'?t|do\s+not|never|no\s+need\s+to|not|without|stop|quit)\b[^.!?\n,;]*$", re.I)
 
@@ -565,6 +578,22 @@ class Actions(BaseModel):
         """The elsewhere and side-summary lines are optional: a wrongly typed one is dropped instead of costing the reply
         a repair round."""
         return value if isinstance(value, str) or value is None else None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _blank_bubbles_beside_more(cls, data: object) -> object:
+        """A blank bubble beside a sticker, other media, a reaction or another bubble carries nothing: it is dropped,
+        not a malformed answer (R4-3: `{"bubbles": [{"text": ""}], "sticker": "🫥29"}` was put back twice, and the
+        sticker lost on the way). A blank answer with nothing else is still malformed."""
+        if not isinstance(data, dict) or not isinstance(data.get("bubbles"), list):
+            return data
+        kept = [b for b in data["bubbles"]
+                if not (isinstance(b, dict) and isinstance(b.get("text"), str) and not b["text"].strip())]
+        if len(kept) == len(data["bubbles"]):
+            return data
+        if kept or any(data.get(field) for field in (*MEDIA_FIELDS, "react")):
+            return {**data, "bubbles": kept}
+        return data
 
     @model_validator(mode="before")
     @classmethod

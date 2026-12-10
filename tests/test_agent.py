@@ -699,6 +699,24 @@ async def test_an_unknown_sticker_that_stands_after_the_put_back_is_never_handed
     assert [bubble.text for bubble in actions.bubbles] != ["There you go"]
 
 
+async def test_a_reply_that_is_only_a_sticker_is_a_reply(env):
+    """R4-3, live: `{"bubbles": [{"text": ""}], "sticker": "🫥29"}` was malformed (3 of 6 sticker turns), put back twice,
+    once sent to the fallback model. A blank bubble beside a sticker is dropped; the sticker is the answer."""
+    script = Script(reply(json.dumps({"no_response": False, "react": None, "sticker": "🐶1",
+                                      "bubbles": [{"text": "", "reply_to": None, "delete_after": None}]})))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "a dog sticker this time"}], [], ctx_for(env),
+        media_offered=frozenset({"sticker"}), media_asked=frozenset({"sticker"}), stickers=STICKERS,
+    )
+    assert len(script.requests) == 1
+    assert (actions.sticker, actions.bubbles) == ("🐶1", [])
+
+
+def test_a_blank_answer_with_nothing_else_is_still_malformed():
+    assert parse_actions('{"bubbles": [{"text": ""}]}') is None
+    assert parse_actions('{"bubbles": [{"text": " "}, {"text": "hi"}]}').bubbles == [Bubble(text="hi")]
+
+
 async def test_sticker_labels_never_reach_a_reply(env):
     """Live R3-3: "dog stickers i got: 🐶9 or 🐶20, both happy dogs. pick one". The numbered labels are for the sticker
     field only: the reply is put back once, and a label still standing is sent as its bare emoji."""

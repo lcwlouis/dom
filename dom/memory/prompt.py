@@ -22,6 +22,7 @@ from xml.sax.saxutils import quoteattr
 from dom.memory import db
 from dom.memory import visibility as vis
 from dom.style import scrub_dashes
+from dom.word_diff import word_runs
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -54,13 +55,37 @@ def fact_line(fact: dict[str, Any], speakers: dict[int, str], waiting: dict[int,
     else:
         who = ""
     text = fact["text"]
+    if waiting and fact["id"] in waiting:
+        text = pending_change(text, waiting[fact["id"]])
     if fact.get("valid_until"):
         text += f" (until {fact['valid_until']})"
-    if waiting and fact["id"] in waiting:
-        change = waiting[fact["id"]]
-        text += (f' (a change waits for the owner\'s OK: "{change}")' if change
-                 else " (may no longer be true: waits for the owner's OK)")
     return scrub_dashes(f"- [{who}] {text}" if who else f"- {text}")
+
+
+def pending_change(old: str, new: str) -> str:
+    """A fact with a change waiting for the owner's OK, the change written where the old words stand (R4-1: after
+    /fresh, Dom gave "Sat 30 Jan" as settled past a note at the end of the line): "…walk on (pending the owner's OK:
+    Sat 30 → Sun 31) Jan 2027". `new` "" takes the fact out."""
+    if not new:
+        return f"(pending the owner's OK to drop this: {old})"
+    runs = word_runs(old, new)
+    if runs is None:
+        return f"(pending the owner's OK: {old} → {new})"
+    out, dropped, written = [], "", ""
+    for op, words in [*runs, ("=", "")]:
+        if op == "-":
+            dropped += words
+        elif op == "+":
+            written += words
+        else:
+            if dropped or written:
+                change = (f"{dropped.strip()} → {written.strip()}" if dropped.strip() and written.strip()
+                          else f"adds {written.strip()}" if written.strip() else f"drops {dropped.strip()}")
+                space = " " if out and out[-1] and not out[-1][-1].isspace() else ""
+                out.append(f"{space}(pending the owner's OK: {change})")
+                dropped = written = ""
+            out.append(words)
+    return "".join(out)
 
 
 def _speakers(conn: sqlite3.Connection, facts: list[dict[str, Any]]) -> dict[int, str]:

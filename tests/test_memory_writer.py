@@ -513,6 +513,49 @@ async def test_a_change_waiting_as_a_memory_edit_gets_no_second_card(make_app):
     assert inbox(app) == []
 
 
+async def test_an_owner_correction_over_doms_own_card_is_applied_and_closes_the_card(make_app):
+    """R4-1, live: "correction: the charity walk is Sun 31 Jan, not Sat 30 Jan". Dom filed an edit card in the turn; Jev
+    said "own" at probability 0.84 (confidence 0.76), the pass read that as unsure and skipped the fact as already
+    asked, so the walk kept the old day and waited, while "I meant…" (Jev at 1.0) was applied. Jev's probability is the
+    bar (as `jev.probability` reads it everywhere else): the change is applied and Dom's card closes with it."""
+    from dom.memory_edit import PROPOSE_MEMORY_EDIT_TOOL
+    from dom.tools import TurnCtx
+
+    class LiveJev:
+        def __init__(self):
+            self.states = []
+
+        async def decide(self, state, questions):
+            self.states.append(state)
+            return {key: {"type": "choice", "choice": "own", "confidence": 0.76,
+                          "probabilities": {"own": 0.84, "reported": 0.06, "other": 0.1}} for key in questions}
+
+    app = await layered(make_app)
+    app.config = app.config.model_copy(update={"memory_self_edit": True})
+    app.dispatch.jev = jev = LiveJev()
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "owner", "seed")
+        walk = unit.add(db.owner_entity(conn, OWNER), "Bib 512 in the Bukit Timah charity walk on Sat 30 Jan 2027.",
+                        voice="said", source_kind="owner", kind="event", valid_until="2027-01-30")
+    said = "correction: the charity walk is Sun 31 Jan, not Sat 30 Jan"
+    ctx = TurnCtx(scope="owner_dm", chat_id=OWNER, sender_id=OWNER, home=app.home.scoped(allow_private=True),
+                  store=app.store, owner_id=app.owner_id, app=app, owner_texts=(said,), owner_texts_unread=True)
+    card = await PROPOSE_MEMORY_EDIT_TOOL.handler(
+        {"fact": walk, "op": "replace", "old": "Sat 30 Jan", "text": "Sun 31 Jan", "reason": "the owner corrected it"}, ctx,
+    )
+    assert "waiting for the owner" in card
+    await put(app, OWNER, 1, "and the vinyl swap?", sender=OWNER, name="Lou")
+    await put(app, OWNER, 2, "the charity walk sat 30 jan is a genuine saturday, so that one's untouched", role="assistant")
+    await put(app, OWNER, 3, said, sender=OWNER, name="Lou")
+    app.script.contents.append(ops({"op": "update", "fact": walk, "msg": 3,
+                                    "text": "Bib 512 in the Bukit Timah charity walk on Sun 31 Jan 2027."}))
+    assert await MemoryPass(app).run(OWNER)
+    assert facts(app)["Bib 512 in the Bukit Timah charity walk on Sun 31 Jan 2027."]["status"] == "current"
+    assert await app.proposals.pending() == []
+    assert inbox(app) == []
+    assert "<msg from=dom>the charity walk sat 30 jan" in jev.states[0]
+
+
 @pytest.mark.parametrize("tool_first", [True, False])
 async def test_one_correction_is_one_approval_item_whichever_files_first(make_app, tool_first):
     """R3-1 replayed: "oh wait, I meant Sun 17 Jan for the craft fair, not Sat 16 Jan" got a memory-edit card from the
@@ -555,6 +598,57 @@ async def test_one_correction_is_one_approval_item_whichever_files_first(make_ap
     assert "waiting for the owner" in other
 
 
+VINYL = "Signed up for stall V-7 at the Tampines vinyl swap on Sat 23 Jan 2027, bringing spare jazz records."
+VINYL_MOVED = "Signed up for stall V-7 at the Tampines vinyl swap on Sun 24 Jan 2027, bringing spare jazz records."
+
+
+def vinyl_plan(app):
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "owner", "seed")
+        return unit.add(db.owner_entity(conn, OWNER), VINYL, voice="said", source_kind="owner", kind="plan",
+                        valid_until="2027-01-23")
+
+
+@pytest.mark.parametrize(("until", "kept_until"), [(None, "2027-01-24"), ("2027-01-25", "2027-01-25")])
+async def test_a_plan_whose_day_moves_ends_on_its_new_day(make_app, until, kept_until):
+    """R4-2, live: the vinyl swap moved to Sun 24 Jan and still ran "until 2027-01-23", so Dom would stop using it the
+    day before. An update's own `until` stands; without one, the end moves as far as the day did."""
+    app = await layered(make_app)
+    app.dispatch.jev = CorrectionJev()
+    plan = vinyl_plan(app)
+    op = {"op": "update", "fact": plan, "msg": 1, "text": VINYL_MOVED}
+    if until:
+        op["until"] = until
+    app.script.contents.append(ops(op))
+    await put(app, OWNER, 1, "oh wait, I meant Sun 24 Jan for the vinyl swap, not Sat 23 Jan", sender=OWNER, name="Lou")
+    assert await MemoryPass(app).run(OWNER)
+    assert facts(app)[VINYL_MOVED]["valid_until"] == kept_until
+
+
+async def test_an_approved_rewording_or_disputed_change_moves_the_end_with_the_day(make_app):
+    """R4-2: an approved edit card (`Unit.correct`) and an accepted Disputed card move the end too; the Disputed one
+    used to lose it."""
+    from datetime import datetime, timezone
+
+    from dom.memory import dashboard
+
+    app = await layered(make_app)
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "owner", "seed")
+        page = db.owner_entity(conn, OWNER)
+        corrected = unit.add(page, "Pottery makeup class on Wed 13 Jan 2027 at 7pm.", voice="said", source_kind="owner",
+                             kind="plan", valid_until="2027-01-13", event_date="2027-01-13")
+        unit.correct(corrected, "Pottery makeup class on Thu 14 Jan 2027 at 7pm.")
+        disputed = unit.add(page, VINYL, voice="said", source_kind="owner", kind="plan", valid_until="2027-01-23")
+        card = unit.inbox_create("disputed", VINYL_MOVED, "A message seems to change a dated plan",
+                                 target_fact_id=disputed)
+    row = facts(app)["Pottery makeup class on Thu 14 Jan 2027 at 7pm."]
+    assert (row["valid_until"], row["event_date"]) == ("2027-01-14", "2027-01-14")
+    with app.store._tx() as conn:
+        dashboard.resolve(conn, OWNER, card, "accept", None, datetime.now(timezone.utc))
+    assert facts(app)[VINYL_MOVED]["valid_until"] == "2027-01-24"
+
+
 async def test_recall_says_a_change_waits_for_the_owner(make_app):
     """R3-1: after a held change, "which day is the fair?" got the old date as fact. The owner's DM prompt shows the
     waiting change on the fact's line; other chats don't see the proposed words."""
@@ -562,7 +656,10 @@ async def test_recall_says_a_change_waits_for_the_owner(make_app):
 
     app = await layered(make_app)
     plan = fair_plan(app)
-    app.script.contents.append(ops({"op": "update", "fact": plan, "text": "Craft fair on Sun 17 Jan", "msg": 1}))
+    app.script.contents.append(ops({
+        "op": "update", "fact": plan, "msg": 1,
+        "text": "Booked a table at the Kallang craft fair on Sun 17 Jan, table K-15",
+    }))
     await put(app, OWNER, 1, "the fair's Sun 17 Jan i think", sender=OWNER, name="Lou")
     assert await MemoryPass(app).run(OWNER)
     assert [i["kind"] for i in inbox(app)] == ["disputed"]
@@ -570,7 +667,16 @@ async def test_recall_says_a_change_waits_for_the_owner(make_app):
         views = prompt.render(conn, OWNER, "owner_dm", OWNER, [OWNER])
     shown = "\n".join(views.notes.values())
     line = next(line for line in shown.splitlines() if "Kallang" in line)
-    assert "Sat 16 Jan" in line and "waits for the owner's OK" in line and "Craft fair on Sun 17 Jan" in line
+    # R4-1: after /fresh, a note at the end of the line was missed and the old day given as settled: the change stands
+    # where the old words do
+    assert line == ("- Booked a table at the Kallang craft fair on (pending the owner's OK: Sat 16 → Sun 17) Jan, "
+                    "table K-15 (until 2027-01-16)")
+
+
+def test_the_prompt_says_how_to_give_a_fact_with_a_pending_change():
+    from dom.prompt import FRAME_LAYERED
+
+    assert "(pending the owner's OK: X → Y)" in FRAME_LAYERED and "never give X alone as settled" in FRAME_LAYERED
 
 
 async def test_a_reason_nobody_gave_is_not_filed_as_said(make_app):

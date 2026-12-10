@@ -492,7 +492,9 @@ def resolve(conn: sqlite3.Connection, owner_id: int, item_id: int, action: str, 
         else:
             old = db.fact_row(conn, target)
             fact_id = unit.add(old["about_entity_id"], item["proposed_text"], voice="said", source_kind="owner",
-                               kind=old["kind"], layer=old["layer"], confirmed=True, reason="You accepted the change")
+                               kind=old["kind"], layer=old["layer"], confirmed=True, reason="You accepted the change",
+                               valid_until=engine.moved_day(old["valid_until"], old["text"], item["proposed_text"]),
+                               event_date=engine.moved_day(old["event_date"], old["text"], item["proposed_text"]))
             if fact_id != target:
                 unit.replace(target, fact_id, reason="You accepted the change")
         unit.inbox_resolve(item_id, "resolved", fact_id=fact_id)

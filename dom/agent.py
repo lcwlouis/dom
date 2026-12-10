@@ -21,6 +21,7 @@ from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient
 from dom.salvage import Salvaged
 from dom.stickers import resolve_sticker, shown_labels, without_labels
 from dom.studio.policy import NUDGE_WITHDRAWN
+from dom import notes as notes_mod
 from dom import style as tone
 from dom.tools import REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, Taint, Tool, TurnCtx
 from dom.turn_ledger import TurnLedger, backed, draft_issue, memory_request, verify
@@ -263,14 +264,42 @@ def media_promise_request(
     return " ".join(parts) + " Do not call tools. Answer again with ONLY the JSON object described in the instructions, and nothing else."
 
 
-def style_request(notes: list[str]) -> str:
+# A day or time as an answer writes it: "today 04:35", "Mon 14 Dec 15:00", "this morning", "9am".
+_WHEN = re.compile(
+    rf"\b(?:{notes_mod.CALENDAR_DATE_PATTERN}|{notes_mod.CALENDAR_DAY_PATTERN}\b|{notes_mod.CLOCK_TIME_PATTERN}"
+    rf"|{notes_mod.RELATIVE_TIME_PATTERN}|tonight|(?:this|tomorrow)\s+(?:morning|afternoon|evening|night))",
+    re.IGNORECASE,
+)
+
+
+def when_phrases(text: str) -> list[str]:
+    """The days and times `text` names, each run of them read as one ("Mon 14 Dec 15:00"), in order, once each."""
+    phrases: list[str] = []
+    start = end = None
+    for match in _WHEN.finditer(text):
+        if end is not None and re.fullmatch(r"[\s,]*(?:at\s+)?", text[end:match.start()]):
+            end = match.end()
+            continue
+        if start is not None:
+            phrases.append(text[start:end].strip(" ,"))
+        start, end = match.start(), match.end()
+    if start is not None:
+        phrases.append(text[start:end].strip(" ,"))
+    return list(dict.fromkeys(phrases))
+
+
+def style_request(notes: list[str], first: Actions | None = None) -> str:
     """What the model is told when its reply runs long or reuses a worn bit. A bit is never named: naming it primes it.
     The rewording keeps what the first answer said: tools are withheld, so a promise it added would be dropped, and the
-    paid rewording with it."""
+    paid rewording with it. Its days and times are quoted back word for word (R4-4: a rewording turned "water cactus
+    (today 10:00)" into "cactus water tonight")."""
+    when = when_phrases(" ".join(bubble.text for bubble in first.bubbles)) if first is not None else []
+    keep = (" Write every day and time exactly as your first answer did: " + ", ".join(f'"{w}"' for w in when) + "."
+            if when else "")
     return (
         " ".join(n[0].upper() + n[1:] for n in notes) + " Keep what your first answer said, its facts and its point, "
-        "and change only its length or wording; add no new claim about what you did or will do. Do not call tools. Answer again with ONLY the "
-        "JSON object described in the instructions, and nothing else."
+        "and change only its length or wording; add no new claim about what you did or will do." + keep + " Do not "
+        "call tools. Answer again with ONLY the JSON object described in the instructions, and nothing else."
     )
 
 
@@ -627,7 +656,7 @@ async def run_turn(
         turn_log.event("style", long=long, repeat=repeat)  # never the phrase
         log.info("style put back in chat %s (long=%s repeat=%s)", ctx.chat_id, long, repeat)
         nudge = [*messages, {"role": "assistant", "content": (reply or {}).get("content") or ""},
-                 {"role": "user", "content": style_request(notes)}]
+                 {"role": "user", "content": style_request(notes, actions)}]
         try:
             fixed = _final(await complete(nudge, WithheldTools(schemas)))
         except (ModelCallSkipped, ChatBudgetExhausted):
@@ -648,6 +677,13 @@ async def run_turn(
             result = actions
         else:
             result = actions.model_copy(update={"bubbles": capped(fixed).bubbles})
+            checked = await verify(result, ledger, requested, ctx, keep_word and bool(offered or requested))
+            if checked.bubbles != result.bubbles:
+                # The rewording got a claim wrong ("cactus water tonight"): the claim check would cut it, and the
+                # content with it (R4-4). The first answer said it right, so it goes out instead.
+                turn_log.step("Style rewording dropped: claim check")
+                log.info("style rewording in chat %s failed the claim check; the first answer goes out", ctx.chat_id)
+                result = actions
         if check_media_promises and result.unkept_media_promises(media_asked):
             turn_log.step("media promise cut")
             result = result.without_unkept_media_promises(media_asked)

@@ -2396,7 +2396,11 @@ class Dispatcher:
             if actions.sticker and actions.bubbles and sticker_cooldown > 0 and not sticker_asked:
                 last_sticker = self._last_sticker.get(chat_id)
                 if last_sticker is not None and (self.now() - last_sticker).total_seconds() < sticker_cooldown:
-                    actions = actions.model_copy(update={"sticker": None})  # Actions is a pydantic model
+                    without = actions.model_copy(update={"sticker": None})  # Actions is a pydantic model
+                    asked = asked_media(newest.text or "") if newest is not None and not newest.is_bot else frozenset()
+                    # Never a "here you go" with what it hands over taken away (R4-3).
+                    if "sticker" not in without.unkept_media_promises(asked):
+                        actions = without
 
             pac_heard = await app.active_context.heard_at_send(chat_id) if attempt.pac_turn is not None else ()
             sent = await executor.perform(
