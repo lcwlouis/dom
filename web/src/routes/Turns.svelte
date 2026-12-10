@@ -3,6 +3,7 @@
   import HeartOff from "@lucide/svelte/icons/heart-off";
   import ScrollText from "@lucide/svelte/icons/scroll-text";
   import { onMount } from "svelte";
+  import { MediaQuery } from "svelte/reactivity";
   import type { Turn, TurnsData } from "$lib/api";
   import PageHeader from "$lib/components/PageHeader.svelte";
   import PageTabs from "$lib/components/PageTabs.svelte";
@@ -36,6 +37,8 @@
     page.load(`?${new URLSearchParams({ chat })}`);
   }
 
+  // A phone has no room for the chat's name beside the outcome: the strip takes a second line for it.
+  const phone = new MediaQuery("max-width: 639.98px");
   type Row = Turn & { key: string; status: Status };
   // A turn's status from what it did: held back (a guard, the budget, a scheduled job's screen), failed, paused, or done.
   const HELD = /^(Held back|Held the |Scheduled job (held|blocked))/;
@@ -222,7 +225,9 @@
   <StripList
     items={rows}
     key={(row) => row.key}
-    strip={(row) => ({ status: row.status, title: row.outcome, at: row.at, meta: row.title })}
+    strip={(row) => (phone.current
+      ? { status: row.status, title: row.outcome, at: row.at, line: row.title, chip: true }
+      : { status: row.status, title: row.outcome, at: row.at, meta: row.title })}
     detailTitle={(row) => `${row.outcome} in ${row.title}`}
     label="Turns, newest first"
     bind:selected
