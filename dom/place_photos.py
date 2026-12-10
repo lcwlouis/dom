@@ -8,7 +8,9 @@ camera wrote into it.
 
 A photo is offered to the image model only when the model accepts a reference, Dom named the place by its key on the
 image or video note (never guessed from the scene's words), and the chat may know it: the owner's DM, or a chat the
-place note has a line for (the same tag rules as every note).
+place note has a line for (the same tag rules as every note). With layered memory, a place that has a page there is
+known to the chats that may read a fact on it; the note is a frozen copy from the move, so it no longer says. Dom's own
+places have no page: their note, on his life page, still decides.
 """
 
 from __future__ import annotations
@@ -134,7 +136,17 @@ class PlacePhotos:
         )
 
     def _known_to(self, slug: str, chat_id: int) -> bool:
-        """Whether the place's note has a line this chat may read, so a photo never names a place the chat never heard of."""
+        """Whether the chat may know the place, so a photo never names a place the chat never heard of: with layered
+        memory, a fact it may read on the place's page (none when the facts can't be read); else, or for Dom's own
+        place, a line of its note."""
+        if (facts := self._home.layered.facts) is not None:
+            try:
+                known = facts.place_known_to(slug, chat_id)
+            except Exception:
+                log.exception("could not read what chat %s may know of the place %s", chat_id, slug)
+                return False
+            if known is not None:
+                return known
         try:
             text = self._home.scoped(allow_private=False).read(f"memory/places/{slug}.md")
         except (OSError, ValueError):

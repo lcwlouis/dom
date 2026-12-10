@@ -11,7 +11,7 @@ import pytest
 
 from dom.config import BetweenChatsConfig
 from dom.mind import Mind, may_hear, news_flow
-from dom.pass_on import CARDS_A_DAY, NEWS_NOTE, judge, kept_here
+from dom.pass_on import CARDS_A_DAY, KEPT_WHY, NEWS_NOTE, judge, kept_here
 from dom.telegram.handlers import handle_message
 from test_cross_chat import approve_chat
 from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg
@@ -967,3 +967,45 @@ async def test_news_whose_message_turns_out_forwarded_is_dropped_before_it_goes(
     await tick(app)
     [item] = items(app)
     assert item["state"] == "dropped" and "forward" in item["drop_reason"]
+
+
+# ---- a group that became a supergroup: its message stays in the old chat, numbered as it was ------------------------
+
+
+UPGRADED = -1005050
+
+
+async def upgraded(app):
+    """News noted on message 5 in GROUP, then GROUP becomes a supergroup, whose own message numbers start again at 1."""
+    item_id = await noted(app)
+    assert (await app.store.migrate_chat(GROUP, UPGRADED, title="The Group"))[0] == "migrated"
+    Members(app, {UPGRADED: {FRIEND, PAL}})
+    return await app.store.mind_item(item_id)
+
+
+async def test_news_from_an_upgraded_group_reads_its_own_message_not_the_supergroups(make_app):
+    app = make_app()
+    await setup(app, Jev())
+    item = await upgraded(app)
+    assert item["source_chat_id"] == UPGRADED  # who may hear it is decided where the group is now
+    assert await app.dispatch.pass_on._gone(item) is None  # its message is in the old chat, not deleted
+    await say(app, "who is bringing snacks", msg_id=5, chat=UPGRADED)  # the supergroup's own, unrelated message 5
+    await app.store.record_message_delete(str(GROUP), [5])
+    assert await app.dispatch.pass_on._gone(item) == "the message it rests on was deleted"
+
+
+async def test_dont_tell_anyone_said_after_the_upgrade_still_keeps_the_news(make_app):
+    app = make_app()
+    await setup(app, Jev())
+    item = await upgraded(app)
+    await say(app, "wait, don't tell anyone about the quiz yet", msg_id=1, chat=UPGRADED)
+    assert await app.dispatch.pass_on._gone(item) == KEPT_WHY
+
+
+async def test_who_was_there_and_who_heard_it_spans_the_upgrade(make_app):
+    app = make_app()
+    await setup(app, Jev())
+    item = await upgraded(app)
+    assert PAL in [target.chat_id for target in await app.dispatch.pass_on.targets(item)]  # there before, quiet since
+    await say(app, "nice, friday works", msg_id=1, sender=PAL, chat=UPGRADED)
+    assert PAL not in [target.chat_id for target in await app.dispatch.pass_on.targets(item)]  # has heard it

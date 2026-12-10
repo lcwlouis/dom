@@ -235,3 +235,57 @@ async def test_a_place_known_only_through_the_owners_untagged_lines_is_not_shown
     for scope, chat in (("group", GROUP), ("friend_dm", FRIEND)):
         assert await photos.reference_for("mums-flat", scope, chat) is None
         assert "mums-flat" not in photos.offer(scope, chat)
+
+
+# ---- layered memory: what the chat may read of the place's page decides, never the frozen note ----------------------
+
+
+def _layered(app, line="Climbing gym", override="chat:-1001"):
+    """Layered memory is on: the place has an owner page with one fact for chat -1001 (the note still says so too)."""
+    from dom.memory import db, engine, known
+
+    def add(conn):
+        page = db.ensure_entity(conn, "place", "the-gym", "The gym", str(OWNER))
+        unit = engine.open_unit(conn, "owner", "test")
+        return unit.add(page, line, voice="inferred", source_kind="owner", override=override)
+
+    with app.store._tx() as conn:
+        fact = add(conn)
+    app.home.layered.facts = known.Facts(app.store, OWNER)
+    return fact
+
+
+def _change(app, how, fact):
+    from dom.memory import engine
+
+    with app.store._tx() as conn:
+        how(engine.open_unit(conn, "owner", "test"), fact)
+
+
+async def test_with_layered_memory_a_place_narrowed_or_retired_there_is_no_longer_offered(make_app):
+    app = make_app()
+    await app.place_photos.save("the-gym", picture())
+    put(app.home, "memory/places/the-gym.md", "- Climbing gym {chat -1001}\n")  # the frozen note from the move
+    photos = app.place_photos
+    fact = _layered(app)
+    assert photos.places_for("group", -1001) == ["the-gym"] and photos.places_for("group", -1009) == []
+    _change(app, lambda unit, fact: unit.set_visibility(fact, "owner_dm"), fact)  # "Only your DM"
+    assert photos.places_for("group", -1001) == [] and await photos.reference_for("the-gym", "group", -1001) is None
+    assert photos.places_for("owner_dm", OWNER) == ["the-gym"]
+    _change(app, lambda unit, fact: unit.set_visibility(fact, "chat:-1001"), fact)
+    assert photos.places_for("group", -1001) == ["the-gym"]
+    _change(app, lambda unit, fact: unit.retire(fact), fact)  # no longer true: Archive only
+    assert photos.places_for("group", -1001) == []
+
+
+async def test_with_layered_memory_doms_own_place_still_goes_by_its_note_and_an_error_offers_nothing(make_app):
+    from dom.memory import known
+
+    app = make_app()
+    await app.place_photos.save("the-cafe", picture())
+    put(app.home, "memory/places/the-cafe.md", "- Coffee {chat -1001}\n")  # Dom's own place: no owner page, its note
+    app.home.layered.facts = known.Facts(app.store, OWNER)
+    photos = app.place_photos
+    assert photos.places_for("group", -1001) == ["the-cafe"] and photos.places_for("group", -1009) == []
+    app.store._conn.execute("ALTER TABLE memory_entities RENAME TO memory_entities_gone")  # can't be read at all
+    assert photos.places_for("group", -1001) == []

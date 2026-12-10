@@ -224,7 +224,8 @@ class ThinkMore:
             return
         actions = Actions(bubbles=bubbles, private=actions.private and scope != "group")
         # Optional text: held, not sent, when the check can't run (a turn's own reply still goes out then).
-        if await dispatch._hold_for_leak_check(chat_id, scope, actions, "", hold_if_unavailable=True):
+        if await dispatch._hold_for_leak_check(
+                chat_id, scope, actions, "", hold_if_unavailable=True, thread_id=newest.thread_id):
             turn_log.outcome("Held back: possible leak")
             return
         if scope == "group" and not await self._group_wants(chat_id, scope, newest, window, bubbles):

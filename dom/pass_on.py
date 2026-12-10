@@ -36,7 +36,7 @@ from dom.follow_ups import (
     CARE, CONFIDENT, FORWARDED_WHY, GIST_MAX, RULE, UNANSWERED, _LINK, _local, _pick, care_of, more_careful, settle_care,
 )
 from dom.jev import JevUnavailable
-from dom.mind import news_flow, rule_applies, switch_for
+from dom.mind import message_chat, news_flow, rule_applies, switch_for
 from dom.models import Scope
 from dom.openers import LAST_MESSAGE
 from dom.presence import read_habits
@@ -316,7 +316,7 @@ class PassOn:
         said and have been quiet since (each checked against their own stored messages and Telegram), and the other
         approved groups. Nothing else is ever offered to Jev or to a composing turn."""
         rules = await self.store.mind_rules()
-        speakers = await self.store.speakers_around(item["source_chat_id"], item["source_msg_id"])
+        speakers = await self.store.speakers_around(message_chat(item), item["source_msg_id"])
         out = []
         for row in await self.store.list_approved_chats():
             tier, why = await self._flow(item, int(row["chat_id"]), rules, speakers)
@@ -367,7 +367,7 @@ class PassOn:
         if any(rule["description"] and rule["effect"] == "never" and datetime.fromisoformat(rule["created_at"]) > since
                and rule_applies(rule, "news", item["source_chat_id"], item["said_by"], target) for rule in rules):
             return "the owner's words, saved since, may cover it"
-        speakers = await self.store.speakers_around(item["source_chat_id"], item["source_msg_id"])
+        speakers = await self.store.speakers_around(message_chat(item), item["source_msg_id"])
         tier, why = await self._flow(item, target, rules, speakers)
         return why if tier == "never" else None
 
@@ -415,14 +415,14 @@ class PassOn:
             return "the chat is no longer approved"
         if not await store.may_pass_on(chat_id):
             return "this chat's things are not passed on (its switch)"
-        message = await store.get_message(chat_id, item["source_msg_id"])
+        message = await store.get_message(message_chat(item), item["source_msg_id"])
         if message is None:
             return "the message it rests on was deleted"
         if message.is_edited:  # a gist read before the edit may no longer be true (fail closed)
             return "the message it rests on was edited"
         if message.forwarded:  # checked again before it goes, as at intake (`_refusal`)
             return FORWARDED_WHY
-        if await self._kept(chat_id, message):
+        if await self._kept(message_chat(item), message):
             return KEPT_WHY
         return None
 
@@ -444,7 +444,7 @@ class PassOn:
         if verdict.unanswered:
             await self._settle(item, state="open", why=verdict.why, due_at=at + UNANSWERED)
             return None
-        message = await self.store.get_message(item["source_chat_id"], item["source_msg_id"])
+        message = await self.store.get_message(message_chat(item), item["source_msg_id"])
         # The sensitive word lists floor Jev (the job and exam ones are about checking back one-to-one, not news)
         sensitive = care_of(item["gist"], message.text if message is not None else "") == "sensitive"
         care = more_careful(verdict.care, item["care"], "sensitive" if sensitive else "plain")
@@ -568,7 +568,7 @@ class PassOn:
 
     async def _ask_jev(self, item: dict, offered: dict[str, Target], lessons: list[str]) -> dict | None:
         client = self.jev()
-        chat_id = item["source_chat_id"]
+        chat_id = message_chat(item)
         if client is None:
             return None
         store = self.store

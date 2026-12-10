@@ -434,12 +434,13 @@ async def evidence(request: Request) -> dict:
 async def chats(request: Request) -> dict:
     app = owner_app(request)
     edit = await _input(request, ChatToggle)
+    chat_id = int(await app.store.resolve_chat_id(edit.chat_id))  # a group that became a supergroup: the supergroup
     if edit.on:
-        members = await app.active_context.notes._member_count(edit.chat_id)
+        members = await app.active_context.notes._member_count(chat_id)
         setup = {key: value for key, value in edit.setup.items() if key.startswith("f:")}
-        result = await _commit(app, control.chat_on, edit.chat_id, members, "dashboard", _now(app), _env(app), setup)
+        result = await _commit(app, control.chat_on, chat_id, members, "dashboard", _now(app), _env(app), setup)
     else:
-        result = await _commit(app, control.chat_off, edit.chat_id, "dashboard", _now(app), _env(app))
+        result = await _commit(app, control.chat_off, chat_id, "dashboard", _now(app), _env(app))
     _result(result.ok, result.message)
     return {"ok": True, "message": result.message, **await _view(app)}
 

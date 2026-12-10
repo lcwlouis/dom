@@ -16,6 +16,7 @@ from functools import partial
 from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape, quoteattr
 
+from dom.mind import message_chat
 from dom.style import scrub_dashes
 from dom.triage import persona_card
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
@@ -90,7 +91,7 @@ async def compose(dispatch: Dispatcher, rows: list[dict]) -> str | None:
         asks.append({
             "who": labels[0] if labels else "someone", "where": where, "urgent": row.get("reason") == "urgent",
             "messages": await app.store.asking_messages(
-                item["source_chat_id"], item["source_msg_id"], owner_id=app.owner_id, within=CONTEXT,
+                message_chat(item), item["source_msg_id"], owner_id=app.owner_id, within=CONTEXT,
             ),
         })
     source = rows[0]["source_chat_id"]

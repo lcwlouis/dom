@@ -35,6 +35,12 @@ _QUOTES = {'"': "&quot;"}
 Mode = Literal["off", "shadow", "on"]
 
 
+def message_chat(item: dict) -> int:
+    """The chat the message an item rests on lives in. `source_chat_id` follows a group that became a supergroup, so
+    who may hear it is decided there; the message stays in the old chat with its own number."""
+    return item.get("source_msg_chat_id") or item["source_chat_id"]
+
+
 def may_hear(item: dict, chat_id: int, scope: Scope) -> bool:
     """Whether a turn in this chat may be shown the item. Filter what goes in, never what comes out (§2.3)."""
     if item.get("shadow"):

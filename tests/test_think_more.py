@@ -275,6 +275,24 @@ async def test_a_follow_up_stays_in_the_topic_it_answers(make_app):
     assert [call[3].get("message_thread_id") for call in app.sends] == [7, 7]
 
 
+async def test_the_leak_check_on_a_follow_up_reads_the_topic_it_answers(make_app):
+    checked = []
+
+    async def spy(app):
+        real = app.dispatch._hold_for_leak_check
+
+        async def hold(chat_id, scope, actions, *args, **kw):
+            checked.append(([bubble.text for bubble in actions.bubbles], kw.get("thread_id")))
+            return await real(chat_id, scope, actions, *args, **kw)
+
+        app.dispatch._hold_for_leak_check = hold
+
+    gate = {"type": "choice", "choice": "adds", "confidence": 0.9}
+    _, sent, _, _, _, _ = await _run(make_app, chat="group", gate=gate, topic=7, before=spy)
+    assert sent == [QUICK, MORE]
+    assert ([MORE], 7) in checked and all(thread == 7 for _, thread in checked)
+
+
 async def test_the_owner_asking_for_quiet_drops_a_group_follow_up(make_app):
     async def quiet(app):
         async def directive(chat_id, kind):
