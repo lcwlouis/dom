@@ -545,7 +545,7 @@ class MemoryPass:
         silently and Dom can bring it up."""
         self._discarded(chat_id, reply, "first")
         store = self.app.store
-        tries = await store.note_unreadable_memory_reply(chat_id)
+        tries = await store.note_memory_batch_failure(chat_id)
         if tries < UNREADABLE_TRIES:
             self.again = True
             return True

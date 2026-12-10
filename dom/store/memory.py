@@ -9,6 +9,7 @@ from typing import Any, TypeVar
 
 from dom.models import StoredMessage
 from dom.store.store import (
+    MEMORY_FAILURES,
     _MESSAGE_COLUMNS,
     _PRIVATE_SCOPES_SQL,
     RERANK_POOL,
@@ -22,7 +23,6 @@ from dom.store.store import (
 
 
 T = TypeVar("T")
-_UNREADABLE = "memory-unreadable:"  # kv key prefix: "<cursor>:<unreadable replies in a row>" per chat
 
 
 class MemoryMixin:
@@ -196,16 +196,16 @@ class MemoryMixin:
             "UPDATE chats SET memory_cursor_msg_id = MAX(memory_cursor_msg_id, ?) WHERE chat_id = ?",
             (msg_id, chat_id),
         )
-        conn.execute("DELETE FROM kv WHERE key = ?", (_UNREADABLE + chat_id,))
+        conn.execute("DELETE FROM kv WHERE key = ?", (MEMORY_FAILURES + chat_id,))
 
-    async def note_unreadable_memory_reply(self, chat_id: int | str) -> int:
-        """Count one more unreadable memory-pass reply for the messages past the chat's cursor, and return how many
-        there have been in a row. The count is kept with the cursor it is for, so it survives a restart and starts
+    async def note_memory_batch_failure(self, chat_id: int | str) -> int:
+        """Count one more failed try (an unreadable reply, or a request the provider refused for what it holds) at the
+        memory pass's batch past the chat's cursor, and return how many there have been in a row. The count is kept with the cursor it is for, so it survives a restart and starts
         again once the cursor moves."""
-        return await self._run(self._note_unreadable_memory_reply, str(chat_id))
+        return await self._run(self._note_memory_batch_failure, str(chat_id))
 
-    def _note_unreadable_memory_reply(self, chat_id: str) -> int:
-        key = _UNREADABLE + chat_id
+    def _note_memory_batch_failure(self, chat_id: str) -> int:
+        key = MEMORY_FAILURES + chat_id
         with self._tx() as conn:
             self._ensure_chat(conn, chat_id)
             cursor = conn.execute("SELECT memory_cursor_msg_id FROM chats WHERE chat_id = ?", (chat_id,)).fetchone()[0]

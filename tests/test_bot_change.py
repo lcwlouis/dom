@@ -278,6 +278,17 @@ class BotChangeTests(unittest.IsolatedAsyncioTestCase):
 
     # ---- a real change: every chat moves when the new bot first writes there --------------------------------------
 
+    async def test_a_reset_cursor_starts_the_memory_failure_count_again(self):
+        await self.store.adopt_bot(1001)
+        self.rows(CHAT, range(3000, 3503))
+        self.marks(CHAT, 3497, 0)  # the memory pass is stuck on the oldest batch
+        self.assertEqual([await self.store.note_memory_batch_failure(CHAT) for _ in range(2)], [1, 2])
+        await self.store.adopt_bot(2002)
+        for msg_id in (64, 65, 70):
+            await self.store.record_new_message(self.msg(CHAT, msg_id))
+        self.assertEqual(self.state(CHAT), (0, 0))
+        self.assertEqual(await self.store.note_memory_batch_failure(CHAT), 1)  # the old batch's tries are gone
+
     async def test_a_changed_bot_id_moves_each_chat_when_its_first_new_message_arrives(self):
         await self.store.adopt_bot(1001)
         self.rows(CHAT, range(3000, 3503))

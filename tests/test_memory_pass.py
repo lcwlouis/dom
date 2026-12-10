@@ -566,9 +566,9 @@ async def test_the_unreadable_count_starts_again_once_the_cursor_moves(make_app)
     app = make_app()
     await approve(app, GROUP)
     await put(app, GROUP, 1, "hello")
-    assert [await app.store.note_unreadable_memory_reply(GROUP) for _ in range(2)] == [1, 2]
+    assert [await app.store.note_memory_batch_failure(GROUP) for _ in range(2)] == [1, 2]
     await app.store.advance_memory_cursor(GROUP, 1)
-    assert await app.store.note_unreadable_memory_reply(GROUP) == 1
+    assert await app.store.note_memory_batch_failure(GROUP) == 1
 
 
 async def test_fenced_json_is_accepted(make_app, tmp_path):

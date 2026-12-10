@@ -317,11 +317,16 @@ def _forget_owner_cards(conn: sqlite3.Connection, now: str) -> None:
     conn.execute("UPDATE noticings SET opener_msg_id = NULL")
 
 
+# kv key prefix, per chat: "<memory cursor>:<failed tries in a row>" for the batch past the cursor (store/memory.py)
+MEMORY_FAILURES = "memory-unreadable:"
+
+
 def _reset_markers(conn: sqlite3.Connection, chat_id: str, now: str) -> None:
     replied = (
         "SELECT COALESCE(MAX(msg_id), 0) FROM messages WHERE chat_id = ? AND role = 'assistant' AND msg_id > 0"
     )
     conn.execute("UPDATE chats SET memory_cursor_msg_id = 0 WHERE chat_id = ?", (chat_id,))
+    conn.execute("DELETE FROM kv WHERE key = ?", (MEMORY_FAILURES + chat_id,))  # its tries were for the old batch
     topics = conn.execute("SELECT thread_id FROM chat_topic_reads WHERE chat_id = ?", (chat_id,)).fetchall()
     for (thread_id,) in topics:
         conn.execute(
