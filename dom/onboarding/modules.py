@@ -86,7 +86,7 @@ REGISTRY = {
         Module("google", "Google", "optional", (GOOGLE,), ("google.client", "google.connected"), "/app/services", "google.client"),
         Module("studio", "Studio", "optional", (STUDIO,), ("studio",), "/app/services", "studio"),
         Module(
-            "jobs", "Scheduled jobs", "optional", (PREREQ, SWITCH), ("jobs.prereq", "jobs.budget", "jobs.paused", "jobs.search"),
+            "jobs", "Scheduled jobs", "optional", (PREREQ, SWITCH), ("jobs.prereq", "jobs.budget", "jobs.paused", "jobs.search", "jobs.runs"),
             "/app/work/jobs", "jobs.prereq",
         ),
         Module("gifs", "GIFs", "optional", check_ids=("gifs",), card_href="/app/services", doc_anchor="gifs"),

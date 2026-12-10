@@ -259,7 +259,7 @@ BASICS = SetupStep(
 SLEEP = SetupStep(
     "basics.sleep", "basics", "Sleep hours",
     lambda ctx, _values: [Field("sleep", "Dom sleeps", "time_range", _sleep_current(ctx))],
-    lambda ctx: StepState(True, _sleep_current(ctx)), _save_sleep,
+    lambda ctx: StepState(True, f"sleeps {_sleep_current(ctx)}"), _save_sleep,
     lambda _ctx, values: _sleep_text(values["sleep"]), tier="optional", defaulted=True,
 )
 PERSONA = SetupStep(

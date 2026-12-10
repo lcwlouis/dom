@@ -17,6 +17,7 @@ import tomllib
 from collections.abc import Collection
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Literal, get_args, get_origin
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -154,6 +155,13 @@ def _scheduled_jobs(config: Config, home: Path) -> list[Check]:
                 "SELECT COUNT(*) FILTER (WHERE paused_reason = 'setup'), "
                 "COUNT(*) FILTER (WHERE json_array_length(queries_json) > 0) FROM jobs",
             ).fetchone()
+            # The latest real run (previews aside) of each job that still runs or paused itself after failures.
+            latest = db.execute(
+                "SELECT j.title, r.state, r.detail FROM job_runs r JOIN jobs j ON j.id = r.job_id "
+                "WHERE (j.status = 'active' OR j.paused_reason = 'failures') "
+                "AND r.id IN (SELECT MAX(id) FROM job_runs WHERE slot NOT LIKE 'preview:%' GROUP BY job_id) "
+                "ORDER BY r.id DESC",
+            ).fetchall()
     except sqlite3.Error:
         return []  # the regular database check reports unreadable or old databases
 
@@ -162,6 +170,13 @@ def _scheduled_jobs(config: Config, home: Path) -> list[Check]:
         findings.append(Check("warn", "scheduled jobs", "jobs.paused", "jobs", f"{paused} jobs are paused for setup. Check search and Jev."))
     if needs_search and not search_ready(config):
         findings.append(Check("warn", "scheduled jobs", "jobs.search", "jobs", f"{needs_search} jobs need a configured web search route."))
+    if failing := [(title, state, detail) for title, state, detail in latest if state in ("held", "failed", "missed")]:
+        title, state, detail = failing[0]
+        findings.append(Check(
+            "warn", "scheduled jobs", "jobs.runs", "jobs",
+            f"The latest run of {len(failing)} of {len(latest)} jobs did not go out: {title} was {state}"
+            + (f" ({detail})" if detail else "") + ". See Today → Jobs.",
+        ))
     return findings
 
 
@@ -302,9 +317,19 @@ def _self_work(config: Config, home: Path) -> Check:
         guard = None
     if guard is None:
         return Check("ok", "self-directed work", "self-work", "desktop", "No task has run yet; Dom verifies the network guard before each one.")
+    at = _local_stamp(at, config)
     if ok is not True:
         return Check("warn", "self-directed work", "self-work", "desktop", f"Network guard NOT verified at {at}: {detail}. Tasks are refused. {hint}")
     return Check("ok", "self-directed work", "self-work", "desktop", f"Network guard verified from inside the sandbox at {at}.")
+
+
+def _local_stamp(stamp: object, config: Config) -> str:
+    """A stored UTC ISO time as the owner reads it: "Wed 9 Dec 02:02" in the configured timezone."""
+    try:
+        local = datetime.fromisoformat(str(stamp)).astimezone(ZoneInfo(config.timezone))
+    except (ValueError, ZoneInfoNotFoundError):
+        return str(stamp)
+    return f"{local:%a} {local.day} {local:%b %H:%M}"
 
 
 def _video_links(config: Config) -> Check:
@@ -725,7 +750,7 @@ TROUBLESHOOTING = "docs/guides/troubleshooting.md"
 # one section covers `openrouter.spend.<variable>` and every `models.<role>` without a section of its own.
 DOCUMENTED_IDS = frozenset({
     "backups", "bwrap", "config", "config.unknown", "dashboard", "database", "desktop", "disk", "gifs", "google.client",
-    "google.connected", "home", "jobs.budget", "jobs.paused", "jobs.prereq", "jobs.search", "memory", "models",
+    "google.connected", "home", "jobs.budget", "jobs.paused", "jobs.prereq", "jobs.runs", "jobs.search", "memory", "models",
     "models.chat", "models.search", "models.triage", "online", "openrouter.spend", "owner", "plugin.sandbox",
     "secrets", "self-work", "service.oom-policy", "soul", "studio", "stt", "t3", "telegram.bot-change",
     "telegram.menu", "telegram.privacy", "telegram.token", "timezone", "video-links", "web", "workspace",

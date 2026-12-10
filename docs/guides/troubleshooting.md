@@ -199,6 +199,14 @@ Scheduled jobs are on but need Jev, a web search route or both, so their runs pa
 [models.triage](#models.triage) and [models.search](#models.search), or run `dom setup <home> jobs`.
 [Scheduled jobs](reminders-and-assistant.md#scheduled-jobs).
 
+<a id="jobs.runs"></a>
+
+## jobs.runs
+
+A job's latest run was held or failed, so it didn't reach you. Open Today → Jobs to see why (a held run
+shows its text and the reason), then fix what it names or pause the job.
+[Scheduled jobs](reminders-and-assistant.md#scheduled-jobs).
+
 <a id="jobs.search"></a>
 
 ## jobs.search
