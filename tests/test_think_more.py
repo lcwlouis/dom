@@ -342,6 +342,30 @@ def test_the_repeat_guard_keeps_a_follow_up_with_something_new():
     assert think_more.repeats(["one more thing I should have said"], ["actually, scratch that, it was Tuesday"]) is False
 
 
+@pytest.mark.parametrize(
+    ("quick", "follow_up"),
+    [
+        ("The meeting is at 3pm on Friday.", "The meeting is not at 3pm on Friday."),  # a correction by negation
+        ("The meeting is not at 3pm on Friday.", "The meeting is at 3pm on Friday."),  # a negation taken back
+        ("You can't park there after the market opens.", "You can park there after the market opens."),
+        ("The meeting is at 3pm on Friday.", "The meeting is at 4pm on Friday."),  # a time
+        ("The flight leaves on 12 March at 9am.", "The flight leaves on 13 March at 9am."),  # a date
+        ("It costs 40 dollars for the whole group.", "It costs 14 dollars for the whole group."),  # a number
+        ("The meeting is on Friday at the office.", "The meeting is on Monday at the office."),  # a day
+        ("Sam is bringing the cake to the party tonight.", "Sam is bringing the cake to the party tomorrow."),
+        ("I think Sam is bringing the cake to the party.", "I think Alex is bringing the cake to the party."),  # a name
+    ],
+)
+def test_the_repeat_guard_keeps_a_correction_that_changes_one_meaning_word(quick, follow_up):
+    assert think_more.repeats([quick], [follow_up]) is False
+
+
+def test_the_repeat_guard_still_drops_a_rewording_that_keeps_every_meaning_word():
+    assert think_more.repeats(["The meeting is not at 3pm on Friday."], ["The meeting is not at 3pm on Friday, really."]) is True
+    assert think_more.repeats(["Sam can't make it at 3pm."], ["Sam can't make it at 3pm, sorry."]) is True
+    assert think_more.repeats(["I think Sam is bringing the cake."], ["Yes, I think Sam is bringing the cake."]) is True
+
+
 async def test_a_follow_up_the_leak_check_scores_high_is_held(make_app):
     app, sent, _, deep, traces, _ = await _run(make_app, chat="friend", leak=3)
     assert deep and sent == [QUICK]

@@ -54,20 +54,51 @@ MORE_NOTE = (
 RUNS_PER_HOUR = 4  # per chat
 RUN_WINDOW = timedelta(hours=1)
 # A follow-up is a repeat when at least this share of its words appear, in order, in the quick answer: a reworded
-# repeat with a word or two added still counts, while a correction ("Friday, not Thursday") adds enough new words.
+# repeat with a word or two added still counts. Overlap alone can't tell a repeat from a correction that flips one
+# word, so a change in what the answer claims (`_changes_the_claim`) is never a repeat, whatever the overlap.
 REPEAT_SHARE = 0.8
+_NEGATIONS = frozenset({"not", "no", "never", "none", "nothing", "nobody", "nowhere", "neither", "nor", "cannot", "without"})
+_TIME_WORDS = frozenset(
+    "today tonight tomorrow yesterday monday tuesday wednesday thursday friday saturday sunday january february march april "
+    "may june july august september october november december noon midnight one two three four five six seven eight nine ten "
+    "eleven twelve thirteen fourteen fifteen twenty thirty forty fifty sixty hundred thousand first second third".split()
+)
 
 
 def _words(texts: list[str]) -> list[str]:
     return re.findall(r"\w+", " ".join(texts).casefold())
 
 
+def _negations(texts: list[str]) -> set[str]:
+    tokens = re.findall(r"[\w']+", " ".join(texts).casefold().replace("\u2019", "'"))
+    return {t for t in tokens if t in _NEGATIONS or t.endswith("n't")}
+
+
+def _details(texts: list[str]) -> set[str]:
+    """The words that carry a fact: numbers and times (anything with a digit), days, dates and number words, and names
+    (a capitalised word that doesn't start its sentence)."""
+    found = {w for w in _words(texts) if w in _TIME_WORDS or any(ch.isdigit() for ch in w)}
+    for text in texts:
+        for sentence in re.split(r"(?<=[.!?])\s+", text):
+            found.update(w.casefold() for w in re.findall(r"\w+", sentence)[1:] if w[0].isupper() and w != "I")
+    return found
+
+
+def _changes_the_claim(quick: list[str], follow_up: list[str]) -> bool:
+    """Whether the follow-up says "not" where the quick answer didn't (or the reverse), or names a number, time, date or
+    name the quick answer never had."""
+    return _negations(follow_up) != _negations(quick) or not _details(follow_up) <= set(_words(quick))
+
+
 def repeats(quick: list[str], follow_up: list[str]) -> bool:
     """Whether the follow-up's bubbles say what the quick answer's already said: the same text once case, spacing and
-    punctuation are set aside, or REPEAT_SHARE of its words matched in order (difflib's matching blocks over words)."""
+    punctuation are set aside, or REPEAT_SHARE of its words matched in order (difflib's matching blocks over words),
+    as long as it doesn't change the claim."""
     new, said = _words(follow_up), _words(quick)
     if not new:
         return True
+    if _changes_the_claim(quick, follow_up):
+        return False
     matched = sum(block.size for block in SequenceMatcher(None, new, said, autojunk=False).get_matching_blocks())
     return matched / len(new) >= REPEAT_SHARE
 
