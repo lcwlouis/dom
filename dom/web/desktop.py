@@ -413,7 +413,7 @@ async def vnc_websocket(websocket: WebSocket):
     identity = await websocket.app.state.auth.authenticate(websocket)
     if (
         app.owner_id is None or identity is None or len(websocket.headers.getlist("Origin")) != 1
-        or not same_origin(websocket, identity)
+        or not same_origin(websocket, identity, websocket.app.state.auth.public_url)
     ):
         await websocket.close(code=1008)
         return

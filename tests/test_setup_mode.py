@@ -702,6 +702,27 @@ async def test_a_token_only_dashboard_also_answers_on_its_own_public_url(dashboa
         assert (await client.get("/app/login")).status_code == 400
 
 
+async def test_a_token_only_dashboard_behind_an_https_public_url_takes_writes_from_that_origin_only(dashboard, tmp_path):
+    """Tailscale Serve and the like end HTTPS and proxy plain HTTP to loopback: the page's Origin is the https public
+    URL, the connection is http. The configured public origin is the one expected for that Host, and only it."""
+    app, _, _ = dashboard
+    app.config = app.config.model_copy(update={"web": app.config.web.model_copy(update={"public_url": "https://Dom.example.com/"})})
+    auth = Auth(app.config)
+    auth.sessions = StoreSessions(app.store, auth.dev_token)
+    web = create_app(app, auth, hosts=dashboard_hosts(PORT, app.config.web.public_url), login_home=tmp_path)
+    public = "https://dom.example.com"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web), base_url="http://dom.example.com") as client:
+        signed_in = await client.post("/api/login", json={"code": mint_code(tmp_path)}, headers={"Origin": public})
+        assert signed_in.status_code == 200
+        bearer = {"Authorization": f"Bearer {'d' * 40}", "Content-Type": "application/json"}
+        assert (await client.post("/api/system/restart", content="{}", headers=bearer | {"Origin": public})).status_code == 409
+        for other in ("http://dom.example.com", "https://dom.example.com:8443", "https://evil.example.org", "null"):
+            assert (await client.post("/api/system/restart", content="{}", headers=bearer | {"Origin": other})).status_code == 403
+        assert (await client.post("/api/login", json={"code": mint_code(tmp_path)}, headers={"Origin": "http://dom.example.com"})).status_code == 403
+    async with client_for(web) as local:  # on loopback the connection's own origin still applies
+        assert (await local.post("/api/login", json={"code": mint_code(tmp_path)}, headers={"Origin": ORIGIN})).status_code == 200
+
+
 async def test_the_cookie_is_ignored_behind_access_and_on_a_network_bind(tmp_path, make_app, monkeypatch):
     app = make_app(owner_id=None)
     access = Auth(app.config.model_copy(update={"web": app.config.web.model_copy(update={"access_team": "team", "access_aud": "aud"})}))

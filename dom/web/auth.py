@@ -68,6 +68,8 @@ class Auth:
         # A login cookie is accepted only where nothing else vouches for the owner: a token-only dashboard that is
         # reachable from this machine alone. Behind Access, or on a network address, it is never read.
         self.cookie_ok = self.token_only and _is_loopback(web.bind)
+        # A token-only dashboard's own address, allowed as its Host too (dashboard_hosts): see request_origin.
+        self.public_url = web.public_url.strip() if self.token_only else ""
         self.sessions: Sessions | None = None
         self._fetch_jwks = fetch_jwks or self._fetch
         self._keys: dict[str, jwt.PyJWK] = {}
@@ -169,20 +171,25 @@ def _origin(url: str) -> tuple[str, str, int] | None:
         return None
 
 
-def request_origin(request: HTTPConnection, identity: Identity) -> tuple[str, str, int] | None:
-    # The tunnel terminates HTTPS. Use its scheme on an authenticated Access request and the
-    # preserved Host header. Never use X-Forwarded-Host or derive the expected origin from Referer.
+def request_origin(request: HTTPConnection, identity: Identity, public_url: str = "") -> tuple[str, str, int] | None:
+    """The origin a page of this dashboard has: the preserved Host header with the connection's scheme. Never from
+    X-Forwarded-Host or a Referer. Two proxies end HTTPS in front of plain HTTP: Cloudflare's tunnel, whose scheme is
+    used on an authenticated Access request, and a proxy to loopback for the owner's own `web.public_url` (Tailscale
+    Serve and the like), whose Host is that URL's and whose origin is then exactly the configured one."""
+    host = request.headers.get("Host", "")
+    if public_url and host and host.lower() == urlsplit(public_url).netloc.lower():
+        return _origin(public_url)
     scheme = {"ws": "http", "wss": "https"}.get(request.url.scheme, request.url.scheme)
     if identity == "access" and request.headers.get("X-Forwarded-Proto") == "https":
         scheme = "https"
-    return _origin(f"{scheme}://{request.headers.get('Host', '')}")
+    return _origin(f"{scheme}://{host}")
 
 
-def same_origin(request: HTTPConnection, identity: Identity) -> bool:
+def same_origin(request: HTTPConnection, identity: Identity, public_url: str = "") -> bool:
     """Exactly one Origin header, naming this dashboard. No Referer fallback: every caller is a script's fetch or a
     websocket, both of which send Origin."""
     origins = request.headers.getlist("Origin")
-    expected = request_origin(request, identity)
+    expected = request_origin(request, identity, public_url)
     return len(origins) == 1 and expected is not None and _origin(origins[0]) == expected
 
 

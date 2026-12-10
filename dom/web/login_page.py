@@ -38,7 +38,7 @@ async def read_body(request: Request, limit: int) -> bytes | None:
     return body
 
 
-def login_router(home: Path, sessions: Callable[[], Sessions | None], next_page: str) -> APIRouter:
+def login_router(home: Path, sessions: Callable[[], Sessions | None], next_page: str, public_url: str = "") -> APIRouter:
     router = APIRouter()
 
     def asset(name: str, media_type: str):
@@ -56,7 +56,7 @@ def login_router(home: Path, sessions: Callable[[], Sessions | None], next_page:
         # A browser's script posts JSON from this page, with Origin. Anything else is not the login page.
         if store is None or request.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
             return refused
-        if "Origin" not in request.headers or not same_origin(request, "session"):
+        if "Origin" not in request.headers or not same_origin(request, "session", public_url):
             return refused
         current = request.cookies.get(cookie_name(request))
         if current and await store.valid(current):
