@@ -1150,7 +1150,7 @@ class Permissions(BaseModel):
     jobs_limits: JobsLimitsView
     between_chats_pings: Literal["off", "shadow", "on"]
     between_chats_follow_ups: Literal["off", "shadow", "on"]
-    between_chats_pass_on: Literal["off", "shadow"]
+    between_chats_pass_on: Literal["off", "shadow", "on"]
 
 
 class PingsUpdate(BaseModel):
@@ -1376,7 +1376,7 @@ async def update_follow_ups(request: Request) -> Permissions:
 
 @router.post(PASS_ON_PATH)
 async def update_pass_on(request: Request) -> Permissions:
-    """Passing news between chats: off or shadow (cross-chat initiative §5.5). Read on every use, so a save applies at
+    """Passing news between chats: off, shadow or on (cross-chat initiative §5.5). Read on every use, so a save applies at
     once."""
     app = owner_app(request)
     update = await _input(request, PassOnUpdate)
