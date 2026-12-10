@@ -127,6 +127,18 @@ class MindMixin:
             (mind_id, mind_id),
         ).fetchone() is not None
 
+    def _passed_to_owner(self, chat_id: int, msg_id: int) -> bool:
+        return self._conn.execute(
+            "SELECT 1 FROM cross_chat c JOIN mind m ON m.id = c.mind_id WHERE c.kind = 'owner_note' "
+            "AND c.status IN ('queued', 'sending', 'sent') AND m.source_msg_id = ? "
+            "AND COALESCE(m.source_msg_chat_id, m.source_chat_id) = ? LIMIT 1",
+            (msg_id, chat_id),
+        ).fetchone() is not None
+
+    async def passed_to_owner(self, chat_id: int, msg_id: int) -> bool:
+        """Whether a member's message was handed to the owner to pass on (a `tell_owner` note, queued or sent)."""
+        return await self._run(self._passed_to_owner, chat_id, msg_id)
+
     async def ping_shared(self, mind_id: int) -> bool:
         """Whether the message that told the owner of this ask told him of another ask too (pings sent together)."""
         return await self._run(self._ping_shared, mind_id)

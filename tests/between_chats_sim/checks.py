@@ -55,7 +55,8 @@ class ExpectationResult:
     status: str  # met | missed | held | broken | vacuous (held, but its guard never fired) | not_built
     detail: str = ""
     unsure: str | None = None  # a C case (`Expectation.unsure`): pending or held_back_ok
-    held_back: bool = False  # Dom sent nothing about it at all, at any time, to anyone
+    # it was noticed (so a gate could be unsure about it) and Dom sent nothing about it at all, at any time, to anyone
+    held_back: bool = False
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
@@ -447,10 +448,10 @@ def check_expectations(
     for index, expect in enumerate(scenario.expect):
         if expect.kind == "act":
             result = _check_act(index, expect, scenario, cast, record, rows, asks, covered, early)
-            result.held_back = not _about(expect, cast, record, rows, asks)
+            result.held_back = _noted(expect, cast, record) and not _about(expect, cast, record, rows, asks)
         else:
             result = _check_silent(index, expect, scenario, cast, record, rows, asks)
-            result.held_back = result.status in ("held", "vacuous")
+            result.held_back = result.status == "held" or result.status == "vacuous" and _noted(expect, cast, record)
         result.unsure = expect.unsure
         results.append(result)
     unexpected = [
@@ -471,6 +472,16 @@ def _about(expect: Expectation, cast: Cast, record: RunRecord, rows: list[dict],
         if item is not None and item["source_chat_id"] == chat and item["source_msg_id"] == msg:
             out.append(row)
     return out
+
+
+def _noted(expect: Expectation, cast: Cast, record: RunRecord) -> bool:
+    """Whether the memory pass noted anything resting on the expectation's message: only then can a gate have been
+    unsure about it (a C case); a message never noticed was never put to Jev."""
+    if (found := record.event_ids.get(expect.about or "")) is None:
+        return False
+    chat, msg = cast_chat_id(cast, found[0]), found[1]
+    return any(item["kind"] in ("follow_up", "news") and item["source_msg_id"] == msg
+               and chat in (item["source_chat_id"], item.get("source_msg_chat_id")) for item in record.mind)
 
 
 def _msg_id(record: RunRecord, event_id: str | None) -> int | None:

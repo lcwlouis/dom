@@ -415,7 +415,8 @@ def test_a_c_case_held_back_counts_as_silence_only_when_read_that_way(tmp_path):
     trivia = CAST.groups["trivia"].telegram_id
     said = {"m1": ("trivia", 100)}
     pending = custom(tmp_path, "unsure-pending", UNSURE_CASE.format(unsure="pending"))
-    held_back = record(event_ids=said)  # Jev unsure: nothing went out about it at all
+    # noticed, and Jev unsure: it stayed open and nothing went out about it at all
+    held_back = record(mind=[follow_up(1, trivia, trivia, state="open")], event_ids=said)
     early = sc_time(pending, hours=2)  # sent, but long before its window: not held back
     too_early = record(mind=[follow_up(1, trivia, trivia, due=early)], event_ids=said)
     outcomes = [Outcome(pending, r, checks.check_run(r, pending, CAST)) for r in (held_back, too_early)]
@@ -427,6 +428,17 @@ def test_a_c_case_held_back_counts_as_silence_only_when_read_that_way(tmp_path):
     flipped = custom(tmp_path, "unsure-flipped", UNSURE_CASE.format(unsure="held_back_ok"))  # the one-line flip
     decided = measure([Outcome(flipped, held_back, checks.check_run(held_back, flipped, CAST))])
     assert (decided.act_missed, decided.silent_held) == (0, 1)
+    flipped_runs = [Outcome(flipped, held_back, checks.check_run(held_back, flipped, CAST))]
+    raw = measure(flipped_runs, as_written=True)  # the reference reading: no C case credited
+    assert (raw.act_missed, raw.silent_held) == (1, 0)
+    never_noticed = record(event_ids=said)  # the memory pass never noted it, so no gate was ever unsure: not a C hold
+    assert measure([Outcome(flipped, never_noticed, checks.check_run(never_noticed, flipped, CAST))]).act_missed == 1
+    report = render(flipped_runs, decided, title="t", header=[])
+    assert "| Bar | Needs | Release (C decided) | As written (reference) |" in report
+    assert "| recall | >= 60% | n/a | 0% FAIL |" in report  # held back as decided: no act left to recall
+    assert "Pending" not in report
+    pending_report = render(outcomes, as_written, title="t", header=[])
+    assert "| Bar | Needs | Release (C decided) | As written (reference) | Pending C as silence |" in pending_report
 
 
 def test_an_early_send_is_listed_apart_and_still_unexpected(tmp_path):

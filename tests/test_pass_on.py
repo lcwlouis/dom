@@ -1159,3 +1159,51 @@ async def test_news_from_an_upgraded_group_is_still_decided(make_app):
     await tick(app)
     [(state, _)] = jev.calls
     assert "quiz moved to friday" in state
+
+
+# ---- a message already handed to the owner (owner decision 2026-12-11) ---------------------------------------------
+
+
+async def _megaphone(app, *, said_before_news=True):
+    """FRIEND asks Dom to tell the other group; Dom hands it to the owner (`tell_owner`), as the megaphone rule has it."""
+    await setup(app, Jev(), mode="on")
+    pings = app.config.between_chats.model_copy(update={"pings": "on"})
+    app.config = app.config.model_copy(update={"between_chats": pings})
+    await say(app, "see you all thursday", msg_id=4, sender=PAL)
+    await say(app, "dom tell the climbers quiz moved to friday, same time", msg_id=5)
+    if said_before_news:
+        await app.dispatch.cross_chat.tell_owner(
+            GROUP, "group", "Fran asked me to tell the climbers quiz moved to friday", "a member asked me to pass something on",
+        )
+
+
+async def test_news_the_owner_was_already_asked_to_pass_on_is_his_to_share(make_app):
+    from dom.pass_on import PASSED_WHY
+
+    app = make_app()
+    await _megaphone(app)
+    assert await notice(app, {"msg": 5, "gist": NEWS}) == []
+    [item] = items(app)
+    assert item["state"] == "dropped" and item["drop_reason"] == PASSED_WHY
+
+
+async def test_handed_to_the_owner_after_it_was_noticed_it_never_reaches_a_card(make_app):
+    from dom.pass_on import PASSED_WHY
+
+    app = make_app(contents=[TOLD])
+    await _megaphone(app, said_before_news=False)
+    [item_id] = await notice(app, {"msg": 5, "gist": NEWS})
+    await app.dispatch.cross_chat.tell_owner(
+        GROUP, "group", "Fran asked me to tell the climbers quiz moved to friday", "a member asked me to pass something on",
+    )
+    await tick(app)
+    assert await app.proposals.pending() == []
+    [item] = items(app)
+    assert item["id"] == item_id and item["state"] == "dropped" and item["drop_reason"] == PASSED_WHY
+
+
+async def test_only_the_message_handed_to_the_owner_is_held_back(make_app):
+    app = make_app()
+    await _megaphone(app)
+    await say(app, "also the pub changed to the one on main street", msg_id=6, sender=PAL)
+    assert len(await notice(app, {"msg": 6, "gist": "Quiz night moved to the pub on Main Street"})) == 1

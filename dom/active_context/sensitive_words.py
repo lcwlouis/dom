@@ -58,6 +58,9 @@ ORDINARY_PHRASES = (
     rf"{_DAY}(?:st|nd|rd|th)?\s+march", rf"march\s+(?:{_DAY}(?:st|nd|rd|th)|(?:19|20)\d\d)",
     r"phone\s+charging", r"charging\s+(?:my|his|her|your|their|our)\s+(?:phone|laptop|battery)",
     r"fast\s+food", r"i\s+hear\s+you", r"did\s+(?:you|u)\s+hear",
+    # a court to play on or eat at (owner decision 2026-12-11): "court 12", "tennis courts", "the food court"; "court
+    # date", "in court", "court hearing" and every other court stay legal
+    r"court\s+\d+", r"(?:tennis|badminton|basketball|squash|volleyball|netball|futsal|pickleball|padel|food)\s+courts?",
 )
 
 # Exact phrases that carry a sensitive sense of a word the lists leave out ("ill", "wake": owner decision 2026-12-11),
