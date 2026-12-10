@@ -472,6 +472,65 @@ async def test_a_correction_jev_does_not_confirm_as_his_own_waits_for_the_owner(
     assert [(i["kind"], i["target_fact_id"]) for i in inbox(app)] == [("disputed", plan)]
 
 
+def fair_plan(app):
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "owner", "seed")
+        return unit.add(db.owner_entity(conn, OWNER), "Booked a table at the Kallang craft fair on Sat 16 Jan, table K-15",
+                        voice="said", source_kind="owner", kind="plan", valid_until="2027-01-16")
+
+
+async def test_an_i_meant_correction_later_in_the_message_replaces_the_plan(make_app):
+    """R3-1: "oh wait, I meant Sun 17 Jan for the craft fair, not Sat 16 Jan" wasn't read as a correction (the "not"
+    named a whole date), so the plan stayed Sat 16 Jan behind a Disputed card. Jev confirms; the pass applies it."""
+    app = await layered(make_app)
+    app.dispatch.jev = jev = CorrectionJev()
+    plan = fair_plan(app)
+    new = "Booked a table at the Kallang craft fair on Sun 17 Jan, table K-15"
+    app.script.contents.append(ops({"op": "update", "fact": plan, "text": new, "msg": 1}))
+    await put(app, OWNER, 1, "oh wait, I meant Sun 17 Jan for the craft fair, not Sat 16 Jan", sender=OWNER, name="Lou")
+    assert await MemoryPass(app).run(OWNER)
+    f = facts(app)
+    assert f[new]["status"] == "current" and f["Booked a table at the Kallang craft fair on Sat 16 Jan, table K-15"]["status"] == "replaced"
+    assert inbox(app) == [] and len(jev.asked) == 1
+
+
+async def test_a_change_waiting_as_a_memory_edit_gets_no_second_card(make_app):
+    """R3-1: Dom's own memory-edit card and the pass's Disputed card asked the owner about the same change in two
+    places. A fact with a memory edit waiting already has its one question."""
+    app = await layered(make_app)
+    plan = fair_plan(app)
+    with app.store._tx() as conn:
+        conn.execute(
+            "INSERT INTO proposals (kind, title, body_json, status, created_at, source) VALUES "
+            "('memory_edit', '', ?, 'pending', '2026-12-11T00:00:00+00:00', 'chat')",
+            (json.dumps({"page": 1, "fact": plan, "op": "correct", "file": "Your page", "old": "Sat 16 Jan",
+                         "new": "Sun 17 Jan"}),),
+        )
+    app.script.contents.append(ops({"op": "update", "fact": plan, "text": "Craft fair on Sun 17 Jan", "msg": 1}))
+    await put(app, OWNER, 1, "the craft fair is on Sun 17 Jan", sender=OWNER, name="Lou")
+    assert await MemoryPass(app).run(OWNER)
+    assert facts(app)["Booked a table at the Kallang craft fair on Sat 16 Jan, table K-15"]["status"] == "current"
+    assert inbox(app) == []
+
+
+async def test_recall_says_a_change_waits_for_the_owner(make_app):
+    """R3-1: after a held change, "which day is the fair?" got the old date as fact. The owner's DM prompt shows the
+    waiting change on the fact's line; other chats don't see the proposed words."""
+    from dom.memory import prompt
+
+    app = await layered(make_app)
+    plan = fair_plan(app)
+    app.script.contents.append(ops({"op": "update", "fact": plan, "text": "Craft fair on Sun 17 Jan", "msg": 1}))
+    await put(app, OWNER, 1, "the fair's Sun 17 Jan i think", sender=OWNER, name="Lou")
+    assert await MemoryPass(app).run(OWNER)
+    assert [i["kind"] for i in inbox(app)] == ["disputed"]
+    with app.store._tx() as conn:
+        views = prompt.render(conn, OWNER, "owner_dm", OWNER, [OWNER])
+    shown = "\n".join(views.notes.values())
+    line = next(line for line in shown.splitlines() if "Kallang" in line)
+    assert "Sat 16 Jan" in line and "waits for the owner's OK" in line and "Craft fair on Sun 17 Jan" in line
+
+
 def candidate_messages(state):
     """What each `<candidate id=…>` block's <message> holds, by its id, as the state Jev reads has it."""
     return dict(re.findall(r'<candidate id="(m\d+)">.*?<message>(.*?)</message>', state, re.DOTALL))
@@ -551,6 +610,11 @@ async def test_only_a_message_that_reads_as_a_correction_is_asked_about(make_app
 @pytest.mark.parametrize(("said", "corrects"), [
     ("correction: the flea stall is B-28, not B-27", True),
     ("I meant Tuesday, not Monday", True),
+    # R3-1: "I meant" anywhere in the message, and a "not" that names a whole date
+    ("oh wait, I meant Sun 17 Jan for the craft fair, not Sat 16 Jan", True),
+    ("sorry, I meant Sun 17 Jan, not Sat 16 Jan", True),
+    ("ah I meant the K-15 table not the K-14 one for the fair", True),
+    ("I meant to ask you about the fair", False),
     ("actually it's the 29th not the 28th", True),
     ("I said B-27 but it's B-28", True),
     ('my stall is "B-28", not "B-27"', True),

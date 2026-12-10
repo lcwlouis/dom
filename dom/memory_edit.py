@@ -652,12 +652,29 @@ def card_text(heading: str, body: dict) -> tuple[str, int]:
     return head + "\n".join(rows), len(head)
 
 
+# One change, one approval item (R3-1): the owner correcting himself in his DM is the memory pass's to apply, once
+# Jev says the correction is his own, or to ask about once as a Disputed card. A card from the turn too would ask
+# twice, and stay waiting on the old words after the pass had applied the change.
+CORRECTION_LEFT_TO_PASS = (
+    "error: the owner just corrected what they said. Your memory pass applies the owner's own correction after this "
+    "turn (or asks them once, if it can't tell), so don't propose an edit for it: say you'll note it."
+)
+
+
+def _owner_corrected(ctx: TurnCtx) -> bool:
+    from dom.turn_ledger import correction
+
+    return ctx.owner_texts_unread and any(map(correction, ctx.owner_texts or ()))
+
+
 async def _propose_memory_edit(args: dict, ctx: TurnCtx) -> str:
     app = ctx.app
     if app is None or not ctx.is_owner_dm():
         return "error: memory edits can only be proposed in the owner's DM"
     if not app.config.memory_self_edit:
         return "error: memory self-edit is turned off"
+    if _owner_corrected(ctx):
+        return CORRECTION_LEFT_TO_PASS
     payload = {key: args[key] for key in ("file", "op", "text", "old", "in_line", "fact", "reason") if key in args}
     replaced: list[dict] = []
     try:

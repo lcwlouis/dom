@@ -317,11 +317,9 @@ def _ask(
     conn: sqlite3.Connection, unit: engine.Unit, fact: dict[str, Any], text: str | None, why: str, op: str,
     row: int | None, chat_id: int | str, out: Outcome,
 ) -> str:
-    """A Disputed card for the owner, unless one is already open for this fact."""
-    if conn.execute(
-        "SELECT 1 FROM memory_inbox WHERE kind = 'disputed' AND target_fact_id = ? AND state IN ('needs_owner', 'waiting')",
-        (fact["id"],),
-    ).fetchone():
+    """A Disputed card for the owner, unless a question about this fact is already waiting: an open Disputed card, or
+    a memory-edit card Dom filed in a turn. One change is never two approval items (R3-1)."""
+    if fact["id"] in db.waiting_changes(conn):
         return "already asked about this fact"
     unit.inbox_create(
         "disputed", (text or "No longer true")[:1000], why, target_fact_id=fact["id"],

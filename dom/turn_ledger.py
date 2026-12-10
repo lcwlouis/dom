@@ -387,10 +387,12 @@ _NOTE_DENIAL = re.compile(
 # reported) only Jev can tell, so the memory pass asks it before a correction changes anything
 # (`memory_pass.owners_corrections`). A turn's reply check uses the trigger alone, which only ever holds a reply to a
 # promise. A question asks, it corrects nothing, and a passing contradiction ("nope, that was last sat") is no
-# correction: a dated plan it touches is still asked about (F2, v0.9.6).
+# correction: a dated plan it touches is still asked about (F2, v0.9.6). "I meant X, not Y" counts wherever it sits in
+# the message and whatever Y is ("oh wait, I meant Sun 17 Jan for the fair, not Sat 16 Jan", R3-1).
 _CORRECTION = re.compile(
     r"^\s*(?:(?:a\s+)?(?:small|quick|one)\s+)?correction\b"
-    r"|\b(?:actually|i\s+meant)\b[^?\n]*\bnot\s+(?:the\s+|a\s+|an\s+)?[\w'-]+\s*[.!]*\s*$"
+    r"|\bi\s+meant\b(?!\s+(?:to|it)\b)[^?\n]*\b(?:not|instead)\b"
+    r"|\bactually\b[^?\n]*\bnot\s+(?:the\s+|a\s+|an\s+)?[\w'-]+\s*[.!]*\s*$"
     r"|,[\"”']?\s*not\s+[\"“']?(?:the\s+|a\s+|an\s+)?[\w'-]+(?:\s+[\w'-]+)?\s*[.!\"”']*\s*$"
     r"|\bbut\s+(?:it'?s|it\s+is)\b[^?\n]*$",
     re.I,
