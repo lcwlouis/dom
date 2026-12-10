@@ -70,6 +70,11 @@ CONFIDENT = 0.8  # Jev's answers that let nothing out on their own (still open, 
 # 0.45", set from the live canary run: Jev's right plain answers for group cases came at 0.44-0.65, its unsure ones at
 # 0.19-0.37, so 0.40 keeps plain group follow-ups in the group with a margin and still moves the unsure ones to the DM.
 PLAIN_FLOOR = 0.40
+# Owner decision 2026-12-11 (LS-7): a `fits` answer torn between now and later (its two likeliest choices yes and
+# later, and no under TORN_NO_MAX) is asked again LATER, once; sending still needs a yes at CALIBRATED. Live, a 2 pm
+# pottery class at 15:05 came back yes 0.54-0.59, later 0.35-0.40, no 0.06.
+TORN_NO_MAX = 0.15
+REASKED = "follow_ups:reasked"  # kv, one key an item: asked again once already
 GIST_MAX = 160
 _WORD = re.compile(r"[@\w]+")
 _LINK = re.compile(r"https?://|www\.|\b[\w-]+\.(?:com|net|org|io|sg|me|co)\b", re.IGNORECASE)
@@ -257,6 +262,7 @@ class Verdict:
     later: bool = False
     unanswered: bool = False
     care: str = "sensitive"
+    reask: bool = False  # torn between now and later: ask again once (`torn`)
 
 
 def _pick(answers: dict | None, name: str) -> tuple[str | None, float | None]:
@@ -284,12 +290,24 @@ def judge(answers: dict | None, lessons: bool) -> Verdict:
     if fits == "later" and fits_conf >= CONFIDENT:
         return Verdict(False, f"not now (Jev: later {fits_conf:.2f})", later=True, care=care)
     if not (fits == "yes" and fits_conf >= CALIBRATED):
+        if torn((answers or {}).get("fits")):
+            return Verdict(False, f"unsure whether now or later (Jev: {fits} {fits_conf:.2f})", reask=True, care=care)
         return Verdict(False, f"would not fit (Jev: {fits} {fits_conf:.2f})", care=care)
     if lessons:
         rule, rule_conf = _pick(answers, "rule")
         if not (rule == "no" and (rule_conf or 0) >= CONFIDENT):
             return Verdict(False, "the owner's words may cover it", care=care)
     return Verdict(True, f"Jev: still open {open_conf:.2f}, fits {fits_conf:.2f}, {care}", care=care)
+
+
+def torn(answer: object) -> bool:
+    """Whether a `fits` answer is torn between now and later: its per-choice probabilities put yes and later on top and
+    no under TORN_NO_MAX. Without probabilities it is not (fails closed: dropped as before)."""
+    probabilities = answer.get("probabilities") if isinstance(answer, dict) else None
+    if not isinstance(probabilities, dict) or any(type(probabilities.get(c)) not in (int, float) for c in FITS):
+        return False
+    top = sorted(FITS, key=lambda choice: probabilities[choice], reverse=True)[:2]
+    return set(top) == {"yes", "later"} and probabilities["no"] < TORN_NO_MAX
 
 
 def target_for(scope: Scope, chat_id: int, care: str, dm: int | None = None) -> int | None:
@@ -581,7 +599,12 @@ class FollowUps:
         if verdict.unanswered:
             await store.settle_follow_up(item["id"], at, state="open", why=verdict.why, due_at=at + UNANSWERED)
             return None
-        if verdict.later:  # a new plan: lateness counts from it, and it stays open as long after it, within bounds
+        reasked = f"{REASKED}:{item['id']}"
+        if verdict.reask and await store.kv_get(reasked):
+            verdict = Verdict(False, f"{verdict.why}; asked again once already", care=verdict.care)
+        elif verdict.reask:
+            await store.kv_set(reasked, at.isoformat())
+        if verdict.later or verdict.reask:  # a new plan: lateness counts from it; it stays open as long, within bounds
             due = at + LATER
             await store.settle_follow_up(
                 item["id"], at, state="open", why=verdict.why, due_at=due,

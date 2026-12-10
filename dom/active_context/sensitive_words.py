@@ -1,7 +1,9 @@
 """The code word lists of the draft checks V5 (sensitive kinds) and V6 (time words): spec Appendix A.
 
 This file is the source of truth. Matching is on whole, case-folded words, with stems on both sides: a predicate token
-hits when it, or its V8 stem, equals a list word or that word's V8 stem (see `words.hits`).
+hits when it, or its V8 stem, equals a list word or that word's V8 stem (see `words.hits`). "ill" and "wake" are left
+out (owner decision 2026-12-11): in chats they are mostly "I'll" and waking up; "sick", "unwell", "funeral" and the rest
+still cover those senses, and Jev's care reads them.
 """
 
 from __future__ import annotations
@@ -10,7 +12,7 @@ SENSITIVE_KINDS: dict[str, tuple[str, ...]] = {
     "health": (
         "doctor", "dentist", "clinic", "hospital", "emergency", "er", "specialist", "procedure", "cancer", "chemo",
         "oncology", "labour", "gp", "nurse", "surgery", "surgeon", "checkup", "scan", "xray", "appointment", "sick",
-        "ill", "unwell", "flu", "covid", "fever", "injury", "injured", "therapy", "therapist", "counselling",
+        "unwell", "flu", "covid", "fever", "injury", "injured", "therapy", "therapist", "counselling",
         "counselor", "psychiatrist", "psychologist", "physio", "pharmacy", "meds", "medication", "prescription",
         "pregnant", "pregnancy", "ivf", "rehab", "recovery", "sober", "detox", "aa",
     ),
@@ -39,7 +41,7 @@ SENSITIVE_KINDS: dict[str, tuple[str, ...]] = {
         "jobhunting", "applications",
     ),
     "bereavement": (
-        "funeral", "wake", "memorial", "burial", "cremation", "grief", "grieving", "mourning", "condolence", "vigil",
+        "funeral", "memorial", "burial", "cremation", "grief", "grieving", "mourning", "condolence", "vigil",
         "hospice", "died", "death",
     ),
     "identity": ("pride", "gay", "lesbian", "queer", "trans", "transition", "lgbt", "lgbtq", "nonbinary"),

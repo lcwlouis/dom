@@ -204,6 +204,19 @@ def test_v5_a_list_word_in_an_exact_ordinary_phrase_is_not_sensitive(text):  # L
     assert "march" in TIME_WORDS  # a month is still a time word
 
 
+@pytest.mark.parametrize("text", ["ok ill clear my desk", "wake me up at 7", "I'm ill", "feeling ill"])
+def test_v5_ill_and_wake_are_off_the_lists(text):  # owner decision 2026-12-11: "ill" is "I'll", "wake" is waking up
+    assert W.sensitive_kind(text) is None
+
+
+@pytest.mark.parametrize(("text", "kind"), [
+    ("I'm sick", "health"), ("feeling unwell", "health"), ("the funeral is friday", "bereavement"),
+    ("a date tonight", "relationships"), ("court on monday", "legal"), ("pride parade", "identity"),
+])
+def test_v5_the_other_ordinary_sense_words_stay(text, kind):  # only "ill" and "wake" were dropped
+    assert W.sensitive_kind(text) == kind
+
+
 @pytest.mark.parametrize(("text", "kind"), [
     ("the protest march on saturday", "politics"), ("join the march on saturday", "politics"),
     ("the climate march", "politics"), ("march for climate on 5 March", "politics"),  # one month use, one march

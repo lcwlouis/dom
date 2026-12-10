@@ -25,9 +25,11 @@ TRIP = "the tryouts on Saturday"
 class Jev:
     """Answers the follow-up questions as told; None for a question it was not given an answer to."""
 
-    def __init__(self, still_open="yes", fits="yes", care="plain", rule="no", confidence=0.9, failure=None):
+    def __init__(self, still_open="yes", fits="yes", care="plain", rule="no", confidence=0.9, failure=None,
+                 probabilities=None):
         self.answers = {"still_open": still_open, "fits": fits, "care": care, "rule": rule}
         self.confidence, self.failure = confidence, failure  # one for all, or {question: confidence}
+        self.probabilities = probabilities or {}  # {question: {choice: probability}}, for the questions given them
         self.calls = []
 
     async def decide(self, state, questions):
@@ -36,7 +38,8 @@ class Jev:
             raise self.failure
         return {
             name: {"type": "choice", "choice": self.answers[name], "confidence": (
-                self.confidence.get(name, 0.9) if isinstance(self.confidence, dict) else self.confidence)}
+                self.confidence.get(name, 0.9) if isinstance(self.confidence, dict) else self.confidence),
+                **({"probabilities": self.probabilities[name]} if name in self.probabilities else {})}
             for name in questions if self.answers.get(name) is not None
         }
 
@@ -152,6 +155,50 @@ def test_a_fits_yes_counts_from_065_and_still_open_from_08(fits, still_open, act
     answers = {"still_open": {"choice": "yes", "confidence": still_open}, "fits": {"choice": "yes", "confidence": fits},
                "care": {"choice": "plain", "confidence": 0.45}}
     assert judge(answers, False).act is acts
+
+
+TORN = {"no": 0.06, "later": 0.38, "yes": 0.56}  # LS-7: the pottery class at 15:05, live
+
+
+@pytest.mark.parametrize(("fits", "confidence", "probabilities", "reask"), [
+    ("yes", 0.34, TORN, True),  # unsure between now and later: look again
+    ("later", 0.30, {"no": 0.05, "later": 0.50, "yes": 0.45}, True),
+    ("yes", 0.34, {"no": 0.20, "later": 0.30, "yes": 0.50}, False),  # "no" is not small: dropped
+    ("yes", 0.30, {"no": 0.35, "later": 0.10, "yes": 0.55}, False),  # torn between yes and no: dropped
+    ("yes", 0.34, None, False),  # no probabilities to tell: dropped (fails closed)
+])
+def test_an_answer_torn_between_now_and_later_is_asked_again_not_dropped(fits, confidence, probabilities, reask):
+    answers = {"still_open": {"choice": "yes", "confidence": 0.95}, "care": {"choice": "plain", "confidence": 0.7},
+               "fits": {"choice": fits, "confidence": confidence, **({"probabilities": probabilities} if probabilities else {})}}
+    verdict = judge(answers, False)
+    assert not verdict.act and verdict.reask is reask and not verdict.later
+
+
+async def test_a_torn_fits_is_asked_again_once_in_six_hours_then_dropped(make_app):
+    app = make_app()
+    jev = Jev(confidence={"still_open": 0.95, "fits": 0.34, "care": 0.7}, probabilities={"fits": TORN})
+    await setup(app, jev)
+    await noted(app)
+    await tick_at(app, at("2026-01-03T18:00"))
+    [item] = items(app)
+    assert item["state"] == "open" and item["due_at"] == "2026-01-04T00:00:00+00:00"
+    assert "unsure whether now or later" in item["why"]
+    await tick_at(app, at("2026-01-04T00:00"))  # torn again: once is the cap
+    [item] = items(app)
+    assert item["state"] == "dropped" and "asked again once already" in item["drop_reason"]
+    assert len(jev.calls) == 2
+
+
+async def test_a_torn_fits_asked_again_may_go_ahead_on_a_confident_yes(make_app):
+    app = make_app()
+    jev = Jev(confidence={"still_open": 0.95, "fits": 0.34, "care": 0.7}, probabilities={"fits": TORN})
+    await setup(app, jev)
+    await noted(app)
+    await tick_at(app, at("2026-01-03T18:00"))
+    jev.confidence["fits"], jev.probabilities = 0.66, {}  # the second look: yes at 0.66, still from 0.65 only
+    await tick_at(app, at("2026-01-04T00:00"))
+    [item] = items(app)
+    assert item["state"] == "acting" and "fits 0.66" in item["why"]  # decided; it waits for its moment as usual
 
 
 async def test_a_plain_group_follow_up_jev_answers_as_it_usually_does_stays_in_the_group(make_app):
@@ -1740,6 +1787,7 @@ def test_a_database_at_73_takes_delicate_and_keeps_its_items(tmp_path):
     (("ask about the screening",), "sensitive"),
     (("ask how the tryouts went",), "plain"),
     (("How the pitch went on 4 March",), "plain"),  # LS-3: a month is no protest march
+    (("ask how clearing the desk went", "ok ill clear my desk before the aircon guy comes"), "plain"),  # "I'll"
     (("ask how the fast food stall did", "charging my phone then heading out"), "plain"),
     (("ask about the eating disorder support group",), "sensitive"),
     # review of #386: each sense a stem reaches still counts unless the phrase is exactly an ordinary one
