@@ -48,13 +48,14 @@ SENSITIVE_KINDS: dict[str, tuple[str, ...]] = {
 }
 
 # Exact phrases in which a list word can only have its ordinary sense ("5 March", "phone charging"): taken out before a
-# sensitive list is read. Only phrases with no sensitive reading: a month with a day or year next to it, never "in
-# March" (it could be a march); "charging my phone", never "charging phone thieves". Any other use of the word still
-# counts (fail-safe), so "the march on saturday", "charging me", "a breast screen" and "fast tomorrow" stay sensitive
-# (LS-3, review of #386).
-_DAY = r"(?:[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?"
+# sensitive list is read. Only phrases with no sensitive reading: a day before the month ("5 March", "5th March"), or
+# after it as an ordinal or a year ("March 5th", "March 2027"); never "in March" or "March 5" (it could be a march, "we
+# march 5 miles"). "charging my phone", never "charging phone thieves". Any other use of the word still counts
+# (fail-safe), so "the march on saturday", "charging me", "a breast screen" and "fast tomorrow" stay sensitive (LS-3,
+# reviews of #386).
+_DAY = r"(?:[1-9]|[12]\d|3[01])"
 ORDINARY_PHRASES = (
-    rf"{_DAY}\s+march", rf"march\s+(?:{_DAY}|(?:19|20)\d\d)",
+    rf"{_DAY}(?:st|nd|rd|th)?\s+march", rf"march\s+(?:{_DAY}(?:st|nd|rd|th)|(?:19|20)\d\d)",
     r"phone\s+charging", r"charging\s+(?:my|his|her|your|their|our)\s+(?:phone|laptop|battery)",
     r"fast\s+food", r"i\s+hear\s+you", r"did\s+(?:you|u)\s+hear",
 )

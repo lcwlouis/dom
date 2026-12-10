@@ -8,11 +8,11 @@
   as for pings and follow-ups). Whether it was meant to stay in the group, who it goes to and how sensitive it is still
   need 0.8, and every piece of news still goes on a card for you to approve.
 - **News that repeats someone's words gets one rewrite.** Six words in a row copied from a message still always count
-  as a quote. When news is dropped for that, Dom rewrites the one line in his own words once and checks it again in
-  full; if it still quotes, it stays dropped.
-- **Fewer false "sensitive" words.** A date ("5 March", "March 5", "March 2027"), "phone charging",
-  "charging my phone", "fast food" and "did you hear" no longer count as sensitive. "In March" without a day still
-  does, since it could be a march. Any other use of those words still does ("the march on Saturday", "charging me",
+  as a quote. When news is dropped for that, Dom restates the one line once, using only its own words, and checks it
+  again in full; a restatement with any new word or number, or one that still quotes, stays dropped.
+- **Fewer false "sensitive" words.** A date ("5 March", "March 5th", "March 2027"), "phone charging",
+  "charging my phone", "fast food" and "did you hear" no longer count as sensitive. "In March" and "March 5" still
+  do, since they could be a march ("we march 5 miles"). Any other use of those words still does ("the march on Saturday", "charging me",
   "a breast screen", "going to fast tomorrow"). As you decided, "ill" (usually "I'll") and "wake" alone no longer
   count; "I'm ill", "feeling ill", "been ill", "seriously ill", "the wake", "a wake for" and the like still do, while
   "ill clear my desk" and "wake me up" don't.

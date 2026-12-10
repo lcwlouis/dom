@@ -11,7 +11,7 @@ import pytest
 
 from dom.config import BetweenChatsConfig
 from dom.mind import Mind, may_hear, news_flow
-from dom.pass_on import CARDS_A_DAY, KEPT_WHY, NEWS_NOTE, REWORD, judge, kept_here
+from dom.pass_on import CARDS_A_DAY, KEPT_WHY, NEWS_NOTE, REWORD, judge, kept_here, own_words
 from dom.telegram.handlers import handle_message
 from test_cross_chat import approve_chat
 from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg
@@ -283,19 +283,22 @@ async def test_a_gist_that_quotes_the_message_is_reworded_once_and_noted(make_ap
     app = make_app()
     await setup(app)
     await say(app, PIT, msg_id=5)
-    app.script.contents = [json.dumps({"gist": "Nina has East Coast Park's pit 12 for a Sunday 4pm barbecue"})]
+    app.script.contents = [json.dumps({"gist": "East Coast Park's pit 12 for Sundays at 4pm: booked by Nina"})]
     [item_id] = await notice(app, {"msg": 5, "gist": PIT_GIST})
     [item] = items(app)
-    assert item["state"] == "open" and item["gist"] == "Nina has East Coast Park's pit 12 for a Sunday 4pm barbecue"
+    assert item["state"] == "open" and item["gist"] == "East Coast Park's pit 12 for Sundays at 4pm: booked by Nina"
     [request] = rewords(app)
     assert request["messages"][1]["content"] == PIT_GIST and PIT not in json.dumps(request)  # only the gist goes
 
 
 @pytest.mark.parametrize(("reworded", "reason"), [
     ("Nina booked pit 12 at East Coast Park on Sunday", "the gist quotes the message"),  # still a copy
+    # only the gist's own words: anything new is dropped, never trusted (review of #386, round 4)
+    ("Nina has East Coast Park's pit 12 for a Sunday 4pm barbecue", "the gist quotes the message"),  # a new fact
+    ("East Coast Park pit 14 for Sunday 4pm, booked by Nina", "the gist quotes the message"),  # a new number
+    ("East Coast Park pit 12 for Sunday 4pm, booked by Nina and Jo", "the gist quotes the message"),  # a new name
     ("not json at all", "the gist quotes the message"),
-    ("Pit 12, see eastcoast.example.com for the barbecue", "a link, handle or contact detail"),
-    ("Nina has a pit for Sunday, then the hospital after", "sensitive"),
+    ("Pit 12 at East Coast Park, Sunday 4pm", "the gist quotes the message"),  # no new words: but still a copy
 ])
 async def test_a_reworded_gist_meets_every_gate_again(make_app, reworded, reason):
     app = make_app()
@@ -306,6 +309,20 @@ async def test_a_reworded_gist_meets_every_gate_again(make_app, reworded, reason
     [item] = items(app)
     assert item["state"] == "dropped" and item["drop_reason"].startswith(reason)
     assert len(rewords(app)) == 1  # once, never again
+
+
+@pytest.mark.parametrize(("fresh", "ok"), [
+    ("east coast park PIT 12, sunday 4pm: booked by nina", True),  # reordered, any case, glue words added
+    ("Nina books East Coast Park's pit 12 for Sundays at 4pm", True),  # tense and plural variants
+    ("Nina booked pit 12", True),  # shortened
+    ("Nina booked pit 12 for a party", False),  # a new word
+    ("Nina booked pit 13 for Sunday 4pm", False),  # a new number
+    ("Nina booked pit 12 for Sunday 5pm", False),
+    ("Nina and Jo booked pit 12", False),  # a new name
+    ("", False), ("the and of", False),  # nothing that carries a fact
+])
+def test_a_restated_gist_may_only_use_the_gists_own_words(fresh, ok):
+    assert own_words(fresh, PIT_GIST) is ok
 
 
 async def test_nothing_is_reworded_when_an_earlier_gate_refuses(make_app):

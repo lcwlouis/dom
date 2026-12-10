@@ -29,7 +29,7 @@ from xml.sax.saxutils import escape, quoteattr
 from zoneinfo import ZoneInfo
 
 from dom import guard, turn_log
-from dom.active_context.words import sensitive_kind
+from dom.active_context.words import sensitive_kind, stem
 from dom.agent import model_id, unfence
 from dom.attention import filter_fact
 from dom.follow_ups import (
@@ -69,13 +69,21 @@ _KEPT = re.compile(
 )
 KEPT_WHY = "someone asked to keep it in the chat, or it is a surprise"
 QUOTES_WHY = "the gist quotes the message"
-# A gist that quotes its message (six words in a row: `filter_fact`) is reworded once by the same model, from the gist
-# alone, and checked again in full; if it still quotes, it is dropped (review of #386, LS-2: "pit 12 at east coast park").
+# A gist that quotes its message (six words in a row: `filter_fact`) is restated once by the same model, from the gist
+# alone, with only the gist's own words, and checked again in full; if it brings in any word or number the gist does
+# not have, or still quotes, it is dropped (reviews of #386, LS-2: "pit 12 at east coast park").
 REWORD = (
-    "Reword this one line of news in plain words of your own. Keep its names, places, numbers and times, add nothing, "
-    "quote no one, and never keep six words in a row from it. Reply with JSON only: "
-    '{"gist": "<the reworded line>"}'
+    "Restate this one line using only its own words, reordered or shortened: add no word, name, number or fact, and "
+    "never keep six of its words in a row in the same order. Reply with JSON only: "
+    '{"gist": "<the restated line>"}'
 )
+# Words a restatement may add: they carry no fact.
+_GLUE = frozenset({
+    "a", "an", "the", "and", "or", "but", "so", "to", "of", "at", "in", "on", "for", "from", "by", "with", "as", "into",
+    "about", "is", "are", "was", "were", "be", "been", "being", "will", "would", "has", "have", "had", "it", "its",
+    "this", "that", "there", "then", "now", "who", "which", "s",
+})
+_TOKEN = re.compile(r"[^\W_]+")
 SWITCHED_OFF = "(not kept: this chat's things are not passed on)"  # the gist of news dropped from a switched-off chat
 
 NEWS_NOTE = (
@@ -190,6 +198,18 @@ def names(text: str, name: str) -> bool:
     def words(said: str) -> str:
         return f" {' '.join(_WORD.findall(said.casefold()))} "
     return words(name) in words(text)
+
+
+def _roots(text: str) -> set[str]:
+    """Each word that carries a fact, as a root ("booked", "books" and "book" alike); a number as written."""
+    words = _TOKEN.findall(text.casefold().replace("'", "").replace("\u2019", ""))
+    return {word if any(ch.isdigit() for ch in word) else stem(word).removesuffix("e") for word in words
+            if word not in _GLUE}
+
+
+def own_words(fresh: str, gist: str) -> bool:
+    """Whether a restated gist uses only the gist's own words and numbers (fail closed: anything new is a no)."""
+    return bool(roots := _roots(fresh)) and roots <= _roots(gist)
 
 
 def kept_here(texts: list[str]) -> bool:
@@ -330,7 +350,9 @@ class PassOn:
             log.warning("could not reword news in chat %s", chat_id, exc_info=True)
             return ""
         fresh = data.get("gist") if isinstance(data, dict) else None
-        return " ".join(fresh.split())[:GIST_MAX] if isinstance(fresh, str) else ""
+        if not isinstance(fresh, str) or not own_words(fresh, gist):
+            return ""
+        return " ".join(fresh.split())[:GIST_MAX]
 
     async def _kept(self, chat_id: int, message) -> bool:
         """Whether anyone asked to keep it in the chat: in a lead-in just before it, in it, or in anything said since
