@@ -14,7 +14,11 @@
 
   let gone = $state<string[]>([]);
   let deciding = $state<string | null>(null);
-  const items = $derived(data.items.filter((item) => !gone.includes(item.id)));
+  const FIRST = 3; // the card shows this many until "Show more" opens the rest
+  let all = $state(false);
+  const waiting = $derived(data.items.filter((item) => !gone.includes(item.id)));
+  const items = $derived(all ? waiting : waiting.slice(0, FIRST));
+  const more = $derived(waiting.length - FIRST);
   const KIND: Record<string, string> = {
     deadline: "Coming up", help: "Could help", followup: "Follow up", idea: "Idea", plugin: "Plugin idea",
   };
@@ -71,8 +75,10 @@
           </li>
         {/each}
       </ul>
-      {#if data.count > data.items.length}
-        <p class="mt-2 text-sm text-muted-foreground">{data.count - data.items.length} more after these.</p>
+      {#if more > 0}
+        <Button variant="ghost" size="sm" class="mt-2" aria-expanded={all} onclick={() => (all = !all)}>
+          {all ? "Show fewer" : `Show ${more} more`}
+        </Button>
       {/if}
     {:else}
       <p class="text-sm text-muted-foreground">Nothing new. Dom shares what he notices after his nightly reflection.</p>

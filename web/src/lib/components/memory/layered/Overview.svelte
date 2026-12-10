@@ -1,6 +1,7 @@
 <script lang="ts">
   import Brain from "@lucide/svelte/icons/brain";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
+  import Search from "@lucide/svelte/icons/search";
   import SectionHeading from "$lib/components/kit/SectionHeading.svelte";
   import { Button } from "$lib/components/ui/button";
   import * as Card from "$lib/components/ui/card";
@@ -20,11 +21,21 @@
   const FIRST = 5;
   let everything = $state(false);
   const shown = $derived(everything ? data.always_in_mind : data.always_in_mind.slice(0, FIRST));
+  // Pages: a filter by name, and the pages with nothing on them folded away until asked for (or a filter finds one).
+  let filter = $state("");
+  let showEmpty = $state(false);
+  const needle = $derived(filter.trim().toLocaleLowerCase());
+  const empty = $derived(data.pages.filter((page) => page.facts === 0 && page.kind !== "owner").length);
+  const listed = $derived(
+    data.pages.filter((page) =>
+      needle ? page.label.toLocaleLowerCase().includes(needle) : showEmpty || page.facts > 0 || page.kind === "owner",
+    ),
+  );
   const byLabel = (kinds: string[]) =>
-    data.pages.filter((page) => kinds.includes(page.kind)).sort((a, b) => a.label.localeCompare(b.label));
+    listed.filter((page) => kinds.includes(page.kind)).sort((a, b) => a.label.localeCompare(b.label));
 </script>
 
-<div class="grid gap-6">
+<div class="grid grid-cols-[minmax(0,1fr)] gap-6">
   <Card.Root>
     <Card.Header>
       <Card.Title class="flex items-center gap-2 text-lg"><Brain class="size-5" aria-hidden="true" />Always in mind</Card.Title>
@@ -57,11 +68,35 @@
 
   <section aria-labelledby="memory-pages">
     <SectionHeading id="memory-pages" title="Pages" summary="One page per person, group, place, project or goal, and one for you." kicker={`${data.pages.length} pages`} />
+    <div class="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2">
+      <label for="memory-page-filter" class="sr-only">Filter pages by name</label>
+      <div class="relative w-full sm:max-w-xs">
+        <Search class="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+        <input
+          id="memory-page-filter"
+          type="search"
+          bind:value={filter}
+          onkeydown={(event) => event.key === "Escape" && filter && (event.preventDefault(), (filter = ""))}
+          placeholder="Filter pages"
+          autocomplete="off"
+          class="h-9 w-full rounded-lg border border-input bg-canvas/50 pr-2.5 pl-8 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+        />
+      </div>
+      {#if empty && !needle}
+        <Button variant="ghost" size="sm" aria-expanded={showEmpty} onclick={() => (showEmpty = !showEmpty)}>
+          {showEmpty ? "Hide empty pages" : `Show ${empty} empty page${empty === 1 ? "" : "s"}`}
+        </Button>
+      {/if}
+      <p class="sr-only" role="status">{needle ? `${listed.length} ${listed.length === 1 ? "page matches" : "pages match"}` : ""}</p>
+    </div>
+    {#if needle && !listed.length}
+      <p class="text-sm text-muted-foreground">No page is called that.</p>
+    {/if}
     <div class="grid gap-4 sm:grid-cols-2">
       {#each GROUPS as [title, kinds] (title)}
         {@const pages = byLabel(kinds)}
         {#if pages.length}
-          <Card.Root>
+          <Card.Root class="min-w-0">
             <Card.Header><Card.Title class="text-base">{title}</Card.Title></Card.Header>
             <Card.Content>
               <ul class="-mx-2 grid">

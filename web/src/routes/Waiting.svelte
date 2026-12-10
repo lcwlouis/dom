@@ -342,7 +342,7 @@
           <Label for="waiting-source">Source</Label>
           <NativeSelect id="waiting-source" bind:value={source} onchange={reload}>
             <option value="">All sources</option>
-            {#each data.sources as item (item)}<option value={item}>{item}</option>{/each}
+            {#each data.sources as item (item)}<option value={item}>{data.source_labels?.[item] ?? item}</option>{/each}
           </NativeSelect>
         </div>
       </div>

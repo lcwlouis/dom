@@ -69,6 +69,11 @@ async def start(app: App) -> None:
         except Exception:
             log.exception("could not close the Inbox cards made from note header lines; they stay")
     if await ready(app):
+        try:  # pages still named "Person <id>" or "Group <id>" take the name the people or chats table has by now
+            if renamed := await app.store.pac_tx(migrate.relabel_pages):
+                log.info("named %d memory page(s) that had only a number", renamed)
+        except Exception:
+            log.exception("could not name the memory pages that have only a number; they keep it")
         # The guards compare outgoing text with the private facts now, not the frozen private notes (`dom.memory.known`).
         app.home.layered.facts = known.Facts(app.store, owner_id)
         if getattr(app, "knowledge", None) is not None:

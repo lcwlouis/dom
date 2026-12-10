@@ -61,7 +61,12 @@
   };
   const tone = (row: BetweenItem) =>
     row.shadow ? "outline" : row.state === "dropped" || row.state === "expired" ? "destructive" : row.state === "done" ? "secondary" : "default";
-  const scope = (row: BetweenItem) => (row.source_scope === "group" ? "group" : row.source_scope === "owner_dm" ? "your DM" : "DM");
+  // Where it came from and went, once: "In your DM" when it stays in the chat it came from.
+  const place = (row: BetweenItem) => {
+    const from = row.source_scope === "owner_dm" ? "your DM" : `"${row.source}" (${row.source_scope === "group" ? "group" : "DM"})`;
+    const to = row.target && row.target !== "the same chat" && !(row.source_scope === "owner_dm" && row.target === "Your DM") ? row.target : "";
+    return to ? `From ${from} to ${to}` : `In ${from}`;
+  };
   const chats = $derived(page.data?.chats ?? []);
   const rules = $derived(page.data?.rules ?? []);
 </script>
@@ -78,7 +83,7 @@
 {:else}
   <p class="mb-3 text-sm text-muted-foreground" role="status">
     {MODES[page.data.pings] ?? ""} {FOLLOW_UPS[page.data.follow_ups] ?? ""} {PASS_ON[page.data.pass_on] ?? ""} Change them in
-    Settings → What Dom may do.
+    <a href="/app/system?section=permissions" class="text-signal-strong underline underline-offset-2 hover:decoration-2">Settings → What Dom may do</a>.
   </p>
   {#if rules.length > 0}
     <section class="mb-4" aria-labelledby="between-rules">
@@ -140,7 +145,7 @@
                 </p>
                 <p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
                   <span class="font-mono">{row.at}</span>
-                  <span class="break-words">From "{row.source}" ({scope(row)}){row.target ? ` to ${row.target}` : ""}{row.due ? `, ${row.state === "done" ? "at" : "due"} ${row.due}` : ""}</span>
+                  <span class="break-words">{place(row)}{row.due ? `, ${row.state === "done" ? "at" : "due"} ${row.due}` : ""}</span>
                   <Badge variant={tone(row)}>{row.state_label}{row.drop_reason ? `: ${row.drop_reason}` : ""}</Badge>
                 </p>
                 {#if row.why}

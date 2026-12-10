@@ -3,6 +3,7 @@ between his chats, newest first, with where it came from, where it went, why and
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -82,12 +83,48 @@ _SHADOW_NEWS_STATES = {
 }
 
 
+# The log's "why" and drop reasons are written for the turn log ("mentioned the owner; Jev: asking (0.79)", "limit").
+# The page says them as plain words for the owner: Jev's answer as what it means, without its confidence, and "you".
+_DROP_REASONS = {
+    "limit": "too many alerts already today", "expired": "it expired", "cancelled": "you cancelled it",
+    "refused": "you said no", "answered": "it was answered meanwhile",
+}
+_JEV_SAYS = {
+    "asking": "someone seemed to be asking for you", "urgent": "it looked urgent", "no": "nobody seemed to need you",
+    "mention": "you were only mentioned", "later": "not a good time yet", "yes": "it seemed so",
+}
+_JEV_ANSWER = re.compile(r"\bJev: ([a-z_]+) \(?(?:0|1)\.\d+\)?")
+_JEV_ASIDE = re.compile(r"\s*\(Jev:[^)]*\)")  # "not news worth passing on (Jev: no 0.81)": the words already say it
+_JEV_SCORES = re.compile(r"\bJev: (still open|news) [01]\.\d+, (?:fits|open) [01]\.\d+,? ?")
+_OWNER = ((re.compile(r"\bthe owner's\b"), "your"), (re.compile(r"\bthe owner\b"), "you"),
+          (re.compile(r"\bhimself\b"), "yourself"))
+
+
+def plain(text: str | None) -> str:
+    """A log line in the owner's words. Unknown wording passes through, with only "the owner" and Jev's numbers changed."""
+    if not text:
+        return ""
+    text = _DROP_REASONS.get(text, text)
+    text = _JEV_ASIDE.sub("", text)
+    text = _JEV_SCORES.sub(
+        lambda m: "still open and a good time; " if m.group(1) == "still open" else "news worth passing on; ", text)
+    text = _JEV_ANSWER.sub(lambda m: _JEV_SAYS.get(m.group(1), f"Dom's read: {m.group(1).replace('_', ' ')}"), text)
+    text = text.replace("Jev gave no answer", "Dom couldn't judge it").replace("Jev could not weigh", "Dom couldn't weigh")
+    for pattern, words in _OWNER:
+        text = pattern.sub(words, text)
+    return re.sub(r"(?:;\s*){2,}", "; ", text).strip(" ;,")
+
+
 def _local(value: str | None, tz: ZoneInfo) -> str | None:
     return datetime.fromisoformat(value).astimezone(tz).strftime("%d %b %H:%M") if value else None
 
 
 async def _row(app, item: dict, tz: ZoneInfo, now: datetime) -> dict:
-    labels = await app.store.person_labels(item["said_by"]) if item["said_by"] is not None else []
+    said_by = item["said_by"]
+    labels = [] if said_by is None else ["You"] if said_by == app.owner_id else [
+        label for label in await app.store.person_labels(said_by) if not label.lstrip("@-").isdigit()
+    ]  # a name that is only a number says nothing
+    owner_dm = item["source_chat_id"] == app.owner_id
     expired = item["state"] in ("open", "acting", "waiting") and datetime.fromisoformat(item["expires_at"]) <= now
     state = "expired" if expired else item["state"]
     follow_up = item["kind"] == "follow_up"
@@ -114,22 +151,22 @@ async def _row(app, item: dict, tz: ZoneInfo, now: datetime) -> dict:
         "kind": item["kind"],
         "what": "Asked for you" if item["gist"] == CODE_ASK else item["gist"],
         "who": labels[0] if labels else "",
-        "source": item["chat_title"] or item["source_title"],
+        "source": "Your DM" if owner_dm else item["chat_title"] or item["source_title"],
         "source_scope": item["source_scope"],
         "chat_id": item["source_chat_id"],
         "source_msg_id": item["source_msg_id"],
         "target": "Your DM" if item["kind"] == "ask" else await _target(app, item),
         "due": _local(item["due_at"], tz) if follow_up else None,
-        "why": item["why"],
+        "why": plain(item["why"]),
         "state": state,
         "state_label": label,
-        "drop_reason": item["drop_reason"],
+        "drop_reason": plain(item["drop_reason"]),
         "shadow": bool(item["shadow"]),
         "at": _local(item["created_at"], tz),
         "updated_at": _local(item["updated_at"], tz),
         "deliveries": [{
             "id": delivery["id"], "kind": delivery["kind"], "status": delivery["status"],
-            "drop_reason": delivery["drop_reason"], "at": _local(delivery["updated_at"], tz),
+            "drop_reason": plain(delivery["drop_reason"]), "at": _local(delivery["updated_at"], tz),
             "to": "Your DM" if delivery["kind"] != "message" else delivery["target_title"] or "",
             "unsent_at": _local(delivery["unsent_at"], tz),
             "may_unsend": delivery["kind"] == "message" and delivery["status"] == "sent" and delivery["unsent_at"] is None

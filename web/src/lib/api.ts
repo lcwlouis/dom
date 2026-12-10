@@ -947,6 +947,7 @@ export type WaitingData = {
   sleep_hours?: { start: string; end: string };
   timezone?: string;
   sources: string[];
+  source_labels?: Record<string, string>; // each source in words, for the filter
   chats: { id: number; label: string; title: string; detail: string; first: string }[];
   sending: PendingSend[];
   cards: WaitingCard[];

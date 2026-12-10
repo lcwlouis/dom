@@ -38,7 +38,7 @@
 {#if units.length === 0}
   <p class="px-3 text-sm text-muted-foreground">No changes yet.</p>
 {:else}
-  <ul class="grid gap-1">
+  <ul class="grid grid-cols-[minmax(0,1fr)] gap-1">
     {#each units as unit (unit.id)}
       <li class="relative rounded-lg border bg-surface">
         <!-- Undo sits beside the summary, not in it: a button inside <summary> is a control inside a control. -->
@@ -60,10 +60,10 @@
           </summary>
           <div class="border-t px-3 py-2">
             {#if unit.reason}<p class="mb-2 text-meta text-muted-foreground">{unit.reason}</p>{/if}
-            <ul class="grid gap-1.5">
+            <ul class="grid grid-cols-[minmax(0,1fr)] gap-1.5">
               {#each unit.changes as change (change.id)}
                 <li class="flex items-start gap-2 text-sm">
-                  <span class="min-w-0 flex-1">
+                  <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">
                     <span class={change.undone ? "line-through opacity-60" : ""}>{change.summary}</span>
                     {#if change.page || change.reason}
                       <span class="block text-meta text-muted-foreground">{[change.page && (change.page === "You" ? "Your page" : `${change.page}'s page`), change.reason].filter(Boolean).join(" · ")}</span>

@@ -1,6 +1,6 @@
 <script lang="ts">
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
-  import Info from "@lucide/svelte/icons/info";
+  import PanelRightOpen from "@lucide/svelte/icons/panel-right-open";
   import X from "@lucide/svelte/icons/x";
   import { onMount } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
@@ -192,7 +192,7 @@
   </span>
   <Sheet.Root bind:open={infoOpen}>
     <Sheet.Trigger>
-      {#snippet child({ props })}<IconButton {...props} label="Chat info" icon={Info} variant="ghost" class="shrink-0 lg:hidden" />{/snippet}
+      {#snippet child({ props })}<IconButton {...props} label="Chat info" icon={PanelRightOpen} variant="ghost" class="shrink-0 lg:hidden" />{/snippet}
     </Sheet.Trigger>
     <Sheet.Content onswipe={() => (infoOpen = false)}>
       <div class="flex items-center justify-between px-4 pt-4 pb-2">

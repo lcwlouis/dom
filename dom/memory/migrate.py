@@ -441,6 +441,48 @@ def _labels(conn: sqlite3.Connection) -> dict[str, str]:
     return {k: v for k, v in out.items() if v}
 
 
+# The labels Dom itself gives a page it has no name for: exactly these forms. Anything else is a real name or the owner's.
+PLACEHOLDER_LABEL = re.compile(r"Person \d+|Group -?\d+|handle_\S+")
+
+
+def _table_name(conn: sqlite3.Connection, kind: str, key: str) -> str:
+    """A page's name from the people or chats table, matched by its numeric id: a person's preferred or display name, a
+    group's title. Never a handle, never a name that is only a number. Empty when the tables don't know one."""
+    try:
+        if kind == "person" and key.isdigit():
+            row = conn.execute(
+                "SELECT preferred_name, display_name FROM people_identities WHERE telegram_user_id = ?", (int(key),),
+            ).fetchone()
+        elif kind == "group" and key.lstrip("-").isdigit():
+            row = conn.execute("SELECT title FROM chats WHERE chat_id = ?", (key,)).fetchone()
+        else:
+            return ""
+    except sqlite3.Error:
+        return ""
+    names = (" ".join(str(value).split()) for value in (row or ()) if value)
+    return next((name for name in names if not name.lstrip("@-").isdigit()), "")
+
+
+def relabel_pages(conn: sqlite3.Connection) -> int:
+    """Person and group pages whose label is still exactly a placeholder Dom gave ("Person <id>", "Group <id>") take
+    the name the people or chats table has for that id. Nothing else is renamed, so a name the owner gave, or any real
+    name, is never touched; a page the tables don't name keeps its placeholder, which the dashboard shows as "Unnamed
+    person" or "Unnamed group" (`dashboard.page_label`). Runs every start, so a name the tables learn later applies on
+    the next one; it changes nothing Dom knows, so it is not a change unit. Returns how many changed."""
+    changed = 0
+    rows = conn.execute(
+        "SELECT id, kind, entity_key, label FROM memory_entities WHERE kind IN ('person', 'group') "
+        "AND merged_into_id IS NULL",
+    ).fetchall()
+    for entity_id, kind, key, label in rows:
+        if not PLACEHOLDER_LABEL.fullmatch(str(label or "")):
+            continue
+        if name := _table_name(conn, kind, str(key)):
+            conn.execute("UPDATE memory_entities SET label = ?, updated_at = ? WHERE id = ?", (name[:120], db.now(), entity_id))
+            changed += 1
+    return changed
+
+
 def _kv(conn: sqlite3.Connection, key: str) -> str | None:
     try:
         row = conn.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()

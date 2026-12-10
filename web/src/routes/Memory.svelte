@@ -79,7 +79,11 @@
 
   const SOUL = "SOUL.md";
   const CORE = "core"; // the Core memories view, opened like a file
-  const FIRST = "memory/MEMORY.md";
+  // The file a wide screen opens first: MEMORY.md, or the first one listed once layered memory no longer lists it.
+  const first = () => {
+    const listed = index?.sections.flatMap((section) => section.files.map((item) => item.path)) ?? [];
+    return listed.includes("memory/MEMORY.md") ? "memory/MEMORY.md" : (listed[0] ?? SOUL);
+  };
   const field =
     "w-full rounded-[0.65rem] border border-input bg-canvas/50 px-3 py-2.5 text-sm outline-none transition-colors placeholder:text-muted-foreground hover:border-muted-foreground/60 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
 
@@ -101,7 +105,7 @@
   function stopTalking() {
     talking = false;
     if (fromWorld) navigate("/app/memory/world");
-    else if (open === null && matchMedia("(min-width: 1024px)").matches) openFile(FIRST);
+    else if (open === null && matchMedia("(min-width: 1024px)").matches) openFile(first());
   }
   let file = $state<MemoryFile | null>(null);
   let fileError = $state("");
@@ -125,7 +129,7 @@
       const wanted = new URLSearchParams(location.search).get("file"); // a search result opens its file
       if (embedded) return; // the Inbox shows the review queue only: no file opens
       if (open === null && wanted) await openFile(wanted);
-      else if (open === null && !talking && matchMedia("(min-width: 1024px)").matches) await openFile(FIRST);
+      else if (open === null && !talking && matchMedia("(min-width: 1024px)").matches) await openFile(first());
     } catch (error) {
       failed = error instanceof Error ? error.message : "Unknown error";
     }

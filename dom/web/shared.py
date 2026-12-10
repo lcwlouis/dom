@@ -20,6 +20,7 @@ from pydantic import AfterValidator, BeforeValidator, StringConstraints
 
 from dom import memory_import, notes, projects, proposals, selfwork, skills, traits, turn_log
 from dom.agent import unfence
+from dom.memory import service as memory_service
 from dom.style import scrub_dashes
 from dom.home import LOCAL, WORLD, MAX_SOUL, MAX_SOUL_EDIT, content_version, limit_for
 from dom.proposals import settled_outcome, soul_edit_problem, world_edit_problem
@@ -194,6 +195,24 @@ def _proposal_body(row: dict) -> dict:
     return {**row, "body": json.loads(row["body_json"])}
 
 
+# Where a card came from, for the Waiting page's Source filter: what asked for it, in words, never its id.
+SOURCE_LABELS = {
+    "dm": "Your DM", "chat": "Dom, in a chat", "setup": "Setup", "dashboard": "The dashboard",
+    "desktop": "After a desktop task", "build": "A plugin build", "start_desktop_task": "Desktop tasks Dom started",
+    proposals.REFLECTION_SOURCE: "Nightly reflection", proposals.WORLD_SOURCE: "His world", "find_devices": "Finding devices",
+    HELD_SOURCE: "Held reminders", "memory-doctor": "Memory check",
+    UNDO_SENT_SOURCE: "Sent with an undo", CARD_AFTER_UNDO_SOURCE: "Couldn't send by itself", AUTO_SENT_SOURCE: "Your /relay",
+}
+
+
+def source_label(source: str) -> str:
+    if service := source.partition("import:")[2]:
+        return f"Imported from {IMPORT_SERVICES.get(service, service)}"
+    if source.startswith("pac:"):  # an activity-sharing card: "pac:<entry>" or "pac:<level>:<chat>"
+        return "Activity sharing"
+    return SOURCE_LABELS.get(source) or source.replace("_", " ").replace("-", " ").capitalize()
+
+
 def _proposal_label(kind: str, source: str) -> str:
     if kind == "soul_edit":
         return {
@@ -303,7 +322,7 @@ async def _proposals(app: App, kind: str = "", source: str = "", linked: int | N
     ]
     return {
         "cards": cards, "pending_chats": pending_chats, "sending": sending, "settled": settled, "count": count,
-        "kind": kind, "source": source, "sources": sorted({row["source"] for row in (*rows, *settled_rows)}),
+        "kind": kind, "source": source, "sources": sorted({row["source"] for row in (*rows, *settled_rows)}, key=source_label),
     }
 
 
@@ -743,6 +762,14 @@ async def _memory_sections(app: App) -> list[tuple[str, list[tuple[str, str]]]]:
         *((rel, _archive_label(rel)) for flag in (False, True) for rel in reversed(private.journal_archive_files(flag))),
         *((rel, former_label(rel)) for rel in private.former_files()),
     ]
+    if await memory_service.ready(app):
+        # Layered memory: the notes moved to the Memory pages and Dom no longer reads them, so only the files he still
+        # does are listed (and open: `_memory_file` opens only listed files). The journal archive stays readable.
+        return [
+            ("Shared memory", [(SOUL, SOUL), (WORLD, "WORLD.md"), (HABITS, "HABITS.md"), (LOCAL, "LOCAL.md"), ("memory/JOURNAL.md", "Journal")]),
+            ("Only in your DM", [("private/JOURNAL.md", "Private journal")]),
+            (ARCHIVE, [(rel, label) for rel, label in archive if not notes.is_former(rel)]),
+        ]
     return [
         ("Shared memory", [(SOUL, SOUL), (MEMORY, "MEMORY.md"), (WORLD, "WORLD.md"), (HABITS, "HABITS.md"), (LOCAL, "LOCAL.md"), ("memory/JOURNAL.md", "Journal")]),
         ("People", sorted(((rel, _person_label(rel, names)) for rel in people), key=lambda item: item[1].casefold())),

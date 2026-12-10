@@ -14,6 +14,7 @@ import json
 from typing import TYPE_CHECKING
 
 from dom import capabilities, side_threads, window
+from dom.memory import prompt as memory_prompt
 from dom.models import Scope
 from dom.prompt import prefix_blocks
 from dom.tools import enabled_tools
@@ -113,6 +114,15 @@ class _Prefixes:
         return self._built[key]
 
 
+def _note_name(key: str) -> str:
+    """A loaded note as the owner reads it: a file by its path, layered memory's blocks by what they are."""
+    if key == memory_prompt.CHAT_KEY:  # the shared part of Always in mind is the prefix's own row
+        return "Always in mind, this chat only"
+    if key.startswith(memory_prompt.PAGE_PREFIX):  # "page:<entity id>:<label>"
+        return f"Page: {key[len(memory_prompt.PAGE_PREFIX):].partition(':')[2] or 'unnamed'}"
+    return key
+
+
 async def _chat(app: App, row: dict, prefixes: _Prefixes, title: str) -> dict:
     chat_id = int(row["chat_id"])
     scope = app.store.scope_for(chat_id, "private" if chat_id > 0 else "group")
@@ -140,7 +150,7 @@ async def _chat(app: App, row: dict, prefixes: _Prefixes, title: str) -> dict:
         },
         "notes": {
             "captured_at": captured.isoformat() if captured is not None else None,
-            "files": [{"name": name, "chars": len(text)} for name, text in files.items()],
+            "files": [{"name": _note_name(name), "chars": len(text)} for name, text in files.items()],
         },
         "cache": cache,
         "active_context": active,

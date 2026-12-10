@@ -402,16 +402,19 @@ async def test_chats_list_has_state_presets_and_no_message_text(make_app, browse
 
 
 async def test_a_chats_recent_messages_are_full_only_in_the_owners_dm(make_app, browser):
+    """Your DM in full. Another chat: every message as one line, Dom's own too: a reply of his can quote a friend's
+    private words, so it is capped like theirs."""
     from dom.models import StoredMessage
 
     app = make_app()
     await app.store.set_chat_auth_status(GROUP, "approved", title="Book Club")
     await app.store.set_chat_auth_status(FRIEND, "pending_approval", title="Stranger")
     long = "Line one of a long story.\nLine two " + "goes on " * 40
+    said = "Sounds good. As River told me in private: " + "SECRET-QUOTE " * 20
     at = app.dispatch.now().isoformat()
     for chat_id, role, text, msg_id in (
         (OWNER, "user", long, 1), (OWNER, "assistant", "Noted.", 2), (OWNER, "event", "Ran /import", None),
-        (GROUP, "user", long, 3), (GROUP, "assistant", "Sounds good.", 4), (FRIEND, "user", "Hello?", 5),
+        (GROUP, "user", long, 3), (GROUP, "assistant", said, 4), (FRIEND, "user", "Hello?", 5),
     ):
         await app.store.record_new_message(StoredMessage(
             chat_id=str(chat_id), role=role, text=text, msg_id=msg_id, is_bot=role == "assistant", sender_name="River",
@@ -427,7 +430,9 @@ async def test_a_chats_recent_messages_are_full_only_in_the_owners_dm(make_app, 
         reply, first = theirs["messages"]
         # Another chat: one line per message, no longer than Home's preview, and never the full text over the API.
         assert first["who"] == "River" and "\n" not in first["text"] and len(first["text"]) <= 120 and first["text"].endswith("…")
-        assert "goes on " * 20 not in json.dumps(theirs) and reply == {"id": reply["id"], "who": "Dom", "mine": True, "text": "Sounds good.", "at": reply["at"]}
+        assert "goes on " * 20 not in json.dumps(theirs) and set(reply) == {"id", "who", "mine", "text", "at"}
+        assert reply["who"] == "Dom" and reply["mine"] is True and len(reply["text"]) <= 120 and reply["text"].endswith("…")
+        assert "SECRET-QUOTE " * 10 not in json.dumps(theirs)  # Dom's quote of private words stays capped
         assert (await client.get(f"/api/chats/{FRIEND}/messages")).status_code == 404  # not approved
         assert (await client.get("/api/chats/12345/messages")).status_code == 404
         assert (await client.get(f"/api/chats/{GROUP}/messages", headers={"Authorization": ""})).status_code == 403

@@ -368,7 +368,7 @@ def prefix_blocks(
     blocks = [
         ("Frame", FRAME_LAYERED if layered else FRAME),
         ("SOUL.md", f'<file path="SOUL.md">\n{soul_body.strip()}\n</file>'),
-        ("Always in mind" if layered else "MEMORY.md", memory),
+        ("Always in mind, every chat" if layered else "MEMORY.md", memory),
         ("HABITS.md", _file(home, "memory/HABITS.md")),
     ]
     if local := _read_note(home, LOCAL).strip():  # a home with no local pack carries no empty block
