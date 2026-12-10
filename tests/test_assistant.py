@@ -203,6 +203,61 @@ async def test_a_restart_does_not_send_the_plan_again(make_app):
     assert len(sent(app)) == 1
 
 
+async def test_a_restart_during_generation_writes_the_plan_again_within_the_window(make_app):
+    """EA4: a plan stopped while it was being written had sent nothing, so the next process writes it again."""
+    import asyncio
+
+    app = await ready(make_app, PLAN, PLAN)
+    await remind(app)
+    composing = asyncio.Event()
+
+    async def compose_until_stopped(*args, **kwargs):
+        composing.set()
+        await asyncio.Event().wait()
+
+    app.dispatch._compose_turn = compose_until_stopped
+    tick = asyncio.create_task(app.assistant.tick(app.dispatch.now()))
+    await asyncio.wait_for(composing.wait(), timeout=2)
+    tick.cancel()  # the process stops mid-generation
+    with pytest.raises(asyncio.CancelledError):
+        await tick
+    assert await claim(app) == "generating" and sent(app) == []
+
+    app.dispatch._compose_turn = type(app.dispatch)._compose_turn.__get__(app.dispatch)
+    app.assistant = assistant_module.Assistant(app)  # a new process: only the store remains
+    app.dispatch.now.advance(minutes=5)
+    await app.assistant.tick(app.dispatch.now())
+    assert len(sent(app)) == 1 and await claim(app) == "sent"
+    app.dispatch.now.advance(minutes=10)
+    await app.assistant.tick(app.dispatch.now())
+    assert len(sent(app)) == 1
+
+
+async def test_a_restart_during_delivery_never_sends_the_plan_again(make_app):
+    """EA4: once delivery began the plan may have reached the owner, so a restart leaves it settled."""
+    app = await ready(make_app, PLAN, PLAN)
+    await remind(app)
+    await app.store.kv_set("assistant:morning:2026-01-01", "delivering")  # a process stopped mid-send
+    app.dispatch.now.advance(minutes=5)
+    await app.assistant.tick(app.dispatch.now())
+    assert sent(app) == [] and app.script.requests == []
+
+
+async def test_a_plan_claims_delivery_before_the_first_bubble_goes_out(make_app):
+    app = await ready(make_app, PLAN)
+    await remind(app)
+    seen = []
+    send = app.bot.send_message
+
+    async def send_and_look(*args, **kwargs):
+        seen.append(await claim(app))
+        return await send(*args, **kwargs)
+
+    app.bot.send_message = send_and_look
+    await app.assistant.tick(app.dispatch.now())
+    assert seen == ["delivering"] and await claim(app) == "sent"
+
+
 async def test_a_failed_send_keeps_the_claim_and_does_not_retry(make_app):
     app = await ready(make_app, PLAN, PLAN)
     await remind(app)

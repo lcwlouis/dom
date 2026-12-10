@@ -144,7 +144,9 @@ async def compose_and_deliver(
                 # The database claim is durable before Telegram can receive the first bubble.
                 started = True
 
-            send_options = {"authorize_message": authorize, "link_previews": False} if is_job else {}
+            send_options: dict = {"link_previews": False} if is_job else {}
+            if is_job or begin_delivery is not None:
+                send_options["authorize_message"] = authorize
             try:
                 sent = await executor.perform(
                     app.bot, store, owner, None, actions, sleep=app.sleep, now=dispatch.now, before_send=commit,

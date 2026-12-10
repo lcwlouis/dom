@@ -1,1 +1,2 @@
 - **No second reply after a restart.** A reply Dom had already sent, including a private reply in a group, is no longer sent again when he restarts at the wrong moment.
+- **Morning plan survives a restart.** If Dom restarts while writing the morning plan or evening wrap-up, he writes it again within its usual three-hour window instead of skipping that day. A plan that may already have gone out is still never sent twice.
