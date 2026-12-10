@@ -287,6 +287,31 @@ async def test_too_much_says_less_at_once_and_masks(pac):
     assert note_id
 
 
+async def test_a_side_thread_on_a_withdrawn_reply_loses_its_copied_title(pac):
+    """EB5: a side thread named after Dom's reply under a status keeps no copy of it once the owner pauses."""
+    from dom import side_threads
+
+    app = pac()
+    turn = await screened_turn(app)
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(GROUP), msg_id=40, role="assistant", is_bot=True, visibility_scope=f"chat:{GROUP}",
+        text="he's at the clinic till six", created_at=app.dispatch.now().isoformat(), pac_heard=turn.view.heard,
+    ))
+    thread = await side_threads.start(app.store, GROUP, await app.store.get_message(GROUP, 40), "telegram")
+    assert "clinic" in thread.title
+    await side_threads.set_summary(app.store, GROUP, thread.thread_id, "Sam asked about later", app.dispatch.now())
+    assert await app.active_context.notes.callback("pause", None) == "Paused: no chat hears anything until you resume"
+    found = await side_threads.find(app.store, GROUP, thread.thread_id)
+    note = await side_threads.thread_note(app.store, found)
+    main = await side_threads.main_note(app.store, GROUP, app.dispatch.now())
+    listed = await side_threads.listed(app.store, GROUP)
+    row = await side_threads.row(app.store, GROUP, thread.thread_id)
+    assert "Sam asked about later" in main  # the thread is still there, under a neutral name
+    for text in (found.title, note.text, main, *(r["title"] for r in listed), row["title"]):
+        assert "clinic" not in text
+    assert found.title == side_threads.NEUTRAL_TITLE
+
+
 async def test_pause_clears_every_chat_and_resume_shows_on_the_note(pac):
     app = pac()
     await turn_on(app, GROUP, FRIEND_DM)
