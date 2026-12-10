@@ -38,7 +38,7 @@ from pydantic import BaseModel
 from dom import turn_log
 from dom.secret_patterns import (
     API_KEY, BASIC_AUTH, BEARER_TOKEN, CREDENTIAL_FIELD, CREDENTIAL_FIELDS, KEY_NAME, REDACTED, SECRET_NAME,
-    TELEGRAM_BOT_TOKEN, mask_shapes, secret_value,
+    TELEGRAM_BOT_TOKEN, guarded_name, mask_shapes, secret_value,
 )
 
 log = logging.getLogger("dom.tracer")
@@ -274,10 +274,13 @@ class _Cleaner:
                 if key.lower() in CREDENTIAL_FIELDS and item not in (None, ""):
                     self.redactions += 1
                     cleaned[key] = REDACTED
-                elif (isinstance(item, str) and key.lower() != "key" and KEY_NAME.fullmatch(key)
-                      and secret_value(key, item, quoted=True)):
+                elif key.lower() != "key" and KEY_NAME.fullmatch(key) and (
+                    (guarded_name(key) and item not in (None, "") and not isinstance(item, bool))
+                    or (isinstance(item, str) and secret_value(key, item, quoted=True))
+                ):
                     # A credential under its name in JSON (`{"api_key": …}` in tool arguments, an OAuth
-                    # `access_token`), as the guard masks it in text. A bare "key" is left, as it is there.
+                    # `access_token`), as the guard masks it in text; under a password or secret name, whatever it
+                    # holds (`{"password": "hunter2"}`, `{"secret": {…}}`). A bare "key" is left, as it is there.
                     self.redactions += 1
                     cleaned[key] = REDACTED
                 else:

@@ -137,6 +137,24 @@ def test_credentials_under_their_names_in_json_are_masked_in_the_trace():
     assert body["redactions"] == 4
 
 
+def test_any_value_under_a_password_or_secret_name_in_json_is_masked_in_the_trace():
+    """A password may be short, may start with `$` and may be a nested object; under a pass or secret name in JSON
+    the whole value goes. A non-secret name beside them is left."""
+    nested = "Vx" + "9kQ2mL7pR4zN"  # all made up
+    trace = turn_log.TurnTrace(chat_id=OWNER, scope="owner_dm")
+    trace.add_event("tool", {
+        "name": "http_request",
+        "arguments": json.dumps({"password": "hunter" + "2", "passphrase": "Kp9x2Lm7" + "Qz4vR8nB",
+                                 "db_password": "$uper" + "S3cret2024!", "secret": {"value": nested},
+                                 "remember": True, "user": "fran"}),
+    })
+    body = tracer.encode(trace, [])
+    text = json.dumps(body)
+    for leaked in ("hunter" + "2", "Kp9x2Lm7", "S3cret2024", nested):
+        assert leaked not in text
+    assert "fran" in text and "true" in text and body["redactions"] == 4
+
+
 def test_a_cut_string_never_leaves_half_a_secret():
     trace = turn_log.TurnTrace()
     trace.add_event("note", {"text": "x" * 90 + PLAIN_SECRET + "y" * 200})
