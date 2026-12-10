@@ -1,1 +1,0 @@
-- **Copy to my page lets you reword first.** On Dom's life, Copy to my page now opens the journal line in an edit box ("reword it so it is about you"), and only **Save to my page** files it, in your words. Before, Dom's first-person diary line was filed word for word as a fact about you.

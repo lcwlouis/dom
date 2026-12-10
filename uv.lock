@@ -350,7 +350,7 @@ wheels = [
 
 [[package]]
 name = "dom"
-version = "0.9.21"
+version = "0.10.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiogram" },

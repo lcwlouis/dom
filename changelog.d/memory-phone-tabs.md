@@ -1,1 +1,0 @@
-- **Library's tabs fit on a phone.** On a phone, Briefs, Files and Media now sit behind a **More** menu at the end of Library's tab strip, so the memory tabs (Memory, Inbox, Dom's life) are always on screen instead of scrolling sideways out of view. While you are on one of them, More shows its name. A desktop still shows every tab.

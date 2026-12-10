@@ -1,1 +1,0 @@
-- **Between chats wording fixed.** The quiet hours setting no longer claims Dom "starts nothing on his own": it holds back follow-ups and news cards, and openers have their own timing. The guide now says that while Dom is asleep in a chat (or offline in a friend's DM) he checks only messages that name you for asks, so one that doesn't name you is not noticed then.

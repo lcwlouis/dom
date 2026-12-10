@@ -1,1 +1,0 @@
-- **Dom's journal reads like a diary.** On Dom's life page each journal entry was split into raw lines (`mood: tired`, `topics: …`, `nudges: {"empathy": 0.05}`), each with its own Copy button, and Copy opened with `entry: ` in front of the words. Each entry now shows its date, his mood and what he wrote, with one Copy to my page button that starts from his words only.

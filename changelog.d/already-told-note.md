@@ -1,1 +1,0 @@
-- **Dom remembers he already told you.** When someone in a group or a friend's DM asks for you again after Dom has passed their ask on and you haven't replied, Dom's turn now ends with who asked, when he told you, and what to say. He no longer answers as if he knew nothing or tells them to ask you themselves.

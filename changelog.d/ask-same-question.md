@@ -1,1 +1,0 @@
-- **A new question pings you again.** When someone who already asked for you in a chat asks something different within the day, Dom now tells you again. Jev decides whether it is the same question or a new one; the same question still folds into the open ask, and if Jev is unsure or down it folds too.

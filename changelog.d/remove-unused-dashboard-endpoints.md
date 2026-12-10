@@ -1,1 +1,0 @@
-- **Unused dashboard endpoints removed.** Six endpoints the dashboard never called are gone: reading one goal, adding a goal note, linking and unlinking a reminder, deleting a goal, and the range export of traces. Goals still read, add, edit and change status on the dashboard, and Dom's `goals` tool still handles notes and links in chat. The per-turn trace export is unchanged.

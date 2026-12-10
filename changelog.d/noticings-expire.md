@@ -1,1 +1,0 @@
-- **Old noticings leave the pending list.** Only plugin pitches used to expire; any other noticing nobody answered stayed in the dashboard's pending list for good ("Haircut on 12 Dec" weeks later). Now every noticing left a week without an answer is settled as Expired, like a pitch, and an expired one never counts as a "Not now" when Dom decides what to suggest.
