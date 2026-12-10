@@ -154,6 +154,40 @@ def test_sources_back_dates_times_and_their_parts():
     assert sources.back("in 2026") and not sources.back("30 Dec") and not sources.back("only 4 of 7")
 
 
+def test_each_clause_is_backed_by_one_source_with_what_its_numbers_count():
+    """Review of #387: "I tried 4 ideas" and "I have 7 books" must not together back "4 of your 7 ideas worked"."""
+    sources = noticings.Sources(["I tried 4 ideas this week", "I have 7 books on the shelf", "sold 1,000 bars",
+                                 "stall B-28 on 3 Jan"])
+    assert not sources.back("4 of your 7 ideas worked")
+    assert sources.back("you tried 4 ideas") and sources.back("those 7 books")
+    assert not sources.back("you have 4 books")  # the number is there, but not counting books
+    assert sources.back("you tried 4 ideas, and you have 7 books")  # one source per clause
+    assert sources.back("1000 bars sold") and sources.back("stall B-28, 3 Jan")
+    assert not sources.back('you called it "urgent"')  # a short quote counts too
+    assert noticings.Sources(['it is "urgent", he said']).back('you called it "urgent"')
+
+
+async def test_sources_are_what_the_reflection_prompt_showed(make_app):
+    """Review of #387: what the prompt cut from a message can't back a card."""
+    app = make_app()
+    await add_msg(app, OWNER, "x" * noticings.SHOWN_OWNER_CHARS + " I have 42 jars", msg_id=101)
+    await add_msg(app, OWNER, "I have 12 lids", msg_id=102)
+    reply = {"goal_updates": [], "noticings": [
+        {"kind": "idea", "title": title, "body": "want a shelf plan?", "action_kind": "chat", "action_payload": {},
+         "source_kind": "owner_dm", "source_chat_id": str(OWNER), "source_msg_id": 102}
+        for title in ("you have 42 jars", "you have 12 lids")
+    ]}
+
+    async def respond(request):
+        assert "42 jars" not in request.content.decode()
+        return completion(json.dumps(reply), {"cost": 0.001})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        app.client = chat(http, app)
+        created = await app.noticings.reflect()
+    assert [n["title"] for n in created] == ["you have 12 lids"]
+
+
 async def test_reflection_respects_spend_cap(make_app):
     app = make_app()
     await add_msg(app, OWNER, "Remind me to check flight prices", msg_id=101)

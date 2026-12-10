@@ -142,24 +142,51 @@ _NUMBER_WORDS = {
         "nineteen twenty".split(), start=3,
     )
 }  # "one" and "two" are left out: "one more thing", "a thing or two"
-_WORD_RE = re.compile(r"[^\W\d_]+")
+_TOKEN_RE = re.compile(r"[\w'’-]+")
+_THOUSANDS_RE = re.compile(r"(?<=\d),(?=\d{3}\b)")  # "1,000" is "1000"
+_CLAUSE_RE = re.compile(r"[;!?—–]|[,.](?=\s|$)|\s(?:and|but|while|so|or)\s", re.IGNORECASE)
+_SPOKEN_QUOTE_RE = re.compile(r'["“]([^"“”\n]{3,})["”]')
+# Words beside a number that say nothing about what it counts ("only 4 of your …").
+_NUMBER_FILLER = frozenset(
+    "a an the of my your his her our their its at on in by to for from with only just about around nearly almost "
+    "over under than per is are was were be been and or out up all more less some half past quarter o'clock".split()
+)
+# What the reflection prompt shows of each source (`_build_context`), so a card is checked against what it saw.
+SHOWN_SOUL_CHARS, SHOWN_OWNER_MSGS, SHOWN_OWNER_CHARS = 2000, 30, 500
+SHOWN_GROUP_MSGS, SHOWN_GROUP_CHARS, SHOWN_GROUP_NOTES, SHOWN_GROUP_NOTE_CHARS = 20, 300, 15, 200
 
 
 def _specifics(text: str) -> set[str]:
     """The numbers, dates and times `text` states (`fact_match` tokens: "#4", "@d12-29", "@t09:00"), counting a number
     word from three to twenty as its number."""
+    text = _THOUSANDS_RE.sub("", text)
     found = {token for token, _ in fact_match.tokens(text).fixed}
-    found.update(f"#{_NUMBER_WORDS[word]}" for word in _WORD_RE.findall(text.casefold()) if word in _NUMBER_WORDS)
+    found.update(f"#{_NUMBER_WORDS[word]}" for word in _TOKEN_RE.findall(text.casefold()) if word in _NUMBER_WORDS)
     return found
 
 
-class Sources:
-    """What one night's reflection read, for checking that a card states nothing specific it didn't (R2-11: an Idea
-    card said "only 4 of your first 7 came out usable", found in no message or fact)."""
+def _word(token: str) -> str:
+    token = token.casefold().strip("'’-")
+    return token[:-1] if len(token) > 3 and token.endswith("s") and not token.endswith("ss") else token
 
-    def __init__(self, texts: Iterable[str]):
-        text = "\n".join(texts)
-        self.normalized = _normalize(text)
+
+def _counted(text: str) -> list[set[str]]:
+    """For each number `text` states as a bare count ("4", "seven"), the words beside it that say what it counts."""
+    tokens = [_word(token) for token in _TOKEN_RE.findall(_THOUSANDS_RE.sub("", text))]
+    out = []
+    for at, token in enumerate(tokens):
+        if token.isdigit() or token in _NUMBER_WORDS:
+            out.append({
+                word for word in (tokens[at - 1] if at else "", tokens[at + 1] if at + 1 < len(tokens) else "")
+                if len(word) >= 3 and word not in _NUMBER_FILLER and not word.isdigit()
+            })
+    return out
+
+
+class _Item:
+    def __init__(self, text: str):
+        self.normalized = _normalize(_THOUSANDS_RE.sub("", text))
+        self.words = {_word(token) for token in _TOKEN_RE.findall(_THOUSANDS_RE.sub("", text))}
         self.specifics = _specifics(text)
         for token in list(self.specifics):  # "29 Dec" also backs "the 29th", "09:00" backs "9"
             if token.startswith("@d"):
@@ -170,10 +197,31 @@ class Sources:
             elif token.startswith("@y"):
                 self.specifics.add(f"#{token[2:]}")
 
+
+class Sources:
+    """What one night's reflection was shown, one item per message, note line, goal or task, for checking that a card
+    states nothing specific it wasn't (R2-11: an Idea card said "only 4 of your first 7 came out usable", found in no
+    message or fact). Each clause's numbers, dates and times must all come from one item, with the word beside each
+    count ("4 ideas"), so two unrelated sources ("I tried 4 ideas", "I have 7 books") can't back "4 of your 7 ideas"."""
+
+    def __init__(self, texts: Iterable[str]):
+        self.items = [_Item(text) for text in texts if text and text.strip()]
+
+    def _clause(self, clause: str) -> bool:
+        wanted, counts = _specifics(clause), _counted(clause)
+        if not wanted:
+            return True
+        return any(
+            wanted <= item.specifics and all(not beside or beside & item.words for beside in counts)
+            for item in self.items
+        )
+
     def back(self, text: str) -> bool:
-        """Whether every number, date, time and quote in `text` is in the sources."""
-        quoted = (_normalize(match.group(1)) for match in _QUOTED_RE.finditer(text))
-        return _specifics(text) <= self.specifics and all(span in self.normalized for span in quoted)
+        """Whether every number, date, time and quote in `text` is in the sources, each clause's from one item."""
+        quoted = [_normalize(match.group(1)) for match in _SPOKEN_QUOTE_RE.finditer(text)]
+        if not all(any(span in item.normalized for item in self.items) for span in quoted if span):
+            return False
+        return all(self._clause(clause) for clause in _CLAUSE_RE.split(text) if clause and clause.strip())
 
 
 def _group_handles(group_texts: Iterable[str], owner_texts: Iterable[str]) -> set[str]:
@@ -644,8 +692,11 @@ class Noticings:
             return []
 
         _, soul = app.home.scoped(allow_private=False).soul()
-        sources = Sources([
-            soul, notes_text, *(str(m.get("text") or "") for m in (*owner_msgs, *group_msgs)), *group_note_lines,
+        sources = Sources([  # what `_build_context` shows, item by item
+            *soul[:SHOWN_SOUL_CHARS].splitlines(), *notes_text.splitlines(),
+            *(str(m.get("text") or "")[:SHOWN_OWNER_CHARS] for m in owner_msgs[:SHOWN_OWNER_MSGS]),
+            *(str(m.get("text") or "")[:SHOWN_GROUP_CHARS] for m in group_msgs[:SHOWN_GROUP_MSGS]),
+            *(line[:SHOWN_GROUP_NOTE_CHARS] for line in group_note_lines[:SHOWN_GROUP_NOTES]),
             *(f"{g['text']} {g.get('progress_note') or ''} {day_label(g['target_date']) if g.get('target_date') else ''}"
               for g in active_goals),
             *(f"{t['goal']} {shown_status(t)}" for t in recent_self),
@@ -763,18 +814,19 @@ class Noticings:
     ) -> str:
         owner_xml = "\n".join(
             f'<msg chat_id="{escape(str(m["chat_id"]))}" msg_id="{m["msg_id"] or 0}" role="{escape(str(m["role"]))}">'
-            f'{escape(str(m.get("text") or "")[:500])}</msg>'
-            for m in owner_msgs[:30]
+            f'{escape(str(m.get("text") or "")[:SHOWN_OWNER_CHARS])}</msg>'
+            for m in owner_msgs[:SHOWN_OWNER_MSGS]
         )
         group_xml = "\n".join(
             f'<group_msg chat_id="{escape(str(m["chat_id"]))}" msg_id="{m["msg_id"] or 0}" '
             f'title="{escape(str(m.get("title") or "")[:80])}">'
-            f'{escape(str(m.get("text") or "")[:300])}</group_msg>'
-            for m in group_msgs[:20]
+            f'{escape(str(m.get("text") or "")[:SHOWN_GROUP_CHARS])}</group_msg>'
+            for m in group_msgs[:SHOWN_GROUP_MSGS]
         )
         if group_note_lines:
             group_xml += ("\n" if group_xml else "") + "\n".join(
-                f"<group_note>{escape(line[:200])}</group_note>" for line in group_note_lines[:15]
+                f"<group_note>{escape(line[:SHOWN_GROUP_NOTE_CHARS])}</group_note>"
+                for line in group_note_lines[:SHOWN_GROUP_NOTES]
             )
         goals_xml = "\n".join(
             f'<goal id="{g["public_id"]}" category="{escape(g.get("category") or "")}" '
@@ -791,7 +843,7 @@ class Noticings:
             f"- [{d['kind']}] {escape(d['title'])}" for d in dismissed
         )
         return (
-            f"<soul>\n{escape(soul[:2000])}\n</soul>\n"
+            f"<soul>\n{escape(soul[:SHOWN_SOUL_CHARS])}\n</soul>\n"
             f"<notes>\n{escape(notes_text)}\n</notes>\n"
             f"<active_goals>\n{goals_xml}\n</active_goals>\n"
             f"<owner_dm_messages>\n{owner_xml}\n</owner_dm_messages>\n"
