@@ -1,0 +1,1 @@
+- **Guests of calendar events are now emailed.** Once you approve an event with guests, Google sends them the invite. Moving or deleting such an event, once you approve it, emails them the new time or the cancellation. Events without guests still send nothing. Booking is unchanged.

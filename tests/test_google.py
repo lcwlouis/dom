@@ -709,7 +709,7 @@ async def test_adding_an_event_waits_for_the_card_and_allow_once_does_not_stick(
     assert len(created) == 1
     sent = json.loads(fake.bodies[fake.requests.index(created[0])])
     assert sent["summary"] == "Dentist" and sent["attendees"] == [{"email": "pat@example.org"}]
-    assert created[0].url.params["sendUpdates"] == "none"
+    assert created[0].url.params["sendUpdates"] == "all"  # approved with a guest: Google emails the invite
     assert "calendar_add" not in {k for k, v in (await app.store.desktop_action_policies()).items() if v == "allow"}
     window = str(await app.store.get_recent_chat_window(str(OWNER), 10))
     assert "Add a calendar event approved" in window and "Added 'Dentist'" in window
@@ -763,6 +763,7 @@ async def test_s1_an_event_with_guests_asks_even_when_the_kind_is_on_allow(setup
     await app.desktop_permissions.set_policy("calendar_add", "allow")
     alone = await _calendar({"action": "add", "title": "Solo", "start": "2099-03-02T15:00"}, owner_ctx(app))
     assert "Asked the owner" not in alone and len(fake.sent("POST", "/events")) == 1
+    assert fake.sent("POST", "/events")[0].url.params["sendUpdates"] == "none"  # no guests, nobody to email
     assert not await app.desktop_permissions.pending_requests()
     guests = await _calendar({
         "action": "add", "title": "With Pat", "start": "2099-03-03T15:00", "attendees": ["pat@example.org"],
@@ -773,6 +774,7 @@ async def test_s1_an_event_with_guests_asks_even_when_the_kind_is_on_allow(setup
     assert "pat@example.org" in app.bot.of("send", OWNER)[-1][2]
     await tap(app, "once")
     assert len(fake.sent("POST", "/events")) == 2
+    assert fake.sent("POST", "/events")[1].url.params["sendUpdates"] == "all"
 
 
 @pytest.mark.parametrize("action", ["move", "delete"])
@@ -787,10 +789,12 @@ async def test_s1_moving_or_deleting_an_event_with_guests_asks_even_under_allow(
     extra = {"start": "2099-03-06T14:00"} if action == "move" else {}
     alone = await _calendar({"action": action, "event_id": "solo", **extra}, owner_ctx(app))
     assert "Asked the owner" not in alone and len(fake.sent(verb, "/solo")) == 1
+    assert fake.sent(verb, "/solo")[0].url.params["sendUpdates"] == "none"  # no guests, nobody to email
     guests = await _calendar({"action": action, "event_id": "duo", **extra}, owner_ctx(app))
     assert "Asked the owner" in guests and not fake.sent(verb, "/duo")
     await tap(app, "once")
     assert len(fake.sent(verb, "/duo")) == 1
+    assert fake.sent(verb, "/duo")[0].url.params["sendUpdates"] == "all"  # approved with a guest: Google emails the change
 
 
 async def test_s1_allow_always_on_a_private_event_does_not_cover_a_later_guest_event(setup):

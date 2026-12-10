@@ -562,6 +562,12 @@ async def _create_calendar(g: GoogleIntegration, args: dict, zone: ZoneInfo) -> 
     return await _govern(g, "calendar_create", "calendar_write", Card(lines), perform)
 
 
+def _notify(guests: Sequence[str]) -> str:
+    """Google's `sendUpdates` for an approved change to an event: its guests are emailed (the invite, the new time, the
+    cancellation), and an event with none sends nothing."""
+    return "all" if guests else "none"
+
+
 async def insert_event(
     g: GoogleIntegration, calendar: dict[str, str], event_id: str, body: dict[str, Any], ticket: Ticket, *, updates: str = "none",
 ) -> str | None:
@@ -614,7 +620,7 @@ async def _add_event(g: GoogleIntegration, args: dict, zone: ZoneInfo, calendar:
                 body["location"] = location
             if attendees:
                 body["attendees"] = [{"email": email} for email in attendees]
-            if (problem := await insert_event(g, calendar, event_id, body, ticket)) is not None:
+            if (problem := await insert_event(g, calendar, event_id, body, ticket, updates=_notify(attendees))) is not None:
                 return problem
             note = await _set_nudge(g, calendar, event_id, title, start, nudge, zone) if nudge else ""
             return f"Added '{title}' ({shown}) to '{calendar['name']}' [id {event_id}].{note}"
@@ -659,7 +665,7 @@ async def _move_event(
         async def work() -> str:
             try:
                 await g.call(
-                    "PATCH", f"{_events_url(calendar['id'])}/{event_id}", params={"sendUpdates": "none"},
+                    "PATCH", f"{_events_url(calendar['id'])}/{event_id}", params={"sendUpdates": _notify(item["attendees"])},
                     body={"start": _google_time(start), "end": _google_time(end)}, ticket=ticket,
                 )
             except GoogleError as exc:
@@ -691,7 +697,7 @@ async def _delete_event(
         async def work() -> str:
             try:
                 await g.call(
-                    "DELETE", f"{_events_url(calendar['id'])}/{event_id}", params={"sendUpdates": "none"},
+                    "DELETE", f"{_events_url(calendar['id'])}/{event_id}", params={"sendUpdates": _notify(item["attendees"])},
                     ticket=ticket, allow=(410,),  # already gone is what was asked
                 )
             except GoogleError as exc:
