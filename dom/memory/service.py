@@ -13,7 +13,7 @@ from functools import partial
 import sqlite3
 from typing import TYPE_CHECKING, Any
 
-from dom.memory import db, migrate
+from dom.memory import db, known, migrate
 from dom.owner_time import owner_today
 
 if TYPE_CHECKING:
@@ -35,8 +35,9 @@ async def ready(app: App) -> bool:
 
 async def start(app: App) -> None:
     """With `[memory] layered = true`, move the notes over once (backup first), and on every later start move the
-    lines written to the notes since (`migrate.catch_up`). A failure leaves the notes as they were and Dom running on
-    them: the error is logged, never raised."""
+    lines written to the notes since (`migrate.catch_up`). Note edits waiting from before the move are closed then
+    (`Proposals.close_stale`): the memory doctor files its fixes on the facts instead. A failure leaves the notes as
+    they were and Dom running on them: the error is logged, never raised."""
     if not layered(app):
         return
     owner_id = int(app.config.owner_id)  # type: ignore[arg-type]
@@ -68,6 +69,8 @@ async def start(app: App) -> None:
         except Exception:
             log.exception("could not close the Inbox cards made from note header lines; they stay")
     if await ready(app):
+        # The guards compare outgoing text with the private facts now, not the frozen private notes (`dom.memory.known`).
+        app.home.layered.facts = known.Facts(app.store, owner_id)
         if getattr(app, "knowledge", None) is not None:
             app.knowledge.layered_owner = owner_id  # search indexes the facts, not the old note files
         from dom import reflection
@@ -75,6 +78,10 @@ async def start(app: App) -> None:
 
         # Overnight, in the reflection window: dated plans age out and Always in mind is kept near its budget.
         app.dispatch.jobs.register("layered-memory", reflection.due, partial(demotion.run, app))
+        try:  # a note edit still waiting from before the move would change a copy Dom no longer reads: closed as moved
+            await app.proposals.close_stale()
+        except Exception:
+            log.exception("could not close the note edits the move to layered memory overtook")
     if result:
         log.info(
             "moved the notes to layered memory: %s facts, %s not filed, %s lost; backup in %s and %s",

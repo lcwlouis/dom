@@ -539,7 +539,11 @@ field is marked as data, not instructions:
 - the lines of `private/USER.md` and `private/NOTES.md`, whole, without source and pin marks: up to 3,000 characters of
   each, which is more than their own limits (1,375 and 2,200). A file grown past that by hand keeps its newest lines,
   the ones at the bottom, and the log says so once. All of both files goes, whoever is in the chat. The private journal
-  and its archive are not sent;
+  and its archive are not sent. With [layered memory](memory.md#layered-memory) on and the notes moved, the frozen
+  files are not sent either: the facts Dom uses that this chat may not read go instead (a fact said in this group, or
+  shown everywhere, is not private here), up to 6,000 characters, keeping every Always in mind fact and dropping the
+  oldest Recalled when needed facts first. A plugin call (no chat) sends every fact not shown everywhere. The local
+  checks for verbatim private notes in public files, plugin inputs and URLs read the same facts;
 - who is in the chat: its title (up to 128 characters) and the names and handles its people have written under, and
   Dom's (up to 800). Members can write both, so neither counts as making anything public. The chat's own note,
   `memory/chats/<id>.md`, is not sent: members' claims can end up in it;

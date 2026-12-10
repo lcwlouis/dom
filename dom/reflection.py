@@ -15,11 +15,12 @@ from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
 from dom import interests, projects, selfwork, world_change
+from dom.memory import known
 from dom.agent import unfence
 from dom.desktop.receipts import LINK
 from dom.home import Home, PrivateAccessError
 from dom.jobs import Unfinished
-from dom.notes import limit_to_chat, strip_tags
+from dom.notes import strip_tags
 from dom.notice import sentences
 from dom.presence import Habits, read_habits
 from dom.traits import AUTO, NAMES, decode, global_preset_name, numeric, pick_for_mood
@@ -414,8 +415,8 @@ async def _public(app: App, home: Home, owner: int, day: date, start: datetime, 
         messages = await app.store.reflection_messages(start, now, private=False)
         earlier = _this_week(entries, day)
         reading, readings = await _last_reading(app, start)
-        context = _context(  # MEMORY.md's shared lines only: a line tagged to one chat never reaches the public entry
-            soul, limit_to_chat(_read(home, "memory/MEMORY.md"), None), _week_topics(earlier), messages,
+        context = _context(  # shared memory only: a line or fact kept to one chat never reaches the public entry
+            soul, await known.shared_memory(app), _week_topics(earlier), messages,
             await _day(app, home, start, now, reading),
         )
         context += "\n" + world_change.context(home)  # the background routine; the weekly edit offer reads it too
@@ -463,7 +464,9 @@ async def _private(app: App, home: Home, owner: int, day: date, start: datetime,
     if messages:
         entries = _entries(home, private=True)
         if not entries or not entries[-1].startswith(f"## {day.isoformat()}\n"):
-            notes = "\n\n".join(_read(home, f"private/{name}.md") for name in ("USER", "NOTES"))
+            mine = await known.read(app, known.on_owner_page)  # layered memory: the facts about the owner
+            notes = ("\n\n".join(_read(home, f"private/{name}.md") for name in ("USER", "NOTES")) if mine is None
+                     else known.as_notes(mine))
             earlier = _this_week(entries, day)
             context = _context(soul, notes, _week_topics(earlier), messages)
             body, _, _, _, feelings = await _ask(

@@ -39,6 +39,8 @@ from dom.desktop.receipts import shown_status
 from dom.owner_time import day_label
 from dom.home import Home, PrivateAccessError
 from dom.jobs import Unfinished
+from dom.memory import known
+from dom.memory import visibility as vis
 from dom.models import StoredMessage, VISIBILITY_OWNER_PRIVATE
 from dom.presence import read_habits
 from dom.telegram import executor
@@ -356,6 +358,20 @@ def _read_r13_notes(home: Home, owner_id: int, approved_group_ids: set[str]) -> 
     return "\n\n".join(sections)[:6000], group_lines
 
 
+def r13_facts(facts: Iterable[tuple[str, str]], owner_id: int, approved_group_ids: set[str]) -> tuple[str, list[str]]:
+    """`_read_r13_notes` with layered memory, from (audience, words) of each fact (`dom.memory.known.by_audience`):
+    a fact for the owner's DM or for every chat is memory as usual; one said in an approved group goes with that
+    group's lines (never quoted verbatim); one said in a friend's DM or another chat is left out."""
+    kept: list[str] = []
+    group_lines: list[str] = []
+    for audience, text in facts:
+        if audience in (vis.OWNER_DM, vis.ANY, vis.chat(owner_id)):
+            kept.append(text)
+        elif audience.removeprefix(vis.CHAT) in approved_group_ids:
+            group_lines.append(text)
+    return ("[memory]\n" + "\n".join(kept))[:6000] if kept else "", group_lines
+
+
 def card_markup(public_id: str, kind: str = "") -> InlineKeyboardMarkup:
     if kind == plugin_pitches.KIND:  # a plugin pitch: Build it starts the build; Not that declines it for good
         return InlineKeyboardMarkup(inline_keyboard=[[
@@ -567,9 +583,12 @@ class Noticings:
             if row.get("text"):
                 group_texts.append(str(row["text"]))
 
-        notes_text, group_note_lines = await asyncio.to_thread(
-            _read_r13_notes, app.home, owner, set(approved_groups),
-        )
+        if (facts := await known.read(app, known.by_audience)) is not None:  # layered memory: the facts, not the notes
+            notes_text, group_note_lines = r13_facts(facts, owner, set(approved_groups))
+        else:
+            notes_text, group_note_lines = await asyncio.to_thread(
+                _read_r13_notes, app.home, owner, set(approved_groups),
+            )
         group_texts.extend(group_note_lines)
 
         if not (owner_msgs or group_msgs or active_goals or recent_self or notes_text):

@@ -27,6 +27,7 @@ from dom.agent import unfence
 from dom.capabilities import NO_CAPABILITY_NOTES, states_own_capability
 from dom.home import LIMITS, content_version, has_room, limit_for
 from dom.jev import JevUnavailable
+from dom.memory import known
 from dom.notice import send_notice, shorten
 from dom.proposals import MEMORY_FILES
 from dom.reminders import REPEATS
@@ -1641,6 +1642,8 @@ class MemoryImport:
                     seen.add(body["text"])
         for item in await self.staged():
             seen.add(item["text"])
+        if (facts := await known.read(app, known.known_texts)) is not None:
+            return seen | set(facts)  # layered memory: the facts, which the frozen notes no longer keep up with
         home = app.home.scoped(allow_private=True)
         for rel in MEMORY_FILES.values():
             for line in home.read(rel).splitlines():

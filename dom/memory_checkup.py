@@ -19,6 +19,7 @@ from collections.abc import Sequence
 
 from dom import fact_match, notes
 from dom.global_search import PREVIEW, one_line
+from dom.memory import visibility as vis
 from dom.memory_doctor import MemoryDoctor, NoteLine
 from dom.models import StoredMessage, media_label
 from dom.tools import Tool, TurnCtx
@@ -75,7 +76,20 @@ def repeated_phrases(texts: Sequence[str]) -> list[tuple[str, int]]:
 def read_in(line: NoteLine, chat_id: int, owner_id: int, people: set[int]) -> bool:
     """Whether this chat's prompt reads this note line. In the owner's DM: his private notes, MEMORY.md and the DM's own
     notes (the rest he reaches by search). Elsewhere never a private note or a line tagged to another chat: MEMORY.md,
-    the chat's note, the notes of the people writing there, and place, project and goal lines tagged for it."""
+    the chat's note, the notes of the people writing there, and place, project and goal lines tagged for it. With
+    layered memory, a fact this chat may see that its prompt loads: Always in mind, or on the chat's page or the page of
+    someone writing there (`dom.memory.prompt`)."""
+    if (fact := line.fact) is not None:
+        page_user = owner_id if fact["entity_kind"] == "owner" else (
+            int(fact["entity_chat"]) if fact["entity_kind"] == "person" and fact["entity_chat"] else None)
+        own_page = str(chat_id) == fact["entity_chat"] if fact["entity_kind"] == "group" else page_user == chat_id
+        on_hand = fact["layer"] == "hot" or own_page or page_user in people
+        if chat_id == owner_id:
+            return on_hand
+        scope = "group" if vis.is_group_chat(str(chat_id)) else "friend_dm"
+        present = frozenset({fact["page"]}) if page_user in people else frozenset()
+        return on_hand and vis.visible(fact["audience"], vis.Where(str(chat_id), scope, present), fact["entity_kind"],
+                                       fact["page"])
     if chat_id == owner_id:
         return line.file in ("private/USER.md", "private/NOTES.md", "memory/MEMORY.md",
                              f"memory/chats/{owner_id}.md", f"memory/people/{owner_id}.md")
@@ -152,6 +166,8 @@ async def _checkup(args: dict, ctx: TurnCtx) -> str:
     for line in listed[:MAX_LINES]:
         spot = (line.file, line.index)
         entry: dict = {"file": line.file, "line": line.raw}  # whole, as written: propose_memory_edit quotes it
+        if line.fact is not None:  # a fact: its page, and the id propose_memory_edit takes as `fact`
+            entry = {"page": line.fact["page_name"], "fact": line.fact["id"], "line": line.raw}
         if line not in here:
             entry["read_in_this_chat"] = False
         if spot in checks:

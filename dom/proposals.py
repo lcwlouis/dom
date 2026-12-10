@@ -23,11 +23,13 @@ from dom.config import replace_host
 from dom.cross_chat import CARD_LIFETIME
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
 from dom.guard import check_local_private_text
+from dom.memory import edits as fact_edits, migrate as memory_migrate, service as memory_service
 from dom.memory_edit import (
-    CHAT_SOURCE, CLOSED, DOCTOR_SOURCE, PENDING_LIMIT, NoteFull, NoteUnreadable, overtaken, same_lines,
-    apply_proposal as apply_memory_edit, card_text as memory_edit_card, format_summary as memory_edit_summary,
-    prepare_proposal as prepare_memory_edit,
+    CHAT_SOURCE, CLOSED, DOCTOR_SOURCE, PENDING_LIMIT, NoteFull, NoteUnreadable, overtaken, resolve_note_path,
+    same_lines, apply_proposal as apply_memory_edit, card_text as memory_edit_card,
+    format_summary as memory_edit_summary, prepare_proposal as prepare_memory_edit,
 )
+from dom.owner_time import owner_today
 from dom.plugins import secrets as plugin_secrets
 from dom.plugins.manifest import MAX_BYTES, MAX_FILES, NETWORK_NOTICE, SECRET_NETWORK_NOTICE, Plugin, validate_plugin
 from dom.plugins.registry import LIVE_TRIES, update_note
@@ -54,7 +56,7 @@ CARDS_KEY = "proposal-cards"  # {proposal id: [Telegram message ids of its cards
 SETTLED_LABELS = {
     "approved": "✅ Approved", "rejected": "❌ Rejected", "expired": "Expired",
     # A note edit closed without a decision (dom.memory_edit.CLOSED).
-    "superseded": "Superseded", "done": "Already in the note", "failed": "Not applied",
+    "superseded": "Superseded", "done": "Already in the note", "failed": "Not applied", "moved": "Note moved to facts",
     "became_job": "Became a job card",
 }
 CLOSED_PREFIX = "Closed, not applied: "  # what an approval that can't succeed answers
@@ -490,7 +492,11 @@ class Proposals:
             if not isinstance(text, str) or not text.strip() or not isinstance(file, str) or file not in MEMORY_FILES:
                 raise ValueError("a memory fact needs a memory filename and text")
         elif kind == "memory_edit":
-            title, body = prepare_memory_edit(self.app.config, self.app.home, body)
+            if await self._on_facts(body):
+                title, body = await self.app.store.pac_tx(
+                    fact_edits.prepare, int(self.app.config.owner_id), body, self.app.config)  # type: ignore[arg-type]
+            else:
+                title, body = prepare_memory_edit(self.app.config, self.app.home, body)
         elif kind == "lan_address":
             try:
                 body = {
@@ -543,6 +549,32 @@ class Proposals:
             await self.settle_cards()
         return proposal_id
 
+    async def _on_facts(self, request: dict) -> bool:
+        """Whether a memory-edit request changes layered memory's facts: layered memory is ready and the request names
+        a fact, or a note whose lines moved to the facts (a journal stays a note)."""
+        if not await memory_service.ready(self.app):
+            if "fact" in request:
+                raise ValueError("layered memory is off: change the notes instead")
+            return False
+        if "fact" in request:
+            return True
+        try:
+            rel = resolve_note_path(request.get("file"))
+        except ValueError:
+            return False
+        return fact_edits.moved_note(self.app.home.root, rel)
+
+    async def _overtaken(self, body: dict, layered: bool | None = None) -> str | None:
+        """Why a waiting memory edit can no longer be approved (`memory_edit.overtaken`, `fact_edits.overtaken`), or
+        "moved" for a note edit whose note moved to layered memory since: approving it would change a frozen copy."""
+        if layered is None:
+            layered = await memory_service.ready(self.app)
+        if fact_edits.is_fact_edit(body):
+            return await self.app.store.pac_read(fact_edits.overtaken, body) if layered else None
+        if layered and fact_edits.moved_note(self.app.home.root, body.get("file")):
+            return "moved"
+        return await asyncio.to_thread(overtaken, self.app.home, body)
+
     async def _replaceable(self, body: dict) -> list[dict]:
         """The waiting note edits, Dom's or the memory doctor's, on the lines a new edit of Dom's changes: one card per
         line. Raises ValueError when Dom's own waiting edits are at their limit even without them."""
@@ -569,10 +601,11 @@ class Proposals:
         """Close the waiting note edits that could only fail now, or have nothing left to do (`memory_edit.overtaken`),
         and settle their Telegram cards. Answers the ids closed."""
         closed = []
+        layered = await memory_service.ready(self.app)
         for row in await self.app.store.pending_proposals():
             if row["kind"] != "memory_edit":
                 continue
-            why = await asyncio.to_thread(overtaken, self.app.home, _body(row))
+            why = await self._overtaken(_body(row), layered)
             if why is not None and await self._close(row, why):
                 closed.append(row["id"])
         if closed:
@@ -1193,7 +1226,7 @@ class Proposals:
             else:
                 changed = await app.store.decide_proposal(proposal_id, status, at, self._apply)
         except Unapplicable as error:
-            await self._close(row, await asyncio.to_thread(overtaken, app.home, body) or "failed")
+            await self._close(row, await self._overtaken(body) or "failed")
             return shorten(f"{CLOSED_PREFIX}{error}", 190)  # a callback toast holds 200 characters
         except (OSError, ValueError) as error:
             await app.store.record_owner_event(f"Could not approve proposal #{row['public_id']}")
@@ -1269,6 +1302,21 @@ class Proposals:
         if kind == "memory_edit":
             if not self.app.config.memory_self_edit:  # switched back on, the same card works
                 raise Refused("memory self-edit is turned off")
+            conn = self.app.store._conn  # inside the decision's transaction (`Store.decide_proposal`)
+            layered = memory_service.layered(self.app) and memory_migrate.migrated(conn)
+            if fact_edits.is_fact_edit(body):
+                if not layered:  # switched back on, the same card works
+                    raise Refused("layered memory is off, so Dom reads his notes, not this fact")
+                try:
+                    fact_edits.apply(conn, int(self.app.config.owner_id), body, owner_today(self.app), self.app.config)  # type: ignore[arg-type]
+                except fact_edits.Stale as error:
+                    raise Unapplicable(str(error)) from None
+                except ValueError as error:
+                    raise Refused(str(error)) from None
+                return
+            if layered and fact_edits.moved_note(self.app.home.root, body.get("file")):
+                raise Unapplicable("Dom's notes moved to layered memory since this card was made, so it would change "
+                                   "a copy he no longer reads. The memory check looks at the facts again.")
             try:
                 apply_memory_edit(self.app.config, self.app.home, body)
             except NoteUnreadable as error:  # the same edit may pass in a moment
