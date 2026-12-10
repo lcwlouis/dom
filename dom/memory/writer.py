@@ -11,8 +11,9 @@ What the model may do, and what code enforces whatever it says:
   reply, a bot's, or nothing. One that doesn't is parked in the Inbox as Not filed.
 - A **person** page is one the model was told about (`people`): someone who wrote in this window, the page of a fact
   it was shown, or, in the owner's DM, a person Dom already has a page for. Never the owner (his page is "owner").
-- **update** or mark **outdated** only a fact this chat was shown (so only one it may see), and only on a message a
-  person wrote here. A fact the owner confirmed, or a dated plan, is changed only from his own words in his DM (a plan
+- **update** or mark **outdated** only a fact this chat was shown (so only one it may see), as it was shown (a fact
+  changed while the model thought, by the owner on the dashboard or anyone else, is left as it now is), and only on a
+  message a person wrote here. A fact the owner confirmed, or a dated plan, is changed only from his own words in his DM (a plan
   only when the message the op cites asks for the change or asks Dom to note it, and is about that plan: `request_topics`); anywhere else the change becomes a
   Disputed card in the Inbox, one per fact, and the fact stays as it is. **dispute** always asks him. An update keeps the fact's lock, dates
   and kind, and never lets more chats see it than before.
@@ -197,7 +198,7 @@ class Outcome:
 class Window:
     """What the pass knows about the messages it read: telegram msg id -> (messages.id, sender user id)."""
     messages: dict[int, tuple[int, int | None]]
-    shown: frozenset[int]
+    shown: dict[int, str]  # fact id -> its revision (`updated_at`) as the model was shown it
     status: frozenset[str] | None
     people: frozenset[str] = frozenset()  # person page ids the model was told about
     # msg id -> plan words, for the owner's own requests in his DM to change or note something (`request_topics`)
@@ -257,6 +258,8 @@ def _one(
     fact = db.fact_row(conn, fact_id)
     if fact is None or fact["status"] not in ("current", "disputed"):
         return "no such current fact"
+    if fact["updated_at"] != window.shown[fact_id]:
+        return "changed since the model saw it (the newer change wins)"
     if window.status is not None and _page_key(conn, fact["about_entity_id"]) != _own_page(scope, chat_id):
         return "a statused window may only change this chat's own page"
     if op["op"] != "dispute" and (row is None or sender is None):
@@ -451,7 +454,7 @@ async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
     window = Window(
         {m.msg_id: (m.id, m.sender_user_id if m.role == "user" and not m.is_bot else None)
          for m in messages if m.msg_id is not None and m.id is not None},
-        frozenset(f["id"] for f in shown), status, frozenset(known),
+        {f["id"]: f["updated_at"] for f in shown}, status, frozenset(known),
         {m.msg_id: words for m, words in request_topics(messages, owner_id) if m.msg_id is not None}
         if scope == "owner_dm" else {},
     )

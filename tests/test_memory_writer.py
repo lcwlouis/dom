@@ -229,6 +229,30 @@ async def test_a_backlog_past_one_batch_is_read_oldest_first(make_app, monkeypat
     assert await app.store.get_memory_cursor(GROUP) == 7 and not second.again
 
 
+async def test_an_owner_correction_made_during_the_pass_wins(make_app):
+    """The pass remembered only which fact ids the model saw, so an owner's dashboard correction saved while the model
+    was thinking was replaced by the pass's change, grounded in his older words."""
+    from dom.memory import dashboard
+
+    app = await layered(make_app, ops({"op": "update", "fact": 1, "text": "The train leaves at nine", "msg": 1}))
+    fact = seed(app, "owner", "The train leaves at eight")
+    assert fact == 1
+    await put(app, OWNER, 1, "the train leaves at nine now", sender=OWNER, name="Lou")
+    original = app.client.complete
+
+    async def owner_edits_meanwhile(messages, tools):
+        with app.store._tx() as conn:
+            dashboard.act(conn, OWNER, fact, "correct", "The train leaves at ten")
+        return await original(messages, tools)
+
+    app.client.complete = owner_edits_meanwhile
+    assert await MemoryPass(app).run(OWNER)
+    f = facts(app)
+    assert f["The train leaves at ten"]["status"] == "current"
+    assert "The train leaves at nine" not in f
+    assert await app.store.get_memory_cursor(OWNER) == 1
+
+
 async def test_a_restart_before_the_cursor_moves_never_files_a_batch_twice(make_app, monkeypatch):
     """The ops committed first and the cursor moved after, so a restart between them replayed the batch and its
     Not filed card was made twice. Now both commit together or not at all."""
