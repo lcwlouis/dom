@@ -414,8 +414,9 @@ Cloudflare. Keep local bearer-token testing on loopback.
 - **Jev** can receive recent chat context for triage. The outbound leak check sends the proposed text **and your
   private notes** to the configured Jev endpoint, so Jev can judge whether the text states a fact recorded in them;
   [what one check sends](#what-one-check-sends) lists everything. At or above the configured threshold Dom holds
-  back the text and alerts the owner. If Jev cannot score the text, Dom may send
-  it and record that the check was unavailable. `leak_scan` (`strict`, `standard`,
+  back the text and alerts the owner. If Jev cannot score the text, an ordinary reply is sent only after a local
+  check for copied private notes and secrets, and a network plugin call is held; see [what one check
+  sends](#what-one-check-sends). `leak_scan` (`strict`, `standard`,
   `relaxed` or `off`; see [the leak scan](privacy.md#the-privacy-check)) sets the threshold,
   and `off`, like `leak_check = false`, turns off this additional check. The chat-scope boundary still applies. Proposed studio
   speech and scenes go through a local credential and private-note check before
@@ -573,9 +574,21 @@ code, so it can miss.
 A network plugin call has no chat: only the private notes and the call's arguments are sent. Jev is asked there whether
 the arguments carry a private detail, and a name the notes record counts even when it is the whole query.
 
-When Jev gives no score, an ordinary text reply is sent and a network plugin call runs, each with the failure logged.
-Held back instead: studio media outside your DM, and a reply composed with a chat's activity lines. A message to
-another chat then waits on a card, and `/relay` refuses.
+When Jev gives no score (it is down, gives no usable answer, or the spend rules hold the check back), an ordinary text
+reply in a group or a friend's DM is still sent, but only after a local backup check, which holds it, and tells you why,
+when it:
+
+- copies six or more words in a row from one line of the private notes or facts the Jev check would have read, case,
+  punctuation and spacing aside; or
+- holds something shaped like a credential (`dom/secret_patterns.py`), or one of this instance's own secrets.
+
+The backup check is cheap and runs on this computer; it catches a copied note, not a fact said in other words.
+
+A network plugin call is held instead, and the plugin is told the privacy check is unavailable and to try again later:
+nothing is sent to an online service unchecked. Also held back: studio media outside your DM, and a reply composed
+with a chat's activity lines. A message to another chat then waits on a card, and `/relay` refuses. A check that got an
+answer for some parts of long private notes and not for others is held on every path. With no Jev endpoint set up at
+all, the Jev check doesn't run and neither does the backup.
 
 ## Between chats
 

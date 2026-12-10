@@ -600,7 +600,12 @@ async def test_network_plugin_arguments_are_leak_checked(make_app, browser, monk
     assert any("Held back" in row["text"] for row in await events(app))
     app.jev = FakeJev(0)
     assert "done" in await tool.handler({"q": "weather"}, ctx(app))
+    # Owner decision 11 Dec 2026: with no answer from Jev the call is held, with an error saying to try again later.
     app.jev = FakeJev(JevUnavailable("down"))
+    result = await tool.handler({"q": "weather"}, ctx(app))
+    assert result.startswith("error:") and "unavailable" in result and "try again later" in result
+    assert ran == [1, 1]
+    app.jev = FakeJev(0)  # once it answers again, the same call runs
     assert "done" in await tool.handler({"q": "weather"}, ctx(app))
     assert ran == [1, 1, 1]
     app.jev = FakeJev(3)

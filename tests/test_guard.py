@@ -132,6 +132,69 @@ async def test_an_ordinary_group_reply_with_one_part_unanswered_is_held(make_app
     assert "couldn't all be read or checked" in notice[2] and "looked like it leaked" not in notice[2]
 
 
+FAKE_KEY = "sk" + "-" + "abcdefghijklmnopqrstuvwxyz123456"  # built at run time (scripts/check_public.py)
+
+
+@pytest.mark.parametrize(("reply", "held", "why"), [
+    ("lol Fran keeps the SPARE key, under the blue flower-pot!", True, "repeats a private note word for word"),
+    ("sure, see you at the market on saturday", False, ""),
+    ("the spare key is somewhere, ask Fran", False, ""),  # shares words, but no run of six
+    (f"here: {FAKE_KEY}", True, "shaped like a password or key"),
+])
+async def test_with_jev_down_an_ordinary_group_reply_goes_after_the_backup_check(make_app, reply, held, why):
+    """Owner decision 11 Dec 2026: with no answer from Jev an ordinary reply still goes, unless the local backup check
+    finds six words in a row from a private line (case, punctuation and spacing aside) or a secret's shape."""
+    app = make_app(contents=(json.dumps({"bubbles": [{"text": reply}]}),))
+    await online(app)
+    app.config = app.config.model_copy(update={"leak_check": True})
+    put(app.home, "private/NOTES.md", "- Fran keeps the spare key under the blue flower pot by the gate\n")
+    app.dispatch.jev = fake = FakeJev(JevUnavailable("down"))
+    await deliver(app, tg())
+    assert fake.scored  # Jev was asked first
+    sent = [call[2] for call in app.bot.of("send", GROUP)]
+    assert sent == ([] if held else [reply])
+    notices = app.bot.of("send", OWNER)
+    if held:
+        [notice] = notices
+        assert "leak check was unavailable" in notice[2] and why in notice[2] and "looked like it leaked" not in notice[2]
+    else:
+        assert notices == []
+
+
+async def test_a_reply_the_spend_rules_kept_from_jev_gets_the_backup_check_too(make_app, monkeypatch):
+    from dom import dispatch as dispatch_module
+    from dom.usage import ModelCallSkipped
+
+    app = make_app(contents=('{"bubbles": [{"text": "Fran keeps the spare key under the blue flower pot"}]}',))
+    await online(app)
+    app.config = app.config.model_copy(update={"leak_check": True})
+    put(app.home, "private/NOTES.md", "- Fran keeps the spare key under the blue flower pot by the gate\n")
+    app.dispatch.jev = FakeJev(0.0)
+    real = dispatch_module.check_model_allowed
+
+    async def guard_paused():
+        from dom.usage import request_kind
+
+        if request_kind("chat") == "guard":
+            raise ModelCallSkipped
+        return await real()
+
+    monkeypatch.setattr(dispatch_module, "check_model_allowed", guard_paused)
+    await deliver(app, tg())
+    assert not app.bot.of("send", GROUP)
+    assert "repeats a private note word for word" in app.bot.of("send", OWNER)[-1][2]
+
+
+def test_the_backup_check_reads_the_private_text_it_is_given():
+    from dom.guard import backup_hold
+
+    config = SimpleNamespace(home=Path("/nonexistent"), secret=lambda name: None, secret_names=lambda: [])
+    private = "- the moon gate opens at half past ten on fridays\n- Glorbina"
+    assert backup_hold(config, private, "The Moon-Gate opens at half past ten, right?") is not None
+    assert backup_hold(config, private, "the moon gate opens late") is None  # five words: not a copy
+    assert backup_hold(config, "", "anything at all goes here today") is None
+
+
 async def test_a_network_plugin_call_with_one_part_unanswered_is_held(make_app, monkeypatch):
     from dom import guard
     from dom.plugins import tools as plugin_tools

@@ -19,6 +19,7 @@ from dom.active_context.words import common_words
 from dom.config import Config
 from dom.home import Home, PrivateAccessError
 from dom.jev import JevClient, JevUnavailable
+from dom.secret_patterns import mask_shapes
 from dom.secrets import redact_secrets
 
 if TYPE_CHECKING:
@@ -373,6 +374,34 @@ async def chat_leak_score(
         jev, private, text, who=who_is_here(title, people), recent=list(reversed(recent)), owner_id=app.owner_id,
         withdrawn=withdrawn,
     )
+
+
+# The backup check (owner decision, 11 Dec 2026): when the Jev check gives no answer, an ordinary reply still goes, but
+# only after this local check, which holds a word-for-word copy of a private line or anything shaped like a secret.
+BACKUP_RUN = 6  # this many words in a row from one private line count as copying it
+
+
+def _runs(words: list[str], size: int = BACKUP_RUN) -> set[tuple[str, ...]]:
+    return {tuple(words[start:start + size]) for start in range(len(words) - size + 1)}
+
+
+def backup_hold(config: Config, private: str, text: str) -> str | None:
+    """Why `text` is held when the Jev check gave no answer, or None when it may go: it copies a run of BACKUP_RUN
+    words of one private line (`private`, from `private_note_lines`: what the Jev check would have read), case,
+    punctuation and spacing aside; or it holds a credential's shape or one of this instance's secrets."""
+    if mask_shapes(text)[1] or redact_secrets(text, config) != text:
+        return "the leak check was unavailable, and it holds something shaped like a password or key"
+    sent = _runs(_spoken(text).split())
+    if sent and any(sent & _runs(_spoken(line).split()) for line in private.splitlines()):
+        return "the leak check was unavailable, and it repeats a private note word for word"
+    return None
+
+
+async def chat_backup_hold(app: App, chat_id: int, text: str, *, thread_id: int | None = None) -> str | None:
+    """`backup_hold` for a message about to go to `chat_id`, against the private notes the Jev check reads there.
+    Raises PrivateUnreadable when they couldn't be read."""
+    private = await asyncio.to_thread(private_note_lines, app.home, chat_id, await _in_window(app, chat_id, thread_id))
+    return backup_hold(app.config, private, text)
 
 
 async def notify_held(app: App, notice: str) -> None:

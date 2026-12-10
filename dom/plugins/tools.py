@@ -177,10 +177,16 @@ def _argument_texts(value: object) -> list[str]:
     return []
 
 
-async def _held_by_leak_check(app: App, ctx: TurnCtx, plugin: Plugin, args: dict) -> bool:
-    """Arguments to an online plugin leave the machine, so they get the check outgoing messages get."""
+HELD = "arguments held back because they looked like private information"
+CHECK_UNAVAILABLE = "the privacy check is unavailable right now, so the call was not made; try again later"
+
+
+async def _held_by_leak_check(app: App, ctx: TurnCtx, plugin: Plugin, args: dict) -> str | None:
+    """Arguments to an online plugin leave the machine, so they get the check outgoing messages get: why the call is
+    held, or None when it may run. With no answer from Jev it is held too (owner decision, 11 Dec 2026), with an
+    error saying to try again later."""
     if not plugin.manifest.network or app.jev is None or app.config.leak_cutoff is None:
-        return False
+        return None
     text = "\n".join(_argument_texts(args))
 
     async def allowed() -> bool:
@@ -195,17 +201,17 @@ async def _held_by_leak_check(app: App, ctx: TurnCtx, plugin: Plugin, args: dict
         except guard.PrivateUnreadable:  # unreadable, or only partly checked (CheckIncomplete): never run on part
             log.warning("leak check unchecked for plugin %s: the private notes couldn't all be checked; held", plugin.manifest.name)
             await guard.notify_held(app, f"Held back a call to plugin {plugin.manifest.name}: {guard.UNREADABLE}\n\n{text}")
-            return True
+            return HELD
     if score is None:
-        log.warning("leak check unavailable for plugin %s; running", plugin.manifest.name)
-        return False
+        log.warning("leak check unavailable for plugin %s; held, to try again later", plugin.manifest.name)
+        return CHECK_UNAVAILABLE
     cutoff = app.config.leak_cutoff
     if cutoff is None or score < cutoff:
-        return False
+        return None
     await guard.notify_held(
         app, f"Held back a call to plugin {plugin.manifest.name} that looked like it leaked private info\n\n{text}",
     )
-    return True
+    return HELD
 
 
 async def run_tool(app: App, plugin: Plugin, tool: ToolManifest, args: dict, ctx: TurnCtx) -> tuple[str, str]:
@@ -229,8 +235,8 @@ async def run_tool(app: App, plugin: Plugin, tool: ToolManifest, args: dict, ctx
     try:
         check_local_private_text(app.config, app.home, _argument_texts(args))
         try:
-            if await _held_by_leak_check(app, ctx, plugin, args):
-                return "dom", "arguments held back because they looked like private information"
+            if why := await _held_by_leak_check(app, ctx, plugin, args):
+                return "dom", why
         except ModelCallSkipped:
             return "dom", "plugin call skipped"
         # The registry lock covers only the approval check. The runner pins the hash again and refuses
