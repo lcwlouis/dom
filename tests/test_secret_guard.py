@@ -70,6 +70,16 @@ CREDENTIAL_LINES = [
     ("https://bob:" + "hunter2@example.org/admin", "hunter", "example.org/admin"),
     ("redis://:" + "longpassword@cache.example.org", "longpassword", "redis://:"),
     ("ghp_" + "AbCdEfGh" * 4, "AbCdEfGh", "here"),
+    ('{"refreshToken": "' + VALUE + '"}', VALUE, '{"refreshToken": "'),
+    ("accessToken=" + VALUE, VALUE, "accessToken="),
+    ('apiKey: "' + VALUE + '"', VALUE, 'apiKey: "'),
+    ("clientSecret=" + VALUE, VALUE, "clientSecret="),
+    ("{'api_key': '" + VALUE + "'}", VALUE, "{'api_key': '"),
+    ("PASS=" + PASSWORD, PASSWORD, "PASS="),
+    ("DB_PASS=" + PASSWORD, PASSWORD, "DB_PASS="),
+    ("connect(token=" + VALUE + "),", VALUE, "connect(token=[redacted]),"),  # the closing `),` stays
+    ("https://api.example.org/v1?token=" + VALUE + "#top", VALUE, "#top"),  # a fragment is not part of the value
+    ("postgres://app:" + "pa@ss" + "Word1@db.example.org/app", "Word1", "@db.example.org/app"),  # to the last @
 ]
 # Ordinary text that a loose key shape or name would take for a credential (BS2): left untouched.
 NOT_CREDENTIALS = [
@@ -81,6 +91,14 @@ NOT_CREDENTIALS = [
     "set PASSWORD=changeme in the sample file",
     "the token expired, the key is lost, and the password is in the vault",
     "https://example.org:8080/path and ssh://git@example.org/repo",
+    # Code and data whose name says key or token but whose value is no secret.
+    "key = hashlib.sha256(data).hexdigest()",
+    "password = hash_password_v2(pw)",
+    "token = tokenizer.encode(text)[0:512]",
+    "foreign_key=user_id_12345678",
+    "https://example.org/list?sort_key=created_at_2024_12_10",
+    "public_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleOnlyNotARealKey123",
+    "the deadline token: 2024-12-10T10:00:00Z",
 ]
 
 
