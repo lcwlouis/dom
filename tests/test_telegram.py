@@ -79,6 +79,20 @@ def test_a_place_contact_poll_or_dice_arrives_as_text(content, text):
 # ---- gate + handlers -------------------------------------------------------------
 
 
+@pytest.mark.parametrize("service", [
+    {"pinned_message": tg(msg_id=1, text="lunch at 2")},
+    {"left_chat_member": User(id=FRIEND + 1, is_bot=False, first_name="Sam")},
+    {"new_chat_title": "Renamed"},
+])
+async def test_a_service_message_is_not_a_message_to_answer(make_app, service):
+    app = make_app()
+    await approve(app, GROUP)
+    await go_online(app, GROUP)
+    await handlers.handle_message(app, tg(msg_id=2, text=None, **service))
+    await drain_dispatch(app.dispatch)
+    assert await app.store.get_recent_chat_window(GROUP) == []
+    assert app.script.requests == [] and app.bot.of("send", GROUP) == []
+
 async def test_pending_chat_prompts_owner_once(make_app):
     app = make_app()
     for i in range(1, 6):

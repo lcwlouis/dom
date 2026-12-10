@@ -795,6 +795,8 @@ async def handle_message(app: App, message: Message) -> None:
         return
     # Any message from a chat proves it is reachable again, including commands handled before the gate.
     await app.store.set_chat_reachable(msg.chat_id, True)
+    if not msg.text and msg.media is None:
+        return  # a service message (a pin, someone leaving, a new title): nothing anyone said to answer
     if app.owner_id is None and not msg.is_bot:  # until an owner exists, the only thing Dom answers is /claim
         code = _claim_code(msg.text, app.bot_username)
         if code is not None:
