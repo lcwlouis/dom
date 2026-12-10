@@ -469,3 +469,19 @@ async def test_the_search_box_shows_each_fact_once_opening_its_page(make_app, br
     hits = next(g for g in found if g["kind"] == "memory")["hits"]
     assert [(h["title"], h["text"]) for h in hits] == [("Fran", "Moving to Oslo")]
     assert hits[0]["href"].endswith(f"?page={hits[0]['href'].split('page=')[1].split('&')[0]}&fact={ids['oslo']}")
+
+
+async def test_with_layered_memory_no_old_note_is_reported_full(make_app, browser):
+    """The notes are frozen copies once they moved, and facts don't live in them: their size is no warning (Today's
+    "A note is nearly full", the Inbox's "Almost full")."""
+    import json
+
+    from dom.memory_doctor import STATE_KEY
+
+    app = await layered(make_app)
+    full = [{"file": "private/USER.md", "used": 99, "limit": 100}]
+    await app.store.kv_set(STATE_KEY, json.dumps({"full": full, "near_full": full}))
+    summary = await app.memory_doctor.summary()
+    assert summary["full"] == [] and summary["near_full"] == []
+    async with browser(app) as client:
+        assert "memory" not in [item["id"] for item in (await client.get("/api/home")).json()["surfacing"]]

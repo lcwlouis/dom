@@ -21,11 +21,11 @@
   // Memory in layered mode (spec §9): the overview and each page on the Memory tab (?page=<id> opens one, &fact=<id>
   // one of its facts), the Inbox with the old Review queue folded in (owner decision A), and Dom's own life with his
   // World folded in (M5). The notes' files (his soul file, imports, the talk about SOUL.md or WORLD.md) stay on the
-  // file view, ?files=1, and every link into it still works.
+  // file view, ?files=1 (or ?file=<path>, a search hit or Media link to one file), and every link into it still works.
   let { destination, tab }: { destination: Destination; tab: Tab } = $props();
 
   const asked = $derived(new URLSearchParams(route.search));
-  const files = $derived(tab.id === "notes" && (asked.has("files") || asked.has("talk")));
+  const files = $derived(tab.id === "notes" && (asked.has("files") || asked.has("file") || asked.has("talk")));
   const pageId = $derived(tab.id === "notes" && asked.get("page") ? Number(asked.get("page")) : null);
   const view = $derived(tab.id === "inbox" ? "inbox" : tab.id === "dom-life" ? "dom" : pageId ? "page" : "overview");
 
