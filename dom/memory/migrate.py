@@ -447,14 +447,36 @@ _NOTE_NAME_KEYS = ("preferred_name", "display_name", "name", "title")
 _HANDLE_SUFFIX = re.compile(r"\s*\(@[^)]*\)\s*$")
 
 
-def _note_name(home: Path, rel: str) -> str:
-    """The name a person's or chat's note gives itself: its front matter's `preferred_name` (then `display_name`,
-    `name`, `title`), else its `# Name` heading (a handle after the name is dropped). Empty when it has none, or only a number."""
+def _note_identity(meta: dict[str, Any]) -> tuple[set[str], set[str]]:
+    """The ids and handles a note's front matter says it is about (`telegram_user_id`, `chat_id`, `person_key`,
+    `current_handle`, `known_handles`), lowercased handles without their @."""
+    ids = {str(meta[key]) for key in ("telegram_user_id", "telegram_chat_id", "chat_id") if meta.get(key) not in (None, "", "null")}
+    person_key = str(meta.get("person_key") or "")
+    if person_key.startswith("uid_"):
+        ids.add(person_key.removeprefix("uid_"))
+    handles = {str(meta.get("current_handle") or "")}
+    known = meta.get("known_handles")
+    if isinstance(known, str):  # the minimal front matter reader keeps a list as its text: ["@a", "@b"]
+        handles.update(re.findall(r"@?[A-Za-z0-9_]+", known))
+    if person_key.startswith("handle_"):
+        handles.add(person_key.removeprefix("handle_"))
+    return ids, {h.lstrip("@").lower() for h in handles if h.strip("@ ")}
+
+
+def _note_name(home: Path, rel: str, *, page_id: str = "", handle: str = "") -> str:
+    """The name a person's or chat's note gives itself, for the page with id `page_id` (or handle `handle`): its front
+    matter's `preferred_name` (then `display_name`, `name`, `title`) only when the front matter names that same id or
+    handle, else its `# Name` heading (a handle after the name is dropped). A note whose front matter names someone
+    else gives nothing. Empty when it has none, or only a number."""
     path = home / rel
     if not _readable(path):
         return ""
     meta, body = parse_front_matter(path.read_text(encoding="utf-8", errors="replace"))
-    found = [meta.get(key) for key in _NOTE_NAME_KEYS]
+    ids, handles = _note_identity(meta)
+    matches = (page_id and page_id in ids) or (handle and handle.lower() in handles)
+    if (ids or handles) and not matches:
+        return ""  # the front matter is about another person or chat: nothing in this note names the page
+    found = [meta.get(key) for key in _NOTE_NAME_KEYS] if matches else []
     for raw in body.split("\n"):
         if raw.strip():
             if (heading := _HEADING.match(raw)) is not None:
@@ -467,16 +489,26 @@ def _note_name(home: Path, rel: str) -> str:
     return ""
 
 
+def _page_handle(key: str, label: str) -> str:
+    """The handle a page is known by while it has no name: its label "handle_x", or "@x" that `relabel_pages` gave
+    it (only when it matches the page's own key, so a name the owner typed is never taken for one)."""
+    if label.startswith("handle_"):
+        return label.removeprefix("handle_")
+    if label.startswith("@") and key == f"named_{_slug('handle_' + label[1:])}":
+        return label[1:]
+    return ""
+
+
 def _known_name(home: Path, kind: str, key: str, label: str, labels: dict[str, str]) -> str:
     if kind == "group":
-        found = (lambda: labels.get(f"chat:{key}", ""), lambda: _note_name(home, f"memory/chats/{key}.md"))
+        found = (lambda: labels.get(f"chat:{key}", ""), lambda: _note_name(home, f"memory/chats/{key}.md", page_id=key))
     elif key.isdigit():
         found = (
-            lambda: labels.get(f"person:{key}", ""), lambda: _note_name(home, f"memory/people/{key}.md"),
-            lambda: _note_name(home, f"memory/chats/{key}.md"),
+            lambda: labels.get(f"person:{key}", ""), lambda: _note_name(home, f"memory/people/{key}.md", page_id=key),
+            lambda: _note_name(home, f"memory/chats/{key}.md", page_id=key),
         )
-    elif label.startswith("handle_"):  # a person known by handle only: their note is named after it
-        found = (lambda: _note_name(home, f"memory/people/{label}.md"), lambda: f"@{label.removeprefix('handle_')}")
+    elif handle := _page_handle(key, label):  # a person known by handle only: their note is named after it
+        found = (lambda: _note_name(home, f"memory/people/handle_{handle}.md", handle=handle), lambda: f"@{handle}")
     else:
         return ""
     return next((name for get in found if (name := get()) and not PLACEHOLDER_LABEL.fullmatch(name)), "")
@@ -484,9 +516,10 @@ def _known_name(home: Path, kind: str, key: str, label: str, labels: dict[str, s
 
 def relabel_pages(home: Path, conn: sqlite3.Connection) -> int:
     """Person and group pages still named by a number or a note's file name ("Person <id>", "Group <id>",
-    "handle_x") take the name Dom knows now: the people and chats tables first, then the note's own front matter or
-    heading, else `@x` for a handle. Only such a label changes, so a name the owner gave stays. Runs every start (a
-    name can be learned later) and changes nothing Dom knows, so it is not a change unit. Returns how many changed."""
+    "handle_x") take the name Dom knows now: the people and chats tables first, then the note's own front matter (only
+    when it names the same id or handle) or heading, else `@x` for a handle. `@x` stays a placeholder, so a name
+    learned later still replaces it. Any other label is left alone, so a name the owner gave stays. Runs every start
+    and changes nothing Dom knows, so it is not a change unit. Returns how many changed."""
     labels = _labels(conn)
     changed = 0
     rows = conn.execute(
@@ -494,9 +527,10 @@ def relabel_pages(home: Path, conn: sqlite3.Connection) -> int:
         "AND merged_into_id IS NULL",
     ).fetchall()
     for entity_id, kind, key, label in rows:
-        if not PLACEHOLDER_LABEL.fullmatch(label or ""):
+        label, key = str(label or ""), str(key)
+        if not (PLACEHOLDER_LABEL.fullmatch(label) or _page_handle(key, label)):
             continue
-        if (name := _known_name(home, kind, str(key), str(label), labels)) and name != label:
+        if (name := _known_name(home, kind, key, label, labels)) and name != label:
             conn.execute("UPDATE memory_entities SET label = ?, updated_at = ? WHERE id = ?", (name, db.now(), entity_id))
             changed += 1
     return changed

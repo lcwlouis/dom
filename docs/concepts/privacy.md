@@ -298,8 +298,8 @@ full, which is the one place the dashboard shows another chat's text beyond a on
 ## Talk: other chats and notes
 
 The dashboard's Talk page can open any approved chat besides the owner DM. It shows that chat the way the Chats page
-does: one line per message with who wrote it, never a friend's full text; Dom's own messages there are whole, so you can
-read what he said (a voice note, round video or photo Dom made shows only its kind, never its script or scene), plus the chat's event notes and, with Trace on, its traces (above). In such a chat the composer sends nothing to Telegram: it adds the owner's note to that chat's
+does: one line per message with who wrote it, never the full text (a voice note, round video or photo Dom made shows
+only its kind, never its script or scene), plus the chat's event notes and, with Trace on, its traces (above). In such a chat the composer sends nothing to Telegram: it adds the owner's note to that chat's
 context (`POST /api/talk/note`), an event row in its history that only the main model reads, framed as "The owner added
 a note on the dashboard" inside the chat window, so it is context and never an instruction. Notes are owner-written
 on purpose and may reach that chat's prompt, so write in them only what Dom may use there. Before a note is stored it goes

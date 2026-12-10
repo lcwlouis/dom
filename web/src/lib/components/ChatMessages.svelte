@@ -12,7 +12,7 @@
   let { chatId, title, turns = true }: { chatId: number; title: string; turns?: boolean } = $props();
 
   let messages = $state<ChatMessages["messages"]>([]); // newest first, as the API pages them
-  let opened = $state<number[]>([]); // another chat's messages tapped open to their whole line
+  let opened = $state<number[]>([]); // another chat's lines tapped open past the screen's width (the API's line only)
   let full = $state(false);
   let before = $state<number | null>(null);
   let loaded = $state(false);
@@ -81,7 +81,7 @@
   <div class="flex flex-wrap items-center justify-between gap-2">
     <p class="flex items-center gap-1 text-sm font-medium">
       Recent messages
-      {#if loaded && !full}<InfoGlyph label="About these messages">One line per message; tap one to read all of it. Dom's own messages are whole, a friend's is cut to a line: the dashboard shows only your own DM in full.</InfoGlyph>{/if}
+      {#if loaded && !full}<InfoGlyph label="About these messages">One line per message; tap one to see the rest of its line. The dashboard shows only your own DM in full.</InfoGlyph>{/if}
       {#if loaded && full}<InfoGlyph label="About these messages">The same conversation as Talk, newest at the bottom. The (i) on Dom's messages shows the turn that sent them: model, tokens, cost, time and lane.</InfoGlyph>{/if}
     </p>
     {#if turns}
@@ -133,7 +133,7 @@
             <p class="flex justify-between gap-3 text-xs text-muted-foreground">
               <span class="font-medium text-foreground">{message.who}</span><span class="tabular-nums">{message.at}</span>
             </p>
-            <!-- One line until tapped: then the whole of it (Dom's own words in full, a friend's as its line). -->
+            <!-- One line until tapped: then all of the line the API sent (never more text: it caps each message). -->
             <button
               type="button"
               class={cn("mt-0.5 block w-full text-left [overflow-wrap:anywhere]", opened.includes(message.id) ? "whitespace-pre-wrap" : "truncate")}

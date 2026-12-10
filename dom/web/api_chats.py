@@ -5,9 +5,8 @@ Each write runs the same dom.telegram.owner function the Telegram buttons use, s
 check and owner event is shared. A write answers with its message and the fresh page data. A write that did nothing
 (an unknown chat, a preset that is gone) is a 4xx carrying that message. `/api/chats` carries only counts and titles;
 `/api/chats/list`, the switcher, adds each chat's last line, one line as the conversation shows it. A chat's recent
-messages are their own read: the owner's DM in full; in every other chat a friend's message is one line, as Home shows
-it, and Dom's own messages are whole, so the owner can read what Dom said there. The dashboard is not a place to read
-friends' chats.
+messages are their own read: the owner's DM in full, every other chat one line per message, as Home shows Dom's
+replies; the dashboard is not a place to read friends' chats.
 """
 
 from __future__ import annotations
@@ -22,7 +21,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from dom import tracer, traits
 from dom.plugins import uploads
 from dom.mind import switch_for
-from dom.models import media_label
 from dom.reachability import check_reachability
 from dom.telegram import owner
 from dom.traits import NAMES
@@ -324,8 +322,7 @@ async def read_messages(
             "id": row.id,
             "who": "Dom" if row.role == "assistant" else "You" if full else (row.sender_name or "Someone"),
             "mine": row.role == "assistant",
-            # Another chat: a friend's message as one line, Dom's own words in full (media he made by its kind only).
-            "text": row.text if full else (media_label(row.role, row.media_json) or row.text) if row.role == "assistant" else _line(row),
+            "text": row.text if full else _line(row),
             "at": _when(_local(row.created_at, tz), now),
             # The owner's DM only: what the bubbles need (the exact time, where it was written, any media) and, on
             # Dom's messages, the turn that sent them.

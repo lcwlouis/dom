@@ -531,7 +531,7 @@ def test_pages_named_by_a_number_or_a_file_take_the_name_dom_knows(home, store):
 
     (home / "memory/people/77.md").write_text('---\ntelegram_user_id: 77\npreferred_name: "Ding"\n---\n- Likes dumplings\n')
     (home / "memory/people/78.md").write_text("# Ruben (@sam_example)\n\n- Does reservist\n")
-    (home / "memory/people/handle_alan.md").write_text('---\ndisplay_name: "Alan"\n---\n- Plays bass\n')
+    (home / "memory/people/handle_alan.md").write_text('---\nperson_key: handle_alan\ndisplay_name: "Alan"\n---\n- Plays bass\n')
     (home / "memory/people/handle_captain.md").write_text("- Says little\n")
     (home / "memory/chats/-1002.md").write_text("# Group -1002\n\n- Meets on Sundays\n")
     run(home, store)
@@ -545,7 +545,43 @@ def test_pages_named_by_a_number_or_a_file_take_the_name_dom_knows(home, store):
     assert labels["named_handle-alan"] == "Alan" and labels["named_handle-captain"] == "@captain"
     assert labels["-1002"] == "Group -1002" and labels["79"] == "Person 79" and labels["80"] == "Bestie"
     with store._tx() as tx:
-        assert migrate.relabel_pages(home, tx) == 0  # once named, it stays
+        assert migrate.relabel_pages(home, tx) == 0  # nothing new learned: nothing changes
     assert dashboard.page_label("group", "Group -1002") == "Unnamed group"
     assert dashboard.page_label("person", "Person 79") == "Unnamed person"
     assert dashboard.page_label("person", "handle_x") == "@x" and dashboard.page_label("owner", "Louis") == "You"
+
+
+def test_a_note_about_someone_else_never_names_the_page(home, store):
+    """A numeric note whose front matter names another Telegram user (or handle) gives the page nothing, neither its
+    front-matter name nor its heading; the same note with the page's own id does."""
+    (home / "memory/people/77.md").write_text(
+        '---\ntelegram_user_id: 99\npreferred_name: "Someone Else"\n---\n# Someone Else\n\n- Likes dumplings\n')
+    (home / "memory/people/handle_captain.md").write_text(
+        '---\nperson_key: handle_other\npreferred_name: "Other"\n---\n- Says little\n')
+    run(home, store)
+    with store._tx() as tx:
+        migrate.relabel_pages(home, tx)
+    labels = dict(store._conn.execute("SELECT entity_key, label FROM memory_entities").fetchall())
+    assert labels["77"] == "Person 77" and labels["named_handle-captain"] == "@captain"
+    (home / "memory/people/77.md").write_text('---\nperson_key: uid_77\npreferred_name: "Ding"\n---\n- Likes dumplings\n')
+    with store._tx() as tx:
+        assert migrate.relabel_pages(home, tx) == 1
+    assert store._conn.execute("SELECT label FROM memory_entities WHERE entity_key = '77'").fetchone()[0] == "Ding"
+
+
+def test_a_name_learned_after_the_first_start_replaces_the_handle(home, store):
+    """A page Dom knew only by its handle is "@" and its handle on the first start and takes a real name once its note has one;
+    a name the owner gave, even one that starts with @, is never replaced."""
+    (home / "memory/people/handle_captain.md").write_text("- Says little\n")
+    run(home, store)
+    with store._tx() as tx:
+        migrate.relabel_pages(home, tx)
+        db.ensure_entity(tx, "person", "81", "@sam_example", str(OWNER))  # the owner's own name, not a handle placeholder
+    label = "SELECT label FROM memory_entities WHERE entity_key = ?"
+    assert store._conn.execute(label, ("named_handle-captain",)).fetchone()[0] == "@captain"
+    (home / "memory/people/handle_captain.md").write_text(
+        '---\nperson_key: handle_captain\npreferred_name: "Cap"\n---\n- Says little\n')
+    with store._tx() as tx:
+        assert migrate.relabel_pages(home, tx) == 1
+    assert store._conn.execute(label, ("named_handle-captain",)).fetchone()[0] == "Cap"
+    assert store._conn.execute(label, ("81",)).fetchone()[0] == "@sam_example"
