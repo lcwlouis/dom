@@ -1,1 +1,0 @@
-- **Memory, follow-ups and news work on models that quote numbers.** Some models, the home model among them, write a message number as `"1616"` instead of `1616`. Dom used to treat that as no message at all, so every fact went to the Inbox as "couldn't tell who said this", corrections never stuck, and no follow-up or news was ever noted. A quoted whole number now counts.

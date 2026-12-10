@@ -1,1 +1,0 @@
-- **No more Inbox cards for note headers.** Moving to layered memory put the header lines at the top of people's notes (`---`, `telegram_user_id: null` and the like) in the Inbox as "Not filed", one card each. Those lines are now skipped, and on the next start Dom closes the cards it already made from them, as one change you can undo from *Recent changes*. Any other card stays.

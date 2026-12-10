@@ -1,1 +1,0 @@
-- **Between-chats simulator scenarios and privacy oracle (S1).** Add the shared synthetic cast, validated scenario TOML format (with a 20-message per-chat backstory cap), standalone Initiative §4.1 privacy oracle, and 72 invented scenarios evenly split across `carry`, `never`, and `near_miss`.

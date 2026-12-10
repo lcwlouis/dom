@@ -1,1 +1,0 @@
-- **Reminders you can manage.** The Reminders page now groups them as upcoming, repeating, done and cancelled. A done or cancelled reminder can be reinstated (a one-off whose time has passed asks you for a new one), and you can select several to cancel, reinstate or delete them at once.

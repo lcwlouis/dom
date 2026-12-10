@@ -1,1 +1,0 @@
-- **Choosing "On" for passing news no longer breaks Settings.** Picking On saved the choice and then the "What Dom may do" page failed to load, so the switch could not be turned back off without editing `config.toml`. It now saves and loads like the other two between-chats switches.

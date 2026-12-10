@@ -1,1 +1,0 @@
-- **Clearer notes when someone asks Dom to pass something on.** When a friend in a group asks Dom to tell another chat something, his note in your DM now says who asked, in which chat, what they want passed on and where, and that he is checking with you first, instead of "someone asked me to pass something on".

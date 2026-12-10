@@ -1,1 +1,0 @@
-- **Builds by Codex can reach a ChatGPT-plan login.** With `[desktop.builds.subscription] agent = "codex"`, the sandbox now reaches `chatgpt.com` and `auth.openai.com` as well as `api.openai.com` by default, so Codex signed in with your ChatGPT plan can reach its model instead of every run ending in an agent error.

@@ -1,1 +1,0 @@
-- **A correction is no longer dropped as a repeat.** When Dom thinks a quick answer over and sends a follow-up, a follow-up that only repeats the quick answer is still skipped. One that changes a "not", a number, a time, a date, a day or a name is now always sent, so a fix like "The meeting is not at 3pm" reaches you.
