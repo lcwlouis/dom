@@ -420,6 +420,9 @@ async def test_a_value_that_would_press_keys_or_escape_redaction_is_not_typed(ma
 @pytest.mark.parametrize(("first", "asked"), [
     ("https://news.example.org/story", True),  # the run has read another site: the allowance does not cover it
     (f"https://www.{SITE}/settings", False),  # only the secret's own site, in its www form
+    ("https://example.com/", False),  # its parent, which redirected to it to sign in: the same site (BS5)
+    ("https://login.example.com/", True),  # a sibling under the same parent is another site's pages
+    ("https://ample.com/", True),  # a name that merely ends the same way
 ])
 async def test_an_allowance_covers_only_a_run_that_read_no_other_site(make_app, vnc, first, asked):
     app = make_app()

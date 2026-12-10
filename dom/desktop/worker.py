@@ -536,6 +536,17 @@ class Run:
         return f"step {steps} of {self.max_steps}, {left} left"
 
 
+def _within_site(sites: set[str], canonical: str) -> bool:
+    """Whether every site a run has read is `canonical` or a parent of it: `example.com` before `login.example.com`,
+    where it redirected to sign in. A parent's owner holds the name below it, so its pages are the same site's; a
+    sibling (`app.example.com`) or another site is not, and a public suffix is never a site (normalize_site)."""
+    for read in sites:
+        site = normalize_site(read)
+        if site is None or (site != canonical and not canonical.endswith("." + site)):
+            return False
+    return True
+
+
 def _waits(function: dict) -> bool:
     """Whether a tool call is an explicit wait (the owner's handoff, or a script that sleeps): waiting for something to
     change is no loop, even when the same call gives the same result."""
@@ -2190,7 +2201,7 @@ class DesktopWorker:
             return f"Blocked: {action.replace('_', ' ')} is set to Never{where}."
         kind = ALLOWANCE_ACTIONS.get(action)
         # An allowance stands only for a run that has read no other site, whose pages could have steered it here.
-        if kind is not None and allowance is not None and not run.guest and canonical and run.sites <= {canonical, f"www.{canonical}"}:
+        if kind is not None and allowance is not None and not run.guest and canonical and _within_site(run.sites, canonical):
             if await self.app.store.pac_read(allowances.allowed, kind, allowance, canonical):
                 await perms.record_decision(
                     action=action, site=canonical, detail=detail,
