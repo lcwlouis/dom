@@ -11,7 +11,9 @@ import httpx
 import pytest
 from aiogram.types import CallbackQuery, Chat, Message, User
 
+from dom import noticings
 from dom.config import SelfWorkConfig
+from dom.jobs import Unfinished
 from dom.models import StoredMessage, VISIBILITY_OWNER_PRIVATE
 from dom.noticings import MAX_PER_NIGHT, contains_group_verbatim
 from dom.telegram.handlers import handle_callback
@@ -129,10 +131,26 @@ async def test_reflection_respects_spend_cap(make_app):
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
         app.client = chat(http, app)
-        created = await app.noticings.reflect()
+        with pytest.raises(Unfinished):  # held back, so the night is not done: the job tries again later
+            await app.noticings.reflect()
 
     assert calls == 0
-    assert created == []
+    assert await app.store.kv_get(noticings.NOTICINGS_DAY_KEY) is None
+
+
+async def test_a_failed_noticings_call_is_not_swallowed_so_the_night_is_tried_again(make_app):
+    app = make_app()
+    await add_msg(app, OWNER, "Remind me to check flight prices", msg_id=101)
+
+    async def respond(request):
+        return httpx.Response(500, json={"error": "down"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        app.client = chat(http, app)
+        with pytest.raises(Exception):
+            await app.noticings.reflect()
+    assert await app.store.kv_get(noticings.NOTICINGS_DAY_KEY) is None
+    assert await app.store.kv_get(noticings.NOTICINGS_LAST_END_KEY) is None
 
 
 async def test_group_verbatim_leak_and_r13_privacy_filter(make_app):

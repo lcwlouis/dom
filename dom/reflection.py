@@ -18,6 +18,7 @@ from dom import interests, projects, selfwork, world_change
 from dom.agent import unfence
 from dom.desktop.receipts import LINK
 from dom.home import Home, PrivateAccessError
+from dom.jobs import Unfinished
 from dom.notes import limit_to_chat, strip_tags
 from dom.notice import sentences
 from dom.presence import Habits, read_habits
@@ -241,7 +242,9 @@ async def _ask(
                 if attempt == 0:
                     request.append({"role": "user", "content": "Please answer again with only the required JSON object."})
     except ModelCallSkipped:
-        return repeated or (None, None, None, None)
+        if repeated:
+            return repeated
+        raise Unfinished("the journal's model call was held back (spend limit or approval)") from None
     except Exception:
         if repeated is None:
             raise

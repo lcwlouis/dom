@@ -142,6 +142,28 @@ async def test_malformed_output_retries_then_skips_only_that_half(make_app, capl
     assert len(app.script.requests) == 4
 
 
+async def test_a_held_back_journal_call_leaves_the_night_open_for_a_retry(make_app, monkeypatch):
+    from dom import reflection
+    from dom.jobs import Unfinished
+
+    app = make_app(contents=(json.dumps(PUBLIC), json.dumps(PRIVATE)))
+    await record(app, "PRIVATE-DM", OWNER)
+
+    async def held(chat_id):
+        return False
+
+    monkeypatch.setattr(app.dispatch, "background_allowed", held)
+    with pytest.raises(Unfinished):
+        await reflection.run(app)
+    assert app.script.requests == []
+    for key in (reflection.PUBLIC_DAY_KEY, reflection.PRIVATE_DAY_KEY, reflection.LAST_END_KEY):
+        assert await app.store.kv_get(key) is None  # not done, and the window is kept for the retry
+    monkeypatch.undo()
+    await reflection.run(app)  # the next try writes both entries
+    assert "the book chat got lively." in app.home.read("memory/JOURNAL.md")
+    assert "put a kettle on." in app.home.scoped(allow_private=True).read("private/JOURNAL.md")
+
+
 async def test_mood_only_from_recent_public_entry_and_only_in_turn_note(make_app):
     from dom.reflection import mood
 

@@ -37,6 +37,7 @@ from dom.agent import unfence
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
 from dom.desktop.receipts import shown_status
 from dom.home import Home, PrivateAccessError
+from dom.jobs import Unfinished
 from dom.models import StoredMessage, VISIBILITY_OWNER_PRIVATE
 from dom.presence import read_habits
 from dom.telegram import executor
@@ -600,12 +601,8 @@ class Noticings:
             with model_request("reflection", owner, allowed):
                 await check_model_allowed()
                 reply = await app.client.complete(request, [])
-        except ModelCallSkipped:
-            log.info("noticings reflection skipped (spend cap or approval)")
-            return []
-        except Exception:
-            log.exception("noticings reflection model call failed")
-            return []
+        except ModelCallSkipped:  # not done: the nightly job tries again, and the window carries to the next night
+            raise Unfinished("the noticings model call was held back (spend limit or approval)") from None
 
         raw = reply.get("content")
         try:
