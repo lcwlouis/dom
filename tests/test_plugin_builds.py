@@ -455,7 +455,7 @@ from _dom import online, run, self_test, tool
 
 @tool
 def roll(sides=6):
-    return "4"
+    return "online" if online() else "4"
 
 
 \x40self_test
