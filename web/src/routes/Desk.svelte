@@ -92,7 +92,7 @@
   });
 
   const items = $derived(workItems(desk.data?.task ?? null, desk.data?.history ?? [], own.data?.tasks ?? []));
-  const statuses: Status[] = ["running", "waiting", "queued", "done", "partial", "blocked", "failed", "cancelled"];
+  const statuses: Status[] = ["running", "waiting", "queued", "done", "partial", "held", "blocked", "failed", "cancelled"];
 
   function choose(name: string) {
     container = name;

@@ -189,13 +189,24 @@ def _readable(path: Path) -> bool:
 
 WORLD = "memory/WORLD.md"
 PLACE_PHOTOS = "media/places"  # `dom.place_photos.FOLDER`
+ADDED_PLACES = "memory/WORLD.places.json"  # JSON list of the slugs the owner added on Dom's life page; never in a prompt
+
+
+def added_places(home: Path) -> list[str]:
+    """The places the owner added on Dom's life page (`ADDED_PLACES`); an unreadable file is none."""
+    try:
+        found = json.loads((home / ADDED_PLACES).read_text(encoding="utf-8")) if _readable(home / ADDED_PLACES) else []
+    except (OSError, ValueError):
+        return []
+    return [slug for slug in found if isinstance(slug, str)] if isinstance(found, list) else []
 
 
 def dom_places(home: Path) -> frozenset[str]:
     """The place notes that are Dom's own, not the owner's: the places his life sheet names (`{entities place:<slug>}`
-    in WORLD.md) and the places with a reference photo (only his places have one). They live on his life page, never
-    as the owner's pages. A place note neither names is the owner's, as before."""
-    found: set[str] = set()
+    in WORLD.md), the places with a reference photo (only his places have one), and the places the owner added on his
+    life page (`ADDED_PLACES`, kept beside the sheet so no prompt is told them). They live on his life page, never as
+    the owner's pages. A place note none of these names is the owner's, as before."""
+    found: set[str] = set(added_places(home))
     if _readable(world := home / WORLD):
         for raw in world.read_text(encoding="utf-8", errors="replace").split("\n"):
             found.update(ref.partition(":")[2] for ref in notes.parse_line(raw).entities if ref.startswith("place:"))

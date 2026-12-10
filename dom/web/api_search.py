@@ -21,6 +21,9 @@ PAGES = {
 
 
 def _href(hit: global_search.Hit) -> str:
+    if hit.kind == "memory" and hit.ref.startswith(global_search.FACT_REF):  # a layered fact: its page, opened on it
+        page, _, fact = hit.ref.removeprefix(global_search.FACT_REF).partition(":")
+        return f"{PAGES['memory']}?page={page}&fact={fact}"
     if hit.kind == "memory":
         return f"{PAGES['memory']}?file={quote(hit.ref, safe='')}"
     if hit.kind == "task":  # the Work page opens the task's details
@@ -43,6 +46,9 @@ async def search(
     from dom.memory import service
 
     layered = await service.ready(app)
+    # A meaning search with no embedding index to answer would only match words: say it ran by words instead.
+    meaning_off = mode == "meaning" and not (app.knowledge is not None and await app.knowledge.meaning_ready())
+    mode = "keyword" if meaning_off else mode
     found = await global_search.search_all(
         app.store, app.home, q, titles, mode=mode, knowledge=app.knowledge, layered=layered,
     )
@@ -56,11 +62,14 @@ async def search(
         ]
         for kind, hits in found.items()
     }
-    if layered:
-        groups["memory"][:0] = await _layered_hits(app, q)
+    if layered:  # its pages and facts first; an index hit on the same fact shows once
+        first = await _layered_hits(app, q)
+        opened = {hit["href"] for hit in first}
+        groups["memory"] = first + [hit for hit in groups["memory"] if hit["href"] not in opened]
     return {
         "query": " ".join(q.split()),
-        "mode": mode,
+        "mode": mode,  # the mode the search ran in
+        "meaning_off": meaning_off,  # a meaning search was asked for, but no meaning index is set up
         "groups": [
             {"kind": kind, "label": global_search.LABELS[kind], "hits": hits} for kind, hits in groups.items() if hits
         ],

@@ -142,6 +142,21 @@ def search(conn: sqlite3.Connection, tokens: list[str], limit: int = 20) -> list
     return hits[:limit]
 
 
+def fact_pages(conn: sqlite3.Connection, ids: list[int]) -> dict[int, tuple[int, str]]:
+    """Each current fact's page id and name, for a search index hit on it (`knowledge.LAYERED_FILE`); a fact gone
+    since the index last refreshed has none."""
+    if not ids:
+        return {}
+    marks = ", ".join("?" for _ in ids)
+    return {
+        int(fact_id): (int(page_id), "You" if kind == "owner" else label)
+        for fact_id, page_id, kind, label in conn.execute(
+            "SELECT f.id, e.id, e.kind, e.label FROM memory_facts f JOIN memory_entities e ON e.id = f.about_entity_id "
+            f"WHERE f.id IN ({marks}) AND f.status IN ('current', 'disputed')", tuple(ids),
+        )
+    }
+
+
 def page(conn: sqlite3.Connection, owner_id: int, entity_id: int) -> dict[str, Any]:
     entity = _live_page(conn, entity_id)  # a merged page's old address opens the page it went into
     entity_id = entity["id"]

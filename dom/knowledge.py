@@ -62,6 +62,7 @@ class KnowledgeHit:
     score: float = 0.0
     message_id: int | None = None  # the messages row a message fact came from; None for note lines
     both: bool = False  # found by the words and by the meaning, which "strong" requires
+    memory_fact_id: int | None = None  # the layered memory fact a LAYERED_FILE hit is (memory_facts.id)
 
     @property
     def match(self) -> str:
@@ -465,6 +466,14 @@ class KnowledgeIndex:
             return self._by_score(self._hits(keyword))[:limit]
         return self._blend(keyword, semantic, limit)
 
+    async def meaning_ready(self) -> bool:
+        """Whether a meaning search can use meaning now: an embedding model with a complete index to answer from.
+        Without one, `search` in meaning mode falls back to the words."""
+        if self.router is None or not self.store.vec_ok:
+            return False
+        providers = [(provider.model_key, provider.endpoint.model) for provider in self.router.providers]
+        return any([await self.store._run(self._servable, key, model) for key, model in providers])
+
     @staticmethod
     def _by_score(hits: list[KnowledgeHit]) -> list[KnowledgeHit]:
         """Best first, strictly by score; hits of equal score keep the order they came in."""
@@ -675,7 +684,7 @@ class KnowledgeIndex:
     def _hits(rows: list[dict[str, Any]]) -> list[KnowledgeHit]:
         return [KnowledgeHit(
             row["text"], row["file"], row["source_chat"], row["at"], row["entities"], float(row.get("score", 0.0)),
-            row.get("message_id"),
+            row.get("message_id"), memory_fact_id=row.get("memory_fact_id"),
         ) for row in rows]
 
     def _blend(
@@ -707,7 +716,7 @@ class KnowledgeIndex:
         return [KnowledgeHit(
             by_id[fact_id]["text"], by_id[fact_id]["file"], by_id[fact_id]["source_chat"],
             by_id[fact_id]["at"], by_id[fact_id]["entities"], scores[fact_id], by_id[fact_id].get("message_id"),
-            fact_id in by_words and fact_id in by_meaning,
+            fact_id in by_words and fact_id in by_meaning, by_id[fact_id].get("memory_fact_id"),
         ) for fact_id in ranked]
 
     # ---- embedding lifecycle ---------------------------------------------

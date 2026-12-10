@@ -89,8 +89,10 @@
   <Button type="submit">Search</Button>
 </form>
 
+<!-- The heading follows the mode the search really ran in: with no meaning index, a meaning search runs by words. -->
 <p class="mb-5 text-sm text-muted-foreground" aria-live="polite">
-  {#if !query}Type a few words above to look through Dom.{:else if loading}Searching for “{query}”…{:else if data}{meaning ? "Closest in meaning to" : "Results for"} “{data.query}”.{/if}
+  {#if !query}Type a few words above to look through Dom.{:else if loading}Searching for “{query}”…{:else if data}{data.mode === "meaning" ? "Closest in meaning to" : "Results for"} “{data.query}”.{#if data.meaning_off}<span class="mt-1 block">Search by meaning isn't set up, so these match your words.
+      <a href="/app/system?section=models" class="text-signal-strong underline underline-offset-2">Set it up in Settings → Models</a>.</span>{/if}{/if}
 </p>
 
 {#if failed}
@@ -100,9 +102,9 @@
 {:else if query && data && !loading && data.groups.length === 0}
   <StatusNote
     title="Nothing found"
-    detail={meaning
-      ? "Nothing close in meaning. If the meaning index isn't set up yet, search by words."
-      : "Try fewer or different words, or search by meaning. Every word you type has to appear in the same item."}
+    detail={data.mode === "meaning"
+      ? "Nothing close in meaning. Try searching by words."
+      : `Try fewer or different words${data.meaning_off ? "" : ", or search by meaning"}. Every word you type has to appear in the same item.`}
   />
 {:else if data && query}
   <div class="grid gap-5">

@@ -1,5 +1,11 @@
 """JSON API for the World page: Dom's life sheet, his known places and their reference photos.
 
+With layered memory on, the page sits inside Dom's own life, so its places are only his own (`migrate.dom_places`:
+the places his sheet names, with his photo, or added here): the owner's places are the owner's pages. A photo, which
+would make a place his, is refused on the owner's places. A place added here is recorded as his in
+`migrate.ADDED_PLACES`, beside the sheet and never in a prompt, so it reaches a chat only as his other places do:
+when his routine names it.
+
 The sheet itself is `memory/WORLD.md`, opened and saved through the Memory API like any note (the owner's edits are
 pinned there). This module adds what that API doesn't have: the last change Dom made and why, the place notes with
 their photos, adding a place, and keeping or removing a place's reference photo. Every POST sits in JSON_POSTS, so it
@@ -12,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import json
 import logging
 from datetime import date
 from pathlib import Path
@@ -22,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from dom import notes, world_change
 from dom.home import WORLD, content_version, limit_for
+from dom.memory import migrate, service
 from dom.place_photos import MAX_UPLOAD, PhotoError, slugify
 from dom.telegram import owner
 from dom.web.model_settings import _input
@@ -58,14 +66,24 @@ def _today(app) -> date:
     return app.dispatch.now().astimezone(ZoneInfo(app.config.timezone)).date()
 
 
-def _places(app) -> list[dict]:
-    """Every place note with what it says (the owner reads all of it, with no tags) and whether it has a photo."""
+async def _own(app) -> frozenset[str] | None:
+    """Dom's own places while layered memory is on, or None for every place note (the notes are the memory then)."""
+    return await asyncio.to_thread(migrate.dom_places, app.home.root) if await service.ready(app) else None
+
+
+def _place_slugs(app, own: frozenset[str] | None) -> list[str]:
+    home = app.home.scoped(allow_private=False)
+    slugs = [Path(rel).stem for rel in home.list_entity_notes() if rel.startswith("memory/places/")]
+    return slugs if own is None else [slug for slug in slugs if slug in own]
+
+
+def _places(app, own: frozenset[str] | None) -> list[dict]:
+    """The place notes shown (`_own`) with what each says (the owner reads all of it, with no tags) and whether it has
+    a photo."""
     home = app.home.scoped(allow_private=False)
     found = []
-    for rel in home.list_entity_notes():
-        if not rel.startswith("memory/places/"):
-            continue
-        slug = Path(rel).stem
+    for slug in _place_slugs(app, own):
+        rel = f"memory/places/{slug}.md"
         text = notes.strip_tags(home.read_memory_file(rel))
         found.append({
             "slug": slug, "name": slug.replace("-", " "),
@@ -86,7 +104,7 @@ async def _world(app) -> dict:
         },
         "last_change": None if changed is None else {"day": changed[0].isoformat(), "reason": changed[1]},
         "interval_days": world_change.INTERVAL.days,
-        "places": await asyncio.to_thread(_places, app),
+        "places": await asyncio.to_thread(_places, app, await _own(app)),
         "max_photo_mb": MAX_UPLOAD // 1024 // 1024,
     }
 
@@ -123,12 +141,25 @@ async def add_place(request: Request) -> dict:
     result = await asyncio.to_thread(home.save_memory, rel, text, content_version(""), today=_today(app))
     if not result.ok:
         raise HTTPException(422 if result.over_limit else 409, result.error)
+    if await service.ready(app):  # his, or the next start files the note as the owner's page
+        try:
+            await asyncio.to_thread(_mark_his, home, slug)
+        except OSError:
+            log.exception("could not record an added place as Dom's")
+            raise HTTPException(500, "Saved the place, but couldn't keep it as Dom's. Check that Dom can write to his home.") from None
     await owner.record_event(app, f"Added the place {slug} in the dashboard")
     return await _world(app)
 
 
+def _mark_his(home, slug: str) -> None:
+    """Record a place added on Dom's life page as his (`migrate.ADDED_PLACES`), once."""
+    added = migrate.added_places(home.root)
+    if slug not in added:
+        home.write_file(migrate.ADDED_PLACES, json.dumps([*added, slug]))
+
+
 async def _existing(app, slug: str) -> str:
-    if f"memory/places/{slug}.md" not in app.home.scoped(allow_private=False).list_entity_notes():
+    if slug not in await asyncio.to_thread(_place_slugs, app, await _own(app)):
         raise HTTPException(404, "Unknown place.")
     return slug
 

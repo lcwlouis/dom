@@ -758,6 +758,26 @@ def test_registry_modules_and_cli_modules_are_consistent():
             assert module.command == f"dom setup <home> {module.id}"
 
 
+def test_every_setup_card_opens_a_real_dashboard_page():
+    """Settings → Setup's Open button goes to `card_href`: a page the app routes (web/src/lib/nav.ts), and a Settings
+    section the Settings page opens (`PAGE_SECTIONS`), never an address that falls back to Chat."""
+    import re
+    from urllib.parse import parse_qs, urlsplit
+
+    web = Path(__file__).resolve().parents[1] / "web" / "src"
+    pages = set(re.findall(r'href: "(/app[^"?]*)"', (web / "lib" / "nav.ts").read_text()))
+    sections = re.search(r"PAGE_SECTIONS = \[([^\]]*)\]", (web / "routes" / "Settings.svelte").read_text())
+    assert sections is not None
+    settings = set(re.findall(r'"([a-z]+)"', sections.group(1)))
+    for module in REGISTRY.values():
+        if not module.card_href:
+            continue
+        link = urlsplit(module.card_href)
+        assert link.path in pages, module.id
+        if link.path == "/app/system":
+            assert set(parse_qs(link.query).get("section", [])) <= settings and link.query, module.id
+
+
 def test_chat_zdr_refusal_and_spend_cap_block_save_and_probe(tmp_path, monkeypatch):
     clear_secret_env(monkeypatch)
     home = tmp_path / "zdr-cap-home"

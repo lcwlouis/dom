@@ -46,13 +46,27 @@
   const tone = (row: Reminder) => (row.status === "active" ? (row.undeliverable ? "destructive" : "secondary") : "outline");
   const label = (row: Reminder) => (row.status !== "active" ? row.status : row.undeliverable ? "undeliverable" : "active");
   const rows = $derived(page.data?.reminders ?? []);
+  const hidden = $derived(Math.max(0, (page.data?.total ?? rows.length) - rows.length));
+  // Ended ones newest first, by when they were due.
+  const newest = (list: Reminder[]) => [...list].sort((a, b) => (b.due_at ?? b.due).localeCompare(a.due_at ?? a.due));
   // What is coming, what comes round again, and what has ended: done (it was sent) and cancelled (it was not).
+  // Upcoming always shows, empty or not, so there is a place for what comes next.
   const sections = $derived([
     { id: "upcoming", title: "Upcoming", rows: rows.filter((row) => row.status === "active" && !row.repeat) },
     { id: "repeating", title: "Repeating", rows: rows.filter((row) => row.status === "active" && row.repeat) },
-    { id: "done", title: "Done", rows: rows.filter((row) => row.status === "done") },
-    { id: "cancelled", title: "Cancelled", rows: rows.filter((row) => row.status === "cancelled") },
-  ].filter((section) => section.rows.length > 0));
+    { id: "done", title: "Done", rows: newest(rows.filter((row) => row.status === "done")) },
+    { id: "cancelled", title: "Cancelled", rows: newest(rows.filter((row) => row.status === "cancelled")) },
+  ].filter((section) => section.id === "upcoming" || section.rows.length > 0));
+  const thisYear = new Date().getFullYear();
+  // "Sat 5 Dec, 20:00" (with the year when it isn't this one); a server without `due_at` sends its own words.
+  function dueLabel(row: Reminder): string {
+    if (!row.due_at) return row.due;
+    const at = new Date(row.due_at);
+    return at.toLocaleString("en-GB", {
+      weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
+      ...(at.getFullYear() === thisYear ? {} : { year: "numeric" }),
+    });
+  }
   // A reminder that left the list (deleted elsewhere) drops out of the selection.
   const chosen = $derived(rows.filter((row) => selected.includes(row.id)));
   const active = $derived(chosen.filter((row) => row.status === "active"));
@@ -125,6 +139,9 @@
   {#each sections as section (section.id)}
     <section class="mb-6" aria-labelledby={`reminders-${section.id}`}>
       <SectionHeading id={`reminders-${section.id}`} title={section.title} kicker={plural(section.rows.length)} />
+      {#if section.rows.length === 0}
+        <p class="rounded-xl border border-dashed px-4 py-3 text-sm text-muted-foreground">Nothing coming up. Ask Dom in your DM to remind you of something.</p>
+      {:else}
       <ul class="grid gap-3" aria-label={section.title}>
         {#each section.rows as row (row.id)}
           <li id={`reminder-row-${row.id}`} tabindex="-1" class={row.id === linked ? LINKED : "rounded-xl outline-none"}>
@@ -140,8 +157,8 @@
                 <div class="min-w-0 flex-1">
                   <p class="font-medium break-words">{row.text}</p>
                   <p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
-                    <span class="font-mono">{row.due}</span>
-                    <span>{row.importance}{row.repeat ? `, ${row.repeat}` : ""}</span>
+                    <time datetime={row.due_at ?? row.due}>{dueLabel(row)}</time>
+                    {#if row.importance !== "normal" || row.repeat}<span>{[row.importance !== "normal" ? row.importance : "", row.repeat].filter(Boolean).join(", ")}</span>{/if}
                     {#if row.status !== "active" || row.undeliverable}<Badge variant={tone(row)}>{label(row)}</Badge>{/if}
                   </p>
                 </div>
@@ -159,8 +176,12 @@
           </li>
         {/each}
       </ul>
+      {/if}
     </section>
   {/each}
+  {#if hidden}
+    <p class="text-sm text-muted-foreground">{plural(hidden)} older {hidden === 1 ? "isn't" : "aren't"} listed: the newest done and cancelled ones show here.</p>
+  {/if}
 {/if}
 
 <Confirm

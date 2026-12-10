@@ -272,16 +272,23 @@ async def skill_action(request: Request) -> dict:
 # --- reminders --------------------------------------------------------------------------------------------------
 
 
+HISTORY_SHOWN = 50  # done and cancelled reminders listed after every active one
+
+
 async def _reminder_rows(app, focus: int | None = None) -> dict:
-    """The reminders the page lists. `needs_time`: a settled one-off whose time has passed, which comes back only
+    """The reminders the page lists: every active one, then the newest done and cancelled ones, with `total` so the
+    page can say when history is cut. `needs_time`: a settled one-off whose time has passed, which comes back only
     with a new time."""
     now = app.dispatch.now()
-    return {"linked": await linked_ref(app, "r", focus), "reminders": [{
-        "id": row["public_id"], "due": row["due_local"], "importance": row["importance"], "repeat": row["repeat"],
+    limit = len(await app.dispatch.reminders.active()) + HISTORY_SHOWN  # the list puts active ones first
+    total = await app.store.count_reminders(app.owner_id) if app.owner_id is not None else 0
+    return {"linked": await linked_ref(app, "r", focus), "total": total, "reminders": [{
+        "id": row["public_id"], "due": row["due_local"], "due_at": row["due_at_local"],
+        "importance": row["importance"], "repeat": row["repeat"],
         "status": row["status"], "undeliverable": bool(row["undeliverable"]), "text": row["text"],
         "created_at": row["created_at"],
         "needs_time": row["status"] != "active" and not row["repeat"] and datetime.fromisoformat(row["due_at"]) <= now,
-    } for row in (await _reminders(app, focus=focus))["rows"]]}
+    } for row in (await _reminders(app, focus=focus, limit=limit))["rows"]]}
 
 
 @router.get(PREFIX + "/reminders")

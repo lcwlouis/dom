@@ -180,7 +180,7 @@ def _build(found: dict | None) -> dict | None:
     return {
         "task": str(found.get("task") or ""), "project": project, "commit": str(found.get("commit") or ""),
         "lines": [str(line) for line in found.get("lines") or []],
-        "files_path": f"/app/files?area=projects&path={quote(project)}" if project else None,
+        "files_path": f"/app/work/files?area=projects&path={quote(project)}" if project else None,
         "tests": [{"path": str(path), "text": str(text)} for path, text in sorted(tests.items())],
     }
 
@@ -285,7 +285,7 @@ async def plugin_wipe_uploads(request: Request) -> dict:
     name = _name((await _input(request, PageLink)).name)
     await uploads.wipe(app, name)
     await app.store.record_owner_event(f"Wiped the uploads to plugin {name}'s page")
-    return await _plugins(app)
+    return {**await _plugins(app), "ok": True, "message": "Uploads wiped."}
 
 
 class StopShare(Strict):
@@ -301,7 +301,7 @@ async def plugin_stop_share(request: Request) -> dict:
     stopped = await (app.pages.stop_share(update.id) if app.pages is not None else app.store.stop_plugin_share(update.id))
     if stopped and share is not None:
         await app.store.record_owner_event(f"Stopped sharing plugin {share['plugin']}'s page")
-    return await _plugins(app)
+    return {**await _plugins(app), "ok": bool(stopped), "message": "Stopped sharing." if stopped else "That page wasn't shared any more."}
 
 
 @router.post(PREFIX + "/plugins/live")

@@ -1,4 +1,4 @@
-import { getJSON, type MemoryIndex, type ShellData, type ShellStatus } from "$lib/api";
+import { ApiError, getJSON, type MemoryIndex, type ShellData, type ShellStatus } from "$lib/api";
 import { memoryReviewCount } from "$lib/components/waiting/review";
 
 /** What the navigation shows on every page: the count of things waiting for the owner, Dom's status (the pill and
@@ -18,6 +18,10 @@ class Shell {
   known = $state(false);
   /** Layered memory's Inbox cards waiting for the owner, its tab's badge. */
   inbox = $state(0);
+  /** Signed in here with the sign-in link's cookie, which Sign out ends (a token or Access sign-in has nothing to end). */
+  session = $state(false);
+  /** The sign-in ran out: every read is refused until a reload signs in again. Said on every page. */
+  expired = $state(false);
 
   async refresh(): Promise<void> {
     try {
@@ -26,9 +30,12 @@ class Shell {
       this.version = answer.version;
       this.status = answer.status;
       this.layered = answer.memory_layered ?? false;
+      this.session = answer.session ?? false;
       this.known = true;
-    } catch {
+      this.expired = false;
+    } catch (error) {
       // the pages say when Dom can't be reached; the dot just keeps its last answer
+      if (error instanceof ApiError && error.status === 403) this.expired = true;
     }
   }
 

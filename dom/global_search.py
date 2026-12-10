@@ -17,7 +17,7 @@ from datetime import date, datetime, timezone
 
 from dom import briefs, notes, skills
 from dom.home import Home, _split_journal
-from dom.knowledge import KnowledgeIndex
+from dom.knowledge import LAYERED_FILE, KnowledgeIndex
 from dom.memory import migrate
 from dom.models import media_label
 from dom.store import Store
@@ -173,6 +173,20 @@ def _search_files(
     return memory, found_briefs, found_skills
 
 
+FACT_REF = "page:"  # a layered fact's ref: `page:<page id>:<fact id>` (a file path never starts with it)
+
+
+def fact_ref(page_id: int, fact_id: int) -> str:
+    return f"{FACT_REF}{page_id}:{fact_id}"
+
+
+async def _fact_pages(store: Store, indexed: list) -> dict[int, tuple[int, str]]:
+    from dom.memory import dashboard
+
+    ids = sorted({hit.memory_fact_id for hit in indexed if hit.file == LAYERED_FILE and hit.memory_fact_id is not None})
+    return await store.pac_read(dashboard.fact_pages, ids) if ids else {}
+
+
 async def search_all(
     store: Store, home: Home, query: str, chat_titles: dict[str, str] | None = None, *,
     mode: str = "keyword", knowledge: KnowledgeIndex | None = None, whole_notes: bool = False, layered: bool = False,
@@ -212,10 +226,20 @@ async def search_all(
             if hit.message_id is not None and hit.source_chat is not None and hit.source_chat != str(owner)
         ])
         seen_memory = {(hit.ref, hit.text, hit.at) for hit in result["memory"]}
+        pages = await _fact_pages(store, indexed) if layered else {}
         for hit in indexed:
             # Only a meaning search's blended score means the same from one search to the next.
             scored = {"score": round(hit.score, 3), "match": hit.match} if mode == "meaning" else {}
-            if hit.file:
+            if hit.file == LAYERED_FILE:  # a layered fact: shown under its page, never the index's own file name
+                if (page := pages.get(hit.memory_fact_id)) is None:
+                    continue  # gone since the index refreshed, or layered memory is off
+                text = hit.text if whole_notes else one_line(hit.text, SNIPPET)
+                item = Hit("memory", page[1], text, fact_ref(page[0], hit.memory_fact_id), hit.at, **scored)
+                key = (item.ref, item.text, item.at)
+                if key not in seen_memory:
+                    result["memory"].append(item)
+                    seen_memory.add(key)
+            elif hit.file:
                 text = hit.text if whole_notes else one_line(hit.text, SNIPPET)
                 item = Hit("memory", hit.file, text, hit.file, hit.at, **scored)
                 key = (item.ref, item.text, item.at)

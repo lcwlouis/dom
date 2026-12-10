@@ -32,6 +32,13 @@ read, and **Not now** means that topic never comes back as a card.
 back. See
 [Dom's interests](../reference/memory-files.md#doms-interests-memoryinterestsmd).
 
+## His places
+
+With layered memory, **Dom's life → Places** lists only Dom's own places: the ones his life sheet names, that have
+his reference photo, or that you added there. Your own places (your home, your work) are your pages in **Memory**, and a
+photo can't be added to them, since a photo is what makes a place his. A place you add here is kept as his beside the
+sheet, not on it, so no chat is told it on every turn: like his other places, it comes up when his routine names it.
+
 ## Things he noticed
 
 After the journal, Dom may offer you a few things he noticed about your goals and your chats, as cards in your DM:

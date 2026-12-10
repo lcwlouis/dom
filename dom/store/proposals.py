@@ -1180,6 +1180,11 @@ class ProposalsMixin:
             )
         ])
 
+    async def count_reminders(self, chat_id: int) -> int:
+        return await self._run(
+            lambda: self._conn.execute("SELECT COUNT(*) FROM reminders WHERE chat_id = ?", (str(chat_id),)).fetchone()[0],
+        )
+
     async def delete_reminder(
         self,
         chat_id: int | None,

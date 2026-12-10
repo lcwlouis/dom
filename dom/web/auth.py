@@ -119,14 +119,21 @@ class Auth:
                 await asyncio.shield(self._refresh)
         return self._keys.get(kid) if monotonic() < self._stale_at else None
 
+    async def signed_in(self, request: HTTPConnection) -> bool:
+        """The request carries a sign-in link's session cookie that this dashboard reads and still holds."""
+        session = request.cookies.get(cookie_name(request))
+        return bool(
+            self.cookie_ok and self.sessions is not None and session and len(session) <= 128
+            and await self.sessions.valid(session)
+        )
+
     async def authenticate(self, request: HTTPConnection) -> Identity | None:
         scheme, _, token = request.headers.get("Authorization", "").partition(" ")
         if self.dev_token and scheme.lower() == "bearer" and hmac.compare_digest(
             self.dev_token, token.encode("latin-1"),
         ):
             return "local"
-        session = request.cookies.get(cookie_name(request))
-        if self.cookie_ok and self.sessions is not None and session and len(session) <= 128 and await self.sessions.valid(session):
+        if await self.signed_in(request):
             return "session"
         assertion = request.headers.get("Cf-Access-Jwt-Assertion")
         if not (self.issuer and assertion):

@@ -683,11 +683,14 @@ class Reminders:
         due = datetime.fromisoformat(due_at).astimezone(self._tz)
         try:
             async with asyncio.timeout(MODEL_TIMEOUT):
-                prompt_cache = getattr(app.dispatch, "prompt_cache", None)
-                mem_text = prompt_cache.memory_text(app.home, app.dispatch.now()) if prompt_cache is not None else None
-                notes_blocks = None
-                if (layered := await memory_prompt.owner_context(app)) is not None:  # never the old notes
+                # Layered memory, or the notes: never both, since reading the notes refills the prompt cache's snapshot
+                # every chat's turn shares (and Context reports).
+                if (layered := await memory_prompt.owner_context(app)) is not None:
                     mem_text, notes_blocks = layered
+                else:
+                    prompt_cache = getattr(app.dispatch, "prompt_cache", None)
+                    mem_text = prompt_cache.memory_text(app.home, app.dispatch.now()) if prompt_cache is not None else None
+                    notes_blocks = None
                 messages = build_messages(
                     app.home, "owner_dm", owner, [], "",
                     "Send one short in-character reminder using the reminder text below as content. "

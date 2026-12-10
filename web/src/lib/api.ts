@@ -10,7 +10,7 @@ export type ShellStatus = {
   tone: "live" | "waiting" | "idle" | "rest";
   href: string;
 };
-export type ShellData = { waiting: number; version: string; status: ShellStatus | null; memory_layered?: boolean };
+export type ShellData = { waiting: number; version: string; status: ShellStatus | null; memory_layered?: boolean; session?: boolean };
 
 export type Upcoming = {
   at: string; when: string; kind: "reminder" | "calendar" | "checkin" | "sending"; text: string;
@@ -74,8 +74,14 @@ export type HomeData =
       goals?: { active_count: number };
     };
 
+/** Said when Dom's middleware refuses a request (dom/web/app.py answers a bare "Forbidden"): the sign-in ran out. */
+export const EXPIRED = "Dashboard access expired: reload to sign in";
+
+/** A read. A 403 from the middleware (plain text, not a route's JSON) means the sign-in ran out: an ApiError(403)
+ * saying so, which a page can tell from any other failure. */
 export async function getJSON<T>(path: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(path, { credentials: "same-origin", headers: { Accept: "application/json" }, signal });
+  if (response.status === 403 && !response.headers.get("content-type")?.includes("json")) throw new ApiError(403, EXPIRED);
   if (!response.ok) throw new Error(`${response.status} ${response.statusText}`.trim());
   return (await response.json()) as T;
 }
@@ -123,7 +129,7 @@ export async function send<T>(path: string, body: unknown, { quiet = false }: { 
       return fail(new ApiError(response.status, "Dom answered with something that isn't JSON. Reload and try again."), quiet);
     }
   }
-  if (response.status === 403) return fail(new ApiError(403, "Dashboard access expired. Reload to sign in."), quiet);
+  if (response.status === 403) return fail(new ApiError(403, `${EXPIRED}.`), quiet);
   let result: { detail?: unknown; errors?: { index: number; error: string }[] } = {};
   try {
     result = await response.json();
@@ -436,7 +442,9 @@ export type MemoryHealth = {
 /** GET /api/search (dom/web/api_search.py): hits by kind; `full` is false for another chat's one-line preview. */
 export type SearchData = {
   query: string;
+  /** The mode the search ran in: a meaning search with no meaning index runs by words, with `meaning_off`. */
   mode?: "keyword" | "meaning" | "entity";
+  meaning_off?: boolean;
   groups: { kind: string; label: string; hits: SearchHit[] }[];
 };
 /** One hit. A meaning search adds `score` (higher is closer) and `match`, a coarse "strong", "good" or "weak";
@@ -610,6 +618,8 @@ export type OwnData = {
 export type Reminder = {
   id: string;
   due: string;
+  /** When it is due, in Dom's time zone, as ISO (older servers send only `due`). */
+  due_at?: string;
   importance: string;
   repeat: string | null;
   status: string;
@@ -620,7 +630,7 @@ export type Reminder = {
   needs_time: boolean;
 };
 /** `linked`: the public id of the row a ?task=, ?own=, ?id= or ?proposal= link named (even by its old number), when it exists. */
-export type RemindersData = { linked?: string | null; reminders: Reminder[] };
+export type RemindersData = { linked?: string | null; reminders: Reminder[]; /** every reminder, listed or not */ total?: number };
 /** One row of the Between chats log: something Dom noticed or did between his chats. `shadow`: only logged, never done. */
 export type FollowUpsMode = "off" | "shadow" | "on";
 /** Passing news between chats: shadow only logs what Dom would have put on a card for you. */

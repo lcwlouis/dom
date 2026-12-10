@@ -291,6 +291,7 @@ async def shell_api(request: Request) -> dict:
     """What the navigation shows on every page: how many things wait for the owner's yes or no, Dom's status for the
     pill and the Orbit's pose (`status`; null before Dom is claimed), and the version. Owner-only, like every route."""
     app: App = request.app.state.dom
+    auth = request.app.state.auth
     waiting_count = 0
     now = None
     if app.owner_id is not None:
@@ -305,6 +306,8 @@ async def shell_api(request: Request) -> dict:
     return {
         "waiting": waiting_count,
         "memory_layered": app.owner_id is not None and await memory_layered(app),
+        # Signed in with a sign-in link's cookie this dashboard still takes: the Access page offers Sign out.
+        "session": auth is not None and await auth.signed_in(request),
         "status": now,
         "version": await asyncio.to_thread(running_version),
     }

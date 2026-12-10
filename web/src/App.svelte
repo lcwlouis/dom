@@ -2,7 +2,9 @@
   import { onMount } from "svelte";
   import Sidebar from "$lib/components/shell/Sidebar.svelte";
   import TopBar from "$lib/components/shell/TopBar.svelte";
+  import StatusNote from "$lib/components/StatusNote.svelte";
   import Toaster from "$lib/components/Toaster.svelte";
+  import { Button } from "$lib/components/ui/button";
   import * as Tooltip from "$lib/components/ui/tooltip";
   import { forwarded, gallery, locate, onboarding, search, secretEntry, setupWizard, waiting } from "$lib/nav";
   import { interceptLinks, navigate, route } from "$lib/router.svelte";
@@ -48,8 +50,9 @@
   const isSearch = $derived(route.path === search.href);
   const isSecret = $derived(route.path === secretEntry.href);
   const where = $derived(locate(route.path));
-  // Pages outside the four destinations (Waiting, Search, secret entry, the gallery) mark none of them as current.
-  const aside = $derived(isGallery || isWaiting || isSearch || isSecret);
+  // Pages outside the four destinations (Waiting, Search, secret entry, the gallery, an unknown address) mark none of
+  // them as current.
+  const aside = $derived(isGallery || isWaiting || isSearch || isSecret || !!where.missing);
   const current = $derived(aside ? { ...where.destination, id: "" } : where.destination);
   // Talk on a phone is a chat app's screen: the shell is exactly the visible height (chat/Conversation.svelte keeps
   // --visible-height and --visible-top on the visual viewport, which shrinks and pans while the keyboard is up), the
@@ -101,7 +104,7 @@
       document.title = "Set up · Dom";
       return;
     }
-    const page = isGallery ? gallery.label : isWaiting ? waiting.label : isSearch ? search.label : isSecret ? secretEntry.label : (where.tab?.label ?? where.destination.label);
+    const page = where.missing ? "Not found" : isGallery ? gallery.label : isWaiting ? waiting.label : isSearch ? search.label : isSecret ? secretEntry.label : (where.tab?.label ?? where.destination.label);
     document.title = where.tab?.id === "talk" && !aside ? "Dom" : `${page} · Dom`;
   });
 </script>
@@ -133,7 +136,7 @@
       <TopBar
         destination={where.destination}
         tab={where.tab}
-        title={isGallery ? gallery.label : isWaiting ? waiting.label : isSearch ? search.label : isSecret ? secretEntry.label : undefined}
+        title={where.missing ? "Not found" : isGallery ? gallery.label : isWaiting ? waiting.label : isSearch ? search.label : isSecret ? secretEntry.label : undefined}
         path={route.path}
         {current}
       />
@@ -145,6 +148,12 @@
           fill && "max-lg:flex max-lg:min-h-0 max-lg:w-full max-lg:flex-1 max-lg:flex-col max-lg:pb-3",
         )}
       >
+        {#if shell.expired}
+          <p role="alert" class="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-coral/45 bg-coral-tint px-4 py-2.5 text-sm">
+            <span class="min-w-0 flex-1">Dashboard access expired. What you see stopped updating.</span>
+            <Button variant="outline" size="sm" onclick={() => location.reload()}>Reload to sign in</Button>
+          </p>
+        {/if}
         {#if isGallery}
           <Gallery />
         {:else if isWaiting}
@@ -153,6 +162,10 @@
           <Search />
         {:else if isSecret}
           <SecretEntry />
+        {:else if where.missing}
+          <StatusNote class="mt-8" title="There's no page at this address" detail={`Nothing in Dom's dashboard lives at ${route.path}. The link may be old or mistyped.`}>
+            <Button href="/app" variant="secondary">Open Chat</Button>
+          </StatusNote>
         {:else if where.tab?.id === "overview"}
           <Home destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "talk"}

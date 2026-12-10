@@ -668,6 +668,21 @@ async def test_the_cookie_signs_in_a_token_only_dashboard_and_rotation_drops_it(
             assert (await again.get("/api/home", headers=FETCH)).status_code == 403
 
 
+async def test_sign_out_is_offered_only_for_a_sign_in_cookie_the_dashboard_still_takes(dashboard, tmp_path):
+    """The shell's `session` puts Sign out on the Access page: a stale cookie, or one where sign-in links are off,
+    has no session to end."""
+    _, auth, web = dashboard
+    token = {"Authorization": f"Bearer {'d' * 40}", **FETCH}
+    async with client_for(web) as client:
+        client.cookies.set(f"{COOKIE}_{PORT}", "not a session")
+        assert (await client.get("/api/shell", headers=token)).json()["session"] is False
+        client.cookies.clear()
+        assert (await sign_in(client, tmp_path)).status_code == 200
+        assert (await client.get("/api/shell", headers=FETCH)).json()["session"] is True
+        auth.cookie_ok = False  # sign-in links off (behind Access, or on a network bind): the cookie is never read
+        assert (await client.get("/api/shell", headers=token)).json()["session"] is False
+
+
 async def test_a_dashboard_on_loopback_refuses_other_host_headers(dashboard):
     _, _, web = dashboard
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web), base_url="http://rebind.example:8484") as client:

@@ -177,6 +177,7 @@ async def test_deleting_or_wiping_the_plugin_removes_its_uploads_and_backups_nev
         assert listed["plugins"][0]["uploads"] > 0
         wiped = await dashboard.post("/api/system/plugins/wipe-uploads", json={"name": "tally"}, headers=JSON)
         assert wiped.status_code == 200 and wiped.json()["plugins"][0]["uploads"] == 0
+        assert wiped.json()["ok"] is True and wiped.json()["message"] == "Uploads wiped."  # the page's toast
     assert not (app.home.root / uploads.FOLDER / "tally").exists()
     async with client(state) as http:
         _, config = await opened_share(http, init_data(group, FRIEND))

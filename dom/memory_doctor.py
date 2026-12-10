@@ -1521,7 +1521,12 @@ class MemoryDoctor:
     # -- the Memory page -------------------------------------------------------------------------------------------
 
     async def summary(self, *, include_archives: bool = True) -> dict[str, Any]:
+        """The Memory page's and Today's health line. With layered memory ready the notes are frozen copies and facts
+        don't live in them, so how full a note is says nothing: no note is reported full."""
+        from dom.memory import service
+
         state = await self._state()
+        sized = not await service.ready(self.app)
         pending = [row for row in await self.app.proposals.pending() if row["source"] == SOURCE]
         questions = await self.app.store.doctor_findings(("question", "asked"))
         return {
@@ -1536,8 +1541,8 @@ class MemoryDoctor:
             "fixes": len(pending),
             "fix_notes": len({json.loads(row["body_json"]).get("file") for row in pending}),
             "questions": len(questions),
-            "full": state.get("full", []),
-            "near_full": state.get("near_full", state.get("full", [])),
+            "full": state.get("full", []) if sized else [],
+            "near_full": state.get("near_full", state.get("full", [])) if sized else [],
             "archives": await asyncio.to_thread(self._archives) if include_archives else [],
             # Notes an interrupted change left for the owner's look: no more lines move to their archives until he
             # saves the note on the dashboard (dom.home.Home.needs_look).

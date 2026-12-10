@@ -467,6 +467,7 @@ async def test_the_dashboard_lists_shares_and_stops_one(make_app, monkeypatch, b
                                      "expires_at": listed["shares"][0]["expires_at"]}]
         stopped = await dashboard.post("/api/system/plugins/stop-share", json={"id": share}, headers=JSON)
         assert stopped.status_code == 200 and stopped.json()["shares"] == []
+        assert stopped.json()["ok"] is True and stopped.json()["message"] == "Stopped sharing."  # the page's toast
 
 
 async def test_deleting_the_plugin_stops_its_shares(make_app, monkeypatch):

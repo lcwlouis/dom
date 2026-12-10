@@ -156,9 +156,9 @@ const allTabs = destinations.flatMap((destination) => (destination.tabs ?? []).m
 const parents = new Set(allTabs.filter(({ tab }) => allTabs.some((other) => other.tab.href.startsWith(tab.href + "/"))).map(({ tab }) => tab.href));
 
 /** The destination and tab a path belongs to. A page under a tab (a plugin's review, a turn's trace) belongs to that
- * tab. Waiting, Search and secret entry belong to no destination; unknown paths fall back to Chat, where the dashboard
- * opens. */
-export function locate(path: string): { destination: Destination; tab?: Tab } {
+ * tab. Waiting, Search and secret entry belong to no destination; an unknown path sits under Chat, where the dashboard
+ * opens, with `missing` so the page says there is nothing there instead of showing Chat as if the link worked. */
+export function locate(path: string): { destination: Destination; tab?: Tab; missing?: boolean } {
   if (path === waiting.href || path === search.href || path === secretEntry.href) return { destination: destinations[0] };
   // /app/setup/<module>: a module's wizard, a page of Settings → Setup.
   if (path.startsWith(`${setupWizard}/`)) return allTabs.find(({ tab }) => tab.id === "setup")!;
@@ -166,6 +166,8 @@ export function locate(path: string): { destination: Destination; tab?: Tab } {
     allTabs.find(({ tab }) => tab.href === path) ??
     allTabs.find(({ tab }) => !parents.has(tab.href) && path.startsWith(tab.href + "/"));
   if (found) return found;
-  const destination = destinations.find((item) => item.href === path) ?? destinations[0];
-  return { destination, tab: destination.tabs?.[0] };
+  const destination = destinations.find((item) => item.href === path);
+  if (destination) return { destination, tab: destination.tabs?.[0] };
+  const missing = path !== gallery.href && !moved[path];
+  return { destination: destinations[0], tab: missing ? undefined : destinations[0].tabs?.[0], missing };
 }
