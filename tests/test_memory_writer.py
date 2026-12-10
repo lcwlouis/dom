@@ -559,6 +559,24 @@ async def test_layered_import_proposes_cards_for_scheduled_facts(make_app, monke
     assert len(cards) == 1, cards
 
 
+@pytest.mark.parametrize("listed", [None, 1, "1", {"a": 1}, [True], [0], [2], [None, 1.0]])
+async def test_layered_import_ignores_a_card_without_a_real_fact_number(make_app, monkeypatch, listed):
+    reply = json.dumps({"reminders": [
+        {"when": "", "text": "Send me a news brief every Monday at 9am", "repeat": "weekly", "importance": "normal",
+         "assistant_task": False, "facts": listed},
+    ]})
+    app = await layered(make_app, reply)
+    assert await app.memory_import.stage("Every Monday at 9am send me a news brief", "import:chatgpt")
+
+    async def downtime():
+        return True
+
+    monkeypatch.setattr(app.memory_import, "is_downtime", downtime)
+    result = await app.memory_import.organize_downtime()
+    assert result["placed"] == 1 and "Every Monday at 9am send me a news brief" in facts(app)  # still filed
+    assert not [r for r in await app.proposals.pending() if r["kind"] != "memory_fact"]
+
+
 async def test_layered_import_keeps_facts_when_the_schedule_check_fails(make_app, monkeypatch):
     app = await layered(make_app, "not json")
     assert await app.memory_import.stage("Every Monday at 9am send me a news brief", "import:chatgpt")

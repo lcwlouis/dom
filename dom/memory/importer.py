@@ -95,7 +95,8 @@ async def propose_schedules(memory_import: MemoryImport, items: list[dict[str, A
     raw = plan.get("reminders")
     for entry in raw if isinstance(raw, list) else ():
         spec = reminder_spec(entry)
-        numbers = [n for n in entry.get("facts", ()) if isinstance(n, int) and 1 <= n <= len(items)] if spec else []
+        listed = entry.get("facts") if spec else None
+        numbers = [n for n in listed if type(n) is int and 1 <= n <= len(items)] if isinstance(listed, list) else []
         if not numbers:  # a card must come from a fact the owner approved
             continue
         source = str(items[numbers[0] - 1].get("source") or "import:other")
