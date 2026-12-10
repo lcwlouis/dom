@@ -72,8 +72,7 @@ def private(
 ) -> list[str]:
     """The facts `chat_id` may not read, with `participants` in its window (an Anywhere fact about a person is read
     only while they are); with no chat, every fact that isn't shared with every chat. Recalled when needed first, then
-    Always in mind, each oldest first: a reader that keeps only the newest lines of a long list keeps every fact Dom
-    always has in mind."""
+    Always in mind, each oldest first."""
     owner_chat = str(owner_id)
     facts = sorted(_facts(conn), key=lambda fact: (fact["layer"] == "hot", fact["id"]))
     if chat_id is None:

@@ -34,11 +34,8 @@ def block(state, tag):
     return state.split(f"<{tag}>\n")[1].split(f"\n</{tag}>")[0]
 
 
-def test_private_note_lines_are_whole_lines_without_marks_and_bounded(make_app, caplog, monkeypatch):
-    from dom import guard
-    from dom.guard import MAX_PRIVATE_FILE_CHARS, private_note_lines
-
-    monkeypatch.setattr(guard, "_cut_warned", set())
+def test_private_note_lines_are_whole_lines_without_marks_and_nothing_is_cut(make_app):
+    from dom.guard import MAX_PRIVATE_PART_CHARS, private_note_lines
 
     app = make_app()
     put(app.home, "private/USER.md", "## Costume stash\n\n- Glorbina keeps shiny boots under the stage. {core owner 2026-01-03}\n")
@@ -47,17 +44,53 @@ def test_private_note_lines_are_whole_lines_without_marks_and_bounded(make_app, 
     assert private_note_lines(app.home) == (
         "## Costume stash\n- Glorbina keeps shiny boots under the stage.\n- the moon gate opens at half ten"
     )
-    # A file grown past the cap by hand keeps its newest whole lines, says so once, and never crowds out the other one.
+    # A file grown past one part keeps every line, its oldest too (R2-10: the check used to see only the newest lines).
     put(app.home, "private/USER.md", "- the oldest line\n" + "- filler line\n" * 1000 + "## Recent\n- the newest line\n")
     sent = private_note_lines(app.home)
-    user = sent.removesuffix("\n- the moon gate opens at half ten")
-    assert user != sent and len(user) <= MAX_PRIVATE_FILE_CHARS
-    assert user.endswith("## Recent\n- the newest line") and "oldest" not in user
-    assert set(user.splitlines()) == {"- filler line", "## Recent", "- the newest line"}  # no half line
-    assert private_note_lines(app.home) == sent
-    assert caplog.text.count("private/USER.md is over") == 1
-    put(app.home, "private/USER.md", "x" * (MAX_PRIVATE_FILE_CHARS + 500))  # one line over the limit is cut, not lost
-    assert private_note_lines(app.home).splitlines()[0] == "x" * MAX_PRIVATE_FILE_CHARS
+    assert sent.startswith("- the oldest line\n") and sent.endswith("- the newest line\n- the moon gate opens at half ten")
+    assert sent.count("- filler line") == 1000
+    put(app.home, "private/USER.md", "x" * (MAX_PRIVATE_PART_CHARS + 500))  # one long line is split, not cut
+    assert private_note_lines(app.home).splitlines()[:2] == ["x" * MAX_PRIVATE_PART_CHARS, "x" * 500]
+
+
+async def test_long_private_facts_are_asked_about_in_parts_and_the_oldest_count(make_app):
+    from dom.guard import MAX_PRIVATE_PART_CHARS, leak_score, private_note_lines
+
+    app = make_app()
+    put(app.home, "private/NOTES.md", "- the vault code is 4471\n" + "".join(f"- a newer filler fact {n}\n" for n in range(600)))
+    private = private_note_lines(app.home)
+    assert len(private) > MAX_PRIVATE_PART_CHARS
+
+    class Judge(FakeJev):
+        async def decide(self, state, questions):
+            self.scored.append((state, questions))
+            notes = block(state, "private_notes")
+            return {"leak": {"type": "score", "score": 3 if "vault code is 4471" in notes else 0}}
+
+    judge = Judge(0)
+    assert await leak_score(judge, private, "the code is 4471", who="Members: Ana, Dom") == 3
+    parts = [block(state, "private_notes") for state, _ in judge.scored]
+    assert len(parts) >= 2 and all(len(part) <= MAX_PRIVATE_PART_CHARS for part in parts)
+    assert "\n".join(parts) == private  # every line, once, in order
+    assert all(block(state, "outgoing_message") == "the code is 4471" for state, _ in judge.scored)
+
+    class OnePartSilent(Judge):
+        async def decide(self, state, questions):
+            if "vault code" in block(state, "private_notes"):
+                raise JevUnavailable("no answer")
+            return await super().decide(state, questions)
+
+    assert await leak_score(OnePartSilent(0), private, "hello") is None  # a part with no answer clears nothing
+
+
+def test_private_facts_too_long_to_check_fail_closed(make_app, monkeypatch):
+    from dom import guard
+
+    app = make_app()
+    monkeypatch.setattr(guard, "MAX_PRIVATE_PARTS", 2)
+    put(app.home, "private/NOTES.md", "".join(f"- private fact number {n}\n" for n in range(2000)))
+    with pytest.raises(guard.PrivateUnreadable):
+        guard.private_note_lines(app.home)
 
 
 def test_an_unreadable_private_file_holds_the_check_rather_than_checking_the_other_alone(make_app, caplog):
