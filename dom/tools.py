@@ -559,6 +559,13 @@ async def _goals(args: dict, ctx: TurnCtx) -> str:
     ):
         return "error: goals are available only in the owner's DM"
     action = args.get("action")
+    if action in _GOAL_FIELDS and (unused := sorted(
+        key for key, value in args.items() if key not in _GOAL_FIELDS[action] and value not in (None, "")
+    )):
+        return (
+            f"error: {action} does not use {', '.join(unused)}, so nothing was saved. {action} takes "
+            f"{', '.join(sorted(_GOAL_FIELDS[action] - {'action'}))}. To reword a goal, update with its full new text."
+        )
     try:
         if action == "list":
             status = args.get("status")
@@ -594,7 +601,10 @@ async def _goals(args: dict, ctx: TurnCtx) -> str:
                 check_in_rhythm=args.get("check_in_rhythm") if "check_in_rhythm" in args else None,
                 source="owner",
             )
-            return json.dumps({"id": goal["public_id"], "text": goal["text"], "status": goal["status"]}, ensure_ascii=False)
+            return json.dumps({
+                "id": goal["public_id"], "text": goal["text"], "category": goal["category"],
+                "target_date": goal["target_date"], "check_in_rhythm": goal["check_in_rhythm"], "status": goal["status"],
+            }, ensure_ascii=False)
         if action == "set_status":
             goal = await app.goals.set_status(gid, args.get("status"), note=args.get("note", ""), source="owner")
             return json.dumps({"id": goal["public_id"], "status": goal["status"]}, ensure_ascii=False)
@@ -616,6 +626,16 @@ async def _goals(args: dict, ctx: TurnCtx) -> str:
         return f"error: {exc}"
 
 
+# The fields each goals action reads: a call that sets any other one is refused rather than half applied.
+_GOAL_FIELDS = {
+    "list": {"action", "status"},
+    "create": {"action", "text", "category", "target_date", "check_in_rhythm"},
+    "update": {"action", "goal_id", "text", "category", "target_date", "check_in_rhythm"},
+    "set_status": {"action", "goal_id", "status", "note"},
+    "note": {"action", "goal_id", "note"},
+    "link_reminder": {"action", "goal_id", "reminder_id"},
+    "unlink_reminder": {"action", "goal_id", "reminder_id"},
+}
 GOALS_TOOL = Tool(
     name="goals",
     description=(
@@ -632,7 +652,7 @@ GOALS_TOOL = Tool(
                 "enum": ["list", "create", "update", "set_status", "note", "link_reminder", "unlink_reminder"],
             },
             "goal_id": {"type": "string"},
-            "text": {"type": "string", "maxLength": 400},
+            "text": {"type": "string", "maxLength": 400, "description": "create and update: the goal's whole wording"},
             "category": {
                 "type": "string",
                 "enum": ["", "health", "relationships", "money", "career", "interests", "productivity", "other"],
@@ -643,7 +663,7 @@ GOALS_TOOL = Tool(
                 "enum": ["", "daily", "every_few_days", "weekly", "biweekly", "monthly"],
             },
             "status": {"type": "string", "enum": ["active", "paused", "done", "dropped", "all"]},
-            "note": {"type": "string", "maxLength": 300},
+            "note": {"type": "string", "maxLength": 300, "description": "note and set_status: a progress note"},
             "reminder_id": {"type": "string"},
         },
         "required": ["action"],
