@@ -1333,10 +1333,10 @@ async def decide_update(app: App, decision: str, nonce: str) -> str:
                 await _send(app, f"Not started: {reason}")
                 return "Not started"
             try:
-                await app.store.kv_set(UPDATE_OFFER_KEY, "")
                 chosen = release.Release(offer["tag"], offer["commit"], "")
                 layout = release.Layout.installed()
                 await asyncio.to_thread(release.launch, layout, app.home.root, chosen)
+                await app.store.kv_set(UPDATE_OFFER_KEY, "")  # used: a refused launch keeps it for another tap
             except release.DeployError as error:
                 await _send(app, str(error))
                 return "Not started"

@@ -48,8 +48,8 @@ If the deploy itself dies part-way (out of memory, or `systemctl --user stop
 dom-update`), the `dom-update` unit then runs `dom deploy <home> --recover`. A
 new release that is already running and stays up for 10 seconds is kept.
 Otherwise the previous release starts again, and you get the outcome in
-Telegram as usual. If the machine goes down during an update, Dom says at his
-next start how far it got. After a `dom deploy` you ran by hand was interrupted,
+Telegram as usual. If the machine goes down or reboots during an update, the
+recovery leaves it alone, and Dom says at his next start how far it got. After a `dom deploy` you ran by hand was interrupted,
 run `.venv/bin/python -m dom deploy "$root/instance" --recover` from `$root/app`
 yourself.
 

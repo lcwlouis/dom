@@ -444,7 +444,7 @@ def recover(lay, home, systemd, **kwargs):
     clock = iter(range(0, 100_000, 5))
     notified = []
     defaults = dict(systemctl=systemd, sleep=lambda seconds: None, monotonic=lambda: next(clock), health_seconds=60,
-                    notify=lambda h, text: notified.append(text))
+                    notify=lambda h, text: notified.append(text), shutting_down=lambda: False)
     return release.recover(lay, home, **{**defaults, **kwargs}), notified
 
 
@@ -474,6 +474,49 @@ def test_a_deploy_killed_while_the_new_release_starts_keeps_it_if_it_stays_up(re
     assert result.ok and "Updated to v0.10.0" in result.message
     assert lay.app.resolve() == lay.releases / "v0.10.0"
     assert {path.name for path in lay.releases.iterdir()} == {"v0.10.0", "c0ffee0"}
+
+
+def test_a_switched_release_the_deploy_never_started_is_started_and_kept_if_it_stays_up(repo, layout):
+    lay, home = layout
+    systemd = FakeSystemd(lay, home)
+    with pytest.raises(Killed):
+        run_deploy(lay, home, repo, die_at(systemd, "start"), backup=lambda h: h / "backup.tar.gz")
+    assert not systemd.active and lay.app.resolve() == lay.releases / "v0.10.0"
+    result, _ = recover(lay, home, systemd)
+    assert result.ok and "Updated to v0.10.0" in result.message
+    assert [call[0] for call in systemd.calls].count("start") == 1  # the new release, once, and no rollback
+    assert lay.app.resolve() == lay.releases / "v0.10.0" and systemd.active
+
+
+def test_a_shutdown_mid_update_leaves_the_update_for_the_next_start(repo, layout):
+    """A reboot stops dom-update and dom.service itself: recovery then would fail a good release and raise a false
+    alarm, so it leaves the pending state, and Dom's next start reports how far the update got."""
+    lay, home = layout
+    systemd = FakeSystemd(lay, home)
+    with pytest.raises(Killed):
+        run_deploy(lay, home, repo, die_at(systemd, "show"), backup=lambda h: h / "backup.tar.gz")
+    pending = release.read_state(home)
+    systemd.calls.clear()
+    systemd.active = False  # the shutdown stopped Dom too
+    result, notified = recover(lay, home, systemd, shutting_down=lambda: True)
+    assert result is None and notified == [] and systemd.calls == []
+    assert release.read_state(home) == pending and lay.app.resolve() == lay.releases / "v0.10.0"
+    release.settle(lay, home, "v0.10.0")  # after the reboot, Dom came up on the new release
+    state = release.read_state(home)
+    assert state["status"] == "done" and state["ok"] is True
+
+
+@pytest.mark.parametrize(("states", "stopping"), [
+    ({(): "running", ("--user",): "stopping"}, True),
+    ({(): "stopping", ("--user",): "running"}, True),
+    ({(): "degraded", ("--user",): "running"}, False),
+])
+def test_a_shutdown_is_seen_in_the_system_or_the_user_manager(monkeypatch, states, stopping):
+    def run(args, **kwargs):
+        return subprocess.CompletedProcess(args, 1, states[tuple(args[1:-1])] + "\n", "")
+
+    monkeypatch.setattr(release.subprocess, "run", run)
+    assert release._shutting_down() is stopping
 
 
 def test_a_deploy_killed_before_the_switch_starts_the_previous_release_again(repo, layout):

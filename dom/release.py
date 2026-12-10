@@ -380,6 +380,30 @@ def _start(home: Path, systemctl: Callable[[list[str]], str]) -> None:
     systemctl(["start", SERVICE])
 
 
+def _service(systemctl: Callable[[list[str]], str]) -> dict[str, str]:
+    """dom.service's ActiveState and MainPID, or nothing when systemd cannot be asked."""
+    try:
+        output = systemctl(["show", SERVICE, "-p", "ActiveState", "-p", "MainPID"])
+    except (OSError, subprocess.SubprocessError):
+        output = ""
+    return dict(line.partition("=")[::2] for line in output.splitlines())
+
+
+def _shutting_down() -> bool:
+    """The machine or the user's service manager is stopping (a reboot, a shutdown, the last logout without linger):
+    it stops dom-update and dom.service on its own, so nothing they do then says anything about the update."""
+    for scope in ([], ["--user"]):
+        try:
+            state = subprocess.run(
+                ["systemctl", *scope, "is-system-running"], capture_output=True, text=True, timeout=10,
+            ).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if state == "stopping":
+            return True
+    return False
+
+
 def _healthy(
     home: Path, base: Path, systemctl: Callable[[list[str]], str], seconds: float,
     sleep: Callable[[float], None], monotonic: Callable[[], float],
@@ -388,11 +412,7 @@ def _healthy(
     deadline = monotonic() + seconds
     seen: tuple[str, float] | None = None
     while True:
-        try:
-            output = systemctl(["show", SERVICE, "-p", "ActiveState", "-p", "MainPID"])
-        except (OSError, subprocess.SubprocessError):
-            output = ""
-        props = dict(line.partition("=")[::2] for line in output.splitlines())
+        props = _service(systemctl)
         ready = _read_json(Path(home) / READY) or {}
         pid = props.get("MainPID", "0")
         if props.get("ActiveState") == "active" and pid != "0" and str(ready.get("pid")) == pid \
@@ -527,10 +547,13 @@ def recover(
     layout: Layout, home: Path, *, systemctl: Callable[[list[str]], str] = _systemctl,
     health_seconds: float = HEALTH_SECONDS, sleep: Callable[[float], None] = time.sleep,
     monotonic: Callable[[], float] = time.monotonic, notify: Callable[[Path, str], None] = _notify_owner,
+    shutting_down: Callable[[], bool] = _shutting_down,
 ) -> Result | None:
     """Finish or roll back a deploy that died part-way, and save how it ended for the bot to report. `/update`'s unit
     runs this after its deploy process ends, however it ended (ExecStopPost). None when there is nothing to do: the
-    deploy finished and saved its outcome, or one still holds the lock.
+    deploy finished and saved its outcome, or one still holds the lock. None too while the machine or the user's
+    service manager is stopping: it stopped the deploy, and dom.service with it, so a health check would fail a good
+    release and a restart could not happen; the pending state is left for `settle` at the next start.
 
     A deploy that died before it stopped Dom changed nothing. One that died after it switched `app` keeps the new
     release only if it is up and stays up; otherwise, like one that died before the switch, the previous release is
@@ -540,6 +563,9 @@ def recover(
         with deploy_lock(layout):
             state = read_state(home)
             if not state or state.get("status") != "pending":
+                return None
+            if shutting_down():
+                log.info("the system is shutting down; the interrupted update is reported at the next start")
                 return None
             tag = str(state.get("tag"))
             result = _recover(layout, home, tag, state, systemctl, health_seconds, sleep, monotonic, notify)
@@ -563,6 +589,11 @@ def _recover(layout, home, tag, state, systemctl, health_seconds, sleep, monoton
         return Result(False, message)
     candidate = (layout.releases / tag).resolve()
     switched = layout.app.resolve() != current
+    if switched and _service(systemctl).get("ActiveState") != "active":  # it died before it started the new release
+        try:
+            _start(home, systemctl)
+        except (OSError, subprocess.SubprocessError):
+            pass  # the health check fails it and the previous release goes back
     if switched and _healthy(home, candidate, systemctl, health_seconds, sleep, monotonic):
         prune(layout, {candidate, current})
         return Result(True, f"Updated to {tag}, though the update was interrupted after the switch. Kept {current.name} "

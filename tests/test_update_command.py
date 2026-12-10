@@ -132,3 +132,20 @@ async def test_no_desktop_task_starts_while_a_deploy_is_under_way(make_app):
     with pytest.raises(ValueError, match="Dom is restarting"):
         await worker.enqueue(OWNER, "Example")
     assert not worker.busy()
+
+
+async def test_a_refused_launch_keeps_the_offer_for_another_tap(make_app, fake_release, monkeypatch):
+    _, launched = fake_release
+    app = make_app()
+    await handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="/update"))
+    go = buttons(sent(app)[-1][3]["reply_markup"])[0][0][1]
+
+    def busy(layout, home, offer, python=None):
+        raise release.DeployBusy("An update is already running.")
+
+    monkeypatch.setattr(release, "launch", busy)
+    await handle_callback(app, callback(app, OWNER, go))
+    assert sent(app)[-1][2] == "An update is already running."
+    monkeypatch.setattr(release, "launch", lambda lay, home, offer, python=None: launched.append(offer.tag))
+    await handle_callback(app, callback(app, OWNER, go))
+    assert launched == [OFFER.tag]
