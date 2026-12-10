@@ -33,6 +33,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import stat
 import tarfile
 import time
@@ -223,8 +224,11 @@ def save_sample(home: Path, kind: str, name: str, path: str, text: str) -> None:
 
 def _installed(home: Path, plugin: str) -> dict[str, bytes] | None:
     """The files of plugins/<plugin>/ as the plugin rules read them; None when there is no such folder. ValueError or
-    OSError when it is there but cannot be read as a plugin."""
-    installed = Path(home) / "plugins" / plugin
+    OSError when it is there but cannot be read as a plugin, or plugins/ is a link (Dom's plugins never are)."""
+    parent = Path(home) / "plugins"
+    if parent.is_symlink():
+        raise ValueError("plugins/ is a link")
+    installed = parent / plugin
     if not installed.exists():
         return None
     return read_plugin(installed).files
@@ -878,7 +882,11 @@ def prepare(home: Path, spec: dict, approved: Manifest | None = None) -> dict:
     if write == "create":
         _create(ensure_projects(home) / kind, name, render_manifest(manifest).encode())
         if manifest.plugin:
-            _seed_plugin(home, kind, name, manifest.plugin)
+            try:
+                _seed_plugin(home, kind, name, manifest.plugin)
+            except ProjectError:  # no half-copied plugin left behind: asking again makes and seeds it anew
+                shutil.rmtree(ensure_projects(home) / kind / name, ignore_errors=True)
+                raise
     elif write == "rewrite":
         _rewrite(ensure_projects(home) / kind, name, render_manifest(manifest).encode())
     created = write == "create"

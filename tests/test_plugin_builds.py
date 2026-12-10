@@ -120,6 +120,32 @@ def test_an_unreadable_installed_plugin_is_said_to_be_rewritten(tmp_path):
     assert not (projects.projects_dir(tmp_path) / "owner" / "plugin-dice" / "plugin").exists()
 
 
+def test_a_linked_plugins_folder_is_never_copied(tmp_path):
+    elsewhere = tmp_path / "elsewhere" / "dice"
+    elsewhere.mkdir(parents=True)
+    (elsewhere / "plugin.toml").write_text(MANIFEST)
+    (elsewhere / "main.py").write_text(MAIN)
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home" / "plugins").symlink_to(tmp_path / "elsewhere")
+    spec = projects.build_spec({"plugin": "dice", "why": "Roll dice"})
+    assert projects.plugin_drift(tmp_path / "home", spec).startswith("plugins/dice/ could not be read")
+    projects.prepare(tmp_path / "home", spec)
+    assert not (projects.projects_dir(tmp_path / "home") / "owner" / "plugin-dice" / "plugin").exists()
+
+
+def test_a_plugin_that_cannot_be_copied_leaves_no_half_made_project(tmp_path):
+    installed = tmp_path / "plugins" / "dice"
+    installed.mkdir(parents=True)
+    (installed / "plugin.toml").write_text(MANIFEST)
+    (installed / "main.py").write_text(MAIN)
+    (installed / ".hidden.py").write_text("x = 1\n")  # the plugin rules take it; the projects folder refuses the name
+    spec = projects.build_spec({"plugin": "dice", "why": "Roll dice"})
+    with pytest.raises(projects.ProjectError, match="could not be copied"):
+        projects.prepare(tmp_path, spec)
+    assert not (projects.projects_dir(tmp_path) / "owner" / "plugin-dice").exists()
+    projects.precheck(tmp_path, spec)  # asking again starts clean: a new project, seeded again
+
+
 def test_a_brand_new_plugin_has_no_start_note(tmp_path):
     assert projects.plugin_drift(tmp_path, projects.build_spec({"plugin": "dice", "why": "Roll dice"})) is None
 
