@@ -9,10 +9,16 @@ from typing import Literal
 from xml.sax.saxutils import escape, quoteattr
 
 from dom.home import Home
-from dom.jev import JevClient
+from dom.jev import JevClient, probability
 
 Action = Literal["reply", "react", "ignore"]
 DEFAULT_ACTION_CONFIDENCE = 0.35
+# Staying silent also needs Jev's probability of ignore at IGNORE_MIN, and at OWNER_DM_IGNORE_MIN in the owner's DM,
+# where a message should get an answer unless it clearly needs none. Live (10 Dec, synthetic chats): sign-offs in a DM
+# ("ok thanks", "night!") came back at 0.87-0.90, two friends talking between themselves in a group at 0.72-0.81, and
+# the owner's direct question that was ignored (LD4) at 0.59.
+IGNORE_MIN = 0.65
+OWNER_DM_IGNORE_MIN = 0.85
 _ACTION_CRITERIA = {
     "reply": "Write a reply; he is addressed or has something worth adding.",
     "react": "Just react with an emoji; acknowledgement or a goodbye is enough.",
@@ -26,8 +32,10 @@ _LONG_CRITERIA = {
     "yes": "The latest request needs research, a tool, a task or substantial thinking.",
     "no": "A quick conversational answer is enough, or the sender has not made a request yet.",
 }
-# How much Dom thinks before he answers (adaptive effort §3.1). Off needs the confidence `done` and `long` need; deep
-# only when Jev is sure. Anything else, or no answer, is light (dom.effort).
+# How much Dom thinks before he answers (adaptive effort §3.1), from Jev's probability of each level: off at
+# EFFORT_OFF_MIN, deep at EFFORT_DEEP_MIN. Anything else, or no answer, is light (dom.effort). Live (10 Dec, synthetic
+# chats), hard questions (a job offer, an asyncio bug, a loan) put deep at 0.65-0.84 with confidence 0.53-0.79; nothing
+# easy put it above 0.14. Small talk puts off at 0.86-1.
 _EFFORT_CRITERIA = {
     "off": "Small talk, banter, a greeting, a reaction, or anything Dom can answer from the conversation as it stands.",
     "light": "It needs a fact, a lookup, a tool, a plan or a few steps.",
@@ -37,13 +45,16 @@ _EFFORT_CRITERIA = {
     ),
 }
 # Phase 2 (§3.6, `[dispatch] think_more`): answer now at light, then think it through at deep and follow up only if
-# that adds something. Offered only with think_more on, and taken only at EFFORT_DEEP_MIN.
+# that adds something. now_then_more is offered only with think_more on. A light turn takes the second look when
+# now_then_more and deep together reach THINK_MORE_MIN: live, now_then_more alone never topped 0.38, and together they
+# were 0.42-0.56 on a long ramble and a lease-or-buy sum, at most 0.17 on anything quick.
 _THINK_MORE_CRITERIA = {
     **_EFFORT_CRITERIA,
     "now_then_more": "A good quick answer is possible now, but a careful second look would add real value.",
 }
 EFFORT_OFF_MIN = 0.70
-EFFORT_DEEP_MIN = 0.85
+EFFORT_DEEP_MIN = 0.55
+THINK_MORE_MIN = 0.35
 # Whether a group follow-up from that second look adds something (§3.6 group gate); taken only at FOLLOW_UP_MIN.
 _FOLLOW_UP_CRITERIA = {
     "adds": "It corrects, completes or substantially adds to what Dom just said, and the group would want to read it.",
@@ -122,11 +133,23 @@ class Triage:
     for_owner_confidence: float | None = None
     effort: str | None = None  # Jev's raw effort choice (off, light, deep or now_then_more); None for no answer
     effort_confidence: float | None = None
+    effort_probabilities: dict[str, float] | None = None  # per offered level; from the confidence if Jev gave none
+
+    def _effort_chance(self, level: str) -> float:
+        answer = {
+            "type": "choice", "choice": self.effort, "confidence": self.effort_confidence,
+            "probabilities": self.effort_probabilities,
+        }
+        return probability(answer, level) or 0.0
 
     @property
     def think_more(self) -> bool:
-        """Answer now at light, then think more (§3.6): Jev chose now_then_more at EFFORT_DEEP_MIN."""
-        return self.effort == "now_then_more" and _confident(self.effort_confidence, EFFORT_DEEP_MIN)
+        """Answer now at light, then think more (§3.6): a light turn where now_then_more and deep together reach
+        THINK_MORE_MIN. `[dispatch] think_more` still decides whether the second look runs."""
+        return (
+            self.effort_level == "light"
+            and self._effort_chance("now_then_more") + self._effort_chance("deep") >= THINK_MORE_MIN
+        )
 
     @property
     def effort_level(self) -> str | None:
@@ -135,9 +158,9 @@ class Triage:
         light by default)."""
         if self.effort is None:
             return None
-        if self.effort == "off" and _confident(self.effort_confidence, EFFORT_OFF_MIN):
+        if self._effort_chance("off") >= EFFORT_OFF_MIN:
             return "off"
-        if self.effort == "deep" and _confident(self.effort_confidence, EFFORT_DEEP_MIN):
+        if self._effort_chance("deep") >= EFFORT_DEEP_MIN:
             return "deep"
         return "light"
 
@@ -273,18 +296,26 @@ async def triage_online(
     long_answer = answers.get("long") or {}
     done = done_answer.get("choice")
     confidence = _confidence(action_answer)
+    confident = _confident(confidence, min_confidence)
+    if action == "ignore":
+        confident = confident and _confident(
+            probability(action_answer, "ignore"), OWNER_DM_IGNORE_MIN if owner_dm else IGNORE_MIN,
+        )
     effort_answer = answers.get("effort") or {}
     effort = effort_answer.get("choice")
+    effort = effort if effort in effort_criteria else None
     return Triage(
         action if action in tuple(_ACTION_CRITERIA) else None,
         emoji if emoji in tuple(_EMOJI_CRITERIA) else None,
         None,
-        _confident(confidence, min_confidence), confidence,
+        confident, confidence,
         done if done in tuple(_DONE_CRITERIA) else None, _confidence(done_answer),
         long_answer.get("choice") == "yes" and _confident(_confidence(long_answer)),
         skill if isinstance(skill, str) and skill in offered and _confident(_confidence(skill_answer)) else None,
         for_owner, for_owner_confidence,
-        effort if effort in effort_criteria else None, _confidence(effort_answer),
+        effort, _confidence(effort_answer),
+        {level: chance for level in effort_criteria if (chance := probability(effort_answer, level)) is not None}
+        if effort is not None else None,
     )
 
 

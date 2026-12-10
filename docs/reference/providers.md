@@ -17,8 +17,9 @@ which controls the service supports. No other module branches on a host name.
 
 The chat route and its fallbacks run at `reasoning_effort = "auto"` unless config.toml names a fixed level (an unset
 chat effort means auto too). Jev picks one level per turn in the triage call Dom already makes: **off** for small talk,
-**light** for a turn that needs a lookup, a tool or a few steps, **deep** only for a hard question and only when Jev is
-sure. A turn nobody judged, or one Jev failed on, runs at light. A turn with a required tool, a skill, a long task or an
+**light** for a turn that needs a lookup, a tool or a few steps, **deep** for a hard question. Dom reads Jev's probability
+for each level: off needs 0.70 and deep 0.55 (live, hard questions put deep at 0.65 to 0.84 and easy ones at most
+0.14). A turn nobody judged, or one Jev failed on, runs at light. A turn with a required tool, a skill, a long task or an
 attachment never runs at off, and a group turn never runs above light. The level holds for every call of the turn:
 tool rounds, put-backs, the repair round and fallbacks.
 
@@ -46,8 +47,9 @@ background jobs) sends no effort, as before auto. `auto` is refused on every rol
 ### Answer now, think more (`[dispatch] think_more`)
 
 Off by default. When it is on, Jev's effort question has a fourth choice, **now then more**: a good quick answer is
-possible now, but a careful second look would add real value (taken only at 0.85 confidence or more). Dom answers at
-light, in every chat, without saying he'll think more. Once that answer is out he looks again at deep, text only and
+possible now, but a careful second look would add real value. A light turn takes the second look when Jev's
+probabilities for now then more and deep add up to 0.35 or more, and so does a deep turn in a group, which answers at
+light. Dom answers at light, in every chat, without saying he'll think more. Once that answer is out he looks again at deep, text only and
 with no tools, over the same chat plus what he just sent, and sends a follow-up only if it corrects, completes or adds
 to his answer; otherwise nothing. The follow-up goes through the usual style and leak checks. In a group Jev must also
 judge that it adds something, the owner's "keep quiet here" drops it, and the over-share rule holds it back when Dom is

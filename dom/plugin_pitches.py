@@ -30,7 +30,7 @@ from xml.sax.saxutils import escape, quoteattr
 from zoneinfo import ZoneInfo
 
 from dom import projects
-from dom.jev import JevUnavailable
+from dom.jev import JevUnavailable, probability
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
 if TYPE_CHECKING:
@@ -263,18 +263,6 @@ async def _state(app: App, gap: Gap, evidence: Evidence, now: datetime, tz: Zone
     ])
 
 
-def _pitch_probability(answer: object) -> float | None:
-    if not isinstance(answer, dict) or answer.get("type") != "choice":
-        return None
-    probabilities = answer.get("probabilities")
-    if isinstance(probabilities, dict) and type(p := probabilities.get("pitch")) in (int, float) and 0 <= p <= 1:
-        return float(p)
-    confidence = answer.get("confidence")
-    if answer.get("choice") not in CHOICES or type(confidence) not in (int, float) or not 0 <= confidence <= 1:
-        return None
-    return float(confidence) if answer["choice"] == "pitch" else 0.0
-
-
 async def decide(app: App, gap: Gap, evidence: Evidence, now: datetime, tz: ZoneInfo) -> float | None:
     """Jev's confidence that this gap is worth a pitch, or None when Jev could not answer (no pitch, then)."""
     owner = app.owner_id
@@ -293,7 +281,7 @@ async def decide(app: App, gap: Gap, evidence: Evidence, now: datetime, tz: Zone
     except (JevUnavailable, ModelCallSkipped) as error:
         log.info("plugin pitch not judged (%s); no pitch tonight", type(error).__name__)
         return None
-    return _pitch_probability(answers.get("pitch"))
+    return probability(answers.get("pitch"), "pitch")
 
 
 async def consider(app: App, raw: object, evidence: Evidence | None, day: str, now: datetime, *,

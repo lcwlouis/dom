@@ -28,10 +28,20 @@ def _jev(answers, seen):
     return respond
 
 
-@pytest.mark.parametrize(("confidence", "thinks_more"), [(0.85, True), (0.84, False)])
-async def test_the_fourth_choice_is_offered_only_with_think_more_on(confidence, thinks_more):
+@pytest.mark.parametrize(("answer", "thinks_more"), [
+    ({"choice": "now_then_more", "confidence": 0.35}, True),
+    ({"choice": "now_then_more", "confidence": 0.34}, False),
+    # A second look on now_then_more and deep together: live, now_then_more alone never topped 0.38.
+    ({"choice": "light", "confidence": 0.19, "probabilities": {"off": 0.19, "light": 0.39, "deep": 0.04,
+                                                             "now_then_more": 0.38}}, True),
+    ({"choice": "light", "confidence": 0.25, "probabilities": {"off": 0.01, "light": 0.5, "deep": 0.2,
+                                                             "now_then_more": 0.15}}, True),
+    ({"choice": "light", "confidence": 0.75, "probabilities": {"off": 0.02, "light": 0.81, "deep": 0.14,
+                                                             "now_then_more": 0.03}}, False),
+])
+async def test_the_fourth_choice_is_offered_only_with_think_more_on(answer, thinks_more):
     seen = []
-    answers = {"effort": {"type": "choice", "choice": "now_then_more", "confidence": confidence}}
+    answers = {"effort": {"type": "choice", **answer}}
     async with httpx.AsyncClient(transport=httpx.MockTransport(_jev(answers, seen))) as http:
         jev = JevClient(http, "k", "~typesafe/jev-latest")
         verdict = await triage_online(jev, "card", "<w/>", think_more=True)
@@ -40,7 +50,8 @@ async def test_the_fourth_choice_is_offered_only_with_think_more_on(confidence, 
     assert "now_then_more" in seen[0]["questions"]["effort"]["criteria"]
     assert "now_then_more" not in seen[1]["questions"]["effort"]["criteria"]
     assert (verdict.think_more, verdict.effort_level) == (thinks_more, "light")
-    assert (off.effort, off.think_more) == (None, False)  # a choice that wasn't offered is no answer
+    if answer["choice"] == "now_then_more":
+        assert (off.effort, off.think_more) == (None, False)  # a choice that wasn't offered is no answer
 
 
 @pytest.mark.parametrize("group", [False, True])
@@ -48,8 +59,10 @@ def test_phase_one_runs_at_light_in_every_chat(group):
     verdict = Triage("reply", None, None, True, 0.9, effort="now_then_more", effort_confidence=0.9)
     turn = effort.settle(verdict, group=group)
     assert (turn.level, turn.source, turn.think_more) == ("light", "jev", True)
+    # Deep runs deep in a DM, so no second look; in a group deep is capped at light, and the second look is where it
+    # goes deep.
     deep = Triage("reply", None, None, True, 0.9, effort="deep", effort_confidence=0.9)
-    assert not effort.settle(deep, group=group).think_more
+    assert effort.settle(deep, group=group).think_more is group
 
 
 async def test_jev_gates_a_group_follow_up():

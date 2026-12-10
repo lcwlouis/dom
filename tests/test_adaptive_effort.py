@@ -248,8 +248,13 @@ BASE = {"action": {"type": "choice", "choice": "reply", "confidence": 0.9}}
 @pytest.mark.parametrize(("answer", "level"), [
     ({"choice": "off", "confidence": 0.70}, "off"),
     ({"choice": "off", "confidence": 0.69}, "light"),
-    ({"choice": "deep", "confidence": 0.85}, "deep"),
-    ({"choice": "deep", "confidence": 0.84}, "light"),
+    ({"choice": "deep", "confidence": 0.55}, "deep"),
+    ({"choice": "deep", "confidence": 0.54}, "light"),
+    # Jev's probabilities rule when it gives them: live hard questions put deep at 0.65-0.84, confidence 0.53-0.79.
+    ({"choice": "deep", "confidence": 0.53, "probabilities": {"off": 0.01, "light": 0.07, "deep": 0.65}}, "deep"),
+    ({"choice": "deep", "confidence": 0.25, "probabilities": {"off": 0.01, "light": 0.43, "deep": 0.44}}, "light"),
+    ({"choice": "off", "confidence": 0.33, "probabilities": {"off": 0.5, "light": 0.46, "deep": 0.04}}, "light"),
+    ({"choice": "off", "confidence": 0.66, "probabilities": {"off": 0.72, "light": 0.28, "deep": 0}}, "off"),
     ({"choice": "light", "confidence": 0.2}, "light"),
     ({"choice": "think hard", "confidence": 0.99}, None),
     ({"confidence": 0.99}, None),

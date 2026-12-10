@@ -368,3 +368,56 @@ async def test_a_lone_endpoint_is_always_asked_even_after_it_broke():
             with pytest.raises(JevUnavailable):
                 await alone.decide("state", {})
     assert hosts == ["openrouter.ai"] * 2
+
+
+def _action(choice, confidence, **probabilities):
+    answer = {"type": "choice", "choice": choice, "confidence": confidence}
+    return {**answer, "probabilities": probabilities} if probabilities else answer
+
+
+@pytest.mark.parametrize(("answer", "owner_dm", "confident"), [
+    # The live miss (LD4): a direct question in the owner's DM, ignore 0.59 / reply 0.40 at confidence 0.38.
+    (_action("ignore", 0.38, reply=0.40, react=0.01, ignore=0.59), True, False),
+    (_action("ignore", 0.38, reply=0.40, react=0.01, ignore=0.59), False, False),
+    # Real sign-offs in the owner's DM ("ok thanks", "night!") come back at 0.87-0.90.
+    (_action("ignore", 0.82, reply=0.04, react=0.08, ignore=0.88), True, True),
+    (_action("ignore", 0.72, reply=0.12, react=0.08, ignore=0.80), True, False),
+    # Two friends talking between themselves in a group: 0.72-0.81.
+    (_action("ignore", 0.58, reply=0.25, react=0.03, ignore=0.72), False, True),
+    # Without probabilities the confidence stands in for the probability.
+    (_action("ignore", 0.90), True, True),
+    (_action("ignore", 0.80), True, False),
+    (_action("ignore", 0.70), False, True),
+])
+async def test_ignore_needs_a_real_probability_and_more_in_the_owner_dm(jev, answer, owner_dm, confident):
+    def respond(request):
+        return httpx.Response(200, json={"answers": {"action": answer}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        verdict = await triage_online(jev(http), "card", "<chat_window/>", owner_dm=owner_dm, min_confidence=0.35)
+    assert (verdict.action, verdict.confident) == ("ignore", confident)
+
+
+async def test_the_confidence_setting_still_floors_ignore(jev):
+    answer = _action("ignore", 0.5, reply=0.05, react=0.05, ignore=0.9)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"answers": {"action": answer}}),
+    )) as http:
+        verdict = await triage_online(jev(http), "card", "<chat_window/>", min_confidence=0.6)
+    assert not verdict.confident
+
+
+@pytest.mark.parametrize(("answer", "choice", "expected"), [
+    ({"type": "choice", "choice": "reply", "confidence": 0.4, "probabilities": {"reply": 0.4, "ignore": 0.59}},
+     "ignore", 0.59),
+    ({"type": "choice", "choice": "ignore", "confidence": 0.8}, "ignore", 0.8),  # no probabilities: the confidence
+    ({"type": "choice", "choice": "reply", "confidence": 0.8}, "ignore", 0.0),
+    ({"type": "choice", "choice": "ignore", "probabilities": {"ignore": 1.5}, "confidence": 0.7}, "ignore", 0.7),
+    ({"type": "choice", "choice": "ignore"}, "ignore", None),
+    ({"type": "score", "score": 2}, "ignore", None),
+    (None, "ignore", None),
+])
+def test_probability_reads_jevs_probabilities_and_falls_back_to_its_confidence(answer, choice, expected):
+    from dom.jev import probability
+    assert probability(answer, choice) == expected
