@@ -185,6 +185,17 @@ def test_only_confident_answers_and_offered_targets_act(answers, why):
     assert not verdict.act and verdict.why.startswith(why)
 
 
+@pytest.mark.parametrize("care, confidence, acts", [
+    ("plain", .85, True), ("personal", .8, True),
+    ("plain", .7, False), ("personal", .5, False),  # unsure: never passed on, as before
+    ("delicate", .95, False), ("sensitive", .3, False),  # only plain or personal news goes anywhere
+])
+def test_news_takes_the_shared_care_rule_and_stays_as_careful_as_before(care, confidence, acts):
+    answers = {k: {"choice": c, "confidence": .9} for k, c in {"worth": "yes", "kept": "no", "to": "t1"}.items()}
+    verdict = judge({**answers, "care": {"choice": care, "confidence": confidence}}, {"t1"}, False)
+    assert verdict.act is acts and (acts or "never passed on" in verdict.why)
+
+
 def test_a_confident_yes_picks_the_offered_target():
     answers = {k: {"choice": c, "confidence": .9} for k, c in
                {"care": "plain", "worth": "yes", "kept": "no", "to": "t1", "rule": "no"}.items()}
@@ -379,7 +390,7 @@ async def test_with_nobody_it_may_reach_jev_is_not_even_asked(make_app):
     (Jev(kept="yes"), "may be meant to stay in the chat"),
     (Jev(worth="no"), "not news worth passing on"),
     (Jev(care="sensitive"), "sensitive: never passed on"),
-    (Jev(confidence=0.6), "sensitive: never passed on"),
+    (Jev(confidence=0.6), "delicate: never passed on"),  # unsure: one-to-one only, never news
 ])
 async def test_jev_saying_no_drops_it(make_app, jev, why):
     app = make_app()
@@ -946,3 +957,13 @@ async def test_a_message_id_sent_as_a_string_is_still_noted(make_app):
     await say(app, "quiz moved to friday, same time", msg_id=5)
     [item_id] = await notice(app, {"msg": "5", "gist": NEWS})
     assert items(app)[0]["source_msg_id"] == 5
+
+
+async def test_news_whose_message_turns_out_forwarded_is_dropped_before_it_goes(make_app):
+    app = make_app()
+    await setup(app, Jev())
+    await noted(app)
+    app.store._conn.execute("UPDATE messages SET forwarded = 1 WHERE chat_id = ? AND msg_id = 5", (str(GROUP),))
+    await tick(app)
+    [item] = items(app)
+    assert item["state"] == "dropped" and "forward" in item["drop_reason"]

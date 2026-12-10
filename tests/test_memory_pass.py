@@ -826,6 +826,64 @@ async def test_no_pass_when_nothing_new_was_said_in_the_session(make_app):
     assert app.script.requests == []
 
 
+async def test_a_chat_dom_never_went_online_in_gets_a_pass_once_it_has_been_quiet(make_app, tmp_path):
+    app = make_app(contents=(ops(add("MEMORY.md", "fact")),))
+    await approve(app, GROUP)
+    await put(app, GROUP, 1, "something worth keeping")
+    app.store._conn.execute("UPDATE messages SET created_at = ? WHERE chat_id = ?",
+                            (app.dispatch.now().isoformat(), str(GROUP)))  # said just now
+    app.dispatch.now.advance(minutes=10)
+    await app.dispatch._background_jobs()
+    await drain_dispatch(app.dispatch)
+    assert app.script.requests == []  # still being talked in
+    app.dispatch.now.advance(minutes=25)
+    await app.dispatch._background_jobs()
+    await drain_dispatch(app.dispatch)
+    assert files(tmp_path, "memory/MEMORY.md") == "- fact"
+    await app.dispatch._background_jobs()
+    await drain_dispatch(app.dispatch)
+    assert len(app.script.requests) == 1  # read: nothing left past the cursor
+
+
+async def test_a_catch_up_pass_the_spend_hold_skips_waits_before_it_is_asked_again(make_app, monkeypatch):
+    from dom import dispatch as dispatch_module
+
+    app = make_app()
+    await approve(app, GROUP)
+    await put(app, GROUP, 1, "something worth keeping")
+    asked = []
+
+    async def skipped(self, chat_id):
+        asked.append(chat_id)
+        return False  # held by the spend cap: not run, nothing recorded as a pass
+
+    monkeypatch.setattr(dispatch_module.MemoryPass, "run", skipped)
+    for _ in range(3):  # three heartbeats a minute apart
+        await app.dispatch._background_jobs()
+        await drain_dispatch(app.dispatch)
+        app.dispatch.now.advance(minutes=1)
+    assert asked == [GROUP]
+    app.dispatch.now.advance(minutes=30)
+    await app.dispatch._background_jobs()
+    await drain_dispatch(app.dispatch)
+    assert asked == [GROUP, GROUP]
+
+
+async def test_a_session_end_lost_to_a_restart_is_caught_up(make_app, tmp_path):
+    app = make_app(contents=(ops(add("MEMORY.md", "fact")),))
+    await approve(app, GROUP)
+    await put(app, GROUP, 1, "something worth keeping")
+    habits = await online_chat(app, GROUP)
+    app.dispatch.now.advance(minutes=11)
+    app.dispatch.presence.on_session_end = None  # the ask is lost: Dom restarted before the pass ran
+    await app.dispatch.presence.state(GROUP, habits)
+    app.dispatch.presence.on_session_end = app.dispatch.request_memory_pass
+    app.dispatch.now.advance(minutes=30)
+    await app.dispatch._background_jobs()
+    await drain_dispatch(app.dispatch)
+    assert files(tmp_path, "memory/MEMORY.md") == "- fact"
+
+
 async def test_a_pass_runs_when_the_owner_sends_dom_to_sleep(make_app, tmp_path):
     app = make_app(contents=(ops(add("MEMORY.md", "fact")),))
     await approve(app, GROUP)

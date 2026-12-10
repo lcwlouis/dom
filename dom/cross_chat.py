@@ -145,14 +145,15 @@ class CrossChat:
         # hold is decided by the rule as it was then; one he has removed since leaves an ordinary mention or reply.
         captured = held = self._held.pop((msg.chat_id, msg.msg_id), None)
         why = "replied to the owner" if msg.replies_to_owner else "mentioned the owner"
-        if held is not None and call not in ("asking", "urgent") and all(
+        past = verdict.confident_owner_call if verdict is not None else None  # what may ping past his words
+        if held is not None and past not in ("asking", "urgent") and all(
             rule["id"] != held["id"] for rule in await self.store.mind_rules()
         ):
             held = None  # the owner removed that rule meanwhile: an ordinary mention or reply, below
             why += f" (the owner's rule #{captured['id']} was removed)"
-        if held is not None:  # only a confident "someone is asking" pings past his words
-            if call in ("asking", "urgent"):
-                await self._ping(msg, scope, f"{why}; {judged}", level=call)
+        if held is not None:  # only a confident "someone is asking" pings past his words, an urgent one too
+            if past in ("asking", "urgent"):
+                await self._ping(msg, scope, f"{why}; {judged}", level=past)
             else:
                 await self._ping(msg, scope, f"{why}; {judged}", held=held)
             return

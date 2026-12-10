@@ -35,7 +35,9 @@ With pings on, Dom remembers each ask for a day. Asked again in the same chat, h
 pinging you twice, and the ask closes when you write in that group yourself. He also notices an ask that doesn't name
 you ("anyone know if he's coming?"), in a group or a friend's DM, and lets a reply to you that only chats with you go
 by. Talking about you is not asking for you. While Dom is asleep in a chat (or offline in a friend's DM) he checks
-only messages that name you, so an ask that doesn't name you is not noticed then.
+only messages that name you, so an ask that doesn't name you is not noticed then. Anything Jev calls urgent reaches
+you however unsure it is, since a ping goes only to you, except where you told Dom not to ping you: there only a
+confident answer gets past your words.
 
 The ping reads like a text from a friend ("Sam's asking in Trivia Night if you're still coming tonight"). Asks within
 two minutes arrive as one message. Asks that come while your activity line says you are away wait for the time you
@@ -95,9 +97,17 @@ decided.
   said in a group, that switch counts in both the group and the person's DM, and so does the group's **Things said in
   "<chat>" may be passed on**. "Stop checking in on
   Sam" in your DM makes a rule, like the ones for pings; for checking back only "never" is kept.
+- How careful to be is Jev's own pick (plain, personal, delicate or sensitive), never less careful than the words
+  say: a single sensitive word in the follow-up or the message it rests on still wins. When Jev is really unsure something
+  said in a group is plain, it is treated as one-to-one: checked on only in their own DM, through your preview.
+- Something forwarded, sent through an inline bot or quoted from another chat isn't the sender's own news, so Dom never
+  checks back on it with them, and never passes it on.
 
 Switching follow-ups back to **Shadow** or **Off**, or two failed daily checks of the classifier in a row, settles
-anything he was about to ask as not sent.
+anything he was about to ask as not sent. The daily check judges what Dom would actually do with Jev's answers: where
+the follow-up would go (the same chat, their DM, or nowhere), and for plain things said in a group, that Jev did not
+call them more careful than they are. After an upgrade, a run of failed checks left by the older version clears on its
+own after the next passing check.
 
 ## Passing news on
 

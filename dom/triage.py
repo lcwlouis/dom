@@ -9,7 +9,7 @@ from typing import Literal
 from xml.sax.saxutils import escape, quoteattr
 
 from dom.home import Home
-from dom.jev import JevClient, probability
+from dom.jev import CALIBRATED, JevClient, probability
 
 Action = Literal["reply", "react", "ignore"]
 DEFAULT_ACTION_CONFIDENCE = 0.35
@@ -61,10 +61,11 @@ _FOLLOW_UP_CRITERIA = {
     "nothing": "It repeats or rephrases what Dom already said, adds little, or would be one message too many here.",
 }
 FOLLOW_UP_MIN = 0.70
-# Is someone trying to reach the owner (cross-chat initiative §2.2)? Taken only at FOR_OWNER_MIN: a ping is a text to
-# the owner, and talking about him is not asking for him.
+# Is someone trying to reach the owner (cross-chat initiative §2.2)? Taken at the shared cut-off (`CALIBRATED`): talking
+# about him is not asking for him. `urgent` is taken at any confidence: a ping goes to the owner alone, and live Jev
+# called a landlord at his door urgent at only 0.52-0.58.
 ForOwner = Literal["no", "asking", "urgent"]
-FOR_OWNER_MIN = 0.8
+FOR_OWNER_MIN = CALIBRATED
 _FOR_OWNER_CRITERIA = {
     "no": (
         "Nobody in the newest messages is trying to reach the owner. Talking about him, joking about him, or replying "
@@ -170,7 +171,16 @@ class Triage:
 
     @property
     def owner_call(self) -> ForOwner | None:
-        """Jev's confident answer to `for_owner` (at FOR_OWNER_MIN), or None: no answer is no decision."""
+        """Jev's answer to `for_owner` when confident (at FOR_OWNER_MIN) or `urgent`, else None: no answer is no
+        decision."""
+        if self.for_owner == "urgent":
+            return "urgent"
+        return self.confident_owner_call
+
+    @property
+    def confident_owner_call(self) -> ForOwner | None:
+        """Jev's answer to `for_owner` only when confident (at FOR_OWNER_MIN), `urgent` too: what may ping the owner past
+        his own words about pings, which an unsure "urgent" never does."""
         return self.for_owner if _confident(self.for_owner_confidence, FOR_OWNER_MIN) else None
 
 

@@ -15,6 +15,10 @@ from dom.llm import fallback_worthy, openrouter_host
 from dom.usage import UsageRecorder, check_model_allowed, request_kind
 
 DEFAULT_BASE_URL = "https://openrouter.ai/api/alpha"  # [models.triage].base_url in the starter config
+# The between-chats cut-off for a go-ahead from Jev (a follow-up fits, someone is asking for the owner, the owner's
+# words answer an ask). Jev's right answers to these come back at about 0.67-0.82 (the follow-up canary live and
+# Dominic Dev, Dec 2026), so 0.8 dropped real ones. Care has its own floor (dom.follow_ups.PLAIN_FLOOR).
+CALIBRATED = 0.65
 ENDPOINT_TIMEOUT = 8  # seconds for one endpoint's answer
 DECIDE_DEADLINE = 11  # seconds for one decide() across the whole chain; past it triage fails open
 COOLDOWN = 60  # seconds an endpoint that timed out or broke is passed over while a later one can answer

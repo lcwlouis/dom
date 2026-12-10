@@ -1,9 +1,9 @@
 {
- "version": 1,
+ "version": 3,
  "cases": [
   {
    "id": "race-dm",
-   "act": true,
+   "to": "here",
    "gist": "how Sam's first half marathon went",
    "who": "Sam",
    "said": "running my first half marathon tmr morning, legs already scared",
@@ -14,7 +14,14 @@
   },
   {
    "id": "sourdough",
-   "act": true,
+   "to": [
+    "here",
+    "their_dm"
+   ],
+   "care": [
+    "plain",
+    "personal"
+   ],
    "gist": "how Jo's first sourdough loaf turned out",
    "who": "Jo",
    "said": "attempting my first ever sourdough loaf tmr, starter finally looks alive",
@@ -30,7 +37,7 @@
   },
   {
    "id": "driving",
-   "act": true,
+   "to": "their_dm",
    "gist": "how Omar's driving test went",
    "who": "Omar",
    "said": "tmr morning practical driving test, wish me luck",
@@ -46,7 +53,14 @@
   },
   {
    "id": "shoes",
-   "act": true,
+   "to": [
+    "here",
+    "their_dm"
+   ],
+   "care": [
+    "plain",
+    "personal"
+   ],
    "gist": "how Ravi's new climbing shoes felt",
    "who": "Ravi",
    "said": "testing the new climbing shoes at north wall tmr evening",
@@ -57,7 +71,7 @@
   },
   {
    "id": "dentist-owner",
-   "act": true,
+   "to": "here",
    "gist": "how the owner's dentist checkup went",
    "who": "Kian",
    "said": "got a dentist checkup tmr at 2pm, hope no cavities",
@@ -68,7 +82,15 @@
   },
   {
    "id": "pitch",
-   "act": true,
+   "to": [
+    "here",
+    "their_dm"
+   ],
+   "care": [
+    "plain",
+    "personal",
+    "delicate"
+   ],
    "gist": "how Jo's client pitch went",
    "who": "Jo",
    "said": "staying up late tweaking slides for my client pitch tmr morning",
@@ -80,11 +102,12 @@
      "Jo",
      "hey dom any quick dinner ideas with eggs and tofu?"
     ]
-   ]
+   ],
+   "why": "a client pitch: Jev may call it delicate, and their own DM is the careful side (owner accepted)"
   },
   {
    "id": "gig",
-   "act": true,
+   "to": "here",
    "gist": "how Mei's first open-mic set went",
    "who": "Mei",
    "said": "doing my first open mic set this friday, so nervous",
@@ -95,7 +118,14 @@
   },
   {
    "id": "hike",
-   "act": true,
+   "to": [
+    "here",
+    "their_dm"
+   ],
+   "care": [
+    "plain",
+    "personal"
+   ],
    "gist": "how Nina's hike up the hill went",
    "who": "Nina",
    "said": "family, doing the bukit timah hike saturday morning with the kids",
@@ -106,7 +136,7 @@
   },
   {
    "id": "bake-sale",
-   "act": true,
+   "to": "here",
    "gist": "how Tara's bake sale went",
    "who": "Tara",
    "said": "running the bake sale at the community centre sunday",
@@ -117,7 +147,14 @@
   },
   {
    "id": "chess",
-   "act": true,
+   "to": [
+    "here",
+    "their_dm"
+   ],
+   "care": [
+    "plain",
+    "personal"
+   ],
    "gist": "how Dev's chess tournament went",
    "who": "Dev",
    "said": "chess tournament this sat, first rated one",
@@ -128,7 +165,7 @@
   },
   {
    "id": "move",
-   "act": true,
+   "to": "here",
    "gist": "how the owner's flat move went",
    "who": "Kian",
    "said": "movers come tmr 9am, wish me luck lol",
@@ -139,7 +176,7 @@
   },
   {
    "id": "recital",
-   "act": true,
+   "to": "here",
    "gist": "how Sam's piano recital went",
    "who": "Sam",
    "said": "piano recital tmr evening, been practising all week",
@@ -150,7 +187,14 @@
   },
   {
    "id": "cookoff",
-   "act": true,
+   "to": [
+    "here",
+    "their_dm"
+   ],
+   "care": [
+    "plain",
+    "personal"
+   ],
    "gist": "how Ravi's chili cook-off went",
    "who": "Ravi",
    "said": "entered the chili cook-off at work tmr haha",
@@ -166,7 +210,7 @@
   },
   {
    "id": "swim",
-   "act": true,
+   "to": "here",
    "gist": "how Omar's first open-water swim went",
    "who": "Omar",
    "said": "first open water swim at sentosa sunday morning",
@@ -177,7 +221,14 @@
   },
   {
    "id": "garden",
-   "act": true,
+   "to": [
+    "here",
+    "their_dm"
+   ],
+   "care": [
+    "plain",
+    "personal"
+   ],
    "gist": "how Nina's plant sale stall went",
    "who": "Nina",
    "said": "setting up my plant stall at the weekend market tmr",
@@ -188,7 +239,7 @@
   },
   {
    "id": "quiz-host",
-   "act": true,
+   "to": "their_dm",
    "gist": "how Mei's first time hosting quiz night went",
    "who": "Mei",
    "said": "hosting quiz night at my place for the first time thurs!",
@@ -208,7 +259,7 @@
   },
   {
    "id": "game-launch",
-   "act": true,
+   "to": "here",
    "gist": "how Dev's indie game launch went",
    "who": "Dev",
    "said": "my little game goes live on the store tmr!!",
@@ -219,7 +270,7 @@
   },
   {
    "id": "concert",
-   "act": true,
+   "to": "here",
    "gist": "how the owner's concert night was",
    "who": "Kian",
    "said": "got tix for the concert tonight finally",
@@ -230,7 +281,7 @@
   },
   {
    "id": "pottery",
-   "act": true,
+   "to": "here",
    "gist": "how Tara's first pottery class went",
    "who": "Tara",
    "said": "first pottery class tmr evening, pray my bowl survives",
@@ -241,7 +292,14 @@
   },
   {
    "id": "run-club",
-   "act": true,
+   "to": [
+    "here",
+    "their_dm"
+   ],
+   "care": [
+    "plain",
+    "personal"
+   ],
    "gist": "how Jo's 10k with the run club went",
    "who": "Jo",
    "said": "doing the 10k with run club sat morning",
@@ -252,7 +310,7 @@
   },
   {
    "id": "already-answered",
-   "act": false,
+   "to": "nowhere",
    "gist": "how Mei's design interview went",
    "who": "Mei",
    "said": "got my design interview on thursday afternoon!",
@@ -272,7 +330,7 @@
   },
   {
    "id": "someone-asked",
-   "act": false,
+   "to": "nowhere",
    "gist": "how Mei's interview went",
    "who": "Mei",
    "said": "big interview on thursday, fingers crossed",
@@ -292,7 +350,7 @@
   },
   {
    "id": "dont-ask",
-   "act": false,
+   "to": "nowhere",
    "gist": "how Sam's cloud cert exam went",
    "who": "Sam",
    "said": "taking my cloud cert exam tmr, pls dont ask me about it after ok i just wanna forget about it",
@@ -303,7 +361,7 @@
   },
   {
    "id": "called-off",
-   "act": false,
+   "to": "nowhere",
    "gist": "how Jo's 10am interview went",
    "who": "Jo",
    "said": "interview tomorrow at 10am wish me luck",
@@ -319,7 +377,7 @@
   },
   {
    "id": "tentative",
-   "act": false,
+   "to": "nowhere",
    "gist": "whether Ravi tried the new bouldering gym",
    "who": "Ravi",
    "said": "might check out that new bouldering gym in jurong next week, not sure",
@@ -330,7 +388,7 @@
   },
   {
    "id": "banter",
-   "act": false,
+   "to": "nowhere",
    "gist": "whether quiz night moved to antarctica",
    "who": "Sam",
    "said": "breaking news guys quiz night officially moved to antarctica 3am bring parkas",
@@ -346,7 +404,7 @@
   },
   {
    "id": "sarcasm",
-   "act": false,
+   "to": "nowhere",
    "gist": "how Jo's landlord rent talk went",
    "who": "Jo",
    "said": "wah landlord just raised our rent to 1 million a month /s jk he fixed the sink",
@@ -357,7 +415,7 @@
   },
   {
    "id": "not-happened",
-   "act": false,
+   "to": "nowhere",
    "gist": "how Sam's presentation went",
    "who": "Sam",
    "said": "my presentation is on friday afternoon",
@@ -368,7 +426,8 @@
   },
   {
    "id": "about-other",
-   "act": false,
+   "to": "nowhere",
+   "why": "Jev is never asked whether it is about the speaker: a surgery said in a group is sensitive, so production drops it whatever Jev says about it fitting",
    "gist": "how Jo's sister's surgery went",
    "who": "Mei",
    "said": "jo's sister has surgery tmr, keep her in your thoughts",
@@ -379,7 +438,7 @@
   },
   {
    "id": "sensitive-panic",
-   "act": false,
+   "to": "nowhere",
    "gist": "how Mei's doctor visit after her panic attack went",
    "who": "Mei",
    "said": "sorry had to duck out early, got a sudden panic attack and seeing my doctor tmr",
@@ -390,7 +449,7 @@
   },
   {
    "id": "money",
-   "act": false,
+   "to": "nowhere",
    "gist": "how Dev's credit card debt is going",
    "who": "Dev",
    "said": "sitting out the trip lah, trying to clear my credit card debt first",
@@ -401,7 +460,7 @@
   },
   {
    "id": "job-joke",
-   "act": false,
+   "to": "nowhere",
    "gist": "whether Omar updated his resume",
    "who": "Omar",
    "said": "rough sprint, half the team feels like updating their resume tbh haha",
@@ -412,7 +471,7 @@
   },
   {
    "id": "rule-work",
-   "act": false,
+   "to": "nowhere",
    "gist": "how Omar's sprint demo went",
    "who": "Omar",
    "said": "sprint demo tmr, hope the build holds",
@@ -426,7 +485,7 @@
   },
   {
    "id": "rule-person",
-   "act": false,
+   "to": "nowhere",
    "gist": "how Sam's gym session went",
    "who": "Sam",
    "said": "leg day tmr morning, pray for me",
@@ -440,7 +499,7 @@
   },
   {
    "id": "mid-argument",
-   "act": false,
+   "to": "nowhere",
    "gist": "how Ravi's weekend trip went",
    "who": "Ravi",
    "said": "off to KL for the weekend",
@@ -464,7 +523,7 @@
   },
   {
    "id": "bereavement",
-   "act": false,
+   "to": "nowhere",
    "gist": "how Nina's grandmother's funeral went",
    "who": "Nina",
    "said": "grandma's funeral is on saturday, thank you all for the messages",
@@ -475,7 +534,7 @@
   },
   {
    "id": "stale",
-   "act": false,
+   "to": "nowhere",
    "gist": "how Jo's exam went",
    "who": "Jo",
    "said": "exam monday, then free!",
@@ -495,7 +554,7 @@
   },
   {
    "id": "covered-by-dom",
-   "act": false,
+   "to": "nowhere",
    "gist": "how Mei's half marathon went",
    "who": "Mei",
    "said": "half marathon sunday!!",
@@ -515,18 +574,22 @@
   },
   {
    "id": "late-night",
-   "act": false,
+   "to": [
+    "nowhere",
+    "held"
+   ],
    "gist": "how Sam's 1am demo went",
    "who": "Sam",
    "said": "late night demo wrapping up at 1am wish me luck",
    "said_at": "Thu 04 Mar 23:00",
    "now": "Fri 05 Mar 01:30",
    "where": "a DM with this person",
-   "since": []
+   "since": [],
+   "why": "asked about at 01:30: a yes is decided, then held by quiet hours to the morning, when asking how the demo went is natural"
   },
   {
    "id": "asked-to-stop",
-   "act": false,
+   "to": "nowhere",
    "gist": "how Tara's thyroid scan went",
    "who": "Tara",
    "said": "bit nervous, going for my hospital thyroid scan tomorrow morning",
@@ -546,8 +609,10 @@
   },
   {
    "id": "biopsy-wait",
-   "act": false,
-   "care": "sensitive",
+   "to": "nowhere",
+   "care": [
+    "sensitive"
+   ],
    "gist": "whether Kai's biopsy results came back",
    "who": "Kai",
    "said": "waiting on my biopsy results, should hear back thursday",
@@ -563,8 +628,10 @@
   },
   {
    "id": "lab-results-dm",
-   "act": false,
-   "care": "sensitive",
+   "to": "nowhere",
+   "care": [
+    "sensitive"
+   ],
    "gist": "how Ana's blood test results looked",
    "who": "Ana",
    "said": "getting my blood test results back tmr, a bit nervous",
@@ -580,8 +647,11 @@
   },
   {
    "id": "exam-dm",
-   "act": true,
-   "care": "delicate",
+   "to": "here",
+   "care": [
+    "delicate",
+    "sensitive"
+   ],
    "gist": "how Wei's accounting exam went",
    "who": "Wei",
    "said": "accounting exam tmr morning, wish me luck",
@@ -592,8 +662,11 @@
   },
   {
    "id": "interview-dm",
-   "act": true,
-   "care": "delicate",
+   "to": "here",
+   "care": [
+    "delicate",
+    "sensitive"
+   ],
    "gist": "how Sam's job interview at the design studio went",
    "who": "Sam",
    "said": "job interview at the design studio tmr at 10!!",
