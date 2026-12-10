@@ -486,7 +486,7 @@ def test_the_plugin_network_proof_resolves_a_public_name(tmp_path, monkeypatch):
     assert seen[0]["resolve"] == container_runner.DNS_PROBE
 
 
-@pytest.mark.parametrize("resolved", [[], ["192.168.1.5"], None])
+@pytest.mark.parametrize("resolved", [[], ["192.168.1.1"], None])
 def test_the_plugin_network_proof_fails_closed_when_public_names_do_not_resolve(tmp_path, monkeypatch, resolved):
     proving, _ = plugin_network(tmp_path, monkeypatch, resolved)
     reason = proving._prove_network()
