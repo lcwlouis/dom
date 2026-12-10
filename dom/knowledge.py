@@ -542,6 +542,11 @@ class KnowledgeIndex:
                 kept.append(row)
         return kept
 
+    async def forget_file(self, rel: str) -> None:
+        """Drop a note's rows and its archive's at once, after the owner changed it: the next refresh reads both again,
+        and until then a search never serves the old wording or audience."""
+        await self.store._run(self._drop_files, {rel, notes.former_rel(rel)})
+
     def _fresh(self, rows: list[Any], chat_id: str, owner: bool, people: tuple[int, ...]) -> list[Any]:
         """Drop each structured fact (`memory_fact_id`) the tables no longer let this chat see. The index lags the
         tables (it refreshes after a memory pass), so a fact narrowed, reworded, moved to Archive only or forgotten

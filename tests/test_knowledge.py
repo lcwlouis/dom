@@ -9,6 +9,8 @@ from dom.embedding import EmbeddingProvider, EmbeddingRouter
 from dom.knowledge import KnowledgeIndex, PROBE_TEXT
 from dom.memory_pass import MemoryPass
 from dom.models import StoredMessage
+from test_web_api_memory_chats import version
+from test_web_auth import ORIGIN
 from tghelpers import FRIEND, GROUP, OWNER
 
 OTHER = -2002
@@ -1008,3 +1010,37 @@ async def test_a_chat_note_line_tagged_for_another_chat_is_found_in_neither(make
         for mode, query in (("keyword", "Japan"), ("meaning", "holiday"), ("entity", f"{GROUP}")):
             assert not any("budget" in hit["text"] for hit in await tool_search(app, group, query, mode)), mode
 
+
+async def test_a_note_line_narrowed_since_the_index_read_it_stops_matching_at_once(make_app):
+    """EB3: the owner makes a shared project line his own again; an index row from before must not serve it."""
+    app = make_app()
+    app.home._write_regular("memory/projects/japan.md", "- Japan holiday project budget {any}")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(vectors([]))) as http:
+        app.knowledge = KnowledgeIndex(app.store, app.home, embedding_router(app, http), allowed=allowed, chat_id=OWNER)
+        await app.knowledge.run_pending()
+        group = tool_ctx(app, GROUP, "group", FRIEND, participants=(FRIEND,))
+        assert any("budget" in hit["text"] for hit in await tool_search(app, group, "Japan"))
+        app.home._write_regular("memory/projects/japan.md", "- Japan holiday project budget")  # no refresh
+        for mode, query in (("keyword", "Japan"), ("meaning", "holiday"), ("entity", "japan")):
+            assert not any("budget" in hit["text"] for hit in await tool_search(app, group, query, mode)), mode
+        app.home._write_regular("memory/projects/japan.md", "- Japan holiday project costs {any}")  # reworded
+        assert not any("budget" in hit["text"] for hit in await tool_search(app, group, "Japan"))
+        owner_dm = tool_ctx(app, OWNER, "owner_dm", OWNER)
+        assert not any("budget" in hit["text"] for hit in await tool_search(app, owner_dm, "budget"))
+
+
+async def test_a_dashboard_save_drops_the_notes_old_search_rows(make_app, browser):
+    """EB3: the save itself forgets the note's rows, so no old public row is left for the next search."""
+    app = make_app()
+    rel = "memory/projects/japan.md"
+    app.home._write_regular(rel, "- Japan holiday project budget {any}")
+    await app.knowledge.refresh()
+    content = "- Japan holiday project budget"
+    async with browser(app) as client:
+        saved = await client.post("/api/memory/save", headers={"Origin": ORIGIN, "Content-Type": "application/json"},
+                                  json={"file": rel, "version": version(app.home.read(rel)), "content": content})
+        assert saved.status_code == 200, saved.text
+    public = app.store._conn.execute(
+        "SELECT COUNT(*) FROM knowledge_facts WHERE file = ? AND private = 0", (rel,)).fetchone()[0]
+    assert public == 0
+    assert not await app.knowledge.search("Japan", requester_chat_id=GROUP, mode="keyword")
