@@ -38,6 +38,7 @@ from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_m
 from dom.desktop.receipts import shown_status
 from dom.owner_time import day_label
 from dom.home import Home, PrivateAccessError
+from dom.jobs import Unfinished
 from dom.models import StoredMessage, VISIBILITY_OWNER_PRIVATE
 from dom.presence import read_habits
 from dom.telegram import executor
@@ -526,6 +527,9 @@ class Noticings:
         day = self._waking_day(now_local)
         if await app.store.kv_get(NOTICINGS_DAY_KEY) == day.isoformat():
             return []
+        # A noticing nobody answered in a week is over, as a plugin pitch is: it leaves the pending list.
+        await app.store.expire_noticings((now_local - plugin_pitches.WEEK).astimezone(timezone.utc).isoformat(),
+                                         now_local.astimezone(timezone.utc).isoformat())
         stored = await self._reflect(app, owner, now_local, day)
         if await app.store.kv_get(NOTICINGS_DAY_KEY) == day.isoformat():  # the night is done: never on a retry
             try:  # after the night's noticings and outside their cap, so it never costs one of them
@@ -601,12 +605,8 @@ class Noticings:
             with model_request("reflection", owner, allowed):
                 await check_model_allowed()
                 reply = await app.client.complete(request, [])
-        except ModelCallSkipped:
-            log.info("noticings reflection skipped (spend cap or approval)")
-            return []
-        except Exception:
-            log.exception("noticings reflection model call failed")
-            return []
+        except ModelCallSkipped:  # not done: the nightly job tries again, and the window carries to the next night
+            raise Unfinished("the noticings model call was held back (spend limit or approval)") from None
 
         raw = reply.get("content")
         try:

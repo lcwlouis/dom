@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from dom import interests
+from dom import interests, reflection
 from dom.memory import dashboard, engine, service
 from dom.telegram import owner
 from dom.web.model_settings import _input
@@ -224,7 +224,7 @@ async def dom_life(request: Request) -> dict:
     return {
         "reflections": await _call(app, dashboard.reflections),
         "interests": await asyncio.to_thread(interests.shown, app.home.scoped(allow_private=False)),
-        "journal": [entry.strip() for entry in journal[-5:]][::-1],
+        "journal": [view for entry in journal[-5:][::-1] if (view := reflection.shown(entry))["entry"]],
     }
 
 

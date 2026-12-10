@@ -18,6 +18,7 @@ from dom import interests, projects, selfwork, world_change
 from dom.agent import unfence
 from dom.desktop.receipts import LINK
 from dom.home import Home, PrivateAccessError
+from dom.jobs import Unfinished
 from dom.notes import limit_to_chat, strip_tags
 from dom.notice import sentences
 from dom.presence import Habits, read_habits
@@ -53,6 +54,11 @@ PUBLIC_FORMAT = (
     f"The mood must be exactly one of: {', '.join(MOODS)}, and it follows from something in <day> or <messages>; "
     "a quiet day may be written as a quiet day. "
     f"Slider changes are optional, at most ±0.1 each, and only for {', '.join(NAMES)}."
+)
+FEELINGS_FORMAT = (
+    ' You may also include "feelings": [{"about": "the name of a person or group from <messages>, or empty", '
+    '"text": "one short first-person sentence of how you feel about them"}], at most 3, only for a feeling the entry '
+    "really expresses. They are kept on your own page for the owner to read, never as facts about anyone."
 )
 TOPICS_FORMAT = (
     " topics is two or three general topics the entry is about, one to three plain words each, never a person or a chat."
@@ -136,6 +142,26 @@ def mood(home: Home, today: date) -> str | None:
     return None
 
 
+def shown(entry: str) -> dict[str, str]:
+    """A stored journal entry as the dashboard shows it: its date, its mood and its own words. The topics and slider
+    nudges are bookkeeping and are left out, and so is the `entry: ` marker that keeps the text from reading as a heading.
+    An older entry with no marker shows its plain lines."""
+    lines = entry.splitlines()
+    day = lines[0].removeprefix("## ").strip() if lines and lines[0].startswith("## ") else ""
+    found = {"date": day, "mood": "", "entry": ""}
+    plain = []
+    for line in lines[1:]:
+        key, _, value = line.partition(": ")
+        if key == "mood":
+            found["mood"] = _feeling(value)
+        elif key == "entry":
+            found["entry"] = value.strip()
+        elif key not in ("topics", "nudges") and line.strip():
+            plain.append(line.strip())
+    found["entry"] = found["entry"] or "\n".join(plain)
+    return found
+
+
 def _sliders(values: dict, limit: float) -> dict[str, float]:
     return {
         name: round(min(limit, max(-limit, number)), 12)
@@ -200,10 +226,11 @@ def overlap(entry: str, previous: str) -> float:
 
 async def _ask(
     app: App, owner: int, context: str, *, private: bool, offer_edit: bool = False, offer_world: bool = False,
-    offer_interests: str = "", earlier: Sequence[str] = (),
-) -> tuple[str | None, object, object, object]:
-    """The journal body and the soul edit, world edit and interests change the reply proposes (None for one that was
-    not offered). `offer_interests` is the format note for the interests note, or "" not to offer it. An entry that
+    offer_interests: str = "", offer_feelings: bool = False, earlier: Sequence[str] = (),
+) -> tuple[str | None, object, object, object, object]:
+    """The journal body and the soul edit, world edit, interests change and feelings about people the reply proposes
+    (None for one that was not offered). `offer_interests` is the format note for the interests note, or "" not to
+    offer it. An entry that
     repeats one of `earlier` is asked for once more; if the second answer is unusable the first one is kept. The
     earlier entries are only compared here, never sent."""
     format_note = (PRIVATE_FORMAT if private else PUBLIC_FORMAT) + TOPICS_FORMAT
@@ -212,15 +239,17 @@ async def _ask(
     if offer_world:
         format_note += world_change.FORMAT
     format_note += offer_interests
+    if offer_feelings:
+        format_note += FEELINGS_FORMAT
     request = [
         {"role": "system", "content": f"{FRAME}\n{format_note}"},
         {"role": "user", "content": context},
     ]
 
-    def proposed(body: str, data: dict) -> tuple[str, object, object, object]:
+    def proposed(body: str, data: dict) -> tuple[str, object, object, object, object]:
         return (
             body, data.get("soul_edit") if offer_edit else None, data.get("world_edit") if offer_world else None,
-            data.get("interests") if offer_interests else None,
+            data.get("interests") if offer_interests else None, data.get("feelings") if offer_feelings else None,
         )
 
     repeated = None
@@ -241,7 +270,9 @@ async def _ask(
                 if attempt == 0:
                     request.append({"role": "user", "content": "Please answer again with only the required JSON object."})
     except ModelCallSkipped:
-        return repeated or (None, None, None, None)
+        if repeated:
+            return repeated
+        raise Unfinished("the journal's model call was held back (spend limit or approval)") from None
     except Exception:
         if repeated is None:
             raise
@@ -250,7 +281,7 @@ async def _ask(
     if repeated:
         return repeated
     log.warning("%s reflection skipped after two malformed replies", "private" if private else "public")
-    return None, None, None, None
+    return None, None, None, None, None
 
 
 def _context(soul: str, notes: str, topics: list[str], messages: str, day: str = "") -> str:
@@ -351,6 +382,25 @@ async def _day(app: App, home: Home, start: datetime, now: datetime, reading: st
     return "\n".join(lines)
 
 
+async def _layered(app: App) -> bool:
+    from dom.memory import service
+
+    return await service.ready(app)
+
+
+async def _record_feelings(app: App, feelings: object, journal_file: str, day: date) -> None:
+    """Keep the feelings about people an entry expressed on Dom's own page (layered memory). The entry is already
+    written: a failure here is logged and costs nothing else."""
+    if not feelings:
+        return
+    from dom.memory import dashboard
+
+    try:
+        await app.store.pac_tx(dashboard.add_reflections, feelings, journal_file, day.isoformat(), app.config)
+    except Exception:
+        log.exception("could not record Dom's feelings about people")
+
+
 async def _public(app: App, home: Home, owner: int, day: date, start: datetime, now: datetime, soul: str) -> None:
     if await app.store.kv_get(PUBLIC_DAY_KEY) == day.isoformat():
         return
@@ -380,14 +430,15 @@ async def _public(app: App, home: Home, owner: int, day: date, start: datetime, 
                 context += "\n" + past
                 offer_interests += interests.PAST_FORMAT
                 readings |= past_ids
-        body, edit, world, changes = await _ask(
+        body, edit, world, changes, feelings = await _ask(
             app, owner, context, private=False, offer_edit=await app.proposals.reflection_due(), offer_world=offer_world,
-            offer_interests=offer_interests, earlier=earlier,
+            offer_interests=offer_interests, offer_feelings=await _layered(app), earlier=earlier,
         )
         if edit is not None:
             await app.proposals.from_reflection(edit)
         if body is not None:
             home.append_journal(day, body)
+            await _record_feelings(app, feelings, "memory/JOURNAL.md", day)
             if world is not None:  # after the entry, so a refused change never costs the journal
                 await world_change.apply(app, world, day)
             try:
@@ -415,9 +466,12 @@ async def _private(app: App, home: Home, owner: int, day: date, start: datetime,
             notes = "\n\n".join(_read(home, f"private/{name}.md") for name in ("USER", "NOTES"))
             earlier = _this_week(entries, day)
             context = _context(soul, notes, _week_topics(earlier), messages)
-            body, _, _, _ = await _ask(app, owner, context, private=True, earlier=earlier)
+            body, _, _, _, feelings = await _ask(
+                app, owner, context, private=True, offer_feelings=await _layered(app), earlier=earlier,
+            )
             if body is not None:
                 home.append_journal(day, body, private=True)
+                await _record_feelings(app, feelings, "private/JOURNAL.md", day)
     await app.store.kv_set(PRIVATE_DAY_KEY, day.isoformat())
 
 

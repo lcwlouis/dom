@@ -278,6 +278,20 @@ async def test_plan_announces_tasks_in_the_owner_dm_as_a_short_notice_without_ca
     assert "<soul>" in request[1]["content"] and "Never plan logins" in request[0]["content"]
 
 
+async def test_a_plan_held_back_by_the_spend_rules_is_not_done_for_the_night(make_app, monkeypatch):
+    from dom.jobs import Unfinished
+
+    app = self_app(make_app, plan_reply(TASK))
+
+    async def held(chat_id):
+        return False
+
+    monkeypatch.setattr(app.dispatch, "background_allowed", held)
+    with pytest.raises(Unfinished):  # the nightly job tries again later instead of marking the day done
+        await app.self_work.plan()
+    assert await app.store.self_tasks() == []
+
+
 async def test_a_new_plan_expires_the_previous_one_and_inactive_setups_do_not_plan(make_app):
     app = self_app(make_app, plan_reply(NOTES))
     [old] = await planned(app, TASK)

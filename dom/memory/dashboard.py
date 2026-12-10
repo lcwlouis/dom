@@ -511,6 +511,41 @@ def reflections(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     ]
 
 
+MAX_FEELINGS = 3  # recorded from one journal entry
+FEELING_CHARS = 200
+
+
+def add_reflections(
+    conn: sqlite3.Connection, feelings: object, journal_file: str, journal_date: str, config: Any = None,
+) -> int:
+    """Record the feelings about people Dom's journal entry expressed (spec §2.2: Dom's own page only, never a fact).
+    Each is `{"about": a person's or group's page name or "", "text": one first-person sentence}`; a name that matches
+    no single page leaves the pointer empty. A line that looks like a secret, or one already recorded for that entry, is
+    skipped. Returns how many were added."""
+    added = 0
+    for item in (feelings if isinstance(feelings, list) else [])[:MAX_FEELINGS]:
+        if not isinstance(item, dict) or not isinstance(item.get("text"), str):
+            continue
+        text = " ".join(item["text"].split())[:FEELING_CHARS]
+        if not text or screen.looks_secret(text, config):
+            continue
+        if conn.execute("SELECT 1 FROM dom_reflections WHERE journal_file = ? AND journal_date = ? AND text = ?",
+                        (journal_file, journal_date, text)).fetchone():
+            continue
+        about = " ".join(str(item.get("about") or "").split()).casefold()
+        pages = [  # compared here: SQLite's lower() only folds ASCII
+            row[0] for row in conn.execute(
+                "SELECT id, label FROM memory_entities WHERE kind IN ('person', 'group') AND merged_into_id IS NULL")
+            if about and " ".join(str(row[1]).split()).casefold() == about
+        ]
+        conn.execute(
+            "INSERT INTO dom_reflections (about_entity_id, text, journal_file, journal_date, created_at) "
+            "VALUES (?, ?, ?, ?, ?)", (pages[0] if len(pages) == 1 else None, text, journal_file, journal_date, db.now()),
+        )
+        added += 1
+    return added
+
+
 def remove_reflection(conn: sqlite3.Connection, reflection_id: int) -> None:
     if conn.execute("UPDATE dom_reflections SET removed = 1 WHERE id = ? AND removed = 0", (reflection_id,)).rowcount != 1:
         raise engine.Refused("no_such_reflection")

@@ -142,6 +142,78 @@ async def test_malformed_output_retries_then_skips_only_that_half(make_app, capl
     assert len(app.script.requests) == 4
 
 
+async def test_a_held_back_journal_call_leaves_the_night_open_for_a_retry(make_app, monkeypatch):
+    from dom import reflection
+    from dom.jobs import Unfinished
+
+    app = make_app(contents=(json.dumps(PUBLIC), json.dumps(PRIVATE)))
+    await record(app, "PRIVATE-DM", OWNER)
+
+    async def held(chat_id):
+        return False
+
+    monkeypatch.setattr(app.dispatch, "background_allowed", held)
+    with pytest.raises(Unfinished):
+        await reflection.run(app)
+    assert app.script.requests == []
+    for key in (reflection.PUBLIC_DAY_KEY, reflection.PRIVATE_DAY_KEY, reflection.LAST_END_KEY):
+        assert await app.store.kv_get(key) is None  # not done, and the window is kept for the retry
+    monkeypatch.undo()
+    await reflection.run(app)  # the next try writes both entries
+    assert "the book chat got lively." in app.home.read("memory/JOURNAL.md")
+    assert "put a kettle on." in app.home.scoped(allow_private=True).read("private/JOURNAL.md")
+
+
+async def test_feelings_about_people_land_on_doms_page_when_memory_is_layered(make_app):
+    from dom import reflection
+    from dom.memory import dashboard, db
+    from test_memory_writer import layered
+
+    public = {**PUBLIC, "feelings": [
+        {"about": "fran", "text": "I worry about Fran when she goes quiet."},
+        {"about": "Nobody", "text": "I like how the book club teases each other."},
+        {"about": "Fran", "text": "My bank password is hunter22 and I like Fran"},  # a secret is never kept
+    ]}
+    private = {**PRIVATE, "feelings": [{"about": "Fran", "text": "I feel protective of Fran."}] * 2}
+    app = await layered(make_app, json.dumps(public), json.dumps(private))
+    with app.store._tx() as conn:
+        fran = db.person_entity(conn, OWNER, FRIEND, "Fran")
+    await record(app, "PRIVATE-DM", OWNER)
+    await reflection.run(app)
+
+    assert "feelings" in app.script.requests[0]["messages"][0]["content"]
+    rows = app.store._conn.execute(
+        "SELECT about_entity_id, text, journal_file FROM dom_reflections ORDER BY id").fetchall()
+    assert [tuple(r) for r in rows] == [
+        (fran, "I worry about Fran when she goes quiet.", "memory/JOURNAL.md"),
+        (None, "I like how the book club teases each other.", "memory/JOURNAL.md"),
+        (fran, "I feel protective of Fran.", "private/JOURNAL.md"),  # the same line twice is kept once
+    ]
+    # the dashboard card reads them newest first, with the page's name
+    assert [r["page_label"] for r in dashboard.reflections(app.store._conn)] == ["Fran", None, "Fran"][::-1]
+
+
+async def test_a_feeling_finds_a_page_whose_name_is_not_plain_ascii(make_app):
+    from dom import reflection
+    from dom.memory import db
+    from test_memory_writer import layered
+
+    public = {**PUBLIC, "feelings": [{"about": "  ÉLODIE ", "text": "I look forward to what Élodie says."}]}
+    app = await layered(make_app, json.dumps(public))
+    with app.store._tx() as conn:
+        elodie = db.person_entity(conn, OWNER, FRIEND, "Élodie")  # SQLite's lower() would not fold the É
+    await reflection.run(app)
+    assert [tuple(r) for r in app.store._conn.execute("SELECT about_entity_id FROM dom_reflections")] == [(elodie,)]
+
+
+async def test_feelings_are_not_asked_for_without_layered_memory(make_app):
+    from dom import reflection
+
+    app = make_app(contents=(json.dumps(PUBLIC),))
+    await reflection.run(app)
+    assert "feelings" not in app.script.requests[0]["messages"][0]["content"]
+
+
 async def test_mood_only_from_recent_public_entry_and_only_in_turn_note(make_app):
     from dom.reflection import mood
 

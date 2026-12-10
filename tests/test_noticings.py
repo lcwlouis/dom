@@ -11,7 +11,9 @@ import httpx
 import pytest
 from aiogram.types import CallbackQuery, Chat, Message, User
 
+from dom import noticings
 from dom.config import SelfWorkConfig
+from dom.jobs import Unfinished
 from dom.models import StoredMessage, VISIBILITY_OWNER_PRIVATE
 from dom.noticings import MAX_PER_NIGHT, contains_group_verbatim
 from dom.telegram.handlers import handle_callback
@@ -129,10 +131,45 @@ async def test_reflection_respects_spend_cap(make_app):
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
         app.client = chat(http, app)
-        created = await app.noticings.reflect()
+        with pytest.raises(Unfinished):  # held back, so the night is not done: the job tries again later
+            await app.noticings.reflect()
 
     assert calls == 0
-    assert created == []
+    assert await app.store.kv_get(noticings.NOTICINGS_DAY_KEY) is None
+
+
+async def test_a_failed_noticings_call_is_not_swallowed_so_the_night_is_tried_again(make_app):
+    app = make_app()
+    await add_msg(app, OWNER, "Remind me to check flight prices", msg_id=101)
+
+    async def respond(request):
+        return httpx.Response(500, json={"error": "down"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        app.client = chat(http, app)
+        with pytest.raises(Exception):
+            await app.noticings.reflect()
+    assert await app.store.kv_get(noticings.NOTICINGS_DAY_KEY) is None
+    assert await app.store.kv_get(noticings.NOTICINGS_LAST_END_KEY) is None
+
+
+async def test_a_noticing_nobody_answered_in_a_week_expires_but_is_no_dislike(make_app):
+    app = make_app(contents=(json.dumps({"goal_updates": [], "noticings": []}),))
+    now = app.dispatch.now()
+    card = {
+        "kind": "idea", "body": "", "action_kind": "chat", "action_payload_json": "{}",
+        "source_kind": "memory", "source_chat_id": None, "source_msg_id": None, "source_label": "Memory",
+    }
+    [old] = await app.store.create_noticings((now - timedelta(days=8)).date().isoformat(), [{**card, "title": "Haircut on 12 Dec"}],
+                                             (now - timedelta(days=8)).isoformat())
+    [fresh] = await app.store.create_noticings((now - timedelta(days=2)).date().isoformat(), [{**card, "title": "Water intake"}],
+                                               (now - timedelta(days=2)).isoformat())
+    await add_msg(app, OWNER, "Hello", msg_id=1)
+    await app.noticings.reflect()
+    expired, kept = await app.noticings.get(old["id"]), await app.noticings.get(fresh["id"])
+    assert (expired["status"], expired["outcome"]) == ("dismissed", "Expired")
+    assert kept["status"] == "pending"
+    assert await app.store.dismissed_noticings() == []  # unanswered is not a "Not now"
 
 
 async def test_group_verbatim_leak_and_r13_privacy_filter(make_app):

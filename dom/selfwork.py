@@ -56,6 +56,7 @@ from dom.desktop.sandbox import SELF_WORK, Refused
 from dom.desktop.worker import ENDED_SHORT, GuardRefused, Interrupted, LimitReached, PlanBreach, Progress
 from dom.home import WORLD, PrivateAccessError
 from dom.jev import JevUnavailable
+from dom.jobs import Unfinished
 from dom.desktop.receipts import LINK, SHORT_OF_DONE, STATUS_LABELS, record_task_receipt, shown_status
 from dom.notice import REVIEW_LABEL, compose, first_sentence, markup, send_notice, shorten
 from dom.search import SearchOutcome
@@ -516,7 +517,7 @@ class SelfWork:
                     if attempt == 0:
                         request.append({"role": "user", "content": "Please answer again with only the required JSON object."})
         except ModelCallSkipped:
-            return
+            raise Unfinished("the own-work plan's model call was held back (spend limit or approval)") from None
         if plan is None:
             log.warning("self-directed plan skipped after two malformed replies")
             return

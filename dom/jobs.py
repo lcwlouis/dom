@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
@@ -16,6 +16,14 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 MAX_ATTEMPTS = 4  # first attempt plus three retries
+# A failed job waits this long before its next try, so a home model that is down for a few minutes doesn't use all the
+# tries at once: the four tries span 45 minutes, inside the hour the nightly jobs are due in (`reflection.due`).
+RETRY_AFTER = timedelta(minutes=15)
+
+
+class Unfinished(Exception):
+    """Raised by a job that could not do its work for now (a model call held back by the spend cap or a lost approval)
+    and has nothing wrong to report: the day is not done, and the job is tried again after RETRY_AFTER."""
 
 
 class DailyJobs:
@@ -41,12 +49,18 @@ class DailyJobs:
                         continue
                     if not due(local, read_habits(self.app.home)):
                         continue
-                    attempt_day, _, count = (await store.kv_get(f"{key}:attempts") or "").partition("/")
+                    attempt_day, _, rest = (await store.kv_get(f"{key}:attempts") or "").partition("/")
+                    count, _, tried_at = rest.partition("/")
                     attempts = int(count) if attempt_day == day else 0
                     if attempts >= MAX_ATTEMPTS:
                         continue
-                    await store.kv_set(f"{key}:attempts", f"{day}/{attempts + 1}")
+                    now = self.now()
+                    if attempts and tried_at and now - datetime.fromisoformat(tried_at) < RETRY_AFTER:
+                        continue
+                    await store.kv_set(f"{key}:attempts", f"{day}/{attempts + 1}/{now.isoformat()}")
                     await run()
                     await store.kv_set(f"{key}:last", day)
+                except Unfinished as unfinished:
+                    log.info("daily job %s not done yet: %s", name, unfinished)
                 except Exception:
                     log.exception("daily job %s failed", name)

@@ -133,6 +133,21 @@ async def test_inbox_cards_are_answered(make_app, browser):
     assert texts["Moving to Oslo"]["status"] == "replaced" and texts["Moved to Bergen"]["status"] == "current"
 
 
+async def test_doms_journal_is_shown_as_dated_entries_without_the_bookkeeping_lines(make_app, browser):
+    app = await layered(make_app)
+    (app.home.root / "memory").mkdir(exist_ok=True)
+    (app.home.root / "memory/JOURNAL.md").write_text(
+        "## 2026-12-08\nmood: tired\nentry: Quiet day, mostly reading.\ntopics: reading, rain\nnudges: {\"empathy\": 0.05}\n\n"
+        "## 2026-12-09\nmood: curious\nentry: The book chat got lively.\nnudges: {}\n"
+    )
+    async with browser(app) as client:
+        journal = (await client.get(f"{P}/dom")).json()["journal"]
+    assert journal == [  # newest first, one item per entry, with its date
+        {"date": "2026-12-09", "mood": "curious", "entry": "The book chat got lively."},
+        {"date": "2026-12-08", "mood": "tired", "entry": "Quiet day, mostly reading."},
+    ]
+
+
 async def test_doms_own_life_feelings_interests_and_copy_to_my_page(make_app, browser):
     app = await layered(make_app)
     seed(app)
