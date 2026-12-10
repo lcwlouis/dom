@@ -2425,7 +2425,8 @@ class Dispatcher:
                      or (actions.gif and app.gifs) or actions.voice or actions.video_note or actions.image)
             ):
                 now = self.now()
-                self._bot_replies = {k: t for k, t in self._bot_replies.items() if now - t < BOT_DEDUP_WINDOW}
+                keep = max(BOT_DEDUP_WINDOW, timedelta(seconds=app.config.dispatch.bot_reply_interval_seconds))
+                self._bot_replies = {k: t for k, t in self._bot_replies.items() if now - t < keep}
                 self._bot_replies[(chat_id, newest.sender_user_id)] = now
 
     async def _screen_studio(

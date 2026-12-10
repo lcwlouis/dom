@@ -159,3 +159,17 @@ async def test_old_bot_reply_times_are_pruned(bot_chat):
     clock.advance(seconds=61)
     await bot_line(app, clock, 2, "much later", ANOTHER_BOT)
     assert set(app.dispatch._bot_replies) == {(GROUP, ANOTHER_BOT.id)}
+
+
+async def test_a_reply_interval_over_a_minute_outlives_the_pruning(bot_chat):
+    app, clock = await bot_chat()
+    app.config = app.config.model_copy(update={
+        "dispatch": app.config.dispatch.model_copy(update={"bot_reply_interval_seconds": 300}),
+    })
+    await bot_line(app, clock, 1, "first")
+    clock.advance(seconds=61)
+    await bot_line(app, clock, 2, "another bot meanwhile", ANOTHER_BOT)
+    clock.advance(seconds=11)
+    await bot_line(app, clock, 3, "the first bot again, inside its 300 s")
+    assert len(turn_requests(app)) == 2
+    assert set(app.dispatch._bot_replies) == {(GROUP, OTHER_BOT.id), (GROUP, ANOTHER_BOT.id)}
