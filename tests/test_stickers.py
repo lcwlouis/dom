@@ -307,8 +307,17 @@ async def test_two_turns_complete_immediately_during_cold_background_pass(make_a
     # Deliver two turns directly while the cold background pass is blocked.
     await handlers.handle_message(app, tg(GROUP, FRIEND, "first", msg_id=1))
     await handlers.handle_message(app, tg(FRIEND, FRIEND, "second", msg_id=2))
-    await asyncio.wait_for(asyncio.gather(*list(app.dispatch._debounces.values())), timeout=2.0)
-    # Both turns completed without waiting on the blocked sticker description pass.
+    # Both turns completed without waiting on the blocked sticker description pass. Wait for all the dispatch work but
+    # that pass, not for the debounce timers: each leaves `_debounces` as its turn starts, so a turn already under way
+    # would not be waited for.
+    describing = app.stickers._describe_task
+
+    async def all_but_describing():
+        while pending := [task for task in app.dispatch._tasks if task is not describing and not task.done()]:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    await asyncio.wait_for(all_but_describing(), timeout=2.0)
+    assert not describing.done()
     assert len(turn_requests(app)) == 2
     assert all("📚" in req["messages"][1]["content"] and "Bookish cat" not in req["messages"][1]["content"] for req in turn_requests(app))
 
