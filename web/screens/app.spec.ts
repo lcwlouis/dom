@@ -1470,6 +1470,8 @@ test.describe("interactions under the CSP", () => {
         await expect(detail.getByRole("heading", { name: sky })).toBeFocused();
         await expect(detail.getByRole("listitem")).toHaveCount(6);
         await expect(detail.getByText("A green star with a bright centre")).toBeVisible();
+        await expect(detail.getByRole("listitem").nth(1)).toContainText("Your name: Polaris");
+        await expect(detail.getByRole("listitem").nth(1)).toContainText("A golden star");
         await expect(detail.getByText("Not described yet")).toHaveCount(2);
         await expect(detail.getByRole("listitem").last()).toContainText("🌙");
         await expect(detail.getByRole("listitem").last().locator("img")).toHaveCount(0);
@@ -1486,6 +1488,42 @@ test.describe("interactions under the CSP", () => {
       });
     }
   }
+
+  test("the owner names a sticker and a sticker set from the set's detail", async ({ page }) => {
+    const problems = await watch(page);
+    const [, sky] = (await (await page.request.get("/api/chats")).json()).stickers;
+    const original = await (await page.request.get(`/api/stickers/sets/${sky}`)).json();
+    const sent: object[] = [];
+    await page.route("**/api/stickers/name", async (route) => {
+      const body = route.request().postDataJSON();
+      sent.push(body);
+      const stickers = original.stickers.map((item: { name: string | null }, index: number) =>
+        index === body.index ? { ...item, name: body.name.trim() || null } : item);
+      const name = body.index === undefined ? body.name.trim() || null : original.name;
+      await route.fulfill({ json: { ...original, name, stickers, pending: false, message: "Named." } });
+    });
+    await page.goto("/app/chats");
+    await page.getByRole("button", { name: `Browse ${sky}`, exact: true }).click();
+    const detail = page.getByRole("dialog");
+    const first = detail.getByRole("listitem").first();
+    await expect(first).toContainText("A pale blue star with a white centre");
+    const pencil = first.getByRole("button", { name: "Name sticker 1" });
+    await pencil.click();
+    const field = first.getByLabel("Your name for it");
+    await expect(field).toBeFocused();
+    await field.fill("Vega");
+    await first.getByRole("button", { name: "Save" }).click();
+    await expect(first).toContainText("Your name: Vega");
+    await expect(first.getByRole("button", { name: "Rename sticker 1" })).toBeFocused();
+
+    await detail.getByRole("button", { name: "Name this set" }).click();
+    await detail.getByLabel("Your name for this set").fill("Night sky friends");
+    await detail.getByRole("button", { name: "Save" }).click();
+    await expect(detail.getByRole("heading", { name: "Night sky friends" })).toBeVisible();
+    await expect(detail.getByText(sky, { exact: true })).toBeVisible();
+    expect(sent).toEqual([{ set: sky, index: 0, name: "Vega" }, { set: sky, name: "Night sky friends" }]);
+    expect(problems).toEqual([]);
+  });
 
   test("a server that doesn't say whether its model reasons gets no reasoning effort control", async ({ page }) => {
     const problems = await watch(page);

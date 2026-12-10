@@ -762,15 +762,15 @@ async def test_sticker_set_detail_is_owner_only_and_caches_bounded_thumbnails(ma
         assert (await client.get(path, headers={"Sec-Fetch-Site": "cross-site"})).status_code == 403
         assert (await client.get("/api/stickers/sets/Unlisted")).status_code == 404
         assert sets == calls == []
-        assert (await client.get(path)).json() == {"stickers": None, "pending": True}
+        assert (await client.get(path)).json() == {"title": None, "name": None, "stickers": None, "pending": True}
         await asyncio.wait_for(started.wait(), 2)
         pending = (await client.get(path)).json()
         assert pending["pending"] and len(pending["stickers"]) == MAX_STICKERS
         assert pending["stickers"][:4] == [
-            {"emoji": None, "description": None, "thumbnail": None},
-            {"emoji": "📚", "description": None, "thumbnail": None},
-            {"emoji": "📚", "description": None, "thumbnail": None},
-            {"emoji": "📚", "description": "Cat reading a book", "thumbnail": None},
+            {"emoji": None, "description": None, "name": None, "thumbnail": None},
+            {"emoji": "📚", "description": None, "name": None, "thumbnail": None},
+            {"emoji": "📚", "description": None, "name": None, "thumbnail": None},
+            {"emoji": "📚", "description": "Cat reading a book", "name": None, "thumbnail": None},
         ]
         assert (await client.get(thumbnail)).status_code == 404
         release.set()
@@ -814,7 +814,7 @@ async def test_in_flight_thumbnail_cannot_recreate_removed_set(make_app):
 
     app.bot.download = download
     await app.stickers.change("add", SET)
-    assert app.stickers.dashboard_set(SET)[1]
+    assert app.stickers.dashboard_set(SET)["pending"]
     await asyncio.wait_for(started.wait(), 2)
     job = app.stickers._thumbnail_tasks[SET]
     await app.stickers.change("remove", SET)
@@ -994,3 +994,27 @@ async def test_memory_health_reads_the_doctor_and_run_now_starts_it(make_app, br
             await asyncio.sleep(0.02)
         health = (await client.get("/api/memory/doctor")).json()
         assert (health["running"], health["fixes"], health["fix_notes"], health["status"]) == (False, 1, 1, "no-jev")
+
+
+async def test_the_owner_names_a_sticker_set_and_a_sticker_on_the_dashboard(make_app, browser):
+    app = make_app()
+    sticker_bot(app, {SET: [("🐶", "file-a"), ("🐶", "file-b")]})
+    await app.stickers.change("add", SET)
+    name = "/api/stickers/name"
+    async with browser(app) as client:
+        assert (await client.post(name, headers={**JSON, "Authorization": ""},
+                                  json={"set": SET, "name": "Biscuit"})).status_code == 403
+        answer = await client.post(name, headers=JSON, json={"set": SET, "name": "Biscuit, my dog"})
+        assert answer.status_code == 200
+        assert answer.json()["name"] == "Biscuit, my dog" and "Named sticker set" in answer.json()["message"]
+        answer = (await client.post(name, headers=JSON, json={"set": SET, "index": 1, "name": "Biscuit yawning"})).json()
+        assert answer["stickers"][1]["name"] == "Biscuit yawning"
+        assert (await client.get(f"/api/stickers/sets/{SET}")).json()["stickers"][1]["name"] == "Biscuit yawning"
+        for bad in ({"set": SET, "index": 2, "name": "x"}, {"set": "Unlisted", "name": "x"},
+                    {"set": SET, "name": "x" * 81}, {"set": SET, "index": "1", "name": "x"}):
+            assert (await client.post(name, headers=JSON, json=bad)).status_code in (400, 422)
+        cleared = (await client.post(name, headers=JSON, json={"set": SET, "index": 1, "name": " "})).json()
+        assert cleared["stickers"][1]["name"] is None
+    assert "🐶" in app.stickers.turn_note()
+    texts = [e.text for e in await app.store.get_recent_chat_window(OWNER) if e.role == "event"]
+    assert any("Named sticker set" in text for text in texts)

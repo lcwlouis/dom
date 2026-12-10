@@ -39,7 +39,7 @@ GUARDED_GETS = {CHAT_LIST}  # each chat's last line: same-site browsers only, li
 JSON_POSTS = {
     "/api/chats/action", "/api/chats/preset", "/api/chats/traits", "/api/chats/traits/reset",
     "/api/chats/reachability", "/api/chats/hide", "/api/chats/forget", "/api/chats/fresh", "/api/chats/check-back",
-    "/api/stickers", "/api/stickers/refresh", "/api/presets/classic-moods",
+    "/api/stickers", "/api/stickers/refresh", "/api/stickers/name", "/api/presets/classic-moods",
 }
 ChatId = int
 
@@ -75,6 +75,12 @@ class FreshStart(Strict):
 class StickerChange(Strict):
     action: Literal["add", "remove"]
     name: str = Field(min_length=1, max_length=200)
+
+
+class StickerName(Strict):
+    set: str = Field(min_length=1, max_length=64)
+    index: int | None = None  # a sticker of the set by its place, as the set's detail lists them; none names the set
+    name: str = Field(max_length=200)  # blank clears it; Dom's code checks its own, shorter limit
 
 
 class Nothing(Strict):
@@ -462,18 +468,37 @@ async def sticker_preview(request: Request, name: str) -> Response:
     return Response(data, media_type="image/webp")  # dashboard middleware supplies no-store
 
 
+@router.post("/api/stickers/name")
+async def name_sticker(request: Request) -> dict:
+    """The owner's own name for a listed set or one of its stickers, which wins over Dom's description. Answers with
+    the set's fresh detail."""
+    app = owner_app(request)
+    update = await _input(request, StickerName)
+    try:
+        message = await owner.name_sticker(app, update.set, update.index, update.name)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from None
+    except OSError:
+        raise HTTPException(500, "Couldn't save sticker names.") from None
+    return {"message": message, **_sticker_set(app, update.set)}
+
+
 @router.get(f"{STICKER_SETS}/{{name}}")
 async def sticker_set_detail(request: Request, name: str) -> dict:
-    result = owner_app(request).stickers.dashboard_set(name)
-    if result is None:
+    return _sticker_set(owner_app(request), name)
+
+
+def _sticker_set(app, name: str) -> dict:
+    detail = app.stickers.dashboard_set(name)
+    if detail is None:
         raise HTTPException(404, "Sticker set is not listed.")
-    rows, pending = result
+    rows = detail["stickers"]
     return {
+        **detail,
         "stickers": None if rows is None else [
             {**row, "thumbnail": f"{STICKER_SETS}/{name}/thumbnail/{index}" if row["thumbnail"] else None}
             for index, row in enumerate(rows)
         ],
-        "pending": pending,
     }
 
 

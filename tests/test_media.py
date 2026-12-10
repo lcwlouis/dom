@@ -394,3 +394,23 @@ async def test_per_chat_cap_of_ten_descriptions_per_ten_minutes(media_app):
     await handle_message(app, photo_message(12))
     await drain_dispatch(app.dispatch)
     assert len(bot.downloads) == 11
+
+
+def test_an_incoming_sticker_keeps_its_set_name_for_the_turn():
+    sticker = Sticker(
+        file_id="fake-sticker", file_unique_id="sticker-unique", type="regular", width=10, height=10,
+        is_animated=False, is_video=False, emoji="🦊", set_name="ExampleFoxes_by_examplebot",
+    )
+    assert to_incoming(tg(text=None, sticker=sticker)).media["set_name"] == "ExampleFoxes_by_examplebot"
+
+
+def test_the_chat_window_shows_a_stickers_set():
+    from dom.models import StoredMessage
+    from dom.store.store import format_chat_window_xml
+
+    message = StoredMessage(
+        chat_id="-100", msg_id=1, text="", visibility_scope="chat:-100", sender_name="Alan",
+        created_at="2026-11-18T10:00:00+00:00",
+        media_json=json.dumps({"kind": "sticker", "emoji": "🦊", "set_name": "ExampleFoxes_by_examplebot"}),
+    )
+    assert '<media kind="sticker" emoji="🦊" set="ExampleFoxes_by_examplebot">' in format_chat_window_xml("-100", [message])

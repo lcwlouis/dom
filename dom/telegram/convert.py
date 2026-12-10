@@ -34,6 +34,8 @@ def _media(message: Message) -> dict | None:
             if (item.is_animated or item.is_video) and item.thumbnail:
                 media["preview_file_id"] = item.thumbnail.file_id
             media["emoji"] = item.emoji
+            if item.set_name:
+                media["set_name"] = item.set_name  # the set's short name: the turn reads which pack it came from
         return media
     return None
 

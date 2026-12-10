@@ -243,6 +243,7 @@ async def _sticker_previews(app) -> None:
         "NightSky_by_examplebot-2": "A pink star",
         "NightSky_by_examplebot-3": "A green star with a bright centre",
     })
+    app.home.write_sticker_names({"sets": {}, "stickers": {"NightSky_by_examplebot-1": "Polaris"}})
     await app.stickers.refresh()
     app.stickers.dashboard_previews()
     await app.stickers._preview_task

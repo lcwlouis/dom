@@ -185,6 +185,11 @@ async def test_a_failing_sticker_refresh_does_not_stop_jobs_or_openers_in_the_sa
     assert ran == ["job", "opener"]
 
 
+def texts(cached):
+    """The descriptions in a cache file, without the context each was made with."""
+    return {key: value["text"] if isinstance(value, dict) else value for key, value in cached.items()}
+
+
 def make_describer(replies, *, error=None, on_download=None):
     downloads = []
     calls = []
@@ -225,8 +230,8 @@ async def test_adding_set_schedules_background_descriptions_and_keeps_prefix_sta
     await drain_dispatch(app.dispatch)
 
     assert downloads == ["file-a", "file-b"]
-    assert calls[0][0]["content"][0]["text"] == STICKER_PREVIEW_PROMPT
-    cached = json.loads(app.home.read(DESCRIPTIONS_FILE))
+    assert calls[0][0]["content"][0]["text"].startswith(STICKER_PREVIEW_PROMPT)
+    cached = texts(json.loads(app.home.read(DESCRIPTIONS_FILE)))
     assert cached == {
         "file-a": "Cozy cat reading a book, calm",
         "file-b": "Steaming green tea cup, relaxed",
@@ -441,8 +446,7 @@ async def test_cancellation_mid_pass_keeps_earlier_descriptions_on_disk(make_app
     await app.dispatch.close()  # cancels background task mid-pass
 
     assert downloads == ["file-1", "file-2"]
-    cached = json.loads(app.home.read(DESCRIPTIONS_FILE))
-    assert cached == {"file-1": "First saved"}
+    assert texts(json.loads(app.home.read(DESCRIPTIONS_FILE))) == {"file-1": "First saved"}
 
 
 async def test_corrupt_cache_file_recovers_cleanly(make_app):
@@ -456,7 +460,7 @@ async def test_corrupt_cache_file_recovers_cleanly(make_app):
     await app.stickers.refresh()
     await drain_dispatch(app.dispatch)
     assert downloads == ["file-a"]
-    assert json.loads(app.home.read(DESCRIPTIONS_FILE)) == {"file-a": "Fresh description"}
+    assert texts(json.loads(app.home.read(DESCRIPTIONS_FILE))) == {"file-a": "Fresh description"}
     assert "📚 (Fresh description)" in app.stickers.turn_note()
 
 
@@ -639,3 +643,146 @@ async def test_a_turn_ranks_the_picks_by_the_message_it_answers(make_app):
     await online(app)
     await deliver(app, tg(msg_id=1, text="penguin time"))
     assert "📚18 Sleepy penguin under a quilt" in turn_requests(app)[0]["messages"][1]["content"]
+
+
+def titled_bot(app, title, rows):
+    """A sticker set with a title, its stickers given as (emoji, file_id)."""
+    async def get_sticker_set(name):
+        return SimpleNamespace(title=title, stickers=[SimpleNamespace(emoji=e, file_id=f) for e, f in rows])
+
+    app.bot.get_sticker_set = get_sticker_set
+
+
+def prompt_of(call):
+    return call[0]["content"][0]["text"]
+
+
+async def test_the_describer_reads_the_set_title_emoji_and_only_matching_shared_notes(make_app):
+    app = make_app()
+    titled_bot(app, "Biscuit the dog", [("🐶", "file-a")])
+    put(app.home, "memory/MEMORY.md", "- Biscuit is a black labrador\n- Likes jazz on Sundays\n")
+    put(app.home, "memory/people/123.md",
+        "- Biscuit naps by the heater {any}\n- Biscuit was at the vet {chat -100123}\n")
+    put(app.home, "private/USER.md", "- Biscuit is my dog\n")
+    describer, _, calls = make_describer({"file-a": "Biscuit asleep, peaceful"})
+    app.media_describer = describer
+    await app.stickers.change("add", SET)
+    await drain_dispatch(app.dispatch)
+
+    prompt = prompt_of(calls[0])
+    assert prompt.startswith(STICKER_PREVIEW_PROMPT)
+    assert '"Biscuit the dog"' in prompt and "🐶" in prompt
+    assert "Biscuit is a black labrador" in prompt
+    assert "jazz" not in prompt  # not about this set
+    # A person's note reaches only chats that person is in, and a description reaches every chat: none of it comes in.
+    assert "heater" not in prompt and "vet" not in prompt
+    assert "my dog" not in prompt  # the owner's private notes stay in the DM
+
+
+async def test_the_describer_context_is_bounded(make_app):
+    app = make_app()
+    titled_bot(app, "Biscuit " + "x" * 300, [("🐶", "file-a")])
+    put(app.home, "memory/MEMORY.md", "".join(f"- Biscuit fact {i} " + "y" * 300 + "\n" for i in range(40)))
+    describer, _, calls = make_describer({"file-a": "Biscuit"})
+    app.media_describer = describer
+    await app.stickers.change("add", SET)
+    await drain_dispatch(app.dispatch)
+    assert len(prompt_of(calls[0])) - len(STICKER_PREVIEW_PROMPT) <= 1200
+
+
+async def test_descriptions_from_the_old_prompt_are_described_again_with_context(make_app):
+    app = make_app()
+    titled_bot(app, "Biscuit the dog", [("🐶", "file-a")])
+    put(app.home, "stickers.toml", f"sets = [{json.dumps(SET)}]")
+    put(app.home, DESCRIPTIONS_FILE, json.dumps({"file-a": "A black dog", "skip-me": PERMANENT_SKIP}))
+    await app.stickers.refresh()
+    assert "🐶 (A black dog)" in app.stickers.turn_note()  # still used until the new one lands
+
+    describer, downloads, _ = make_describer({"file-a": "Biscuit asleep on the sofa"})
+    app.media_describer = describer
+    await app.stickers.refresh()
+    await drain_dispatch(app.dispatch)
+    assert downloads == ["file-a"]
+    assert "🐶 (Biscuit asleep on the sofa)" in app.stickers.turn_note()
+    cached = json.loads(app.home.read(DESCRIPTIONS_FILE))
+    assert cached["file-a"]["text"] == "Biscuit asleep on the sofa" and cached["skip-me"] == PERMANENT_SKIP
+
+    restarted = Stickers(app.home, app.bot, app.dispatch.now, describer=lambda: describer, spawn=app.dispatch._spawn)
+    await restarted.refresh()
+    await drain_dispatch(app.dispatch)
+    assert downloads == ["file-a"]  # described once with this context
+
+
+async def test_an_owner_name_wins_over_the_model_and_naming_a_set_redescribes_it(make_app):
+    app = make_app()
+    titled_bot(app, "Pets", [("🐶", "file-a"), ("🐶", "file-b")])
+    describer, downloads, calls = make_describer({"file-a": "A black dog", "file-b": "A black dog running"})
+    app.media_describer = describer
+    await app.stickers.change("add", SET)
+    await drain_dispatch(app.dispatch)
+    assert downloads == ["file-a", "file-b"]
+
+    await app.stickers.label(SET, 0, "  Biscuit yawning ")
+    assert "🐶1 Biscuit yawning" in app.stickers.turn_note("biscuit")
+    assert resolve_sticker(app.stickers.sendable(), "🐶1") == (["file-a"], "🐶")
+    assert app.stickers.dashboard_set(SET)["stickers"][0] == {
+        "emoji": "🐶", "description": "A black dog", "name": "Biscuit yawning", "thumbnail": False,
+    }
+
+    await app.stickers.label(SET, None, "Biscuit, my dog")
+    await drain_dispatch(app.dispatch)
+    assert downloads == ["file-a", "file-b", "file-b"]  # the named sticker needs no model
+    prompt = prompt_of(calls[-1])
+    assert "Biscuit, my dog" in prompt and "Biscuit yawning" in prompt
+
+    restarted = Stickers(app.home, app.bot, app.dispatch.now)
+    await restarted.refresh()
+    assert restarted.dashboard_set(SET)["name"] == "Biscuit, my dog"
+    assert "🐶1 Biscuit yawning" in restarted.turn_note("biscuit")
+
+    await app.stickers.label(SET, 0, "")
+    assert app.stickers.dashboard_set(SET)["stickers"][0]["name"] is None
+    for bad in ((SET, 2, "x"), (SET, -1, "x"), ("missing_set", None, "x"), (SET, 0, "x" * 81)):
+        with pytest.raises(ValueError):
+            await app.stickers.label(*bad)
+
+
+async def test_under_layered_memory_the_describer_reads_no_note_files(make_app):
+    app = make_app()
+    app.config = app.config.model_copy(update={"memory": app.config.memory.model_copy(update={"layered": True})})
+    titled_bot(app, "Biscuit the dog", [("🐶", "file-a")])
+    put(app.home, "memory/MEMORY.md", "- Biscuit is a black labrador\n")
+    describer, _, calls = make_describer({"file-a": "Biscuit asleep"})
+    app.media_describer = describer
+    await app.stickers.change("add", SET)
+    await drain_dispatch(app.dispatch)
+    assert '"Biscuit the dog"' in prompt_of(calls[0]) and "labrador" not in prompt_of(calls[0])
+
+
+async def test_a_name_that_cannot_be_saved_changes_nothing(make_app, monkeypatch):
+    app = make_app()
+    titled_bot(app, "Pets", [("🐶", "file-a")])
+    await app.stickers.change("add", SET)
+
+    def full_disk(names):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(app.stickers.home, "write_sticker_names", full_disk)
+    for index in (None, 0):
+        with pytest.raises(OSError):
+            await app.stickers.label(SET, index, "Biscuit")
+    assert app.stickers.dashboard_set(SET)["name"] is None
+    assert app.stickers.dashboard_set(SET)["stickers"][0]["name"] is None
+    assert "Biscuit" not in app.stickers.turn_note()
+
+
+async def test_a_name_loses_control_characters(make_app):
+    app = make_app()
+    titled_bot(app, "Pets", [("🐶", "file-a")])
+    await app.stickers.change("add", SET)
+    await app.stickers.label(SET, 0, "Bis\u0000cuit\u200b \u202eyawn\x1b[31m\nnow")
+    assert app.stickers.dashboard_set(SET)["stickers"][0]["name"] == "Biscuit yawn[31m now"
+    with pytest.raises(ValueError):
+        await app.stickers.label(SET, 0, "x" * 81)
+    await app.stickers.label(SET, 0, "\u200b\u0007")  # nothing left: clears it
+    assert app.stickers.dashboard_set(SET)["stickers"][0]["name"] is None

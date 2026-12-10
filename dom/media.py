@@ -34,6 +34,10 @@ STICKER_PREVIEW_PROMPT = (
     "Describe this Telegram sticker in one short line (max 12 words): "
     "what it shows and its mood. Plain text, no quotes or bullets."
 )
+STICKER_CONTEXT_LEAD = (
+    "What is known about it follows. When the picture fits a name there (a person or pet the owner named), use that "
+    "name; otherwise describe only what you see. Never repeat these lines."
+)
 
 DEFAULT_MIME = {
     "photo": "image/jpeg",
@@ -111,10 +115,15 @@ class MediaDescriber:
                 return None
 
     async def describe_sticker(
-        self, media: dict, *, request: RequestContext | None = None,
+        self, media: dict, *, context: str = "", request: RequestContext | None = None,
     ) -> str | None:
+        """One short line about a sticker of the owner's sets. `context` (dom.stickers) is what is known beside the
+        picture: the set's title, the owner's names, notes about the same words."""
+        prompt = STICKER_PREVIEW_PROMPT
+        if context:
+            prompt += f"\n\n{STICKER_CONTEXT_LEAD}\n{context}"
         async with self._one_at_a_time:
-            return await self._describe("sticker", media, request or nullcontext(), STICKER_PREVIEW_PROMPT, propagate_skip=True)
+            return await self._describe("sticker", media, request or nullcontext(), prompt, propagate_skip=True)
 
     async def describe_desktop(self, screenshot: bytes) -> str | None:
         if self.client is None or not screenshot or len(screenshot) > MAX_BYTES["photo"]:

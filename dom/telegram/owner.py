@@ -1128,6 +1128,16 @@ async def change_sticker_set(app: App, action: str, name: str) -> str:
     return result
 
 
+async def name_sticker(app: App, set_name: str, index: int | None, name: str) -> str:
+    """Save the owner's name for a listed sticker set (`index` None) or one of its stickers; blank clears it. Raises
+    ValueError for a set or sticker that isn't there or a name that is too long, OSError when the file can't be saved."""
+    saved = await app.stickers.label(set_name, index, name)
+    what = f"sticker set {set_name}" if index is None else f"sticker {index + 1} of {set_name}"
+    result = f"Named {what}: {saved}" if saved else f"Cleared your name for {what}"
+    await app.store.record_owner_event(result)
+    return result
+
+
 async def refresh_sticker_descriptions(app: App) -> str:
     if app.media_describer is None:
         return "Sticker descriptions unavailable: media model is not configured."
