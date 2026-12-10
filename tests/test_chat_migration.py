@@ -502,3 +502,14 @@ async def test_the_pass_on_switch_follows_the_group_to_its_supergroup(store):
 async def test_a_chat_dom_has_no_row_for_passes_nothing_on(store):
     assert not await store.may_pass_on(-777)
     assert not await store.set_may_pass_on(-777, True)
+
+
+async def test_an_ask_on_the_supergroups_own_message_is_noted_after_the_upgrade(store):
+    """An ask noted on the old group's message 5 is not the supergroup's message 5: that one gets its own item."""
+    at = datetime.fromisoformat(NOW)
+    ask = {"source_scope": "group", "gist": "needs the owner", "expires_at": at + timedelta(days=1), "source_msg_id": 5}
+    assert await store.add_mind_ask(OLD, at, dict(ask)) is not None
+    store._migrate_chat(str(OLD), str(NEW), "Book Club")
+    await store.add_owner_delivery("alert", NEW, "Ping", "", at, sender=FRIEND, msg_id=5, ask=dict(ask))
+    rows = store._conn.execute("SELECT source_chat_id, source_msg_chat_id FROM mind ORDER BY id").fetchall()
+    assert [tuple(row) for row in rows] == [(NEW, OLD), (NEW, NEW)]

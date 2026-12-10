@@ -1009,3 +1009,14 @@ async def test_who_was_there_and_who_heard_it_spans_the_upgrade(make_app):
     assert PAL in [target.chat_id for target in await app.dispatch.pass_on.targets(item)]  # there before, quiet since
     await say(app, "nice, friday works", msg_id=1, sender=PAL, chat=UPGRADED)
     assert PAL not in [target.chat_id for target in await app.dispatch.pass_on.targets(item)]  # has heard it
+
+
+async def test_news_from_an_upgraded_group_is_still_decided(make_app):
+    # The old group's row is marked left, so the model gate must ask about the supergroup, not the message's old chat.
+    app = make_app()
+    jev = Jev()
+    await setup(app, jev)
+    await upgraded(app)
+    await tick(app)
+    [(state, _)] = jev.calls
+    assert "quiz moved to friday" in state

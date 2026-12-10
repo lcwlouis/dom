@@ -568,7 +568,8 @@ class PassOn:
 
     async def _ask_jev(self, item: dict, offered: dict[str, Target], lessons: list[str]) -> dict | None:
         client = self.jev()
-        chat_id = message_chat(item)
+        chat_id = message_chat(item)  # where the message lives; the model gate asks about the chat as it is now
+        source = item["source_chat_id"]
         if client is None:
             return None
         store = self.store
@@ -588,7 +589,7 @@ class PassOn:
             for key, t in offered.items()
         }
         try:
-            with model_request("guard", chat_id, partial(self.dispatch.model_allowed, chat_id)):
+            with model_request("guard", source, partial(self.dispatch.model_allowed, source)):
                 await check_model_allowed()
                 return await client.decide(state, questions(targets, lessons))
         except (JevUnavailable, ModelCallSkipped):
