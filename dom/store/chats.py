@@ -658,6 +658,8 @@ class ChatsMixin:
                 self.drop_knowledge_messages(conn, f"chat_id IN ({marks})", tuple(aliases))
                 conn.execute(f"DELETE FROM messages WHERE chat_id IN ({marks})", aliases)
                 conn.execute(f"DELETE FROM side_threads WHERE chat_id IN ({marks})", aliases)
+                if ids:  # what Dom carried from the chat or into it, with its text; an undo card keeps how it ended
+                    self._forget_cross_chat(conn, ids)
                 # Its upgrades go, but an old group's record of the supergroup it became stays while that supergroup
                 # does: a late update or owner command on the old id still resolves through it.
                 conn.execute(
@@ -670,6 +672,21 @@ class ChatsMixin:
                 if re.fullmatch(r"-?\d+", alias):
                     (self.home / "transcripts" / f"{alias}.jsonl").unlink(missing_ok=True)
         return True
+
+    @staticmethod
+    def _forget_cross_chat(conn, ids: list[int]) -> None:
+        from dom.store.store import UNDO_SENT_SOURCE
+
+        marks = ",".join("?" * len(ids))
+        where = f"(c.source_chat_id IN ({marks}) OR c.target_chat_id IN ({marks}))"
+        for row in conn.execute(
+            f"SELECT p.id, p.body_json, c.status, c.drop_reason FROM cross_chat c JOIN proposals p ON p.id = c.proposal_id "
+            f"WHERE {where} AND p.source = ?", (*ids, *ids, UNDO_SENT_SOURCE),
+        ).fetchall():
+            body = json.loads(row["body_json"] or "{}")
+            body["send_outcome"] = {"status": row["status"], "drop_reason": row["drop_reason"]}
+            conn.execute("UPDATE proposals SET body_json = ? WHERE id = ?", (json.dumps(body), row["id"]))
+        conn.execute(f"DELETE FROM cross_chat WHERE {where.replace('c.', '')}", (*ids, *ids))
 
     async def get_chat_personality(self, chat_id: int | str) -> tuple[str, str]:
         return await self._run(self._get_chat_personality, str(chat_id))
