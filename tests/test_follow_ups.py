@@ -1457,6 +1457,24 @@ async def test_a_moment_that_closes_during_the_preview_holds_the_follow_up_inste
     assert item["state"] == "done"
 
 
+async def test_what_she_wrote_during_the_preview_is_decided_over_again_once_the_follow_up_is_held(make_app):
+    """A hold keeps the follow-up's decided time: her message, newer than that, makes Jev decide again at its next moment."""
+    app = make_app(contents=[ASKED_DM, ASKED_DM])
+    await previewed(app)
+    jev = app.dispatch.follow_ups.jev()
+    app.dispatch.now.advance(seconds=5)  # after it was decided
+    await say(app, "omw home now", msg_id=9, chat=FRIEND)
+    app.dispatch.now.advance(seconds=DELAY)
+    await process_ready(app)
+    [item] = items(app)
+    assert item["state"] == "acting"
+    decided = len(jev.calls)
+    await app.store.mark_chat_read(FRIEND, 9)
+    app.dispatch.now.advance(hours=2)  # her chat is quiet again
+    await app.dispatch.follow_ups.tick()
+    assert len(jev.calls) == decided + 1
+
+
 @pytest.mark.parametrize("where", ["dm", "group"])
 async def test_the_owners_never_switch_on_either_their_dm_or_the_group_stops_it(make_app, where):
     app = make_app(contents=[ASKED_DM])

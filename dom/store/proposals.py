@@ -593,10 +593,10 @@ class ProposalsMixin:
             elif held:  # its moment closed during the owner's preview: it waits for the next, like a direct one
                 note = why or "held back"
                 conn.execute(
-                    "UPDATE mind SET state = 'acting', waited_at = ?, updated_at = ?, "
+                    "UPDATE mind SET state = 'acting', waited_at = ?, "
                     "why = substr(CASE WHEN why = '' THEN ? ELSE why || '; ' || ? END, 1, 600) "
                     "WHERE id = ? AND state = 'waiting'",
-                    (at, at, note, note, item_id),
+                    (at, note, note, item_id),
                 )
             else:
                 why = f"not sent: {why or 'not sent'}"

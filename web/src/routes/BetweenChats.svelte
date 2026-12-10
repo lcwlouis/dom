@@ -20,14 +20,16 @@
   // Older pages are fetched on demand and kept beside the newest page; any write answers with a fresh newest page.
   let older = $state<BetweenPage>({ items: [], next_before: null });
   let loadingOlder = $state(false);
+  let generation = 0; // bumped when a write resets the older pages, so a page still on its way is not added after it
   const rows = $derived([...(page.data?.items ?? []), ...older.items]);
   const nextBefore = $derived(older.items.length > 0 ? older.next_before : (page.data?.next_before ?? null));
   const showOlder = async () => {
     if (nextBefore === null || loadingOlder) return;
     loadingOlder = true;
+    const mine = generation;
     try {
       const more = await getJSON<BetweenPage>(`/api/between-chats/older?before=${nextBefore}`);
-      older = { items: [...older.items, ...more.items], next_before: more.next_before };
+      if (mine === generation) older = { items: [...older.items, ...more.items], next_before: more.next_before };
     } catch {
       // the next tap tries again
     } finally {
@@ -36,7 +38,10 @@
   };
   const write = async (path: string, body: object) => {
     const done = await page.write(path, body);
-    older = { items: [], next_before: null };
+    if (done) {
+      generation += 1;
+      older = { items: [], next_before: null };
+    }
     return done;
   };
   const MODES: Record<string, string> = {
