@@ -435,11 +435,30 @@ async def test_the_owners_plain_correction_replaces_his_dated_plan(make_app, sai
     ("is it B-28, not B-27?", False),
     ("the cat is not happy", False),
     ("Sorry I'm not coming tonight", False),
+    # Review of #387: someone else's words, reported or quoted, are not the owner's own correction.
+    ("Alice said the flea stall is B-28, not B-27", False),
+    ("correction from Sam: he says it's B-28, not B-27", False),
+    ('Fran: "the flea stall is B-28, not B-27"', False),
+    ("apparently the flea stall is B-28, not B-27", False),
 ])
 def test_only_an_explicit_correction_counts(said, corrects):
     from dom.turn_ledger import correction
 
     assert correction(said) is corrects
+
+
+async def test_someone_elses_reported_correction_never_replaces_the_owners_plan(make_app):
+    """Review of #387: "Alice said the flea stall is B-28, not B-27" is her claim, so the plan waits for the owner."""
+    app = await layered(make_app)
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "owner", "seed")
+        plan = unit.add(db.owner_entity(conn, OWNER), "Has flea market stall B-27 on 3 Jan", voice="said",
+                        source_kind="owner", kind="plan", valid_until="2027-01-03")
+    app.script.contents.append(ops({"op": "update", "fact": plan, "text": "Has flea market stall B-28 on 3 Jan", "msg": 1}))
+    await put(app, OWNER, 1, "Alice said the flea stall is B-28, not B-27", sender=OWNER, name="Lou")
+    assert await MemoryPass(app).run(OWNER)
+    assert facts(app)["Has flea market stall B-27 on 3 Jan"]["status"] == "current"
+    assert [(i["kind"], i["target_fact_id"]) for i in inbox(app)] == [("disputed", plan)]
 
 
 async def test_a_held_plan_change_tells_the_owner_it_waits_for_his_ok(make_app, monkeypatch):

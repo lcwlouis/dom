@@ -391,12 +391,21 @@ _CORRECTION = re.compile(
     r"|,\s*not\s+(?:the\s+|a\s+|an\s+)?[\w'-]+(?:\s+[\w'-]+)?\s*[.!]*\s*$",
     re.I,
 )
+# Someone else's words, reported or quoted ("Alice said the stall is B-28, not B-27"), are a claim, not the owner's own
+# correction: they never replace his plan (forwarded messages are never his own words to begin with).
+_REPORTED_SPEECH = re.compile(
+    r"\b(?:said|says|saying|told|tells|telling|according\s+to|wrote|writes|mentioned|mentions|claims?|claimed|reckons?"
+    r"|heard|hears|apparently)\b|[\"“”«»]",
+    re.I,
+)
 _CORRECTED = re.compile(r"\b(?:fixed|updated|corrected|changed|swapped)\b", re.I)
 
 
 def correction(text: str) -> bool:
-    """Whether the owner's message corrects something Dom has."""
-    return bool(_CORRECTION.search(text)) and not text.rstrip().endswith("?")
+    """Whether the owner's message corrects something Dom has, in his own words."""
+    return (
+        bool(_CORRECTION.search(text)) and not text.rstrip().endswith("?") and not _REPORTED_SPEECH.search(text)
+    )
 
 
 def note_request(text: str) -> str | None:
