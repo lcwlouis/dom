@@ -555,6 +555,20 @@ async def test_nagging_promises_need_a_capability(make_app, owner, draft, blocke
     assert (text == "i can do a one-off or a fixed repeat. i can't keep pinging until you say done.") == blocked
 
 
+async def test_a_list_keeps_its_lines_and_scheduled_jobs_is_a_feature_not_a_claim(make_app):
+    from dom.actions import Actions, Bubble
+    from dom.turn_ledger import TurnLedger, verify
+
+    app = make_app()
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app, owner_texts=("what can you do",))
+    listing = "i can do a few things:\n- reminders\n- scheduled jobs like headlines\n- goals"
+    answer = await verify(Actions(bubbles=[Bubble(text=listing)]), TurnLedger(), (), ctx, True)
+    assert answer.bubbles[0].text == listing
+    claim = "here's the list:\n- reminders\n- i scheduled the morning brief job for 8am\n- goals. ask away."
+    answer = await verify(Actions(bubbles=[Bubble(text=claim)]), TurnLedger(), (), ctx, True)
+    assert answer.bubbles[0].text == "here's the list:\n- reminders\n- goals. ask away."
+
+
 @pytest.mark.parametrize(("line", "refused"), [
     ("- Chores: wants nagging repeated until he says 'done'", True),  # the leftover line in Dev's NOTES.md
     ("- Wants Dom to keep poking him every few minutes about chores", True),

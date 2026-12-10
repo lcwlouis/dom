@@ -439,7 +439,11 @@ _JOB_VERBS = {
 }
 _DID = r"(?:^\W*(?:(?:ok(?:ay)?|done|sorted|yep|sure|alright)[\s,.!]+)*|\bi(?:'ve| have)?\s+(?:(?:just|already|now|also)\s+)*)"
 _IS = r"(?:\s+(?:is|are|was|has been|have been|got)|'s)?\s+(?:(?:now|all|already)\s+)*"
-_JOB_DID = {kind: re.compile(rf"{_DID}(?:{verbs})\s+{_JOB_THING}", re.I) for kind, verbs in _JOB_VERBS.items()}
+# "scheduled jobs" with nothing between is the feature's name, not a claim that Dom scheduled one.
+_JOB_DID = {
+    kind: re.compile(rf"{_DID}(?:{verbs})(?!(?<=scheduled)\s+jobs?\b)\s+{_JOB_THING}", re.I)
+    for kind, verbs in _JOB_VERBS.items()
+}
 _JOB_IS = {
     kind: re.compile(rf"{_JOB_THING}{_IS}(?:{verbs})\b", re.I)
     for kind, verbs in (_JOB_VERBS | {"resume": _JOB_VERBS["resume"] + "|live|active|running", "run": "ran|sent|run"}).items()
@@ -968,6 +972,20 @@ _JOB_CLAIM = re.compile(
 )
 
 
+def _without(text: str, parts: list[str], dropped: set[int]) -> str:
+    """The text without the dropped sentences, each kept one joined to the last by the widest break between them
+    (a list keeps its lines; sentences in a line keep their space)."""
+    breaks = _WORDS.findall(text)
+    out, gap = "", ""
+    for index, part in enumerate(parts):
+        if index and (not gap or breaks[index - 1].count("\n") > gap.count("\n")):
+            gap = breaks[index - 1]
+        if index in dropped or not part.strip():
+            continue
+        out, gap = (out + gap + part if out else part), ""
+    return out
+
+
 def job_claim(text: str) -> bool:
     """Whether a scheduled job's message claims or promises an action of Dom's own, outside quoted words."""
     return _claimed(_JOB_CLAIM, _QUOTED.sub("", text.replace("\u2019", "'"))) or bool(UNSUPPORTED_NAG.search(text))
@@ -999,9 +1017,9 @@ async def verify(actions: Actions, ledger: TurnLedger, requested: tuple[Requeste
     turn_log.step("Unsupported action claim blocked")
     turn_log.event("action_verification", blocked=sorted(set(bad.values())), uncertain=len(uncertain))
     kept = [
-        bubble.model_copy(update={"text": " ".join(remainder)})
+        bubble.model_copy(update={"text": remainder})
         for b, bubble in enumerate(actions.bubbles)
-        if (remainder := [part for s, part in enumerate(sentences[b]) if (b, s) not in bad and part.strip()])
+        if (remainder := _without(bubble.text, sentences[b], {s for c, s in bad if c == b}))
     ]
     for reason, line in (("held send", WAITING_LINE), ("held task", WAITING_TASK_LINE)):
         if kept and reason in bad.values() and not any(_WAITING.search(bubble.text) for bubble in kept):
