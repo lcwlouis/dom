@@ -419,13 +419,6 @@ async def chats_summary(app: App) -> str:
     return _one_line(parts + [display_title(c, app.owner_id) for c in dms]) or "no chats"
 
 
-async def status_summary(app: App) -> str:
-    """What /status showed, in one line: each approved chat with its state."""
-    chats = await app.store.list_approved_chats()
-    states = app.dispatch.peek_presence(chats)
-    return _one_line([f"{display_title(c, app.owner_id)} {state}" for c, (state, _) in zip(chats, states)])
-
-
 async def pending_summary(app: App) -> str:
     pending = await app.store.list_pending_chats()
     if not pending:

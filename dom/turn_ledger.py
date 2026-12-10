@@ -528,10 +528,6 @@ def _said(pattern: re.Pattern, text: str):
             yield match
 
 
-def _claims_watching(text: str) -> bool:
-    return any(_said(_WATCHED_VIDEO, text))
-
-
 def _claims_picture(text: str) -> bool:
     return not _GUESS.search(text) and any(_said(_VISUAL_CLAIM, text))
 

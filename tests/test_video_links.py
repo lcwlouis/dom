@@ -10,6 +10,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
+from types import SimpleNamespace
+
 import pytest
 
 from dom import video, video_links
@@ -19,7 +21,7 @@ from dom.media import MediaDescriber
 from dom.models import StoredMessage
 from dom.stt import SttClient
 from dom.tools import TurnCtx, enabled_tools
-from dom.turn_ledger import TurnLedger, _claims_watching, _verdict, receipt
+from dom.turn_ledger import TurnLedger, _false_watch_claim, _verdict, receipt
 from dom.usage import ModelCallSkipped
 from dom.video_links import (
     Link, Refused, Report, VideoLinks, Web, caption_text, info_track, links_in, parse_link, player_track, render,
@@ -952,7 +954,7 @@ def test_the_doctor_says_what_is_missing(make_app, monkeypatch):
     "bro i saw that one", "finished watching, no notes", "nice link, watched it",
 ])
 def test_claims_of_watching(claim):
-    assert _claims_watching(claim)
+    assert _false_watch_claim(claim, TurnLedger(), SimpleNamespace(unwatched_videos=[CANONICAL]))
 
 
 @pytest.mark.parametrize("words", [
@@ -962,7 +964,7 @@ def test_claims_of_watching(claim):
     "can't say i watched it", "i saw this dog earlier", "send it and i'll watch it",
 ])
 def test_words_that_claim_nothing(words):
-    assert not _claims_watching(words)
+    assert not _false_watch_claim(words, TurnLedger(), SimpleNamespace(unwatched_videos=[CANONICAL]))
 
 
 async def test_a_claim_with_no_watch_is_put_back_and_the_tool_gets_its_chance(make_app, monkeypatch):

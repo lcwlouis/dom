@@ -185,13 +185,6 @@ def group_entity(conn: sqlite3.Connection, owner_id: int | str, chat_id: int | s
     )
 
 
-def chat_entity(conn: sqlite3.Connection, owner_id: int | str, chat_id: int | str) -> int:
-    """The page a chat's own notes live on: a group's page, or the friend's (or owner's) page for a DM."""
-    if vis.is_group_chat(str(chat_id)):
-        return group_entity(conn, owner_id, chat_id)
-    return person_entity(conn, owner_id, int(chat_id))
-
-
 def _person_label(conn: sqlite3.Connection, user_id: int) -> str:
     try:
         row = conn.execute(

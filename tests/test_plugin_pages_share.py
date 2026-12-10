@@ -14,7 +14,7 @@ from dom.config import PagesConfig
 from dom.plugins import pages
 from dom.web import plugin_pages
 from dom.web.plugin_pages import Pages
-from test_plugin_pages_serve import ORIGIN, approved, call, client
+from test_plugin_pages_serve import FILES, MANIFEST, ORIGIN, approved, call, client
 
 TOKEN = "123456:TEST-token"
 TME = "https://t" + ".me/"  # built from parts, so the public-data check reads no real link
@@ -220,16 +220,32 @@ async def test_viewer_ids_differ_by_chat_and_plugin_and_never_show_the_telegram_
     members, _ = sharing(app)
     members[-100888] = {FRIEND}
     await approved(app, monkeypatch)
+    key = (1363).to_bytes(32, "big").hex()
+    await app.store.kv_set(plugin_pages.VIEWER_KEY, key)
+    await app.proposals.create("plugin", "", {"name": "other", "description": "Keep a tally",
+        "manifest_toml": MANIFEST.replace('name = "tally"', 'name = "other"', 1), "files": FILES}, "test", notify=False)
+    row = next(row for row in await app.store.list_plugins() if row["name"] == "other")
+    await app.plugins.mark_reviewed("other", row["hash"])
+    assert await app.plugins.decide("other", row["hash"], "approve") == "Approved"
     state, _ = state_for(app)
     first = await shared(app, state)
     second = await shared(app, state, chat_id=-100888)
+    _, third, _ = await state.share("other", GROUP, "group", "owner")
     async with client(state) as http:
         _, one = await opened_share(http, init_data(first, FRIEND, chat_instance="a"))
         _, two = await opened_share(http, init_data(second, FRIEND, chat_instance="b"))
+        _, other = await opened_share(http, init_data(third, FRIEND, chat_instance="a"))
         _, again = await opened_share(http, init_data(first, FRIEND, chat_instance="a"))
-    assert one["viewer"]["id"] != two["viewer"]["id"] and one["viewer"]["id"] == again["viewer"]["id"]
-    assert str(FRIEND) not in json.dumps([one, two])
-    assert await app.store.kv_get(plugin_pages.VIEWER_KEY)
+    viewers = [config["viewer"] for config in (one, two, other, again)]
+    for viewer in viewers:
+        assert set(viewer) == {"id", "scope", "owner"}
+        assert viewer["scope"] == "group" and viewer["owner"] is False
+        assert re.fullmatch(r"[0-9a-f]{32}", viewer["id"])
+        assert viewer["id"] != str(FRIEND)
+    assert viewers[0]["id"] == "ad8064242fae588193b1118f1a3e5c62"  # contains 4242 without exposing the ID
+    assert len({viewers[0]["id"], viewers[1]["id"], viewers[2]["id"]}) == 3
+    assert viewers[0] == viewers[3]
+    assert await app.store.kv_get(plugin_pages.VIEWER_KEY) == key
 
 
 async def test_calls_are_held_per_viewer_across_their_sessions(make_app, monkeypatch):
