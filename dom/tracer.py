@@ -37,7 +37,8 @@ from pydantic import BaseModel
 
 from dom import turn_log
 from dom.secret_patterns import (
-    API_KEY, BASIC_AUTH, BEARER_TOKEN, CREDENTIAL_FIELD, CREDENTIAL_FIELDS, SECRET_NAME, TELEGRAM_BOT_TOKEN,
+    API_KEY, BASIC_AUTH, BEARER_TOKEN, CREDENTIAL_FIELD, CREDENTIAL_FIELDS, REDACTED, SECRET_NAME, TELEGRAM_BOT_TOKEN,
+    mask_shapes,
 )
 
 log = logging.getLogger("dom.tracer")
@@ -50,7 +51,6 @@ MEDIA_MIN_CHARS = 4096  # a base64 string this long or longer is media, kept as 
 MIN_SECRET_CHARS = 8  # shorter secret values are redacted only as a whole token, never inside a word
 SUMMARY_LIMIT = 200
 FILE_MODE = 0o600
-REDACTED = "[redacted]"
 _BASE64 = re.compile(r"[A-Za-z0-9+/=\s_-]+")
 _DATA_URL = re.compile(r"data:([\w.+-]+/[\w.+-]+)?(?:;[\w=.-]+)*;base64,", re.IGNORECASE)
 
@@ -222,6 +222,10 @@ class _Cleaner:
             text = self._sub(pattern, lambda match: match.group(0).replace(match.group(1), REDACTED), text)
         for pattern in (API_KEY, TELEGRAM_BOT_TOKEN):
             text = self._sub(pattern, REDACTED, text)
+        # Then what the pasted-secret guard masks (dom.secret_guard): key lines, URL passwords, JWTs, private keys. A
+        # model's answer can hold them, such as the media model reading out a `.env` in a screenshot.
+        text, found = mask_shapes(text)
+        self.redactions += found
         return text
 
     def string(self, text: str) -> str:

@@ -100,6 +100,21 @@ def test_encode_redacts_secret_values_and_shapes_and_strips_media():
     assert "[media image/jpeg, 15 kB, sha256 " in text
 
 
+def test_a_media_models_answer_is_masked_with_the_guards_shapes_in_the_trace():
+    """The media model reading out a `.env` in a screenshot: what the trace keeps of its answer is masked as a pasted
+    key is (key lines, URL passwords), not only the provider key formats."""
+    password = "Hunter2" + "Hunter2xx"  # made up
+    url_password = "Sup3rSecret" + "Pass"
+    answer = f"A .env file: DB_PASSWORD={password} and DATABASE_URL=postgres://app:{url_password}@db.example.org/app"
+    trace = turn_log.TurnTrace(chat_id=OWNER, scope="owner_dm")
+    call = turn_log.ModelCall("media", "m", False, "", "", None, None)
+    call.received(httpx.Response(200, json={"choices": [{"message": {"content": answer}}]}))
+    trace.add_event("model_call", {"call": call, "url": "", "request": {"messages": []}, "error": None})
+    text = json.dumps(tracer.encode(trace, []))
+    assert password not in text and url_password not in text
+    assert "DB_PASSWORD=[redacted]" in text and "postgres://app:[redacted]@db.example.org/app" in text
+
+
 def test_a_cut_string_never_leaves_half_a_secret():
     trace = turn_log.TurnTrace()
     trace.add_event("note", {"text": "x" * 90 + PLAIN_SECRET + "y" * 200})
