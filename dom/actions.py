@@ -171,18 +171,30 @@ def promised_media(text: str) -> set[str]:
 # outfit", "lemme hear your voice"), or a media noun asked for on its own ("selfie?", "voice note pls"). Used to tell
 # media someone asked for from media Dom sent on his own; a miss only files an item under "unprompted".
 _ANY_MEDIA = "|".join(_MEDIA_NOUN.values())
-_ASKS_FOR_MEDIA = re.compile(
-    r"\b(?:send|show|take|snap|record|share|post|gimme|give\s+(?:me|us)|(?:can|could|may)\s+(?:i|we)\s+(?:see|hear|get|have)"
-    r"|let\s+(?:me|us)\s+(?:see|hear)|lemme\s+(?:see|hear)|wanna\s+(?:see|hear)|want\s+to\s+(?:see|hear))\b"
-    rf"[^.!?\n]{{0,40}}?(?:\b(?:{_ANY_MEDIA})\b|\b(?:your|ur)\s+(?:face|voice|outfit|fit)\b|\b(?:yourself|urself)\b)"
-    rf"|(?:^|[.!?\n]\s*)(?:(?:a|another|one|some)\s+)?(?:{_ANY_MEDIA})\s*(?:pls|plz|please)?\s*[?!]*\s*$",
-    re.IGNORECASE | re.MULTILINE,
-)
+
+
+def _asks_for(nouns: str, objects: str = "") -> re.Pattern[str]:
+    return re.compile(
+        r"\b(?:send|show|take|snap|record|share|post|gimme|give\s+(?:me|us)|(?:can|could|may)\s+(?:i|we)\s+(?:see|hear|get|have)"
+        r"|let\s+(?:me|us)\s+(?:see|hear)|lemme\s+(?:see|hear)|wanna\s+(?:see|hear)|want\s+to\s+(?:see|hear))\b"
+        rf"[^.!?\n]{{0,40}}?(?:\b(?:{nouns})\b{objects})"
+        rf"|(?:^|[.!?\n]\s*)(?:(?:a|another|one(?:\s+more)?|some)\s+)?(?:{nouns})\s*(?:pls|plz|please)?\s*[?!]*\s*$",
+        re.IGNORECASE | re.MULTILINE,
+    )
+
+
+_ASKS_FOR_MEDIA = _asks_for(_ANY_MEDIA, r"|\b(?:your|ur)\s+(?:face|voice|outfit|fit)\b|\b(?:yourself|urself)\b")
+_ASKS_FOR_STICKER = _asks_for(r"stickers?")
 
 
 def asks_for_media(text: str) -> bool:
     """Whether a message asks Dom for a photo, a voice note or a video."""
     return bool(_ASKS_FOR_MEDIA.search(text.replace("’", "'")))
+
+
+def asks_for_sticker(text: str) -> bool:
+    """Whether a message asks Dom for a sticker ("send another sticker", "sticker pls")."""
+    return bool(_ASKS_FOR_STICKER.search(text.replace("’", "'")))
 
 
 # A bubble that says Dom is about to do something with a tool ("i'll add it", "let me check", "on it") on a turn that

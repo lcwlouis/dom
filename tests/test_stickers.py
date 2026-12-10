@@ -594,6 +594,25 @@ async def test_a_reply_inside_the_sticker_cooldown_still_sends_its_text_without_
     assert [call[0] for call in app.bot.calls if call[0] != "action"] == ["send"]  # the text, and no sticker
 
 
+@pytest.mark.parametrize("text,sender,sent", [
+    ("send another sticker", OWNER, True),
+    ("one more sticker pls", OWNER, True),
+    ("send another sticker", FRIEND, False),  # only the owner's request skips the cooldown
+    ("that sticker was ugly lol", OWNER, False),
+])
+async def test_a_sticker_the_owner_asks_for_skips_the_cooldown(make_app, text, sender, sent):
+    app = make_app(contents=('{"bubbles":[{"text":"sticker incoming"}],"sticker":"📚"}',))
+    sticker_bot(app, {SET: [("📚", "file-a")]})
+    put(app.home, "stickers.toml", f"sets = [{json.dumps(SET)}]")
+    await app.stickers.refresh()
+    app.config = app.config.model_copy(update={"dispatch": app.config.dispatch.model_copy(update={"sticker_cooldown_seconds": 180})})
+    await online(app)
+    app.dispatch._last_sticker[GROUP] = app.dispatch.now()
+    await deliver(app, tg(GROUP, sender, text))
+    calls = [call[0] for call in app.bot.calls if call[0] != "action"]
+    assert ("sticker" in calls) == sent and calls[0] == "send"
+
+
 async def test_the_turn_note_spells_out_a_few_stickers_of_a_big_collection(make_app):
     """A lopsided collection: 94 stickers under 7 emoji, 88 of them under one. Listing them all cost about 1,700 tokens."""
     app = make_app()
