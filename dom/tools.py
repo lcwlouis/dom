@@ -28,6 +28,7 @@ from dom.guard import check_local_private_text, check_url_private_text
 from dom.home import Home
 from dom.models import Scope
 from dom.notice import shorten
+from dom.owner_time import day_label
 from dom.presence import Habits, Presence
 from dom.scheduled import JobSpec, job_validation_message, schedule_label
 from dom.search import NoResults, SearchClient, SearchRouter
@@ -329,7 +330,8 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
             "Use this error to decide what to do and speak in your own words."
         )
     reminder_ref = await ctx.app.store.public_id("r", reminder_id) if ctx.app is not None else str(reminder_id)
-    result = {"action": action, "id": reminder_ref, "when": due.isoformat(), "text": text.strip(), "repeat": repeat}
+    result = {"action": action, "id": reminder_ref, "when": due.isoformat(), "day": day_label(due, clock=True),
+              "text": text.strip(), "repeat": repeat}
     if ctx.owner_texts is not None and any(UNSUPPORTED_NAG.search(text) for text in ctx.owner_texts):
         result["note"] = NO_NAGGING
     if goal_id is not None and ctx.app is not None:
@@ -573,7 +575,7 @@ async def _goals(args: dict, ctx: TurnCtx) -> str:
             return json.dumps([
                 {
                     "id": g["public_id"], "text": g["text"], "category": g["category"],
-                    "target_date": g["target_date"], "check_in_rhythm": g["check_in_rhythm"],
+                    "target_date": g["target_date"], **_target_day(g), "check_in_rhythm": g["check_in_rhythm"],
                     "status": g["status"], "progress_note": g["progress_note"],
                     "reminders": [{"id": r["public_id"], "text": r["text"], "due_at": r["due_at"], "status": r["status"]} for r in g.get("reminders", [])],
                 }
@@ -603,7 +605,8 @@ async def _goals(args: dict, ctx: TurnCtx) -> str:
             )
             return json.dumps({
                 "id": goal["public_id"], "text": goal["text"], "category": goal["category"],
-                "target_date": goal["target_date"], "check_in_rhythm": goal["check_in_rhythm"], "status": goal["status"],
+                "target_date": goal["target_date"], **_target_day(goal), "check_in_rhythm": goal["check_in_rhythm"],
+                "status": goal["status"],
             }, ensure_ascii=False)
         if action == "set_status":
             goal = await app.goals.set_status(gid, args.get("status"), note=args.get("note", ""), source="owner")
@@ -624,6 +627,11 @@ async def _goals(args: dict, ctx: TurnCtx) -> str:
         return "error: action must be list, create, update, set_status, note, link_reminder or unlink_reminder"
     except ValueError as exc:
         return f"error: {exc}"
+
+
+def _target_day(goal: dict) -> dict:
+    """The target date's weekday, worked out in code so Dom never has to."""
+    return {"target_day": day_label(goal["target_date"])} if goal.get("target_date") else {}
 
 
 # The fields each goals action reads: a call that sets any other one is refused rather than half applied.

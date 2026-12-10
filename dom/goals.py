@@ -17,6 +17,7 @@ from xml.sax.saxutils import escape
 from dom import notes
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
 from dom.models import Scope
+from dom.owner_time import day_label
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -132,7 +133,7 @@ def checkin_opener_note(goal: dict) -> str:
     if goal.get("category"):
         bits.append(f"category: {escape(goal['category'])}")
     if goal.get("target_date"):
-        bits.append(f"target date: {escape(goal['target_date'])}")
+        bits.append(f"target date: {day_label(goal['target_date'])}")
     if goal.get("progress_note"):
         bits.append(f"latest progress: {escape(goal['progress_note'])}")
     summary = " | ".join(bits)
@@ -157,7 +158,7 @@ def prompt_block(goals: list[dict], scope: Scope, chat_id: int, owner_id: int | 
         if goal.get("category"):
             meta.append(goal["category"])
         if goal.get("target_date"):
-            meta.append(f"target {goal['target_date']}")
+            meta.append(f"target {day_label(goal['target_date'])}")
         if goal.get("check_in_rhythm"):
             meta.append(f"check-in {goal['check_in_rhythm'].replace('_', ' ')}")
         if meta:

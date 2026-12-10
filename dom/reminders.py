@@ -30,6 +30,7 @@ from dom.instruction_text import reads_as_instruction, text_digest
 from dom.memory import prompt as memory_prompt
 from dom.models import StoredMessage
 from dom.notice import send_notice, shorten
+from dom.owner_time import day_label
 from dom.prompt import build_messages
 from dom.telegram.executor import FloodBudget, send_chunk, send_text
 from dom.telegram.format import TextChunk, format_delivery
@@ -447,7 +448,7 @@ class Reminders:
             return datetime.fromisoformat(value).astimezone(self._tz).isoformat()
 
         return {
-            "id": row["public_id"], "text": row["text"], "when": local(row["due_at"]),
+            "id": row["public_id"], "text": row["text"], "when": local(row["due_at"]), "day": day_label(local(row["due_at"]), clock=True),
             "status": "delivery unconfirmed" if row["status"] == "done" and not row["delivery_confirmed"] else row["status"],
             "repeat": row["repeat"], "importance": row["importance"],
             "last_fired": local(row["fired_at"]) if row["fired_at"] and row["delivery_confirmed"] else None,

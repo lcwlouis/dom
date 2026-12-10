@@ -86,7 +86,7 @@ async def test_an_unkept_reminder_gets_one_repair_and_reports_the_result(make_ap
         row, = rows
         assert row["due_at"] == "2026-01-02T13:00:00+00:00"
         assert json.loads(output) == {
-            "id": await app.store.public_id("r", row["id"]), "when": "2026-01-02T21:00:00+08:00",
+            "id": await app.store.public_id("r", row["id"]), "when": "2026-01-02T21:00:00+08:00", "day": "Fri 2 Jan 2026, 21:00",
             "action": "create", "text": "Stretch", "repeat": "",
         }
     assert [call[2] for call in app.bot.of("send")] == [

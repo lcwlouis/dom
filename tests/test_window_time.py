@@ -17,13 +17,13 @@ def test_window_times_are_local_when_a_timezone_is_given():
     # The turn note says the local time; UTC stamps next to it made the model think a
     # one-minute-old message was eight hours old.
     xml = format_chat_window_xml("111", [_msg("2026-11-19T09:20:31+00:00")], ZoneInfo("Asia/Singapore"))
-    assert 'time="2026-11-19 17:20"' in xml
+    assert 'time="Thu 2026-11-19 17:20"' in xml
 
 
 def test_naive_stamps_are_treated_as_utc_and_events_converted_too():
     tz = ZoneInfo("Asia/Singapore")
     xml = format_chat_window_xml("111", [_msg("2026-11-19T09:20:31"), _msg("2026-11-19T10:00:00+00:00", "event")], tz)
-    assert 'time="2026-11-19 17:20"' in xml and '<event time="2026-11-19 18:00">' in xml
+    assert 'time="Thu 2026-11-19 17:20"' in xml and '<event time="Thu 2026-11-19 18:00">' in xml
 
 
 def test_without_a_timezone_the_stamp_is_unchanged():

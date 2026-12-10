@@ -91,7 +91,7 @@ async def test_false_reminder_confirmation_is_replaced_with_the_committed_time(m
         await deliver(app, tg(OWNER, OWNER, text="remind me to walk the dog in 3 minutes"))
     saved, = await app.dispatch.reminders.active()
     assert saved["due_at"] == "2026-01-01T12:03:00+00:00" and saved["repeat"] == ""
-    assert [row[2] for row in app.bot.of("send", OWNER)] == ["set Walk the dog for 1 Jan, 12:03."]
+    assert [row[2] for row in app.bot.of("send", OWNER)] == ["set Walk the dog for Thu 1 Jan, 12:03."]
     assert len(script.requests) == 2
 
 
@@ -211,7 +211,7 @@ async def test_jev_only_checks_ambiguous_drafts_against_the_committed_result(mak
                   reminders=app.dispatch.reminders, owner_texts=("move the plant watering one to 3pm",))
     cases = [
         ("moved the plant thing.", "moved the plant thing."),
-        ("moved Water the plants to 2pm.", "moved Water the plants for 1 Jan, 16:00."),
+        ("moved Water the plants to 2pm.", "moved Water the plants for Thu 1 Jan, 16:00."),
     ]
     for i, (draft, expected) in enumerate(cases):
         if i:
@@ -345,11 +345,11 @@ async def test_pending_chat_message_reports_owner_approval(make_app):
 
 
 @pytest.mark.parametrize(("draft", "expected", "judged"), [
-    ("done, set for 6pm.", "set water the plants for 1 Jan, 17:00.", False),
-    ("all set for 6pm.", "set water the plants for 1 Jan, 17:00.", False),
-    ("cancelled the plant one too.", "set water the plants for 1 Jan, 17:00.", False),
-    ("cancelled it, no more messages about it.", "set water the plants for 1 Jan, 17:00.", False),
-    ("set the dentist one for 5pm.", "set water the plants for 1 Jan, 17:00.", True),
+    ("done, set for 6pm.", "set water the plants for Thu 1 Jan, 17:00.", False),
+    ("all set for 6pm.", "set water the plants for Thu 1 Jan, 17:00.", False),
+    ("cancelled the plant one too.", "set water the plants for Thu 1 Jan, 17:00.", False),
+    ("cancelled it, no more messages about it.", "set water the plants for Thu 1 Jan, 17:00.", False),
+    ("set the dentist one for 5pm.", "set water the plants for Thu 1 Jan, 17:00.", True),
     ("i sent you the link.", "i sent you the link.", False),
 ])
 async def test_followup_reminder_claims_use_receipt(make_app, draft, expected, judged):
@@ -439,7 +439,7 @@ async def test_other_object_needs_matching_mutation_receipt(make_app, task_cance
                       '{"status":"cancelled"}', ("desktop_task_control", "cancel", 0))
     draft = "cancelled the task."
     answer = await verify(Actions(bubbles=[Bubble(text=draft)]), ledger, (), ctx, False)
-    assert answer.bubbles[0].text == (draft if task_cancelled else "set stretch for 1 Jan, 17:00.")
+    assert answer.bubbles[0].text == (draft if task_cancelled else "set stretch for Thu 1 Jan, 17:00.")
 
 
 # ---- Dev edge re-test, 5 Dec 2026 (build b79c6f1f) ----------------------------------------------------------------
@@ -642,7 +642,7 @@ async def test_a_no_change_denial_after_a_real_update_gives_way_to_the_receipt(m
     ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app,
                   owner_texts=("move the mum call to 6pm instead",))
     answer = await verify(Actions(bubbles=[Bubble(text=draft)]), _mum_moved(), (), ctx, False)
-    assert [bubble.text for bubble in answer.bubbles] == ["moved Call mum for 1 Jan, 18:00."]
+    assert [bubble.text for bubble in answer.bubbles] == ["moved Call mum for Thu 1 Jan, 18:00."]
 
 
 async def test_a_no_change_answer_about_another_reminder_stands(make_app):

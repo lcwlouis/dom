@@ -349,6 +349,7 @@ async def test_a_placeholder_goal_id_means_no_goal(make_app, placeholder):
         {"action": "create", "text": "Move the laundry", "importance": "normal", "goal_id": placeholder,
          "when": "2099-01-01T09:00"}, ctx))
     assert saved["text"] == "Move the laundry" and "goal_id" not in saved
+    assert saved["day"] == "Thu 1 Jan 2099, 09:00"
 
 
 @pytest.mark.parametrize("args,missing", [

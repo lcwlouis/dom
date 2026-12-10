@@ -15,6 +15,7 @@ from dom import projects, turn_log
 from dom.actions import MOVE_REMINDER_REQUEST, Actions, Bubble, RequestedAction, completion_sentences, promised_action, requested_actions
 from dom.jev import JevUnavailable
 from dom.notice import shorten
+from dom.owner_time import day_label
 from dom.secrets import redact_secrets
 from dom.usage import ModelCallSkipped, model_request
 from dom.video_links import SAW_FRAMES, WATCHED, parse_link
@@ -934,7 +935,7 @@ def _receipt_line(item: Receipt) -> str:
         text = shorten(item.facts.get("text") or "that reminder", 100)
         if item.action == "cancel" or not item.facts.get("when"):
             return f"cancelled {text}." if item.action == "cancel" else f"updated {text}."
-        clock = datetime.fromisoformat(item.facts["when"]).strftime("%d %b, %H:%M").lstrip("0")
+        clock = day_label(item.facts["when"], clock=True, year=False)
         repeat = f" ({item.facts['repeat']})" if item.facts.get("repeat") else ""
         return f"{'moved' if item.action == 'update' else 'set'} {text} for {clock}{repeat}."
     if result := item.facts.get("result"):

@@ -507,7 +507,7 @@ def _display_time(stamp: str, tz: tzinfo | None) -> str:
         return stamp
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
-    return moment.astimezone(tz).strftime("%Y-%m-%d %H:%M")
+    return moment.astimezone(tz).strftime("%a %Y-%m-%d %H:%M")
 
 
 def _xml_attr(value: str) -> str:
