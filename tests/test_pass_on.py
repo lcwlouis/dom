@@ -325,6 +325,28 @@ def test_a_restated_gist_may_only_use_the_gists_own_words(fresh, ok):
     assert own_words(fresh, PIT_GIST) is ok
 
 
+@pytest.mark.parametrize(("gist", "fresh", "ok"), [
+    # a negation dropped or added is a new fact (review of #386, round 5)
+    ("The gym is not closed on Sunday", "The gym is closed on Sunday", False),
+    ("The gym isn't closed on Sunday", "On Sunday the gym is closed", False),
+    ("The gym isn\u2019t closed on Sunday", "On Sunday the gym is closed", False),
+    ("the gym isnt closed on sunday", "the gym closed on sunday", False),
+    ("Nobody can make Friday", "Can make Friday", False),
+    ("Quiz on Friday was never cancelled", "Quiz on Friday was cancelled", False),
+    ("The quiz is on, not cancelled", "The quiz is not on, not cancelled", False),  # one more "not"
+    ("Kian won't come to the quiz", "Kian will come to the quiz", False),
+    # so is when it happens: tense and modal words carry facts
+    ("The gym is closed on Sunday", "The gym will be closed on Sunday", False),
+    ("The gym is closed on Sunday", "The gym was closed on Sunday", False),
+    ("The gym is closed on Sunday", "The gym has been closed on Sunday", False),
+    # still a plain restatement
+    ("The gym isn't open on Sunday", "On Sunday, the gym is not open", True),
+    ("The gym will be closed on Sunday", "On Sunday the gym will be closed", True),
+])
+def test_a_restatement_keeps_every_negation_and_tense(gist, fresh, ok):
+    assert own_words(fresh, gist) is ok
+
+
 async def test_nothing_is_reworded_when_an_earlier_gate_refuses(make_app):
     app = make_app()
     await setup(app)

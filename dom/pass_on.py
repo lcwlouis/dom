@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -77,13 +78,18 @@ REWORD = (
     "never keep six of its words in a row in the same order. Reply with JSON only: "
     '{"gist": "<the restated line>"}'
 )
-# Words a restatement may add: they carry no fact.
+# Words a restatement may add: they carry no fact. Never a tense or a modal ("will", "was", "has"): when changes facts.
 _GLUE = frozenset({
     "a", "an", "the", "and", "or", "but", "so", "to", "of", "at", "in", "on", "for", "from", "by", "with", "as", "into",
-    "about", "is", "are", "was", "were", "be", "been", "being", "will", "would", "has", "have", "had", "it", "its",
-    "this", "that", "there", "then", "now", "who", "which", "s",
+    "about", "is", "are", "be", "have", "it", "its", "this", "that", "there", "then", "now", "who", "which", "s",
 })
+# A restatement keeps exactly the gist's negations, each as many times: dropping one is a new fact (review of #386).
+_NEGATIONS = frozenset({"not", "no", "never", "none", "nobody", "nothing", "without"})
 _TOKEN = re.compile(r"[^\W_]+")
+_NT = re.compile(r"n't\b")  # "isn't", "won't", "can't": "is not", "wo not", "ca not"
+_NT_BARE = re.compile(  # the same without the apostrophe
+    r"\b(do|does|did|is|are|was|were|ca|could|would|should|have|has|had|wo|ai|must|need)nt\b"
+)
 SWITCHED_OFF = "(not kept: this chat's things are not passed on)"  # the gist of news dropped from a switched-off chat
 
 NEWS_NOTE = (
@@ -200,16 +206,29 @@ def names(text: str, name: str) -> bool:
     return words(name) in words(text)
 
 
-def _roots(text: str) -> set[str]:
+def _tokens(text: str) -> list[str]:
+    """Case-folded words, each "n't" spelled out as "not" ("cannot" too)."""
+    text = text.casefold().replace("\u2019", "'").replace("cannot", "can not")
+    text = _NT_BARE.sub(r"\1 not", _NT.sub(" not", text))
+    return _TOKEN.findall(text.replace("'", ""))
+
+
+def _roots(words: list[str]) -> set[str]:
     """Each word that carries a fact, as a root ("booked", "books" and "book" alike); a number as written."""
-    words = _TOKEN.findall(text.casefold().replace("'", "").replace("\u2019", ""))
     return {word if any(ch.isdigit() for ch in word) else stem(word).removesuffix("e") for word in words
             if word not in _GLUE}
 
 
+def _negations(words: list[str]) -> Counter[str]:
+    return Counter("cancel" if word.startswith("cancel") else word for word in words
+                   if word in _NEGATIONS or word.startswith("cancel"))
+
+
 def own_words(fresh: str, gist: str) -> bool:
-    """Whether a restated gist uses only the gist's own words and numbers (fail closed: anything new is a no)."""
-    return bool(roots := _roots(fresh)) and roots <= _roots(gist)
+    """Whether a restated gist uses only the gist's own words and numbers, and keeps every negation (fail closed:
+    anything new, or a "not" dropped, is a no)."""
+    new, old = _tokens(fresh), _tokens(gist)
+    return bool(roots := _roots(new)) and roots <= _roots(old) and _negations(new) == _negations(old)
 
 
 def kept_here(texts: list[str]) -> bool:
