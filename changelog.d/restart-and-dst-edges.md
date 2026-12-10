@@ -1,0 +1,1 @@
+- **No second reply after a restart.** A reply Dom had already sent, including a private reply in a group, is no longer sent again when he restarts at the wrong moment.

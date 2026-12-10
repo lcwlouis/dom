@@ -112,6 +112,9 @@ _CHAT_GONE = re.compile(
 CODING_NOTICE_FLOOD_BUDGET = 3.0  # bounded so shutdown (`close()`) never stalls on a long flood wait
 MEMORY_PASS_INTERVAL = timedelta(minutes=5)  # per chat
 BOT_EXIT_NOTE = "Leave this bot conversation now, in character, in one short message."
+PRIVATELY_ANSWERED = (
+    "You answered the owner's latest message here privately; only he saw it. Don't repeat that answer to the group."
+)
 NO_ANSWER_NOTICE = "Sorry, I couldn't put a reply together just now. Could you send that again?"
 FRIEND_NO_ANSWER_LINE = "sorry, brain blanked for a sec, say that again?"
 GROUP_NO_ANSWER_COOLDOWN = timedelta(minutes=30)
@@ -2163,6 +2166,7 @@ class Dispatcher:
             attempt.commit()
 
         woven: list[int] = []  # the follow-up this reply was offered, once its first message went out
+        read = app.store.marks_read(chat_id, newest.msg_id, thread_id)  # committed with the reply's record
 
         def weaves(actions: Actions) -> list[int]:
             """The follow-up a reply settles when it goes out: not a private reply only the owner sees in a group."""
@@ -2171,7 +2175,14 @@ class Dispatcher:
         async def on_sent(_msg_id: int) -> None:
             attempt.delivered = True
             if not attempt.read:
-                await app.store.mark_chat_read(chat_id, newest.msg_id, thread_id=thread_id)
+                if actions is not None and actions.private and scope == "group":
+                    # The bubbles stay out of the group's history, so this note is the durable record of the answer:
+                    # it goes in with the read marker, and a restart can't answer the owner a second time.
+                    await app.store.record_chat_event(
+                        chat_id, PRIVATELY_ANSWERED, thread_id=thread_id, commit_with=read,
+                    )
+                else:  # a recorded reply already marked it read in the same transaction (`commit_with`)
+                    await app.store.mark_chat_read(chat_id, newest.msg_id, thread_id=thread_id)
                 attempt.read = True
             if actions is not None and (offered := weaves(actions)):  # settled at once, as a follow-up of his own is
                 woven.extend(offered)
@@ -2287,6 +2298,7 @@ class Dispatcher:
                 reply_elapsed=monotonic() - reply_started,
                 typing_cps=typing_cps,
                 before_send=before_send, on_sent=on_sent, on_migrate=on_migrate, queue_studio=queue_studio,
+                commit_with=read,
             )
             if actions.sticker and sent:
                 self._last_sticker[chat_id] = self.now()
@@ -2333,12 +2345,6 @@ class Dispatcher:
                 return bool(sent), True
             if actions.private and scope == "group" and not actions.no_response:
                 turn_log.outcome("Replied privately" if sent else "Held back: private reply")
-                if sent:  # the bubbles stay out of the group's history, so say here that the owner was answered
-                    await app.store.record_chat_event(
-                        chat_id, "You answered the owner's latest message here privately; only he saw it. "
-                        "Don't repeat that answer to the group.",
-                        thread_id=thread_id,
-                    )
             elif sent:
                 bubbles = len(actions.bubbles)
                 label = "bubble" if bubbles == 1 else "bubbles"

@@ -32,6 +32,7 @@ from dom.gifs import GifSearch
 from dom.media_files import file_id_of
 from dom.models import StoredMessage
 from dom.store import Store
+from dom.store.messages import RecordHook
 from dom.studio import look
 from dom.studio.cloud import png_still, providers as studio_providers
 from dom.studio.policy import Kind, enabled, still_scene
@@ -449,6 +450,7 @@ async def perform(
     ephemeral_ineligible_reason: str | None = None,
     link_previews: bool = True,
     record: bool = True,
+    commit_with: RecordHook | None = None,
     disable_notification: bool = False,
     retry_refused: bool = False,
     authorize_message: Callable[[], Awaitable[None]] | None = None,
@@ -460,7 +462,8 @@ async def perform(
     flood_budget: float = MAX_FLOOD_WAIT_SECONDS,
     queue_studio: Callable[[], None] | None = None,
 ) -> PerformResult:
-    """Send the bubbles, reaction, sticker and GIF; returns the sent message ids. no_response does nothing at all."""
+    """Send the bubbles, reaction, sticker and GIF; returns the sent message ids. no_response does nothing at all.
+    `commit_with` makes more writes in the transaction that records each sent message (see `Store.record_new_message`)."""
     if actions.no_response:
         return PerformResult()
     flood = FloodBudget(remaining=flood_budget)
@@ -613,7 +616,8 @@ async def perform(
                     text=bubble.text,
                     created_at=(now() if now is not None else datetime.now(timezone.utc)).isoformat(),
                     pac_heard=tuple(pac_heard),  # every bubble of a reply composed under status lines links to them
-                )
+                ),
+                commit_with=commit_with,
             )
         sent_ids.append(sent.message_id)
         if on_sent is not None:
@@ -643,7 +647,7 @@ async def perform(
                     lambda p=picked: bot.send_sticker(chat_id, p, message_thread_id=telegram_thread(thread_id)),
                     store, chat_id, "sticker", {"kind": "sticker", "emoji": emoji}, now, on_sent,
                     thread_id=thread_id, sleep=sleep, record=record, budget=flood, trigger_msg_id=trigger_msg_id,
-                    authorize_message=authorize_message, pac_heard=pac_heard,
+                    authorize_message=authorize_message, pac_heard=pac_heard, commit_with=commit_with,
                 )
             except TelegramMigrateToChat:
                 if on_migrate is not None:
@@ -678,7 +682,7 @@ async def perform(
                     lambda u=url: bot.send_animation(chat_id, u, message_thread_id=telegram_thread(thread_id)),
                     store, chat_id, "gif", {"kind": "gif", "query": actions.gif}, now, on_sent,
                     thread_id=thread_id, sleep=sleep, record=record, budget=flood, trigger_msg_id=trigger_msg_id,
-                    authorize_message=authorize_message, pac_heard=pac_heard,
+                    authorize_message=authorize_message, pac_heard=pac_heard, commit_with=commit_with,
                 )
             except TelegramMigrateToChat:
                 if on_migrate is not None:
@@ -745,7 +749,7 @@ async def perform(
                 is_bot=True, role="assistant", visibility_scope=store.visibility_for(chat_id), text=fallback_text,
                 created_at=(now() if now is not None else datetime.now(timezone.utc)).isoformat(),
                 pac_heard=tuple(pac_heard),
-            ))
+            ), commit_with=commit_with)
         sent_ids.append(sent.message_id)
         media_fallback = True
         if on_sent is not None:
@@ -775,6 +779,7 @@ async def _send_media(
     budget: FloodBudget | None = None, trigger_msg_id: int | None = None,
     history_text: str | None = None, authorize_message: Callable[[], Awaitable[None]] | None = None,
     keep: Callable[[Any], Awaitable[dict]] | None = None, pac_heard: Sequence[int] = (),
+    commit_with: RecordHook | None = None,
 ) -> int | None:
     """Await one media send and record it; a Telegram refusal is logged and means nothing was sent. `keep` gets the
     sent message and returns more media_json fields (its Telegram file_id, where the file was saved); it never fails
@@ -811,7 +816,7 @@ async def _send_media(
             media_json=json.dumps(media) if media is not None else None,
             created_at=(now() if now is not None else datetime.now(timezone.utc)).isoformat(),
             pac_heard=tuple(pac_heard),  # media of a reply composed under status lines links to them like a bubble
-        ))
+        ), commit_with=commit_with)
     if on_sent is not None:
         await on_sent(sent.message_id)
     return sent.message_id

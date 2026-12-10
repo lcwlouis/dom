@@ -231,3 +231,22 @@ async def test_media_in_a_private_group_reply_is_noted_for_the_owner_only(make_a
     assert screened.image is None
     assert await events(app, GROUP) == []
     assert any("private reply from The Group" in event["text"] for event in await events(app))
+
+
+async def test_a_private_reply_is_recorded_with_its_read_marker_so_a_crash_cannot_send_it_twice(make_app, monkeypatch):
+    """EA3: a private reply isn't stored in the group, so its chat event is the durable record and goes in with the
+    answered-through marker; a crash before a separate read step can't leave the owner's message unread."""
+    app = make_app(contents=(PRIVATE, PRIVATE))
+    app.config = app.config.model_copy(update={"ephemeral_replies": True})
+    await online(app, GROUP)
+
+    async def crash(*args, **kwargs):
+        raise RuntimeError("process died before mark_chat_read")
+
+    monkeypatch.setattr(app.store, "mark_chat_read", crash)
+    await deliver(app, tg(GROUP, OWNER))
+    monkeypatch.undo()
+    assert len(app.bot.of("send", GROUP)) == 1
+    assert (await app.store.get_unread(GROUP))[0] == 0
+    [event] = [row for row in await app.store.get_recent_chat_window(GROUP) if row.role == "event"]
+    assert "answered the owner" in event.text
