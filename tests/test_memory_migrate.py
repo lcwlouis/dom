@@ -523,65 +523,68 @@ def test_dom_places_never_become_your_pages(home, store):
     assert "Dom's own places" in migrate.report(migrate.dry_run(home, OWNER, today=TODAY, hot_budget=2000))
 
 
-def test_pages_named_by_a_number_or_a_file_take_the_name_dom_knows(home, store):
-    """LU02: a person or group page the move named "Person 7…", "Group -100…" or after a handle note's file takes the
-    name the people table, the note's front matter or its heading give; a handle falls back to the handle; a name the
-    owner gave is never changed; nothing else is known, nothing changes (the dashboard then says "Unnamed person")."""
+def _person(store, uid, preferred="", display=""):
+    store._conn.execute(
+        "INSERT OR REPLACE INTO people_identities (person_key, telegram_user_id, preferred_name, display_name, "
+        "profile_path, updated_at) VALUES (?, ?, ?, ?, ?, 'now')",
+        (f"p{uid}", uid, preferred or None, display or None, f"memory/people/{uid}.md"),
+    )
+
+
+def _labels_by_key(store):
+    return dict(store._conn.execute("SELECT entity_key, label FROM memory_entities").fetchall())
+
+
+def test_placeholder_pages_take_the_name_the_people_and_chats_tables_have(home, store):
+    """LU02: a page still labelled exactly as Dom made it ("Person <id>", "Group <id>") takes the people or chats
+    table's name for that id; a name that is only a number is no name; the run is idempotent."""
+    with store._tx() as tx:
+        for key, label, kind in (("77", "Person 77", "person"), ("78", "Person 78", "person"), ("-1002", "Group -1002", "group")):
+            db.ensure_entity(tx, kind, key, label, str(OWNER))
+    _person(store, 77, preferred="Ding")
+    _person(store, 78, preferred="1234", display="Ruben")  # a numeric preferred name says nothing: the display name wins
+    store._conn.execute("INSERT INTO chats (chat_id, chat_type, visibility_scope, updated_at, title) "
+                        "VALUES ('-1002', 'group', 'group', 'now', 'Book Club')")
+    with store._tx() as tx:
+        assert migrate.relabel_pages(tx) == 3
+    labels = _labels_by_key(store)
+    assert labels["77"] == "Ding" and labels["78"] == "Ruben" and labels["-1002"] == "Book Club"
+    with store._tx() as tx:
+        assert migrate.relabel_pages(tx) == 0  # idempotent
+
+
+def test_only_dom_made_placeholders_are_renamed_and_notes_or_handles_never_name_a_page(home, store):
+    """Any label that is not exactly a placeholder is the owner's or real, so it never changes, "@captain" included.
+    Notes and handles are no source: a note naming someone, a handle in the people table, or a handle-only page
+    change nothing. A page the tables don't name keeps its placeholder and reads "Unnamed person" or "Unnamed group"."""
     from dom.memory import dashboard
 
-    (home / "memory/people/77.md").write_text('---\ntelegram_user_id: 77\npreferred_name: "Ding"\n---\n- Likes dumplings\n')
-    (home / "memory/people/78.md").write_text("# Ruben (@sam_example)\n\n- Does reservist\n")
-    (home / "memory/people/handle_alan.md").write_text('---\nperson_key: handle_alan\ndisplay_name: "Alan"\n---\n- Plays bass\n')
-    (home / "memory/people/handle_captain.md").write_text("- Says little\n")
-    (home / "memory/chats/-1002.md").write_text("# Group -1002\n\n- Meets on Sundays\n")
-    run(home, store)
-    conn = store._conn
+    (home / "memory/people/79.md").write_text('---\ntelegram_user_id: 79\npreferred_name: "From A Note"\n---\n# From A Note\n')
     with store._tx() as tx:
-        db.ensure_entity(tx, "person", "79", "Person 79", str(OWNER))  # nothing anywhere names 79
-        db.ensure_entity(tx, "person", "80", "Bestie", str(OWNER))  # the owner's own name for 80
-        assert migrate.relabel_pages(home, tx) == 4
-    labels = {key: label for key, label in conn.execute("SELECT entity_key, label FROM memory_entities")}
-    assert labels["42"] == "Mei" and labels["77"] == "Ding" and labels["78"] == "Ruben"
-    assert labels["named_handle-alan"] == "Alan" and labels["named_handle-captain"] == "@captain"
-    assert labels["-1002"] == "Group -1002" and labels["79"] == "Person 79" and labels["80"] == "Bestie"
+        for key, label in (("79", "Person 79"), ("80", "@captain"), ("81", "Bestie"), ("named_handle-captain", "handle_captain")):
+            db.ensure_entity(tx, "person", key, label, str(OWNER))
+        db.ensure_entity(tx, "group", "-1003", "Group -1003", str(OWNER))
+    store._conn.execute(
+        "INSERT INTO people_identities (person_key, telegram_user_id, current_handle, profile_path, updated_at) "
+        "VALUES ('p79', 79, '@captain', 'memory/people/79.md', 'now')")  # only a handle: not a name
+    _person(store, 80, preferred="Somebody")
+    _person(store, 81, preferred="Somebody Else")
     with store._tx() as tx:
-        assert migrate.relabel_pages(home, tx) == 0  # nothing new learned: nothing changes
-    assert dashboard.page_label("group", "Group -1002") == "Unnamed group"
+        assert migrate.relabel_pages(tx) == 0
+    labels = _labels_by_key(store)
+    assert labels["79"] == "Person 79" and labels["80"] == "@captain" and labels["81"] == "Bestie"
+    assert labels["named_handle-captain"] == "handle_captain" and labels["-1003"] == "Group -1003"
     assert dashboard.page_label("person", "Person 79") == "Unnamed person"
-    assert dashboard.page_label("person", "handle_x") == "@x" and dashboard.page_label("owner", "Louis") == "You"
+    assert dashboard.page_label("person", "handle_captain") == "Unnamed person"
+    assert dashboard.page_label("group", "Group -1003") == "Unnamed group"
+    assert dashboard.page_label("person", "@captain") == "@captain" and dashboard.page_label("owner", "Louis") == "You"
 
 
-def test_a_note_about_someone_else_never_names_the_page(home, store):
-    """A numeric note whose front matter names another Telegram user (or handle) gives the page nothing, neither its
-    front-matter name nor its heading; the same note with the page's own id does."""
-    (home / "memory/people/77.md").write_text(
-        '---\ntelegram_user_id: 99\npreferred_name: "Someone Else"\n---\n# Someone Else\n\n- Likes dumplings\n')
-    (home / "memory/people/handle_captain.md").write_text(
-        '---\nperson_key: handle_other\npreferred_name: "Other"\n---\n- Says little\n')
-    run(home, store)
+def test_a_name_the_tables_learn_later_applies_on_the_next_start(home, store):
     with store._tx() as tx:
-        migrate.relabel_pages(home, tx)
-    labels = dict(store._conn.execute("SELECT entity_key, label FROM memory_entities").fetchall())
-    assert labels["77"] == "Person 77" and labels["named_handle-captain"] == "@captain"
-    (home / "memory/people/77.md").write_text('---\nperson_key: uid_77\npreferred_name: "Ding"\n---\n- Likes dumplings\n')
+        db.ensure_entity(tx, "person", "82", "Person 82", str(OWNER))
+        assert migrate.relabel_pages(tx) == 0
+    _person(store, 82, display="Cap")
     with store._tx() as tx:
-        assert migrate.relabel_pages(home, tx) == 1
-    assert store._conn.execute("SELECT label FROM memory_entities WHERE entity_key = '77'").fetchone()[0] == "Ding"
-
-
-def test_a_name_learned_after_the_first_start_replaces_the_handle(home, store):
-    """A page Dom knew only by its handle is "@" and its handle on the first start and takes a real name once its note has one;
-    a name the owner gave, even one that starts with @, is never replaced."""
-    (home / "memory/people/handle_captain.md").write_text("- Says little\n")
-    run(home, store)
-    with store._tx() as tx:
-        migrate.relabel_pages(home, tx)
-        db.ensure_entity(tx, "person", "81", "@sam_example", str(OWNER))  # the owner's own name, not a handle placeholder
-    label = "SELECT label FROM memory_entities WHERE entity_key = ?"
-    assert store._conn.execute(label, ("named_handle-captain",)).fetchone()[0] == "@captain"
-    (home / "memory/people/handle_captain.md").write_text(
-        '---\nperson_key: handle_captain\npreferred_name: "Cap"\n---\n- Says little\n')
-    with store._tx() as tx:
-        assert migrate.relabel_pages(home, tx) == 1
-    assert store._conn.execute(label, ("named_handle-captain",)).fetchone()[0] == "Cap"
-    assert store._conn.execute(label, ("81",)).fetchone()[0] == "@sam_example"
+        assert migrate.relabel_pages(tx) == 1
+    assert _labels_by_key(store)["82"] == "Cap"

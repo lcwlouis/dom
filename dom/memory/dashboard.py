@@ -27,13 +27,11 @@ ACTOR_LABELS = {
 
 
 def page_label(kind: str, label: str) -> str:
-    """A page's name as the owner reads it: "You" for his own, and a plain name for a page Dom knows only by a number
-    or a note's file name ("Person <id>", "handle_x"), until `migrate.relabel_pages` learns a real one."""
+    """A page's name as the owner reads it: "You" for his own, and "Unnamed person" or "Unnamed group" for a page that
+    still has a placeholder Dom gave ("Person <id>", "Group <id>", "handle_x") until `migrate.relabel_pages` names it."""
     if kind == "owner":
         return "You"
     if PLACEHOLDER_LABEL.fullmatch(label or ""):
-        if label.startswith("handle_"):
-            return f"@{label.removeprefix('handle_')}"
         return "Unnamed group" if kind == "group" else "Unnamed person"
     return label
 
