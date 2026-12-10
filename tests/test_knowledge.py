@@ -980,3 +980,31 @@ async def test_group_meaning_search_ranks_recent_and_indexed_hits_together_keepi
     indexed, recent = hits
     assert indexed["match"] == "strong match" and indexed["score"] > 0 and "msg_id" in indexed  # not lost as a duplicate
     assert "match" not in recent and "score" not in recent
+
+
+# ---- a legacy line's own audience (EB2, EB3) -------------------------------------------------------------------
+
+async def test_a_chat_note_line_tagged_for_another_chat_is_found_in_neither(make_app):
+    """EB2: the prompt drops a line of this group's note tagged for another chat; search must too, at index time and
+    for a row an older index built under the file's chat."""
+    app = make_app()
+    app.home._write_regular(f"memory/chats/{GROUP}.md", f"- Japan holiday budget of the other group {{chat {OTHER}}}\n"
+                                                        "- Japan holiday plan of this group")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(vectors([]))) as http:
+        app.knowledge = KnowledgeIndex(app.store, app.home, embedding_router(app, http), allowed=allowed, chat_id=OWNER)
+        await app.knowledge.run_pending()
+        group = tool_ctx(app, GROUP, "group", FRIEND, participants=(FRIEND,))
+        other = tool_ctx(app, OTHER, "group", FRIEND, participants=(FRIEND,))
+        for ctx in (group, other):
+            for mode, query in (("keyword", "Japan"), ("meaning", "holiday"), ("entity", f"{GROUP}")):
+                texts = {hit["text"] for hit in await tool_search(app, ctx, query, mode)}
+                assert not any("budget" in text for text in texts), (ctx.chat_id, mode)
+        assert "- Japan holiday plan of this group" in {hit["text"] for hit in await tool_search(app, group, "Japan")}
+        owner_dm = tool_ctx(app, OWNER, "owner_dm", OWNER)
+        assert any("budget" in hit["text"] for hit in await tool_search(app, owner_dm, "Japan"))
+        # an index built before this rule kept the line under the file's chat: the read checks the note again
+        app.store._conn.execute("UPDATE knowledge_facts SET private = 0, source_chat = ? WHERE text LIKE '%budget%'",
+                                (str(GROUP),))
+        for mode, query in (("keyword", "Japan"), ("meaning", "holiday"), ("entity", f"{GROUP}")):
+            assert not any("budget" in hit["text"] for hit in await tool_search(app, group, query, mode)), mode
+

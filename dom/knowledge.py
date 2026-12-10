@@ -42,7 +42,7 @@ _UNTIL = re.compile(r"\(until (\d{4}-\d{2}-\d{2})\)")
 _CHAT_NOTE = re.compile(r"memory/chats/(-?\d+)\.md")
 _ENTITY_NOTE = notes.ENTITY_NOTE
 LAYERED_FILE = "memory:facts"  # the index's file name for layered memory's facts
-_INDEX_RULES = "3"  # bump when what a line's tags mean changes, so every note file is read again
+_INDEX_RULES = "4"  # bump when what a line's tags mean changes, so every note file is read again
 _PRIVATE_SCOPES = ("owner_private", "admin_private")
 # A message fact counts only while its message is live: deletions that skip the store hooks still hide it.
 # A message fact is served only while its message is live and was never composed under a status line (PAC §6.5).
@@ -244,7 +244,11 @@ class KnowledgeIndex:
             source_chat = None if line.source in (None, notes.ANY) else line.source
             private = int(rel.startswith("private/"))
             if chat_note is not None:
-                source_chat = chat_note.group(1)  # a chat's note belongs to that chat alone, whatever a line's tag says
+                # A chat's note belongs to that chat alone. A line tagged for another chat is read in neither (the
+                # prompt drops it, `notes.limit_to_chat`): the two audiences meet only in the owner's DM.
+                if source_chat not in (None, chat_note.group(1)):
+                    private = 1
+                source_chat = chat_note.group(1)
             elif line.source is None and _ENTITY_NOTE.fullmatch(note):
                 private = 1  # an untagged line in a place, project or goal note is the owner's; {any} shares it
             if source_chat is not None:
@@ -517,11 +521,33 @@ class KnowledgeIndex:
             params += files
         return sql + ")", params
 
+    def _current_notes(self, rows: list[Any]) -> list[Any]:
+        """Drop each note line its file no longer holds with the same wording and audience. The index lags the notes
+        (it refreshes after a memory pass or a dashboard save), so a line reworded, narrowed or moved to another chat
+        since must not come back from an old row; a file that can't be read holds nothing."""
+        current: dict[str, set[tuple[Any, ...]]] = {}
+        kept = []
+        for row in rows:
+            rel = row["file"]
+            if row["source_kind"] != "note" or rel == LAYERED_FILE:
+                kept.append(row)
+                continue
+            if rel not in current:
+                try:
+                    text = self.home.scoped(rel.startswith("private/")).read(rel)
+                except (OSError, ValueError, PermissionError):
+                    text = ""
+                current[rel] = {(f["content_hash"], f["source_chat"], f["private"]) for f in self._facts(rel, text)}
+            if (row["content_hash"], row["source_chat"], row["private"]) in current[rel]:
+                kept.append(row)
+        return kept
+
     def _fresh(self, rows: list[Any], chat_id: str, owner: bool, people: tuple[int, ...]) -> list[Any]:
         """Drop each structured fact (`memory_fact_id`) the tables no longer let this chat see. The index lags the
         tables (it refreshes after a memory pass), so a fact narrowed, reworded, moved to Archive only or forgotten
         since must not come back, and an Anywhere fact about a person counts only while they are in the chat: the
         same check the prompt and recall make (`dom.memory.db.visible_facts`)."""
+        rows = self._current_notes(rows)
         ids = sorted({int(row["memory_fact_id"]) for row in rows if row["memory_fact_id"] is not None})
         if not ids or self.layered_owner is None:
             return [row for row in rows if row["memory_fact_id"] is None] if ids else rows
