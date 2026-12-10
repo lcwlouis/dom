@@ -2359,6 +2359,10 @@ class Dispatcher:
             side_summary = actions.side_summary
             if side_summary and scope != "owner_dm":
                 side_summary = filter_fact(side_summary, _recent_texts(window))
+                # Composed with the owner's status in view, it could carry what a withdrawal takes back (PAC §6.5),
+                # and a kept summary outlives one: the last one stands until a turn without a status.
+                if attempt.pac_turn is not None and attempt.pac_turn.screened:
+                    side_summary = None
             if side_summary:
                 try:
                     if (side := await side_threads.find(app.store, chat_id, thread_id)) is not None:

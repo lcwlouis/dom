@@ -20,7 +20,7 @@ from dom.models import StoredMessage
 from dom.telegram import handlers
 from test_owner_events import events
 from test_studio import studio_server  # noqa: F401 (a fixture)
-from tghelpers import GROUP, OWNER, tg
+from tghelpers import FRIEND, GROUP, OWNER, tg
 
 FRIEND_DM = 222
 GROUP2 = -1010
@@ -310,6 +310,42 @@ async def test_a_side_thread_on_a_withdrawn_reply_loses_its_copied_title(pac):
     for text in (found.title, note.text, main, *(r["title"] for r in listed), row["title"]):
         assert "clinic" not in text
     assert found.title == side_threads.NEUTRAL_TITLE
+
+
+async def test_a_side_thread_turn_under_a_status_keeps_no_summary(pac):
+    """EB5's pattern: a side-thread summary is a stored copy too. One composed with a status in view is not kept, so
+    nothing a withdrawal takes back lives on in the thread's next note or the main chat's."""
+    import httpx
+
+    from dom import side_threads
+    from dom.jev import JevClient
+    from dom.presence import parse_habits
+    from dom.telegram.handlers import handle_message
+    from tghelpers import drain_dispatch
+
+    app = pac()
+    await screened_turn(app)
+    thread = await side_threads.create(app.store, GROUP, title="Weekend plans", origin="telegram", anchor_msg_id=9)
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(GROUP), msg_id=10, role="user", sender_user_id=FRIEND, sender_name="Fran", thread_id=thread.thread_id,
+        visibility_scope=f"chat:{GROUP}", text="so is he coming?", created_at=app.dispatch.now().isoformat(),
+    ))
+    dispatch = app.dispatch
+    app.script.contents[:] = [json.dumps({"bubbles": [{"text": "not this afternoon"}],
+                                          "side_summary": "The owner is out at a clinic this afternoon"})]
+
+    def respond(request):
+        questions = json.loads(request.content)["questions"]
+        if "leak" in questions:
+            return httpx.Response(200, json={"answers": {"leak": {"type": "score", "score": 0}}})
+        return httpx.Response(200, json={"answers": {"action": {"type": "choice", "choice": "reply", "confidence": 1}}})
+
+    dispatch.jev = JevClient(httpx.AsyncClient(transport=httpx.MockTransport(respond)), "fake", "guard")
+    await dispatch.presence.go_online(GROUP, parse_habits(""))
+    await handle_message(app, tg(text="where is he?", msg_id=11, reply_to=tg(text="so is he coming?", msg_id=10)))
+    await drain_dispatch(dispatch)
+    assert [call for call in app.bot.calls if call[0] == "send" and call[1] == GROUP]  # the reply itself went out
+    assert (await side_threads.find(app.store, GROUP, thread.thread_id)).summary is None
 
 
 async def test_pause_clears_every_chat_and_resume_shows_on_the_note(pac):
