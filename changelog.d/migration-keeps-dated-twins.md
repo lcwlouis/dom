@@ -1,0 +1,1 @@
+- **Moving to layered memory keeps every date.** Two notes worded the same but with different dates, such as a trip "until 1 Jan" and the same trip "until 30 Apr", used to become one fact with only the first date, so Dom could forget the plan early. They now stay two facts. Notes that are exactly the same are still merged into one.

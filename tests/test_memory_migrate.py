@@ -308,6 +308,21 @@ def test_the_same_words_with_different_audiences_stay_two_facts_and_a_pin_is_kep
     assert (loves[0]["confirmed_by_owner"], loves[0]["demote_policy"], loves[0]["layer"]) == (1, "ask", "hot")
 
 
+def test_the_same_words_with_different_dates_stay_two_facts(home, store):
+    """Two plans worded alike used to fold into one that kept only the first end date, so upkeep could age it out before
+    the second plan was over; the result still reported no line lost."""
+    write(home, "private/NOTES.md", "- Trip to Japan (until 2027-01-01)\n- Trip to Japan (until 2027-04-30)\n"
+                                    "- Trip to Japan\n- Works nights (as of 2026-05)\n- Works nights (as of 2026-09)\n"
+                                    "- Likes rain (until 2027-02-01)\n- Likes rain (until 2027-02-01)\n")
+    assert migrate.dry_run(home, OWNER, today=TODAY, hot_budget=2000).counts()["lost"] == 0
+    run(home, store)
+    rows = facts(store)
+    trips = sorted(((f["valid_until"] or ""), f["kind"]) for f in rows if f["text"] == "Trip to Japan")
+    assert trips == [("", "fact"), ("2027-01-01", "plan"), ("2027-04-30", "plan")]
+    assert sorted(f["valid_from"] for f in rows if f["text"] == "Works nights") == ["2026-05", "2026-09"]
+    assert len([f for f in rows if f["text"] == "Likes rain"]) == 1  # the very same line twice is still one fact
+
+
 def test_a_chat_note_line_tagged_for_another_chat_narrows_to_the_owners_dm(home, store):
     write(home, "memory/chats/-100.md", "- Secret only for B {chat -200}\n- Group in-joke {any}\n")
     write(home, f"memory/chats/{OWNER}.md", "- Owner's own DM note\n")

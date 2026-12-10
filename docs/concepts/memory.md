@@ -469,7 +469,7 @@ Layered memory replaces the capped note files with facts in the database. Each f
 
 On the first start with `layered = true` (or with `--apply`, which also needs `layered = true`), Dom first finishes any interrupted note change. If a note still waits for your look on the dashboard, he waits too. He then copies every note file, untouched, into `memory/_pre_redesign_backup/<time>/`, with your private notes going to `private/_pre_redesign_backup/<time>/`, and moves the notes over once.
 
-Each line keeps the audience it had, never a wider one. Lines Dom never showed in a chat before, such as replaced lines of a person's note, stay in your DM. A line Dom can't place waits in the Inbox, and the import queue is left for the importer.
+Each line keeps the audience it had, never a wider one. The same words twice on a page become one fact only when their audience, kind and dates match too: two plans worded alike with different end dates stay two facts. Lines Dom never showed in a chat before, such as replaced lines of a person's note, stay in your DM. A line Dom can't place waits in the Inbox, and the import queue is left for the importer.
 
 On each later start, lines written to the notes since the move are moved too, once each; a fact you forgot never comes back. Forgetting a fact also removes it from the old notes and the backup.
 

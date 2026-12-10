@@ -369,7 +369,10 @@ def plan(home: Path, conn: sqlite3.Connection, owner_id: int, *, today: date, ho
                 elif live == "memory/MEMORY.md":
                     if fact.override != vis.ANY or hot_used["shared"] + tokens(body) <= SHARED_HOT_TOKENS:
                         fact.layer = "hot"
-            twin_key = (page[:2], db.normalise_text(body).casefold(), fact.override, fact.status)
+            # Only a true twin folds: the same words, audience, kind and dates. Plans worded alike with different
+            # end dates stay apart, or upkeep would age out the later one with the earlier.
+            twin_key = (page[:2], db.normalise_text(body).casefold(), fact.override, fact.status, fact.kind,
+                        fact.valid_from, fact.valid_until)
             if (twin := same.get(twin_key)) is not None:
                 _fold(twin, fact)
                 continue
@@ -397,7 +400,8 @@ def _parse(rel: str, raw: str, today: date) -> tuple[notes.Line, str, str | None
 
 
 def _fold(kept: PlannedFact, twin: PlannedFact) -> None:
-    """The same words on the same page for the same audience: one fact, with the strongest pin of the two."""
+    """The same words, kind and dates on the same page for the same audience: one fact, with the strongest pin of the
+    two."""
     kept.lines += 1
     kept.keys.extend(twin.keys)
     if twin.confirmed:
