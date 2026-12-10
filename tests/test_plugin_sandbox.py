@@ -675,11 +675,15 @@ def test_the_alarm_ends_a_container_whose_dom_died(tmp_path, kind, monkeypatch):
     instance = make_runner(kind, home)
     assert instance.self_test(), instance.last_failure
 
+    waits = []
+
     def dom_dies(process, *args, **kwargs):  # the docker CLI goes with Dom; the container does not
         name = process.args[process.args.index("--name") + 1]
         waited = time.monotonic()
         while not running(name) and time.monotonic() - waited < 20:
             time.sleep(0.2)
+        # How the container ends, whenever it does: `--rm` removes it right after, so it can't be looked at later.
+        waits.append((name, subprocess.Popen(["docker", "wait", name], stdout=subprocess.PIPE, text=True)))
         process.kill()
         process.wait()
         raise PluginError("Dom died")
@@ -689,14 +693,15 @@ def test_the_alarm_ends_a_container_whose_dom_died(tmp_path, kind, monkeypatch):
     started = time.monotonic()
     with pytest.raises(PluginError, match="Dom died"):
         instance.run(folder, "length", {}, plugin.manifest, approved_hash=plugin.hash)
-    left = leftover_containers({instance.label})
+    [(name, waiting)] = waits
+    alarm = 1 + container_runner.START_SECONDS
     try:
-        assert left and all(running(name) for name in left)
-        alarm = 1 + container_runner.START_SECONDS
-        while any(running(name) for name in left) and time.monotonic() - started < alarm + 10:
-            time.sleep(0.5)
-        assert not any(running(name) for name in left)
-        assert time.monotonic() - started < alarm + 10
+        code, _ = waiting.communicate(timeout=alarm + 10)
+        ended = time.monotonic() - started
+        # 124 is the bootstrap's alarm handler and nothing else: the container outlived Dom until the alarm ended it,
+        # which is set inside the container, so never sooner than `alarm` after the call began.
+        assert code.strip() == "124"
+        assert alarm <= ended < alarm + 10
     finally:
-        for name in left:
-            subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30)
+        waiting.kill()
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30)
