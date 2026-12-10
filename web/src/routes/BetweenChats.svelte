@@ -131,9 +131,9 @@
       detail="When someone in a group or a friend's DM asks for you, Dom means to check back on something someone told him, or he hears news worth passing on, it shows up here with what he did about it."
     />
   {:else}
-    <ul class="grid gap-3" aria-label="Between chats">
+    <ul class="grid grid-cols-[minmax(0,1fr)] gap-3" aria-label="Between chats">
       {#each rows as row (row.id)}
-        <li>
+        <li class="min-w-0">
           <Card.Root class={row.shadow ? "border-dashed" : ""}>
             <Card.Content class="flex flex-wrap items-start gap-x-4 gap-y-2">
               <span class="hidden size-9 shrink-0 place-items-center rounded-lg border bg-raised text-signal sm:grid" aria-hidden="true">
@@ -146,7 +146,7 @@
                 <p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
                   <span class="font-mono">{row.at}</span>
                   <span class="break-words">{place(row)}{row.due ? `, ${row.state === "done" ? "at" : "due"} ${row.due}` : ""}</span>
-                  <Badge variant={tone(row)}>{row.state_label}{row.drop_reason ? `: ${row.drop_reason}` : ""}</Badge>
+                  <Badge class="h-auto max-w-full whitespace-normal text-left [overflow-wrap:anywhere]" variant={tone(row)}>{row.state_label}{row.drop_reason ? `: ${row.drop_reason}` : ""}</Badge>
                 </p>
                 {#if row.why}
                   <p class="mt-1 text-sm break-words text-muted-foreground">Why: {row.why}</p>

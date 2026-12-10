@@ -333,13 +333,15 @@
               </ul>
             {/if}
           </div>
+          {#if settings.mode !== "off"}
           <Card.Footer class="flex-wrap gap-2 border-t py-4">
             {#if data.state.paused}
               <Button disabled={page.busy} onclick={() => page.act("resume")}><CirclePlay aria-hidden="true" /> Resume sharing</Button>
             {:else}
-              <Button variant="outline" disabled={page.busy || settings.mode === "off"} onclick={() => page.act("pause")}><CirclePause aria-hidden="true" /> Pause sharing</Button>
+              <Button variant="outline" disabled={page.busy} onclick={() => page.act("pause")}><CirclePause aria-hidden="true" /> Pause sharing</Button>
             {/if}
           </Card.Footer>
+          {/if}
         </Card.Root>
       </div>
     </section>

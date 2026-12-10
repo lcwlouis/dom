@@ -330,4 +330,4 @@ async def test_the_telegram_card_and_the_dashboard_checklist_show_the_same_list(
         f"{glyphs[row['status']]} {row['title']}: {row['detail']}".rstrip(": ")
         for tier in ("required", "recommended", "optional") for row in rows if row["tier"] == tier
     ]
-    assert [line for line in card if line[:1] in "✓!·–"] == expected
+    assert "\n".join(line for line in card if line not in ("Required", "Recommended", "Optional") and not line.startswith("Change any of it")) == "\n".join(expected)

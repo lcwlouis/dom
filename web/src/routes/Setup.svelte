@@ -132,7 +132,7 @@
                   </span>
                 {/if}
               </div>
-              {#if row.detail}<p class="text-sm text-muted-foreground">{row.detail}</p>{/if}
+              {#if row.detail}<p class="text-sm whitespace-pre-line text-muted-foreground">{row.detail}</p>{/if}
               {#if row.command}
                 <p class="text-sm text-muted-foreground">On the machine Dom runs on: <code class="font-mono">{row.command}</code></p>
               {/if}

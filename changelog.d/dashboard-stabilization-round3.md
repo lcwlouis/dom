@@ -1,0 +1,2 @@
+- **Dashboard polish:** Fixed Between chats fitting on phones and distinguished unnamed memory pages without exposing Telegram identifiers.
+- **Setup and Activities:** Clarified the checklist and hid the sharing pause action while Activities is off.
