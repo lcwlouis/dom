@@ -13,6 +13,7 @@ import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape
+from zoneinfo import ZoneInfo
 
 from dom import notes
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
@@ -265,7 +266,37 @@ class Goals:
         if row is None:
             raise ValueError("Goal not found.")
         await self.app.store.record_owner_event(f"Updated goal #{row['public_id']}: {new_text[:120]}")
+        moved: list[str] = []
+        if existing["target_date"] and new_due and new_due != existing["target_date"]:
+            moved = await self._move_reminders(existing, date.fromisoformat(new_due) - date.fromisoformat(existing["target_date"]))
+            if moved:
+                row = await self.app.store.get_goal(goal_id) or row
+        row["moved_reminders"] = moved
         return row
+
+    async def _move_reminders(self, goal: dict, shift: timedelta) -> list[str]:
+        """Move the goal's active one-off reminders by as many days as its target date moved, at the same local time, so
+        a "day before" check-in stays the day before (live R2-2: the text was reworded, the time kept). A repeating
+        reminder keeps its schedule, and one that can't move (its new time has passed, it is being delivered) stays.
+        Returns the public ids of the reminders moved."""
+        owner_id = self._require_owner()
+        reminders = self.app.dispatch.reminders
+        tz = ZoneInfo(self.app.config.timezone)
+        moved = []
+        for linked in goal.get("reminders", ()):
+            if linked["status"] != "active" or linked["repeat"]:
+                continue
+            row = await self.app.store.get_reminder(owner_id, linked["id"])
+            if row is None or row["status"] != "active":
+                continue
+            when = datetime.fromisoformat(row["due_at"]).astimezone(tz) + shift  # same wall-clock time on the new day
+            try:
+                await reminders.update(linked["id"], {"when": when.isoformat()}, expected_created_at=row["created_at"])
+            except ValueError as exc:
+                log.info("goal %s: linked reminder %s not moved: %s", goal["id"], linked["id"], exc)
+                continue
+            moved.append(linked["public_id"])
+        return moved
 
     async def set_status(self, goal_id: int, status: object, *, note: object = "", source: str = "owner") -> dict:
         self._require_owner()

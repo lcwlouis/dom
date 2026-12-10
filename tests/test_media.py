@@ -250,6 +250,7 @@ def test_sticker_emoji_is_preserved():
     )
     assert to_incoming(tg(text=None, sticker=sticker)).media == {
         "kind": "sticker", "file_id": "fake-sticker", "file_size": None, "mime": "image/webp", "emoji": "🦊",
+        "unique_id": "sticker-unique",
     }
 
 

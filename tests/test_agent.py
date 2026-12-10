@@ -624,6 +624,52 @@ def test_a_promise_is_unkept_only_while_its_field_is_empty():
     assert not Actions.model_validate({**promise, "image": "a park"}).unkept_media_promises()
 
 
+@pytest.mark.parametrize(("text", "asked"), [
+    ("send me a dog sticker", {"sticker"}), ("sticker pls", {"sticker"}), ("gif?", {"gif"}),
+    ("can i get a sticker and a gif", {"sticker", "gif"}), ("don't send stickers", set()), ("send me a pic", set()),
+])
+def test_what_only_a_sticker_or_gif_field_can_send_is_read_from_the_ask(text, asked):
+    from dom.actions import asked_media
+    assert asked_media(text) == asked
+
+
+def test_a_bare_hand_over_promises_what_was_asked_for_only_while_the_reply_carries_no_media():
+    sticker = frozenset({"sticker"})
+    handed = Actions.model_validate({"bubbles": [{"text": "here you go"}, {"text": "cute right"}]})
+    assert handed.unkept_media_promises(sticker) == {"sticker"}
+    assert not handed.unkept_media_promises()  # no ask: "here you go" may hand over words
+    assert not Actions.model_validate({"bubbles": [{"text": "here you go"}], "sticker": "🐶"}).unkept_media_promises(sticker)
+    assert not Actions.model_validate({"bubbles": [{"text": "here ya go"}], "gif": "happy dog"}).unkept_media_promises(sticker)
+    assert not Actions.model_validate({"bubbles": [{"text": "here you go?"}]}).unkept_media_promises(sticker)
+    assert Actions.model_validate({"bubbles": [{"text": "here's a sticker"}]}).unkept_media_promises() == {"sticker"}
+    cut = handed.without_unkept_media_promises(sticker)
+    assert [bubble.text for bubble in cut.bubbles] == ["cute right"]
+
+
+async def test_here_you_go_with_no_sticker_is_put_back_and_the_reply_says_what_happened(env):
+    """Live R2-4: a sticker was asked for, a files lookup failed, and Dom said "here you go" with nothing attached."""
+    honest = json.dumps({"bubbles": [{"text": "couldn't find a dog one, sorry"}]})
+    script = Script(reply(json.dumps({"bubbles": [{"text": "here you go 🐶"}]})), reply(honest))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "send me a dog sticker"}], [], ctx_for(env),
+        media_offered=frozenset({"sticker"}), media_asked=frozenset({"sticker"}),
+    )
+    assert [bubble.text for bubble in actions.bubbles] == ["couldn't find a dog one, sorry"] and actions.sticker is None
+    asked = script.requests[1]["messages"][-1]["content"]
+    assert "promises media that it does not carry" in asked and '"sticker": "<one of the offered emoji>"' in asked
+
+
+async def test_here_you_go_that_stands_after_the_put_back_is_never_sent(env):
+    bare = json.dumps({"bubbles": [{"text": "here you go"}]})
+    script = Script(reply(bare), reply(bare))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "gif pls"}], [], ctx_for(env),
+        media_offered=frozenset(), media_asked=frozenset({"gif"}),
+    )
+    assert "can't send a GIF right now" in script.requests[1]["messages"][-1]["content"]
+    assert [bubble.text for bubble in actions.bubbles] == ["Can't send that right now."]
+
+
 PROMISED = json.dumps({"bubbles": [{"text": "sending you a pic in a sec"}]})
 KEPT = json.dumps({"bubbles": [{"text": "here you go"}], "image": "a sunny park"})
 DROPPED = json.dumps({"bubbles": [{"text": "no pic right now sorry"}]})

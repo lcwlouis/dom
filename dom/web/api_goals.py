@@ -114,7 +114,10 @@ async def update_goal(request: Request) -> dict:
         )
     except ValueError as exc:
         raise HTTPException(_error_status(str(exc)), str(exc)) from None
-    return {"ok": True, "message": f"Updated goal #{goal['public_id']}.", "goal": _public(goal), **await _listing(app)}
+    moved = len(goal.get("moved_reminders", ()))
+    message = f"Updated goal #{goal['public_id']}." + (
+        f" Moved {moved} linked reminder{'s' if moved != 1 else ''} with its date." if moved else "")
+    return {"ok": True, "message": message, "goal": _public(goal), **await _listing(app)}
 
 
 @router.post(PREFIX + "/status")

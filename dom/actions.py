@@ -108,7 +108,11 @@ _MEDIA_NOUN = {
     "image": r"selfies?|pics?|pix|pictures?|photos?|images?",
     "voice": r"voice\s*(?:notes?|messages?|msgs?|memos?|clips?)|vns?|audio\s+(?:notes?|messages?)",
     "video_note": r"(?:video|vid)\s*(?:notes?|messages?|msgs?|clips?)|videos?|vids?",
+    "sticker": r"stickers?",
+    "gif": r"gifs?",
 }
+STUDIO_FIELDS = ("image", "voice", "video_note")
+MEDIA_FIELDS = (*STUDIO_FIELDS, "sticker", "gif")
 _NOUN = "|".join(f"(?P<{kind}>{pattern})" for kind, pattern in _MEDIA_NOUN.items())
 _MODIFIER = r"(?:(?:a|an|one|the|my|your|another|some|quick|little|new|cute|nice|fresh|short|funny)\s+){0,3}"
 _OBJECT = rf"(?:(?:you|u|ya|over)\s+)?{_MODIFIER}(?:{_NOUN})\b"
@@ -138,6 +142,12 @@ _NOT_A_PROMISE = re.compile(
 # Whoever else the media is for: "a pic to her", "a selfie for Sam".
 _THIRD_PARTY = re.compile(r"\b(?:to|for)\s+(?:(?i:him|her|them|us|his|everyone|everybody|someone|my\s+\w+)\b|[A-Z][a-z]+)")
 _QUOTED = re.compile(r'"[^"]*"|\u201c[^\u201d]*\u201d')
+# A bare hand-over ("here you go", "there ya go", "here it is"): it hands over whatever was asked for.
+_HANDOVER = re.compile(
+    rf"^[\s,]*(?:{_LEAD}[\s,!.]+)*(?:(?:here|there)\s+(?:you|ya|u)\s+go|here\s+it\s+is"
+    r"|here(?:'s|\s+is)\s+(?:one|it|another(?:\s+one)?)|ta-?da|voila)\b",
+    re.IGNORECASE,
+)
 _SENTENCE = re.compile(r"[^.!?\n]+[.!?]*\s*")
 
 
@@ -155,22 +165,28 @@ def _promises_in(sentence: str) -> set[str]:
     return kinds
 
 
-def promising_sentences(text: str) -> list[tuple[int, int, set[str]]]:
-    """The sentences of `text` that promise media, as (start, end, fields). Quoted words are not looked at."""
+def promising_sentences(text: str, handover: frozenset[str] = frozenset()) -> list[tuple[int, int, set[str]]]:
+    """The sentences of `text` that promise media, as (start, end, fields). Quoted words are not looked at. A bare
+    hand-over sentence ("here you go") promises the fields in `handover`."""
     masked = _QUOTED.sub(lambda quoted: " " * len(quoted.group()), text.replace("\u2019", "'"))  # same length: same offsets
-    found = ((sentence.start(), sentence.end(), _promises_in(sentence.group())) for sentence in _SENTENCE.finditer(masked))
+    found = (
+        (sentence.start(), sentence.end(), _promises_in(sentence.group()) | (
+            set(handover) if handover and not sentence.group().rstrip().endswith("?")
+            and _HANDOVER.match(sentence.group()) else set()))
+        for sentence in _SENTENCE.finditer(masked)
+    )
     return [item for item in found if item[2]]
 
 
-def promised_media(text: str) -> set[str]:
-    """The media fields ("image", "voice", "video_note") a bubble's text promises to send."""
-    return set().union(*(kinds for _, _, kinds in promising_sentences(text)))
+def promised_media(text: str, handover: frozenset[str] = frozenset()) -> set[str]:
+    """The media fields ("image", "voice", "video_note", "sticker", "gif") a bubble's text promises to send."""
+    return set().union(*(kinds for _, _, kinds in promising_sentences(text, handover)))
 
 
 # A message that asks Dom for media: a verb of sending or seeing before a media noun ("send me a pic", "can i see your
 # outfit", "lemme hear your voice"), or a media noun asked for on its own ("selfie?", "voice note pls"). Used to tell
 # media someone asked for from media Dom sent on his own; a miss only files an item under "unprompted".
-_ANY_MEDIA = "|".join(_MEDIA_NOUN.values())
+_ANY_MEDIA = "|".join(_MEDIA_NOUN[field] for field in STUDIO_FIELDS)
 
 
 def _asks_for(nouns: str, objects: str = "") -> re.Pattern[str]:
@@ -185,6 +201,7 @@ def _asks_for(nouns: str, objects: str = "") -> re.Pattern[str]:
 
 _ASKS_FOR_MEDIA = _asks_for(_ANY_MEDIA, r"|\b(?:your|ur)\s+(?:face|voice|outfit|fit)\b|\b(?:yourself|urself)\b")
 _ASKS_FOR_STICKER = _asks_for(r"stickers?")
+_ASKS_FOR_GIF = _asks_for(r"gifs?")
 # A request turned down in its own clause: "don't send me a pic", "no need to show your outfit".
 _NEGATED_ASK = re.compile(r"\b(?:don'?t|do\s+not|never|no\s+need\s+to|not|without|stop|quit)\b[^.!?\n,;]*$", re.I)
 
@@ -202,6 +219,14 @@ def asks_for_media(text: str) -> bool:
 def asks_for_sticker(text: str) -> bool:
     """Whether a message asks Dom for a sticker ("send another sticker", "sticker pls"), not "don't send stickers"."""
     return _asks(_ASKS_FOR_STICKER, text)
+
+
+def asked_media(text: str) -> frozenset[str]:
+    """The fields of what a message asks Dom to send that only those fields can carry: a sticker, a GIF. A bare "here you
+    go" in a reply with no media then promises it (`Actions.unkept_media_promises`)."""
+    return frozenset(
+        field for field, pattern in (("sticker", _ASKS_FOR_STICKER), ("gif", _ASKS_FOR_GIF)) if _asks(pattern, text)
+    )
 
 
 # A bubble that says Dom is about to do something with a tool ("i'll add it", "let me check", "on it") on a turn that
@@ -592,11 +617,17 @@ class Actions(BaseModel):
         actions._inferred = inferred
         return actions
 
-    def unkept_media_promises(self) -> set[str]:
+    def _handed_over(self, asked: frozenset[str]) -> frozenset[str]:
+        """What a bare hand-over ("here you go") promises: the media asked for (`asked_media`) while the reply carries
+        none at all. A GIF sent for a sticker asked for is still something handed over."""
+        return frozenset() if any(getattr(self, field) for field in MEDIA_FIELDS) else asked
+
+    def unkept_media_promises(self, asked: frozenset[str] = frozenset()) -> set[str]:
         """The media fields a bubble promises while that field is empty, so the promise has nothing behind it."""
+        handover = self._handed_over(asked)
         promised: set[str] = set()
         for bubble in self.bubbles:
-            promised |= promised_media(bubble.text)
+            promised |= promised_media(bubble.text, handover)
         return {field for field in promised if not getattr(self, field)}
 
     def action_promise(self) -> str | None:
@@ -622,14 +653,15 @@ class Actions(BaseModel):
                 bubbles.append(bubble.model_copy(update={"text": text.strip()}))
         return self.model_copy(update={"bubbles": bubbles}) if bubbles else None
 
-    def without_unkept_media_promises(self) -> Actions:
+    def without_unkept_media_promises(self, asked: frozenset[str] = frozenset()) -> Actions:
         """These actions with every sentence that promises media nothing carries cut out of the bubbles, and a bubble
         with nothing left dropped. If that leaves the reply with nothing at all, a short honest line stands in."""
-        unkept = self.unkept_media_promises()
+        unkept = self.unkept_media_promises(asked)
+        handover = self._handed_over(asked)
         bubbles = []
         for bubble in self.bubbles:
             text = bubble.text
-            for start, end, kinds in reversed(promising_sentences(text)):
+            for start, end, kinds in reversed(promising_sentences(text, handover)):
                 if kinds & unkept:
                     text = text[:start] + text[end:]
             if text.strip():

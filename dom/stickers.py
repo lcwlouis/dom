@@ -844,6 +844,17 @@ class Stickers:
                         result[f"{emoji}{number}"] = [item.file_id]
         return result
 
+    def known_description(self, file_id: str | None = None, unique_id: str | None = None) -> str | None:
+        """What Dom knows of a sticker from his own sets (the owner's name for it, else its description), so a sticker
+        sent or received carries it without a model call; None for one he hasn't described or doesn't have."""
+        if not self._descriptions_loaded:
+            self._load_descriptions()
+        for items in self._variants.values():
+            for item in items:
+                if (unique_id and item.key == unique_id) or (file_id and item.file_id == file_id):
+                    return self._label(item)
+        return None
+
     def _label(self, item: StickerItem) -> str | None:
         """What Dom reads about a sticker: the owner's name for it, else his description, else nothing."""
         return self._sticker_labels.get(item.key) or self._descriptions.get(item.key) or None

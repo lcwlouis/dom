@@ -1097,6 +1097,7 @@ class Noticings:
                     app.bot, app.store, owner, None, actions,
                     sleep=app.sleep, now=app.dispatch.now,
                     stickers=app.stickers.sendable(), gifs=app.gifs,
+                    sticker_description=app.stickers.known_description,
                 )
         except ModelCallSkipped:
             log.info("noticing #%s follow-up turn skipped", row["id"])

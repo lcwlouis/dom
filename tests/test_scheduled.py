@@ -445,9 +445,29 @@ async def test_a_note_saying_there_is_nothing_to_send_is_recorded_as_nothing_not
     job = await create(app)
     await tick(app)
     run = await latest(app, job)
-    assert run["state"] == "nothing" and not run["detail"] and not run["output"]
+    assert run["state"] == "nothing" and run["detail"] == "Dom had nothing new to say for it" and not run["output"]
     assert not sends(app) and not await owner_events(app, "did not run")
     assert (await app.store.get_job(job["id"]))["failures"] == 0
+
+
+async def test_a_run_with_nothing_to_send_says_why_in_its_detail_and_turn_log(make_app):
+    """Live R2-9: the run read "nothing" with no reason, and the turn log row "Scheduled job nothing"."""
+    app = await ready(make_app, QUIET)
+    job = await create(app, queries=["news"])
+    await tick(app)
+    run = await latest(app, job)
+    assert run["state"] == "nothing" and run["detail"] == "Dom found nothing worth sending in 1 search result"
+    (outcome,) = app.store._conn.execute("SELECT outcome FROM turns WHERE id = ?", (run["turn_id"],)).fetchone()
+    assert outcome == "Scheduled job had nothing to send: Dom found nothing worth sending in 1 search result"
+
+
+async def test_a_paused_jobs_preview_says_why_it_sent_nothing_and_that_it_is_paused(make_app):
+    app = await ready(make_app, QUIET)
+    job = await create(app)
+    assert await app.scheduled.pause(job["public_id"])
+    preview = await app.scheduled.preview(job["public_id"])
+    assert preview["state"] == "nothing" and preview["text"] is None
+    assert preview["detail"] == "Dom had nothing new to say for it; the job is paused, so it won't run on its schedule"
 
 
 @pytest.mark.parametrize("text,expected", [

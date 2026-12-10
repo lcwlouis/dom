@@ -73,10 +73,12 @@ def _media(row) -> dict | None:
     if not isinstance(media, dict) or not media.get("kind"):
         return None
     kept = row.role == "assistant" and media["kind"] in GENERATED_MEDIA and (media.get("file") or media.get("file_id"))
+    emoji = media.get("emoji")
     return {
         "kind": media["kind"],
         "url": f"/api/media/files/{row.chat_id}/{row.msg_id}" if kept and row.msg_id is not None else None,
         "description": media.get("description") or None,
+        "emoji": emoji if isinstance(emoji, str) and emoji else None,  # a sticker's
     }
 
 
@@ -94,7 +96,7 @@ def _message(row, full: bool = True, turns: dict[int, dict] | None = None) -> di
     mine = row.role == "assistant"
     media = _media(row)
     if media and not full:  # another chat: what kind of media it was, never the file, its description or script
-        media = {"kind": media["kind"], "url": None, "description": None}
+        media = {"kind": media["kind"], "url": None, "description": None, "emoji": None}
     return {
         "id": row.id, "msg_id": row.msg_id, "kind": "message", "mine": mine,
         "who": "Dom" if mine else "You" if full else (row.sender_name or "Someone"),

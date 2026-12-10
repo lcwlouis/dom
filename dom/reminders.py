@@ -235,7 +235,12 @@ _SAVED_ENTITIES = TypeAdapter(list[list[MessageEntity]])
 
 
 class PastReminderTime(ValueError):
-    pass
+    """`when` is not in the future. `earlier_day`: it falls on a day before today in the owner's time zone ("yesterday at
+    5pm"), not on today at an hour that has gone, so its next occurrence would be a day nobody named."""
+
+    def __init__(self, earlier_day: bool = False):
+        super().__init__("when must be in the future")
+        self.earlier_day = earlier_day
 
 
 class Reminders:
@@ -358,7 +363,7 @@ class Reminders:
         due = _parse_when(when, tz)
         now = self._now()
         if due <= now:
-            raise PastReminderTime("when must be in the future")
+            raise PastReminderTime(due.astimezone(tz).date() < now.astimezone(tz).date())
         reminder_id, created = await app.store.create_reminder(
             app.owner_id, text.strip(), due.isoformat(), importance, repeat, now.isoformat(), MAX_ACTIVE, source,
         )
@@ -498,8 +503,8 @@ class Reminders:
             due_at = previous["due_at"]
             if "when" in fields:
                 due = _parse_when(fields["when"], self._tz)
-                if due <= self._now():
-                    raise PastReminderTime("when must be in the future")
+                if due <= (now := self._now()):
+                    raise PastReminderTime(due.astimezone(self._tz).date() < now.astimezone(self._tz).date())
                 due_at = due.isoformat()
             text = text.strip()
             if (text, due_at, importance, repeat) == tuple(previous[key] for key in ("text", "due_at", "importance", "repeat")):

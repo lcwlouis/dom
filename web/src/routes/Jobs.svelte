@@ -204,8 +204,10 @@
       const { ok, state, text, cost, detail, ...fresh } = answer;
       page.data = fresh;
       previews = { ...previews, [job.id]: { state, text, cost, detail } };
+      const label = runStateLabel(state as JobRun["state"]);
       if (ok) toast.show("ok", `Preview ready (${money(cost)}).`);
-      else toast.show("error", detail ? `Preview ${state}: ${detail}` : `Preview ${state}.`);
+      else if (state === "nothing") toast.show("ok", detail ? `${label}: ${detail}.` : `${label}.`);
+      else toast.show("error", detail ? `Preview ${label.toLowerCase()}: ${detail}.` : `Preview ${label.toLowerCase()}.`);
       if (expanded[job.id]) void loadRuns(job.id);
     } catch {
       // send() already toasted why
@@ -448,8 +450,8 @@
                   <div class="rounded-lg border bg-raised/40 p-3 text-sm" role="status" aria-live="polite">
                     <div class="flex flex-wrap items-center justify-between gap-2">
                       <div class="flex flex-wrap items-center gap-2">
-                        <Badge variant={preview.state === "preview" ? "secondary" : "destructive"}>
-                          Preview · {preview.state}
+                        <Badge variant={runTone(preview.state as JobRun["state"])}>
+                          Preview · {runStateLabel(preview.state as JobRun["state"])}
                         </Badge>
                         {#if preview.cost > 0}<span class="font-mono text-xs text-muted-foreground">{money(preview.cost)}</span>{/if}
                         {#if preview.detail}<span class="inline-block text-xs text-muted-foreground first-letter:uppercase">{preview.detail}</span>{/if}

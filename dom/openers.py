@@ -373,6 +373,7 @@ class Openers:
             sent_ids = await executor.perform(
                 app.bot, store, chat_id, None, actions, sleep=app.sleep, now=dispatch.now, on_sent=on_sent,
                 stickers=app.stickers.sendable(), gifs=app.gifs, before_send=commit,
+                sticker_description=app.stickers.known_description,
                 authorize_message=still_on if owner_dm else authorize_message, queue_studio=queue_studio,
             )
             if sent_ids and not (owner_dm and goal_checkin is not None):

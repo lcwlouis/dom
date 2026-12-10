@@ -26,7 +26,7 @@ from dom import (
 )
 from dom.secrets import redact_secrets  # noqa: F401  read from here by dom.desktop.reports, so patches here reach it
 from dom import window as chat_window
-from dom.actions import SEEN, Actions, Bubble, SendFile, asks_for_media, asks_for_sticker
+from dom.actions import SEEN, Actions, Bubble, SendFile, asked_media, asks_for_media, asks_for_sticker
 from dom.active_context.service import PacTurn
 from dom.attention import FACT_INSTRUCTION, Attention, Tier, filter_fact
 from dom.follow_ups import FollowUps
@@ -773,6 +773,12 @@ class Dispatcher:
 
     async def _describe_media(self, msg: IncomingMessage, trace: turn_log.TurnTrace) -> None:
         try:
+            # A sticker from one of Dom's own sets already has a description: recorded at once, with no model call.
+            known = None
+            if msg.media and msg.media.get("kind") == "sticker":
+                known = self.app.stickers.known_description(msg.media.get("file_id"), msg.media.get("unique_id"))
+                if known:
+                    await self.app.store.set_media_description(msg.chat_id, msg.msg_id, known)
             # Catch-up covers attachments received while away.
             if not await self.presence.is_online(msg.chat_id, self._habits()):
                 return
@@ -781,7 +787,7 @@ class Dispatcher:
                     await self.native.prefetch(msg.chat_id, msg.msg_id, msg.media)
                 elif await self.native.arrive(msg.chat_id, msg.msg_id, msg.media):  # a clip: frame strips and a transcript
                     pass
-                else:
+                elif not known:
                     await self._describe(msg.chat_id, msg.msg_id, msg.media, self._media_request(msg.chat_id))
         except Exception:
             log.exception("could not check presence before describing media in chat %s", msg.chat_id)
@@ -1366,6 +1372,7 @@ class Dispatcher:
                     await executor.perform(
                         app.bot, app.store, target_id, None, reply.actions, sleep=app.sleep, pac_heard=pac_heard,
                         thread_id=None, stickers=app.stickers.sendable(), gifs=app.gifs,
+                        sticker_description=app.stickers.known_description,
                         ephemeral_recipient=reply.ephemeral_recipient, ephemeral_in_chat=in_group,
                         ephemeral_ineligible_reason=reply.ephemeral_ineligible_reason,
                         typed_already=executor.MAX_REPLY_TYPING_SECONDS, typing_cps=reply.typing_cps,
@@ -2392,7 +2399,7 @@ class Dispatcher:
             pac_heard = await app.active_context.heard_at_send(chat_id) if attempt.pac_turn is not None else ()
             sent = await executor.perform(
                 app.bot, app.store, chat_id, newest.msg_id, actions, sleep=app.sleep, pac_heard=pac_heard,
-                thread_id=thread_id, stickers=app.stickers.sendable(),
+                thread_id=thread_id, stickers=app.stickers.sendable(), sticker_description=app.stickers.known_description,
                 gifs=app.gifs, ephemeral_recipient=recipient, ephemeral_in_chat=in_group,
                 ephemeral_ineligible_reason=ineligible_reason, typed_already=attempt.credit + typing.seconds,
                 reply_elapsed=monotonic() - reply_started,
@@ -2955,10 +2962,13 @@ class Dispatcher:
                 'It goes at the top level, next to "bubbles", never inside a bubble: '
                 '{"private": true, "bubbles": [{"text": "..."}]}.'
             )
+        chat_media: set[str] = set()  # the sticker and GIF fields this turn's note offers
         if not final_bot_turn and not tool_free and (sticker_note := app.stickers.turn_note(newest.text if newest else "")):
             note += f"\n{sticker_note}"
+            chat_media.add("sticker")
         if not final_bot_turn and not tool_free and app.gifs is not None:
             note += f"\n{GIF_NOTE}"
+            chat_media.add("gif")
         if scope == "owner_dm" and newest is not None and newest.media_json:
             inbox_name = json.loads(newest.media_json).get("desktop_inbox")
             if inbox_name:
@@ -3163,8 +3173,10 @@ class Dispatcher:
         rescue = None if self.jev is None or tool_free else partial(self._rescue, chat_id, scope, window, {t.name for t in tools})
         # The media fields this turn offers, so a promise of media that isn't set can be put back to the model once.
         offered_fields = None if final_bot_turn or tool_free else frozenset(
-            MEDIA_FIELD_OF_KIND[kind] for kind in media_offered if kind in MEDIA_FIELD_OF_KIND)
+            MEDIA_FIELD_OF_KIND[kind] for kind in media_offered if kind in MEDIA_FIELD_OF_KIND) | chat_media
         media_requested = newest is not None and not newest.is_bot and asks_for_media(newest.text or "")
+        # A sticker or GIF asked for: "here you go" with neither set is a promise nothing keeps (live R2-4).
+        media_asked = asked_media(newest.text or "") if newest is not None and not newest.is_bot else frozenset()
         repair_state = attempt.repair_state if attempt is not None else None
         # A turn that answers someone, with tools on offer, keeps its word: not an opener, a noticing or the bot exit.
         keep_word = not final_bot_turn and not tool_free and newest is not None
@@ -3197,7 +3209,7 @@ class Dispatcher:
                 actions = await run_turn(
                     app.client, messages, tools, ctx, rescue=rescue, media_offered=offered_fields, keep_word=keep_word,
                     required_tool=required_tool, style=style, media_nudge=bool(nudge), media_requested=media_requested,
-                    intent=turn_intent,
+                    media_asked=media_asked, intent=turn_intent,
                 )
             elif (retry := attempt.escalation_retry) is not None:
                 with model_request("escalation", chat_id, partial(self.turn_allowed, chat_id, scope)):
@@ -3205,8 +3217,8 @@ class Dispatcher:
                         actions = await run_turn(
                             retry.provider, messages, tools, ctx, rescue=rescue, run_tool=attempt.run_tool,
                             media_offered=offered_fields, keep_word=keep_word, required_tool=required_tool,
-                            style=style, media_nudge=bool(nudge), media_requested=media_requested, repair_state=repair_state,
-                            intent=turn_intent,
+                            style=style, media_nudge=bool(nudge), media_requested=media_requested,
+                            media_asked=media_asked, repair_state=repair_state, intent=turn_intent,
                         )
                     except MODEL_FAILURES as exc:
                         raise NoFinalAnswer(type(exc).__name__) from exc
@@ -3216,8 +3228,8 @@ class Dispatcher:
                         actions = await run_turn(
                             app.client, messages, tools, ctx, rescue=rescue, run_tool=attempt.run_tool, escalation=escalation,
                             media_offered=offered_fields, keep_word=keep_word, required_tool=required_tool,
-                            style=style, media_nudge=bool(nudge), media_requested=media_requested, repair_state=repair_state,
-                            intent=turn_intent,
+                            style=style, media_nudge=bool(nudge), media_requested=media_requested,
+                            media_asked=media_asked, repair_state=repair_state, intent=turn_intent,
                         )
                     except NoFinalAnswer:
                         if escalation is None or newest is None or not escalation.prepare_retry(

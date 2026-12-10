@@ -94,6 +94,26 @@ async def test_an_unkept_reminder_gets_one_repair_and_reports_the_result(make_ap
     ]
 
 
+async def test_a_reminder_for_a_day_that_has_gone_is_asked_about_never_moved_to_a_day_dom_picks(make_app):
+    """Live R2-8: "remind me yesterday at 5pm" became a reminder for tomorrow at 17:00 that the owner never asked for."""
+    from dom.tools import PAST_DAY_REMINDER, REMIND_TOOL, TurnCtx
+
+    app = make_app()
+    app.config = app.config.model_copy(update={"timezone": "Asia/Singapore"})
+    app.dispatch.now.at = datetime(2026, 1, 1, 14, 21, tzinfo=timezone.utc)  # 22:21 in Singapore
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, reminders=app.dispatch.reminders, app=app,
+                  owner_texts=("remind me yesterday at 5pm to buy milk",))
+    first = await REMIND_TOOL.handler({"when": "2025-12-31T17:00", "text": "Buy milk"}, ctx)
+    assert first == PAST_DAY_REMINDER and "ask the owner when" in first
+    guessed = await REMIND_TOOL.handler({"when": "2026-01-02T17:00", "text": "buy milk "}, ctx)
+    assert guessed == PAST_DAY_REMINDER  # the same reminder on a day of Dom's choosing, in the same turn
+    assert await app.dispatch.reminders.active() == []
+    # An hour gone today is still a clock time without a date: its next occurrence is fine.
+    today = await REMIND_TOOL.handler({"when": "2026-01-01T21:00", "text": "Stretch"}, ctx)
+    assert "retry with its next occurrence" in today
+    assert json.loads(await REMIND_TOOL.handler({"when": "2026-01-02T21:00", "text": "Stretch"}, ctx))["text"] == "Stretch"
+
+
 async def test_a_confirmation_followup_never_reopens_a_saved_reminder(make_app):
     from test_agent import Script, call, reply, said
 

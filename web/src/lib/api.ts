@@ -1351,7 +1351,8 @@ export type TalkMessage = {
   /** "dashboard" when the owner wrote it on the Talk page. */
   origin: string | null;
   edited: boolean;
-  media: { kind: string; url: string | null; description: string | null } | null;
+  /** `emoji` is a sticker's; `description` what Dom knows of the media (a sticker's from his sets, a GIF's search). */
+  media: { kind: string; url: string | null; description: string | null; emoji?: string | null } | null;
   /** The owner's DM only, on Dom's messages: the turn that sent it (null when none was running). */
   turn?: MessageTurn | null;
 };

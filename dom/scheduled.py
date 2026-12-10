@@ -54,6 +54,23 @@ _NOTHING_TO_SEND = re.compile(
 NOTHING_MAX = 200
 
 
+def nothing_detail(results: int | None) -> str:
+    """Why a run sent nothing: Dom judged there was nothing worth sending in the screened `results` (None: the job
+    searches nothing)."""
+    if results is None:
+        return "Dom had nothing new to say for it"
+    return f"Dom found nothing worth sending in {results} search result{'' if results == 1 else 's'}"
+
+
+# The turn log's words for how a run ended: "Scheduled job nothing" read as a fault.
+OUTCOME_WORDS = {
+    "sent": "sent", "nothing": "had nothing to send", "preview": "preview ready", "held": "held", "failed": "failed",
+    "blocked": "blocked", "off": "skipped", "missed": "missed", "asleep": "waiting: the owner is asleep",
+    "busy": "waiting: the owner is chatting", "waiting": "waiting: the owner has unread messages",
+    "occupied": "waiting: Dom is busy in the owner's chat",
+}
+
+
 def says_nothing_to_send(text: str) -> bool:
     """Whether a composed message is only a note that there is nothing to send, with no link or real content."""
     flat = " ".join(text.split())
@@ -581,7 +598,10 @@ class ScheduledJobs:
             result = await self._run(job, owner, run, due=None)
             if result is None:
                 return {"state": "off", "text": None, "cost": 0.0, "detail": "job changed or removed"}
-            return {"state": result["state"], "text": result["output"], "cost": result["cost_usd"], "detail": result["detail"]}
+            detail = result["detail"] or ""
+            if job.get("status") == "paused":  # a preview still runs it; say it won't run on its schedule
+                detail = "; ".join(filter(None, [detail, "the job is paused, so it won't run on its schedule"]))
+            return {"state": result["state"], "text": result["output"], "cost": result["cost_usd"], "detail": detail}
         finally:
             self._running = False
 
@@ -679,7 +699,7 @@ class ScheduledJobs:
                     detail = "model unavailable" if model else f"unexpected error ({type(exc).__name__})"
                     if delivery_started:
                         detail = "delivery failed; may have been sent"
-                turn_log.outcome(f"Scheduled job {state}" + (f": {detail}" if detail else ""))
+                turn_log.outcome(f"Scheduled job {OUTCOME_WORDS.get(state, state)}" + (f": {detail}" if detail else ""))
         except asyncio.CancelledError:
             # A restarted app also recovers any claim that survived cancellation during a database write.
             current = await store.get_job_run(run["id"])
@@ -776,6 +796,8 @@ class ScheduledJobs:
             reason = "Telegram could not deliver the message"
         elif state == "off":
             reason = "job changed or turned off"
+        elif state == "nothing":  # the owner reads why, not a bare "nothing" (live R2-9)
+            reason = nothing_detail(len(found) if job["queries"] else None)
         return state, reason, output if state in ("sent", "held", "preview") else None, draft if state in WAITING else None
 
     async def _finish(
