@@ -672,3 +672,20 @@ async def test_build_it_checks_the_pitchs_sample_pages_again(make_app):
     ok, message, after = await app.noticings.decide(row["id"], accept=True)
     assert not ok and "private notes" in message and after["status"] == "pending"
     assert app.desktop_worker.calls == []
+
+
+async def test_sample_pages_are_dropped_when_the_notes_cannot_be_read(make_app, monkeypatch):
+    """The private-text check fails closed: notes that can't be read leave every sample URL off the pitch."""
+    from dom import guard
+
+    app = make_app()
+    await two_days(app)
+
+    def unreadable(home):
+        raise OSError("notes unreadable")
+
+    monkeypatch.setattr(guard, "_private_lines", unreadable)
+    await run_night(app, {"plugin_gap": {**gap([201, 301]), "sample_urls": ["https://bus.example.org/stops"]}},
+                    PitchJev())
+    [row] = await rows(app)
+    assert "sample_urls" not in plugin_pitches.payload(row) and "Sample pages" not in plugin_pitches.card_text(row)
