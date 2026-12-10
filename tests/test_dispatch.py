@@ -23,8 +23,10 @@ from tghelpers import FRIEND, GROUP, OWNER, Clock, FixedRandom, drain_dispatch, 
 
 
 class FakeJev:
-    def __init__(self, action="reply", confidence=1, kapoh=0, failure=None, urgency=None, done=None, long=False, intent=None):
+    def __init__(self, action="reply", confidence=1, kapoh=0, failure=None, urgency=None, done=None, long=False, intent=None,
+                 probabilities=None):
         self.action, self.confidence, self.kapoh = action, confidence, kapoh
+        self.probabilities = probabilities
         self.failure, self.urgency = failure, urgency
         self.done, self.long, self.intent = done, long, intent
         self.calls = []
@@ -40,7 +42,10 @@ class FakeJev:
         if "reminder" in questions:
             return dict(self.intent) if self.intent is not None else dict.fromkeys(questions)
         return {
-            "action": {"type": "choice", "choice": self.action, "confidence": self.confidence},
+            "action": {
+                "type": "choice", "choice": self.action, "confidence": self.confidence,
+                **({"probabilities": self.probabilities} if self.probabilities else {}),
+            },
             "emoji": {"type": "choice", "choice": "👍"},
             "done": {"type": "choice", "choice": "yes", "confidence": self.done} if self.done is not None else None,
             "long": {"type": "choice", "choice": "yes", "confidence": 1} if self.long else None,
@@ -332,7 +337,8 @@ async def test_low_confidence_goes_to_model(setup_dispatch):
 
 
 async def test_triage_confidence_threshold_follows_live_config(setup_dispatch):
-    app, dispatch, _ = await setup_dispatch(FakeJev("ignore", confidence=0.45))
+    jev = FakeJev("ignore", confidence=0.45, probabilities={"reply": 0.15, "react": 0.05, "ignore": 0.8})
+    app, dispatch, _ = await setup_dispatch(jev)
     await dispatch.presence.go_online(GROUP, parse_habits(""))
     await deliver(app, 1)
     assert len(app.script.requests) == 0  # 0.45 >= default 0.35: stayed silent
@@ -341,6 +347,16 @@ async def test_triage_confidence_threshold_follows_live_config(setup_dispatch):
     })
     await deliver(app, 2)
     assert len(app.script.requests) == 1  # 0.45 < live 0.50: fell through to chat model
+
+
+async def test_a_weak_ignore_of_the_owner_in_his_dm_still_gets_a_reply(setup_dispatch):
+    """LD4: a direct question in the owner's DM came back ignore 0.59 / reply 0.40 at confidence 0.38, which cleared
+    the 0.35 setting, so it got only 👀. Ignoring there needs Jev's probability of it at 0.85."""
+    jev = FakeJev("ignore", confidence=0.38, probabilities={"reply": 0.40, "react": 0.01, "ignore": 0.59})
+    app, dispatch, _ = await setup_dispatch(jev, chat_id=OWNER)
+    await dispatch.presence.go_online(OWNER, parse_habits(""))
+    await deliver(app, chat_id=OWNER, sender=OWNER, text="would linen or cotton be better?")
+    assert len(app.script.requests) == 1
 
 
 @pytest.mark.parametrize("unavailable", [None, JevUnavailable("unavailable"), "refusal"])

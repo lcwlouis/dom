@@ -389,7 +389,8 @@ class DispatchConfig(BaseModel):
         description=(
             "Minimum Jev confidence (0 to 1) to act on a stay-quiet or react-only triage verdict without calling the "
             "chat model. Lower values let Dom stay silent or react-only more readily; 1 almost always lets the chat "
-            "model decide."
+            "model decide. Staying silent also needs Jev's probability of it at 0.65, and at 0.85 in your DM, so a "
+            "message to him there gets an answer unless it clearly needs none."
         ),
     )
     bot_depth_limit: int = Field(

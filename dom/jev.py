@@ -41,6 +41,22 @@ class JevUnavailable(Exception):
         return self.status is None or fallback_worthy(self.status)
 
 
+def probability(answer: object, choice: str) -> float | None:
+    """Jev's probability for `choice` in one answer: its per-choice probability when the answer gives one, else its
+    confidence when `choice` is the pick and 0 when another is; None for a missing or malformed answer. Jev's
+    confidence runs below the top probability (about 0.1 under it), so a bar meant for probabilities is stricter on
+    the confidence a backup may give instead."""
+    if not isinstance(answer, dict) or answer.get("type") != "choice":
+        return None
+    probabilities = answer.get("probabilities")
+    if isinstance(probabilities, dict) and type(p := probabilities.get(choice)) in (int, float) and 0 <= p <= 1:
+        return float(p)
+    picked, confidence = answer.get("choice"), answer.get("confidence")
+    if not isinstance(picked, str) or type(confidence) not in (int, float) or not 0 <= confidence <= 1:
+        return None
+    return float(confidence) if picked == choice else 0.0
+
+
 class JevClient:
     """One decisions endpoint, with the backups (triage's `[[models.triage.fallbacks]]`) asked in order when it is
     down or refuses its key. A backup's calls are recorded as fallback calls in usage and the turn log."""

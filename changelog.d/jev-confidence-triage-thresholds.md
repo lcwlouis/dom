@@ -1,0 +1,1 @@
+- **Dom answers your direct questions, and thinks harder when it matters.** In your DM he now stays silent only when Jev is clearly sure nothing needs a reply (a "night!" or a 👍), so a question no longer gets just 👀. Hard questions now run at deep effort, and with *think more* on a quick answer gets its careful second look: both used bars Jev's real answers almost never reached.

@@ -393,7 +393,7 @@ With `news` on (the default), a place or a country, and a web search route, Dom 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `dispatch.fast_lane` | `true` | Give the owner's DM a compose lane of its own, so the owner's turns (including turns started by approval cards) never wait for a turn in another chat. Off, every chat's turns compose one at a time, owner first. |
-| `dispatch.triage_confidence` | `0.35` | Minimum Jev confidence (0 to 1) to act on a stay-quiet or react-only triage verdict without calling the chat model. Lower values let Dom stay silent or react-only more readily; 1 almost always lets the chat model decide. |
+| `dispatch.triage_confidence` | `0.35` | Minimum Jev confidence (0 to 1) to act on a stay-quiet or react-only triage verdict without calling the chat model. Lower values let Dom stay silent or react-only more readily; 1 almost always lets the chat model decide. Staying silent also needs Jev's probability of it at 0.65, and at 0.85 in your DM, so a message to him there gets an answer unless it clearly needs none. |
 | `dispatch.bot_depth_limit` | `3` | How many consecutive bot-only turns Dom replies to before sending one short closing message and stopping until a human speaks. Zero makes the very first bot-only turn the closing message. |
 | `dispatch.bot_reply_interval_seconds` | `10` | Minimum seconds between Dom's replies to the same bot in one chat; faster messages from that bot are dropped quietly. |
 | `dispatch.bot_media` | `false` | Let Dom see and hear photos, stickers, voice notes and videos sent by other bots (never documents). Off by default so other bots cannot spend media budget. |

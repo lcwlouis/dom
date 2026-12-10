@@ -39,7 +39,7 @@ class TurnEffort:
     confidence: float | None = None
     floor: Floor | None = None
     logged: bool = False
-    think_more: bool = False  # Jev chose now_then_more: a quick answer at light, then a deep second look (§3.6)
+    think_more: bool = False  # a quick answer at light, then a deep second look (§3.6)
     phase: Literal[1, 2] = 1  # 2 for that second look (dom.think_more)
 
     def floor_at_light(self, reason: Floor) -> None:
@@ -60,8 +60,9 @@ class TurnEffort:
 
 def settle(verdict: Triage | None, *, group: bool) -> TurnEffort:
     """The turn's level from Jev's verdict (None when the turn wasn't judged or Jev failed): light by default, off lifted
-    to light when Jev picked a skill or judged the task long, deep capped at light in a group. now_then_more answers at
-    light in every chat, and marks the turn for a second look (dom.think_more)."""
+    to light when Jev picked a skill or judged the task long, deep capped at light in a group. A turn Jev judged worth a
+    second look (Triage.think_more), and a deep one capped in a group, answers at light and is marked for that second
+    look at deep (dom.think_more)."""
     level = verdict.effort_level if verdict is not None else None
     turn = TurnEffort(level or "light", "jev" if level else "default", verdict.effort_confidence if level else None)
     turn.think_more = verdict is not None and verdict.think_more
@@ -70,7 +71,7 @@ def settle(verdict: Triage | None, *, group: bool) -> TurnEffort:
     elif verdict is not None and verdict.likely_long:
         turn.floor_at_light("long")
     if group and turn.level == "deep":
-        turn.level, turn.floor = "light", "group_cap"
+        turn.level, turn.floor, turn.think_more = "light", "group_cap", True
     return turn
 
 
