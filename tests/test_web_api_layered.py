@@ -451,3 +451,21 @@ async def test_add_a_fact_on_a_page(make_app, browser):
         again = await client.post(f"{P}/page/add", json={"id": fran, "text": "Learning Portuguese"}, headers=JSON)
         assert again.status_code == 422 and "already" in again.json()["detail"]
         assert len((await client.get(P)).json()["recent"]) == units
+
+
+@pytest.mark.parametrize("mode", ["keyword", "meaning"])
+async def test_the_search_box_shows_each_fact_once_opening_its_page(make_app, browser, mode):
+    """The search index holds layered facts under an internal file name (`knowledge.LAYERED_FILE`): its hits are the
+    same facts the pages answer with, so each shows once, under its page's name, opening that page and fact."""
+    from dom.knowledge import KnowledgeIndex
+
+    app = make_app()
+    app.knowledge = KnowledgeIndex(app.store, app.home)
+    app = await layered(lambda: app)
+    ids = seed(app)
+    await app.knowledge.refresh()
+    async with browser(app) as client:
+        found = (await client.get("/api/search", params={"q": "oslo", "mode": mode})).json()["groups"]
+    hits = next(g for g in found if g["kind"] == "memory")["hits"]
+    assert [(h["title"], h["text"]) for h in hits] == [("Fran", "Moving to Oslo")]
+    assert hits[0]["href"].endswith(f"?page={hits[0]['href'].split('page=')[1].split('&')[0]}&fact={ids['oslo']}")

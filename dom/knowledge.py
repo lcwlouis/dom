@@ -62,6 +62,7 @@ class KnowledgeHit:
     score: float = 0.0
     message_id: int | None = None  # the messages row a message fact came from; None for note lines
     both: bool = False  # found by the words and by the meaning, which "strong" requires
+    memory_fact_id: int | None = None  # the layered memory fact a LAYERED_FILE hit is (memory_facts.id)
 
     @property
     def match(self) -> str:
@@ -644,7 +645,7 @@ class KnowledgeIndex:
     def _hits(rows: list[dict[str, Any]]) -> list[KnowledgeHit]:
         return [KnowledgeHit(
             row["text"], row["file"], row["source_chat"], row["at"], row["entities"], float(row.get("score", 0.0)),
-            row.get("message_id"),
+            row.get("message_id"), memory_fact_id=row.get("memory_fact_id"),
         ) for row in rows]
 
     def _blend(
@@ -676,7 +677,7 @@ class KnowledgeIndex:
         return [KnowledgeHit(
             by_id[fact_id]["text"], by_id[fact_id]["file"], by_id[fact_id]["source_chat"],
             by_id[fact_id]["at"], by_id[fact_id]["entities"], scores[fact_id], by_id[fact_id].get("message_id"),
-            fact_id in by_words and fact_id in by_meaning,
+            fact_id in by_words and fact_id in by_meaning, by_id[fact_id].get("memory_fact_id"),
         ) for fact_id in ranked]
 
     # ---- embedding lifecycle ---------------------------------------------

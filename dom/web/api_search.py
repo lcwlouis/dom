@@ -21,6 +21,9 @@ PAGES = {
 
 
 def _href(hit: global_search.Hit) -> str:
+    if hit.kind == "memory" and hit.ref.startswith(global_search.FACT_REF):  # a layered fact: its page, opened on it
+        page, _, fact = hit.ref.removeprefix(global_search.FACT_REF).partition(":")
+        return f"{PAGES['memory']}?page={page}&fact={fact}"
     if hit.kind == "memory":
         return f"{PAGES['memory']}?file={quote(hit.ref, safe='')}"
     if hit.kind == "task":  # the Work page opens the task's details
@@ -56,8 +59,10 @@ async def search(
         ]
         for kind, hits in found.items()
     }
-    if layered:
-        groups["memory"][:0] = await _layered_hits(app, q)
+    if layered:  # its pages and facts first; an index hit on the same fact shows once
+        first = await _layered_hits(app, q)
+        opened = {hit["href"] for hit in first}
+        groups["memory"] = first + [hit for hit in groups["memory"] if hit["href"] not in opened]
     return {
         "query": " ".join(q.split()),
         "mode": mode,
