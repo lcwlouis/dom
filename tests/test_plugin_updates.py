@@ -96,6 +96,33 @@ async def test_rejecting_an_update_brings_the_approved_version_back(make_app):
     assert drift.startswith(f"plugins/{NAME}/ is not what this project's plugin/ holds")
 
 
+async def test_an_update_card_nobody_answers_expires_and_the_approved_version_comes_back(make_app):
+    app, box, old = await approved_dice(make_app)
+    receipt = await update(app, box)
+    new = receipt["plugin"]["hash"]
+    card, = await app.proposals.pending()
+    await app.proposals.expire()  # fresh: still waiting, the approved version still off
+    assert [row["id"] for row in await app.proposals.pending()] == [card["id"]] and await app.plugins.approved() == []
+    app.store._conn.execute("UPDATE proposals SET created_at = ? WHERE id = ?", ("2000-01-01T00:00:00+00:00", card["id"]))
+    await app.proposals.expire()
+    row, = await app.store.list_plugins()
+    assert (row["hash"], row["status"], row["approved_hash"]) == (old, "approved", old)
+    assert read_plugin(app.home.root / "plugins" / NAME).hash == old
+    assert [plugin.hash for plugin in await app.plugins.approved()] == [old]
+    assert (await app.store.get_proposal(card["id"]))["status"] == "expired"  # the card says expired, not rejected
+    assert await app.plugins.update_of(NAME, new) is None
+    assert "the approved version" in str(await events(app))
+
+
+async def test_a_new_plugin_whose_card_expires_stays_pending_for_the_plugins_page(make_app):
+    row, receipt, box, app = await run_fixture(make_app, "plugin-dice-passes")
+    card, = await app.proposals.pending()
+    app.store._conn.execute("UPDATE proposals SET created_at = ? WHERE id = ?", ("2000-01-01T00:00:00+00:00", card["id"]))
+    await app.proposals.expire()
+    plugin, = await app.store.list_plugins()
+    assert (plugin["hash"], plugin["status"]) == (receipt["plugin"]["hash"], "pending")  # nothing ran before it
+
+
 async def test_a_tampered_snapshot_is_not_restored(make_app):
     app, box, old = await approved_dice(make_app)
     snapshot = json.loads(await app.store.kv_get(f"plugin-files:{NAME}"))

@@ -1296,7 +1296,11 @@ class Proposals:
 
     async def expire(self) -> None:
         now = self.app.dispatch.now().astimezone(timezone.utc)
-        await self.app.store.expire_proposals((now - timedelta(days=14)).isoformat(), now.isoformat())
+        expired = await self.app.store.expire_proposals((now - timedelta(days=14)).isoformat(), now.isoformat())
+        for row in expired:
+            if row["kind"] == "plugin":  # an update nobody answered must not leave the approved version off
+                body = json.loads(row["body_json"])
+                await self.app.plugins.lapse(body["name"], body["hash"])
         await self.close_stale()
         await self.settle_cards()
 

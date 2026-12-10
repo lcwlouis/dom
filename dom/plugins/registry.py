@@ -248,6 +248,17 @@ class PluginRegistry:
         )
         return "Rejected"
 
+    async def lapse(self, name: str, digest: str) -> None:
+        """An update's card expired unanswered: put the approved version it replaced back, as Reject does, so the old
+        version is not left off with nothing waiting. A new plugin's version stays pending (nothing ran before it)."""
+        async with self.lock:
+            restored = await self._restore(name, digest)
+        if restored == "Rejected" and self.on_change is not None:
+            try:
+                await self.on_change()
+            except Exception:
+                log.exception("could not update after a plugin update expired")
+
     async def live(self, name: str, digest: str) -> dict | None:
         """This version's live checks: how many ran, the last result and whether it passed; None before the first."""
         raw = await self.store.kv_get(f"plugin-live:{name}:{digest}")
