@@ -650,6 +650,23 @@ async def test_preview_counts_spend_no_history_and_keeps_cost_after_job_deletion
     assert len(sends(app)) == 1 and await app.scheduled.spent_today() == pytest.approx(0.02)
 
 
+async def test_a_preview_is_composed_as_the_message_for_its_scheduled_time(make_app):
+    """R3-9: every preview of the 08:00 headline job, run at 23:06 and 01:39, chose no_response over 9 screened results,
+    while the one real 08:00 run wrote a headline. The note said "It is time for a scheduled job" next to "It is about
+    01:39 (scheduled 08:00)": a run that, read that way, is out of its time. A preview says it is a preview of the
+    message for the scheduled time, so the owner sees what that run would send."""
+    app = await ready(make_app, BRIEF)
+    job = await create(app, queries=["news"])
+    preview = await app.scheduled.preview(job["public_id"])
+    assert preview["state"] == "preview"
+    note = json.dumps(app.script.requests[0])
+    assert "It is time for a scheduled job" not in note
+    assert "preview" in note and f"at {job['at']}" in note and "as if it were" in note
+    app.script.contents.append(BRIEF)
+    await tick(app)
+    assert "It is time for a scheduled job" in json.dumps(app.script.requests[-1])
+
+
 async def test_five_previews_per_day_and_pending_card_preview(make_app):
     app = await ready(make_app, *([QUIET] * 6))
     for _ in range(5):

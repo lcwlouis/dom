@@ -37,6 +37,7 @@ from dom.agent import unfence
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
 from dom.desktop.receipts import shown_status
 from dom.owner_time import day_label
+from dom.style import DASHES
 from dom.home import Home, PrivateAccessError
 from dom.jobs import Unfinished
 from dom.memory import known
@@ -60,6 +61,11 @@ STATUSES = ("pending", "accepted", "dismissed", "declined", "shadow")
 
 MAX_PER_NIGHT = 3
 CARD_WAITS = 2  # days a noticing may still go out as an opener after the night that made it
+
+# A waiting card that is over leaves For you (R3-4), settled as "Expired…": over, never a "Not now" (`tidy`).
+OVER_DAYS = "Expired: its day has passed"
+OVER_GOAL = "Expired: its goal was closed"
+OVER_REPEAT = "Expired: a newer card says the same"
 MAX_OPENERS_PER_DAY = 1
 MAX_TITLE = 140
 MAX_BODY = 500
@@ -241,6 +247,104 @@ class Sources:
         if not all(any(span in item.normalized for item in self.items) for span in quoted if span):
             return False
         return all(self._clause(clause) for clause in _CLAUSE_RE.split(text) if clause and clause.strip())
+
+
+# A card's day passes only when it names that day plainly: a day with its month named ("12 Dec", "Dec 12th"), with its
+# year or "this year" / "next year" after it, or else the next one on or after the card was made. A card that also
+# reads relative ("tomorrow", "next week", a weekday on its own), a range ("12-14 Dec", "12 Dec to 3 Jan"), a date in
+# numbers alone (12/11, 2026-12-12), or 29 Feb is never settled by its days: it waits for the week's expiry instead.
+_MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|(?-i:May)|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?"
+          r"|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_DAY_OF_MONTH = r"(?:[12]\d|3[01]|0?[1-9])(?:st|nd|rd|th)?"
+_WEEKDAY_NAME = r"(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?"
+_NAMED_DAY = re.compile(
+    rf"\b(?:{_WEEKDAY_NAME},?\s+)?(?:(?P<day>{_DAY_OF_MONTH})\s+(?:of\s+)?(?P<month>{_MONTH})\.?"
+    rf"|(?P<month2>{_MONTH})\.?\s+(?P<day2>{_DAY_OF_MONTH}))\b"
+    r"(?:,?\s+(?P<year>\d{4})\b|\s+(?P<which>this|next)\s+year\b)?",
+    re.IGNORECASE,
+)
+_SPAN = rf"(?:[-{DASHES}]|to|and|through|thru|till|until)"
+_UNSURE = re.compile(
+    rf"\d\s*{_SPAN}\s*§|§\s*{_SPAN}\s*(?:§|\d)|\bbetween\b[^.\n]*§"  # a range
+    r"|\b\d{1,4}[/.-]\d{1,2}(?:[/.-]\d{1,4})?\b"  # a date in numbers alone
+    rf"|\b{_WEEKDAY_NAME}\b|\b(?:today|tonight|tomorrow|tmrw?|yesterday|weekend|week|month|year|days|weeks|months|years"
+    r"|every|daily|weekly|monthly|ago|later|soon)\b|" + notes.RELATIVE_TIME_PATTERN,
+    re.IGNORECASE,
+)
+
+
+def _named_days(text: str, made_on: date) -> list[date] | None:
+    """The days `text` names plainly (see above), each resolved to one date; None when any of them can't be, or the
+    text reads relative or names a range, a date in numbers or 29 Feb."""
+    found = []
+    for match in _NAMED_DAY.finditer(text):
+        month = _MONTHS.index((match["month"] or match["month2"])[:3].lower()) + 1
+        day = int(re.match(r"\d+", match["day"] or match["day2"])[0])
+        if (month, day) == (2, 29):
+            return None
+        if match["year"]:
+            years = (int(match["year"]),)
+        elif match["which"]:
+            years = (made_on.year + (match["which"].lower() == "next"),)
+        else:
+            years = (made_on.year, made_on.year + 1)
+        try:
+            options = [date(year, month, day) for year in years]
+        except ValueError:
+            return None
+        found.append(options[0] if len(options) == 1 or options[0] >= made_on else options[1])
+    if _UNSURE.search(_NAMED_DAY.sub("§", text)):
+        return None
+    return found
+
+
+def _source(card: dict) -> tuple | None:
+    """What a card was drawn from: the goal it links to, else the message it cites, else None."""
+    try:
+        payload = json.loads(card.get("action_payload_json") or "{}")
+    except ValueError:
+        payload = {}
+    if isinstance(payload, dict) and isinstance(goal := payload.get("goal_id"), str):
+        return ("goal", goal)
+    if card.get("source_msg_id") is not None:
+        return ("message", card.get("source_kind"), card.get("source_chat_id"), card["source_msg_id"])
+    return None
+
+
+def _plain_title(title: str) -> str:
+    return " ".join(re.findall(r"\w+", title.casefold()))
+
+
+def _instant(stamp: str) -> datetime:
+    at = datetime.fromisoformat(stamp)
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
+def _over(card: dict, now: datetime, today: date, tz: ZoneInfo, goal_status: dict[str, str]) -> str | None:
+    """Why a waiting card is over (`Noticings.tidy`), or None while it still matters."""
+    try:
+        payload = json.loads(card.get("action_payload_json") or "{}")
+    except ValueError:
+        payload = {}
+    payload = payload if isinstance(payload, dict) else {}
+    made = _instant(card["created_at"])
+    if card["action_kind"] == "reminder" and isinstance(when := payload.get("when"), str):
+        try:
+            at = datetime.fromisoformat(when)
+        except ValueError:
+            at = None
+        if at is not None and (at if at.tzinfo else at.replace(tzinfo=tz)) <= now:
+            return OVER_DAYS
+    # Only days the card looked ahead to: one that names a day already gone when it was made ("since 1 Dec", "did you
+    # call on the 5th?") is about something else.
+    made_on = made.astimezone(tz).date()
+    days = _named_days(f"{card['title']}\n{card['body']}", made_on)
+    if days and made_on <= min(days) and max(days) < today:
+        return OVER_DAYS
+    if goal_status.get(payload.get("goal_id"), "active") in ("dropped", "done"):
+        return OVER_GOAL
+    return None
 
 
 def _group_handles(group_texts: Iterable[str], owner_texts: Iterable[str]) -> set[str]:
@@ -556,10 +660,41 @@ class Noticings:
     async def pending(self, limit: int = 20) -> list[dict]:
         if self.app.owner_id is None:
             return []
+        await self.tidy(self.app.dispatch.now())
         rows = await self.app.store.pending_noticings(limit=limit)
         if plugin_pitches.enabled(self.app):
             return rows
         return [row for row in rows if row["kind"] != plugin_pitches.KIND]  # held back while pitches are off
+
+    async def tidy(self, now: datetime) -> None:
+        """Settle every waiting card that is over (R3-4), so For you and the openers only hold what still matters:
+        - one nobody answered in a week, as a plugin pitch is;
+        - one whose subject has passed: every day it looked ahead to is gone, or the time its reminder would be set for;
+        - one linked to a goal now closed (dropped or done);
+        - one a newer card of its kind repeats: drawn from the same goal or message, or under the same title. Only that
+          sure a match settles a card; cards that merely share words both wait.
+        Plugin pitches keep their own course (`dom.plugin_pitches`)."""
+        app = self.app
+        stamp = now.astimezone(timezone.utc).isoformat()
+        await app.store.expire_noticings((now - plugin_pitches.WEEK).astimezone(timezone.utc).isoformat(), stamp)
+        cards = [card for card in await app.store.pending_noticings(limit=500) if card["kind"] != plugin_pitches.KIND]
+        if not cards:
+            return
+        goals = await app.store.list_goals(limit=500)
+        status = {goal["public_id"]: goal["status"] for goal in goals}
+        today = now.astimezone(self._tz).date()
+        newer: set[tuple] = set()  # (kind, source) and (kind, title) of the cards that wait
+        for card in sorted(cards, key=lambda card: card["id"], reverse=True):
+            same = {(card["kind"], "title", _plain_title(card["title"]))}
+            if (source := _source(card)) is not None:
+                same.add((card["kind"], *source))
+            why = _over(card, now, today, self._tz, status)
+            if why is None and same & newer:
+                why = OVER_REPEAT
+            if why is None:
+                newer |= same
+            else:
+                await app.store.decide_noticing(card["id"], "dismissed", why, stamp)
 
     async def get(self, noticing_id: int) -> dict | None:
         if self.app.owner_id is None:
@@ -574,6 +709,7 @@ class Noticings:
         day_start, day_end = self._day_bounds_utc(now)
         if await self.app.store.noticing_opener_sent_on(day_start, day_end):
             return None
+        await self.tidy(now)
         # Only the last two nights' noticings: an old "deadline" one is stale news.
         since = (now.astimezone(self._tz).date() - timedelta(days=CARD_WAITS)).isoformat()
         pitches = plugin_pitches.enabled(self.app)
@@ -659,9 +795,7 @@ class Noticings:
         day = self._waking_day(now_local)
         if await app.store.kv_get(NOTICINGS_DAY_KEY) == day.isoformat():
             return []
-        # A noticing nobody answered in a week is over, as a plugin pitch is: it leaves the pending list.
-        await app.store.expire_noticings((now_local - plugin_pitches.WEEK).astimezone(timezone.utc).isoformat(),
-                                         now_local.astimezone(timezone.utc).isoformat())
+        await self.tidy(now_local)
         stored = await self._reflect(app, owner, now_local, day)
         if await app.store.kv_get(NOTICINGS_DAY_KEY) == day.isoformat():  # the night is done: never on a retry
             try:  # after the night's noticings and outside their cap, so it never costs one of them

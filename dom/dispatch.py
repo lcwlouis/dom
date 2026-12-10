@@ -68,6 +68,7 @@ from dom.prompt import PromptCache, build_messages, online_window_note, report_m
 from dom import style as tone
 from dom.reflection import mood
 from dom.reminders import Reminders
+from dom.owner_time import day_words
 from dom.stickers import resolve_sticker
 from dom.store import UnreadText
 from dom.skills import skill_view, skills_list
@@ -2895,6 +2896,7 @@ class Dispatcher:
             f"messages that arrived while away: {away_count}"
         )
         if scope == "owner_dm":
+            note += f"\n{day_words(now)}"  # one meaning of "tomorrow" for the reply and the reminder check (R3-5)
             note += (
                 "\nIf the owner corrects a date, check your notes first. If they say something else, tell him what they "
                 "say and ask whether the date moved."
@@ -3177,6 +3179,8 @@ class Dispatcher:
         media_requested = newest is not None and not newest.is_bot and asks_for_media(newest.text or "")
         # A sticker or GIF asked for: "here you go" with neither set is a promise nothing keeps (live R2-4).
         media_asked = asked_media(newest.text or "") if newest is not None and not newest.is_bot else frozenset()
+        # What a "sticker" pick can name, so a pick Dom has no sticker for, or a label in a bubble, is caught (R2-4, R3-3).
+        stickers = app.stickers.sendable() if offered_fields is not None else None
         repair_state = attempt.repair_state if attempt is not None else None
         # A turn that answers someone, with tools on offer, keeps its word: not an opener, a noticing or the bot exit.
         keep_word = not final_bot_turn and not tool_free and newest is not None
@@ -3209,7 +3213,7 @@ class Dispatcher:
                 actions = await run_turn(
                     app.client, messages, tools, ctx, rescue=rescue, media_offered=offered_fields, keep_word=keep_word,
                     required_tool=required_tool, style=style, media_nudge=bool(nudge), media_requested=media_requested,
-                    media_asked=media_asked, intent=turn_intent,
+                    media_asked=media_asked, intent=turn_intent, stickers=stickers,
                 )
             elif (retry := attempt.escalation_retry) is not None:
                 with model_request("escalation", chat_id, partial(self.turn_allowed, chat_id, scope)):
@@ -3219,6 +3223,7 @@ class Dispatcher:
                             media_offered=offered_fields, keep_word=keep_word, required_tool=required_tool,
                             style=style, media_nudge=bool(nudge), media_requested=media_requested,
                             media_asked=media_asked, repair_state=repair_state, intent=turn_intent,
+                            stickers=stickers,
                         )
                     except MODEL_FAILURES as exc:
                         raise NoFinalAnswer(type(exc).__name__) from exc
@@ -3230,6 +3235,7 @@ class Dispatcher:
                             media_offered=offered_fields, keep_word=keep_word, required_tool=required_tool,
                             style=style, media_nudge=bool(nudge), media_requested=media_requested,
                             media_asked=media_asked, repair_state=repair_state, intent=turn_intent,
+                            stickers=stickers,
                         )
                     except NoFinalAnswer:
                         if escalation is None or newest is None or not escalation.prepare_retry(

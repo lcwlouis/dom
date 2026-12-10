@@ -268,6 +268,108 @@ async def test_a_noticing_nobody_answered_in_a_week_expires_but_is_no_dislike(ma
     assert await app.store.dismissed_noticings() == []  # unanswered is not a "Not now"
 
 
+async def test_cards_whose_subject_passed_was_dropped_or_repeats_leave_for_you(make_app):
+    """R3-4: Today → For you held 19 cards back to 4 Dec: a question about a day already gone, an idea about a goal the
+    owner dropped, and near-identical follow-ups. A card whose days have all passed, whose reminder time has passed, or
+    whose linked goal was dropped or done is over; of cards of one kind drawn from one goal or message, or under one
+    title, only the newest waits. Cards that only share words ("Book dentist appointment", "Cancel dentist
+    appointment") both wait: a settled card never comes back, so a guess never settles one. None counts as a "Not now"."""
+    app = make_app()
+    now = app.dispatch.now()
+    gone, ahead = now - timedelta(days=2), now + timedelta(days=6)
+
+    async def made(days_ago, title, *, kind="followup", body="", action="chat", payload="{}", msg=None):
+        at = now - timedelta(days=days_ago, minutes=10)
+        [row] = await app.store.create_noticings(at.date().isoformat(), [{
+            "kind": kind, "title": title, "body": body, "action_kind": action, "action_payload_json": payload,
+            "source_kind": "owner_dm", "source_chat_id": str(OWNER), "source_msg_id": msg, "source_label": "Your DM",
+        }], at.isoformat(), daily_cap=None)
+        return row
+
+    goal = await app.goals.create("Finish the test coaster batch", target_date=ahead.date().isoformat())
+    linked = await app.goals.create("Run a 10k", target_date=ahead.date().isoformat())
+    await made(5, f"Haircut date: {gone.day - 1 if gone.day > 1 else gone.day} or {gone.day} {gone:%b}?")
+    await made(5, f"Haircut on {gone.day} {gone:%b}", kind="deadline", action="reminder",
+               payload=json.dumps({"when": (now - timedelta(hours=3)).isoformat(), "text": "haircut tomorrow"}))
+    await made(4, "thin margin", kind="idea", body="the coaster batch is due soon and only some came out usable")
+    await made(4, "10k pacing", kind="idea", payload=json.dumps({"goal_id": linked["public_id"]}))
+    await made(3, "8am headline job card still pending", msg=1412)
+    newest = await made(2, "8am job died twice and never said so", msg=1412)
+    await made(3, "Water the plants.")
+    await made(2, "water the  plants", kind="idea")  # another kind
+    await made(1, "Water the plants")
+    await made(2, "Book dentist appointment")
+    await made(1, "Cancel dentist appointment")
+    await made(1, f"Dinner with Sam on {ahead.day} {ahead:%b}", kind="deadline")
+    since = now - timedelta(days=4)
+    await made(1, f"Running streak since {since.day} {since:%b}", kind="idea")  # a day gone when it was made: context
+    await app.goals.set_status(goal["id"], "dropped")
+    await app.goals.set_status(linked["id"], "done")
+
+    titles = [row["title"] for row in await app.noticings.pending()]
+    assert sorted(titles) == sorted([
+        "thin margin", newest["title"], "water the  plants", "Water the plants", "Book dentist appointment",
+        "Cancel dentist appointment", f"Dinner with Sam on {ahead.day} {ahead:%b}",
+        f"Running streak since {since.day} {since:%b}",
+    ])
+    assert await app.store.dismissed_noticings() == []  # over, not a "Not now"
+    over = {row["title"]: row["outcome"] for row in await app.store.list_noticings(status="dismissed")}
+    assert sorted(over.values()) == sorted([noticings.OVER_DAYS] * 2 + [noticings.OVER_GOAL] + [noticings.OVER_REPEAT] * 2)
+
+
+@pytest.mark.parametrize(("made", "today", "title", "over"), [
+    ("2026-12-09", "2027-01-05", "Show on 12 Dec", True),
+    ("2026-12-09", "2027-01-05", "Show on Sat 12 Dec", True),
+    ("2026-12-09", "2027-01-05", "Show on 12 Dec this year", True),
+    ("2026-12-09", "2027-01-05", "Show on 12 Dec next year", False),
+    ("2026-12-09", "2027-01-05", "Show on 12 Dec 2027", False),
+    ("2026-12-09", "2027-01-05", "Dentist 10 or 12 Dec?", True),
+    # numbers alone, a range, something relative: never settled by its days
+    ("2026-12-09", "2027-01-05", "Show on 12/12", False),
+    ("2026-12-09", "2027-01-05", "Show on 2026-12-12", False),
+    ("2026-12-09", "2027-01-05", "Show runs 12-14 Dec", False),
+    ("2026-12-09", "2027-01-05", "Show runs 12 Dec to 3 Jan", False),
+    ("2026-12-09", "2027-01-05", "Show between 12 and 14 Dec", False),
+    ("2026-12-09", "2027-01-05", "Show on 12 Dec, tickets go on sale tomorrow", False),
+    ("2026-12-09", "2027-01-05", "Show on 12 Dec, then dinner on Friday", False),
+    # a leap day is never resolved: 29 Feb on a card made in a year without one
+    ("2027-12-09", "2028-03-05", "Show on 28 Feb", True),
+    ("2027-12-09", "2028-03-05", "Show on 29 Feb", False),
+])
+def test_only_a_plainly_named_day_that_passed_settles_a_card(made, today, title, over):
+    """R3-4 review: a card's days settle it only when each resolves to one date; anything unsure keeps it for the
+    week's expiry."""
+    from datetime import date, datetime
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo("Asia/Singapore")
+    card = {"title": title, "body": "", "action_kind": "chat", "action_payload_json": "{}",
+            "created_at": datetime.fromisoformat(f"{made}T10:00:00+08:00").isoformat()}
+    now = datetime.fromisoformat(f"{today}T10:00:00+08:00")
+    assert (noticings._over(card, now, date.fromisoformat(today), tz, {}) == noticings.OVER_DAYS) is over
+
+
+async def test_a_card_keeps_the_year_it_names(make_app):
+    """A card made on 9 Dec 2026 about "12 Dec 2027" looks a year ahead, not back to 12 Dec 2026. A day with no year is
+    its next one on or after the day the card was made."""
+    app = make_app()
+    now = app.dispatch.now()
+    made_at = now - timedelta(days=5)
+    gone = now - timedelta(days=2)
+
+    async def made(title):
+        [row] = await app.store.create_noticings(made_at.date().isoformat(), [{
+            "kind": "deadline", "title": title, "body": "", "action_kind": "chat", "action_payload_json": "{}",
+            "source_kind": "owner_dm", "source_chat_id": str(OWNER), "source_msg_id": None, "source_label": "Your DM",
+        }], made_at.isoformat(), daily_cap=None)
+        return row
+
+    await made(f"Exhibition opens {gone.day} {gone:%b} {gone.year + 1}")
+    await made(f"Haircut on {gone.day} {gone:%b} {gone.year}")
+    await made(f"Haircut again on {gone.day} {gone:%b}")
+    assert [row["title"] for row in await app.noticings.pending()] == [f"Exhibition opens {gone.day} {gone:%b} {gone.year + 1}"]
+
+
 async def test_group_verbatim_leak_and_r13_privacy_filter(make_app):
     app = make_app()
     await app.store.set_chat_auth_status(GROUP, "approved", title="Weekend Crew")

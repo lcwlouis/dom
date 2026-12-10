@@ -169,6 +169,9 @@ def prepare(conn: sqlite3.Connection, owner_id: int, request: dict, config: Any 
             fact = _find(conn, owner_id, rel, within if isinstance(within, str) and within.strip() else old_words)
         else:
             raise ValueError(f"{asked} needs `old` (a few words of the fact) or its `fact` id")
+        if db.disputed(conn, fact["id"]):  # one question per change (R3-1): the memory pass already asked this one
+            raise ValueError("a change to that fact already waits for the owner in their Inbox: propose nothing; "
+                             "say it waits for them")
         body |= {"page": fact["about_entity_id"], "fact": fact["id"], "old": fact["text"],
                  "version": fact["content_hash"]}
         if op == "correct":

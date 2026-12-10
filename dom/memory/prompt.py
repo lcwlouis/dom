@@ -43,8 +43,10 @@ class Views:
     loaded: frozenset[int]
 
 
-def fact_line(fact: dict[str, Any], speakers: dict[int, str]) -> str:
-    """`- [You] Vegetarian (until 2027-04-30)` or `- [Dom inferred] Prefers short replies before 9am`."""
+def fact_line(fact: dict[str, Any], speakers: dict[int, str], waiting: dict[int, str] | None = None) -> str:
+    """`- [You] Vegetarian (until 2027-04-30)` or `- [Dom inferred] Prefers short replies before 9am`. `waiting`: the
+    changes waiting for the owner's OK (`db.waiting_changes`), shown on their fact's line so recall never states the
+    old words as settled (R3-1); only the owner's DM is given them."""
     if fact["voice"] == "inferred":
         who = "Dom inferred"
     elif fact.get("said_by_entity_id") and fact["said_by_entity_id"] in speakers:
@@ -54,6 +56,10 @@ def fact_line(fact: dict[str, Any], speakers: dict[int, str]) -> str:
     text = fact["text"]
     if fact.get("valid_until"):
         text += f" (until {fact['valid_until']})"
+    if waiting and fact["id"] in waiting:
+        change = waiting[fact["id"]]
+        text += (f' (a change waits for the owner\'s OK: "{change}")' if change
+                 else " (may no longer be true: waits for the owner's OK)")
     return scrub_dashes(f"- [{who}] {text}" if who else f"- {text}")
 
 
@@ -84,14 +90,18 @@ def render(
     pages = _pages(conn, owner_id, scope, chat_id, present)
     warm = db.visible_facts(db.facts(conn, entity_ids=[p for p, _, _ in pages], layers=("warm",)), where, owner_chat)
     speakers = _speakers(conn, [*shared, *chat_hot, *warm])
+    # The waiting words can come from any chat, so only the owner's DM reads them. The shared block stays the same in
+    # every chat, so a shared fact with a change waiting is repeated, marked, in the DM's own Always in mind block.
+    waiting = db.waiting_changes(conn) if scope == "owner_dm" else {}
+    chat_lines = [*chat_hot, *(f for f in shared if f["id"] in waiting)]
     notes: dict[str, str] = {}
-    if chat_hot:
-        notes[CHAT_KEY] = "\n".join(fact_line(f, speakers) for f in chat_hot)
+    if chat_lines:
+        notes[CHAT_KEY] = "\n".join(fact_line(f, speakers, waiting) for f in chat_lines)
     loaded = set(shared_ids) | {f["id"] for f in chat_hot}
     for entity_id, label, cap in pages:
         mine = sorted(_top([f for f in warm if f["about_entity_id"] == entity_id], cap), key=lambda f: f["id"])
         if mine:
-            notes[f"{PAGE_PREFIX}{entity_id}:{label}"] = "\n".join(fact_line(f, speakers) for f in mine)
+            notes[f"{PAGE_PREFIX}{entity_id}:{label}"] = "\n".join(fact_line(f, speakers, waiting) for f in mine)
             loaded.update(f["id"] for f in mine)
     body = "\n".join(fact_line(f, speakers) for f in shared)
     return Views(f"{SHARED_OPEN}\n{body}\n</always_in_mind>", notes, frozenset(loaded))

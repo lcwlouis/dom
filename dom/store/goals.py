@@ -415,7 +415,7 @@ class GoalsMixin:
     async def dismissed_noticings(self, limit: int = 15) -> list[dict[str, Any]]:
         return await self._run(lambda: [
             dict(row) for row in self._conn.execute(
-                "SELECT * FROM noticings WHERE status = 'dismissed' AND outcome != 'Expired' "  # unanswered is not a no
+                "SELECT * FROM noticings WHERE status = 'dismissed' AND outcome NOT LIKE 'Expired%' "  # over is not a no
                 "ORDER BY decided_at DESC, id DESC LIMIT ?",
                 (limit,),
             )

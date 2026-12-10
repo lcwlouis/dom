@@ -16,6 +16,7 @@ from dom.actions import MOVE_REMINDER_REQUEST, Actions, Bubble, RequestedAction,
 from dom.jev import JevUnavailable
 from dom.notice import shorten
 from dom.owner_time import day_label
+from dom.owner_time import tomorrow as owner_tomorrow
 from dom.secrets import redact_secrets
 from dom.usage import ModelCallSkipped, model_request
 from dom.video_links import SAW_FRAMES, WATCHED, parse_link
@@ -343,6 +344,7 @@ def _reminder_claim(text: str, entries: list[Receipt], ctx) -> bool | None:
     stated_ids = set(map(str.lower, _ID.findall(text)))
     targeted = [item for item in facts if item.get("id") in stated_ids] if stated_ids else named
     times, days, local_dates = set(), set(), set()
+    tomorrow_shift = 1
     dispatch = getattr(ctx.app, "dispatch", None)
     for data in facts:
         if data.get("when") and (not targeted or data in targeted):
@@ -350,10 +352,13 @@ def _reminder_claim(text: str, entries: list[Receipt], ctx) -> bool | None:
             times.add((due.hour, due.minute))
             days.add(due.date().isoformat())
             if dispatch is not None:
-                local_dates.add((due.date() - dispatch.now().astimezone(due.tzinfo).date()).days)
+                local_now = dispatch.now().astimezone(due.tzinfo)
+                local_dates.add((due.date() - local_now.date()).days)
+                # "tomorrow" in the small hours is the day after the owner's sleep: today's date (R3-5)
+                tomorrow_shift = (owner_tomorrow(local_now) - local_now.date()).days
     if (clock_times(text) - times) or (set(_DATE.findall(text)) - days):
         return False
-    for word, shift in (("today", 0), ("tonight", 0), ("tomorrow", 1)):
+    for word, shift in (("today", 0), ("tonight", 0), ("tomorrow", tomorrow_shift)):
         if local_dates and re.search(rf"\b{word}\b", text, re.I) and shift not in local_dates:
             return False
     for cadence in ("daily", "weekly", "weekdays"):
@@ -387,10 +392,12 @@ _NOTE_DENIAL = re.compile(
 # reported) only Jev can tell, so the memory pass asks it before a correction changes anything
 # (`memory_pass.owners_corrections`). A turn's reply check uses the trigger alone, which only ever holds a reply to a
 # promise. A question asks, it corrects nothing, and a passing contradiction ("nope, that was last sat") is no
-# correction: a dated plan it touches is still asked about (F2, v0.9.6).
+# correction: a dated plan it touches is still asked about (F2, v0.9.6). "I meant X, not Y" counts wherever it sits in
+# the message and whatever Y is ("oh wait, I meant Sun 17 Jan for the fair, not Sat 16 Jan", R3-1).
 _CORRECTION = re.compile(
     r"^\s*(?:(?:a\s+)?(?:small|quick|one)\s+)?correction\b"
-    r"|\b(?:actually|i\s+meant)\b[^?\n]*\bnot\s+(?:the\s+|a\s+|an\s+)?[\w'-]+\s*[.!]*\s*$"
+    r"|\bi\s+meant\b(?!\s+(?:to|it)\b)[^?\n]*\b(?:not|instead)\b"
+    r"|\bactually\b[^?\n]*\bnot\s+(?:the\s+|a\s+|an\s+)?[\w'-]+\s*[.!]*\s*$"
     r"|,[\"”']?\s*not\s+[\"“']?(?:the\s+|a\s+|an\s+)?[\w'-]+(?:\s+[\w'-]+)?\s*[.!\"”']*\s*$"
     r"|\bbut\s+(?:it'?s|it\s+is)\b[^?\n]*$",
     re.I,

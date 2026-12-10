@@ -6,7 +6,7 @@ import json
 import logging
 import re
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from time import monotonic
 from typing import TYPE_CHECKING
@@ -19,6 +19,7 @@ from dom.actions import MAX_BUBBLES, Actions, Bubble, RequestedAction
 from dom.desktop.tools import OUTSIDE_RULE, carries_outside_content
 from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient
 from dom.salvage import Salvaged
+from dom.stickers import resolve_sticker, shown_labels, without_labels
 from dom.studio.policy import NUDGE_WITHDRAWN
 from dom import style as tone
 from dom.tools import REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, Taint, Tool, TurnCtx
@@ -239,11 +240,21 @@ async def execute_tool_call(call: dict, offered: dict[str, Tool], ctx: TurnCtx) 
     return result
 
 
-def media_promise_request(unkept: set[str], media_offered: frozenset[str]) -> str:
-    """What the model is told when a bubble promises media that its fields do not carry."""
+def media_promise_request(
+    unkept: set[str], media_offered: frozenset[str], *, unknown_sticker: str | None = None, labels: Sequence[str] = (),
+) -> str:
+    """What the model is told when a bubble promises media that its fields do not carry (`unknown_sticker`: the pick
+    it made that Dom has no sticker for), or shows the sticker labels that only name a pick (`labels`)."""
     now = sorted(unkept & media_offered)
     never = sorted(unkept - media_offered)
-    parts = ["Your reply promises media that it does not carry, so nothing would be sent."]
+    parts = ["Your reply promises media that it does not carry, so nothing would be sent."] if unkept else []
+    if unknown_sticker and "sticker" in now:
+        parts.append(f'"{unknown_sticker}" is not one of your stickers. Put the closest one you have from the list in '
+                     'your note in "sticker", or say plainly that you have none for that.')
+    if labels:
+        parts.append(f"Your bubbles show sticker labels ({', '.join(dict.fromkeys(labels))}). They only name a pick for "
+                     'the "sticker" field and mean nothing to the reader: never write them in a bubble. Send the one you '
+                     'mean in "sticker" instead of listing them.')
     if now:
         shapes = " or ".join(MEDIA_FIELD_SHAPES[field] for field in now)
         parts.append(f"To send the {' and '.join(MEDIA_NAMES[f] for f in now)}, add {shapes} to your answer; otherwise take the promise out of your bubbles.")
@@ -347,6 +358,7 @@ async def run_turn(
     repair_state: TurnRepairState | None = None,
     requested: tuple[RequestedAction, ...] = (),
     intent: Callable[[], Awaitable[TurnIntent]] | None = None,
+    stickers: Mapping[str, Sequence[str]] | None = None,
 ) -> Actions:
     """Run one turn. Dom never sends raw model text: only valid actions leave this function.
 
@@ -378,7 +390,11 @@ async def run_turn(
 
     `media_asked` (dom.actions.asked_media) holds what was asked for that only a media field sends, a sticker or a GIF:
     a bare "here you go" in a reply that carries no media then counts as an unkept promise of it, and the ask is not a
-    request for a send tool."""
+    request for a send tool.
+
+    `stickers` (the sendable table, `Stickers.sendable`): a "sticker" pick that isn't in it carries nothing, so a
+    hand-over beside it is an unkept promise (R2-4); a bubble that shows a sticker label (📚2) is put back with the
+    promise, and a label still standing goes out as its bare emoji (R3-3)."""
     if repair_state is None:
         repair_state = TurnRepairState()
     ledger = repair_state.ledger
@@ -452,7 +468,21 @@ async def run_turn(
         failed_over = failed_over or getattr(client, "last_fallback_at", None) != before
         return reply
 
+    def sticker_faults(actions: Actions) -> tuple[Actions, str | None, list[str]]:
+        """`actions` as the media-promise check reads them (a sticker pick Dom has no sticker for carries nothing), that
+        pick, and the sticker labels the bubbles show."""
+        if stickers is None:
+            return actions, None, []
+        unknown = actions.sticker if actions.sticker and resolve_sticker(stickers, actions.sticker) is None else None
+        labels = [label for bubble in actions.bubbles for label in shown_labels(bubble.text, stickers)]
+        return (actions.model_copy(update={"sticker": None}) if unknown else actions), unknown, labels
+
     async def succeed(actions: Actions) -> Actions:
+        if stickers is not None and any(shown_labels(bubble.text, stickers) for bubble in actions.bubbles):
+            turn_log.step("sticker labels taken out")
+            actions = actions.model_copy(update={"bubbles": [
+                bubble.model_copy(update={"text": without_labels(bubble.text, stickers)}) for bubble in actions.bubbles
+            ]})
         if required_reminder and not (ledger.reminder_created() or ledger.job_proposed()):
             turn_log.step("Reminder not set")
             log.info("chat %s: reminder not set", ctx.chat_id)
@@ -548,11 +578,14 @@ async def run_turn(
         nudge_withdrawn = repair_state.media_nudge_withdrawn and not media_requested
         if nudge_withdrawn:
             actions = actions.without_studio_media()
-        unkept = actions.unkept_media_promises(media_asked) if check_media_promises and not actions.no_response else set()
-        if unkept and (nudge_withdrawn or repair_state.put_back_used):
-            turn_log.step("media promise cut")
-            actions, unkept = actions.without_unkept_media_promises(media_asked), set()
-        if not unkept:
+        checked, unknown, labels = sticker_faults(actions)
+        unkept = checked.unkept_media_promises(media_asked) if check_media_promises and not actions.no_response else set()
+        if (unkept or labels) and (nudge_withdrawn or repair_state.put_back_used):
+            if unkept:
+                turn_log.step("media promise cut")
+                actions = checked.without_unkept_media_promises(media_asked)
+            unkept, labels = set(), []  # a label left goes out as its bare emoji (`succeed`)
+        if not unkept and not labels:
             actions = capped(actions)
             notes = style_faults(actions) if restyle and not failed_over else []
             if not notes:
@@ -561,9 +594,13 @@ async def run_turn(
         repair_state.put_back_used = True
         trace.append("media promise")
         turn_log.step("media promise")
-        log.info("media promised in chat %s without its field: %s", ctx.chat_id, ", ".join(sorted(unkept)))
+        log.info("media promised in chat %s without its field: %s%s", ctx.chat_id, ", ".join(sorted(unkept)),
+                 " (sticker labels shown)" if labels else "")
+        request = media_promise_request(
+            unkept, media_offered or frozenset(), unknown_sticker=unknown, labels=labels,
+        )
         nudge = [*turn_history, {"role": "assistant", "content": (reply or {}).get("content") or ""},
-                 {"role": "user", "content": media_promise_request(unkept, media_offered or frozenset())}]
+                 {"role": "user", "content": request}]
         try:
             fixed = _final(await complete(nudge, WithheldTools(schemas), on_fallback=on_fallback))
         except (ModelCallSkipped, ChatBudgetExhausted):
@@ -572,9 +609,10 @@ async def run_turn(
             log.warning("media promise nudge failed in chat %s (%s)", ctx.chat_id, type(exc).__name__)
             fixed = None
         result = capped(actions if fixed is None else fixed)
-        if result.unkept_media_promises(media_asked):  # one repair only: a promise still standing is cut out, never sent
+        checked = sticker_faults(result)[0]
+        if checked.unkept_media_promises(media_asked):  # one repair only: a promise still standing is cut out, never sent
             turn_log.step("media promise cut")
-            result = result.without_unkept_media_promises(media_asked)
+            result = checked.without_unkept_media_promises(media_asked)
         return await succeed(result)
 
     async def restyled(actions: Actions, reply: dict | None, notes: list[str]) -> Actions:

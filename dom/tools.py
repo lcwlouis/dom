@@ -362,7 +362,7 @@ def _day_not_named(ctx: TurnCtx, when: object) -> bool:
     """After a time on a day gone, a reminder set or moved to any day the owner didn't name is one Dom picked, whatever
     its wording."""
     return bool(ctx.past_days_refused) and not owner_named_day(
-        ctx.owner_texts or (), ctx.reminders.local_day(when), ctx.reminders.today(),
+        ctx.owner_texts or (), ctx.reminders.local_day(when), ctx.reminders.today(), tomorrow=ctx.reminders.tomorrow(),
     )
 
 
@@ -373,17 +373,18 @@ _QUOTED = re.compile(r'"[^"\n]*"|(?<!\w)\'[^\n]*?\'(?!\w)')
 _QUOTE_MARKS = str.maketrans({"“": '"', "”": '"', "„": '"', "‘": "'", "’": "'"})
 
 
-def owner_named_day(texts: Sequence[str], day: date | None, today: date) -> bool:
-    """Whether the owner's own words, outside anything he quotes, name `day`: as today or tomorrow, by its weekday within
-    the coming week (never "last friday"), or by its date. Only such a day stands once a reminder was refused for a day
-    that has gone."""
+def owner_named_day(texts: Sequence[str], day: date | None, today: date, *, tomorrow: date | None = None) -> bool:
+    """Whether the owner's own words, outside anything he quotes, name `day`: as today or tomorrow (`tomorrow`: the day
+    his "tomorrow" means now, `owner_time.tomorrow`; the next date when not given), by its weekday within the coming
+    week (never "last friday"), or by its date. Only such a day stands once a reminder was refused for a day that has
+    gone."""
     if day is None:
         return False
     names = [day.isoformat(), rf"{day.day}(?:st|nd|rd|th)?\s+(?:of\s+)?{_MONTHS[day.month - 1]}\w*",
              rf"{_MONTHS[day.month - 1]}\w*\s+{day.day}(?:st|nd|rd|th)?\b"]
     if day == today:
         names.append(r"today|tonight|this\s+(?:morning|afternoon|evening)")
-    elif day == today + timedelta(days=1):
+    if day == (tomorrow or today + timedelta(days=1)):
         names.append(r"tomorrow|tmrw?|tmr")
     if 0 < (day - today).days <= 7:
         names.append(rf"(?<!last\s){day:%A}|(?<!last\s){day:%a}\b")
