@@ -670,6 +670,49 @@ async def test_here_you_go_that_stands_after_the_put_back_is_never_sent(env):
     assert [bubble.text for bubble in actions.bubbles] == ["Can't send that right now."]
 
 
+STICKERS = {"🐶": ["dog-1", "dog-2"], "🐶1": ["dog-1"], "🐶2": ["dog-2"], "🎉": ["party"]}
+
+
+async def test_here_you_go_with_a_sticker_dom_does_not_have_is_put_back(env):
+    """Live R2-4, round 3: "ok just send any sticker you like" got "There you go" with "sticker": "🙃", an emoji Dom has
+    no sticker for. #388's check saw the field set and let it through; the sticker was then dropped at send. A pick
+    that isn't on offer carries nothing: Dom is asked to pick the closest one he has, or to say he has none."""
+    picked = json.dumps({"bubbles": [{"text": "this one"}], "sticker": "🎉"})
+    script = Script(reply(json.dumps({"bubbles": [{"text": "There you go"}], "sticker": "🙃"})), reply(picked))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "ok just send any sticker you like"}], [], ctx_for(env),
+        media_offered=frozenset({"sticker"}), media_asked=frozenset({"sticker"}), stickers=STICKERS,
+    )
+    assert actions.sticker == "🎉"
+    asked = script.requests[1]["messages"][-1]["content"]
+    assert '"🙃" is not one of your stickers' in asked and "closest" in asked and "none for that" in asked
+
+
+async def test_an_unknown_sticker_that_stands_after_the_put_back_is_never_handed_over(env):
+    bad = json.dumps({"bubbles": [{"text": "There you go"}], "sticker": "🙃"})
+    script = Script(reply(bad), reply(bad))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "send any sticker"}], [], ctx_for(env),
+        media_offered=frozenset({"sticker"}), media_asked=frozenset({"sticker"}), stickers=STICKERS,
+    )
+    assert [bubble.text for bubble in actions.bubbles] != ["There you go"]
+
+
+async def test_sticker_labels_never_reach_a_reply(env):
+    """Live R3-3: "dog stickers i got: 🐶9 or 🐶20, both happy dogs. pick one". The numbered labels are for the sticker
+    field only: the reply is put back once, and a label still standing is sent as its bare emoji."""
+    listed = json.dumps({"bubbles": [{"text": "dog stickers i got: 🐶1 or 🐶 2, both happy dogs. pick one"}]})
+    script = Script(reply(listed), reply(listed))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "another one, a dog sticker this time"}], [], ctx_for(env),
+        media_offered=frozenset({"sticker"}), media_asked=frozenset({"sticker"}), stickers=STICKERS,
+    )
+    asked = script.requests[1]["messages"][-1]["content"]
+    assert "labels" in asked and "🐶1" in asked
+    shown = " ".join(bubble.text for bubble in actions.bubbles)
+    assert "🐶1" not in shown and "🐶 2" not in shown and "🐶" in shown
+
+
 PROMISED = json.dumps({"bubbles": [{"text": "sending you a pic in a sec"}]})
 KEPT = json.dumps({"bubbles": [{"text": "here you go"}], "image": "a sunny park"})
 DROPPED = json.dumps({"bubbles": [{"text": "no pic right now sorry"}]})

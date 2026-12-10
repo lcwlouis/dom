@@ -946,6 +946,32 @@ def resolve_sticker(stickers: Mapping[str, Sequence[str]] | None, raw: str | Non
     return None
 
 
+def _label_pattern(stickers: Mapping[str, Sequence[str]]) -> re.Pattern[str] | None:
+    """The numbered picks on offer (📚2, also written "📚 2"), longest first so 📚12 is never read as 📚1."""
+    labels = sorted(
+        ((match["emoji"].strip(), key[len(match["emoji"]):]) for key in stickers if (match := _NUMBERED.match(key))),
+        key=lambda pair: -len(pair[0] + pair[1]),
+    )
+    if not labels:
+        return None
+    return re.compile("|".join(rf"{re.escape(emoji)}\s?{number}(?!\d)" for emoji, number in labels))
+
+
+def shown_labels(text: str, stickers: Mapping[str, Sequence[str]] | None) -> list[str]:
+    """The sticker labels (📚2) a bubble shows. They name a pick for the "sticker" field and mean nothing to the reader,
+    so a reply never shows them (R3-3)."""
+    pattern = _label_pattern(stickers or {})
+    return [match.group() for match in pattern.finditer(text)] if pattern else []
+
+
+def without_labels(text: str, stickers: Mapping[str, Sequence[str]] | None) -> str:
+    """`text` with every sticker label written as its bare emoji (📚2 -> 📚)."""
+    pattern = _label_pattern(stickers or {})
+    if pattern is None:
+        return text
+    return pattern.sub(lambda match: _NUMBERED.match(match.group().replace(" ", ""))["emoji"].strip(), text)
+
+
 def sticker_fallback(raw: str | None) -> str | None:
     """The text to send when a sticker could not be: the bare emoji, never a number or words."""
     key = (raw or "").strip()
