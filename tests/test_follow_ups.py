@@ -1673,3 +1673,11 @@ async def test_jev_reads_what_they_told_dom_in_their_dm_since(make_app):
     [(state, _)] = jev.calls
     assert "<since_in_their_dm_with_dom>" in state and "got the offer" in state
     assert items(app)[0]["state"] == "dropped"
+
+
+async def test_a_message_id_sent_as_a_string_is_still_noted(make_app):
+    app = make_app()
+    await setup(app)
+    await say(app, f"trying out for the team, {TRIP}", msg_id=5)
+    [item_id] = await notice(app, candidate("5"))
+    assert items(app)[0]["source_msg_id"] == 5

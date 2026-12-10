@@ -33,7 +33,7 @@ from datetime import date
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
-from dom.agent import unfence
+from dom.agent import model_id, unfence
 from dom.capabilities import NO_CAPABILITY_NOTES, states_own_capability
 from dom.interests import NOT_A_SEED
 from dom.memory import db, engine, recall
@@ -247,11 +247,12 @@ def _one(
             return "about what Dom can do, or a nag"
         if window.status is not None and any(fixed in text.casefold() for fixed in window.status):
             return "repeats the owner's status"
-    row, sender = window.messages.get(op.get("msg"), (None, None)) if isinstance(op.get("msg"), int) else (None, None)
+    msg = model_id(op.get("msg"))
+    row, sender = window.messages.get(msg, (None, None)) if msg is not None else (None, None)
     if op["op"] == "add":
         return _add(conn, unit, owner_id, scope, chat_id, op, text, row, sender, window, out)
-    fact_id = op.get("fact")
-    if not isinstance(fact_id, int) or fact_id not in window.shown:
+    fact_id = model_id(op.get("fact"))
+    if fact_id is None or fact_id not in window.shown:
         return "a fact this chat wasn't shown"
     fact = db.fact_row(conn, fact_id)
     if fact is None or fact["status"] not in ("current", "disputed"):
@@ -265,7 +266,7 @@ def _one(
         why = ("Someone said something different about a fact you confirmed" if op["op"] != "dispute"
                else "A message seems to contradict this")
         return _ask(conn, unit, fact, text, why, op["op"], row, chat_id, out)
-    if fact["valid_until"] and not (owners_word and _asks_about(window.owner_requests.get(op.get("msg")), fact["text"])):
+    if fact["valid_until"] and not (owners_word and _asks_about(window.owner_requests.get(msg), fact["text"])):
         return _ask(conn, unit, fact, text, "A message seems to change a dated plan", op["op"], row, chat_id, out)
     if op["op"] == "outdated":
         unit.retire(fact_id, reason="No longer true, from a chat")

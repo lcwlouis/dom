@@ -95,6 +95,18 @@ def unfence(text: str | None) -> str:
     return fenced.group(1) if fenced else text
 
 
+def model_id(value: object) -> int | None:
+    """An id the model quoted back (a message or fact number): models often send `"1616"` for `1616`, so a whole-number
+    string counts; anything else (a bool, a float, words) is no id."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().lstrip("-").isdigit():
+        return int(value.strip())
+    return None
+
+
 def _actions(data: object) -> Actions | None:
     if isinstance(data, dict) and data:  # at least one of no_response / react / bubbles
         try:

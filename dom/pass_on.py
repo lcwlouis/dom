@@ -30,7 +30,7 @@ from zoneinfo import ZoneInfo
 
 from dom import guard, turn_log
 from dom.active_context.words import sensitive_kind
-from dom.agent import unfence
+from dom.agent import model_id, unfence
 from dom.attention import filter_fact
 from dom.follow_ups import CARE, CONFIDENT, GIST_MAX, RULE, UNANSWERED, _LINK, _local, _pick
 from dom.jev import JevUnavailable
@@ -241,11 +241,11 @@ class PassOn:
         """Validate one candidate in code and note it. One that rests on no real message from a person here is dropped
         unlogged; one that does but may not be passed on is logged as not passed on, with why."""
         store = self.store
-        if not isinstance(candidate, dict) or type(candidate.get("msg")) is not int:
+        if not isinstance(candidate, dict) or (msg := model_id(candidate.get("msg"))) is None:
             return None
         if not await store.is_chat_approved(chat_id):
             return None
-        message = await store.get_message(chat_id, candidate["msg"])
+        message = await store.get_message(chat_id, msg)
         if (
             message is None or message.role != "user" or message.is_bot or message.sender_user_id is None
             or message.sender_user_id == self.app.bot_id
