@@ -582,6 +582,7 @@ async def _execute_core_owner_command(
     message: Message | None = None,
     document: tuple[str, bytes] | None = None,
     has_attachment: bool = False,
+    from_talk: bool = False,
 ) -> None:
     who = _person(msg.sender_name)
     if command == "/plugins":
@@ -597,7 +598,7 @@ async def _execute_core_owner_command(
         await owner.show_setup(app, msg.text.split()[1:])
         return
     if command == "/help":
-        await _send(app, msg.chat_id, await owner.help_text(app), literal=True)
+        await _send(app, msg.chat_id, await owner.help_text(app, talk=from_talk), literal=True)
         return
     if command == "/studio":
         from dom.studio.profile import status_text
@@ -771,6 +772,7 @@ async def handle_command(
         ) as scope:
             await _execute_core_owner_command(
                 app, msg, command, message=message, document=document, has_attachment=has_attachment,
+                from_talk=from_talk,
             )
         if not from_talk:
             for text, media, created_at in scope.pending:
