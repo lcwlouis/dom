@@ -146,13 +146,14 @@ def test_any_value_under_a_password_or_secret_name_in_json_is_masked_in_the_trac
         "name": "http_request",
         "arguments": json.dumps({"password": "hunter" + "2", "passphrase": "Kp9x2Lm7" + "Qz4vR8nB",
                                  "db_password": "$uper" + "S3cret2024!", "secret": {"value": nested},
-                                 "remember": True, "user": "fran"}),
+                                 "PASS": "tiger" + "7", "remember": True, "user": "fran",
+                                 "dataKey": "user_profile_settings_v2"}),
     })
     body = tracer.encode(trace, [])
     text = json.dumps(body)
-    for leaked in ("hunter" + "2", "Kp9x2Lm7", "S3cret2024", nested):
+    for leaked in ("hunter" + "2", "Kp9x2Lm7", "S3cret2024", nested, "tiger" + "7"):
         assert leaked not in text
-    assert "fran" in text and "true" in text and body["redactions"] == 4
+    assert "fran" in text and "true" in text and "user_profile_settings_v2" in text and body["redactions"] == 5
 
 
 def test_a_cut_string_never_leaves_half_a_secret():

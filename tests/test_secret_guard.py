@@ -114,6 +114,22 @@ CREDENTIAL_LINES = [
     ("API_TOKEN=team_alpha_" + "token_2024_12", "token_2024_12", "API_TOKEN="),
     ("API_KEY=live_8273" + "6482" + "7364" + "8273", "6482", "API_KEY="),
     ("secret: 2024-12-10" + "T10:00:00Z", "T10:00:00Z", "secret: "),
+    # A dotted or called value is code only when no run in it looks like a credential.
+    ("VAULT_TOKEN=hvs.CAESIJlU8dGx2b2" + "xwZ3R3d3h5ejEyMzQ1", "CAESIJlU8dGx2b2", "VAULT_TOKEN="),
+    ("VAULT_TOKEN: s.Kx8Hd92kLm3Q" + "p7Zr1Ws5Yt0b", "Kx8Hd92kLm3Q", "VAULT_TOKEN: "),
+    ("DOPPLER_TOKEN=dp.st.prd.Xk82kdj3" + "K2kd9Lq01abcd", "Xk82kdj3", "DOPPLER_TOKEN="),
+    ("TFE_TOKEN=abcdef1234" + "5678.atlasv1.Xk82kdj3K2kd9Lq01", "atlasv1", "TFE_TOKEN="),
+    ("MAPBOX_SECRET_TOKEN=sk.eyJ1IjoiYWJj" + "In0.Xk82kdj3K2kd9Lq01", "Xk82kdj3", "MAPBOX_SECRET_TOKEN="),
+    ("SESSION_SECRET=a1b2c3d4e5f6" + ".g7h8", "a1b2c3d4e5f6", "SESSION_SECRET="),
+    ("client_secret: abc123def456" + "ghi789.jkl", "ghi789", "client_secret: "),
+    ("token=fn(abc123456" + "789xyz)", "789xyz", "token="),
+    ("API_KEY=Foo(Xk82kdj3" + "K2kd9Lq01)", "K2kd9Lq01", "API_KEY="),
+    # A primary key or a storage account's key is a credential; a sync token inside a longer name is not exempt.
+    ("AZURE_STORAGE_KEY=Xk82kdj3K2kd9" + "Lq01abcdEFGH==", "Lq01abcd", "AZURE_STORAGE_KEY="),
+    ("COSMOS_PRIMARY_KEY=Xk82kdj3K2kd9" + "Lq01abcdEFGH==", "Lq01abcd", "COSMOS_PRIMARY_KEY="),
+    ('"primaryKey": "Xk82kdj3K2kd9' + 'Lq01abcdEFGH="', "Lq01abcd", '"primaryKey": "'),
+    ("MY_SYNC_TOKEN_SECRET=Xk82kdj3" + "K2kd9Lq01abcd", "K2kd9Lq01", "MY_SYNC_TOKEN_SECRET="),
+    ("async_token=Xk82kdj3" + "K2kd9Lq01abcd", "K2kd9Lq01", "async_token="),
 ]
 # Ordinary text that a loose key shape or name would take for a credential (BS2): left untouched.
 NOT_CREDENTIALS = [
@@ -163,6 +179,17 @@ NOT_CREDENTIALS = [
     # A snake_case name under a key name.
     "user_id_key=user_id_12345678",
     "cursor_key=created_at_2024_12_10",
+    # A camelCase name ending in Key is a credential's only after a credential's word.
+    "dataKey: user_profile_settings_v2",
+    'i18nKey="menu.items.settings_v2_beta"',
+    'rowKey="order-2024-12-10-000123"',
+    "tokenizerKey=bert-base-uncased-v2",
+    'hotKey: "ctrl+shift+k2024"',
+    "cacheKey = `user:${id}:profile1234567890`",
+    "sessionStorageKey=dom_theme_v2_2024ab",
+    # The code's own closing brackets and punctuation after it.
+    "key = hashlib.sha256(data_v2).hexdigest(),",
+    "connect(token=get_token_v2()),",
 ]
 
 

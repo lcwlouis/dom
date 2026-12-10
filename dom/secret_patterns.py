@@ -35,14 +35,18 @@ PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z
 # A value under a name that says it is a credential, quoted or not: `OPENAI_API_KEY=…`, `PASSWORD=…`, `DB_PASS=…`,
 # `api_key=…` in a query string (to its `&` or `#`, only there: elsewhere they can be part of a password),
 # `api_token: …` in YAML, `"refreshToken": "…"` or `{'api_key': '…'}` in code, an `X-Api-Key: …` header. The name is
-# key, token, secret, password, passwd or passphrase: alone, after a prefix ending in `_` or `-`, after an upper-case
-# prefix (`APIKEY`) or as the end of a camelCase name (`clientSecret`), so `monkey=…` is not one. The short `pass`
-# counts only after `_` or `-` (`DB_PASS`) or as `PASS=` itself, so a boarding pass or `BYPASS:` is not one. A bare
-# `key:` is left: "the key: …" is ordinary talk. Every part is a single character class, so matching stays linear.
+# key, token, secret, password, passwd or passphrase: alone, after a prefix ending in `_` or `-`, or after an
+# upper-case prefix (`APIKEY`), so `monkey=…` is not one. A camelCase name ends in Token, Secret, Password or
+# Passphrase (`clientSecret`), or in Key after a credential's word (`apiKey`, `secretAccessKey`, Azure's `primaryKey`): a `dataKey`,
+# `rowKey` or `cacheKey` in code is not one. The short `pass` counts only after `_` or `-` (`DB_PASS`) or as `PASS`
+# itself before `=` (or as a whole JSON name), so a boarding pass or `BYPASS:` is not one. A bare `key:` is left: "the
+# key: …" is ordinary talk. Every part is a single character class, so matching stays linear.
 _KEY_NAME = (
     r"(?:(?:[a-z0-9_-]*[_-]|(?-i:[A-Z0-9]+))?(?:key|token|secret|passw(?:or)?d|passphrase)"
-    r"|[a-z0-9_-]*[_-]pass|(?-i:PASS)(?=[ \t]*=)"
-    r"|(?-i:[a-z][a-zA-Z0-9]*(?:Key|Token|Secret|Passw(?:or)?d|Passphrase)))"
+    r"|[a-z0-9_-]*[_-]pass|(?-i:PASS)(?=[ \t]*=|\Z)"
+    r"|(?-i:(?:api|secret|private|access|client|signing|encryption|master|account|auth|primary|secondary)Key"
+    r"|[a-z][a-zA-Z0-9]*(?:Token|Secret|Passw(?:or)?d|Passphrase"
+    r"|(?:Api|Secret|Private|Access|Client|Signing|Encryption|Master|Account|Auth|Primary|Secondary)Key)))"
 )
 KEY_NAME = re.compile(_KEY_NAME, re.ASCII | re.IGNORECASE)
 ENV_ASSIGNMENT = re.compile(
@@ -50,21 +54,25 @@ ENV_ASSIGNMENT = re.compile(
     r"(?P<head>" + _KEY_NAME + r"[\"']?[ \t]*[=:][ \t]*)"
     r"(?P<value>\"[^\"\r\n]+\"|'[^'\r\n]+'|(?(query)[^\s\"'&#]+|[^\s\"']+))", re.ASCII | re.IGNORECASE,
 )
-# Names that hold no secret, however they end: a public, database, sort or idempotency key, a key into storage, a
-# page of results or a sync position, a reference to a secret kept elsewhere (Helm's `existingSecret`).
+# Names that hold no secret: a public, database, sort or idempotency key, a key into the browser's storage, a page of
+# results or a sync position, a reference to a secret kept elsewhere (Helm's `existingSecret`). Only as the whole name
+# or its last words (after `_`, `-` or a camelCase hump), so `MY_SYNC_TOKEN_SECRET` and `async_token` are not exempt.
 _NOT_SECRET_NAME = re.compile(
-    r"(?:public|foreign|primary|sort|partition|idempotency|storage)[_-]?key"
-    r"|(?:page|sync|next|continuation|resume)[_-]?token|existing[_-]?secret",
+    r"(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"
+    r"(?:(?:public|foreign|sort|partition|idempotency|(?:local|session)[_-]?storage)[_-]?key"
+    r"|(?:page|sync|next|continuation|resume)[_-]?token|existing[_-]?secret)(?![A-Za-z0-9_-])",
     re.ASCII | re.IGNORECASE,
 )
 _SNAKE = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+", re.ASCII)
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9:.]+(?:Z|[+-][0-9:]+)?)?", re.ASCII)
 # Code, not a value, as a whole: a call or an index on a name (`hashlib.sha256(data).hexdigest()`, `get_key()`,
-# `tokens[0]`), or a lower-case-led dotted path (`process.env.OPENAI_API_KEY`; a token such as Discord's or
-# SendGrid's starts upper case). Each step starts with a character the one before cannot take, so it stays linear.
+# `tokens[0]`), or a lower-case-led dotted path of names (`process.env.OPENAI_API_KEY`; a token such as Discord's or
+# SendGrid's starts upper case), with the closing brackets of the code around it (`get_key()),`). Only when no run of
+# letters and digits in it looks like a credential (_code): `hvs.CAESIJlU8dGx…` or `fn(abc123456789xyz)` is a value.
+# Each step starts with a character the one before cannot take, so it stays linear.
 _CODE = re.compile(
-    r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:\([^()\s]*\)|\[[^\[\]\s]*\])(?:\.[A-Za-z_]\w*|\([^()\s]*\)|\[[^\[\]\s]*\])*"
-    r"|[a-z_]\w*(?:\.\w+)+",
+    r"(?:[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:\([^()\s]*\)|\[[^\[\]\s]*\])(?:\.[A-Za-z_]\w*|\([^()\s]*\)|\[[^\[\]\s]*\])*"
+    r"|[a-z_]\w*(?:\.[A-Za-z_]\w*)+)[)\]}]*",
     re.ASCII,
 )
 # A call or an index cut short by a quote, the value ending where its string argument starts: `os.environ["`,
@@ -77,11 +85,21 @@ _CLOSERS = ")]},;."
 # The password in a URL's user part: `postgres://user:…@host`, up to the last `@` before the host. Always a credential.
 URL_PASSWORD = re.compile(r"(?<=://)([^\s:/?#@]*:)([^\s/?#]+)(?=@[^\s@/?#]+)", re.ASCII)
 _WORDS = re.compile(r"[^\s;,\"']+")
+_RUNS = re.compile(r"[A-Za-z0-9]+")
 
 
 def credential_like(value: str) -> bool:
     """Whether `value` holds a word that could be a credential: 12 or more characters with a digit in them."""
     return any(len(word) >= 12 and any(char.isdigit() for char in word) for word in _WORDS.findall(value))
+
+
+def _code(value: str, *, cut: bool) -> bool:
+    """Whether an unquoted value is code (_CODE; _CODE_CUT when a quote ended it) with no run of letters and digits
+    that could be a credential in it. Trailing `,`, `;` or `.` is punctuation after it."""
+    trimmed = value.rstrip(",;.")
+    return bool(_CODE.fullmatch(trimmed) or (cut and _CODE_CUT.fullmatch(value))) and not any(
+        credential_like(run) for run in _RUNS.findall(value)
+    )
 
 
 def _plain_name(value: str) -> bool:
@@ -118,9 +136,7 @@ def secret_value(name: str, value: str, *, quoted: bool, cut: bool = False) -> b
     stripped = value.rstrip(_CLOSERS)
     if _VARIABLE.fullmatch(value) or _VARIABLE.fullmatch(stripped) or (quoted and _TEMPLATE.fullmatch(value.strip())):
         return False
-    if not quoted and not password and (
-        _CODE.fullmatch(value) or _CODE.fullmatch(stripped) or (cut and _CODE_CUT.fullmatch(value))
-    ):
+    if not quoted and not password and _code(value, cut=cut):
         return False
     if not password and "secret" not in lowered and (
         _DATE.fullmatch(core) or ("token" not in lowered and _plain_name(core))
