@@ -21,6 +21,9 @@ from dom.plugins import uploads
 log = logging.getLogger(__name__)
 
 ARCHIVE_NAME = re.compile(r"dom-[0-9]{8}-[0-9]{6}\.tar\.gz")
+# At the top of the home only. The database goes in as the consistent snapshot `backup` takes, never as the files
+# SQLite is writing or the pre-migration snapshots `store.migrate_database` keeps beside it (state.db.vNN.bak).
+DATABASE_FILES = re.compile(r"state\.db(?:-wal|-shm|-journal)?|state\.db\.v[0-9]+\.bak(?:\.[0-9a-f]+\.tmp)?")
 
 
 UNREADABLE = "links, pipes and files with several names"
@@ -172,7 +175,7 @@ def _archive_file(
 def _home_files(tar: tarfile.TarFile, home: Path, folder: Path, destination: Path, work: Path) -> None:
     for path in sorted(folder.iterdir()):
         name = path.name
-        if name.startswith("state.db") or name == ".claim" or ".bak" in name or path == work:
+        if path == work or folder == home and (DATABASE_FILES.fullmatch(name) or name == ".claim"):
             continue
         if folder == destination and ARCHIVE_NAME.fullmatch(name):
             continue

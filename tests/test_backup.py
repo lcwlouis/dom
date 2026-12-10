@@ -10,7 +10,7 @@ from contextlib import closing
 
 import pytest
 
-from dom.backup import backup
+from dom.backup import DATABASE_FILES, backup
 from dom.cli import main
 
 
@@ -31,9 +31,9 @@ def create_fixture_files(home):
         "SOUL.md": "A synthetic soul",
         "memory/MEMORY.md": "A synthetic note",
         ".env": "# Synthetic fixture with no secrets",
-        "state.db-stale": "excluded",
+        "state.db.v41.bak": "excluded",
+        "state.db.v41.bak.0123abcd.tmp": "excluded",
         ".claim": "excluded",
-        "memory/MEMORY.md.bak-old": "excluded",
         "traces.db": "excluded",
         "traces.db-wal": "excluded",
     }.items():
@@ -192,3 +192,16 @@ def test_backup_never_follows_a_media_link_out_of_the_home(source, tmp_path):
     for archive in (tmp_path / "backups").glob("*.tar.gz"):
         with tarfile.open(archive) as tar:
             assert "media/places/secret.jpg" not in tar.getnames()
+
+
+def test_only_doms_own_database_files_at_the_top_of_the_home_are_left_out(source):
+    (source / "skills").mkdir()
+    kept = {
+        "skills/keep.md", "skills/notes.bak.md", "skills/state.db-notes.md", "skills/state.db",
+        "memory.bak", "state.db-notes.md", "config.toml.bak",
+    }
+    for name in [*kept, "state.db.v7.bak", "state.db.v7.bak.0123abcd.tmp"]:
+        (source / name).write_text("x")
+    with tarfile.open(backup(source)) as tar:
+        assert {member.name for member in tar if member.isfile()} == {"state.db", *kept}
+    assert all(DATABASE_FILES.fullmatch(name) for name in ("state.db-wal", "state.db-shm", "state.db-journal"))
