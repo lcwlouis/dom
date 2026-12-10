@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+from datetime import timedelta
 import re
 from types import SimpleNamespace
 
@@ -681,6 +682,38 @@ async def test_the_cooldown_never_takes_the_sticker_a_reply_hands_over(make_app)
     app.dispatch._last_sticker[GROUP] = app.dispatch.now()
     await deliver(app, tg(GROUP, FRIEND, "send another sticker"))
     assert [call[0] for call in app.bot.calls if call[0] != "action"] == ["send", "sticker"]
+
+
+async def sticker_only_turn(make_app, text, *, sender=FRIEND, ago=60, media=None):
+    """A reply that is only a sticker, a sticker having gone out `ago` seconds before: what the owner sees."""
+    app = make_app(contents=('{"bubbles":[],"sticker":"📚"}',))
+    sticker_bot(app, {SET: [("📚", "file-a")]})
+    put(app.home, "stickers.toml", f"sets = [{json.dumps(SET)}]")
+    await app.stickers.refresh()
+    app.config = app.config.model_copy(update={"dispatch": app.config.dispatch.model_copy(update={"sticker_cooldown_seconds": 180})})
+    if media is not None:
+        async def directive(chat_id, kind):
+            return media if kind == "media" else None
+        app.active_context.directive = directive
+    await online(app)
+    app.dispatch._last_sticker[GROUP] = app.dispatch.now() - timedelta(seconds=ago)
+    await deliver(app, tg(GROUP, sender, text))
+    return [call[0] for call in app.bot.calls if call[0] != "action"]
+
+
+@pytest.mark.parametrize(("text", "sender", "sent"), [
+    ("haha nice", FRIEND, False),  # a repeat nobody asked for waits out the cooldown, a sticker-only reply too
+    ("haha nice", OWNER, False),
+    ("a fish sticker this time", OWNER, True),  # the owner's own ask goes out
+])
+async def test_a_reply_that_is_only_a_sticker_keeps_the_cooldown(make_app, text, sender, sent):
+    assert ("sticker" in await sticker_only_turn(make_app, text, sender=sender)) == sent
+
+
+@pytest.mark.parametrize(("media", "sent"), [(None, True), ("less", False)])
+async def test_a_sticker_only_reply_keeps_the_chats_media_setting(make_app, media, sent):
+    """Five minutes after a sticker the cooldown (3 min) has passed, but "less" stickers here stretches it to 30 min."""
+    assert ("sticker" in await sticker_only_turn(make_app, "haha nice", ago=300, media=media)) == sent
 
 
 async def test_the_turn_note_spells_out_a_few_stickers_of_a_big_collection(make_app):

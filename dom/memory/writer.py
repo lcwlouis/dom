@@ -374,7 +374,7 @@ async def confirmed_reasons(app: Any, chat_id: int, ops: list[Any], window: Wind
                             messages: list[StoredMessage]) -> frozenset[tuple[str, str]]:
     """(fact, reason) for each reason in `ops`' said facts that words alone can't back and Jev says a person in the
     window stated or clearly implied for that fact (`said_only`). One call for the batch; with no answer, none."""
-    from dom.jev import JevUnavailable, probability
+    from dom.jev import JevUnavailable, confident
 
     jev = getattr(app.dispatch, "jev", None)
     if jev is None or window.said is None:
@@ -421,7 +421,7 @@ async def confirmed_reasons(app: Any, chat_id: int, ops: list[Any], window: Wind
     found = set()
     for key, pair in asked.items():
         answer = answers.get(key) if isinstance(answers, dict) else None
-        if (probability(answer, "yes") or 0.0) >= REASON_CONFIDENT:
+        if confident(answer, "yes", REASON_CONFIDENT):
             found.add(pair)
     return frozenset(found)
 

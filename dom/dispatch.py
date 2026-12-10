@@ -2391,9 +2391,10 @@ class Dispatcher:
                     actions = actions.model_copy(update={"sticker": None, "gif": None})
                 elif media == "less":
                     sticker_cooldown = max(sticker_cooldown * 4, 30 * 60)
-            # The cooldown keeps Dom from sending stickers on his own too often; one the owner asks for goes out.
+            # The cooldown keeps Dom from sending stickers on his own too often, a reply that is only a sticker too; one
+            # the owner asks for goes out.
             sticker_asked = newest is not None and newest.sender_user_id == app.owner_id and asks_for_sticker(newest.text or "")
-            if actions.sticker and actions.bubbles and sticker_cooldown > 0 and not sticker_asked:
+            if actions.sticker and sticker_cooldown > 0 and not sticker_asked:
                 last_sticker = self._last_sticker.get(chat_id)
                 if last_sticker is not None and (self.now() - last_sticker).total_seconds() < sticker_cooldown:
                     without = actions.model_copy(update={"sticker": None})  # Actions is a pydantic model

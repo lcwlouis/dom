@@ -513,11 +513,12 @@ async def test_a_change_waiting_as_a_memory_edit_gets_no_second_card(make_app):
     assert inbox(app) == []
 
 
-async def test_an_owner_correction_over_doms_own_card_is_applied_and_closes_the_card(make_app):
-    """R4-1, live: "correction: the charity walk is Sun 31 Jan, not Sat 30 Jan". Dom filed an edit card in the turn; Jev
-    said "own" at probability 0.84 (confidence 0.76), the pass read that as unsure and skipped the fact as already
-    asked, so the walk kept the old day and waited, while "I meant…" (Jev at 1.0) was applied. Jev's probability is the
-    bar (as `jev.probability` reads it everywhere else): the change is applied and Dom's card closes with it."""
+@pytest.mark.parametrize(("confidence", "applied"), [(0.95, True), (0.76, False)])
+async def test_an_owner_correction_over_doms_own_card(make_app, confidence, applied):
+    """R4-1, live: "correction: the charity walk is Sun 31 Jan, not Sat 30 Jan" after Dom filed an edit card in the
+    turn. Jev chose "own" at probability 0.84, confidence 0.76. An automatic change needs Jev's confidence, as every
+    such gate does: a sure "own" applies the change and Dom's card closes with it; the live unsure one leaves Dom's one
+    card waiting, and the fact as it was. Dom's own replies are marked as his for Jev, another bot's as someone else's."""
     from dom.memory_edit import PROPOSE_MEMORY_EDIT_TOOL
     from dom.tools import TurnCtx
 
@@ -527,16 +528,17 @@ async def test_an_owner_correction_over_doms_own_card_is_applied_and_closes_the_
 
         async def decide(self, state, questions):
             self.states.append(state)
-            return {key: {"type": "choice", "choice": "own", "confidence": 0.76,
+            return {key: {"type": "choice", "choice": "own", "confidence": confidence,
                           "probabilities": {"own": 0.84, "reported": 0.06, "other": 0.1}} for key in questions}
 
     app = await layered(make_app)
     app.config = app.config.model_copy(update={"memory_self_edit": True})
     app.dispatch.jev = jev = LiveJev()
+    old, new = "Bib 512 in the Bukit Timah charity walk on Sat 30 Jan 2027.", "Bib 512 in the Bukit Timah charity walk on Sun 31 Jan 2027."
     with app.store._tx() as conn:
         unit = engine.open_unit(conn, "owner", "seed")
-        walk = unit.add(db.owner_entity(conn, OWNER), "Bib 512 in the Bukit Timah charity walk on Sat 30 Jan 2027.",
-                        voice="said", source_kind="owner", kind="event", valid_until="2027-01-30")
+        walk = unit.add(db.owner_entity(conn, OWNER), old, voice="said", source_kind="owner", kind="event",
+                        valid_until="2027-01-30")
     said = "correction: the charity walk is Sun 31 Jan, not Sat 30 Jan"
     ctx = TurnCtx(scope="owner_dm", chat_id=OWNER, sender_id=OWNER, home=app.home.scoped(allow_private=True),
                   store=app.store, owner_id=app.owner_id, app=app, owner_texts=(said,), owner_texts_unread=True)
@@ -546,14 +548,21 @@ async def test_an_owner_correction_over_doms_own_card_is_applied_and_closes_the_
     assert "waiting for the owner" in card
     await put(app, OWNER, 1, "and the vinyl swap?", sender=OWNER, name="Lou")
     await put(app, OWNER, 2, "the charity walk sat 30 jan is a genuine saturday, so that one's untouched", role="assistant")
-    await put(app, OWNER, 3, said, sender=OWNER, name="Lou")
-    app.script.contents.append(ops({"op": "update", "fact": walk, "msg": 3,
-                                    "text": "Bib 512 in the Bukit Timah charity walk on Sun 31 Jan 2027."}))
+    await put(app, OWNER, 3, "walk reminder bot: Sat 30 Jan, 7am", sender=4242, name="Walk Bot", authored=False)
+    with app.store._tx() as conn:
+        conn.execute("UPDATE messages SET is_bot = 1 WHERE chat_id = ? AND msg_id = 3", (str(OWNER),))
+    await put(app, OWNER, 4, said, sender=OWNER, name="Lou")
+    app.script.contents.append(ops({"op": "update", "fact": walk, "msg": 4, "text": new}))
     assert await MemoryPass(app).run(OWNER)
-    assert facts(app)["Bib 512 in the Bukit Timah charity walk on Sun 31 Jan 2027."]["status"] == "current"
-    assert await app.proposals.pending() == []
+    current = {text for text, fact in facts(app).items() if fact["status"] == "current"}
+    pending = await app.proposals.pending()
+    if applied:
+        assert new in current and old not in current and pending == []
+    else:
+        assert old in current and new not in current and len(pending) == 1
     assert inbox(app) == []
     assert "<msg from=dom>the charity walk sat 30 jan" in jev.states[0]
+    assert "<msg from=other>walk reminder bot" in jev.states[0]
 
 
 @pytest.mark.parametrize("tool_first", [True, False])
@@ -623,6 +632,20 @@ async def test_a_plan_whose_day_moves_ends_on_its_new_day(make_app, until, kept_
     await put(app, OWNER, 1, "oh wait, I meant Sun 24 Jan for the vinyl swap, not Sat 23 Jan", sender=OWNER, name="Lou")
     assert await MemoryPass(app).run(OWNER)
     assert facts(app)[VINYL_MOVED]["valid_until"] == kept_until
+
+
+@pytest.mark.parametrize(("old", "new", "until"), [
+    ("Show on Sat 23 Jan 2027", "Show on Sun 24 Jan 2027", "2027-01-24"),
+    ("Class on Sat 23 Jan 2027 at 7pm", "Class on Sun 24 Jan 2027 at 7pm (moved from Sat 23 Jan)", "2027-01-24"),
+    ("Show on 23 Jan 2027", "Show on 24 Jan 2028", "2028-01-24"),  # a year it names is kept
+    # not one sure pair: the end stays as it was filed
+    ("Show on 23 Jan 2027", "Show on 24 Jan 2027 or 25 Jan 2027", "2027-01-23"),
+    ("Trip 22 Jan 2027 to 23 Jan 2027", "Trip 24 Jan 2027 to 25 Jan 2027", "2027-01-23"),
+    ("Show on 23 Jan 2027", "Show on Sun 24 Jan", "2027-01-23"),  # no year: none is guessed
+    ("Show on Sat 23 Jan", "Show on Sun 24 Jan", "2027-01-23"),
+])
+def test_an_end_moves_only_with_one_sure_move_of_a_full_date(old, new, until):
+    assert engine.moved_day("2027-01-23", old, new) == until
 
 
 async def test_an_approved_rewording_or_disputed_change_moves_the_end_with_the_day(make_app):

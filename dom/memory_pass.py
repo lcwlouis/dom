@@ -394,9 +394,9 @@ _CORRECTION_QUESTION = {
 
 async def owners_corrections(app: Any, chat_id: int, messages: list[StoredMessage], owner_id: int) -> frozenset[int]:
     """The msg ids of the owner's own messages in the batch that correct his own earlier statement or plan (R2-1). The
-    words only nominate a message (`turn_ledger.correction`); Jev says whose correction it is, and only a likely "his
-    own" counts (its probability, as `jev.probability` reads it, at CORRECTION_CONFIDENT or over). With no answer nothing counts, so a plan it touches still waits for him as a Disputed card."""
-    from dom.jev import JevUnavailable, probability
+    words only nominate a message (`turn_ledger.correction`); Jev says whose correction it is, and only a confident
+    "his own" (its chosen answer at CORRECTION_CONFIDENT or over) counts. With no answer nothing counts, so a plan it touches still waits for him as a Disputed card."""
+    from dom.jev import JevUnavailable, confident
     from dom.turn_ledger import correction
 
     jev = getattr(app.dispatch, "jev", None)
@@ -435,16 +435,16 @@ async def owners_corrections(app: Any, chat_id: int, messages: list[StoredMessag
     found = set()
     for key, msg_id in asked.items():
         answer = answers.get(key) if isinstance(answers, dict) else None
-        if (probability(answer, "own") or 0.0) >= CORRECTION_CONFIDENT:
+        if confident(answer, "own", CORRECTION_CONFIDENT):
             found.add(msg_id)
     return frozenset(found)
 
 
 def _whose(message: StoredMessage, owner_id: int) -> str:
-    """Who wrote a message, for Jev: the owner, Dom himself, or someone else."""
+    """Who wrote a message, for Jev: the owner, Dom himself (his own replies), or someone else, other bots included."""
     if message.role == "user" and message.sender_user_id == owner_id and message.authored:
         return "owner"
-    return "dom" if message.role == "assistant" or message.is_bot else "other"
+    return "dom" if message.role == "assistant" else "other"
 
 
 # Dates and times, and the words of asking, say nothing about which plan a request means.

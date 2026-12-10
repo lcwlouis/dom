@@ -882,37 +882,27 @@ _ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 def moved_day(day: str | None, old: str, new: str) -> str | None:
     """A dated fact's `valid_until` (or `event_date`) once its wording goes from `old` to `new` (R4-2: the vinyl swap
-    moved to Sun 24 Jan and still ran "until 2027-01-23"): moved as far as the fact's one date moved ("Sat 23 Jan" to
-    "Sun 24 Jan", or "on Thu 14 Jan (moved from Wed 13 Jan)"). As it was when the old wording names more than one date,
-    or the new one adds more than one."""
+    moved to Sun 24 Jan 2027 and still ran "until 2027-01-23"): moved as far as the fact's date moved, from one full
+    date to another ("Sat 23 Jan 2027" to "Sun 24 Jan 2027", "23 Jan 2027" to "24 Jan 2028"; the old day named again
+    without its year, "moved from Wed 13 Jan", is not a new one).
+
+    It fails safe by staying as it was, the end the fact was filed with, whenever the move is not one sure pair: the old
+    wording names more than one date, the new one more than one other, or either date has no year (a year can't be
+    worked out the way the memory pass worked it out on filing, from the message dates, so none is guessed)."""
     if not day or not _ISO_DAY.fullmatch(day):
         return day
-    before, after = _days(old), _days(new)
-    came = after - before
-    if len(before) != 1 or len(came) != 1:
+    before = set(fact_match.named_dates(old))
+    if len(before) != 1:
+        return day
+    was = next(iter(before))
+    came = {named for named in fact_match.named_dates(new)
+            if not (named[:2] == was[:2] and named[2] in (None, was[2]))}
+    if len(came) != 1:
+        return day
+    now = next(iter(came))
+    if was[2] is None or now[2] is None:
         return day
     try:
-        anchor = date.fromisoformat(day)
-        was = _nearest(*next(iter(before)), anchor)
-        now = _nearest(*next(iter(came)), was)
-    except ValueError:
+        return (date.fromisoformat(day) + (date(now[2], now[0], now[1]) - date(was[2], was[0], was[1]))).isoformat()
+    except (ValueError, OverflowError):
         return day
-    return (anchor + (now - was)).isoformat()
-
-
-def _days(text: str) -> set[tuple[int, int]]:
-    """The calendar days a text names, as (month, day)."""
-    return {(int(token[2:4]), int(token[5:7])) for token, _ in fact_match.tokens(text).fixed if token.startswith("@d")}
-
-
-def _nearest(month: int, day: int, around: date) -> date:
-    """The (month, day) in the year that puts it nearest `around`."""
-    options = []
-    for year in (around.year - 1, around.year, around.year + 1):
-        try:
-            options.append(date(year, month, day))
-        except ValueError:
-            pass
-    if not options:
-        raise ValueError("no such day")
-    return min(options, key=lambda option: abs((option - around).days))
