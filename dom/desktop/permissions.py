@@ -290,6 +290,10 @@ class DesktopPermissions:
         # Google requests whose change emails guests: request id -> their addresses, for "Always allow invites".
         self._invitees: dict[int, tuple[str, ...]] = {}
         self._invites_chosen: set[int] = set()  # of those, the ones the owner answered with it
+        # Requests asked whatever the kind's policy (`run_governed(always_ask=True)`: guests, outside content, a booking
+        # invite). Setting the kind to Allow would not stop the next one asking, so their cards offer no Allow always:
+        # a guest card's "Always allow invites" is what stops it.
+        self._always_ask: set[int] = set()
 
     def _now(self) -> str:
         return self.app.dispatch.now().astimezone(timezone.utc).isoformat()
@@ -615,6 +619,7 @@ class DesktopPermissions:
             self._dashboard_only.discard(request_id)
             self._no_session.discard(request_id)
             self._allowances.pop(request_id, None)
+            self._always_ask.discard(request_id)
 
     async def _expire_or_committed(self, request_id: int) -> str:
         """The wait ran out: expire the request, unless a decision committed first, which then stands and runs."""
@@ -662,7 +667,7 @@ class DesktopPermissions:
             elif action in ALLOWANCE_ACTIONS:
                 if request_id in self._allowances:
                     buttons.append(InlineKeyboardButton(text="Allow always", callback_data=f"dperm:always:{request_id}:{token}"))
-            elif action not in NO_ALLOW_ALWAYS and (action in GLOBAL_ACTIONS or normalize_site(site) is not None):
+            elif self._offers_always(request_id, action, site):
                 buttons.append(InlineKeyboardButton(text="Allow always", callback_data=f"dperm:always:{request_id}:{token}"))
         buttons.append(InlineKeyboardButton(text="Reject", callback_data=f"dperm:reject:{request_id}:{token}"))
         rows = []
@@ -726,7 +731,9 @@ class DesktopPermissions:
         waiter = self._waiters.get(request_id)
         # Allowing a chat's own request gives it a day pass; read now, before the waiter that clears this runs.
         day_pass = waiter is not None and not waiter[1].done() and self.offers_session(request_id, action)
-        if decision == "always" and (action in ASK_EVERY_TIME or action in NO_ALLOW_ALWAYS):
+        if decision == "always" and (
+            action in ASK_EVERY_TIME or action in NO_ALLOW_ALWAYS or request_id in self._always_ask
+        ):
             return False, "this one is always asked"
         if decision == "invites" and not self._invitees.get(request_id):
             return False, "this one has no guests to allow"
@@ -832,6 +839,8 @@ class DesktopPermissions:
             return f"error: {exc}"
         if tag:
             self._tags[request.id] = tag
+        if always_ask:
+            self._always_ask.add(request.id)
         self.app.dispatch._spawn(self._ask_then_perform(request, action, detail, lines, perform, guard, dashboard_only, declined))
         return (
             f"Asked the owner to approve: {label.lower()}. Nothing has happened yet. "
@@ -936,8 +945,7 @@ class DesktopPermissions:
                 "site": row["site"],
                 "detail": row["detail"],
                 "created_at": row["created_at"],
-                "can_allow_always": row["action"] not in NO_ALLOW_ALWAYS | ASK_EVERY_TIME
-                and (row["action"] in GLOBAL_ACTIONS or normalize_site(row["site"]) is not None),
+                "can_allow_always": self._offers_always(row["id"], row["action"], row["site"]),
                 "dashboard_only": row["id"] in self._dashboard_only,
                 "invitees": list(self._invitees.get(row["id"], ())),
                 "can_allow_session": self.offers_session(row["id"], row["action"]),
@@ -945,6 +953,13 @@ class DesktopPermissions:
             }
             for row in rows
         ]
+
+    def _offers_always(self, request_id: int, action: str, site: str) -> bool:
+        """Whether Allow always on this request saves a rule that stops the asking: a global kind or a site rule, never
+        for a kind that is always asked or a request asked whatever the policy."""
+        if action in NO_ALLOW_ALWAYS or action in ASK_EVERY_TIME or request_id in self._always_ask:
+            return False
+        return action in GLOBAL_ACTIONS or normalize_site(site) is not None
 
     def offers_session(self, request_id: int, action: str) -> bool:
         """Whether a request can be allowed for a timed session: a guest's own desktop request, not a run the owner
