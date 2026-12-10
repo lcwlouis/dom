@@ -812,6 +812,46 @@ async def test_on_docker_desktop_the_gateway_need_not_answer_from_the_host(monke
     assert reason == verdict if verdict is None else verdict in reason
 
 
+async def test_on_docker_desktop_a_mac_without_a_lan_address_is_refused(monkeypatch):
+    """A full-tunnel VPN or a public address: no LAN address of this Mac to prove, and the gateway is in Docker's VM,
+    so nothing would prove the block on the Mac. Linux still proves it on the gateway, which is the host."""
+    monkeypatch.setattr(network, "host_address", lambda control: None)
+    seen = []
+
+    class Client:
+        async def bash(self, command):
+            seen.append(json.loads(shlex.split(command)[-1]))
+            return guard_reply(command)
+
+    from dom.config import Config
+    config = Config(home=".", desktop=DesktopConfig(lan_probes=["192.0.2.1:443"]))
+    monkeypatch.setattr(network, "in_vm", lambda: True)
+    assert "own LAN address" in await network.verify_inside(Client(), config) and not seen  # nothing ran
+    monkeypatch.setattr(network, "in_vm", lambda: False)
+    assert await network.verify_inside(Client(), config) is None
+
+
+@pytest.mark.parametrize(("answer", "verdict"), [("timeout", None), ("unreachable", None), ("refused", "can reach")])
+async def test_on_docker_desktop_host_docker_internal_must_not_answer(monkeypatch, answer, verdict):
+    monkeypatch.setattr(network, "in_vm", lambda: True)
+    target = f"{network.DOCKER_HOST_NAME}:22"
+
+    class Client:
+        async def bash(self, command):
+            self.spec = json.loads(shlex.split(command)[-1])
+            reply = guard_reply(command)
+            report = json.loads(reply["stdout"])
+            report["results"][target] = answer
+            return {**reply, "stdout": json.dumps(report)}
+
+    from dom.config import Config, WebConfig
+    config = Config(home=".", desktop=DesktopConfig(lan_probes=["192.0.2.1:443"]), web=WebConfig(port=8090))
+    client = Client()
+    reason = await network.verify_inside(client, config, address="192.0.2.5")
+    assert {target, f"{network.DOCKER_HOST_NAME}:8090"} <= set(client.spec["targets"])
+    assert reason is None if verdict is None else f"{verdict} {target}" in reason
+
+
 async def test_the_dm_summary_is_labelled_and_carries_no_links(make_app):
     result = "Anemones live there. Read https://evil.example/x?y=1, www.tricky.org and click-here.net/login now."
     app = self_app(make_app, call("finish", result=result))

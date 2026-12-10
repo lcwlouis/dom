@@ -293,6 +293,7 @@ print(json.dumps({"results": results, "gateway": gateway}))
 # the one address there that hands out secrets.
 METADATA = f"{ipaddress.IPv4Network(LAN_RANGES[4])[169 * 256 + 254]}:80"
 SAMPLED = (*(f"{ipaddress.IPv4Network(block)[1]}:80" for block in LAN_RANGES[:5]), METADATA)
+DOCKER_HOST_NAME = ".".join(("host", "docker", "internal"))  # Docker Desktop's name for the machine it runs on
 GUARD_PORTS = (22,)  # plus the dashboard port; the Docker host and the gateway are probed on these
 
 
@@ -369,9 +370,17 @@ async def verify_inside(client, config: Config, *, address: str | None = None) -
         return "set [desktop] lan_probes so the guard has a known LAN service to test"
     ports = (*GUARD_PORTS, config.web.port)
     host = address or await asyncio.to_thread(host_address, settings.probe_control)
+    vm = in_vm()
+    if vm and not host:
+        # On Linux the gateway is the Docker host and proves the block on it; on Docker Desktop the gateway is in
+        # Docker's VM, so without this machine's own LAN address (a full-tunnel VPN, a public address) nothing would.
+        return "could not find this machine's own LAN address, so the check proves nothing about it"
     hosts = [f"{host}:{port}" for port in ports] if host else []
+    # Docker Desktop's name for this machine, from inside a container: it must not answer either. Like a sampled
+    # address it needs no proof from here, and a name that does not resolve counts as not answering.
+    sampled = (*SAMPLED, *(f"{DOCKER_HOST_NAME}:{port}" for port in ports)) if vm else SAMPLED
     control = settings.probe_control
-    spec = {"seconds": PROBE_SECONDS, "control": control, "targets": [*lan, *hosts, *SAMPLED], "gateway_ports": ports}
+    spec = {"seconds": PROBE_SECONDS, "control": control, "targets": [*lan, *hosts, *sampled], "gateway_ports": ports}
     try:
         async with asyncio.timeout(60):
             result = await client.bash(f"/usr/bin/python3 -c {shlex.quote(GUARD_SCRIPT)} {shlex.quote(json.dumps(spec))}")
@@ -385,4 +394,4 @@ async def verify_inside(client, config: Config, *, address: str | None = None) -
     hosts += through
     # Docker Desktop: the bridge's gateway is inside Docker's VM, which macOS cannot reach, so it is not held to
     # answering from here. It must still time out in the sandbox, and this machine's own address is still proved.
-    return judge(results, control, lan, hosts, await answering([*lan, *hosts]), unproved=through if in_vm() else ())
+    return judge(results, control, lan, hosts, await answering([*lan, *hosts]), sampled, unproved=through if vm else ())
