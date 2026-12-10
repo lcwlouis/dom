@@ -115,6 +115,28 @@ def test_a_media_models_answer_is_masked_with_the_guards_shapes_in_the_trace():
     assert "DB_PASSWORD=[redacted]" in text and "postgres://app:[redacted]@db.example.org/app" in text
 
 
+def test_credentials_under_their_names_in_json_are_masked_in_the_trace():
+    """A tool call's JSON arguments and an OAuth token response: each value under a credential's name is masked; a
+    page token, a token type, a bare "key" and an expiry are left."""
+    api_key = "Zq8x" + "Lm2Np4Qr6St8"  # made up
+    access, refresh, client = "Ab12" + "CdEf34GhIj56", "Rf98" + "XyZw76VuTs54", "Cs11" + "QwEr22TyUi33"
+    trace = turn_log.TurnTrace(chat_id=OWNER, scope="owner_dm")
+    trace.add_event("tool", {
+        "name": "http_request",
+        "arguments": json.dumps({"url": "https://api.example.org", "api_key": api_key, "client_secret": client}),
+        "result": json.dumps({"access_token": access, "refresh_token": refresh, "token_type": "Bearer",
+                              "expires_in": 3599, "nextPageToken": "CAoQ1hHq2Yz8Ab",
+                              "key": "uploads/img123456789012.png"}),
+    })
+    body = tracer.encode(trace, [])
+    text = json.dumps(body)
+    for leaked in (api_key, access, refresh, client):
+        assert leaked not in text
+    for kept in ("Bearer", "3599", "CAoQ1hHq2Yz8Ab", "uploads/img123456789012.png", "https://api.example.org"):
+        assert kept in text
+    assert body["redactions"] == 4
+
+
 def test_a_cut_string_never_leaves_half_a_secret():
     trace = turn_log.TurnTrace()
     trace.add_event("note", {"text": "x" * 90 + PLAIN_SECRET + "y" * 200})
