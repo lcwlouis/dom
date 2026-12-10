@@ -329,6 +329,7 @@ async def test_a_lapsed_google_sign_in_leaves_the_cached_sheet_byte_identical(se
 async def test_the_owners_dm_is_told_googles_real_state_over_any_note(setup, make_app):
     """R2-3: with no Google client set up, Dom said Calendar and Gmail were "wired in", from a note that they were
     connected in November. Each owner-DM turn now says what Google really is."""
+    from dom.config import set_dotenv
     from test_google import ready
 
     bare = make_app()
@@ -342,6 +343,10 @@ async def test_the_owners_dm_is_told_googles_real_state_over_any_note(setup, mak
     app, _, _ = await ready(setup, "calendar_read", "gmail_read")
     tail = await capabilities.live(app, "owner_dm", OWNER, tools=[])
     assert "Google: connected; on now: reading his calendar, reading his mail" in tail
+    # Review of #387: with the client's credentials gone, a stored connection says nothing works, not "connected".
+    set_dotenv(app.home.root, "GOOGLE_CLIENT_SECRET", None)
+    tail = await capabilities.live(app, "owner_dm", OWNER, tools=[])
+    assert "connected; on now" not in tail and "Google: not set up (no Google client yet)" in tail
 
 
 async def test_a_media_model_that_does_not_see_images_is_said_so_in_the_tail_not_the_sheet(make_app, monkeypatch):

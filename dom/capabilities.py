@@ -235,10 +235,10 @@ async def google_line(app: App) -> str:
     if google is None:
         return ""
     state = await google.state()
-    if on := [part for name, part in GOOGLE_PARTS.items() if allows(state, name)]:
-        return "Google: connected; on now: " + ", ".join(on)
     if not all(app.config.secret(name) for name in (CLIENT_ID_ENV, CLIENT_SECRET_ENV)):
-        why = "not set up (no Google client yet)"
+        why = "not set up (no Google client yet)"  # a stored connection can't refresh or call without its client
+    elif on := [part for name, part in GOOGLE_PARTS.items() if allows(state, name)]:
+        return "Google: connected; on now: " + ", ".join(on)
     else:
         why = {"connected": "connected, with every permission off", "needs_reconnect": "signed out, needs reconnecting"}.get(
             state["status"], "not connected")
