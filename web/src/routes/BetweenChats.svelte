@@ -1,7 +1,7 @@
 <script lang="ts">
   import ArrowLeftRight from "@lucide/svelte/icons/arrow-left-right";
   import { onMount } from "svelte";
-  import type { BetweenChatsData, BetweenItem } from "$lib/api";
+  import { getJSON, type BetweenChatsData, type BetweenItem, type BetweenPage } from "$lib/api";
   import PageHeader from "$lib/components/PageHeader.svelte";
   import PageTabs from "$lib/components/PageTabs.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
@@ -17,7 +17,28 @@
   const page = new WorkPage<BetweenChatsData>("/api/between-chats");
   onMount(() => page.load());
 
-  const rows = $derived(page.data?.items ?? []);
+  // Older pages are fetched on demand and kept beside the newest page; any write answers with a fresh newest page.
+  let older = $state<BetweenPage>({ items: [], next_before: null });
+  let loadingOlder = $state(false);
+  const rows = $derived([...(page.data?.items ?? []), ...older.items]);
+  const nextBefore = $derived(older.items.length > 0 ? older.next_before : (page.data?.next_before ?? null));
+  const showOlder = async () => {
+    if (nextBefore === null || loadingOlder) return;
+    loadingOlder = true;
+    try {
+      const more = await getJSON<BetweenPage>(`/api/between-chats/older?before=${nextBefore}`);
+      older = { items: [...older.items, ...more.items], next_before: more.next_before };
+    } catch {
+      // the next tap tries again
+    } finally {
+      loadingOlder = false;
+    }
+  };
+  const write = async (path: string, body: object) => {
+    const done = await page.write(path, body);
+    older = { items: [], next_before: null };
+    return done;
+  };
   const MODES: Record<string, string> = {
     off: "Pings are off: only the short alert when someone mentions you.",
     shadow: "Pings are in shadow: you get today's short alert, and this page shows what Dom would have done.",
@@ -36,8 +57,7 @@
   const tone = (row: BetweenItem) =>
     row.shadow ? "outline" : row.state === "dropped" || row.state === "expired" ? "destructive" : row.state === "done" ? "secondary" : "default";
   const scope = (row: BetweenItem) => (row.source_scope === "group" ? "group" : row.source_scope === "owner_dm" ? "your DM" : "DM");
-  // One switch per chat: shown on that chat's newest row only, so the list does not repeat it.
-  const firstOfChat = $derived(new Set(rows.filter((row, index) => rows.findIndex((other) => other.chat_id === row.chat_id) === index).map((row) => row.id)));
+  const chats = $derived(page.data?.chats ?? []);
   const rules = $derived(page.data?.rules ?? []);
 </script>
 
@@ -66,10 +86,30 @@
               variant="outline"
               size="sm"
               disabled={page.busy}
-              onclick={() => page.write("/api/between-chats/rule/remove", { id: rule.id })}
+              onclick={() => write("/api/between-chats/rule/remove", { id: rule.id })}
             >
               Remove
             </Button>
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
+  {#if chats.length > 0}
+    <section class="mb-4" aria-labelledby="between-chats-switches">
+      <h2 id="between-chats-switches" class="mb-2 text-sm font-medium">What may be passed on</h2>
+      <ul class="grid gap-2">
+        {#each chats as chat (chat.chat_id)}
+          <li class="flex items-center gap-2 rounded-lg border px-3 py-2 text-sm">
+            <Switch
+              id={`pass-on-${chat.chat_id}`}
+              checked={chat.pass_on}
+              disabled={page.busy}
+              onCheckedChange={(on) => write("/api/between-chats/pass-on", { chat_id: chat.chat_id, on })}
+            />
+            <label for={`pass-on-${chat.chat_id}`} class="min-w-0 break-words text-muted-foreground">
+              Things said in "{chat.title}" may be passed on
+            </label>
           </li>
         {/each}
       </ul>
@@ -101,17 +141,6 @@
                 {#if row.why}
                   <p class="mt-1 text-sm break-words text-muted-foreground">Why: {row.why}</p>
                 {/if}
-                {#if firstOfChat.has(row.id)}
-                  <div class="mt-2 flex items-center gap-2 text-sm">
-                    <Switch
-                      id={`pass-on-${row.id}`}
-                      checked={row.pass_on}
-                      disabled={page.busy}
-                      onCheckedChange={(on) => page.write("/api/between-chats/pass-on", { chat_id: row.chat_id, on })}
-                    />
-                    <label for={`pass-on-${row.id}`} class="text-muted-foreground">Things said in "{row.source}" may be passed on</label>
-                  </div>
-                {/if}
                 {#each row.deliveries.filter((delivery) => delivery.kind === "message") as answer (answer.id)}
                   <p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
                     <span class="break-words">
@@ -122,7 +151,7 @@
                         variant="outline"
                         size="sm"
                         disabled={page.busy}
-                        onclick={() => page.write("/api/between-chats/unsend", { id: answer.id })}
+                        onclick={() => write("/api/between-chats/unsend", { id: answer.id })}
                       >
                         Unsend
                       </Button>
@@ -135,5 +164,8 @@
         </li>
       {/each}
     </ul>
+    {#if nextBefore !== null}
+      <Button class="mt-3" variant="outline" disabled={loadingOlder} onclick={showOlder}>Show older</Button>
+    {/if}
   {/if}
 {/if}

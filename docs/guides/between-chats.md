@@ -58,9 +58,10 @@ The preview of an answer Dom is passing on also has **Don't do that**. It stops 
 late) and asks what to stop: **This chat** and **This person** make their next answers wait for your card, **Things
 like this** makes every answer wait for it until you remove the rule, and **Never mind** saves nothing.
 
-**Today → Between chats** lists your rules under **What you told Dom**, each with **Remove**. Each chat's newest row
-there also has a switch, **Things said in "<chat>" may be passed on**: off, that chat's pings always come as the fixed
-line and are never put in Dom's words, and no news from it is passed on.
+**Today → Between chats** lists your rules under **What you told Dom**, each with **Remove**. Under **What may be
+passed on** every approved chat except your own DM has a switch, **Things said in "<chat>" may be passed on**, whether
+or not the log shows a row for it: off, that chat's pings always come as the fixed line and are never put in Dom's
+words, and no news from it is passed on. The log shows the newest 100 rows; **Show older** loads the next 100.
 
 Rules come only from you. A turn that read outside content (a forward, a link's page) cannot add or remove one.
 

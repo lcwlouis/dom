@@ -522,7 +522,7 @@ class ChatsMixin:
     def _list_approved_chats(self) -> list[dict[str, Any]]:
         columns = ", ".join(f"c.{name}" for name in _PRESENCE_COLUMNS)
         chats = [dict(row) for row in self._conn.execute(
-            f"SELECT c.chat_id, c.title, {columns}, "
+            f"SELECT c.chat_id, c.title, c.chat_type, c.may_pass_on, {columns}, "
             "COALESCE((SELECT MAX(created_at) FROM messages m WHERE m.chat_id = c.chat_id), c.updated_at) "
             "AS last_activity, "
             "(SELECT sender_name FROM messages m WHERE m.chat_id = c.chat_id AND m.is_bot = 0 "

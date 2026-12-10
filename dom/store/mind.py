@@ -208,12 +208,14 @@ class MindMixin:
 
         return await self._run(close)
 
-    async def mind_log(self, limit: int = 100) -> list[dict[str, Any]]:
-        """The newest items other than `happening` lines, for the Between chats log, each with its deliveries."""
+    async def mind_log(self, limit: int = 100, before_id: int | None = None) -> list[dict[str, Any]]:
+        """The newest items other than `happening` lines (only those before `before_id`, when given), for the Between
+        chats log, each with its deliveries."""
         def select() -> list[dict[str, Any]]:
             rows = [dict(row) for row in self._conn.execute(
                 "SELECT m.*, (SELECT title FROM chats WHERE chat_id = CAST(m.source_chat_id AS TEXT)) AS chat_title "
-                "FROM mind m WHERE kind != 'happening' ORDER BY id DESC LIMIT ?", (limit,),
+                "FROM mind m WHERE kind != 'happening' AND (? IS NULL OR m.id < ?) ORDER BY id DESC LIMIT ?",
+                (before_id, before_id, limit),
             )]
             for row in rows:
                 row["deliveries"] = [dict(delivery) for delivery in self._conn.execute(

@@ -634,7 +634,6 @@ export type BetweenItem = {
   source: string;
   source_scope: "group" | "friend_dm" | "owner_dm";
   chat_id: number;
-  pass_on: boolean;
   source_msg_id: number | null;
   target: string;
   due: string | null;
@@ -657,12 +656,16 @@ export type BetweenItem = {
   }[];
 };
 export type BetweenRule = { id: number; text: string; source: "words" | "button" | "dashboard"; at: string };
-export type BetweenChatsData = {
+/** A chat's own "may be passed on" switch: every approved chat but the owner's DM, whether or not the log shows it. */
+export type BetweenChat = { chat_id: number; title: string; scope: "group" | "friend_dm"; pass_on: boolean };
+/** One page of the log, newest first; `next_before` is the page's last row when older ones remain (null otherwise). */
+export type BetweenPage = { items: BetweenItem[]; next_before: number | null };
+export type BetweenChatsData = BetweenPage & {
   pings: "off" | "shadow" | "on";
   follow_ups: FollowUpsMode;
   pass_on: PassOnMode;
   rules: BetweenRule[];
-  items: BetweenItem[];
+  chats: BetweenChat[];
 };
 export type JobRunState =
   | "generating"
