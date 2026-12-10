@@ -120,3 +120,55 @@ async def test_a_bad_photo_or_place_is_refused_with_a_sentence(make_app, browser
         assert (await client.get("/api/world/places/nowhere/photo")).status_code == 404
         assert (await client.get("/api/world/places/..%2Fx/photo")).status_code in (404, 422)
     assert not app.place_photos.has("gym")
+
+
+async def layered(make_app):
+    from dom.memory import service
+
+    app = make_app()
+    app.config = app.config.model_copy(update={"memory": app.config.memory.model_copy(update={"layered": True})})
+    await service.start(app)
+    return app
+
+
+def homes(app):
+    """Dom's place (his sheet names it), a place with his photo, and the owner's own home (neither)."""
+    put(app.home, WORLD, "## Routine\n- Thursday evening: climbing {entities place:the-gym}\n")
+    put(app.home, "memory/places/the-gym.md", "- Climbing gym with a blue door {any}\n")
+    put(app.home, "memory/places/harbour.md", "- Quiet pier {any}\n")
+    put(app.home, "memory/places/owners-home.md", "- 12 Example Street, flat 3\n")
+
+
+async def test_with_layered_memory_his_life_page_lists_only_his_own_places(make_app, browser):
+    app = make_app()
+    homes(app)
+    await app.place_photos.save("harbour", base64.b64decode(image()))
+    app = await layered(lambda: app)
+    async with browser(app) as client:
+        world = (await client.get("/api/world")).json()
+    assert [p["slug"] for p in world["places"]] == ["harbour", "the-gym"]
+    assert "Example Street" not in json.dumps(world)
+
+
+async def test_with_layered_memory_a_photo_cannot_make_the_owners_place_his(make_app, browser):
+    """A photo is what makes a place Dom's (`migrate.dom_places`): on the owner's place it would move their page away."""
+    app = make_app()
+    homes(app)
+    app = await layered(lambda: app)
+    async with browser(app) as client:
+        refused = await client.post("/api/world/photo", headers=JSON, json={"slug": "owners-home", "data": image()})
+        assert refused.status_code == 404
+        assert (await client.post("/api/world/photo", headers=JSON, json={"slug": "the-gym", "data": image()})).status_code == 200
+    assert not app.place_photos.has("owners-home")
+
+
+async def test_with_layered_memory_a_place_added_on_his_page_is_his(make_app, browser):
+    from dom.memory.migrate import dom_places
+
+    app = await layered(make_app)
+    async with browser(app) as client:
+        made = await client.post("/api/world/place", headers=JSON, json={"name": "Blue Door Gym", "note": "Small gym"})
+        assert made.status_code == 200 and [p["slug"] for p in made.json()["places"]] == ["blue-door-gym"]
+    assert "blue-door-gym" in dom_places(app.home.root)
+    sheet = app.home.read(WORLD)
+    assert "- Blue Door Gym: Small gym {entities place:blue-door-gym} {core owner" in sheet

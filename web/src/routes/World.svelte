@@ -192,7 +192,13 @@
         <Card.Title class="flex items-center gap-2 text-lg">
           Places
           <InfoGlyph label="About places">
-            Real places Dom knows, from his notes. A reference photo is optional and yours to add: when Dom sends a picture
+            {#if embedded}
+              The places in Dom's own life: the ones his life sheet names, or that have his photo. Your own places are on
+              your pages in Memory.
+            {:else}
+              Real places Dom knows, from his notes.
+            {/if}
+            A reference photo is optional and yours to add: when Dom sends a picture
             set at the place, the image model sees it, if that model takes a reference. The photo is saved without its camera
             data, and only chats that know the place can use it.
           </InfoGlyph>
@@ -258,7 +264,9 @@
           </div>
           <Button type="submit" disabled={busy || !newName.trim() || !newNote.trim()}><Plus aria-hidden="true" /> Add place</Button>
         </form>
-        <p class="text-sm text-muted-foreground">A place you add is pinned, and every chat that hears of it may know it.</p>
+        <p class="text-sm text-muted-foreground">
+          A place you add is pinned{#if embedded}, named on his life sheet{/if}, and every chat that hears of it may know it.
+        </p>
       </Card.Content>
     </Card.Root>
   </div>
