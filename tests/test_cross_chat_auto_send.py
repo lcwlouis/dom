@@ -17,7 +17,7 @@ from tghelpers import FRIEND, GROUP, OWNER, tg
 
 def use_jev(app, client, score):
     def respond(request):
-        return httpx.Response(200, json={"answers": {"leak": {"type": "score", "score": score}}, "usage": {"input_tokens": 7}})
+        return httpx.Response(200, json={"answers": {"leak": {"type": "score", "score": score}}, "usage": {"input_tokens": 7, "cost": 0.0001}})
 
     app.dispatch.jev = JevClient(client(respond), "fake", "guard", usage=UsageRecorder(app.store, app.dispatch.now))
 

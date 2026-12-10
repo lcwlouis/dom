@@ -20,3 +20,8 @@ embeddings). An area at its limit pauses that work until the 1st while the other
 go on. One-offs such as event days draw only on the month's unused budget and never pass the
 monthly cap or their area's limit; a cost that a provider reports late counts once it
 arrives. OpenRouter's own key limits remain a second safety net.
+
+Limits can only count what a call cost. OpenRouter reports each call's cost, and Dom prices direct DeepSeek and
+Anthropic calls from their tokens. Another cloud provider that reports tokens but no cost counts as $0, so the limits
+never pause for it: Dom says so once in your DM history, naming the provider, and you watch its spending on the
+provider's own site. Models on your own network are free and need no note.
