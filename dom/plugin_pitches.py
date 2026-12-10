@@ -71,6 +71,8 @@ GAP_FORMAT = (
     "that a small Python plugin of your own (its own tools; public data only; no logins, accounts or private data) "
     'could do: {"gap": "one line: what he asks for that you could not do", "name": "snake_case_plugin_name", '
     '"brief": "what the plugin does, the tools it offers, and whether it needs the internet", "network": false, '
+    '"sample_urls": [for a network plugin, up to 3 public https:// pages or API calls it would read, with no key or '
+    'personal detail in them: its build has no internet and is tested against them], '
     '"pitch": "one short message in your voice offering to build it, e.g. \'You\'ve asked me for bus times twice this '
     'week and I couldn\'t. Want me to build a small plugin for it?\'", '
     '"msg_ids": [the msg_id of each owner_dm_messages or earlier_owner_dm message it rests on]}. '
@@ -112,6 +114,8 @@ def card_text(row: dict) -> str:
     since the tap is the start approval."""
     body = payload(row)
     what = f"I'd build the plugin {body.get('name', '?')}: {body.get('brief', '')}".strip()
+    if samples := body.get("sample_urls"):
+        what += f"\n\nSample pages I'd save for its offline tests: {', '.join(map(str, samples))}"
     return f"{(row.get('body') or row.get('title') or '').strip()}\n\n{what}"
 
 
@@ -175,6 +179,21 @@ class Gap:
     network: bool
     cited: tuple[dict, ...]
     days: tuple[str, ...]  # the local days the owner's own cited messages were written on
+    samples: tuple[str, ...] = ()  # a network plugin's public sample pages, for its offline build (draft_plugin's)
+
+
+def _samples(raw: object, safe) -> tuple[str, ...]:
+    """Up to `projects.SAMPLES` of the proposed sample URLs that are public https:// addresses and pass `safe`; the
+    others are left out."""
+    kept: list[str] = []
+    for url in raw if isinstance(raw, list) else []:
+        try:
+            url = projects.check_sample_url(url)
+        except projects.ProjectError:
+            continue
+        if url not in kept and safe(url):
+            kept.append(url)
+    return tuple(kept[:projects.SAMPLES])
 
 
 def check_gap(raw: object, evidence: Evidence, tz: ZoneInfo, safe=lambda text: True) -> Gap | None:
@@ -200,7 +219,9 @@ def check_gap(raw: object, evidence: Evidence, tz: ZoneInfo, safe=lambda text: T
     days = sorted({_local_day(row["created_at"], tz) for row in cited if row["role"] == "user"})
     if len(days) < MIN_DAYS:
         return None
-    return Gap(gap, name, brief, pitch, raw.get("network") is True, tuple(cited), tuple(days))
+    network = raw.get("network") is True
+    samples = _samples(raw.get("sample_urls"), safe) if network else ()
+    return Gap(gap, name, brief, pitch, network, tuple(cited), tuple(days), samples)
 
 
 async def _known_plugins(app: App) -> list[str]:
@@ -315,7 +336,7 @@ async def consider(app: App, raw: object, evidence: Evidence | None, day: str, n
     payload = {
         "name": gap.name, "brief": gap.brief, "gap": gap.gap, "network": gap.network, "days": list(gap.days),
         "msg_ids": [int(row["msg_id"]) for row in gap.cited], "refused": evidence.refused, "jev": round(confidence, 3),
-    }
+    } | ({"sample_urls": list(gap.samples)} if gap.samples else {})
     item = {
         "title": gap.gap, "body": body, "action_payload_json": json.dumps(payload, ensure_ascii=False),
         "source_chat_id": str(app.owner_id), "source_msg_id": int(latest["msg_id"]),
@@ -350,7 +371,7 @@ async def start_build(app: App, row: dict, claim) -> str:
     approval. `claim` takes the pitch (pending → accepted) and returns an error or None; it is called only once the
     desktop can start the build, so a busy desktop leaves the pitch waiting. Returns what to tell the owner. Raises
     ValueError with the reason it could not start."""
-    from dom.guard import check_local_private_text
+    from dom.guard import check_local_private_text, check_url_private_text
 
     if not app.config.desktop.builds.enabled or app.desktop_worker is None:
         raise ValueError("builds are off here, so I can't make a plugin now")
@@ -363,6 +384,9 @@ async def start_build(app: App, row: dict, claim) -> str:
     task: dict = {"brief": f"Make the plugin {name}. {brief}", "plugin": name}
     if existing is None:
         task["why"] = " ".join(str(body.get("gap") or brief).split())[:projects.WHY_LIMIT]
+    if samples := body.get("sample_urls"):  # checked again with the build spec: public https:// only
+        task["sample_urls"] = samples
+        check_url_private_text(app.config, app.home, projects.check_samples(samples))
     check_local_private_text(app.config, app.home, [name, brief, task.get("why", "")])
     build = projects.build_spec(task)
     task_id = await app.desktop_worker.enqueue(app.owner_id, task["brief"], None, claim=claim, build=build)

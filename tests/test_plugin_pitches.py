@@ -561,3 +561,32 @@ async def test_an_unsent_pitch_expires_as_never_sent_not_as_not_now(make_app):
     assert (after["status"], after["outcome"]) == ("shadow", "Never sent")
     gap_ = plugin_pitches.Gap("g", "bus_times", "b", "p", True, (), ())
     assert await plugin_pitches._refusal(app, gap_, app.dispatch.now()) is None  # a like pitch may come again
+
+
+async def test_an_internet_pitch_carries_its_sample_pages_into_the_build(make_app):
+    """Build it on a pitch that needs the internet hands the build up to three public sample pages, as draft_plugin
+    does, so its offline tests have the API's real format; the card shows them first."""
+    from dom.noticings import format_card
+    from dom.telegram.handlers import handle_callback
+
+    app = make_app()
+    await two_days(app)
+    urls = ["https://bus.example.org/arrivals?stop=1", "http://insecure.example.org/x", "https://192.0.2.7/a",
+            "https://bus.example.org/stops", "https://bus.example.org/routes", "https://bus.example.org/more"]
+    await run_night(app, {"plugin_gap": {**gap([201, 301]), "sample_urls": urls}}, PitchJev())
+    [row] = await rows(app)
+    kept = ["https://bus.example.org/arrivals?stop=1", "https://bus.example.org/stops", "https://bus.example.org/routes"]
+    assert plugin_pitches.payload(row)["sample_urls"] == kept  # public https:// only, at most three
+    assert f"Sample pages I'd save for its offline tests: {', '.join(kept)}" in format_card(row)
+    await handle_callback(app, callback(f"notice:do:{row['public_id']}"))
+    [(_, _, build)] = app.desktop_worker.calls
+    assert build["samples"] == kept
+
+
+async def test_an_offline_pitch_carries_no_sample_pages(make_app):
+    app = make_app()
+    await two_days(app)
+    await run_night(app, {"plugin_gap": {**gap([201, 301], network=False), "sample_urls": ["https://a.example.org/"]}},
+                    PitchJev())
+    [row] = await rows(app)
+    assert "sample_urls" not in plugin_pitches.payload(row) and "Sample pages" not in plugin_pitches.card_text(row)
