@@ -522,6 +522,14 @@ async def test_a_clip_for_a_model_that_sees_images_goes_as_a_strip_and_a_transcr
     assert "data:image/jpeg;base64," in seen
 
 
+async def test_a_key_read_out_in_a_clip_is_masked_in_its_transcript(make_app, monkeypatch):
+    key = "sk-or-v1-" + "9f8e7d6c" * 4  # made up, built in pieces so the public-data scan does not read it as real
+    app, *_ = await arrive(make_app, monkeypatch, replies=(f"the key is {key} okay",))
+    row = json.loads((await app.store.get_message(OWNER, 5)).media_json)
+    assert row["watched"]["transcript"] == "the key is [redacted] okay"
+    assert key not in wire(app)
+
+
 async def test_after_the_turn_the_strip_is_described_for_later_turns(make_app, monkeypatch):
     app, scribe, _ = await arrive(make_app, monkeypatch, replies=("hello there", "A man waves at a door."))
     await drain_dispatch(app.dispatch)

@@ -24,7 +24,7 @@ from functools import partial
 from typing import TYPE_CHECKING, AsyncContextManager
 
 from dom import media as media_mod
-from dom import model_lists, turn_log, video
+from dom import model_lists, secret_guard, turn_log, video
 from dom.llm import ChatClient, openrouter_host
 from dom.media_files import MIME
 from dom.modalities import MODALITIES, MODALITY_OF, Attachment, Modalities, probe_image
@@ -514,6 +514,8 @@ class NativeMedia:
             log.info("could not watch a clip in chat %s (%s)", chat_id, exc)
             return None
         sound, transcript = await self.hear(chat_id, seen.audio, background)
+        if transcript:  # a key read out in the clip is masked before it is kept or shown to a model
+            transcript, _ = await secret_guard.masked(self.d.app, transcript)
         files = self.d.app.media_files
         kept = await files.keep_strips(chat_id, msg_id, [strip.image for strip in seen.strips], self.d.now())
         watched = {

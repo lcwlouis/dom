@@ -21,15 +21,16 @@ from tghelpers import GROUP, OWNER, drain_dispatch, tg
 
 
 class FakeMediaClient:
-    def __init__(self, error=None):
+    def __init__(self, error=None, content="A fox & a crescent moon."):
         self.calls = []
         self.error = error
+        self.content = content
 
     async def complete(self, messages, tools):
         self.calls.append((messages, tools))
         if self.error:
             raise self.error
-        return {"content": "A fox & a crescent moon."}
+        return {"content": self.content}
 
 
 class FakeDownload:
@@ -54,12 +55,12 @@ def photo_message(msg_id=1, **kwargs):
 
 @pytest.fixture
 def media_app(make_app):
-    async def setup(error=None, wait=None, online=True):
+    async def setup(error=None, wait=None, online=True, content="A fox & a crescent moon."):
         app = make_app()
         await app.store.set_chat_auth_status(GROUP, "approved")
         if online:
             await app.dispatch.presence.go_online(GROUP, parse_habits(""))
-        bot, client = FakeDownload(wait), FakeMediaClient(error)
+        bot, client = FakeDownload(wait), FakeMediaClient(error, content)
         app.media_describer = MediaDescriber(client, bot)
         return app, bot, client
 
@@ -92,6 +93,16 @@ async def test_photo_described_and_stored(media_app):
     await handle_message(app, message)
     await drain_dispatch(app.dispatch)
     assert bot.downloads == ["large"]
+
+
+async def test_a_key_in_a_screenshot_is_masked_before_its_description_is_kept_or_sent(media_app):
+    key = "sk-or-v1-" + "9f8e7d6c" * 4  # made up, built in pieces so the public-data scan does not read it as real
+    app, _, _ = await media_app(content=f"A settings page showing the API key {key} under Keys.")
+    await handle_message(app, photo_message(caption="look"))
+    await drain_dispatch(app.dispatch)
+    stored = (await app.store.get_recent_chat_window(GROUP))[0]
+    assert json.loads(stored.media_json)["description"] == "A settings page showing the API key [redacted] under Keys."
+    assert key not in json.dumps(app.script.requests) and key not in "\n".join(app.store._conn.iterdump())
 
 
 async def test_reply_records_media_wait_and_arrival_model_call(media_app, monkeypatch):

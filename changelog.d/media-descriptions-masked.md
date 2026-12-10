@@ -1,0 +1,1 @@
+- **Keys in photos and voice notes are masked too.** When a screenshot shows an API key, or a voice note or clip reads one out, the description Dom keeps of it now has the key masked, as a pasted key is, so it is not stored or shown to his models.

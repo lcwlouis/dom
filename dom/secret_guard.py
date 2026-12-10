@@ -3,7 +3,8 @@
 `screen` takes a message as Telegram delivered it, before anything stores it. It masks the credential shapes in
 `dom/secret_patterns.py` (provider keys, bot tokens, bearer-style and basic-auth values, `Authorization:`-style header
 lines), private-key blocks, JWTs, `NAME_KEY=value`-style lines, passwords in URLs and every long secret value of this
-instance (in each encoding the tracer knows), in every chat. The pasted value is dropped at once: not logged, stored,
+instance (in each encoding the tracer knows), in every chat. `dom.dispatch` and `dom.native_media` mask what the media
+model says a photo, a voice note or a clip holds the same way, before it is kept. The pasted value is dropped at once: not logged, stored,
 indexed, traced or held.
 
 A masked value must look like a credential, because it is masked in the middle of ordinary talk and, in the owner's DM,

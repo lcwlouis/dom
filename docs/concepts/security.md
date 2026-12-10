@@ -37,9 +37,11 @@ Dom masks credential-shaped values (API keys, tokens, auth headers) in every mes
 and in the dashboard's Talk box, before anything stores or logs them. The check goes by shape: a known key format, the
 password in a link such as `postgres://user:password@host`, or a bearer, auth header (`Authorization:`, `X-Api-Key:`)
 or key line (`PASSWORD=…`, `api_key=…`, `token: …`, in any case) whose value has a long word that contains a digit. A
-password written into a sentence has no shape and is not caught, so save those with the secure entry card instead. In your own DM he also deletes the message and
-sends the secure entry card, so you can save the key properly. If the delete worked but the card could not be sent,
-he says so and where to find the request. `/setup` never takes a secret either.
+password written into a sentence has no shape and is not caught, so save those with the secure entry card instead.
+What the media model says a photo, a screenshot, a voice note or a clip holds is masked the same way before it is kept
+or shown to a model. In your own DM he also deletes the message and sends the secure entry card, so you can save the
+key properly. If the delete worked but the card could not be sent, he says so and where to find the request. `/setup`
+never takes a secret either.
 
 ## Sandboxes
 

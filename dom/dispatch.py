@@ -21,8 +21,8 @@ import httpx
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramMigrateToChat
 
 from dom import (
-    answers, asked_send, guard, intent, news, notice, preferred_name, projects, room_style, salvage, side_threads,
-    turn_log, workspace,
+    answers, asked_send, guard, intent, news, notice, preferred_name, projects, room_style, salvage, secret_guard,
+    side_threads, turn_log, workspace,
 )
 from dom.secrets import redact_secrets  # noqa: F401  read from here by dom.desktop.reports, so patches here reach it
 from dom import window as chat_window
@@ -807,6 +807,8 @@ class Dispatcher:
         try:
             # a clip shown as frame strips is described from them, else the media model describes the file whole
             description = await self.native.describe(chat_id, msg_id, media, request)
+            if description:  # a key shown in a screenshot or read out in a voice note is masked as a pasted one is
+                description, _ = await secret_guard.masked(self.app, description)
             await self.app.store.set_media_description(chat_id, msg_id, description)
         except Exception:
             log.exception("could not record media description in chat %s", chat_id)
