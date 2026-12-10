@@ -531,6 +531,45 @@ async def test_recall_says_a_change_waits_for_the_owner(make_app):
     assert "Sat 16 Jan" in line and "waits for the owner's OK" in line and "Craft fair on Sun 17 Jan" in line
 
 
+async def test_a_reason_nobody_gave_is_not_filed_as_said(make_app):
+    """R3-6: "change of plan, the 20 mugs are due Mon 11 Jan now, not the 9th" became "…, pushed back from Sat 9 Jan to
+    leave room for kiln firing": Dom's own "that extra day should help with the firing slot", filed as the owner's
+    reason. A said fact keeps what a person in the window said (or the fact it updates held)."""
+    app = await layered(make_app)
+    app.dispatch.jev = CorrectionJev()
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "owner", "seed")
+        plan = unit.add(db.owner_entity(conn, OWNER), "Glaze 20 clay test mugs by Sat 9 Jan 2027", voice="said",
+                        source_kind="owner", kind="plan", valid_until="2027-01-09")
+    app.script.contents.append(ops({
+        "op": "update", "fact": plan, "msg": 1,
+        "text": "Glaze 20 clay test mugs by Mon 11 Jan 2027, pushed back from Sat 9 Jan to leave room for kiln firing",
+    }, {"op": "add", "about": "owner", "voice": "said", "msg": 3,
+        "text": "Took up pottery as a side line to unwind after long workdays"}))
+    await put(app, OWNER, 1, "change of plan, the 20 mugs are due Mon 11 Jan now, not the 9th", sender=OWNER, name="Lou")
+    await put(app, OWNER, 2, "nice, that extra day should help with the firing slot", role="assistant")
+    await put(app, OWNER, 3, "took up pottery as a side line btw", sender=OWNER, name="Lou")
+    assert await MemoryPass(app).run(OWNER)
+    current = {text for text, fact in facts(app).items() if fact["status"] == "current"}
+    assert "Glaze 20 clay test mugs by Mon 11 Jan 2027, pushed back from Sat 9 Jan" in current
+    assert "Took up pottery as a side line" in current
+    assert not any("kiln" in text or "unwind" in text for text in current)
+
+
+@pytest.mark.parametrize(("said", "filed"), [
+    # a reason the owner gave stays
+    ("glazing the mugs by 11 Jan because the kiln is booked on the 9th",
+     "Glazing the mugs by 11 Jan because the kiln is booked on the 9th"),
+    # words can't judge a fact told in another language: it is left as the model wrote it
+    ("我在学陶艺,因为想放松一下", "Learning pottery so they can relax"),
+    # a detail that isn't a reason is the model's wording, which words can't judge
+    ("drop the glaze goal, keep the resin one", "Dropped the glaze goal; the resin coaster batch goal stayed"),
+    ("我在学陶艺,因为想放松一下", "Learning pottery, because it helps them relax"),
+])
+def test_what_a_person_said_backs_the_whole_fact(said, filed):
+    assert writer.said_only(filed, said) == filed
+
+
 def candidate_messages(state):
     """What each `<candidate id=…>` block's <message> holds, by its id, as the state Jev reads has it."""
     return dict(re.findall(r'<candidate id="(m\d+)">.*?<message>(.*?)</message>', state, re.DOTALL))
