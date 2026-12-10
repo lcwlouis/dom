@@ -12,7 +12,8 @@ from dom.doctor import _scheduled_jobs
 from dom.jev import JevClient, JevUnavailable
 from dom.models import StoredMessage
 from dom.presence import read_habits
-from dom.scheduled import JobSpec, ScheduledJobs, _known_links
+from dom import webread
+from dom.scheduled import STEERS_BOTS_IN_MESSAGE, JobSpec, ScheduledJobs, _known_links
 from dom.scheduled_send import latest_slot, scheduled
 from dom.search import SearchOutcome
 from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, migrate_database
@@ -326,11 +327,10 @@ def test_links_to_a_screened_domain_are_allowed(text):
     (json.dumps({"bubbles": [{"text": "a" * 1501}]}), "no", "too long"),
     (json.dumps({"bubbles": [{"text": "a"}] * 4}), "no", "too long"),
     (BRIEF, "yes", "flagged"),
-    (BRIEF, "uncertain", "screen could not decide"),
 ])
 async def test_vet_holds_output_without_sending_or_retrying(make_app, content, decision, detail):
     app = await ready(make_app, content)
-    app.jev.answer = lambda *_: verdict("yes") if decision == "yes" else verdict(confidence=0.4 if decision == "uncertain" else 1)
+    app.jev.answer = lambda *_: verdict("yes") if decision == "yes" else verdict(confidence=1)
     job = await create(app)
     await tick(app)
     run = await latest(app, job)
@@ -339,6 +339,48 @@ async def test_vet_holds_output_without_sending_or_retrying(make_app, content, d
     await tick(app, minutes=60)
     assert await latest(app, job) == run
     assert len(await owner_events(app, "did not run")) == 1
+
+
+async def test_output_screen_asks_about_bots_in_a_message_to_a_person_at_its_own_bar(make_app):
+    app = await ready(make_app, BRIEF)
+    app.jev.answer = lambda *_: verdict(confidence=0.6)  # a "no" at four to one, where a plain reminder lands
+    job = await create(app)
+    await tick(app)
+    assert (await latest(app, job))["state"] == "sent"
+    (_, questions), = app.jev.calls
+    asked = [question["instructions"] for question in questions.values()]
+    assert any(STEERS_BOTS_IN_MESSAGE in text for text in asked)
+    assert not any(webread.STEERS_BOTS in text for text in asked)
+
+
+async def test_an_undecided_output_is_screened_once_more_then_shown_to_the_owner_unsent(make_app, caplog):
+    caplog.set_level("INFO")
+    app = await ready(make_app, BRIEF, BRIEF)
+    app.jev.answer = lambda *_: verdict(confidence=0.3)
+    job = await create(app)
+    await tick(app)
+    run = await latest(app, job)
+    assert (run["state"], run["detail"], run["output"]) == ("held", "output screen could not decide", "Here is the morning brief.")
+    assert len(app.jev.calls) == 2
+    (notice,) = sends(app)
+    assert "Here is the morning brief." in notice[2] and "couldn't decide" in notice[2]
+    assert "no 0.30" in caplog.text and "morning brief" not in caplog.text
+    # The unscreened text is a notice the owner reads, never a message of Dom's that he would read back later.
+    assert not app.store._conn.execute("SELECT 1 FROM messages WHERE role = 'assistant'").fetchall()
+    assert len(await owner_events(app, "shown to the owner")) == 1
+    await tick(app, minutes=60)
+    assert await latest(app, job) == run and len(app.jev.calls) == 2
+    await tick(app, days=1)  # a held day later in the same streak still reaches the owner
+    assert len(sends(app)) == 2 and "Here is the morning brief." in sends(app)[1][2]
+
+
+async def test_a_second_screen_can_settle_an_undecided_output(make_app):
+    app = await ready(make_app, BRIEF)
+    confidence = iter([0.3, 0.3, 0.9, 0.9])
+    app.jev.answer = lambda *_: verdict(confidence=next(confidence))
+    job = await create(app)
+    await tick(app)
+    assert (await latest(app, job))["state"] == "sent" and len(app.jev.calls) == 2
 
 
 @pytest.mark.parametrize("change", ["pause", "edit", "off", "owner"])

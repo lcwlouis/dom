@@ -1014,7 +1014,10 @@ Scheduled jobs are off by default. The owner approves the job's wording, schedul
 - **Delivery and storage.** Text goes only to the owner's DM, and links must match domains from screened sources.
   Sent text becomes owner-private conversation history. The jobs run log keeps sent, held and preview text for up to
   60 days. Held and preview text stays out of conversation history. Failure events include a short reason for the owner
-  DM without including held text.
+  DM without including held text. One exception: when Jev can't decide about a message, even after a second screen, the
+  owner gets its text in a notice in their own DM, marked unchecked. A notice is not one of Dom's messages, so it stays
+  out of conversation history too, and the text never goes anywhere else. A message Jev flags stays on the dashboard
+  only.
 
 ## Plugins and desktop
 

@@ -64,6 +64,25 @@ async def test_job_screen_returns_none_for_unsure_verdicts_and_errors(make_app, 
     assert await webread.screen(app, ["<untrusted>"], webread.STEERS_BOTS, "job", OWNER, allowed) is None
 
 
+async def test_screen_why_takes_a_caller_bar_and_logs_only_verdict_categories(make_app, caplog):
+    caplog.set_level("INFO")
+    app = make_app()
+    answers = [{"type": "choice", "choice": "no", "confidence": 0.6}, None]
+
+    async def decide(state, questions):
+        return dict(zip(questions, answers, strict=True))
+
+    app.jev = SimpleNamespace(decide=decide)
+    questions = [webread.STEERS_BOTS, webread.STEERS_BOTS]
+    assert await webread.screen_why(app, ["private words"], questions, "job", OWNER, allowed) == (None, "undecided")
+    assert "no 0.60, no answer" in caplog.text and "private words" not in caplog.text
+    answers[1] = {"type": "choice", "choice": "yes", "confidence": 0.5}
+    assert await webread.screen_why(app, ["text"], questions, "job", OWNER, allowed, bar=0.5) == ([True, False], "")
+    assert "web screen answered (no 0.60, yes 0.50, bar 0.50)" in caplog.text
+    answers[1] = {"type": "choice", "choice": "yes", "confidence": 0.49}
+    assert await webread.screen_why(app, ["text"], questions, "job", OWNER, allowed, bar=0.5) == (None, "undecided")
+
+
 async def test_uncited_prose_can_be_screened_but_supplies_no_link_domain(make_app):
     app = make_app()
 
