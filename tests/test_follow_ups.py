@@ -25,9 +25,11 @@ TRIP = "the tryouts on Saturday"
 class Jev:
     """Answers the follow-up questions as told; None for a question it was not given an answer to."""
 
-    def __init__(self, still_open="yes", fits="yes", care="plain", rule="no", confidence=0.9, failure=None):
+    def __init__(self, still_open="yes", fits="yes", care="plain", rule="no", confidence=0.9, failure=None,
+                 probabilities=None):
         self.answers = {"still_open": still_open, "fits": fits, "care": care, "rule": rule}
         self.confidence, self.failure = confidence, failure  # one for all, or {question: confidence}
+        self.probabilities = probabilities or {}  # {question: {choice: probability}}, for the questions given them
         self.calls = []
 
     async def decide(self, state, questions):
@@ -36,7 +38,8 @@ class Jev:
             raise self.failure
         return {
             name: {"type": "choice", "choice": self.answers[name], "confidence": (
-                self.confidence.get(name, 0.9) if isinstance(self.confidence, dict) else self.confidence)}
+                self.confidence.get(name, 0.9) if isinstance(self.confidence, dict) else self.confidence),
+                **({"probabilities": self.probabilities[name]} if name in self.probabilities else {})}
             for name in questions if self.answers.get(name) is not None
         }
 
@@ -154,6 +157,104 @@ def test_a_fits_yes_counts_from_065_and_still_open_from_08(fits, still_open, act
     assert judge(answers, False).act is acts
 
 
+TORN = {"no": 0.06, "later": 0.38, "yes": 0.56}  # LS-7: the pottery class at 15:05, live
+
+
+@pytest.mark.parametrize(("fits", "confidence", "probabilities", "reask"), [
+    ("yes", 0.34, TORN, True),  # unsure between now and later: look again
+    ("later", 0.30, {"no": 0.05, "later": 0.50, "yes": 0.45}, True),
+    ("yes", 0.34, {"no": 0.20, "later": 0.30, "yes": 0.50}, False),  # "no" is not small: dropped
+    ("yes", 0.30, {"no": 0.35, "later": 0.10, "yes": 0.55}, False),  # torn between yes and no: dropped
+    ("yes", 0.34, None, False),  # no probabilities to tell: dropped (fails closed)
+])
+def test_an_answer_torn_between_now_and_later_is_asked_again_not_dropped(fits, confidence, probabilities, reask):
+    answers = {"still_open": {"choice": "yes", "confidence": 0.95}, "care": {"choice": "plain", "confidence": 0.7},
+               "fits": {"choice": fits, "confidence": confidence, **({"probabilities": probabilities} if probabilities else {})}}
+    verdict = judge(answers, False)
+    assert not verdict.act and verdict.reask is reask and not verdict.later
+
+
+async def test_a_torn_fits_is_asked_again_once_in_six_hours_then_dropped(make_app):
+    app = make_app()
+    jev = Jev(confidence={"still_open": 0.95, "fits": 0.34, "care": 0.7}, probabilities={"fits": TORN})
+    await setup(app, jev)
+    await noted(app)
+    await tick_at(app, at("2026-01-03T18:00"))
+    [item] = items(app)
+    assert item["state"] == "open" and item["due_at"] == "2026-01-04T00:00:00+00:00"
+    assert "unsure whether now or later" in item["why"]
+    await tick_at(app, at("2026-01-04T00:00"))  # torn again: once is the cap
+    [item] = items(app)
+    assert item["state"] == "dropped" and "asked again once already" in item["drop_reason"]
+    assert len(jev.calls) == 2
+
+
+async def test_asking_again_never_keeps_an_item_longer(make_app):  # review of #386: expiry stays as it was noted
+    app = make_app()
+    jev = Jev(confidence={"still_open": 0.95, "fits": 0.34, "care": 0.7}, probabilities={"fits": TORN})
+    await setup(app, jev)
+    await noted(app)
+    [before] = items(app)
+    await tick_at(app, at("2026-01-03T18:00"))
+    [item] = items(app)
+    assert item["expires_at"] == before["expires_at"] and item["due_at"] == "2026-01-04T00:00:00+00:00"
+
+
+async def test_asking_again_is_never_later_than_the_item_expires(make_app, monkeypatch):
+    monkeypatch.setattr(fu, "LATE", timedelta(days=3))  # only the expiry is under test, not lateness
+    app = make_app()
+    jev = Jev(confidence={"still_open": 0.95, "fits": 0.34, "care": 0.7}, probabilities={"fits": TORN})
+    await setup(app, jev)
+    item_id = await noted(app)
+    app.store._conn.execute("UPDATE mind SET expires_at = ? WHERE id = ?", ("2026-01-03T20:00:00+00:00", item_id))
+    await tick_at(app, at("2026-01-03T18:00"))
+    [item] = items(app)
+    assert item["state"] == "open"
+    assert (item["due_at"], item["expires_at"]) == ("2026-01-03T20:00:00+00:00", "2026-01-03T20:00:00+00:00")
+    await tick_at(app, at("2026-01-03T20:00"))
+    [item] = items(app)
+    assert item["state"] == "dropped" and item["drop_reason"] == "expired" and len(jev.calls) == 1
+
+
+async def test_an_answer_before_the_second_look_means_nothing_is_sent(make_app):
+    app = make_app()
+    jev = Jev(confidence={"still_open": 0.95, "fits": 0.34, "care": 0.7}, probabilities={"fits": TORN})
+    await setup(app, jev)
+    await noted(app)
+    await tick_at(app, at("2026-01-03T18:00"))
+    app.dispatch.now.advance(seconds=2 * 3600)
+    await say(app, "tryouts went great, i made the team!", msg_id=6)
+    jev.answers["still_open"], jev.probabilities = "no", {}  # Jev reads the answer on the second look
+    await tick_at(app, at("2026-01-04T00:00"))
+    [item] = items(app)
+    assert "i made the team" in jev.calls[-1][0]
+    assert item["state"] == "dropped" and item["drop_reason"].startswith("no longer open")
+
+
+async def test_a_torn_fits_asked_again_is_not_late_for_having_waited(make_app):
+    app = make_app()
+    jev = Jev(confidence={"still_open": 0.95, "fits": 0.34, "care": 0.7}, probabilities={"fits": TORN})
+    await setup(app, jev)
+    await noted(app)
+    await tick_at(app, at("2026-01-03T21:00"))  # decided three hours after it came due: looks again at 03:00
+    jev.confidence["fits"], jev.probabilities = 0.66, {}
+    await tick_at(app, at("2026-01-04T03:00"))  # nine hours past its due time, but only just at its new one
+    [item] = items(app)
+    assert item["state"] == "acting" and len(jev.calls) == 2
+
+
+async def test_a_torn_fits_asked_again_may_go_ahead_on_a_confident_yes(make_app):
+    app = make_app()
+    jev = Jev(confidence={"still_open": 0.95, "fits": 0.34, "care": 0.7}, probabilities={"fits": TORN})
+    await setup(app, jev)
+    await noted(app)
+    await tick_at(app, at("2026-01-03T18:00"))
+    jev.confidence["fits"], jev.probabilities = 0.66, {}  # the second look: yes at 0.66, still from 0.65 only
+    await tick_at(app, at("2026-01-04T00:00"))
+    [item] = items(app)
+    assert item["state"] == "acting" and "fits 0.66" in item["why"]  # decided; it waits for its moment as usual
+
+
 async def test_a_plain_group_follow_up_jev_answers_as_it_usually_does_stays_in_the_group(make_app):
     app = make_app()
     await setup(app, Jev(confidence={"still_open": 0.9, "fits": 0.79, "care": 0.44}))  # garden, live
@@ -235,7 +336,7 @@ async def test_a_candidate_resting_on_a_friends_message_is_noted_in_shadow(make_
     ({"due": "2026-01-20T18:00"}, "no time to check back, or more than 14 days out"),
     ({"due": "2025-12-31T18:00"}, "no time to check back, or more than 14 days out"),
     ({"due": "soon"}, "no time to check back, or more than 14 days out"),
-    ({"gist": f"trying out for the team, {TRIP}"}, "the gist quotes the message"),
+    ({"gist": 'ask how "trying out for the team" went'}, "the gist quotes the message"),
     ({"gist": "ask how her chemo went"}, "sensitive, said in a group: never followed up"),
 ])
 async def test_a_candidate_code_refuses_is_logged_dropped(make_app, change, reason):
@@ -1739,6 +1840,23 @@ def test_a_database_at_73_takes_delicate_and_keeps_its_items(tmp_path):
     (("ask how the colonoscopy went",), "sensitive"),
     (("ask about the screening",), "sensitive"),
     (("ask how the tryouts went",), "plain"),
+    (("How the pitch went on 4 March",), "plain"),  # LS-3: a month is no protest march
+    (("ask how clearing the desk went", "ok ill clear my desk before the aircon guy comes"), "plain"),  # "I'll"
+    (("ask how the fast food stall did", "charging my phone then heading out"), "plain"),
+    (("ask about the eating disorder support group",), "sensitive"),
+    # review of #386: each sense a stem reaches still counts unless the phrase is exactly an ordinary one
+    (("ask how the breast screen went", "I have a breast screen tomorrow"), "sensitive"),
+    (("ask how it went with the landlord", "they are charging me tomorrow"), "sensitive"),
+    (("ask how it went", "my breast screen time is 3pm"), "sensitive"),  # "screen time" is not always the phone's
+    (("ask how it went", "they're charging phone thieves now"), "sensitive"),  # nor "charging phone"
+    (("ask how it went", "they are charging the phone thieves"), "sensitive"),
+    (("ask how the fast went", "I am going to fast tomorrow"), "sensitive"),
+    (("ask how the march went", "joining the march on saturday"), "sensitive"),
+    (("ask how friday went", "my sentences come up friday"), "sensitive"),
+    (("ask how lunch went", "not eating much lately"), "sensitive"),
+    (("ask how she is feeling", "been ill all week"), "sensitive"),  # "ill" in an illness phrase still counts
+    (("ask how saturday went", "going to the wake on saturday"), "sensitive"),  # and "wake" in a mourning one
+    (("ask how the early start went", "wake me up at 6 tmr"), "plain"),
 ])
 def test_the_word_lists_read_every_kind_and_the_message_too(texts, care):
     assert fu.care_of(*texts) == care
@@ -1839,6 +1957,14 @@ async def test_a_gist_for_their_dm_may_name_them(make_app):
     assert len(await notice(app, candidate(5, "ask Fran how the job interview went"))) == 1
 
 
+async def test_a_gist_copying_six_words_is_a_quote_even_when_they_are_names_and_times(make_app):
+    app = make_app()  # review of #386: the chat's known names shield nothing
+    await setup(app)
+    await say(app, "fran meets the group at 6pm friday for the tryouts", msg_id=5)
+    assert await notice(app, candidate(5, "Fran meets The Group at 6pm Friday")) == []
+    assert items(app)[-1]["drop_reason"] == "the gist quotes the message"
+
+
 async def test_a_gist_that_stays_in_the_group_may_name_it(make_app):
     app = make_app()
     await setup(app)
@@ -1859,6 +1985,40 @@ async def test_jev_reads_what_they_told_dom_in_their_dm_since(make_app):
     [(state, _)] = jev.calls
     assert "<since_in_their_dm_with_dom>" in state and "got the offer" in state
     assert items(app)[0]["state"] == "dropped"
+
+
+async def test_jev_is_asked_whether_it_fits_in_their_dm_when_that_is_where_it_would_go(make_app):
+    # LS-6: asked whether a friend would bring it up "in this chat" while the state said Dom would ask them in their DM,
+    # live Jev split yes/no at 0.06-0.42 on every group-to-DM case; asked about their DM, 0.70-0.92.
+    app = make_app()
+    jev = Jev(care="delicate")
+    await setup(app, jev)
+    await say(app, INTERVIEW, msg_id=5)
+    await notice(app, candidate(5, INTERVIEW_GIST))
+    await app.store.mark_chat_read(GROUP, 5)
+    await tick_at(app, at("2026-01-03T18:00"))
+    [(state, questions)] = jev.calls
+    fits = questions["fits"]["instructions"] + " ".join(questions["fits"]["criteria"].values())
+    assert "their own DM" in fits and "this chat" not in fits and " here" not in fits
+    assert "privately, in their own DM with him" in state
+
+
+async def test_the_canary_asks_a_group_case_bound_for_their_dm_as_production_does(make_app):
+    asked = {}
+
+    class Recording(CanaryJev):
+        async def decide(self, state, questions):
+            case = next(case for gist, case in self.cases.items() if f"<follow_up>{gist}</follow_up>" in state.replace("&amp;", "&"))
+            asked[case["id"]] = (state, questions)
+            return await super().decide(state, questions)
+
+    app = make_app()
+    use(app, Recording())
+    assert await app.dispatch.follow_ups.canary() == ([], True)
+    state, questions = asked["driving"]  # a test, said in a group: the words send it to Omar's DM
+    assert "their own DM" in questions["fits"]["instructions"] and "<since_in_their_dm_with_dom>" in state
+    state, questions = asked["sourdough"]  # plain: asked about the group
+    assert "this chat" in questions["fits"]["instructions"] and "privately" not in state
 
 
 async def test_a_message_id_sent_as_a_string_is_still_noted(make_app):

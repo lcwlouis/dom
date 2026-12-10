@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
 
-from dom.active_context.sensitive_words import SENSITIVE_KINDS, TIME_WORDS
+from dom.active_context.sensitive_words import ORDINARY_PHRASES, SENSITIVE_KINDS, SENSITIVE_PHRASES, TIME_WORDS
 
 STOPWORDS = frozenset({"a", "an", "the", "some", "my", "his", "her", "their", "its", "to", "for", "of", "at", "in", "on"})
 LEADING = ("is", "has")
@@ -63,10 +63,24 @@ def hits(text: str, words: Iterable[str]) -> list[str]:
     return [token for token in tokens(text) if _forms(token) & forms]
 
 
+_ORDINARY = re.compile(r"\b(?:" + "|".join(ORDINARY_PHRASES) + r")\b")
+_SENSITIVE = [(re.compile(r"\b(?:" + "|".join(phrases) + r")\b"), word) for word, phrases in SENSITIVE_PHRASES.items()]
+
+
+def sensitive_hits(text: str, words: Iterable[str]) -> list[str]:
+    """`hits` for a sensitive list, once the exact phrases in which a list word is ordinary (ORDINARY_PHRASES) are
+    taken out ("5 March", "phone charging": any other use of the word still hits) and each exact phrase with a
+    sensitive sense of an unlisted word (SENSITIVE_PHRASES) is read as the list word it stands for ("I'm ill")."""
+    text = _ORDINARY.sub(" ", text.casefold())
+    for phrase, word in _SENSITIVE:
+        text = phrase.sub(f" {word} ", text)
+    return hits(text, words)
+
+
 def sensitive_kind(text: str) -> str | None:
     """The first sensitive kind whose word list `text` hits, or None."""
     for kind, words in SENSITIVE_KINDS.items():
-        if hits(text, words):
+        if sensitive_hits(text, words):
             return kind
     return None
 

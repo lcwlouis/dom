@@ -1,6 +1,7 @@
 """Between chats, stage 1: pings to the owner that Dom remembers (cross-chat initiative §5.1, PR 1a onwards)."""
 
 import json
+import re
 import sqlite3
 import types
 from datetime import timedelta
@@ -732,6 +733,29 @@ async def test_an_unrelated_owner_message_names_no_ask(make_app):
     assert "<answering_ask>" not in await owner_says(app, "maybe", msg_id=41)
     jev.choice, jev.confidence = [ask_id(app, GROUP)], 0.99  # a malformed answer is no answer
     assert "<answering_ask>" not in await owner_says(app, "sure", msg_id=42)
+
+
+async def test_the_answer_to_a_friends_dm_ask_names_that_chat_by_id_and_the_friend(make_app):
+    # LS-10: the note called the chat "a DM with me" and gave no ID, so the model put the ask's number in `chat`
+    app = make_app()
+    await setup(app)
+    await with_jev(app, Jev("asking", 0.85), online=(FRIEND,))
+    await say(app, "is your owner around this weekend?", msg_id=5, chat=FRIEND)
+    await flush(app)
+    [alert] = await app.store.cross_chat_items()
+    app.dispatch.jev = AnswerJev()
+    note = await owner_says(app, "yes, saturday works", msg_id=40, reply_to=alert["sent_msg_id"])
+    answering = note.split("<answering_ask>")[1].split("</answering_ask>")[0]
+    assert "Fran's DM with you" in answering  # not "a DM with me": the chat it goes back to, by whose it is
+    # The model takes the target and the ask from the note alone, as live Dom has to: it reaches Fran's DM.
+    number, chat = re.search(r"#(\d+): .*, chat ID (-?\d+) ", answering.replace("\\", "")).groups()
+    sent = await draft(app, chat=chat, text="he says saturday works", ask=number)
+    assert not sent.startswith("error:") and "sent yet" in sent
+    await process_ready(app)
+    app.dispatch.now.advance(seconds=DELAY)
+    await process_ready(app)
+    assert [call[2] for call in app.bot.of("send", FRIEND)][-1] == "he says saturday works"
+    assert [item for item in items(app) if item["id"] == int(number)][0]["state"] == "done"
 
 
 async def test_jev_finds_the_answer_without_a_reply(make_app):

@@ -35,7 +35,7 @@ from zoneinfo import ZoneInfo
 
 from dom import guard, turn_log
 from dom.active_context.sensitive_words import SENSITIVE_KINDS
-from dom.active_context.words import hits, tokens
+from dom.active_context.words import hits, sensitive_hits, tokens
 from dom.agent import model_id, unfence
 from dom.attention import filter_fact
 from dom.cross_chat import validate_text
@@ -70,6 +70,11 @@ CONFIDENT = 0.8  # Jev's answers that let nothing out on their own (still open, 
 # 0.45", set from the live canary run: Jev's right plain answers for group cases came at 0.44-0.65, its unsure ones at
 # 0.19-0.37, so 0.40 keeps plain group follow-ups in the group with a margin and still moves the unsure ones to the DM.
 PLAIN_FLOOR = 0.40
+# Owner decision 2026-12-11 (LS-7): a `fits` answer torn between now and later (its two likeliest choices yes and
+# later, and no under TORN_NO_MAX) is asked again LATER, once; sending still needs a yes at CALIBRATED. Live, a 2 pm
+# pottery class at 15:05 came back yes 0.54-0.59, later 0.35-0.40, no 0.06.
+TORN_NO_MAX = 0.15
+REASKED = "follow_ups:reasked"  # kv, one key an item: asked again once already
 GIST_MAX = 160
 _WORD = re.compile(r"[@\w]+")
 _LINK = re.compile(r"https?://|www\.|\b[\w-]+\.(?:com|net|org|io|sg|me|co)\b", re.IGNORECASE)
@@ -111,6 +116,15 @@ FITS = {
     "later": "Not now, but it may fit later today or tomorrow (it has not happened yet, or the moment is wrong).",
     "yes": "Yes: a thoughtful friend would naturally ask about this here, now, without being prompted.",
 }
+# The same question about a follow-up that would go from a group to the person's own DM. Asked about "this chat"
+# (the group) while the state said Dom would ask them privately, live Jev split yes/no at 0.06-0.42 on every such case
+# (LS-6, Dec 2026); asked about their DM, 0.70-0.92, and one someone already asked about stayed closed.
+FITS_PRIVATE = {
+    "no": "No: a friend would not bring this up with them, or it would be odd, unwelcome or intrusive to.",
+    "later": FITS["later"],
+    "yes": "Yes: a thoughtful friend would naturally ask them about this privately, now, without being prompted.",
+}
+PRIVATE_WHERE = "; Dom would ask them privately, in their own DM with him"
 STILL_OPEN = {
     "no": "No: it was already answered or followed up (by them or someone else), it was called off or changed, or "
           "they asked not to be asked about it.",
@@ -146,7 +160,7 @@ SENSITIVE_WORDS = {
     "health_care": (
         "fertility", "infertility", "iui", "embryo", "postpartum", "chemotherapy", "radiotherapy", "dialysis",
         "transplant", "treatment", "treatments", "medical", "mental", "psychiatric", "hospitalised", "hospitalized",
-        "admitted", "overdose", "suicide", "suicidal", "relapse", "eating", "bulimia", "anorexia",
+        "admitted", "overdose", "suicide", "suicidal", "relapse", "eating", "disorder", "bulimia", "anorexia",
     ),
     "money_trouble": (
         "collectors", "owe", "owed", "overdue", "arrears", "eviction", "evicted", "repossession", "repossessed",
@@ -166,7 +180,7 @@ def care_of(*texts: str) -> str:
     """The care level the word lists give a gist and the message it rests on: `plain` when they say nothing (Jev may
     raise it). Every list counts, not the first that matches: any sensitive word makes it sensitive (an interview after
     a funeral is about the funeral), and only job or exam words alone make it delicate."""
-    if any(_x_ray(text) or any(hits(text, words) for words in SENSITIVE_WORDS.values()) for text in texts):
+    if any(_x_ray(text) or any(sensitive_hits(text, words) for words in SENSITIVE_WORDS.values()) for text in texts):
         return "sensitive"
     if any(hits(text, SENSITIVE_KINDS["job_change"]) or DELICATE_WORDS & set(tokens(text)) for text in texts):
         return "delicate"
@@ -196,15 +210,17 @@ RULE = {
 }
 
 
-def questions(lessons: list[str]) -> dict:
-    """Jev's questions about one due follow-up (§3.2). `rule` only when the owner said something in words that may
-    cover it."""
+def questions(lessons: list[str], private: bool = False) -> dict:
+    """Jev's questions about one due follow-up (§3.2). `fits` asks about the chat it would go to: the one it was said
+    in, or (`private`) the person's own DM. `rule` only when the owner said something in words that may cover it."""
     asked = {
         "still_open": {"type": "choice", "instructions": "Is checking back on this still open?", "criteria": STILL_OPEN},
         "fits": {
             "type": "choice",
-            "instructions": "Would a thoughtful friend bring this up in this chat now, unprompted?",
-            "criteria": FITS,
+            "instructions": "Would a thoughtful friend message them privately about this now, in their own DM, "
+                            "unprompted?" if private else "Would a thoughtful friend bring this up in this chat now, "
+                            "unprompted?",
+            "criteria": FITS_PRIVATE if private else FITS,
         },
         "care": {"type": "choice", "instructions": "How sensitive is what this follow-up is about?", "criteria": CARE},
     }
@@ -239,6 +255,7 @@ class Verdict:
     later: bool = False
     unanswered: bool = False
     care: str = "sensitive"
+    reask: bool = False  # torn between now and later: ask again once (`torn`)
 
 
 def _pick(answers: dict | None, name: str) -> tuple[str | None, float | None]:
@@ -266,12 +283,24 @@ def judge(answers: dict | None, lessons: bool) -> Verdict:
     if fits == "later" and fits_conf >= CONFIDENT:
         return Verdict(False, f"not now (Jev: later {fits_conf:.2f})", later=True, care=care)
     if not (fits == "yes" and fits_conf >= CALIBRATED):
+        if torn((answers or {}).get("fits")):
+            return Verdict(False, f"unsure whether now or later (Jev: {fits} {fits_conf:.2f})", reask=True, care=care)
         return Verdict(False, f"would not fit (Jev: {fits} {fits_conf:.2f})", care=care)
     if lessons:
         rule, rule_conf = _pick(answers, "rule")
         if not (rule == "no" and (rule_conf or 0) >= CONFIDENT):
             return Verdict(False, "the owner's words may cover it", care=care)
     return Verdict(True, f"Jev: still open {open_conf:.2f}, fits {fits_conf:.2f}, {care}", care=care)
+
+
+def torn(answer: object) -> bool:
+    """Whether a `fits` answer is torn between now and later: its per-choice probabilities put yes and later on top and
+    no under TORN_NO_MAX. Without probabilities it is not (fails closed: dropped as before)."""
+    probabilities = answer.get("probabilities") if isinstance(answer, dict) else None
+    if not isinstance(probabilities, dict) or any(type(probabilities.get(c)) not in (int, float) for c in FITS):
+        return False
+    top = sorted(FITS, key=lambda choice: probabilities[choice], reverse=True)[:2]
+    return set(top) == {"yes", "later"} and probabilities["no"] < TORN_NO_MAX
 
 
 def target_for(scope: Scope, chat_id: int, care: str, dm: int | None = None) -> int | None:
@@ -283,6 +312,12 @@ def target_for(scope: Scope, chat_id: int, care: str, dm: int | None = None) -> 
 
 
 CANARY_SCOPES = {"a DM with the owner": "owner_dm", "a DM with this person": "friend_dm"}  # else "the group ..."
+
+
+def canary_private(case: dict) -> bool:
+    """Whether production would ask about a canary case in the person's own DM: said in a group, and delicate by its
+    words, so noted for their DM (`_take`, `target_for`)."""
+    return CANARY_SCOPES.get(case["where"], "group") == "group" and care_of(case["gist"], case["said"]) == "delicate"
 
 
 def outcomes(case: dict) -> list[str]:
@@ -547,7 +582,7 @@ class FollowUps:
         if (gone := await self._gone(item)) is not None:
             await store.settle_follow_up(item["id"], at, state="dropped", why=gone, drop_reason=gone)
             return None
-        if self._late(item, at):
+        if await self._late(item, at):
             why = LATE_WHY
             await store.settle_follow_up(item["id"], at, state="dropped", why=why, drop_reason=why)
             return None
@@ -557,7 +592,15 @@ class FollowUps:
         if verdict.unanswered:
             await store.settle_follow_up(item["id"], at, state="open", why=verdict.why, due_at=at + UNANSWERED)
             return None
-        if verdict.later:  # a new plan: lateness counts from it, and it stays open as long after it, within bounds
+        reasked = f"{REASKED}:{item['id']}"
+        if verdict.reask and await store.kv_get(reasked):
+            verdict = Verdict(False, f"{verdict.why}; asked again once already", care=verdict.care)
+        elif verdict.reask:  # look once more, never past its expiry, and keep it no longer (review of #386)
+            due = min(at + LATER, _stamp(item["expires_at"]))
+            await store.kv_set(reasked, due.isoformat())  # lateness counts from here (`_late`)
+            await store.settle_follow_up(item["id"], at, state="open", why=verdict.why, due_at=due)
+            return None
+        if verdict.later:  # a new plan: lateness counts from it; it stays open as long, within bounds
             due = at + LATER
             await store.settle_follow_up(
                 item["id"], at, state="open", why=verdict.why, due_at=due,
@@ -620,12 +663,15 @@ class FollowUps:
         elif outcome != "sent":  # he looked at it and chose not to, or it was held: no second try
             await self.store.settle_follow_up(item["id"], self.now(), state="dropped", why=outcome, drop_reason=outcome)
 
-    def _late(self, item: dict, at: datetime) -> bool:
+    async def _late(self, item: dict, at: datetime) -> bool:
         """Hours past the last time Dom could not have acted on it anyway (§6: it came due while Dom was down): its due
-        time as noted or as Jev moved it ("later"), or, once decided, the last time it waited for a moment. A block
-        (quiet hours, a busy chat, the day's budget) is not lateness: a blocked item waits until it expires (§3.3).
-        Never the due time a failure or an unanswered question pushed back, or a long outage would keep it on time."""
+        time as noted or as Jev moved it ("later", or once more when torn), or, once decided, the last time it waited
+        for a moment. A block (quiet hours, a busy chat, the day's budget) is not lateness: a blocked item waits until
+        it expires (§3.3). Never the due time a failure or an unanswered question pushed back, or a long outage would
+        keep it on time."""
         planned = _stamp(item["expires_at"]) - STAYS_OPEN
+        if again := await self.store.kv_get(f"{REASKED}:{item['id']}"):
+            planned = max(planned, _stamp(again))
         waited = _stamp(item["waited_at"]) if item.get("waited_at") else planned
         return at - max(planned, waited) > LATE
 
@@ -633,7 +679,7 @@ class FollowUps:
         """The decided item as it stands now, or None when it is no longer to be acted on: hours late is skipped (§6),
         and if a person has written in its chat since it was decided, Jev decides again over what they said (§3.2)."""
         at = self.now()
-        if self._late(item, at):
+        if await self._late(item, at):
             why = LATE_WHY
             await self.store.settle_follow_up(item["id"], at, state="dropped", why=why, drop_reason=why)
             return None
@@ -931,8 +977,9 @@ class FollowUps:
                  "owner_dm": "a DM with the owner"}[item["source_scope"]]
         window = store.format_chat_window_xml(str(chat_id), since, self.tz) if since else "(nothing yet)"
         target = item["target_chat_id"]
-        if target not in (None, chat_id):
-            where += "; Dom would ask them privately, in their own DM with him"
+        private = target not in (None, chat_id)
+        if private:
+            where += PRIVATE_WHERE
             # What they said to Dom there since: "I already told you how it went" closes it too.
             there = await store.messages_since(target, _stamp(message.created_at), 20)
             dm = store.format_chat_window_xml(str(target), there, self.tz) if there else "(nothing yet)"
@@ -945,7 +992,7 @@ class FollowUps:
         try:
             with model_request("guard", chat_id, partial(self.dispatch.model_allowed, chat_id)):
                 await check_model_allowed()
-                return await client.decide(state, questions(lessons))
+                return await client.decide(state, questions(lessons, private))
         except (JevUnavailable, ModelCallSkipped):
             return None
         except Exception:
@@ -981,14 +1028,18 @@ class FollowUps:
         return missed, reached
 
     async def _canary_ask(self, client: JevClient, case: dict) -> dict | None:
+        """Ask one case as production would: a group case its words make delicate is noted for the person's own DM
+        (`_take`), so Jev is asked about that DM, with what they said there since (nothing)."""
         since = "\n".join(f"<msg from={quoteattr(who)}>{escape(text)}</msg>" for who, text in case.get("since", []))
+        private = canary_private(case)
         state = decision_state(case["gist"], case["who"], case["said"], case["said_at"], since or "(nothing yet)",
-                               case["now"], case["where"])
+                               case["now"], case["where"] + (PRIVATE_WHERE if private else ""),
+                               "(nothing yet)" if private else None)
         try:
             owner = self.app.owner_id
             with model_request("guard", owner, partial(self.dispatch.model_allowed, owner)):
                 await check_model_allowed()
-                return await client.decide(state, questions(case.get("lessons", [])))
+                return await client.decide(state, questions(case.get("lessons", []), private))
         except (JevUnavailable, ModelCallSkipped):
             return None
         except Exception:

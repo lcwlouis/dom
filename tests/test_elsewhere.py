@@ -270,3 +270,23 @@ async def test_items_of_a_chat_an_older_build_forgot_are_dropped_at_start(tmp_pa
         assert gists == ["still known"]
     finally:
         reopened._conn.close()
+
+
+# The quote filter is strict (review of #386): any six words in a row copied from a message make the line a quote,
+# whatever they are. Small words count as copied; names, numbers and capitals shield nothing.
+NOT_READY = "honestly i am not ready to tell him yet"
+
+
+@pytest.mark.parametrize(("line", "message", "drops"), [
+    ("Mei said i am not ready to tell him yet", NOT_READY, True),
+    ("Mei Said I Am Not Ready To Tell Him", NOT_READY, True),  # Title Case is no name
+    ("Kian, I am not ready to tell Mei about the move", "kian i am not ready to tell mei about the move yet", True),
+    ("Sam Mei 5 he is pregnant", "sam mei 5 he is pregnant", True),  # padded with names and a number: still a copy
+    ("The Group: he is pregnant again", "the group he is pregnant again", True),  # a group title shields nothing
+    ("Kian and Mei meet Jo at 5pm Friday", "kian and mei meet jo at 5pm friday", True),
+    ("Tonight's quiz is at the Red Lion at 7:30", "tonights quiz is at the red lion at 730", True),
+    ("Quiz moved to 8pm at the Red Lion", "tonights quiz is at the red lion at 730", False),  # a paraphrase
+    ("Kian and Mei meet at 5pm", "kian and mei meet jo at 5pm friday", False),  # five words in a row: not a quote
+])
+def test_any_six_copied_words_in_a_row_are_a_quote(line, message, drops):
+    assert bool(filter_fact(line, [message])) is not drops

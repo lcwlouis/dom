@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -29,13 +30,14 @@ from xml.sax.saxutils import escape, quoteattr
 from zoneinfo import ZoneInfo
 
 from dom import guard, turn_log
-from dom.active_context.words import sensitive_kind
+from dom.active_context.words import sensitive_kind, stem
 from dom.agent import model_id, unfence
 from dom.attention import filter_fact
 from dom.follow_ups import (
-    CARE, CONFIDENT, FORWARDED_WHY, GIST_MAX, RULE, UNANSWERED, _LINK, _local, _pick, care_of, more_careful, settle_care,
+    CARE, CONFIDENT, FORWARDED_WHY, GIST_MAX, RULE, UNANSWERED, _LINK, _local, _pick, care_of, more_careful,
+    settle_care,
 )
-from dom.jev import JevUnavailable
+from dom.jev import CALIBRATED, JevUnavailable
 from dom.mind import message_chat, news_flow, rule_applies, switch_for
 from dom.models import Scope
 from dom.openers import LAST_MESSAGE
@@ -67,6 +69,27 @@ _KEPT = re.compile(
     re.IGNORECASE,
 )
 KEPT_WHY = "someone asked to keep it in the chat, or it is a surprise"
+QUOTES_WHY = "the gist quotes the message"
+# A gist that quotes its message (six words in a row: `filter_fact`) is restated once by the same model, from the gist
+# alone, with only the gist's own words, and checked again in full; if it brings in any word or number the gist does
+# not have, or still quotes, it is dropped (reviews of #386, LS-2: "pit 12 at east coast park").
+REWORD = (
+    "Restate this one line using only its own words, reordered or shortened: add no word, name, number or fact, and "
+    "never keep six of its words in a row in the same order. Reply with JSON only: "
+    '{"gist": "<the restated line>"}'
+)
+# Words a restatement may add: they carry no fact. Never a tense or a modal ("will", "was", "has"): when changes facts.
+_GLUE = frozenset({
+    "a", "an", "the", "and", "or", "but", "so", "to", "of", "at", "in", "on", "for", "from", "by", "with", "as", "into",
+    "about", "is", "are", "be", "have", "it", "its", "this", "that", "there", "then", "now", "who", "which", "s",
+})
+# A restatement keeps exactly the gist's negations, each as many times: dropping one is a new fact (review of #386).
+_NEGATIONS = frozenset({"not", "no", "never", "none", "nobody", "nothing", "without"})
+_TOKEN = re.compile(r"[^\W_]+")
+_NT = re.compile(r"n't\b")  # "isn't", "won't", "can't": "is not", "wo not", "ca not"
+_NT_BARE = re.compile(  # the same without the apostrophe
+    r"\b(do|does|did|is|are|was|were|ca|could|would|should|have|has|had|wo|ai|must|need)nt\b"
+)
 SWITCHED_OFF = "(not kept: this chat's things are not passed on)"  # the gist of news dropped from a switched-off chat
 
 NEWS_NOTE = (
@@ -157,9 +180,12 @@ def judge(answers: dict | None, offered: set[str], lessons: bool) -> Verdict:
     to, to_conf = _pick(answers, "to")
     if kept is None or worth is None or to is None:
         return Verdict(False, "Jev gave no answer", unanswered=True, care=care)
+    # Whether it is news counts from the shared cut-off, as a ping's and a follow-up's go-ahead do. Whether it was
+    # meant to stay here and who may hear it are privacy gates: a wrong "no" or a wrong audience at 0.65-0.79 would put
+    # a confidence on the owner's card, so they stay at CONFIDENT, with care and the owner's words.
     if not (kept == "no" and kept_conf >= CONFIDENT):
         return Verdict(False, f"may be meant to stay in the chat (Jev: {kept} {kept_conf:.2f})", care=care)
-    if not (worth == "yes" and worth_conf >= CONFIDENT):
+    if not (worth == "yes" and worth_conf >= CALIBRATED):
         return Verdict(False, f"not news worth passing on (Jev: {worth} {worth_conf:.2f})", care=care)
     if to not in offered or to_conf < CONFIDENT:
         return Verdict(False, f"nobody it should go to (Jev: {to} {to_conf:.2f})", care=care)
@@ -178,6 +204,31 @@ def names(text: str, name: str) -> bool:
     def words(said: str) -> str:
         return f" {' '.join(_WORD.findall(said.casefold()))} "
     return words(name) in words(text)
+
+
+def _tokens(text: str) -> list[str]:
+    """Case-folded words, each "n't" spelled out as "not" ("cannot" too)."""
+    text = text.casefold().replace("\u2019", "'").replace("cannot", "can not")
+    text = _NT_BARE.sub(r"\1 not", _NT.sub(" not", text))
+    return _TOKEN.findall(text.replace("'", ""))
+
+
+def _roots(words: list[str]) -> set[str]:
+    """Each word that carries a fact, as a root ("booked", "books" and "book" alike); a number as written."""
+    return {word if any(ch.isdigit() for ch in word) else stem(word).removesuffix("e") for word in words
+            if word not in _GLUE}
+
+
+def _negations(words: list[str]) -> Counter[str]:
+    return Counter("cancel" if word.startswith("cancel") else word for word in words
+                   if word in _NEGATIONS or word.startswith("cancel"))
+
+
+def own_words(fresh: str, gist: str) -> bool:
+    """Whether a restated gist uses only the gist's own words and numbers, and keeps every negation (fail closed:
+    anything new, or a "not" dropped, is a no)."""
+    new, old = _tokens(fresh), _tokens(gist)
+    return bool(roots := _roots(new)) and roots <= _roots(old) and _negations(new) == _negations(old)
 
 
 def kept_here(texts: list[str]) -> bool:
@@ -261,6 +312,9 @@ class PassOn:
             return None
         now = self.now()
         refused = await self._refusal(chat_id, scope, message, gist)
+        if refused == QUOTES_WHY and (fresh := await self._reword(chat_id, gist)):
+            gist = fresh
+            refused = await self._refusal(chat_id, scope, message, gist)
         care = "sensitive" if sensitive_kind(gist) or sensitive_kind(message.text) else "plain"
         if refused is None and care == "sensitive":
             refused = "sensitive: never passed on"
@@ -288,7 +342,7 @@ class PassOn:
         if rule := switch_for(await self.store.mind_rules(), "never", "news", chat_id, message.sender_user_id):
             return f"the owner's rule #{rule['id']}"
         if not filter_fact(gist, [message.text]):
-            return "the gist quotes the message"
+            return QUOTES_WHY
         if _LINK.search(gist) or guard._CONTACT.search(gist):
             return "a link, handle or contact detail"
         try:
@@ -300,6 +354,24 @@ class PassOn:
         if await self._kept(chat_id, message):
             return KEPT_WHY
         return None
+
+    async def _reword(self, chat_id: int, gist: str) -> str:
+        """The gist in fresh words (REWORD), or "" when the model gives none. The model sees only the gist."""
+        request = [{"role": "system", "content": REWORD}, {"role": "user", "content": gist}]
+        try:
+            with model_request("memory", chat_id, partial(self.dispatch.background_allowed, chat_id)):
+                await check_model_allowed()
+                reply = await self.app.client.complete(request, [])
+            data = json.loads(unfence(reply.get("content") or ""))
+        except (ModelCallSkipped, ValueError):
+            return ""
+        except Exception:
+            log.warning("could not reword news in chat %s", chat_id, exc_info=True)
+            return ""
+        fresh = data.get("gist") if isinstance(data, dict) else None
+        if not isinstance(fresh, str) or not own_words(fresh, gist):
+            return ""
+        return " ".join(fresh.split())[:GIST_MAX]
 
     async def _kept(self, chat_id: int, message) -> bool:
         """Whether anyone asked to keep it in the chat: in a lead-in just before it, in it, or in anything said since

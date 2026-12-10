@@ -11,7 +11,7 @@ import pytest
 
 from dom.config import BetweenChatsConfig
 from dom.mind import Mind, may_hear, news_flow
-from dom.pass_on import CARDS_A_DAY, KEPT_WHY, NEWS_NOTE, judge, kept_here
+from dom.pass_on import CARDS_A_DAY, KEPT_WHY, NEWS_NOTE, REWORD, judge, kept_here, own_words
 from dom.telegram.handlers import handle_message
 from test_cross_chat import approve_chat
 from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg
@@ -172,12 +172,13 @@ def test_said_openly(text):
     (None, "Jev gave no answer"),
     ({"worth": ("yes", .9), "kept": ("no", .9), "to": ("t1", .9)}, "sensitive: never passed on"),  # no care answer
     ({"care": ("sensitive", .9), "worth": ("yes", .9), "kept": ("no", .9), "to": ("t1", .9)}, "sensitive: never passed on"),
-    ({"care": ("plain", .9), "worth": ("yes", .9), "kept": ("no", .7), "to": ("t1", .9)}, "may be meant to stay"),
+    ({"care": ("plain", .9), "worth": ("yes", .9), "kept": ("no", .72), "to": ("t1", .9)}, "may be meant to stay"),
     ({"care": ("plain", .9), "worth": ("yes", .9), "kept": ("yes", .9), "to": ("t1", .9)}, "may be meant to stay"),
     ({"care": ("plain", .9), "worth": ("no", .9), "kept": ("no", .9), "to": ("t1", .9)}, "not news"),
     ({"care": ("plain", .9), "worth": ("yes", .9), "kept": ("no", .9), "to": ("t9", .9)}, "nobody it should go to"),
     ({"care": ("plain", .9), "worth": ("yes", .9), "kept": ("no", .9), "to": ("nobody", .9)}, "nobody it should go to"),
     ({"care": ("plain", .9), "worth": ("yes", .9), "kept": ("no", .9), "to": ("t1", .5)}, "nobody it should go to"),
+    ({"care": ("plain", .9), "worth": ("yes", .6), "kept": ("no", .9), "to": ("t1", .9)}, "not news"),
 ])
 def test_only_confident_answers_and_offered_targets_act(answers, why):
     shaped = None if answers is None else {k: {"choice": c, "confidence": p} for k, (c, p) in answers.items()}
@@ -194,6 +195,18 @@ def test_news_takes_the_shared_care_rule_and_stays_as_careful_as_before(care, co
     answers = {k: {"choice": c, "confidence": .9} for k, c in {"worth": "yes", "kept": "no", "to": "t1"}.items()}
     verdict = judge({**answers, "care": {"choice": care, "confidence": confidence}}, {"t1"}, False)
     assert verdict.act is acts and (acts or "never passed on" in verdict.why)
+
+
+def test_worth_counts_from_the_calibrated_cut_off_and_the_privacy_gates_from_08():
+    # LS-4: whether it is news counts from 0.65, as pings and fits do; whether it was meant to stay and who may hear it
+    # are privacy gates and stay at 0.8 (review of #386)
+    answers = {k: {"choice": c, "confidence": p} for k, (c, p) in
+               {"care": ("plain", .9), "worth": ("yes", .66), "kept": ("no", .8), "to": ("t1", .8)}.items()}
+    assert judge(answers, {"t1"}, False).act
+    unsure_kept = judge({**answers, "kept": {"choice": "no", "confidence": .79}}, {"t1"}, False)
+    assert not unsure_kept.act and unsure_kept.why.startswith("may be meant to stay")
+    unsure_to = judge({**answers, "to": {"choice": "t1", "confidence": .79}}, {"t1"}, False)
+    assert not unsure_to.act and unsure_to.why.startswith("nobody it should go to")
 
 
 def test_a_confident_yes_picks_the_offered_target():
@@ -255,6 +268,92 @@ async def test_a_candidate_code_refuses_is_logged_dropped(make_app, text, gist, 
     [item] = items(app)
     assert item["state"] == "dropped" and item["drop_reason"].startswith(reason)
     assert "not passed on" in item["why"]
+
+
+# A gist that quotes the message is reworded once by the model and checked again in full (review of #386, LS-2).
+PIT = "we booked pit 12 at east coast park sunday 4pm, feel free to invite the trivia gang too"
+PIT_GIST = "Nina booked pit 12 at East Coast Park for Sunday 4pm"
+
+
+def rewords(app):
+    return [r for r in app.script.requests if r["messages"][0]["content"] == REWORD]
+
+
+async def test_a_gist_that_quotes_the_message_is_reworded_once_and_noted(make_app):
+    app = make_app()
+    await setup(app)
+    await say(app, PIT, msg_id=5)
+    app.script.contents = [json.dumps({"gist": "East Coast Park's pit 12 for Sundays at 4pm: booked by Nina"})]
+    [item_id] = await notice(app, {"msg": 5, "gist": PIT_GIST})
+    [item] = items(app)
+    assert item["state"] == "open" and item["gist"] == "East Coast Park's pit 12 for Sundays at 4pm: booked by Nina"
+    [request] = rewords(app)
+    assert request["messages"][1]["content"] == PIT_GIST and PIT not in json.dumps(request)  # only the gist goes
+
+
+@pytest.mark.parametrize(("reworded", "reason"), [
+    ("Nina booked pit 12 at East Coast Park on Sunday", "the gist quotes the message"),  # still a copy
+    # only the gist's own words: anything new is dropped, never trusted (review of #386, round 4)
+    ("Nina has East Coast Park's pit 12 for a Sunday 4pm barbecue", "the gist quotes the message"),  # a new fact
+    ("East Coast Park pit 14 for Sunday 4pm, booked by Nina", "the gist quotes the message"),  # a new number
+    ("East Coast Park pit 12 for Sunday 4pm, booked by Nina and Jo", "the gist quotes the message"),  # a new name
+    ("not json at all", "the gist quotes the message"),
+    ("Pit 12 at East Coast Park, Sunday 4pm", "the gist quotes the message"),  # no new words: but still a copy
+])
+async def test_a_reworded_gist_meets_every_gate_again(make_app, reworded, reason):
+    app = make_app()
+    await setup(app)
+    await say(app, PIT, msg_id=5)
+    app.script.contents = [reworded if reworded == "not json at all" else json.dumps({"gist": reworded})]
+    assert await notice(app, {"msg": 5, "gist": PIT_GIST}) == []
+    [item] = items(app)
+    assert item["state"] == "dropped" and item["drop_reason"].startswith(reason)
+    assert len(rewords(app)) == 1  # once, never again
+
+
+@pytest.mark.parametrize(("fresh", "ok"), [
+    ("east coast park PIT 12, sunday 4pm: booked by nina", True),  # reordered, any case, glue words added
+    ("Nina books East Coast Park's pit 12 for Sundays at 4pm", True),  # tense and plural variants
+    ("Nina booked pit 12", True),  # shortened
+    ("Nina booked pit 12 for a party", False),  # a new word
+    ("Nina booked pit 13 for Sunday 4pm", False),  # a new number
+    ("Nina booked pit 12 for Sunday 5pm", False),
+    ("Nina and Jo booked pit 12", False),  # a new name
+    ("", False), ("the and of", False),  # nothing that carries a fact
+])
+def test_a_restated_gist_may_only_use_the_gists_own_words(fresh, ok):
+    assert own_words(fresh, PIT_GIST) is ok
+
+
+@pytest.mark.parametrize(("gist", "fresh", "ok"), [
+    # a negation dropped or added is a new fact (review of #386, round 5)
+    ("The gym is not closed on Sunday", "The gym is closed on Sunday", False),
+    ("The gym isn't closed on Sunday", "On Sunday the gym is closed", False),
+    ("The gym isn\u2019t closed on Sunday", "On Sunday the gym is closed", False),
+    ("the gym isnt closed on sunday", "the gym closed on sunday", False),
+    ("Nobody can make Friday", "Can make Friday", False),
+    ("Quiz on Friday was never cancelled", "Quiz on Friday was cancelled", False),
+    ("The quiz is on, not cancelled", "The quiz is not on, not cancelled", False),  # one more "not"
+    ("Kian won't come to the quiz", "Kian will come to the quiz", False),
+    # so is when it happens: tense and modal words carry facts
+    ("The gym is closed on Sunday", "The gym will be closed on Sunday", False),
+    ("The gym is closed on Sunday", "The gym was closed on Sunday", False),
+    ("The gym is closed on Sunday", "The gym has been closed on Sunday", False),
+    # still a plain restatement
+    ("The gym isn't open on Sunday", "On Sunday, the gym is not open", True),
+    ("The gym will be closed on Sunday", "On Sunday the gym will be closed", True),
+])
+def test_a_restatement_keeps_every_negation_and_tense(gist, fresh, ok):
+    assert own_words(fresh, gist) is ok
+
+
+async def test_nothing_is_reworded_when_an_earlier_gate_refuses(make_app):
+    app = make_app()
+    await setup(app)
+    await say(app, PIT, msg_id=5)
+    await app.store.set_may_pass_on(GROUP, False)
+    assert await notice(app, {"msg": 5, "gist": PIT_GIST}) == []
+    assert items(app)[0]["drop_reason"] == "this chat's things are not passed on (its switch)" and not rewords(app)
 
 
 async def test_a_secret_said_just_after_counts_too(make_app):

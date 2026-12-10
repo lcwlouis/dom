@@ -194,6 +194,57 @@ def test_v5_matches_stems_on_both_sides():  # N-2
     assert W.sensitive_kind("is on dates") == "relationships"
 
 
+@pytest.mark.parametrize("text", [
+    "dinner on 5 March", "Saturday 6 March at 4pm", "Thursday 4 March 2027", "march 5th", "5th march", "March 2027",
+    "did you hear", "did u hear the news", "i hear you", "the fast food place", "phone charging", "charging my phone",
+])
+def test_v5_a_list_word_in_an_exact_ordinary_phrase_is_not_sensitive(text):  # LS-3
+    assert W.sensitive_kind(text) is None
+    assert "march" in TIME_WORDS  # a month is still a time word
+
+
+@pytest.mark.parametrize("text", [
+    "ok ill clear my desk", "ill be there at 7", "ill check with him", "wake me up at 7", "the wake up call",
+    "his wake up time is 6", "i wake early", "a wake-up call", "wake up!",
+])
+def test_v5_ill_and_wake_are_off_the_lists(text):  # owner decision 2026-12-11: "ill" is "I'll", "wake" is waking up
+    assert W.sensitive_kind(text) is None
+
+
+@pytest.mark.parametrize(("text", "kind"), [
+    ("I'm ill", "health"), ("I\u2019m ill today", "health"), ("im ill", "health"), ("I am ill", "health"),
+    ("feeling ill", "health"), ("she felt ill at work", "health"), ("he's been ill all week", "health"),
+    ("his mum fell ill", "health"), ("ill with a bad cold", "health"), ("ILL WITH SOMETHING", "health"),
+    ("seriously ill", "health"), ("terminally ill", "health"), ("mentally ill", "health"),
+    ("the wake is on friday", "bereavement"), ("going to the wake", "bereavement"), ("a wake for his dad", "bereavement"),
+    ("her wake", "bereavement"), ("at their wake tonight", "bereavement"), ("his wake", "bereavement"),
+    ("wake is on sunday", "bereavement"),
+])
+def test_v5_the_illness_and_mourning_phrases_still_hit(text, kind):  # owner: "ill" and "wake" only lost the chat-speak
+    assert W.sensitive_kind(text) == kind
+
+
+@pytest.mark.parametrize(("text", "kind"), [
+    ("I'm sick", "health"), ("feeling unwell", "health"), ("the funeral is friday", "bereavement"),
+    ("a date tonight", "relationships"), ("court on monday", "legal"), ("pride parade", "identity"),
+])
+def test_v5_the_other_ordinary_sense_words_stay(text, kind):  # only "ill" and "wake" were dropped
+    assert W.sensitive_kind(text) == kind
+
+
+@pytest.mark.parametrize(("text", "kind"), [
+    ("the protest march on saturday", "politics"), ("join the march on saturday", "politics"),
+    ("the climate march", "politics"), ("march for climate on 5 March", "politics"),  # one month use, one march
+    ("in march for climate", "politics"), ("we march 5 miles tomorrow", "politics"), ("march 20 on parliament", "politics"),
+    ("dinner on March 5", "politics"),  # a bare day after the month could be a count: errs sensitive (round 4) ("thousands march 1000 strong", "politics"), ("by mid march", "politics"), ("see you in march", "politics"),  # no date:
+    # a month without a day could be a march, so it errs sensitive (review of #386)
+    ("I am going to fast tomorrow", "religion"), ("fasting for ramadan", "religion"), ("we fast for lent", "religion"),
+    ("the hearing is friday", "legal"), ("did you hear his hearing got moved", "legal"), ("he got fired", "job_change"),
+])
+def test_v5_the_sensitive_sense_still_hits(text, kind):  # review of #386: fail-safe toward sensitive
+    assert W.sensitive_kind(text) == kind
+
+
 def test_v6_refuses_time_words():
     for word in ("tomorrow", "tonight", "saturday", "week", "december"):
         assert checks.code_checks(f"is out {word}", inputs()).stage == "V6", word

@@ -6,7 +6,7 @@ import pytest
 from dom.config import load_config
 from dom.home import Home
 from dom.jev import JevClient, JevUnavailable
-from dom.triage import Triage, persona_card, triage_offline, triage_online
+from dom.triage import Triage, for_owner_question, persona_card, triage_offline, triage_online
 
 
 @pytest.fixture
@@ -421,3 +421,13 @@ async def test_the_confidence_setting_still_floors_ignore(jev):
 def test_probability_reads_jevs_probabilities_and_falls_back_to_its_confidence(answer, choice, expected):
     from dom.jev import probability
     assert probability(answer, choice) == expected
+
+
+def test_asking_dom_to_check_with_the_owner_is_asking_for_him():
+    # LS-9: "can u check if kian saw my text" came back no (0.46) and "does kian want me to keep a bowl for him" asking
+    # (0.38) while the criteria named neither; named, live Jev said asking at 0.91 and 0.66-0.70, and the rhetorical
+    # "where is kian when you need someone" and talk about him stayed no.
+    question = for_owner_question("Captain")
+    said = question["instructions"] + question["criteria"]["asking"]
+    assert "check with him" in said and "pass something on to him" in said and "what he wants" in said
+    assert "Talking about him" in question["criteria"]["no"]
