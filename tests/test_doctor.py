@@ -525,6 +525,7 @@ def test_self_directed_work_reports_the_last_guard_verification(home, monkeypatc
     main(["doctor", str(home)])
     out = capsys.readouterr().out
     assert "warn self-directed work: Network guard NOT verified" in out and "192.0.2.1:443" in out
+    assert "2026-01-01T12:00" not in out and " 1 Jan " in out  # the owner's local time, not a raw UTC stamp
     record(True, "verified")
     assert main(["doctor", str(home)]) == 0
     assert "ok self-directed work: Network guard verified from inside the sandbox" in capsys.readouterr().out

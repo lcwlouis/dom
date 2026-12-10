@@ -15,6 +15,7 @@ from dom import projects, turn_log
 from dom.actions import MOVE_REMINDER_REQUEST, Actions, Bubble, RequestedAction, completion_sentences, promised_action, requested_actions
 from dom.jev import JevUnavailable
 from dom.notice import shorten
+from dom.owner_time import day_label
 from dom.secrets import redact_secrets
 from dom.usage import ModelCallSkipped, model_request
 from dom.video_links import SAW_FRAMES, WATCHED, parse_link
@@ -437,9 +438,19 @@ _JOB_VERBS = {
     "change": r"changed|updated|edited|moved|rescheduled|deleted|removed|cancell?ed",
     "run": r"ran|run|sent",
 }
-_DID = r"(?:^\W*(?:(?:ok(?:ay)?|done|sorted|yep|sure|alright)[\s,.!]+)*|\bi(?:'ve| have)?\s+(?:(?:just|already|now|also)\s+)*)"
+_DID_BARE = r"^\W*(?:(?:ok(?:ay)?|done|sorted|yep|sure|alright)[\s,.!]+)*"
+_DID_I = r"\bi(?:'ve| have)?\s+(?:(?:just|already|now|also)\s+)*"
 _IS = r"(?:\s+(?:is|are|was|has been|have been|got)|'s)?\s+(?:(?:now|all|already)\s+)*"
-_JOB_DID = {kind: re.compile(rf"{_DID}(?:{verbs})\s+{_JOB_THING}", re.I) for kind, verbs in _JOB_VERBS.items()}
+# "scheduled jobs" with nothing between is the feature's name, not a claim that Dom scheduled one.
+_JOB_DID = {
+    kind: re.compile(
+        rf"{_DID_I}(?:{verbs})\s+{_JOB_THING}"
+        # With no "I", "scheduled jobs" at the start of a line is the feature's name ("- scheduled jobs like headlines").
+        rf"|{_DID_BARE}(?:{verbs})(?!(?<=\bscheduled)\s+jobs?\b)\s+{_JOB_THING}",
+        re.I,
+    )
+    for kind, verbs in _JOB_VERBS.items()
+}
 _JOB_IS = {
     kind: re.compile(rf"{_JOB_THING}{_IS}(?:{verbs})\b", re.I)
     for kind, verbs in (_JOB_VERBS | {"resume": _JOB_VERBS["resume"] + "|live|active|running", "run": "ran|sent|run"}).items()
@@ -923,16 +934,19 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> li
     return [Bubble(text="nah, i haven't got that done.")]
 
 
+_REPEAT_WORDS = {"daily": ", every day", "weekdays": ", on weekdays", "weekly": ", every week"}
+
+
 def _receipt_line(item: Receipt) -> str:
     if item.tool == "jobs":
         return f"{'paused' if item.action == 'pause' else 'resumed'} {shorten(item.facts.get('title') or 'that job', 80)}."
     if item.tool == "remind":
-        text = shorten(item.facts.get("text") or "that reminder", 100)
+        text = f'"{shorten(item.facts["text"], 100)}"' if item.facts.get("text") else "that reminder"
         if item.action == "cancel" or not item.facts.get("when"):
             return f"cancelled {text}." if item.action == "cancel" else f"updated {text}."
-        clock = datetime.fromisoformat(item.facts["when"]).strftime("%d %b, %H:%M").lstrip("0")
-        repeat = f" ({item.facts['repeat']})" if item.facts.get("repeat") else ""
-        return f"{'moved' if item.action == 'update' else 'set'} {text} for {clock}{repeat}."
+        clock = day_label(item.facts["when"], clock=True, year=False)
+        repeat = _REPEAT_WORDS.get(item.facts.get("repeat") or "", "")
+        return f"moved {text} to {clock}{repeat}." if item.action == "update" else f"set {text} for {clock}{repeat}."
     if result := item.facts.get("result"):
         line = shorten(" ".join(str(result).split()), 160)
         return line[:1].lower() + line[1:]
@@ -968,6 +982,20 @@ _JOB_CLAIM = re.compile(
 )
 
 
+def _without(text: str, parts: list[str], dropped: set[int]) -> str:
+    """The text without the dropped sentences, each kept one joined to the last by the widest break between them
+    (a list keeps its lines; sentences in a line keep their space)."""
+    breaks = _WORDS.findall(text)
+    out, gap = "", ""
+    for index, part in enumerate(parts):
+        if index and (not gap or breaks[index - 1].count("\n") > gap.count("\n")):
+            gap = breaks[index - 1]
+        if index in dropped or not part.strip():
+            continue
+        out, gap = (out + gap + part if out else part), ""
+    return out
+
+
 def job_claim(text: str) -> bool:
     """Whether a scheduled job's message claims or promises an action of Dom's own, outside quoted words."""
     return _claimed(_JOB_CLAIM, _QUOTED.sub("", text.replace("\u2019", "'"))) or bool(UNSUPPORTED_NAG.search(text))
@@ -999,9 +1027,9 @@ async def verify(actions: Actions, ledger: TurnLedger, requested: tuple[Requeste
     turn_log.step("Unsupported action claim blocked")
     turn_log.event("action_verification", blocked=sorted(set(bad.values())), uncertain=len(uncertain))
     kept = [
-        bubble.model_copy(update={"text": " ".join(remainder)})
+        bubble.model_copy(update={"text": remainder})
         for b, bubble in enumerate(actions.bubbles)
-        if (remainder := [part for s, part in enumerate(sentences[b]) if (b, s) not in bad and part.strip()])
+        if (remainder := _without(bubble.text, sentences[b], {s for c, s in bad if c == b}))
     ]
     for reason, line in (("held send", WAITING_LINE), ("held task", WAITING_TASK_LINE)):
         if kept and reason in bad.values() and not any(_WAITING.search(bubble.text) for bubble in kept):

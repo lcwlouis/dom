@@ -50,7 +50,7 @@ NOTE_PREFIX = "The owner added a note on the dashboard: "
 
 class Send(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    text: str = Field("", max_length=talk.MAX_TEXT + 100)
+    text: str = ""  # its limit is talk.MAX_TEXT, checked with the owner's wording in talk.py; the body is bounded above
     photo: str | None = Field(None, max_length=11_000_000)  # base64, at most 8 MB decoded
     mime: str | None = Field(None, max_length=40)
     file: str | None = Field(None, max_length=MAX_SEND)  # base64, at most 20 MB decoded, as a document

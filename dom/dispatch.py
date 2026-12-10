@@ -26,7 +26,7 @@ from dom import (
 )
 from dom.secrets import redact_secrets  # noqa: F401  read from here by dom.desktop.reports, so patches here reach it
 from dom import window as chat_window
-from dom.actions import SEEN, Actions, Bubble, SendFile, asks_for_media
+from dom.actions import SEEN, Actions, Bubble, SendFile, asks_for_media, asks_for_sticker
 from dom.active_context.service import PacTurn
 from dom.attention import FACT_INSTRUCTION, Attention, Tier, filter_fact
 from dom.follow_ups import FollowUps
@@ -2344,7 +2344,9 @@ class Dispatcher:
                     actions = actions.model_copy(update={"sticker": None, "gif": None})
                 elif media == "less":
                     sticker_cooldown = max(sticker_cooldown * 4, 30 * 60)
-            if actions.sticker and actions.bubbles and sticker_cooldown > 0:
+            # The cooldown keeps Dom from sending stickers on his own too often; one the owner asks for goes out.
+            sticker_asked = newest is not None and newest.sender_user_id == app.owner_id and asks_for_sticker(newest.text or "")
+            if actions.sticker and actions.bubbles and sticker_cooldown > 0 and not sticker_asked:
                 last_sticker = self._last_sticker.get(chat_id)
                 if last_sticker is not None and (self.now() - last_sticker).total_seconds() < sticker_cooldown:
                     actions = actions.model_copy(update={"sticker": None})  # Actions is a pydantic model

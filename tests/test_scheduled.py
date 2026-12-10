@@ -496,6 +496,8 @@ async def test_failure_episode_notifies_once_then_auto_pauses(make_app):
     assert (await app.store.get_job(job["id"]))["paused_reason"] == "failures"
     assert len(await app.store.job_runs(job["id"])) == 3
     assert len(await owner_events(app, "did not run")) == 3 and len(sends(app)) == 2
+    [check] = [check for check in _scheduled_jobs(app.config, app.home.root) if check.id == "jobs.runs"]
+    assert check.status == "warn" and "Daily brief was held" in check.detail  # /setup no longer shows jobs as fine
     assert await app.scheduled.resume(job["public_id"])
     assert (await app.store.get_job(job["id"]))["failures"] == 0
 

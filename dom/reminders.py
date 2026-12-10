@@ -30,6 +30,7 @@ from dom.instruction_text import reads_as_instruction, text_digest
 from dom.memory import prompt as memory_prompt
 from dom.models import StoredMessage
 from dom.notice import send_notice, shorten
+from dom.owner_time import day_label
 from dom.prompt import build_messages
 from dom.telegram.executor import FloodBudget, send_chunk, send_text
 from dom.telegram.format import TextChunk, format_delivery
@@ -83,14 +84,17 @@ def _after_gap(wall: datetime, tz: ZoneInfo) -> datetime | None:
     return None
 
 
+WHEN_FORMAT = "when must be an ISO-8601 local date and time such as 2026-12-10T21:30"
+
+
 def _parse_when(when: str, tz: ZoneInfo) -> datetime:
     if not isinstance(when, str) or when[10:11] not in ("T", " "):
-        raise ValueError("when must be an ISO-8601 date and time")
+        raise ValueError(WHEN_FORMAT)
     try:
         instant = datetime.fromisoformat(when)
         due = instant.astimezone(timezone.utc) if instant.tzinfo else _utc_local(instant, tz)
     except (OverflowError, ValueError):
-        raise ValueError("when must be an ISO-8601 date and time") from None
+        raise ValueError(WHEN_FORMAT) from None
     if due is None:
         raise ValueError("when is a local time that does not exist")
     return due
@@ -175,12 +179,39 @@ def _next_due(due: datetime, repeat: str, now: datetime, tz: ZoneInfo, wall_time
     return occurrence[0] if occurrence is not None else None
 
 
+_LITTLE_WORDS = frozenset({
+    "the", "and", "for", "you", "your", "my", "our", "this", "that", "with", "from", "into", "it",
+    "a", "an", "to", "at", "on", "in", "of", "is", "be", "me", "do", "by", "or", "so", "as", "if", "up",
+})
+
+
+def _stems(text: str) -> set[str]:
+    """The words of a reminder that carry its meaning, each cut to a rough stem: "moving" and "move" both give "mov".
+    A word with a digit always counts as it is ("2", "5pm"), and so does a short name ("Al")."""
+    stems = set()
+    for word in re.findall(r"\w+", text.casefold()):
+        if any(char.isdigit() for char in word):
+            stems.add(word)
+            continue
+        if len(word) < 2 or word in _LITTLE_WORDS:
+            continue
+        for suffix in ("ing", "ed", "es", "s", "e"):
+            if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+                word = word[: -len(suffix)]
+                break
+        stems.add(word)
+    return stems
+
+
 def _carry(styled: str | None, text: str) -> str:
-    """The model's styled text when it still says what the owner asked to remember, else it followed by the stored text."""
+    """The model's styled text when it still says what the owner asked to remember (every word that matters, in any
+    form or order: "laundry needs moving" carries "Move the laundry"), else it followed by the stored text."""
     plain = f"⏰ {text}"
     if not styled:
         return plain
-    if " ".join(text.split()).casefold() in " ".join(styled.split()).casefold():
+    folded = " ".join(styled.split()).casefold()
+    needed = _stems(text)
+    if " ".join(text.split()).casefold() in folded or (needed and needed <= _stems(styled)):
         return styled
     return f"{styled}\n{plain}"
 
@@ -444,7 +475,7 @@ class Reminders:
             return datetime.fromisoformat(value).astimezone(self._tz).isoformat()
 
         return {
-            "id": row["public_id"], "text": row["text"], "when": local(row["due_at"]),
+            "id": row["public_id"], "text": row["text"], "when": local(row["due_at"]), "day": day_label(local(row["due_at"]), clock=True),
             "status": "delivery unconfirmed" if row["status"] == "done" and not row["delivery_confirmed"] else row["status"],
             "repeat": row["repeat"], "importance": row["importance"],
             "last_fired": local(row["fired_at"]) if row["fired_at"] and row["delivery_confirmed"] else None,
@@ -694,7 +725,8 @@ class Reminders:
                 messages = build_messages(
                     app.home, "owner_dm", owner, [], "",
                     "Send one short in-character reminder using the reminder text below as content. "
-                    "Include what the owner asked to remember. Do not invent a clock time or promise another nudge. "
+                    "Keep every word that matters in the reminder text (the thing to do, names, numbers), in any order. "
+                    "Do not invent a clock time or promise another nudge. "
                     f"This occurrence was scheduled for {due.isoformat()}.\n"
                     f"<reminder>{escape(text)}</reminder>",
                     memory_text=mem_text, notes_blocks=notes_blocks,

@@ -728,6 +728,7 @@ def test_edit_config_detects_concurrent_change_and_sleep_handles_missing_habits(
     ctx = ctx_for(home)
     assert SLEEP.apply(ctx, {"sleep": "23:59-07:30"}).changed is False
     assert SLEEP.apply(ctx, {"sleep": "23:00-07:00"}).changed is True
+    assert SLEEP.current(ctx).detail == "sleeps 23:00-07:00"  # /setup labels the range
     assert 'sleep: "23:00-07:00"' in (home / "memory/HABITS.md").read_text()
 
 

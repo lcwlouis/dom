@@ -102,6 +102,38 @@ async def test_goal_validation_rejects_bad_inputs(make_app, kwargs, match):
         await app.goals.create(**kwargs)
 
 
+async def test_a_goal_update_refuses_a_field_it_would_ignore(make_app):
+    app = make_app()
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, reminders=app.dispatch.reminders, app=app)
+    gid = json.loads(await GOALS_TOOL.handler(
+        {"action": "create", "text": "Sell coasters at the market on 20 Dec", "target_date": "2026-12-20"}, ctx))["id"]
+    refused = await GOALS_TOOL.handler(
+        {"action": "update", "goal_id": gid, "target_date": "2026-12-21", "note": "market is on the 21st", "reminder_id": ""},
+        ctx,
+    )
+    assert refused.startswith("error: update does not use note, so nothing was saved") and "text" in refused
+    [goal] = json.loads(await GOALS_TOOL.handler({"action": "list"}, ctx))
+    assert goal["target_date"] == "2026-12-20"  # nothing half applied
+    updated = json.loads(await GOALS_TOOL.handler(
+        {"action": "update", "goal_id": gid, "text": "Sell coasters at the market on 21 Dec", "target_date": "2026-12-21"}, ctx))
+    assert updated["text"].endswith("21 Dec") and updated["target_date"] == "2026-12-21"
+    assert updated["target_day"] == "Mon 21 Dec 2026"  # the weekday comes from code, not the model
+    # The placeholders a model writes into a field it means to leave empty are not a field set.
+    padded = json.loads(await GOALS_TOOL.handler(
+        {"action": "update", "goal_id": gid, "target_date": "2026-12-22", "reminder_id": "none", "note": "auto"}, ctx))
+    assert padded["target_date"] == "2026-12-22"
+
+
+def test_dates_dom_reads_carry_their_weekday():
+    from dom import goals
+    from dom.owner_time import day_label
+    assert day_label("2026-12-21") == "Mon 21 Dec 2026"
+    assert day_label("2026-12-10T21:30:00+08:00", clock=True, year=False) == "Thu 10 Dec, 21:30"
+    goal = {"public_id": "g1", "text": "Market stall", "status": "active", "target_date": "2026-12-21"}
+    assert "target Mon 21 Dec 2026" in goals.prompt_block([goal], "owner_dm", OWNER, OWNER)
+    assert "target date: Mon 21 Dec 2026" in goals.checkin_opener_note(goal)
+
+
 async def test_goal_tool_and_remind_goal_link_in_owner_dm(make_app):
     app = make_app()
     now = app.dispatch.now()

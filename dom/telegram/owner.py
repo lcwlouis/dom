@@ -88,6 +88,7 @@ OWNER_COMMANDS = [
     BotCommand(command="import", description="Bring memories from another assistant"),
     BotCommand(command="export", description="Get a zip of everything Dom remembers"),
     BotCommand(command="update", description="Check for and install a new release"),
+    BotCommand(command="help", description="List these commands"),
 ]
 
 PROPOSALS_PER_PAGE = 10
@@ -182,6 +183,19 @@ async def publish_menu(bot, owner_id: int, extra: list[BotCommand] | None = None
     except Exception:
         log.exception("could not clear the default command menu")
     return ok
+
+
+# Commands that work only in Telegram: /side is sent as a reply to a Telegram message. (/import works on Talk too,
+# with the export attached as a file.)
+TELEGRAM_ONLY = frozenset({"side"})
+
+
+async def help_text(app: App, *, talk: bool = False) -> str:
+    """/help: the owner's commands, from the same list as the Telegram menu, approved plugin commands after them. On
+    the Talk page, without the ones that work only in Telegram."""
+    commands = [*OWNER_COMMANDS, *await surfaces.menu_commands(app)][:surfaces.MAX_MENU]
+    shown = [c for c in commands if not (talk and c.command in TELEGRAM_ONLY)]
+    return "Your commands:\n" + "\n".join(f"/{c.command} - {c.description}" for c in shown)
 
 
 async def refresh_menu(app: App) -> bool:

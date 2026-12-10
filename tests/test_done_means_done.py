@@ -91,7 +91,7 @@ async def test_false_reminder_confirmation_is_replaced_with_the_committed_time(m
         await deliver(app, tg(OWNER, OWNER, text="remind me to walk the dog in 3 minutes"))
     saved, = await app.dispatch.reminders.active()
     assert saved["due_at"] == "2026-01-01T12:03:00+00:00" and saved["repeat"] == ""
-    assert [row[2] for row in app.bot.of("send", OWNER)] == ["set Walk the dog for 1 Jan, 12:03."]
+    assert [row[2] for row in app.bot.of("send", OWNER)] == ['set "Walk the dog" for Thu 1 Jan, 12:03.']
     assert len(script.requests) == 2
 
 
@@ -211,7 +211,7 @@ async def test_jev_only_checks_ambiguous_drafts_against_the_committed_result(mak
                   reminders=app.dispatch.reminders, owner_texts=("move the plant watering one to 3pm",))
     cases = [
         ("moved the plant thing.", "moved the plant thing."),
-        ("moved Water the plants to 2pm.", "moved Water the plants for 1 Jan, 16:00."),
+        ("moved Water the plants to 2pm.", 'moved "Water the plants" to Thu 1 Jan, 16:00.'),
     ]
     for i, (draft, expected) in enumerate(cases):
         if i:
@@ -345,11 +345,11 @@ async def test_pending_chat_message_reports_owner_approval(make_app):
 
 
 @pytest.mark.parametrize(("draft", "expected", "judged"), [
-    ("done, set for 6pm.", "set water the plants for 1 Jan, 17:00.", False),
-    ("all set for 6pm.", "set water the plants for 1 Jan, 17:00.", False),
-    ("cancelled the plant one too.", "set water the plants for 1 Jan, 17:00.", False),
-    ("cancelled it, no more messages about it.", "set water the plants for 1 Jan, 17:00.", False),
-    ("set the dentist one for 5pm.", "set water the plants for 1 Jan, 17:00.", True),
+    ("done, set for 6pm.", 'set "water the plants" for Thu 1 Jan, 17:00.', False),
+    ("all set for 6pm.", 'set "water the plants" for Thu 1 Jan, 17:00.', False),
+    ("cancelled the plant one too.", 'set "water the plants" for Thu 1 Jan, 17:00.', False),
+    ("cancelled it, no more messages about it.", 'set "water the plants" for Thu 1 Jan, 17:00.', False),
+    ("set the dentist one for 5pm.", 'set "water the plants" for Thu 1 Jan, 17:00.', True),
     ("i sent you the link.", "i sent you the link.", False),
 ])
 async def test_followup_reminder_claims_use_receipt(make_app, draft, expected, judged):
@@ -382,7 +382,7 @@ async def test_fallback_for_text_only_reminder_update(make_app):
     ledger.record({"name": "remind", "arguments": '{"action":"update"}'},
                   '{"text":"water the plants"}', ("remind", "update", 0))
     answer = await verify(Actions(bubbles=[Bubble(text="moved the reminder to 6pm.")]), ledger, (), ctx, False)
-    assert answer.bubbles[0].text == "updated water the plants."
+    assert answer.bubbles[0].text == 'updated "water the plants".'
 
 
 @pytest.mark.parametrize(("message", "allowed"), [
@@ -439,7 +439,7 @@ async def test_other_object_needs_matching_mutation_receipt(make_app, task_cance
                       '{"status":"cancelled"}', ("desktop_task_control", "cancel", 0))
     draft = "cancelled the task."
     answer = await verify(Actions(bubbles=[Bubble(text=draft)]), ledger, (), ctx, False)
-    assert answer.bubbles[0].text == (draft if task_cancelled else "set stretch for 1 Jan, 17:00.")
+    assert answer.bubbles[0].text == (draft if task_cancelled else 'set "stretch" for Thu 1 Jan, 17:00.')
 
 
 # ---- Dev edge re-test, 5 Dec 2026 (build b79c6f1f) ----------------------------------------------------------------
@@ -555,6 +555,32 @@ async def test_nagging_promises_need_a_capability(make_app, owner, draft, blocke
     assert (text == "i can do a one-off or a fixed repeat. i can't keep pinging until you say done.") == blocked
 
 
+@pytest.mark.parametrize("line,claim", [
+    ("- scheduled jobs like headlines", False),
+    ("scheduled jobs can do that", False),
+    ("I've scheduled jobs for your 8am brief", True),
+    ("i rescheduled jobs to 9pm", True),
+    ("Scheduled the morning brief", True),
+])
+def test_only_an_i_subject_makes_scheduled_jobs_a_claim(line, claim):
+    from dom.turn_ledger import TurnLedger, _unbacked_job_claim
+    assert _unbacked_job_claim(line, TurnLedger()) is claim
+
+
+async def test_a_list_keeps_its_lines_and_scheduled_jobs_is_a_feature_not_a_claim(make_app):
+    from dom.actions import Actions, Bubble
+    from dom.turn_ledger import TurnLedger, verify
+
+    app = make_app()
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app, owner_texts=("what can you do",))
+    listing = "i can do a few things:\n- reminders\n- scheduled jobs like headlines\n- goals"
+    answer = await verify(Actions(bubbles=[Bubble(text=listing)]), TurnLedger(), (), ctx, True)
+    assert answer.bubbles[0].text == listing
+    claim = "here's the list:\n- reminders\n- i scheduled the morning brief job for 8am\n- goals. ask away."
+    answer = await verify(Actions(bubbles=[Bubble(text=claim)]), TurnLedger(), (), ctx, True)
+    assert answer.bubbles[0].text == "here's the list:\n- reminders\n- goals. ask away."
+
+
 @pytest.mark.parametrize(("line", "refused"), [
     ("- Chores: wants nagging repeated until he says 'done'", True),  # the leftover line in Dev's NOTES.md
     ("- Wants Dom to keep poking him every few minutes about chores", True),
@@ -628,7 +654,7 @@ async def test_a_no_change_denial_after_a_real_update_gives_way_to_the_receipt(m
     ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app,
                   owner_texts=("move the mum call to 6pm instead",))
     answer = await verify(Actions(bubbles=[Bubble(text=draft)]), _mum_moved(), (), ctx, False)
-    assert [bubble.text for bubble in answer.bubbles] == ["moved Call mum for 1 Jan, 18:00."]
+    assert [bubble.text for bubble in answer.bubbles] == ['moved "Call mum" to Thu 1 Jan, 18:00.']
 
 
 async def test_a_no_change_answer_about_another_reminder_stands(make_app):
@@ -952,3 +978,14 @@ async def test_a_reminder_named_in_an_earlier_sentence_leaves_forget_that_alone(
     left = await _first_reply(make_app, ("- Sister is pregnant", STANDING),
                               "ugh my alarm didn't go off. also forget what I said earlier", ("- Sister is pregnant",))
     assert left == [STANDING]
+
+
+def test_the_code_written_reminder_line_quotes_the_text_and_names_the_day():
+    from dom.turn_ledger import Receipt, _receipt_line
+    facts = {"text": "Check the resin has cured", "when": "2026-12-10T21:30:00+08:00", "repeat": "daily"}
+    assert _receipt_line(Receipt("remind", "update", "done", facts, True)) == (
+        'moved "Check the resin has cured" to Thu 10 Dec, 21:30, every day.'
+    )
+    assert _receipt_line(Receipt("remind", "create", "done", {**facts, "repeat": ""}, True)) == (
+        'set "Check the resin has cured" for Thu 10 Dec, 21:30.'
+    )

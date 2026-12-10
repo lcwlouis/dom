@@ -28,6 +28,7 @@ from dom.guard import check_local_private_text, check_url_private_text
 from dom.home import Home
 from dom.models import Scope
 from dom.notice import shorten
+from dom.owner_time import day_label
 from dom.presence import Habits, Presence
 from dom.scheduled import JobSpec, job_validation_message, schedule_label
 from dom.search import NoResults, SearchClient, SearchRouter
@@ -114,8 +115,21 @@ class Tool:
     def openai_schema(self) -> dict:
         return {
             "type": "function",
-            "function": {"name": self.name, "description": self.description, "parameters": self.schema},
+            "function": {"name": self.name, "description": self.description, "parameters": required_first(self.schema)},
         }
+
+
+def required_first(schema: dict) -> dict:
+    """The schema with its required properties ahead of the optional ones, each group in declared order. Some local
+    servers constrain a call's arguments to the schema's property order, so a model that writes an optional field
+    first can no longer write a required one after it (the home model left out a reminder's `when` this way). Built-in
+    tools declare this order already; this also holds it for plugin and other generated schemas."""
+    properties, required = schema.get("properties"), schema.get("required")
+    if not isinstance(properties, dict) or not isinstance(required, list):
+        return schema
+    ordered = {key: value for key, value in properties.items() if key in required}
+    ordered.update((key, value) for key, value in properties.items() if key not in required)
+    return schema if list(ordered) == list(properties) else {**schema, "properties": ordered}
 
 
 # ---- search ----------------------------------------------------------------------
@@ -296,9 +310,11 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
         else:
             return "error: that reminder is no longer active"
         return json.dumps({"action": action, **result}, ensure_ascii=False)
+    if missing := [key for key in ("text", "when") if not (isinstance(args.get(key), str) and args[key].strip())]:
+        return MISSING_REMINDER_FIELD.format(fields=" and ".join(missing), verb="is" if len(missing) == 1 else "are")
     goal_ref = args.get("goal_id")
     goal_id = None
-    if goal_ref is not None:
+    if not _placeholder(goal_ref):
         if ctx.app is None or (goal_id := await ctx.app.store.resolve("g", goal_ref)) is None or await ctx.app.goals.get(goal_id) is None:
             return UNKNOWN_GOAL
     text, repeat = args.get("text"), args.get("repeat", "")
@@ -314,7 +330,8 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
             "Use this error to decide what to do and speak in your own words."
         )
     reminder_ref = await ctx.app.store.public_id("r", reminder_id) if ctx.app is not None else str(reminder_id)
-    result = {"action": action, "id": reminder_ref, "when": due.isoformat(), "text": text.strip(), "repeat": repeat}
+    result = {"action": action, "id": reminder_ref, "when": due.isoformat(), "day": day_label(due, clock=True),
+              "text": text.strip(), "repeat": repeat}
     if ctx.owner_texts is not None and any(UNSUPPORTED_NAG.search(text) for text in ctx.owner_texts):
         result["note"] = NO_NAGGING
     if goal_id is not None and ctx.app is not None:
@@ -323,6 +340,17 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
     return json.dumps(result)
 
 
+MISSING_REMINDER_FIELD = (
+    "error: {fields} {verb} missing, so nothing was saved. create needs text (the note sent to the owner) and when "
+    "(the local date and time, ISO-8601 such as 2026-12-10T21:30). Call remind again with both."
+)
+# What a model writes into the optional goal_id when it means no goal; anything else must name a real goal.
+_NO_GOAL = frozenset({"", "auto", "none", "null", "0", "n/a", "-"})
+
+
+def _placeholder(value: object) -> bool:
+    """A value a model writes into a field it means to leave empty."""
+    return value is None or isinstance(value, str) and value.strip().casefold() in _NO_GOAL
 UNKNOWN_GOAL = (
     "error: goal_id does not match any of the owner's goals, so nothing was saved. goal_id is optional and is only "
     "ever an id the goals tool listed. Call remind again with goal_id left out entirely, and do not guess another id."
@@ -375,13 +403,13 @@ REMIND_TOOL = Tool(
         "type": "object",
         "properties": {
             "action": {"type": "string", "enum": ["list", "create", "update", "cancel"]},
-            "id": {"type": "string", "description": "An existing reminder id from list or the active state"},
-            "include_history": {"type": "boolean"},
-            "when": {"type": "string"},
-            "text": {"type": "string"},
+            "id": {"type": "string", "description": "update and cancel: an existing reminder id from list or the active state"},
+            "text": {"type": "string", "description": "create: the note sent to the owner (required)"},
+            "when": {"type": "string", "description": "create: local date and time, ISO-8601 such as 2026-12-10T21:30 (required)"},
             "importance": {"type": "string", "enum": ["critical", "normal", "casual"], "default": "normal"},
             "repeat": {"type": "string", "enum": ["", "daily", "weekdays", "weekly"], "default": ""},
             "repeat_phrase": {"type": "string", "description": "Quote the owner's exact words specifying the recurring cadence in their language."},
+            "include_history": {"type": "boolean"},
             "goal_id": {"type": "string", "description": "Optional. Omit it. Only an existing goal's id exactly as the goals tool listed it; never invent one, and never pass a placeholder such as auto, none or 0."},
         },
         "required": ["action"],
@@ -434,14 +462,14 @@ PROPOSE_JOB_TOOL = Tool(
         "properties": {
             "title": {"type": "string", "maxLength": 60},
             "instruction": {"type": "string", "maxLength": 1000},
+            "days": {"type": "integer", "minimum": 1, "maximum": 127},
+            "at": {"type": "string", "description": "Local 24-hour time HH:MM"},
             "queries": {
                 "type": "array",
                 "items": {"type": "string", "maxLength": 120},
                 "maxItems": 2,
                 "default": [],
             },
-            "days": {"type": "integer", "minimum": 1, "maximum": 127},
-            "at": {"type": "string", "description": "Local 24-hour time HH:MM"},
         },
         "required": ["title", "instruction", "days", "at"],
         "additionalProperties": False,
@@ -538,6 +566,13 @@ async def _goals(args: dict, ctx: TurnCtx) -> str:
     ):
         return "error: goals are available only in the owner's DM"
     action = args.get("action")
+    if action in _GOAL_FIELDS and (unused := sorted(
+        key for key, value in args.items() if key not in _GOAL_FIELDS[action] and not _placeholder(value)
+    )):
+        return (
+            f"error: {action} does not use {', '.join(unused)}, so nothing was saved. {action} takes "
+            f"{', '.join(sorted(_GOAL_FIELDS[action] - {'action'}))}. To reword a goal, update with its full new text."
+        )
     try:
         if action == "list":
             status = args.get("status")
@@ -545,7 +580,7 @@ async def _goals(args: dict, ctx: TurnCtx) -> str:
             return json.dumps([
                 {
                     "id": g["public_id"], "text": g["text"], "category": g["category"],
-                    "target_date": g["target_date"], "check_in_rhythm": g["check_in_rhythm"],
+                    "target_date": g["target_date"], **_target_day(g), "check_in_rhythm": g["check_in_rhythm"],
                     "status": g["status"], "progress_note": g["progress_note"],
                     "reminders": [{"id": r["public_id"], "text": r["text"], "due_at": r["due_at"], "status": r["status"]} for r in g.get("reminders", [])],
                 }
@@ -573,7 +608,11 @@ async def _goals(args: dict, ctx: TurnCtx) -> str:
                 check_in_rhythm=args.get("check_in_rhythm") if "check_in_rhythm" in args else None,
                 source="owner",
             )
-            return json.dumps({"id": goal["public_id"], "text": goal["text"], "status": goal["status"]}, ensure_ascii=False)
+            return json.dumps({
+                "id": goal["public_id"], "text": goal["text"], "category": goal["category"],
+                "target_date": goal["target_date"], **_target_day(goal), "check_in_rhythm": goal["check_in_rhythm"],
+                "status": goal["status"],
+            }, ensure_ascii=False)
         if action == "set_status":
             goal = await app.goals.set_status(gid, args.get("status"), note=args.get("note", ""), source="owner")
             return json.dumps({"id": goal["public_id"], "status": goal["status"]}, ensure_ascii=False)
@@ -595,6 +634,21 @@ async def _goals(args: dict, ctx: TurnCtx) -> str:
         return f"error: {exc}"
 
 
+def _target_day(goal: dict) -> dict:
+    """The target date's weekday, worked out in code so Dom never has to."""
+    return {"target_day": day_label(goal["target_date"])} if goal.get("target_date") else {}
+
+
+# The fields each goals action reads: a call that sets any other one is refused rather than half applied.
+_GOAL_FIELDS = {
+    "list": {"action", "status"},
+    "create": {"action", "text", "category", "target_date", "check_in_rhythm"},
+    "update": {"action", "goal_id", "text", "category", "target_date", "check_in_rhythm"},
+    "set_status": {"action", "goal_id", "status", "note"},
+    "note": {"action", "goal_id", "note"},
+    "link_reminder": {"action", "goal_id", "reminder_id"},
+    "unlink_reminder": {"action", "goal_id", "reminder_id"},
+}
 GOALS_TOOL = Tool(
     name="goals",
     description=(
@@ -611,7 +665,7 @@ GOALS_TOOL = Tool(
                 "enum": ["list", "create", "update", "set_status", "note", "link_reminder", "unlink_reminder"],
             },
             "goal_id": {"type": "string"},
-            "text": {"type": "string", "maxLength": 400},
+            "text": {"type": "string", "maxLength": 400, "description": "create and update: the goal's whole wording"},
             "category": {
                 "type": "string",
                 "enum": ["", "health", "relationships", "money", "career", "interests", "productivity", "other"],
@@ -622,7 +676,7 @@ GOALS_TOOL = Tool(
                 "enum": ["", "daily", "every_few_days", "weekly", "biweekly", "monthly"],
             },
             "status": {"type": "string", "enum": ["active", "paused", "done", "dropped", "all"]},
-            "note": {"type": "string", "maxLength": 300},
+            "note": {"type": "string", "maxLength": 300, "description": "note and set_status: a progress note"},
             "reminder_id": {"type": "string"},
         },
         "required": ["action"],
@@ -1402,11 +1456,11 @@ MESSAGE_CHAT = Tool(
         "type": "object",
         "properties": {
             "chat": {"type": "string", "description": "The chat title or numeric ID"},
+            **_DELIVERY_FIELDS,
             "voice": {"type": "boolean", "description": "Send as a voice note instead of plain text (uses Studio TTS)"},
             "video_note": {"type": "boolean", "description": "Send as a round video note / telebubble (uses Studio video)"},
             "scene": {"type": "string", "maxLength": 200, "description": "Optional scene description when video_note=true"},
             "ask": {"type": "integer", "description": "When this passes on the owner's answer to an ask, its number"},
-            **_DELIVERY_FIELDS,
         },
         "required": ["chat", "text", "reason"],
     },

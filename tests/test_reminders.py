@@ -86,7 +86,7 @@ async def test_an_unkept_reminder_gets_one_repair_and_reports_the_result(make_ap
         row, = rows
         assert row["due_at"] == "2026-01-02T13:00:00+00:00"
         assert json.loads(output) == {
-            "id": await app.store.public_id("r", row["id"]), "when": "2026-01-02T21:00:00+08:00",
+            "id": await app.store.public_id("r", row["id"]), "when": "2026-01-02T21:00:00+08:00", "day": "Fri 2 Jan 2026, 21:00",
             "action": "create", "text": "Stretch", "repeat": "",
         }
     assert [call[2] for call in app.bot.of("send")] == [
@@ -427,6 +427,8 @@ def _styled(app, *bubbles):
     (("Heads up.", "Time to check the kettle."), "Heads up.\nTime to check the kettle."),
     (("Time for tea!",), "Time for tea!\n⏰ Check the kettle"),
     (("Check the", "other thing"), "Check the\nother thing\n⏰ Check the kettle"),
+    (("Kettle needs checking!",), "Kettle needs checking!"),  # the same words in another form: said once, not twice
+    (("Kettle time!",), "Kettle time!\n⏰ Check the kettle"),
 ])
 async def test_critical_styling_must_carry_the_stored_text_or_it_is_appended(make_app, bubbles, expected):
     app = make_app()
@@ -435,6 +437,19 @@ async def test_critical_styling_must_carry_the_stored_text_or_it_is_appended(mak
     app.dispatch.now.advance(minutes=1)
     await app.dispatch.tick()
     assert [call[2] for call in app.bot.of("send", OWNER)] == [expected]
+
+
+@pytest.mark.parametrize("text,styled,kept", [
+    ("Take 2 pills", "pills time!", False),  # a number always counts
+    ("Take 2 pills", "time to take your 2 pills", True),
+    ("Pay Al back", "time to pay back that loan", False),  # a short name counts too
+    ("Call mum at 5", "call your mum!", False),
+    ("Call mum at 5", "5 already, call mum", True),
+    ("Move the laundry", "laundry needs moving", True),
+])
+def test_a_styled_reminder_keeps_its_numbers_and_short_names(text, styled, kept):
+    from dom.reminders import _carry
+    assert _carry(styled, text) == (styled if kept else f"{styled}\n⏰ {text}")
 
 
 def _flaky_sends(app, fail_on):

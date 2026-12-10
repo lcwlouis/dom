@@ -101,7 +101,9 @@ def test_asking_for_media_or_a_bot_message_is_never_a_good_moment():
 @pytest.mark.parametrize(("text", "asked"), [
     ("send me a pic", True), ("can i see your outfit", True), ("selfie?", True), ("voice note pls", True),
     ("lemme hear your voice", True), ("i took a pic today", False), ("your voice note was funny", False),
-    ("send it", False),
+    ("send it", False), ("don't send me a pic", False), ("please do not send any selfies", False),
+    ("no need to show your outfit lol", False), ("never send a voice note at night", False),
+    ("don't worry, send me a pic", True),
 ])
 def test_asks_for_media(text, asked):
     assert asks_for_media(text) is asked

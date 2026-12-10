@@ -36,6 +36,7 @@ from dom import interests, notes, plugin_pitches, projects, reflection, selfwork
 from dom.agent import unfence
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
 from dom.desktop.receipts import shown_status
+from dom.owner_time import day_label
 from dom.home import Home, PrivateAccessError
 from dom.models import StoredMessage, VISIBILITY_OWNER_PRIVATE
 from dom.presence import read_habits
@@ -706,7 +707,7 @@ class Noticings:
             )
         goals_xml = "\n".join(
             f'<goal id="{g["public_id"]}" category="{escape(g.get("category") or "")}" '
-            f'target_date="{escape(g.get("target_date") or "")}">'
+            f'target_date="{day_label(g["target_date"]) if g.get("target_date") else ""}">'
             f'{escape(g["text"])}'
             + (f' (progress: {escape(g["progress_note"])})' if g.get("progress_note") else "")
             + "</goal>"

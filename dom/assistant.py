@@ -37,6 +37,7 @@ from zoneinfo import ZoneInfo
 from dom import turn_log
 from dom.google import GoogleError
 from dom.models import Scope
+from dom.owner_time import day_label
 from dom.presence import read_habits
 from dom.scheduled_send import WINDOW, compose_and_deliver, latest_slot, scheduled
 from dom.usage import ModelCallSkipped
@@ -282,7 +283,7 @@ class Assistant:
         for goal in goals[:MAX_LINES]:
             line = f"- #{goal['public_id']} {_clip(goal['text'])}"
             if goal.get("target_date"):
-                line += f" (target {_clip(goal['target_date'], 10)})"
+                line += f" (target {day_label(goal['target_date'])})"
             if goal.get("progress_note"):
                 line += f", latest: {_clip(goal['progress_note'])}"
             lines.append(line)

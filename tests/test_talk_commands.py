@@ -148,6 +148,26 @@ async def test_talk_reminders_records_readable_card_and_sends_numbered_actions(t
     assert [m["text"] for m in page["messages"]] == ["/reminders", text]
 
 
+@pytest.mark.parametrize("length", [4001, 4100, 4101, 9000])
+async def test_a_message_over_the_limit_gets_one_plain_refusal(traced, browser, length):
+    from dom import talk
+    app, _ = traced()
+    async with browser(app) as client:
+        res = await _post(client, "x" * length)
+    assert res.status_code == 400 and res.json()["detail"] == f"A message can be {talk.MAX_TEXT} characters at most."
+
+
+async def test_help_on_talk_leaves_out_telegram_only_commands(traced, browser):
+    app, _ = traced()
+    async with browser(app) as client:
+        assert (await _post(client, "/help")).json()["command"] is True
+        await drain_dispatch(app.dispatch)
+        page = (await client.get("/api/talk", headers=SAME_SITE)).json()
+    [listing] = [m["text"] for m in page["messages"] if m["mine"] and m["text"].startswith("Your commands:")]
+    assert "/status - " in listing and "/side - " not in listing
+    assert "/import - " in listing  # Talk imports an attached file too
+
+
 async def test_pending_and_bad_wake_args_from_talk(traced, browser):
     app, _ = traced()
     async with browser(app) as client:
