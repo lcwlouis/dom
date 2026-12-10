@@ -699,6 +699,7 @@ def move_dom_places(conn: sqlite3.Connection, own: frozenset[str]) -> int:
     return touched
 
 
+FRONT_MATTER_DONE = "memory:front_matter_dismissed"  # kv: the clean-up ran once; an undo of it is the owner's choice
 FRONT_MATTER_LABEL = "Note header lines taken out of the Inbox"
 FRONT_MATTER_REASON = "A note's header (its front matter) only says whose note it is: nothing to remember"
 
@@ -707,8 +708,11 @@ def dismiss_front_matter(home: Path, conn: sqlite3.Connection) -> int:
     """Inbox cards an earlier move parked for the header lines of a note (its YAML front matter: `---`,
     `telegram_user_id: null`), before it skipped them. A card closes only when its words are exactly a header line of
     the note it came from, as that note reads now; anything else stays for the owner. One `doctor` unit, undone whole
-    from Recent changes. Once closed there is nothing left to close, so later starts change nothing. Returns how many
-    closed."""
+    from Recent changes. It runs once (`FRONT_MATTER_DONE`), so a later start never closes cards the owner brought back
+    with an undo. Returns how many closed."""
+    if _kv(conn, FRONT_MATTER_DONE) is not None:
+        return 0
+    _set_kv(conn, FRONT_MATTER_DONE, db.now())
     cards = conn.execute(
         "SELECT id, proposed_text, json_extract(payload_json, '$.file') FROM memory_inbox WHERE kind = 'unfiled' "
         "AND state IN ('needs_owner', 'waiting', 'refused') AND json_extract(payload_json, '$.file') IS NOT NULL "

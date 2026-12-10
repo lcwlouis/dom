@@ -357,8 +357,14 @@ def test_cards_an_earlier_move_made_from_front_matter_close_once(home, store):
     assert open_cards(store)[len(before):] == ["Plays drums", "telegram_user_id: null", "---"]
     with store._tx() as conn:
         assert migrate.dismiss_front_matter(home, conn) == 0
-    unit = store._conn.execute("SELECT actor, label FROM memory_change_units ORDER BY id DESC LIMIT 1").fetchone()
-    assert tuple(unit) == ("doctor", migrate.FRONT_MATTER_LABEL)
+    unit = store._conn.execute("SELECT id, actor, label FROM memory_change_units ORDER BY id DESC LIMIT 1").fetchone()
+    assert tuple(unit)[1:] == ("doctor", migrate.FRONT_MATTER_LABEL)
+    with store._tx() as conn:  # the owner undoes it from Recent changes: a later start leaves his choice alone
+        engine.undo_unit(conn, unit[0])
+    assert len(open_cards(store)) == len(before) + 6
+    with store._tx() as conn:
+        assert migrate.dismiss_front_matter(home, conn) == 0
+    assert len(open_cards(store)) == len(before) + 6
 
 
 def test_a_chat_note_line_tagged_for_another_chat_narrows_to_the_owners_dm(home, store):
