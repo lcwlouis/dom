@@ -36,7 +36,7 @@ from zoneinfo import ZoneInfo
 from dom import guard, turn_log
 from dom.active_context.sensitive_words import SENSITIVE_KINDS
 from dom.active_context.words import hits, tokens
-from dom.agent import unfence
+from dom.agent import model_id, unfence
 from dom.attention import filter_fact
 from dom.cross_chat import validate_text
 from dom.jev import JevUnavailable
@@ -322,11 +322,11 @@ class FollowUps:
         """Validate one candidate in code and note it. A candidate that rests on no real message from a person here is
         dropped unlogged; one that does but may not be followed up is logged as not followed up, with why."""
         store, owner = self.store, self.app.owner_id
-        if not isinstance(candidate, dict) or type(candidate.get("msg")) is not int:
+        if not isinstance(candidate, dict) or (msg := model_id(candidate.get("msg"))) is None:
             return None
         if not await store.is_chat_approved(chat_id):
             return None
-        message = await store.get_message(chat_id, candidate["msg"])
+        message = await store.get_message(chat_id, msg)
         if (
             message is None or message.role != "user" or message.is_bot or message.sender_user_id is None
             or message.sender_user_id == self.app.bot_id

@@ -300,7 +300,7 @@ async def test_made_up_messages_bad_replies_and_a_third_candidate_are_left_out(m
     await say(app, "quiz moved to friday", msg_id=5)
     await say(app, "bbq sunday 4pm", msg_id=6)
     await say(app, "and pool on monday", msg_id=7)
-    assert await notice(app, {"msg": 99, "gist": NEWS}, {"msg": "5", "gist": NEWS}) == []
+    assert await notice(app, {"msg": 99, "gist": NEWS}, {"msg": "five", "gist": NEWS}) == []  # "5" would count: models quote ids
     assert await app.dispatch.pass_on.notice(GROUP, "group", "{broken") == []
     noted = await notice(app, {"msg": 5, "gist": NEWS}, {"msg": 6, "gist": "BBQ on Sunday"}, {"msg": 7, "gist": "Pool"})
     assert len(noted) == 2 and len(items(app)) == 2
@@ -937,3 +937,12 @@ async def test_a_card_counts_the_owners_words_from_before_its_draft(make_app):
     assert item["state"] == "waiting"
     from datetime import datetime
     assert datetime.fromisoformat(item["updated_at"]) <= started[0]
+
+
+async def test_a_message_id_sent_as_a_string_is_still_noted(make_app):
+    app = make_app()
+    await setup(app)
+    await say(app, "see you all thursday", msg_id=4, sender=PAL)
+    await say(app, "quiz moved to friday, same time", msg_id=5)
+    [item_id] = await notice(app, {"msg": "5", "gist": NEWS})
+    assert items(app)[0]["source_msg_id"] == 5

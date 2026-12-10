@@ -503,3 +503,21 @@ def test_the_secret_screen(text, secret):
     from dom.memory import screen
 
     assert screen.looks_secret(text) == secret
+
+
+@pytest.mark.parametrize(("value", "expected"), [
+    (1616, 1616), ("1616", 1616), (" 42 ", 42), ("-7", -7), (True, None), (3.0, None), ("12a", None), ("", None), (None, None),
+])
+def test_an_id_the_model_quotes_back_may_be_a_string(value, expected):
+    from dom.agent import model_id
+
+    assert model_id(value) == expected
+
+
+async def test_a_message_id_sent_as_a_string_still_files_the_fact(make_app):
+    app = await layered(make_app)
+    app.script.contents.append(ops({"op": "add", "about": "owner", "text": "Allergic to peanuts", "voice": "said", "msg": "1"}))
+    await put(app, OWNER, 1, "I'm allergic to peanuts", sender=OWNER, name="Lou")
+    assert await MemoryPass(app).run(OWNER)
+    assert facts(app)["Allergic to peanuts"]["source_chat_id"] == str(OWNER)  # filed, not left as "couldn't tell who said this"
+    assert not inbox(app)
