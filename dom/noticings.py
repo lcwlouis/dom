@@ -60,6 +60,14 @@ STATUSES = ("pending", "accepted", "dismissed", "declined", "shadow")
 
 MAX_PER_NIGHT = 3
 CARD_WAITS = 2  # days a noticing may still go out as an opener after the night that made it
+
+# A waiting card that is over leaves For you (R3-4), settled as "Expired…": over, never a "Not now" (`tidy`).
+OVER_DAYS = "Expired: its day has passed"
+OVER_GOAL = "Expired: its goal was closed"
+OVER_REPEAT = "Expired: a newer card says the same"
+_CALENDAR_DATE = re.compile(notes.CALENDAR_DATE_PATTERN, re.IGNORECASE)
+_DAY_TOKEN = re.compile(r"@d(\d\d)-(\d\d)")
+SAME_SUBJECT = 2  # telling words two cards (or a card and a goal) share to be about one thing
 MAX_OPENERS_PER_DAY = 1
 MAX_TITLE = 140
 MAX_BODY = 500
@@ -241,6 +249,66 @@ class Sources:
         if not all(any(span in item.normalized for item in self.items) for span in quoted if span):
             return False
         return all(self._clause(clause) for clause in _CLAUSE_RE.split(text) if clause and clause.strip())
+
+
+def _subject(text: str) -> frozenset[str]:
+    """What a card or goal is about: its topic words without its dates or everyday words."""
+    return frozenset(word for word in notes.topic_words(_CALENDAR_DATE.sub(" ", text)) if not notes.everyday(word))
+
+
+def _same_subject(words: frozenset[str], others: frozenset[str]) -> bool:
+    return len(notes.shared_words(words, others)) >= SAME_SUBJECT
+
+
+def _named_days(text: str, around: date) -> list[date]:
+    """The days `text` names ("12 Dec", "Dec 12", "2026-12-12"), each in the year that puts it nearest `around`."""
+    found = []
+    for token, _ in fact_match.tokens(text).fixed:
+        if (match := _DAY_TOKEN.fullmatch(token)) is None:
+            continue
+        options = []
+        for year in (around.year - 1, around.year, around.year + 1):
+            try:
+                options.append(date(year, int(match[1]), int(match[2])))
+            except ValueError:
+                pass
+        if options:
+            found.append(min(options, key=lambda day: abs((day - around).days)))
+    return found
+
+
+def _instant(stamp: str) -> datetime:
+    at = datetime.fromisoformat(stamp)
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
+def _over(
+    card: dict, now: datetime, today: date, tz: ZoneInfo, goal_status: dict[str, str],
+    closed: list[tuple[str, frozenset[str]]],
+) -> str | None:
+    """Why a waiting card is over (`Noticings.tidy`), or None while it still matters."""
+    try:
+        payload = json.loads(card.get("action_payload_json") or "{}")
+    except ValueError:
+        payload = {}
+    payload = payload if isinstance(payload, dict) else {}
+    made = _instant(card["created_at"])
+    if card["action_kind"] == "reminder" and isinstance(when := payload.get("when"), str):
+        try:
+            at = datetime.fromisoformat(when)
+        except ValueError:
+            at = None
+        if at is not None and (at if at.tzinfo else at.replace(tzinfo=tz)) <= now:
+            return OVER_DAYS
+    days = _named_days(f"{card['title']}\n{card['body']}", made.astimezone(tz).date())
+    if days and max(days) < today:
+        return OVER_DAYS
+    if goal_status.get(payload.get("goal_id"), "active") in ("dropped", "done"):
+        return OVER_GOAL
+    words = _subject(f"{card['title']}\n{card['body']}")
+    if any(_instant(at) > made and _same_subject(words, goal) for at, goal in closed):
+        return OVER_GOAL
+    return None
 
 
 def _group_handles(group_texts: Iterable[str], owner_texts: Iterable[str]) -> set[str]:
@@ -556,10 +624,41 @@ class Noticings:
     async def pending(self, limit: int = 20) -> list[dict]:
         if self.app.owner_id is None:
             return []
+        await self.tidy(self.app.dispatch.now())
         rows = await self.app.store.pending_noticings(limit=limit)
         if plugin_pitches.enabled(self.app):
             return rows
         return [row for row in rows if row["kind"] != plugin_pitches.KIND]  # held back while pitches are off
+
+    async def tidy(self, now: datetime) -> None:
+        """Settle every waiting card that is over (R3-4), so For you and the openers only hold what still matters:
+        - one nobody answered in a week, as a plugin pitch is;
+        - one whose subject has passed: every day it names is gone, or the time its reminder would be set for;
+        - one about a goal closed (dropped or done) since it was made: the goal it links to, or one whose telling words
+          it shares;
+        - one that says what a newer card of its kind says, about one subject: only the newest waits.
+        Plugin pitches keep their own course (`dom.plugin_pitches`)."""
+        app = self.app
+        stamp = now.astimezone(timezone.utc).isoformat()
+        await app.store.expire_noticings((now - plugin_pitches.WEEK).astimezone(timezone.utc).isoformat(), stamp)
+        cards = [card for card in await app.store.pending_noticings(limit=500) if card["kind"] != plugin_pitches.KIND]
+        if not cards:
+            return
+        goals = await app.store.list_goals(limit=500)
+        status = {goal["public_id"]: goal["status"] for goal in goals}
+        closed = [(goal["closed_at"], _subject(goal["text"])) for goal in goals
+                  if goal["status"] in ("dropped", "done") and goal.get("closed_at")]
+        today = now.astimezone(self._tz).date()
+        newer: list[tuple[str, frozenset[str]]] = []
+        for card in sorted(cards, key=lambda card: card["id"], reverse=True):
+            words = _subject(card["title"])
+            why = _over(card, now, today, self._tz, status, closed)
+            if why is None and any(kind == card["kind"] and _same_subject(words, other) for kind, other in newer):
+                why = OVER_REPEAT
+            if why is None:
+                newer.append((card["kind"], words))
+            else:
+                await app.store.decide_noticing(card["id"], "dismissed", why, stamp)
 
     async def get(self, noticing_id: int) -> dict | None:
         if self.app.owner_id is None:
@@ -574,6 +673,7 @@ class Noticings:
         day_start, day_end = self._day_bounds_utc(now)
         if await self.app.store.noticing_opener_sent_on(day_start, day_end):
             return None
+        await self.tidy(now)
         # Only the last two nights' noticings: an old "deadline" one is stale news.
         since = (now.astimezone(self._tz).date() - timedelta(days=CARD_WAITS)).isoformat()
         pitches = plugin_pitches.enabled(self.app)
@@ -659,9 +759,7 @@ class Noticings:
         day = self._waking_day(now_local)
         if await app.store.kv_get(NOTICINGS_DAY_KEY) == day.isoformat():
             return []
-        # A noticing nobody answered in a week is over, as a plugin pitch is: it leaves the pending list.
-        await app.store.expire_noticings((now_local - plugin_pitches.WEEK).astimezone(timezone.utc).isoformat(),
-                                         now_local.astimezone(timezone.utc).isoformat())
+        await self.tidy(now_local)
         stored = await self._reflect(app, owner, now_local, day)
         if await app.store.kv_get(NOTICINGS_DAY_KEY) == day.isoformat():  # the night is done: never on a retry
             try:  # after the night's noticings and outside their cap, so it never costs one of them

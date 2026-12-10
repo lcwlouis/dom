@@ -268,6 +268,46 @@ async def test_a_noticing_nobody_answered_in_a_week_expires_but_is_no_dislike(ma
     assert await app.store.dismissed_noticings() == []  # unanswered is not a "Not now"
 
 
+async def test_cards_whose_subject_passed_was_dropped_or_repeats_leave_for_you(make_app):
+    """R3-4: Today → For you held 19 cards back to 4 Dec: a question about a day already gone, an idea about a goal the
+    owner dropped, and three near-identical "8am job" follow-ups. A card whose days have all passed, whose reminder time
+    has passed, or whose goal was dropped or done since it was made is over; of cards of one kind about one subject only
+    the newest waits. None of them counts as a "Not now"."""
+    app = make_app()
+    now = app.dispatch.now()
+    gone, ahead = now - timedelta(days=2), now + timedelta(days=6)
+
+    async def made(days_ago, title, *, kind="followup", body="", action="chat", payload="{}"):
+        at = now - timedelta(days=days_ago, minutes=10)
+        [row] = await app.store.create_noticings(at.date().isoformat(), [{
+            "kind": kind, "title": title, "body": body, "action_kind": action, "action_payload_json": payload,
+            "source_kind": "owner_dm", "source_chat_id": str(OWNER), "source_msg_id": None, "source_label": "Your DM",
+        }], at.isoformat(), daily_cap=None)
+        return row
+
+    goal = await app.goals.create("Finish the test coaster batch", target_date=ahead.date().isoformat())
+    linked = await app.goals.create("Run a 10k", target_date=ahead.date().isoformat())
+    await made(5, f"Haircut date: {gone.day - 1 if gone.day > 1 else gone.day} or {gone.day} {gone:%b}?")
+    await made(5, f"Haircut on {gone.day} {gone:%b}", kind="deadline", action="reminder",
+               payload=json.dumps({"when": (now - timedelta(hours=3)).isoformat(), "text": "haircut tomorrow"}))
+    await made(4, "thin margin", kind="idea", body="the coaster batch is due soon and only some came out usable")
+    await made(4, "10k pacing", kind="idea", payload=json.dumps({"goal_id": linked["public_id"]}))
+    await made(3, "8am headline job card still pending")
+    await made(2, "8am headline job is flaky")
+    newest = await made(1, "8am job died twice and never said so")
+    await made(1, f"Dinner with Sam on {ahead.day} {ahead:%b}", kind="deadline")
+    await made(1, "Two tiny static pages, same shape", kind="idea")
+    await app.goals.set_status(goal["id"], "dropped")
+    await app.goals.set_status(linked["id"], "done")
+
+    titles = [row["title"] for row in await app.noticings.pending()]
+    assert sorted(titles) == sorted([newest["title"], f"Dinner with Sam on {ahead.day} {ahead:%b}",
+                                     "Two tiny static pages, same shape"])
+    assert await app.store.dismissed_noticings() == []  # over, not a "Not now"
+    over = {row["title"]: row["outcome"] for row in await app.store.list_noticings(status="dismissed")}
+    assert sorted(over.values()) == sorted([noticings.OVER_DAYS] * 2 + [noticings.OVER_GOAL] * 2 + [noticings.OVER_REPEAT] * 2)
+
+
 async def test_group_verbatim_leak_and_r13_privacy_filter(make_app):
     app = make_app()
     await app.store.set_chat_auth_status(GROUP, "approved", title="Weekend Crew")
