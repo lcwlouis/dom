@@ -45,6 +45,13 @@ export function ago(at: Date | string, now: Date = new Date()): string {
   return "now";
 }
 
+const shortMoment = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+/** "8 Dec, 22:05" in the viewer's own time zone: an exact time to read, where `ago` is too loose. */
+export function moment(at: Date | string): string {
+  return shortMoment.format(new Date(at));
+}
+
 const monthName = new Intl.DateTimeFormat(undefined, { month: "long" });
 const monthYear = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" });
 

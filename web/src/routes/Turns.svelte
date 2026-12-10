@@ -10,7 +10,7 @@
   import AppPicker from "$lib/components/kit/AppPicker.svelte";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import StripList from "$lib/components/kit/StripList.svelte";
-  import type { Status } from "$lib/components/kit/status";
+  import { moment, type Status } from "$lib/components/kit/status";
   import { Badge } from "$lib/components/ui/badge";
   import { Button } from "$lib/components/ui/button";
   import * as Tooltip from "$lib/components/ui/tooltip";
@@ -193,7 +193,7 @@
                   {words(item.kind)} from {item.source} to {item.target}: {item.status.replaceAll("_", " ")}{item.drop_reason ? ` (${item.drop_reason})` : ""}
                 </p>
                 <p class="mt-1 text-meta text-muted-foreground">
-                  Created <time datetime={item.created_at}>{item.created_at}</time>{#if item.queued_at}, queued <time datetime={item.queued_at}>{item.queued_at}</time>{/if}{#if item.sending_at}, sending <time datetime={item.sending_at}>{item.sending_at}</time>{/if}, updated <time datetime={item.updated_at}>{item.updated_at}</time>
+                  Created <time datetime={item.created_at}>{moment(item.created_at)}</time>{#if item.queued_at}, queued <time datetime={item.queued_at}>{moment(item.queued_at)}</time>{/if}{#if item.sending_at}, sending <time datetime={item.sending_at}>{moment(item.sending_at)}</time>{/if}, updated <time datetime={item.updated_at}>{moment(item.updated_at)}</time>
                 </p>
                 <pre class="mt-2 max-h-64 overflow-auto rounded-lg border bg-surface p-3 font-mono text-[0.8rem] break-words whitespace-pre-wrap">{item.text}</pre>
               </li>
