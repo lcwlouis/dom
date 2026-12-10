@@ -113,21 +113,21 @@ async def test_apply_backs_up_first_and_refuses_while_dom_runs(make_app, capsys,
     assert "Dom appears to be running" in capsys.readouterr().out
     monkeypatch.setattr(cli, "_running_bot_pid", lambda home: None)
 
-    def failing_backup(home):
+    def failing_backup(home, kind):
         raise OSError("disk full")
 
-    monkeypatch.setattr(cli, "backup", failing_backup)
+    monkeypatch.setattr(cli, "backup_before", failing_backup)
     assert await asyncio.to_thread(cli_main, ["memory", "requeue-import", str(app.home.root), "--apply"]) == 1
     assert "could not back up state.db first" in capsys.readouterr().out
     assert len(await app.memory_import.staged()) == 1  # nothing staged without a backup
 
-    def recording_backup(home):
-        backups.append(home)
+    def recording_backup(home, kind):
+        backups.append((home, kind))
         return home / "backup.tar.gz"
 
-    monkeypatch.setattr(cli, "backup", recording_backup)
+    monkeypatch.setattr(cli, "backup_before", recording_backup)
     assert await asyncio.to_thread(cli_main, ["memory", "requeue-import", str(app.home.root), "--apply"]) == 0
-    assert backups == [app.home.root] and "Queued 5 fact(s) again" in capsys.readouterr().out
+    assert backups == [(app.home.root, "pre-memory")] and "Queued 5 fact(s) again" in capsys.readouterr().out
     assert len(await app.memory_import.staged()) == 6
 
 
