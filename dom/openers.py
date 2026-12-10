@@ -73,6 +73,14 @@ class Openers:
         """Messages a day this chat may get first. A lone pitch card is one a day at most (`Noticings.opener_due`)."""
         return 1 if scope == "owner_dm" and self._pitch_only() else self.app.config.openers.max_per_day
 
+    def _still_on(self, chat_id: int, scope: Scope, card: dict | None = None) -> bool:
+        """Whether the switch that let this opener start is still on, read right before each thing it sends (a switch
+        turned off while Dom came online, between bubbles or while media was made stops the rest): openers in this
+        chat, or for a plugin pitch `card` in the owner's DM, pitches."""
+        if scope == "owner_dm" and not self.app.config.openers.enabled:
+            return card is not None and card["kind"] == plugin_pitches.KIND and self._enabled(chat_id, scope)
+        return self._enabled(chat_id, scope)
+
     def _enabled(self, chat_id: int, scope: Scope) -> bool:
         config = self.app.config.openers
         if scope == "owner_dm":
@@ -217,6 +225,8 @@ class Openers:
                     return
                 if minutes is not None:
                     await dispatch.presence.go_online(chat_id, habits, minutes)
+                if not self._still_on(chat_id, scope, live_noticing):
+                    return
                 commit()
                 card_text = format_card(live_noticing)
                 delivered = await executor.send_text(
@@ -295,7 +305,12 @@ class Openers:
             first = True
             expected_id = latest[0] if latest else None
 
+            async def still_on() -> None:
+                if not self._still_on(chat_id, scope):
+                    raise ModelCallSkipped
+
             async def authorize_message() -> None:
+                await still_on()
                 # Membership was checked before composing; check it once more before the first message only, so a
                 # slow Telegram can't hold this chat's dispatch slot for every bubble.
                 if scope == "group" and first and not await self._group_can_send(chat_id):
@@ -341,7 +356,7 @@ class Openers:
                 return True
 
             async def owner_media_wanted() -> bool:
-                return app.config.studio.proactive
+                return app.config.studio.proactive and self._still_on(chat_id, scope)
 
             queue_studio = None
             queued = False
@@ -358,7 +373,7 @@ class Openers:
             sent_ids = await executor.perform(
                 app.bot, store, chat_id, None, actions, sleep=app.sleep, now=dispatch.now, on_sent=on_sent,
                 stickers=app.stickers.sendable(), gifs=app.gifs, before_send=commit,
-                authorize_message=None if owner_dm else authorize_message, queue_studio=queue_studio,
+                authorize_message=still_on if owner_dm else authorize_message, queue_studio=queue_studio,
             )
             if sent_ids and not (owner_dm and goal_checkin is not None):
                 turn_log.outcome("Texted first")

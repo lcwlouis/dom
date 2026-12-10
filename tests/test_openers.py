@@ -1,4 +1,5 @@
 import asyncio
+import json
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -380,3 +381,45 @@ async def test_an_owner_opener_is_a_turn_dom_started_so_no_subscription_agent_se
     monkeypatch.setattr(app.dispatch, "_compose_turn", spy)
     await openers.maybe(now())
     assert seen == [True]
+
+
+def _turn_off(app):
+    app.config = app.config.model_copy(update={"openers": OpenersConfig(enabled=False)})
+
+
+@pytest.mark.parametrize("pending", ["noticing", "nothing"])
+async def test_openers_turned_off_while_dom_comes_online_send_nothing(make_app, pending):
+    """The switch is read again right before each send: turned off while Dom comes online, the noticing card or the
+    composed opener he was about to send never goes out."""
+    app = make_app(contents=(FINAL,))
+    openers, now = always_try(app)
+    if pending == "noticing":
+        await app.store.create_noticings(now().date().isoformat(), [{
+            "kind": "idea", "title": "Other", "body": "Something else", "action_kind": "chat",
+            "action_payload_json": "{}", "source_kind": "memory", "source_chat_id": None, "source_msg_id": None,
+            "source_label": "Memory",
+        }], now().isoformat())
+    go_online = app.dispatch.presence.go_online
+
+    async def then_off(*args, **kwargs):
+        await go_online(*args, **kwargs)
+        _turn_off(app)
+
+    app.dispatch.presence.go_online = then_off
+    await openers.maybe(now())
+    assert app.bot.of("send", OWNER) == []
+
+
+async def test_openers_turned_off_between_bubbles_stop_the_rest(make_app):
+    app = make_app(contents=(json.dumps({"bubbles": [{"text": "hey"}, {"text": "you around?"}]}),))
+    openers, now = always_try(app)
+    send = app.bot.send_message
+
+    async def then_off(*args, **kwargs):
+        sent = await send(*args, **kwargs)
+        _turn_off(app)
+        return sent
+
+    app.bot.send_message = then_off
+    await openers.maybe(now())
+    assert [call[2] for call in app.bot.of("send", OWNER)] == ["hey"]
