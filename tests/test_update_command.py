@@ -86,3 +86,66 @@ async def test_up_to_date_and_unreleased_layouts_are_reported(make_app, monkeypa
     monkeypatch.setattr(release.Layout, "installed", classmethod(not_release))
     await handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="/update"))
     assert "release folder" in sent(app)[-1][2]
+
+
+async def test_update_is_refused_like_restart_while_desktop_work_would_be_lost_and_the_offer_is_kept(make_app, fake_release):
+    from test_web_restart import fleet
+
+    _, launched = fake_release
+    app = make_app()
+    app.desktop_worker = fleet(busy=True, handoff=True)
+    await handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="/update"))
+    go = buttons(sent(app)[-1][3]["reply_markup"])[0][0][1]
+    await handle_callback(app, callback(app, OWNER, go))
+    assert launched == [] and not app.restart_requested
+    assert sent(app)[-1][2] == "Not started: A desktop task is waiting for you to log in. Finish or cancel it first."
+
+    app.desktop_worker = fleet()  # the task finished: the same button now deploys
+    await handle_callback(app, callback(app, OWNER, go))
+    assert launched == [(OFFER.tag, OFFER.commit)]
+
+
+async def test_admission_stays_closed_from_the_update_tap_until_the_deploy_stops_dom(make_app, fake_release, monkeypatch):
+    app = make_app()
+    seen = []
+
+    def launch(layout, home, offer, python=None):
+        seen.append(app.stopping)  # closed while the launch runs
+        release.write_state(home, {"status": "pending", "tag": offer.tag})
+
+    monkeypatch.setattr(release, "launch", launch)
+    assert not app.stopping
+    await handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="/update"))
+    await handle_callback(app, callback(app, OWNER, buttons(sent(app)[-1][3]["reply_markup"])[0][0][1]))
+    assert seen == [True] and not app.restart_requested
+    assert app.stopping  # the deploy's pending state keeps it closed until it stops Dom
+    release.write_state(app.home.root, {"status": "done", "ok": False, "message": "Could not stage v0.10.0."})
+    assert not app.stopping  # a deploy that ended without stopping him opens it again
+
+
+async def test_no_desktop_task_starts_while_a_deploy_is_under_way(make_app):
+    from test_desktop_worker import worker_for
+
+    app = make_app()
+    worker = await worker_for(app)
+    release.write_state(app.home.root, {"status": "pending", "tag": "v0.10.0"})
+    with pytest.raises(ValueError, match="Dom is restarting"):
+        await worker.enqueue(OWNER, "Example")
+    assert not worker.busy()
+
+
+async def test_a_refused_launch_keeps_the_offer_for_another_tap(make_app, fake_release, monkeypatch):
+    _, launched = fake_release
+    app = make_app()
+    await handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="/update"))
+    go = buttons(sent(app)[-1][3]["reply_markup"])[0][0][1]
+
+    def busy(layout, home, offer, python=None):
+        raise release.DeployBusy("An update is already running.")
+
+    monkeypatch.setattr(release, "launch", busy)
+    await handle_callback(app, callback(app, OWNER, go))
+    assert sent(app)[-1][2] == "An update is already running."
+    monkeypatch.setattr(release, "launch", lambda lay, home, offer, python=None: launched.append(offer.tag))
+    await handle_callback(app, callback(app, OWNER, go))
+    assert launched == [OFFER.tag]

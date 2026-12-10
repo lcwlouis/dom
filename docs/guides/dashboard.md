@@ -26,7 +26,9 @@ link works once and expires in 10 minutes. Your browser then holds a sign-in coo
 - The code travels after the `#`, so it never reaches a log or a request line.
 - The cookie is accepted only by a dashboard with just a token on this machine. It is never accepted behind Cloudflare
   Access or on a network address, and changing `DOM_DASHBOARD_TOKEN` signs every browser out.
-- The page answers only to the `Host` names `127.0.0.1`, `localhost` and `[::1]` with its port.
+- The page answers only to the `Host` names `127.0.0.1`, `localhost` and `[::1]` with its port, and to the host of
+  `web.public_url` when a proxy on this machine serves it there (such as Tailscale Serve, which ends HTTPS and
+  forwards to loopback). Changes from that address must come from exactly `web.public_url`'s origin, `https` included.
 - On a Raspberry Pi over SSH, `dom dashboard-link` also prints the `ssh -L` line to run on your own computer first.
   [Raspberry Pi deployment](raspberry-pi.md#set-up-dom-on-the-pi).
 - A phone or another computer can't reach this address. For those, use Cloudflare Access.

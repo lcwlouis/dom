@@ -103,11 +103,11 @@ def test_backup_filters_apply_to_the_home_only_never_inside_the_workspace(tmp_pa
     home, folder = make_home(tmp_path)
     for name in ("state.db-notes.txt", "report.bak.txt", ".claim", "state.db"):
         (folder / name).write_text("mine")
-    (home / "state.db.bak").write_text("skipped at the top level")
+    (home / "state.db.v12.bak").write_text("skipped at the top level")
     members, _ = archived(home, tmp_path)
     for name in ("state.db-notes.txt", "report.bak.txt", ".claim", "state.db"):
         assert f"workspace/{name}" in members
-    assert "state.db.bak" not in members
+    assert "state.db.v12.bak" not in members
 
 
 def test_a_file_swapped_for_a_link_after_the_listing_is_not_followed(tmp_path, monkeypatch):

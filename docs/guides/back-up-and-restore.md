@@ -9,10 +9,14 @@ uv run dom backup ~/dom-home
 
 For a Pi service, run `.venv/bin/python -m dom backup ~/dom/instance` from `~/dom/app`. The command prints
 the archive path. The default destination is `backups/` next to the home folder, with the latest seven archives
-kept. Change those defaults with `--to` and `--keep`.
+kept. Change those defaults with `--to` and `--keep`. The archives Dom takes for himself before an update or a
+`dom memory ... --apply` go in `backups/pre-update/` and `backups/pre-memory/`, which keep their latest three each,
+so a day of updates never pushes your nightly archives out.
 
 A backup contains a consistent SQLite snapshot and the home files, including `.env` and private notes. It includes
-your place photos and skips other Telegram media and debug traces. Keep archives private. If you want a browsable
+your place photos and skips other Telegram media and debug traces. It also skips what belonged to the running
+process (an update in progress, its ready marker, log-in codes and lock files), so a restore never brings an old
+update back as if it were still running. Keep archives private. If you want a browsable
 copy of the notes, send `/export` in your DM. That ZIP omits secrets, chat transcripts and the database.
 [Privacy and data storage](../concepts/privacy.md#search-and-export) lists what each copy contains.
 

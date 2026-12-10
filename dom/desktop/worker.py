@@ -786,7 +786,7 @@ class DesktopWorker:
         if container not in (None, self.container):
             raise ValueError(f"this worker runs the {self.container} container")
         async with self.control:
-            if self.app.restart_requested:
+            if self.app.stopping:
                 raise ValueError(RESTARTING)
             if self._job is not None and not self._job.done():
                 raise ValueError(f"I'm already on something{self._where}")
@@ -1042,7 +1042,7 @@ class DesktopWorker:
         if not isinstance(brief, str) or not brief.strip() or len(brief) > 2000:
             raise ValueError("a task brief must be 1 to 2,000 characters")
         async with self.control:
-            if self.app.restart_requested:
+            if self.app.stopping:
                 raise ValueError(RESTARTING)
             if self._job is not None and not self._job.done():
                 raise ValueError("I'm already on a task for someone else")

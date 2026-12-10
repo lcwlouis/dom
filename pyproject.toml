@@ -48,6 +48,8 @@ dom = [
     "plugins/vendor/*",
     "store/migrations/*.sql",
     "follow_up_canary.json",
+    "active_context/*.json",
+    "active_context/*.txt",
     "packs/*.md",
     "starter_home/*",
     "starter_home/.env.example",  # dotfiles are not matched by *
@@ -55,6 +57,7 @@ dom = [
     "web/templates/*.html",
     "web/static/*",
     "web/static/fonts/*",
+    "web/static/login/*",
     "web/static/novnc/*",
     "web/static/novnc/**/*",
     "web/static/app/*",

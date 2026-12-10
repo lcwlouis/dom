@@ -10,7 +10,8 @@ from contextlib import closing
 
 import pytest
 
-from dom.backup import backup
+from dom import release
+from dom.backup import DATABASE_FILES, backup, backup_before
 from dom.cli import main
 
 
@@ -31,9 +32,9 @@ def create_fixture_files(home):
         "SOUL.md": "A synthetic soul",
         "memory/MEMORY.md": "A synthetic note",
         ".env": "# Synthetic fixture with no secrets",
-        "state.db-stale": "excluded",
+        "state.db.v41.bak": "excluded",
+        "state.db.v41.bak.0123abcd.tmp": "excluded",
         ".claim": "excluded",
-        "memory/MEMORY.md.bak-old": "excluded",
         "traces.db": "excluded",
         "traces.db-wal": "excluded",
     }.items():
@@ -192,3 +193,56 @@ def test_backup_never_follows_a_media_link_out_of_the_home(source, tmp_path):
     for archive in (tmp_path / "backups").glob("*.tar.gz"):
         with tarfile.open(archive) as tar:
             assert "media/places/secret.jpg" not in tar.getnames()
+
+
+def test_a_restored_backup_brings_back_no_update_or_process_bookkeeping(source, tmp_path):
+    """The pre-update archive is taken while the deploy's state says pending: restoring it must not make the next
+    start wait for a deploy that is not running, or carry the old process's ready marker, codes and locks."""
+    release.write_state(source, {"status": "pending", "tag": "v0.10.0"})
+    release.mark_ready(source, base=tmp_path, pid=4242)
+    for name in (".dashboard-login", ".dashboard-login.lock", ".env.lock", ".config.lock", ".setup-listening"):
+        (source / name).write_text("{}")
+    (source / "SOUL.md").write_text("A synthetic soul")
+    archive = backup(source)
+    with tarfile.open(archive) as tar:
+        assert {member.name for member in tar if member.isfile()} == {"state.db", "SOUL.md"}
+
+
+def test_only_doms_own_database_files_at_the_top_of_the_home_are_left_out(source):
+    (source / "skills").mkdir()
+    kept = {
+        "skills/keep.md", "skills/notes.bak.md", "skills/state.db-notes.md", "skills/state.db",
+        "memory.bak", "state.db-notes.md", "config.toml.bak",
+    }
+    for name in [*kept, "state.db.v7.bak", "state.db.v7.bak.0123abcd.tmp"]:
+        (source / name).write_text("x")
+    with tarfile.open(backup(source)) as tar:
+        assert {member.name for member in tar if member.isfile()} == {"state.db", *kept}
+    assert all(DATABASE_FILES.fullmatch(name) for name in ("state.db-wal", "state.db-shm", "state.db-journal"))
+
+
+def test_archives_before_an_update_or_a_memory_change_keep_their_own_count(source, tmp_path, monkeypatch):
+    nightly = tmp_path / "backups"
+    nightly.mkdir()
+    for day in range(1, 8):
+        (nightly / f"dom-2026120{day}-040000.tar.gz").touch()
+    archives = []
+    for second in range(5):
+        monkeypatch.setattr("dom.backup.datetime", _clock(second))
+        archives.append(backup_before(source, "pre-update"))
+    assert len(list(nightly.glob("dom-*.tar.gz"))) == 7  # the nightly history is untouched
+    folder = nightly / "pre-update"
+    assert sorted(folder.glob("dom-*.tar.gz")) == archives[-3:]
+    assert backup_before(source, "pre-memory").parent == nightly / "pre-memory"
+    assert release._backup(source).parent == folder  # the update's own backup
+
+
+def _clock(second):
+    from datetime import datetime, timezone
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 10, 4, 0, second, tzinfo=timezone.utc)
+
+    return Clock

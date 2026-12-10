@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import sqlite3
 import threading
@@ -395,14 +396,58 @@ def _column_exists(conn: sqlite3.Connection, table: str, column: str) -> bool:
     return any(r[1].lower() == column.lower() for r in conn.execute(f"PRAGMA table_info({table})"))
 
 
+FILE_MODE = 0o600  # the database, its WAL files and its snapshots hold every chat: the owner's user alone reads them
+SNAPSHOTS_KEPT = 3
+
+
+def _owner_only(*paths: Path) -> None:
+    for path in paths:
+        try:
+            os.chmod(path, FILE_MODE)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            log.warning("could not make %s owner-only (%s)", path.name, exc)
+
+
+def _prune_snapshots(db_path: Path, taken: Path | None) -> None:
+    """Keep the newest SNAPSHOTS_KEPT pre-migration snapshots (by the version they were taken at), and always the one
+    this start took, owner-only; older ones go. Each is a full copy of the chats, so keeping them all would keep what
+    was forgotten long after, and grow with every release that migrates. A pre-update archive in backups/ is the copy
+    to roll back further with."""
+    pattern = re.compile(re.escape(db_path.name) + r"\.v([0-9]+)\.bak")
+    try:
+        found = sorted(
+            ((int(match.group(1)), path) for path in db_path.parent.iterdir()
+             if (match := pattern.fullmatch(path.name)) and path.is_file() and not path.is_symlink()),
+            reverse=True,
+        )
+    except OSError as exc:
+        log.warning("could not list the database snapshots (%s)", exc)
+        return
+    for rank, (_, path) in enumerate(found):
+        if rank < SNAPSHOTS_KEPT or path == taken:
+            _owner_only(path)
+            continue
+        try:
+            path.unlink()
+        except OSError as exc:
+            log.warning("could not remove the old snapshot %s (%s)", path.name, exc)
+
+
 def migrate_database(db_path: Path) -> int:
     """Bring ``db_path`` up to ``TARGET_VERSION``; returns the final ``user_version``.
 
     Before the first pending migration, a consistent snapshot is written to
-    ``<db>.v{current_version}.bak`` (never overwriting an existing snapshot).
-    Each migration runs in one transaction, so a failure leaves the DB at the previous version.
+    ``<db>.v{current_version}.bak`` (never overwriting an existing snapshot); only the newest few are kept
+    (`_prune_snapshots`). Each migration runs in one transaction, so a failure leaves the DB at the previous version.
+    The database, its WAL files and the snapshots are owner-only (FILE_MODE): SQLite gives the WAL files the database
+    file's mode, so the file is made with it before SQLite opens it, and an older install's files are tightened.
     """
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    os.close(os.open(db_path, os.O_CREAT | os.O_RDWR, FILE_MODE))
+    _owner_only(db_path, db_path.with_name(db_path.name + "-wal"), db_path.with_name(db_path.name + "-shm"))
+    taken = None
     conn = sqlite3.connect(db_path, isolation_level=None)
     try:
         conn.execute("PRAGMA journal_mode=WAL")
@@ -414,10 +459,11 @@ def migrate_database(db_path: Path) -> int:
             return current
 
         if db_path.stat().st_size > 0 and conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
-            bak_path = db_path.with_name(f"{db_path.name}.v{current}.bak")
+            bak_path = taken = db_path.with_name(f"{db_path.name}.v{current}.bak")
             if not bak_path.exists():
                 tmp_path = bak_path.with_name(f"{bak_path.name}.{uuid.uuid4().hex}.tmp")
                 try:
+                    os.close(os.open(tmp_path, os.O_CREAT | os.O_EXCL | os.O_RDWR, FILE_MODE))
                     dest = sqlite3.connect(tmp_path)
                     try:
                         conn.backup(dest)
@@ -453,6 +499,7 @@ def migrate_database(db_path: Path) -> int:
         return final
     finally:
         conn.close()
+        _prune_snapshots(db_path, taken)
 
 
 TOPIC_READS_VERSION = 22  # 0021_topic_reads_and_cooldowns

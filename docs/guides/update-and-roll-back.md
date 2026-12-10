@@ -11,6 +11,13 @@ Releases come from `[update] repo_url` (the public repository by default). Only
 tags that are exactly `vX.Y.Z` are offered or deployed, never branches, other
 refs or pre-release tags.
 
+`/update` refuses to start, and keeps the offer for another tap, in the same
+cases as the dashboard's **Restart**: while a desktop task runs or waits at a
+log-in, approval or "Keep going?" card, or a model switch or T3 Code send card
+waits for you. They live in memory and would be lost when the update stops Dom.
+From the tap until the update is over, no new desktop task or card starts. A
+second `/update` while one is running says so and changes nothing.
+
 ```sh
 root=~/dom
 cd "$root/app"
@@ -26,8 +33,9 @@ The steps, in order:
    `uv sync --frozen --no-dev` there. Dom keeps running meanwhile. If this
    fails, nothing else changes. Tags before v0.8.2 have no built dashboard, so
    `dom deploy` refuses them.
-3. Stop `dom.service` and run `dom backup` on the instance home. If the backup
-   fails, the current release starts again and the update stops.
+3. Stop `dom.service` and back up the instance home into `backups/pre-update/`
+   (the latest three are kept there, apart from the nightly archives). If the
+   backup fails, the current release starts again and the update stops.
 4. Repoint `app` to the new release (a new symlink renamed over the old one)
    and start `dom.service`.
 5. Wait up to 120 seconds (`--health-seconds`) for the new process to report
@@ -35,6 +43,15 @@ The steps, in order:
    except the new one and the previous one.
 6. Otherwise repoint `app` to the previous release and start it again. If that
    also fails, Dom messages you through the Bot API directly.
+
+If the deploy itself dies part-way (out of memory, or `systemctl --user stop
+dom-update`), the `dom-update` unit then runs `dom deploy <home> --recover`. A
+new release that is already running and stays up for 10 seconds is kept.
+Otherwise the previous release starts again, and you get the outcome in
+Telegram as usual. If the machine goes down or reboots during an update, the
+recovery leaves it alone, and Dom says at his next start how far it got. After a `dom deploy` you ran by hand was interrupted,
+run `.venv/bin/python -m dom deploy "$root/instance" --recover` from `$root/app`
+yourself.
 
 The outcome is saved in the instance home (`update-state.json`) and the Dom
 process that comes up sends it to you in Telegram. After a successful update,
@@ -91,6 +108,7 @@ and is rolled back by restore.
 
 If the newer code migrated the database to an incompatible version, move the
 current instance home aside and use the old release's
-`dom restore <archive> <home>` to restore the pre-update archive before starting
+`dom restore <archive> <home>` to restore the pre-update archive (in
+`backups/pre-update/`, named in the update's report) before starting
 the old service. Preserve the moved home for recovery of data written after the
 update. Keep the bot stopped during the restore.

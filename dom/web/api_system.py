@@ -24,7 +24,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from dom import context_view, projects
+from dom import context_view, lifecycle, projects
 from dom.plugins import pages, secrets as plugin_secrets, surfaces, uploads
 from dom.plugins.manifest import NETWORK_NOTICE, SECRET_NETWORK_NOTICE, validate_name
 from dom.plugins.registry import LIVE_TRIES, update_note
@@ -478,30 +478,6 @@ async def health(request: Request) -> dict:
     return {"ok": True, "boot": BOOT_ID, "version": running_version()}
 
 
-def restart_refusal(app) -> str | None:
-    """Why a restart now would lose something the owner is in the middle of, or None. In-memory state only: a
-    desktop task, its log-in handoff or step budget card, and the model switch and T3 send cards are all lost on exit;
-    waiting proposals live in the database and survive."""
-    fleet = app.desktop_worker
-    for lane in list(getattr(fleet, "lanes", {}).values()) if fleet is not None else []:
-        worker = lane.worker
-        if worker.in_handoff():
-            return "A desktop task is waiting for you to log in. Finish or cancel it first."
-        if getattr(worker, "_budget_ask", None) is not None:
-            return "A desktop task is asking for more steps. Answer its card first."
-        if worker.busy():
-            return "A desktop task is running. Wait for it to finish or cancel it first."
-    perms = getattr(app, "desktop_permissions", None)
-    if perms is not None and perms.has_pending():
-        return "An approval card is waiting for your answer. Answer it first."
-    if app.dispatch.escalation.pending:
-        return "A model switch card is waiting for your answer. Answer it first."
-    bridge = getattr(app, "t3", None)
-    if bridge is not None and getattr(bridge, "pending", None):
-        return "A T3 Code message is waiting for you to confirm it. Confirm or cancel it first."
-    return None
-
-
 @router.post(PREFIX + "/restart")
 async def restart(request: Request) -> dict:
     """Stop Dom gracefully and exit with RESTART_EXIT; the service manager starts it again. Refused (409, with the
@@ -511,21 +487,7 @@ async def restart(request: Request) -> dict:
     async with app.restart_gate:
         if app.restart_requested:
             return {"ok": True, "message": "Dom is already restarting.", "boot": BOOT_ID}
-        # Close admission first, then wait out any desktop task part-way through being admitted (each holds its
-        # worker's `control` while it starts), so the check below sees everything that will run. A refusal reopens it.
-        app.restart_requested = True
-        try:
-            fleet = app.desktop_worker
-            for lane in list(getattr(fleet, "lanes", {}).values()) if fleet is not None else []:
-                if (control := getattr(lane.worker, "control", None)) is not None:
-                    async with control:
-                        pass
-            reason = restart_refusal(app)
-        except BaseException:
-            app.restart_requested = False
-            raise
-        if reason is not None:
-            app.restart_requested = False
+        if (reason := await lifecycle.close_for_stop(app)) is not None:
             raise HTTPException(409, reason)
     try:
         await app.store.record_owner_event("The owner restarted Dom from the dashboard.")

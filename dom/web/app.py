@@ -87,7 +87,8 @@ def loopback_hosts(port: int) -> frozenset[str]:
 
 
 def dashboard_hosts(port: int, public_url: str) -> frozenset[str]:
-    """Loopback plus the host of the owner's own `web.public_url` (e.g. a Tailscale Serve name that proxies to loopback)."""
+    """Loopback plus the host of the owner's own `web.public_url` (e.g. a Tailscale Serve name that proxies to loopback).
+    Its pages' origin is that URL's (auth.request_origin)."""
     public = urlsplit(public_url.strip()).netloc.lower() if public_url.strip() else ""
     return loopback_hosts(port) | ({public} if public else set())
 
@@ -134,14 +135,14 @@ def create_app(dom: App, auth: Auth, *, hosts: frozenset[str] | None = None, log
                 | ONBOARDING_POSTS | (LOGIN_POSTS if login else set())
             )
             and is_json(request) and "Origin" in request.headers
-            and same_origin(request, identity)
+            and same_origin(request, identity, auth.public_url)
         ):
             response = PlainTextResponse("Forbidden", status_code=403)
         else:
             response = await call_next(request)
         if identity and request.url.path.startswith(VNC_PATH) and response.status_code < 300:
             response.headers.update(VNC_HEADERS)
-            origin = request_origin(request, identity)
+            origin = request_origin(request, identity, auth.public_url)
             if origin is not None:
                 scheme, host, port = origin
                 if re.fullmatch(r"[a-zA-Z0-9.:-]+", host):
@@ -163,7 +164,7 @@ def create_app(dom: App, auth: Auth, *, hosts: frozenset[str] | None = None, log
     web.state.dom = dom
     web.state.auth = auth
     if login:
-        web.include_router(login_router(login_home, lambda: auth.sessions, "/app"))
+        web.include_router(login_router(login_home, lambda: auth.sessions, "/app", auth.public_url))
     web.include_router(redirects_router)
     web.include_router(onboarding_router)
     web.include_router(api_router)

@@ -15,12 +15,26 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-from dom import projects, workspace
+from dom import projects, release, workspace
 from dom.plugins import uploads
+from dom.web import login
 
 log = logging.getLogger(__name__)
 
 ARCHIVE_NAME = re.compile(r"dom-[0-9]{8}-[0-9]{6}\.tar\.gz")
+# Archives taken before a change Dom makes to himself go to backups/<kind>/ and keep their own count (`backup_before`),
+# so a busy day of updates never pushes the nightly archives in backups/ out.
+BEFORE_KEEP = 3
+# At the top of the home only. The database goes in as the consistent snapshot `backup` takes, never as the files
+# SQLite is writing or the pre-migration snapshots `store.migrate_database` keeps beside it (state.db.vNN.bak).
+DATABASE_FILES = re.compile(r"state\.db(?:-wal|-shm|-journal)?|state\.db\.v[0-9]+\.bak(?:\.[0-9a-f]+\.tmp)?")
+# Bookkeeping of the process that was running, which a restore must not bring back: an update's progress (a restored
+# "pending" makes the next start wait for a deploy that is not running), the ready marker with its PID, the setup
+# claim code, a pending dashboard log-in code, a setup listener's address and lock files.
+RUNTIME_FILES = frozenset({
+    release.STATE, release.READY, ".claim", login.LOGIN_FILE, login.LOCK_FILE, ".setup-listening", ".env.lock",
+    ".config.lock",
+})
 
 
 UNREADABLE = "links, pipes and files with several names"
@@ -172,7 +186,7 @@ def _archive_file(
 def _home_files(tar: tarfile.TarFile, home: Path, folder: Path, destination: Path, work: Path) -> None:
     for path in sorted(folder.iterdir()):
         name = path.name
-        if name.startswith("state.db") or name == ".claim" or ".bak" in name or path == work:
+        if path == work or folder == home and (DATABASE_FILES.fullmatch(name) or name in RUNTIME_FILES):
             continue
         if folder == destination and ARCHIVE_NAME.fullmatch(name):
             continue
@@ -268,6 +282,12 @@ def backup(home: Path, *, keep: int = 7, destination: Path | None = None) -> Pat
     for old in others[keep - 1:]:
         old.unlink(missing_ok=True)
     return archive
+
+
+def backup_before(home: Path, kind: str) -> Path:
+    """A safety archive before a change Dom makes to himself (`kind`: pre-update, pre-memory), kept in
+    backups/<kind>/ with its own count of BEFORE_KEEP."""
+    return backup(home, keep=BEFORE_KEEP, destination=home.resolve().parent / "backups" / kind)
 
 
 def _safe_members(tar: tarfile.TarFile) -> list[tarfile.TarInfo]:

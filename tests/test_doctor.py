@@ -126,6 +126,16 @@ def test_wrong_db_version_is_reported_without_migrating(home, capsys):
         assert connection.execute("PRAGMA user_version").fetchone() == (TARGET_VERSION - 1,)
 
 
+def test_a_newer_db_after_a_rollback_is_a_warning_with_the_next_step(home, capsys):
+    with sqlite3.connect(home / "state.db") as connection:
+        connection.execute(f"PRAGMA user_version={TARGET_VERSION + 1}")
+    main(["doctor", str(home)])
+    out = capsys.readouterr().out
+    assert "fail state.db" not in out
+    assert f"warn state.db: Schema version {TARGET_VERSION + 1} is newer than this release's {TARGET_VERSION}" in out
+    assert "restore the pre-update archive" in out
+
+
 def test_missing_db_is_a_first_run_warning_and_is_not_created(home, capsys):
     (home / "state.db").unlink()
     assert main(["doctor", str(home)]) == 0
