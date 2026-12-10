@@ -1,0 +1,1 @@
+- **Your dashboard edit wins over Dom's notes.** If you corrected a fact on the Memory page while Dom was taking notes on a chat, his notes could overwrite your correction with what the chat said earlier. A fact that changed while he was thinking is now left as you made it.

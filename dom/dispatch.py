@@ -601,26 +601,30 @@ class Dispatcher:
                     if (wait := (last + MEMORY_PASS_INTERVAL - self.now()).total_seconds()) > 0:
                         await self.sleep(wait)
                 self._memory_asked.discard(chat_id)  # the pass below reads whatever those asks were for
-                await self._memory_pass(chat_id)
-                if chat_id not in self._memory_asked:
+                again = await self._memory_pass(chat_id)
+                if chat_id not in self._memory_asked and not again:
                     return
         finally:
             if self._memory_running.get(chat_id) is asyncio.current_task():
                 del self._memory_running[chat_id]
 
-    async def _memory_pass(self, chat_id: int) -> None:
+    async def _memory_pass(self, chat_id: int) -> bool:
+        """One pass. True when it left more waiting (a backlog past its batch, or a reply to ask for again), so the
+        next pass follows after the interval without a new ask."""
         ran = True  # a failed attempt counts too: do not hammer a model that is down
+        memory_pass = MemoryPass(self.app)
         try:
             await self._wait_for_turns(chat_id)
             async with self._memory_slot:
                 await self._describe_memory_media(chat_id)
                 scope = self.app.store.scope_for(chat_id, "group" if chat_id < 0 else "private")
                 with turn_log.background("memory pass", chat_id, scope):
-                    ran = await MemoryPass(self.app).run(chat_id)
-        except Exception:
+                    ran = await memory_pass.run(chat_id)
+        except Exception:  # `again` stays only when the pass kept its batch for another try (MemoryPass.reply)
             log.exception("memory pass failed in chat %s", chat_id)
         if ran:
             self._memory_last[chat_id] = self.now()
+        return ran and memory_pass.again
 
     async def _describe_memory_media(self, chat_id: int) -> None:
         """The memory pass reads text only, so media the chat model took as it was still needs a description before the

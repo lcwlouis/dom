@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import sqlite3
+from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, TypeVar
 
 from dom.models import StoredMessage
 from dom.store.store import (
+    MEMORY_FAILURES,
     _MESSAGE_COLUMNS,
     _PRIVATE_SCOPES_SQL,
     RERANK_POOL,
@@ -17,6 +20,9 @@ from dom.store.store import (
 from dom.store.store import (
     _now_here as _now,
 )
+
+
+T = TypeVar("T")
 
 
 class MemoryMixin:
@@ -169,11 +175,45 @@ class MemoryMixin:
 
     def _advance_memory_cursor(self, chat_id: str, msg_id: int) -> None:
         with self._tx() as conn:
+            self._move_memory_cursor(conn, chat_id, msg_id)
+
+    async def settle_memory_batch(
+        self, chat_id: int | str, msg_id: int, fn: Callable[..., T], *args: Any,
+    ) -> T:
+        """Run `fn(conn, *args)` (the batch's memory changes) and move the memory cursor to `msg_id` in one
+        transaction, so a restart between the two can never replay a batch whose changes already committed."""
+        def run() -> T:
+            with self._tx() as conn:
+                result = fn(conn, *args)
+                self._move_memory_cursor(conn, str(chat_id), msg_id)
+                return result
+
+        return await self._run(run)
+
+    def _move_memory_cursor(self, conn: sqlite3.Connection, chat_id: str, msg_id: int) -> None:
+        self._ensure_chat(conn, chat_id)
+        conn.execute(
+            "UPDATE chats SET memory_cursor_msg_id = MAX(memory_cursor_msg_id, ?) WHERE chat_id = ?",
+            (msg_id, chat_id),
+        )
+        conn.execute("DELETE FROM kv WHERE key = ?", (MEMORY_FAILURES + chat_id,))
+
+    async def note_memory_batch_failure(self, chat_id: int | str) -> int:
+        """Count one more failed try (an unreadable reply, or a request the provider refused for what it holds) at the
+        memory pass's batch past the chat's cursor, and return how many there have been in a row. The count is kept with the cursor it is for, so it survives a restart and starts
+        again once the cursor moves."""
+        return await self._run(self._note_memory_batch_failure, str(chat_id))
+
+    def _note_memory_batch_failure(self, chat_id: str) -> int:
+        key = MEMORY_FAILURES + chat_id
+        with self._tx() as conn:
             self._ensure_chat(conn, chat_id)
-            conn.execute(
-                "UPDATE chats SET memory_cursor_msg_id = MAX(memory_cursor_msg_id, ?) WHERE chat_id = ?",
-                (msg_id, chat_id),
-            )
+            cursor = conn.execute("SELECT memory_cursor_msg_id FROM chats WHERE chat_id = ?", (chat_id,)).fetchone()[0]
+            row = conn.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
+            at, _, count = (row[0] if row is not None else "").partition(":")
+            tries = int(count) + 1 if at == str(cursor) and count.isdecimal() else 1
+            self._write_kv(conn, {key: f"{cursor}:{tries}"})
+        return tries
 
     async def count_new_for_memory(self, chat_id: int | str) -> int:
         """Messages (not events) the memory pass has not read yet."""
@@ -185,16 +225,17 @@ class MemoryMixin:
         ).fetchone()[0]
 
     async def get_memory_batch(self, chat_id: int | str, limit: int) -> list[StoredMessage]:
-        """The newest `limit` messages past the memory cursor, oldest first. In the owner's DM the events
-        between them come along, so the pass sees what the owner did as well as what they said."""
+        """The oldest `limit` messages past the memory cursor, oldest first, so a backlog longer than one batch is read
+        in order over several passes and none is skipped. In the owner's DM the events between them come along, so the
+        pass sees what the owner did as well as what they said."""
         return await self._run(self._get_memory_batch, str(chat_id), limit)
 
     def _get_memory_batch(self, chat_id: str, limit: int) -> list[StoredMessage]:
         rows = self._conn.execute(
             f"SELECT {_MESSAGE_COLUMNS} FROM messages WHERE {self._memory_filter(chat_id)} "
-            "ORDER BY msg_id DESC LIMIT ?",
+            "ORDER BY msg_id LIMIT ?",
             (chat_id, chat_id, max(0, limit)),
-        ).fetchall()[::-1]
+        ).fetchall()
         if rows and self._is_owner_chat(chat_id):
             rows += self._conn.execute(
                 f"SELECT {_MESSAGE_COLUMNS} FROM messages WHERE chat_id = ? AND role = 'event' AND id > ? AND id < ? "

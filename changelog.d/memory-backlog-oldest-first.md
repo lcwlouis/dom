@@ -1,0 +1,1 @@
+- **A busy chat no longer loses older messages from memory.** When more than 100 messages waited for Dom's memory pass (a long group burst, or the model was down for a while), he read only the newest 100 and never came back for the older ones. He now reads the oldest first, 100 at a time, and keeps going every few minutes until he has caught up.

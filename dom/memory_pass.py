@@ -9,7 +9,7 @@ the shared notes. No pass writes HABITS.md.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import json
@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
+import httpx
+
 from dom import notes, turn_log, word_diff
 from dom.agent import malformed_shape, unfence
 from dom.capabilities import NO_CAPABILITY_NOTES, states_own_capability
@@ -27,6 +29,7 @@ from dom.interests import NOT_A_SEED
 from dom.memory import service as memory_service, writer as memory_writer
 from dom.home import PrivateAccessError, limit_for
 from dom.models import Scope, StoredMessage
+from dom.llm import ProviderBudgetError, fallback_worthy
 from dom.notice import send_notice, shorten
 from dom.turn_ledger import UNSUPPORTED_NAG, note_request
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
@@ -88,7 +91,8 @@ CONSOLIDATE_NOTE = (
     "edits that consolidate older entries while keeping all current facts, followed by the refused writes that fit. "
     "Leave recent notes alone."
 )
-BATCH_SIZE = 100  # messages per pass; older unread ones are skipped, the cursor moves past them
+BATCH_SIZE = 100  # messages per pass, oldest unread first; a longer backlog takes the next passes
+UNREADABLE_TRIES = 3  # unreadable replies in a row before a batch is let go, with a note to the owner
 _OPS = ("add", "replace", "remove", "pin", "unpin")
 
 OWNER_DM_MEMORY_ERROR = (
@@ -424,14 +428,27 @@ DATED_QUESTION_FORMAT = (
 )
 
 
+def _refused_batch(error: httpx.HTTPStatusError) -> bool:
+    """A refusal of what the batch holds (a 400, 413 or 422: content policy, a request too long), which asking again
+    the same way repeats. Never a busy or broken provider (408, 429, 5xx), a key, credit or model problem (401-404),
+    or a spend limit: those are not the batch's fault, and letting batches go for them would lose every chat's."""
+    status = error.response.status_code
+    return 400 <= status < 500 and status not in (408, 429) and not fallback_worthy(status) \
+        and not isinstance(error, ProviderBudgetError)
+
+
 class MemoryPass:
     def __init__(self, app: App):
         self.app = app
+        self.again = False  # set by run: more is waiting, so the chat's next pass should follow after the interval
+        self.let_go = False  # set by `reply`: the provider refused the batch too often, so it is let go unread
 
     async def run(self, chat_id: int) -> bool:
         """Read what is new in the chat and update its notes. False when there was nothing to do (no new
         messages, or the chat is not approved); True when the model was asked. A model failure raises and
-        leaves the cursor, so the same messages are offered again next time.
+        leaves the cursor, so the same messages are offered again next time. One pass reads at most BATCH_SIZE
+        messages, the oldest unread first; when a full batch was read `again` is set, so the backlog is drained over
+        the next passes.
 
         The chat lock is held only to read the chat and notes. The spend check and model call run after it
         is released. Approval is checked again before anything is written."""
@@ -463,16 +480,16 @@ class MemoryPass:
                     *(_note_requests(messages, chat_id) if scope == "owner_dm" else ()), *self.mind_note(scope),
                 ])},
             ]
-        reply = await self._ask(chat_id, request)
+        reply = await self.reply(chat_id, request, messages)
         if reply is None or not await store.is_chat_approved(chat_id):
             return False
 
         parsed = _parse(reply)
+        if parsed is None and not self.let_go and await self.unreadable(chat_id, reply, messages):
+            return True
         await self.notice(chat_id, scope, reply)
         applied, refused, kept = [], [], []
-        if parsed is None:
-            self._discarded(chat_id, reply, "first")
-        else:
+        if parsed is not None:
             applied, refused, kept, _ = await self._apply(home, scope, chat_id, offered, parsed, status, messages, held)
         if refused:
             follow_up = [
@@ -506,6 +523,7 @@ class MemoryPass:
                         turn_log.event("memory_consolidation_dropped", ops=len(again))
                         log.warning("memory pass in chat %s dropped a tidy-up that was not written whole", chat_id)
         await store.advance_memory_cursor(chat_id, max(m.msg_id for m in messages if m.msg_id is not None))
+        self.again = len(messages) >= BATCH_SIZE
         # The graph refresh and embeddings run beside this pass, never inside it: a first-time backlog can take long,
         # and a provider outage or database error only pauses the index.
         app.dispatch._spawn(app.knowledge.run_background())
@@ -532,6 +550,66 @@ class MemoryPass:
                 await stage.notice(chat_id, scope, reply)
             except Exception:
                 log.exception("could not take candidates from the memory pass in chat %s", chat_id)
+
+    async def reply(self, chat_id: int, request: list[dict], messages: list[StoredMessage]) -> str | None:
+        """The model's first reply to a pass. None when the call was skipped (spend hold, chat no longer approved). A
+        failed call raises and leaves the cursor. One the provider refuses for what this batch holds (`_refused_batch`:
+        a content-policy or too-long 4xx) counts toward the batch's tries like an unreadable reply, since asking again
+        the same way fails the same way and, oldest first, nothing newer would reach memory; once they are spent the
+        batch is let go: "" is returned with `let_go` set, and the caller moves the cursor on."""
+        try:
+            return await self._ask(chat_id, request)
+        except httpx.HTTPStatusError as error:
+            if not _refused_batch(error) or await self._failed(
+                chat_id, messages, f"the model refused the request ({error.response.status_code})",
+            ):
+                raise
+        self.let_go = True
+        return ""
+
+    async def unreadable(self, chat_id: int, reply: str, messages: list[StoredMessage]) -> bool:
+        """A first reply that could not be read: one failed try (`_failed`). True while the batch is kept."""
+        self._discarded(chat_id, reply, "first")
+        return await self._failed(chat_id, messages, "its answer could not be read")
+
+    async def _failed(self, chat_id: int, messages: list[StoredMessage], why: str) -> bool:
+        """One more failed try at the batch past the cursor. True while it is kept for another: the cursor stays, and
+        `again` brings the next pass after the interval. After UNREADABLE_TRIES in a row it is let go (False: the
+        caller moves the cursor on), and the owner's DM records which messages were never read, so none is lost
+        silently and Dom can bring it up."""
+        store = self.app.store
+        tries = await store.note_memory_batch_failure(chat_id)
+        if tries < UNREADABLE_TRIES:
+            self.again = True
+            return True
+        turn_log.event("memory_batch_let_go", tries=tries, messages=len(messages))
+        log.warning("memory pass in chat %s let go of %d messages after %d failed tries (%s)",
+                    chat_id, len(messages), tries, why)
+        if store._is_owner_chat(chat_id):
+            where = "your DM"
+        else:
+            title = (await store.get_chat_auth_status(str(chat_id))).get("title")
+            where = f"the chat {title}" if title else f"chat {chat_id}"
+        days = []
+        for message in (messages[0], messages[-1]):
+            try:
+                day = f"{datetime.fromisoformat(message.created_at).astimezone(ZoneInfo(self.app.config.timezone)):%-d %b}"
+            except (TypeError, ValueError):
+                continue
+            if day not in days:
+                days.append(day)
+        count = f"{len(messages)} message{'' if len(messages) == 1 else 's'}"
+        cursor = await store.get_memory_cursor(chat_id)
+        try:  # once per batch: a restart before the cursor moves runs this again
+            await store.record_owner_event_once(
+                f"memory-let-go:{chat_id}:{cursor}",
+                f"Dom's memory pass failed {tries} times in a row ({why}), so it noted nothing from "
+                f"{count} in {where}{' (' + ' to '.join(days) + ')' if days else ''}. They are still in the chat "
+                "history: ask him about them if something there should be remembered."
+            )
+        except Exception:
+            log.exception("could not tell the owner about messages the memory pass let go")
+        return False
 
     @staticmethod
     def _discarded(chat_id: int, reply: str, stage: str) -> None:

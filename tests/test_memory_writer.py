@@ -190,11 +190,88 @@ async def test_capability_lines_and_nags_are_never_saved(make_app):
     assert facts(app) == {}
 
 
-async def test_an_unreadable_reply_writes_nothing_and_still_moves_on(make_app):
-    app = await layered(make_app, "not json")
-    await put(app, GROUP, 5, "hello")
+async def test_an_unreadable_reply_writes_nothing_and_leaves_the_batch_for_another_try(make_app):
+    app = await layered(make_app, "not json", ops(
+        {"op": "add", "about": f"person:{FRIEND}", "text": "Vegetarian", "voice": "said", "msg": 5},
+    ))
+    await put(app, GROUP, 5, "I'm vegetarian")
+    first = MemoryPass(app)
+    assert await first.run(GROUP)
+    assert facts(app) == {} and await app.store.get_memory_cursor(GROUP) == 0 and first.again
     assert await MemoryPass(app).run(GROUP)
-    assert facts(app) == {} and await app.store.get_memory_cursor(GROUP) == 5
+    assert set(facts(app)) == {"Vegetarian"} and await app.store.get_memory_cursor(GROUP) == 5
+
+
+async def test_a_batch_that_stays_unreadable_is_let_go_and_the_owner_told(make_app):
+    from dom.memory_pass import UNREADABLE_TRIES
+
+    app = await layered(make_app, *("not json",) * UNREADABLE_TRIES)
+    await put(app, GROUP, 5, "hello")
+    for _ in range(UNREADABLE_TRIES):
+        assert await MemoryPass(app).run(GROUP)
+    assert await app.store.get_memory_cursor(GROUP) == 5
+    events = [r[0] for r in app.store._conn.execute(
+        "SELECT text FROM messages WHERE chat_id = ? AND role = 'event'", (str(OWNER),))]
+    assert len(events) == 1 and "1 message " in events[0] and "Study Group" in events[0]
+
+
+async def test_a_backlog_past_one_batch_is_read_oldest_first(make_app, monkeypatch):
+    monkeypatch.setattr("dom.memory_pass.BATCH_SIZE", 2)
+    app = await layered(make_app, ops(), ops())
+    for msg_id in (5, 6, 7):
+        await put(app, GROUP, msg_id, f"word{msg_id}z")
+    first = MemoryPass(app)
+    assert await first.run(GROUP)
+    assert await app.store.get_memory_cursor(GROUP) == 6 and first.again
+    assert "word5z" in json.dumps(app.script.requests[0]["messages"]) and "word7z" not in json.dumps(app.script.requests[0]["messages"])
+    second = MemoryPass(app)
+    assert await second.run(GROUP)
+    assert await app.store.get_memory_cursor(GROUP) == 7 and not second.again
+
+
+async def test_an_owner_correction_made_during_the_pass_wins(make_app):
+    """The pass remembered only which fact ids the model saw, so an owner's dashboard correction saved while the model
+    was thinking was replaced by the pass's change, grounded in his older words."""
+    from dom.memory import dashboard
+
+    app = await layered(make_app, ops({"op": "update", "fact": 1, "text": "The train leaves at nine", "msg": 1}))
+    fact = seed(app, "owner", "The train leaves at eight")
+    assert fact == 1
+    await put(app, OWNER, 1, "the train leaves at nine now", sender=OWNER, name="Lou")
+    original = app.client.complete
+
+    async def owner_edits_meanwhile(messages, tools):
+        with app.store._tx() as conn:
+            dashboard.act(conn, OWNER, fact, "correct", "The train leaves at ten")
+        return await original(messages, tools)
+
+    app.client.complete = owner_edits_meanwhile
+    assert await MemoryPass(app).run(OWNER)
+    f = facts(app)
+    assert f["The train leaves at ten"]["status"] == "current"
+    assert "The train leaves at nine" not in f
+    assert await app.store.get_memory_cursor(OWNER) == 1
+
+
+async def test_a_restart_before_the_cursor_moves_never_files_a_batch_twice(make_app, monkeypatch):
+    """The ops committed first and the cursor moved after, so a restart between them replayed the batch and its
+    Not filed card was made twice. Now both commit together or not at all."""
+    reply = ops({"op": "add", "about": "group", "text": "Meets on Fridays", "voice": "said", "msg": 6})
+    app = await layered(make_app, reply, reply)
+    await put(app, GROUP, 5, "hello")
+    await put(app, GROUP, 6, "We meet on Fridays", role="assistant")  # Dom's own words: parked as Not filed
+
+    def power_cut(conn, chat_id, msg_id):
+        raise RuntimeError("power cut")
+
+    monkeypatch.setattr(app.store, "_move_memory_cursor", power_cut)
+    with pytest.raises(RuntimeError):
+        await MemoryPass(app).run(GROUP)
+    monkeypatch.undo()
+    assert inbox(app) == [] and await app.store.get_memory_cursor(GROUP) == 0
+    assert await MemoryPass(app).run(GROUP)
+    assert [card["kind"] for card in inbox(app)] == ["unfiled"]
+    assert await app.store.get_memory_cursor(GROUP) == 6
 
 
 async def test_a_pass_is_one_unit_the_owner_can_undo(make_app):

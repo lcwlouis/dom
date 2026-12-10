@@ -1,0 +1,1 @@
+- **A restart mid-note no longer doubles an Inbox card.** If Dom restarted just after filing what a chat said but before marking those messages as read, he read them again and could make the same Inbox card twice. Filing a batch and marking it read now happen together.

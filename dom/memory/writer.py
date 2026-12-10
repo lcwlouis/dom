@@ -11,8 +11,9 @@ What the model may do, and what code enforces whatever it says:
   reply, a bot's, or nothing. One that doesn't is parked in the Inbox as Not filed.
 - A **person** page is one the model was told about (`people`): someone who wrote in this window, the page of a fact
   it was shown, or, in the owner's DM, a person Dom already has a page for. Never the owner (his page is "owner").
-- **update** or mark **outdated** only a fact this chat was shown (so only one it may see), and only on a message a
-  person wrote here. A fact the owner confirmed, or a dated plan, is changed only from his own words in his DM (a plan
+- **update** or mark **outdated** only a fact this chat was shown (so only one it may see), as it was shown (a fact
+  changed while the model thought, by the owner on the dashboard or anyone else, is left as it now is), and only on a
+  message a person wrote here. A fact the owner confirmed, or a dated plan, is changed only from his own words in his DM (a plan
   only when the message the op cites asks for the change or asks Dom to note it, and is about that plan: `request_topics`); anywhere else the change becomes a
   Disputed card in the Inbox, one per fact, and the fact stays as it is. **dispute** always asks him. An update keeps the fact's lock, dates
   and kind, and never lets more chats see it than before.
@@ -197,7 +198,7 @@ class Outcome:
 class Window:
     """What the pass knows about the messages it read: telegram msg id -> (messages.id, sender user id)."""
     messages: dict[int, tuple[int, int | None]]
-    shown: frozenset[int]
+    shown: dict[int, str]  # fact id -> its revision (`updated_at`) as the model was shown it
     status: frozenset[str] | None
     people: frozenset[str] = frozenset()  # person page ids the model was told about
     # msg id -> plan words, for the owner's own requests in his DM to change or note something (`request_topics`)
@@ -257,6 +258,8 @@ def _one(
     fact = db.fact_row(conn, fact_id)
     if fact is None or fact["status"] not in ("current", "disputed"):
         return "no such current fact"
+    if fact["updated_at"] != window.shown[fact_id]:
+        return "changed since the model saw it (the newer change wins)"
     if window.status is not None and _page_key(conn, fact["about_entity_id"]) != _own_page(scope, chat_id):
         return "a statused window may only change this chat's own page"
     if op["op"] != "dispute" and (row is None or sender is None):
@@ -414,13 +417,14 @@ def _parse(reply: str | None) -> list[Any] | None:
 
 async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
     """`MemoryPass.run` in layered mode. The same contract: False when there was nothing to do, True when the model
-    was asked; a model failure raises and leaves the cursor."""
-    from dom.memory_pass import request_topics
+    was asked; a model failure raises and leaves the cursor, and so does an unreadable reply (`MemoryPass.unreadable`)
+    until it has failed too often."""
+    from dom.memory_pass import BATCH_SIZE, request_topics
 
     app, store = memory_pass.app, memory_pass.app.store
     owner_id = int(app.config.owner_id)  # type: ignore[arg-type]
     async with app.locks[chat_id]:
-        batch = await store.get_memory_batch(chat_id, 100)
+        batch = await store.get_memory_batch(chat_id, BATCH_SIZE)
         messages = [m for m in batch if m.role != "event"]
         if not messages:
             return False
@@ -444,27 +448,30 @@ async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
                 *memory_pass.mind_note(scope),
             ])},
         ]
-    reply = await memory_pass._ask(chat_id, request)
+    reply = await memory_pass.reply(chat_id, request, messages)
     if reply is None or not await store.is_chat_approved(chat_id):
         return False
     window = Window(
         {m.msg_id: (m.id, m.sender_user_id if m.role == "user" and not m.is_bot else None)
          for m in messages if m.msg_id is not None and m.id is not None},
-        frozenset(f["id"] for f in shown), status, frozenset(known),
+        {f["id"]: f["updated_at"] for f in shown}, status, frozenset(known),
         {m.msg_id: words for m, words in request_topics(messages, owner_id) if m.msg_id is not None}
         if scope == "owner_dm" else {},
     )
     ops = _parse(reply)
+    if ops is None and not memory_pass.let_go and await memory_pass.unreadable(chat_id, reply, messages):
+        return True
+    # The ops and the cursor commit together: a restart between them would replay the batch and file it twice.
+    # What runs before (follow-up and news candidates, the let-go note) is kept once per message or batch.
     await memory_pass.notice(chat_id, scope, reply)
-    outcome = Outcome()
-    if ops is None:
-        memory_pass._discarded(chat_id, reply, "first")
-    else:
-        outcome = await store.pac_tx(apply, owner_id, scope, chat_id, ops, window)
-        if outcome.refused:
-            log.info("memory pass in chat %s dropped %d op(s): %s", chat_id, len(outcome.refused),
-                     "; ".join(sorted(set(outcome.refused))))
-    await store.advance_memory_cursor(chat_id, max(m.msg_id for m in messages if m.msg_id is not None))
+    outcome = await store.settle_memory_batch(
+        chat_id, max(m.msg_id for m in messages if m.msg_id is not None), apply, owner_id, scope, chat_id,
+        ops or [], window,
+    )
+    if outcome.refused:
+        log.info("memory pass in chat %s dropped %d op(s): %s", chat_id, len(outcome.refused),
+                 "; ".join(sorted(set(outcome.refused))))
+    memory_pass.again = len(messages) >= BATCH_SIZE
     app.dispatch._spawn(app.knowledge.run_background())
     if scope == "owner_dm" and outcome.told:
         await _tell_owner(memory_pass, outcome.told)

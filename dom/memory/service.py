@@ -62,6 +62,11 @@ async def start(app: App) -> None:
                 log.info("moved %d note line(s) written since the move to layered memory", caught)
         except Exception:
             log.exception("could not move the notes written since the move; they stay in the notes")
+        try:
+            if closed := await app.store.pac_tx(lambda conn: migrate.dismiss_front_matter(app.home.root, conn)):
+                log.info("closed %d Inbox card(s) that were note header lines", closed)
+        except Exception:
+            log.exception("could not close the Inbox cards made from note header lines; they stay")
     if await ready(app):
         if getattr(app, "knowledge", None) is not None:
             app.knowledge.layered_owner = owner_id  # search indexes the facts, not the old note files

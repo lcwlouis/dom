@@ -521,16 +521,54 @@ async def test_invalid_ops_are_skipped_and_logged(make_app, tmp_path, caplog):
     assert caplog.text.count("skipped") >= 6
 
 
+def owner_events(app):
+    return [r[0] for r in app.store._conn.execute(
+        "SELECT text FROM messages WHERE chat_id = ? AND role = 'event' ORDER BY id", (str(OWNER),))]
+
+
 @pytest.mark.parametrize("reply", ["sure! I saved it", "", "[1, 2]", '{"ops": "x"}', '{"summary": "x"}'])
-async def test_malformed_reply_writes_nothing_but_the_cursor_still_advances(make_app, tmp_path, reply):
-    app = make_app(contents=(reply,))
+async def test_a_malformed_reply_writes_nothing_and_leaves_the_batch_for_another_try(make_app, tmp_path, reply):
+    """An unreadable reply used to move the cursor on, so a fact the owner asked Dom to keep was never filed."""
+    app = make_app(contents=(reply, ops(add("MEMORY.md", "Fran likes tea"))))
     await approve(app, GROUP)
-    await put(app, GROUP, 7, "hello")
-    assert await MemoryPass(app).run(GROUP) is True
+    await put(app, GROUP, 7, "I like tea")
+    first = MemoryPass(app)
+    assert await first.run(GROUP) is True
     assert not (tmp_path / "memory").exists()
-    assert await cursor(app, GROUP) == 7
-    assert len(app.script.requests) == 1
-    assert await MemoryPass(app).run(GROUP) is False  # the same messages are not offered again
+    assert await cursor(app, GROUP) == 0 and first.again  # the same messages run again after the interval
+    second = MemoryPass(app)
+    assert await second.run(GROUP) is True
+    assert files(tmp_path, "memory/MEMORY.md") == "- Fran likes tea"
+    assert await cursor(app, GROUP) == 7 and not second.again
+    assert owner_events(app) == []
+
+
+async def test_a_batch_that_stays_unreadable_is_let_go_and_the_owner_told(make_app, tmp_path):
+    from dom.memory_pass import UNREADABLE_TRIES
+
+    app = make_app(contents=("not json",) * UNREADABLE_TRIES)
+    await approve(app, GROUP)
+    await put(app, GROUP, 6, "hello")
+    await put(app, GROUP, 7, "again")
+    for _ in range(UNREADABLE_TRIES - 1):
+        assert await MemoryPass(app).run(GROUP) is True
+        assert await cursor(app, GROUP) == 0
+    last = MemoryPass(app)
+    assert await last.run(GROUP) is True
+    assert await cursor(app, GROUP) == 7 and not last.again
+    assert len(app.script.requests) == UNREADABLE_TRIES
+    [event] = owner_events(app)
+    assert "2 messages" in event and "The Group" in event and "still in the chat history" in event
+    assert not (tmp_path / "memory").exists()
+
+
+async def test_the_unreadable_count_starts_again_once_the_cursor_moves(make_app):
+    app = make_app()
+    await approve(app, GROUP)
+    await put(app, GROUP, 1, "hello")
+    assert [await app.store.note_memory_batch_failure(GROUP) for _ in range(2)] == [1, 2]
+    await app.store.advance_memory_cursor(GROUP, 1)
+    assert await app.store.note_memory_batch_failure(GROUP) == 1
 
 
 async def test_fenced_json_is_accepted(make_app, tmp_path):
@@ -562,6 +600,60 @@ async def test_a_model_error_leaves_the_cursor_so_the_messages_are_retried(make_
     with pytest.raises(RuntimeError):
         await MemoryPass(app).run(GROUP)
     assert await cursor(app, GROUP) == 0
+
+
+def refusal(status):
+    import httpx
+
+    request = httpx.Request("POST", "https://provider.example/v1/chat/completions")
+    return httpx.HTTPStatusError(f"{status}", request=request, response=httpx.Response(status, request=request))
+
+
+@pytest.mark.parametrize("status", [400, 413, 422])
+async def test_a_batch_the_provider_always_refuses_is_let_go_after_the_tries(make_app, tmp_path, status):
+    """Oldest-first, a batch the provider refuses for what it holds (content policy, too long) would be asked for
+    forever, and nothing newer would ever reach memory."""
+    from dom.memory_pass import UNREADABLE_TRIES
+
+    app = make_app()
+    await approve(app, GROUP)
+    await put(app, GROUP, 6, "hello")
+
+    async def refuse(messages, tools):
+        raise refusal(status)
+
+    app.client.complete = refuse
+    for _ in range(UNREADABLE_TRIES - 1):
+        memory_pass = MemoryPass(app)
+        with pytest.raises(Exception):
+            await memory_pass.run(GROUP)
+        assert await cursor(app, GROUP) == 0 and memory_pass.again
+    last = MemoryPass(app)
+    assert await last.run(GROUP) is True
+    assert await cursor(app, GROUP) == 6 and not last.again
+    [event] = owner_events(app)
+    assert "1 message " in event and "The Group" in event
+    assert not (tmp_path / "memory").exists()
+
+
+@pytest.mark.parametrize("error", [refusal(429), refusal(503), refusal(401), RuntimeError("timed out")])
+async def test_a_busy_down_or_misconfigured_provider_never_lets_a_batch_go(make_app, error):
+    from dom.memory_pass import UNREADABLE_TRIES
+
+    app = make_app()
+    await approve(app, GROUP)
+    await put(app, GROUP, 6, "hello")
+
+    async def fail(messages, tools):
+        raise error
+
+    app.client.complete = fail
+    for _ in range(UNREADABLE_TRIES + 1):
+        memory_pass = MemoryPass(app)
+        with pytest.raises(Exception):
+            await memory_pass.run(GROUP)
+        assert not memory_pass.again
+    assert await cursor(app, GROUP) == 0 and owner_events(app) == []
 
 
 # ---- limits ---------------------------------------------------------------------------------
@@ -805,6 +897,8 @@ class FakePass:
     gate: asyncio.Event
     fail = False
 
+    again = False
+
     def __init__(self, app):
         pass
 
@@ -919,6 +1013,23 @@ async def test_sleep_soon_after_a_pass_still_reads_the_chat(make_app, fake_pass,
     assert fake_pass.started == [GROUP, GROUP] and waited == [120]
 
 
+async def test_a_pass_with_more_waiting_runs_again_after_the_interval(make_app, monkeypatch, fake_pass, waits):
+    """A backlog past one batch, or a reply worth asking for again, keeps the chat's passes going without a new ask."""
+    app = make_app()
+    waited = waits(app)
+    more = iter([True, True, False])
+
+    async def run(self, chat_id):
+        FakePass.started.append(chat_id)
+        self.again = next(more)
+        return True
+
+    monkeypatch.setattr(FakePass, "run", run)
+    app.dispatch.request_memory_pass(GROUP)
+    await drain_dispatch(app.dispatch)
+    assert fake_pass.started == [GROUP] * 3 and waited == [300, 300]
+
+
 async def test_a_pass_that_found_nothing_to_do_does_not_use_up_the_interval(make_app, monkeypatch, fake_pass, waits):
     app = make_app()
     waited = waits(app)
@@ -974,12 +1085,29 @@ async def test_cursor_only_moves_forward_and_batches_skip_what_it_passed(make_ap
     assert await app.store.count_new_for_memory(GROUP) == 1
 
 
-async def test_a_batch_is_capped_to_the_newest_messages(make_app):
+async def test_a_batch_is_the_oldest_unread_messages(make_app):
     app = make_app()
     await approve(app, GROUP)
     for msg_id in range(1, 6):
         await put(app, GROUP, msg_id, f"m{msg_id}")
-    assert [m.msg_id for m in await app.store.get_memory_batch(GROUP, 3)] == [3, 4, 5]
+    assert [m.msg_id for m in await app.store.get_memory_batch(GROUP, 3)] == [1, 2, 3]
+
+
+async def test_a_backlog_past_one_batch_is_read_oldest_first_until_it_is_drained(make_app, monkeypatch):
+    """Over a batch of unread messages used to read only the newest and move the cursor past the rest for good."""
+    monkeypatch.setattr("dom.memory_pass.BATCH_SIZE", 2)
+    app = make_app(contents=(ops(), ops(), ops()))
+    await approve(app, GROUP)
+    for msg_id in range(1, 6):
+        await put(app, GROUP, msg_id, f"word{msg_id}z")
+    read = []
+    for expected_cursor, more in ((2, True), (4, True), (5, False)):
+        memory_pass = MemoryPass(app)
+        assert await memory_pass.run(GROUP)
+        read.append([m for m in range(1, 6) if f"word{m}z" in user_content(app, len(read))])
+        assert await cursor(app, GROUP) == expected_cursor and memory_pass.again is more
+    assert read == [[1, 2], [3, 4], [5]]
+    assert await MemoryPass(app).run(GROUP) is False
 
 
 async def test_deleted_messages_are_not_remembered(make_app):

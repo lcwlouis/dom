@@ -47,7 +47,7 @@ from typing import Any
 
 from dom import notes
 from dom.fsutil import write_atomic
-from dom.home import _MEMORY_WRITE_LOCK, Home, has_room
+from dom.home import _MEMORY_WRITE_LOCK, Home, has_room, parse_front_matter
 from dom.memory import db, engine
 from dom.memory import visibility as vis
 
@@ -319,7 +319,8 @@ def plan(home: Path, conn: sqlite3.Connection, owner_id: int, *, today: date, ho
             out.dom_places += not notes.is_former(rel)
             continue  # Dom's own place: its note stays on his life page
         page = _page_for(rel, owner_id, labels)
-        text = (home / rel).read_text(encoding="utf-8", errors="replace")
+        # A note's YAML front matter (`---`, `telegram_user_id: …`) says whose note it is: never a line to move.
+        _, text = parse_front_matter((home / rel).read_text(encoding="utf-8", errors="replace"))
         former_file = notes.is_former(rel)
         heading = ""
         for raw in text.split("\n"):
@@ -369,7 +370,10 @@ def plan(home: Path, conn: sqlite3.Connection, owner_id: int, *, today: date, ho
                 elif live == "memory/MEMORY.md":
                     if fact.override != vis.ANY or hot_used["shared"] + tokens(body) <= SHARED_HOT_TOKENS:
                         fact.layer = "hot"
-            twin_key = (page[:2], db.normalise_text(body).casefold(), fact.override, fact.status)
+            # Only a true twin folds: the same words, audience, kind and dates. Plans worded alike with different
+            # end dates stay apart, or upkeep would age out the later one with the earlier.
+            twin_key = (page[:2], db.normalise_text(body).casefold(), fact.override, fact.status, fact.kind,
+                        fact.valid_from, fact.valid_until)
             if (twin := same.get(twin_key)) is not None:
                 _fold(twin, fact)
                 continue
@@ -397,7 +401,8 @@ def _parse(rel: str, raw: str, today: date) -> tuple[notes.Line, str, str | None
 
 
 def _fold(kept: PlannedFact, twin: PlannedFact) -> None:
-    """The same words on the same page for the same audience: one fact, with the strongest pin of the two."""
+    """The same words, kind and dates on the same page for the same audience: one fact, with the strongest pin of the
+    two."""
     kept.lines += 1
     kept.keys.extend(twin.keys)
     if twin.confirmed:
@@ -692,6 +697,61 @@ def move_dom_places(conn: sqlite3.Connection, own: frozenset[str]) -> int:
         touched += unit.seq > logged
     engine.drop_if_empty(unit)
     return touched
+
+
+FRONT_MATTER_DONE = "memory:front_matter_dismissed"  # kv: the clean-up ran once; an undo of it is the owner's choice
+FRONT_MATTER_LABEL = "Note header lines taken out of the Inbox"
+FRONT_MATTER_REASON = "A note's header (its front matter) only says whose note it is: nothing to remember"
+
+
+def dismiss_front_matter(home: Path, conn: sqlite3.Connection) -> int:
+    """Inbox cards an earlier move parked for the header lines of a note (its YAML front matter: `---`,
+    `telegram_user_id: null`), before it skipped them. A card closes only when its words are exactly a header line of
+    the note it came from, as that note reads now; anything else stays for the owner. One `doctor` unit, undone whole
+    from Recent changes. It runs once (`FRONT_MATTER_DONE`), so a later start never closes cards the owner brought back
+    with an undo. Returns how many closed."""
+    if _kv(conn, FRONT_MATTER_DONE) is not None:
+        return 0
+    _set_kv(conn, FRONT_MATTER_DONE, db.now())
+    cards = conn.execute(
+        "SELECT id, proposed_text, json_extract(payload_json, '$.file') FROM memory_inbox WHERE kind = 'unfiled' "
+        "AND state IN ('needs_owner', 'waiting', 'refused') AND json_extract(payload_json, '$.file') IS NOT NULL "
+        "ORDER BY id",
+    ).fetchall()
+    headers: dict[str, set[str]] = {}
+    unit, closed = None, 0
+    for card, text, rel in cards:
+        rel = str(rel)
+        if rel not in headers:
+            headers[rel] = _front_matter_lines(home, rel)
+        if text.strip() in headers[rel]:
+            unit = unit or engine.open_unit(conn, "doctor", FRONT_MATTER_LABEL, reason=FRONT_MATTER_REASON)
+            unit.inbox_resolve(card, "dismissed", reason=FRONT_MATTER_REASON)
+            closed += 1
+    return closed
+
+
+def _front_matter_lines(home: Path, rel: str) -> set[str]:
+    """The words a move before the fix parked for each line of `rel`'s front matter (`parse_front_matter`'s fences
+    included), in each form `plan` gave them; empty when the note has none or can't be read."""
+    root = home.resolve()
+    path = (root / rel).resolve()
+    try:
+        if not path.is_relative_to(root) or not path.is_file():
+            return set()
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return set()
+    if not text.startswith("---\n"):
+        return set()
+    head, sep, _ = text[4:].partition("\n---")
+    if not sep:
+        return set()
+    lines = {"---"}
+    for raw in head.split("\n"):
+        if raw.strip():
+            lines |= {raw.strip(), notes.strip_meta(raw).strip(), db.normalise_text(notes.strip_meta(raw))}
+    return lines
 
 
 class Blocked(ValueError):
