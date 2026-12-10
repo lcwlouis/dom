@@ -912,6 +912,11 @@ async def test_session_approval_grants_timed_access_and_delivers_verified_screen
     first_id = (await app.store.desktop_tasks(OWNER))[0]["id"]
     await finished(app, first_id)
     assert await settled(app) == ["It opens at 9, closes at 6."]
+    # The task's row reads done before its report is out: the screenshot follows the text, and the lane is free only
+    # once both are sent, so wait for the guest lane to finish its job rather than for the text alone.
+    async with asyncio.timeout(2):
+        while app.desktop_worker.guest_lane().worker.busy():
+            await asyncio.sleep(0.001)
     assert len(sent_photos) == 1 and sent_photos[0][0] == GROUP and sent_photos[0][1] == "screenshot.png"
 
     # During the active session, a second request (even from OWNER in the group!) auto-starts without a new card.
