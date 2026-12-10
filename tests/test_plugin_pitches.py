@@ -551,6 +551,43 @@ async def test_a_pitch_reaches_the_owner_dm_with_openers_off(make_app):
     assert len(app.bot.of("send", OWNER)) == 1
 
 
+@pytest.mark.parametrize("pending", ["noticing", "nothing"])
+async def test_openers_turned_off_mid_turn_send_nothing_but_a_pitch(make_app, monkeypatch, pending):
+    """Openers switched off while an opener is under way: with pitches on, the owner's DM is still checked, but only a
+    pitch card may go out, so the ordinary noticing (or the composed opener) it had picked is not sent."""
+    from tghelpers import FINAL
+    from dom.config import OpenersConfig
+    from test_openers import Draw
+
+    app = make_app(contents=(FINAL,))
+    await two_days(app)
+    monkeypatch.setattr(plugin_pitches, "enabled", lambda app: True)  # pitches on, no desktop needed to compose
+    if pending == "noticing":
+        await app.store.create_noticings(app.dispatch.now().date().isoformat(), [{
+            "kind": "idea", "title": "Other", "body": "Something else", "action_kind": "chat",
+            "action_payload_json": "{}", "source_kind": "memory", "source_chat_id": None, "source_msg_id": None,
+            "source_label": "Memory",
+        }], app.dispatch.now().isoformat())
+    app.config = app.config.model_copy(update={"openers": OpenersConfig(enabled=True)})
+    app.dispatch.openers.rng = Draw(0)
+    await app.store.mark_chat_read(OWNER, 301)
+    picked = app.goals.due_checkin if pending == "nothing" else app.noticings.opener_due
+
+    async def then_off(*args, **kwargs):
+        found = await picked(*args, **kwargs)
+        app.config = app.config.model_copy(update={"openers": OpenersConfig(enabled=False)})
+        return found
+
+    if pending == "nothing":
+        app.goals.due_checkin = then_off
+    else:
+        app.noticings.opener_due = then_off
+    await app.dispatch.openers.maybe(app.dispatch.now())
+    assert app.bot.of("send", OWNER) == []
+    if pending == "nothing":
+        assert len(app.script.requests) == 1  # it did compose an opener, and then sent nothing
+
+
 async def test_an_unsent_pitch_expires_as_never_sent_not_as_not_now(make_app):
     app = make_app()
     row = await pitched(app)

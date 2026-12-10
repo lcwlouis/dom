@@ -211,7 +211,8 @@ class Openers:
                 sent = await self._sent_today(day, count_key)
                 if not self._enabled(chat_id, scope) or sent >= self._daily_cap(scope):
                     return
-                live_noticing = await app.noticings.opener_due(dispatch.now(), pitch_only=pitch_only)
+                # Read again now: openers turned off since means only a pitch card may still go out.
+                live_noticing = await app.noticings.opener_due(dispatch.now(), pitch_only=self._pitch_only())
                 if live_noticing is None or live_noticing["id"] != noticing["id"]:
                     return
                 if minutes is not None:
@@ -284,6 +285,8 @@ class Openers:
             day = self._day(dispatch.now())
             sent = await self._sent_today(day, count_key)
             if not self._enabled(chat_id, scope) or sent >= app.config.openers.max_per_day:
+                return
+            if owner_dm and not app.config.openers.enabled:  # turned off since: a composed opener needs them on
                 return
             if not owner_dm and await self._budget_spent(dispatch.now()):
                 return
