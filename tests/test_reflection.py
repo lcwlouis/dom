@@ -341,6 +341,8 @@ async def test_the_reflection_reads_notes_without_their_tags(make_app):
     await reflection.run(app)
     public, private = (request["messages"][1]["content"] for request in app.script.requests)
     assert "Likes the cafe" in public and "Private likes the cafe" in private
+    assert "Shared fact" in public and "Group fact" not in public  # EB4: a line kept to one chat stays out
+    assert "Group fact" in private  # the owner's own notes, for his DM's journal
     for text in (public, private):
         for marker in ("{core", "{entities", "{any}", "{chat"):
             assert marker not in text

@@ -87,6 +87,22 @@ def context(home: Home) -> str:
     return f'<world limit="{limit_for(WORLD)}">\n{escape(shown)}\n</world>'
 
 
+def _scoped(home: Home) -> list[frozenset[str]]:
+    """The topic words of each line of the shared notes (MEMORY.md and the sheet) tagged to one chat. The sheet is
+    read in every chat, so a change about the same thing as one of them could carry it out of its chat."""
+    found = []
+    for rel in ("memory/MEMORY.md", WORLD):
+        try:
+            text = home.scoped(allow_private=False).read(rel)
+        except (OSError, PrivateAccessError, ValueError):
+            continue
+        for raw in text.split("\n"):
+            line = notes.parse_line(raw)
+            if line.source not in (None, notes.ANY) and (words := notes.topic_words(line.body)):
+                found.append(words)
+    return found
+
+
 def _reason(value: object) -> str:
     return " ".join(value.split())[:MAX_REASON] if isinstance(value, str) else ""
 
@@ -102,9 +118,13 @@ def _write(home: Home, edit: dict, reason: str, today: date) -> bool:
         return False
     home.write_file(MARKER, json.dumps({"day": today.isoformat(), "reason": reason}))
     scoped = home.scoped(allow_private=False)
+    one_chat = _scoped(home)
     applied = 0
     for op in edit["ops"][:MAX_OPS]:
         if not isinstance(op, dict) or op.get("op") not in ("add", "replace", "remove") or not isinstance(op.get("text", ""), str):
+            continue
+        if op["op"] != "remove" and any(notes.same_topic(notes.topic_words(op.get("text", "")), words) for words in one_chat):
+            log.info("a world sheet op was refused: it repeats a line kept to one chat")
             continue
         old = op.get("old")
         try:

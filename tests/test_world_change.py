@@ -200,3 +200,24 @@ async def test_a_damaged_marker_keeps_the_week_closed(make_app):
     found = await world_change.last_change(app)
     assert found is not None and found[0] == date.today()
     assert not await world_change.due(app, date.today())
+
+
+async def test_a_line_kept_to_one_chat_never_reaches_the_sheet(make_app):
+    """EB4: a hand-tagged MEMORY.md line stays out of the public reflection, and a world change repeating it (or one of
+    the sheet's own chat lines) is refused, so it never lands in every group's world block."""
+    world = {"reason": "a quiet week", "ops": [
+        add("Helping a friend save for a flat in Tampines"), add("Cycles along the canal on Sundays"),
+        add("Plays chess with a friend on Tuesdays"),
+    ]}
+    app = make_app(contents=(json.dumps({**PUBLIC, "world_edit": world}),))
+    put(app.home, "memory/MEMORY.md", "- Likes rainy afternoons\n- Saving for a flat in Tampines {chat -1001}\n")
+    put(app.home, WORLD, START + "- Chess with a friend {chat -1005}\n")
+    await title(app, GROUP, "Book Club")
+    await record(app, "hello")  # Book Club only: nothing from -1001 today
+    await reflection.run(app)
+    request = app.script.requests[0]["messages"][1]["content"]
+    assert "Likes rainy afternoons" in request and "Tampines" not in request
+    sheet = app.home.read(WORLD)
+    assert "Tampines" not in sheet and "Plays chess" not in sheet
+    assert sheet.splitlines()[-1] == "- Cycles along the canal on Sundays"
+    assert "Tampines" not in world_change.context(app.home)
