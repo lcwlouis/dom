@@ -168,7 +168,7 @@
   }
 
   onMount(() => {
-    // A link may open a project, as a plugin's review page does: /app/files?area=projects&path=owner/plugin-dice
+    // A link may open a project, as a plugin's review page does: /app/work/files?area=projects&path=owner/plugin-dice
     const asked = new URLSearchParams(window.location.search);
     if (asked.get("area") === "projects") {
       area = "projects";

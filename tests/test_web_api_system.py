@@ -491,3 +491,11 @@ def test_a_turn_where_both_the_system_message_and_the_tools_moved_counts_once():
     assert cache["moved_turns"] == 2  # turn two moved the system message, turn three the tools; none moved both
     both = cache_series([row("2026-01-01T10:02", "b", "y"), row("2026-01-01T10:01", "a", "x")])
     assert (both["system_moves"], both["tools_moves"], both["moved_turns"]) == (1, 1, 1)  # one turn, both hashes: counted once
+
+
+def test_a_plugin_reviews_project_link_opens_the_files_page():
+    """The review's "projects/…" link: the Files page's own address (/app/work/files), never a path the app doesn't
+    route, which shows Chat."""
+    from dom.web.api_system import _build
+
+    assert _build({"project": "owner/plugin-dice"})["files_path"] == "/app/work/files?area=projects&path=owner/plugin-dice"
