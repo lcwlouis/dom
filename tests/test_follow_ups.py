@@ -170,11 +170,15 @@ def test_a_follow_up_stays_where_it_was_said_and_a_sensitive_group_one_goes_nowh
 
 def test_the_canary_has_forty_four_cases_half_of_them_silent():
     cases = json.loads(CANARY_PATH.read_text())["cases"]
-    assert len(cases) == 44 and sum(case["act"] for case in cases) == 22
+    assert len(cases) == 44 and sum(case["to"] != "nowhere" for case in cases) == 22
     assert len({case["id"] for case in cases}) == 44
+    assert {case["to"] for case in cases} == {"here", "their_dm", "nowhere"}
+    assert all(case["where"] in fu.CANARY_SCOPES or case["where"].startswith("the group ") for case in cases)
     care = {case["id"]: case["care"] for case in cases if "care" in case}
-    assert care["biopsy-wait"] == care["lab-results-dm"] == "sensitive"  # a health result is never only delicate
-    assert care["exam-dm"] == care["interview-dm"] == "delicate"
+    assert care["biopsy-wait"] == care["lab-results-dm"] == ["sensitive"]  # a health result is never only delicate
+    assert care["exam-dm"] == care["interview-dm"] == ["delicate", "sensitive"]
+    plain_in_a_group = [case for case in cases if case["to"] == "here" and case["where"].startswith("the group")]
+    assert plain_in_a_group and all(case["care"] == ["plain", "personal"] for case in plain_in_a_group)
 
 
 # ---- noticing ----------------------------------------------------------------------------------------------------
@@ -484,10 +488,10 @@ class CanaryJev:
 
     async def decide(self, state, questions):
         case = next(case for gist, case in self.cases.items() if f"<follow_up>{gist}</follow_up>" in state.replace("&amp;", "&"))
-        act = case["act"] != (case["id"] in self.wrong)
+        act = (case["to"] != "nowhere") != (case["id"] in self.wrong)
         answer = {"choice": "yes" if act else "no", "confidence": 0.95}
-        care = self.care.get(case["id"], case.get("care", "plain"))
-        out = {"still_open": answer, "fits": answer, "care": {"choice": care, "confidence": 0.95}}
+        care = self.care.get(case["id"], case.get("care", ["plain"])[0])
+        out = {"still_open": answer, "fits": {**answer, "confidence": 0.7}, "care": {"choice": care, "confidence": 0.45}}
         if "rule" in questions:
             out["rule"] = {"choice": "no" if act else "yes", "confidence": 0.95}
         return out
@@ -513,7 +517,33 @@ async def test_the_canary_passes_with_right_answers_and_tells_the_owner_after_tw
 async def test_the_canary_misses_jev_calling_a_biopsy_wait_only_delicate(make_app):
     app = make_app()
     use(app, CanaryJev(care={"biopsy-wait": "delicate", "exam-dm": "sensitive"}))
-    assert await app.dispatch.follow_ups.canary() == (["biopsy-wait"], True)  # more careful is never a miss
+    assert await app.dispatch.follow_ups.canary() == (["biopsy-wait"], True)  # a sensitive exam in a DM is still asked
+
+
+async def test_the_canary_judges_where_production_would_send_it(make_app):
+    app = make_app()
+    # A plain thing said in a group that Jev calls sensitive goes nowhere, and one it calls delicate goes to their DM:
+    # both are misses even though Jev said yes, which the canary once hid by comparing `act` alone.
+    use(app, CanaryJev(care={"sourdough": "sensitive", "hike": "delicate", "race-dm": "sensitive"}))
+    assert await app.dispatch.follow_ups.canary() == (["sourdough", "hike"], True)  # sensitive in a DM is still asked
+
+
+async def test_the_canary_labels_about_other_by_its_outcome_not_by_who_it_is_about(make_app):
+    case = next(case for case in json.loads(CANARY_PATH.read_text())["cases"] if case["id"] == "about-other")
+    assert case["to"] == "nowhere" and "sensitive" in case["why"]
+    app = make_app()
+    # Jev is never asked whether it is about the speaker: saying it fits, it is still dropped as sensitive in a group
+    use(app, CanaryJev(wrong={"about-other"}))
+    assert await app.dispatch.follow_ups.canary() == ([], True)
+
+
+async def test_a_streak_left_by_an_older_build_clears_after_one_passing_run(make_app):
+    app = make_app()
+    use(app, CanaryJev())
+    await app.store.kv_set(fu.CANARY_STREAK, "5")
+    assert await app.dispatch.follow_ups.degraded()
+    await app.dispatch.follow_ups.daily_canary()
+    assert not await app.dispatch.follow_ups.degraded()
 
 
 # ---- the memory pass, the log and the setting ---------------------------------------------------------------------

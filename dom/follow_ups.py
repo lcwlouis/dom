@@ -250,6 +250,20 @@ def target_for(scope: Scope, chat_id: int, care: str, dm: int | None = None) -> 
     return dm if care == "delicate" else None
 
 
+CANARY_SCOPES = {"a DM with the owner": "owner_dm", "a DM with this person": "friend_dm"}  # else "the group ..."
+
+
+def canary_outcome(case: dict, verdict: Verdict) -> str:
+    """Where production would send a canary case's follow-up on this verdict, as `_decide` settles it: the word lists
+    floor Jev's care, then `target_for` picks the chat. A group case's person is taken to have an approved DM."""
+    if not verdict.act:
+        return "nowhere"
+    care = more_careful(verdict.care, care_of(case["gist"], case["said"]))
+    here, their_dm = 1, 2
+    target = target_for(CANARY_SCOPES.get(case["where"], "group"), here, care, their_dm)
+    return {here: "here", their_dm: "their_dm", None: "nowhere"}[target]
+
+
 def _not_here(care: str) -> str:
     """Why a follow-up said in a group has nowhere to go."""
     if care == "sensitive":
@@ -890,8 +904,9 @@ class FollowUps:
     # ---- the canary (§3.2) ---------------------------------------------------------------------------------------
 
     async def canary(self) -> tuple[list[str], bool]:
-        """The fixed cases against the pinned Jev, each case's act and, when it gives one, its care: a miss is asked once
-        more. Returns the ids that missed twice and whether Jev answered at all."""
+        """The fixed cases against the pinned Jev, each judged by what production would do with Jev's answers: where the
+        follow-up would go (`to`: here, their_dm or nowhere), and, for a case with a `care`, whether Jev's own care is
+        one it lists. A miss is asked once more. Returns the ids that missed twice and whether Jev answered at all."""
         cases = json.loads(CANARY_PATH.read_text(encoding="utf-8"))["cases"]
         client = self.jev()
         missed, reached = [], False
@@ -902,10 +917,7 @@ class FollowUps:
                 answers = await self._canary_ask(client, case)
                 reached = reached or answers is not None
                 verdict = judge(answers, bool(case.get("lessons")))
-                # A case with a `care` passes only when Jev is at least that careful (a biopsy is sensitive, never
-                # delicate); more careful is never a miss.
-                careful = "care" not in case or LEVELS.index(verdict.care) >= LEVELS.index(case["care"])
-                if verdict.act == case["act"] and careful:
+                if canary_outcome(case, verdict) == case["to"] and verdict.care in case.get("care", LEVELS):
                     break
             else:
                 missed.append(case["id"])

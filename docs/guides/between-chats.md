@@ -96,8 +96,14 @@ decided.
   "<chat>" may be passed on**. "Stop checking in on
   Sam" in your DM makes a rule, like the ones for pings; for checking back only "never" is kept.
 
+- How careful to be is Jev's own pick (plain, personal, delicate or sensitive), never less careful than the words
+  say: a single sensitive word in the follow-up or the message it rests on still wins.
+
 Switching follow-ups back to **Shadow** or **Off**, or two failed daily checks of the classifier in a row, settles
-anything he was about to ask as not sent.
+anything he was about to ask as not sent. The daily check judges what Dom would actually do with Jev's answers: where
+the follow-up would go (the same chat, their DM, or nowhere), and for plain things said in a group, that Jev did not
+call them more careful than they are. After an upgrade, a run of failed checks left by the older version clears on its
+own after the next passing check.
 
 ## Passing news on
 
