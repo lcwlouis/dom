@@ -530,8 +530,10 @@ class GoalsMixin:
                     f"SELECT id FROM plugin_shares WHERE {live} AND plugin = ? AND scope = ? "
                     "ORDER BY created_at DESC LIMIT 1", (str(chat_id), at, plugin, scope),
                 ).fetchone()
-                if found is not None:  # shared again: the same button, for another week
-                    conn.execute("UPDATE plugin_shares SET expires_at = ? WHERE id = ?", (expires_at, found[0]))
+                if found is not None:  # shared again: the same button, for another week, its room pin undone (see
+                    # pin_share_chat_instance: an open from the wrong room first would otherwise lock the right one out)
+                    conn.execute("UPDATE plugin_shares SET expires_at = ?, chat_instance = NULL WHERE id = ?",
+                                 (expires_at, found[0]))
                     return found[0], False
                 if conn.execute(f"SELECT COUNT(*) FROM plugin_shares WHERE {live}", (str(chat_id), at)).fetchone()[0] \
                         >= live_limit:

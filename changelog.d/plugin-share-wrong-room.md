@@ -1,0 +1,1 @@
+- **Sharing a page again fixes a button locked to the wrong group.** A shared page's button remembers the first chat it was opened from. Someone in two groups who opened a new button from the wrong group first locked the right group out. Posting the page into the right group again now clears that, so the same button works there.

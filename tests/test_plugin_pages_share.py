@@ -158,6 +158,23 @@ async def test_a_forwarded_link_opens_only_in_the_chat_it_was_first_opened_from(
         assert (await open_(http, init_data(share, FRIEND, chat_instance="elsewhere"))).status_code == 403
 
 
+async def test_sharing_again_undoes_a_pin_made_from_the_wrong_room(make_app, monkeypatch):
+    """A member of two groups who opens a new share from the other one first pins it there (Telegram gives no way to
+    check which room an instance is). Posting the button again is how the right room gets it back."""
+    app = make_app()
+    sharing(app)
+    await approved(app, monkeypatch)
+    state, _ = state_for(app)
+    share = await shared(app, state)
+    async with client(state) as http:
+        await opened_share(http, init_data(share, FRIEND, chat_instance="other-group"))  # the wrong room, first
+        assert (await open_(http, init_data(share, FRIEND, chat_instance="the-group"))).status_code == 403
+        _, again, new = await state.share("tally", GROUP, "group", "dom")
+        assert (again, new) == (share, False)
+        await opened_share(http, init_data(share, FRIEND, chat_instance="the-group"))
+        assert (await open_(http, init_data(share, FRIEND, chat_instance="other-group"))).status_code == 403
+
+
 async def test_a_stranger_never_pins_the_share(make_app, monkeypatch):
     app = make_app()
     sharing(app)
