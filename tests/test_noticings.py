@@ -173,6 +173,10 @@ def test_a_count_must_sit_beside_the_same_word_in_its_source():
     assert not sources.back("you have 4 books") and not sources.back("7 ideas")
     assert sources.back("you tried 4 ideas") and sources.back("those 7 books") and sources.back("4 ideas, 7 books")
     assert sources.back("you have seven books")  # a number word is its number
+    # Round 3: a verb they share ("have") is not what is counted; the noun after the number must match.
+    shared_verb = noticings.Sources(["I have 4 ideas and have 7 books"])
+    assert not shared_verb.back("you have 4 books") and not shared_verb.back("you have 7 ideas")
+    assert shared_verb.back("you have 4 ideas") and shared_verb.back("you have 7 book")  # singular or plural
 
 
 @pytest.mark.parametrize(("card", "backed"), [

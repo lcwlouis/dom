@@ -183,27 +183,27 @@ def _word(token: str) -> str:
     return token[:-1] if len(token) > 3 and token.endswith("s") and not token.endswith("ss") else token
 
 
-def _counted(text: str) -> list[tuple[int, set[str]]]:
-    """Each number `text` states as a bare count ("4", "seven", not part of a date), with the words right beside it
-    that say what it counts ("tried 4 ideas": 4, {"tried", "idea"})."""
+def _counted(text: str) -> list[tuple[int, str]]:
+    """Each number `text` states as a bare count ("4", "seven", not part of a date) with the noun it counts: the word
+    right after it, singular ("tried 4 ideas": (4, "idea")). A number followed by no such word ("4 of your …", "at
+    9") counts nothing in particular and is left out."""
     tokens = [_word(token) for token in _TOKEN_RE.findall(_THOUSANDS_RE.sub("", text))]
     out = []
     for at, token in enumerate(tokens):
         if not (token.isdigit() or token in _NUMBER_WORDS):
             continue
-        beside = {tokens[at - 1] if at else "", tokens[at + 1] if at + 1 < len(tokens) else ""}
-        if beside & _CALENDAR_WORDS:
+        before, after = tokens[at - 1] if at else "", tokens[at + 1] if at + 1 < len(tokens) else ""
+        if {before, after} & _CALENDAR_WORDS:
             continue
-        out.append((int(token) if token.isdigit() else _NUMBER_WORDS[token], {
-            word for word in beside if len(word) >= 3 and word not in _NUMBER_FILLER and not word.isdigit()
-        }))
+        if len(after) >= 3 and after not in _NUMBER_FILLER and not after.isdigit():
+            out.append((int(token) if token.isdigit() else _NUMBER_WORDS[token], after))
     return out
 
 
 class _Item:
     def __init__(self, text: str):
         self.normalized = _normalize(_THOUSANDS_RE.sub("", text))
-        self.counts = {(number, word) for number, beside in _counted(text) for word in beside}
+        self.counts = set(_counted(text))
         self.specifics = _specifics(text)
         for token in list(self.specifics):  # "29 Dec" also backs "the 29th", "09:00" backs "9"
             if token.startswith("@d"):
@@ -218,9 +218,9 @@ class _Item:
 class Sources:
     """What one night's reflection was shown, one item per message, note line, goal or task, for checking that a card
     states nothing specific it wasn't (R2-11: an Idea card said "only 4 of your first 7 came out usable", found in no
-    message or fact). Each clause's numbers, dates and times must all come from one item, and a count with a word right
-    beside it ("4 ideas") must have that word right beside the same number there: "I tried 4 ideas" and "I have 7
-    books" can't back "4 of your 7 ideas", nor "I tried 4 ideas and have 7 books" back "you have 4 books"."""
+    message or fact). Each clause's numbers, dates and times must all come from one item, and a count's noun ("4
+    ideas") must follow the same number there: "I tried 4 ideas" and "I have 7 books" can't back "4 of your 7 ideas",
+    nor "I have 4 ideas and have 7 books" back "you have 4 books"."""
 
     def __init__(self, texts: Iterable[str]):
         self.items = [_Item(text) for text in texts if text and text.strip()]
@@ -231,7 +231,7 @@ class Sources:
             return True
         return any(
             wanted <= item.specifics
-            and all(not beside or any((number, word) in item.counts for word in beside) for number, beside in counts)
+            and all(count in item.counts for count in counts)
             for item in self.items
         )
 
