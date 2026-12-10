@@ -37,10 +37,12 @@
   }
 
   type Row = Turn & { key: string; status: Status };
-  // A turn's status from what it did: held back (a guard or the budget), failed, paused, or done.
+  // A turn's status from what it did: held back (a guard, the budget, a scheduled job's screen), failed, paused, or done.
+  const HELD = /^(Held back|Held the |Scheduled job (held|blocked))/;
+  const FAILED = /^(Failed:|Scheduled job (failed|missed))/;
   function statusOf(outcome: string): Status {
-    if (outcome.startsWith("Held back") || outcome === "Provider budget exhausted" || outcome === "Flood limited") return "held";
-    if (outcome === "Turn failed" || outcome === "Reaction failed" || outcome === "Interrupted") return "failed";
+    if (HELD.test(outcome) || outcome === "Provider budget exhausted" || outcome === "Flood limited") return "held";
+    if (outcome === "Turn failed" || outcome === "Reaction failed" || outcome === "Interrupted" || FAILED.test(outcome)) return "failed";
     if (outcome === "Paused") return "paused";
     return "done";
   }
