@@ -16,6 +16,7 @@ from dom.memory_pass import MemoryPass
 from dom.presence import parse_habits
 from dom.telegram.handlers import handle_message
 from dom.telegram.owner import render_status
+from dom.usage import UsageRecorder
 from test_media import FakeDownload, photo_message
 from tghelpers import FINAL, GROUP, OWNER, drain_dispatch, no_sleep, tg
 
@@ -368,3 +369,20 @@ def test_deepseek_holidays_and_weekends_use_off_peak_rates(month, day, expected)
 
     at = datetime(2026, month, day, 8, tzinfo=timezone.utc)
     assert _deepseek_cost("deepseek-flash", {"completion_tokens": 1_000_000}, at) == pytest.approx(expected)
+
+
+async def test_a_cloud_provider_with_no_cost_is_reported_to_the_owner_once(make_app):
+    from test_owner_events import events
+
+    app = make_app()
+    tokens = {"prompt_tokens": 500, "completion_tokens": 10}
+    for host in ("api.example.org", "api.example.org", "127.0.0.1:8000"):  # a home-lab host is free
+        await app.dispatch.usage.record_response(completion(FINAL, tokens), "chat", "m", host)
+    await app.dispatch.usage.record_response(completion(FINAL, {**tokens, "cost": 0.01}), "chat", "m", "priced.example.org")
+    await app.dispatch.usage.record_response(completion(FINAL, {}), "chat", "m", "quiet.example.org")  # no tokens either
+    [row] = await events(app)
+    assert "api.example.org reports no cost" in row["text"] and "spend caps" in row["text"]
+
+    fresh = UsageRecorder(app.store)  # after a restart: still told only once
+    await fresh.record_response(completion(FINAL, tokens), "chat", "m", "api.example.org")
+    assert len(await events(app)) == 1

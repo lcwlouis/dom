@@ -38,6 +38,26 @@ def _media(message: Message) -> dict | None:
     return None
 
 
+def _content_text(message: Message) -> str:
+    """A text line for a message whose content is not text or a file (a shared place, contact, poll or dice roll), so it
+    reaches Dom as what it is instead of an empty message."""
+    if (venue := message.venue) is not None:
+        where = venue.location
+        return f"[venue: {venue.title}, {venue.address} ({where.latitude:.5f}, {where.longitude:.5f})]"
+    if (location := message.location) is not None:
+        live = " (live)" if location.live_period else ""
+        return f"[location{live}: {location.latitude:.5f}, {location.longitude:.5f}]"
+    if (contact := message.contact) is not None:
+        name = " ".join(part for part in (contact.first_name, contact.last_name) if part)
+        return f"[contact: {name}, {contact.phone_number}]"
+    if (poll := message.poll) is not None:
+        options = " / ".join(option.text for option in poll.options)
+        return f"[{'quiz' if poll.type == 'quiz' else 'poll'}: {poll.question} Options: {options}]"
+    if (dice := message.dice) is not None:
+        return f"[dice {dice.emoji}: {dice.value}]"
+    return ""
+
+
 def owner_call(message: Message, owner_id: int, owner_handle: str) -> Literal["mention", "reply"] | None:
     """How a group message calls on the owner: it names him (by his handle, or a text mention), it only replies to one
     of his messages, or neither (None)."""
@@ -90,7 +110,7 @@ def to_incoming(
         sender_handle=f"@{username}" if username else None,
         sender_name=sender_name,
         is_bot=is_bot,
-        text=message.text or message.caption or "",
+        text=message.text or message.caption or _content_text(message),
         reply_to=message.reply_to_message.message_id if message.reply_to_message else None,
         media=_media(message),
         date=message.date,

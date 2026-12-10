@@ -426,7 +426,7 @@ async def test_card_guard_uses_owner_attribution_and_the_spend_gate(make_app, mo
     def jev_response(request):
         requests.append(json.loads(request.content))
         return httpx.Response(200, json={
-            "answers": {"leak": {"type": "score", "score": 2.5}}, "usage": {"input_tokens": 7},
+            "answers": {"leak": {"type": "score", "score": 2.5}}, "usage": {"input_tokens": 7, "cost": 0.0001},
         })
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(jev_response)) as client:

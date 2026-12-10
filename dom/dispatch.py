@@ -93,6 +93,9 @@ DOCUMENT_WAIT_SECONDS = workspace.DOWNLOAD_TIMEOUT  # a turn with a document in 
 STAY_ASK_MINUTES = 10  # Jev is asked about staying longer only when the session is this close to ending
 LATE_REPLY = timedelta(seconds=60)
 ORPHAN_AGE = timedelta(seconds=10)  # an online chat's unread message this old lost its debounce
+# Every chat provider refused on budget: waiting messages stay unread, and the tick tries them again this often (a new
+# message tries at once, so a top-up is noticed as soon as someone writes).
+PROVIDER_BUDGET_RETRY = timedelta(minutes=10)
 TRIAGE_WINDOW = 15
 OFFLINE_URGENCY = 1.5
 ASLEEP_URGENCY = 2.5
@@ -280,6 +283,9 @@ class Dispatcher:
         # Restarted attempts and follow-up message ids, per chat and then per forum topic (None: General or no forum),
         # so a restart in one topic never counts against, or resumes into, another topic's turn.
         self._interrupted: dict[int, dict[int | None, list[TurnAttempt]]] = {}
+        # The finished tool results of a turn that failed (a model error, say), per chat and topic: the retry composes
+        # the same turn again and must not repeat a send or a booking the failed attempt already made.
+        self._failed_tools: dict[int, dict[int | None, dict[tuple[str, str, int], str]]] = {}
         self._followups: dict[int, dict[int | None, list[int]]] = {}
         self._committed_tasks: set[asyncio.Task] = set()
         self._closing = False
@@ -291,6 +297,7 @@ class Dispatcher:
         self._polls: dict[int, asyncio.Task] = {}
         self._loop: asyncio.Task | None = None
         self._failures: dict[tuple[int, int], int] = {}
+        self._budget_retry_at: datetime | None = None  # background turns wait for this after a provider budget refusal
         self._last_sticker: dict[int, datetime] = {}
         self._media_times: dict[int, deque[datetime]] = {}
         self._bot_replies: dict[tuple[int, int], datetime] = {}  # (chat_id, bot_id) -> last reply
@@ -638,6 +645,9 @@ class Dispatcher:
         return chat_id in self._debounces and first is not None and self.now() - first <= DEBOUNCE_CAP
 
     def describe_media(self, msg: IncomingMessage) -> None:
+        """Describe (or save, for a document) a message's attachment in the background. Bytes fetched before for the
+        message belonged to a file an edit has since replaced: they are dropped."""
+        self.native.forget(msg.chat_id, msg.msg_id)
         if msg.is_bot and (not self.app.config.dispatch.bot_media or (msg.media and msg.media.get("kind") == "document")):
             return
         if msg.media and msg.media.get("kind") == "document":
@@ -652,6 +662,24 @@ class Dispatcher:
         task = self._spawn(self._describe_media(msg, trace))
         self._media_tasks.setdefault(msg.chat_id, set()).add(task)
         task.add_done_callback(lambda done: self._clear_media_task(msg.chat_id, done))
+
+    async def media_held_for_approval(self, chat_id: int, title: str) -> None:
+        """The owner approved a chat: the attachments in its unread messages were held without a download until now.
+        Each is handled as if it had just arrived (a document is saved to the workspace), so the first turn has them."""
+        store = self.app.store
+        held = await store.get_unread_media_to_describe(
+            chat_id, CATCH_UP_MEDIA, include_bots=self.app.config.dispatch.bot_media,
+        )
+        for msg_id, media in held:
+            row = await store.get_message(chat_id, msg_id)
+            if row is None or row.sender_user_id is None:
+                continue
+            self.describe_media(IncomingMessage(
+                chat_id=chat_id, chat_type="private" if chat_id > 0 else "group", chat_title=title, msg_id=msg_id,
+                sender_id=row.sender_user_id, sender_handle=row.sender_handle or None, sender_name=row.sender_name,
+                is_bot=row.is_bot, text=row.text, reply_to=row.reply_to_msg_id, media=media,
+                date=datetime.fromisoformat(row.created_at), thread_id=row.thread_id, forwarded=row.forwarded,
+            ))
 
     async def _land_document(self, msg: IncomingMessage) -> None:
         """Save a document to the workspace. If a turn went ahead without it ("still arriving"), tell Dom once it is there."""
@@ -702,7 +730,7 @@ class Dispatcher:
                     chat_id, habits, waits, "online", until, original.thread_id, 1, original, total_unread=1,
                     late_document=note,
                 )
-        except ModelCallSkipped:
+        except (ModelCallSkipped, ChatBudgetExhausted):
             pass
         except Exception as error:
             log.warning("could not follow up on a late document in chat %s (%s)", chat_id, type(error).__name__)
@@ -1351,7 +1379,7 @@ class Dispatcher:
                     chat_id, habits, waits, "online", until, original.thread_id, 1, original,
                     total_unread=1, escalation_retry=retry,
                 )
-        except ModelCallSkipped:
+        except (ModelCallSkipped, ChatBudgetExhausted):
             await self._retry_not_run(chat_id)
         except Exception:
             log.exception("could not retry owner DM task")
@@ -1420,6 +1448,8 @@ class Dispatcher:
             if (latest := self._latest.get(chat_id)) is not None:
                 self._drop_unanswered(chat_id, latest.msg_id)
             return
+        if background and self._budget_retry_at is not None and self.now() < self._budget_retry_at:
+            return  # the providers refused on budget a moment ago: the unread messages wait, as under a spend cap
         if background and state == "offline" and until is not None and until > self.now():
             for arrival in self._arrivals.get(chat_id, {}).values():
                 arrival.stop_typing()  # Dom went offline after the indicator started; nothing will answer now
@@ -1453,6 +1483,9 @@ class Dispatcher:
             except ModelCallSkipped:
                 await self._maybe_send_spend_cap_line(chat_id)
                 return
+            except ChatBudgetExhausted:
+                self._budget_retry_at = self.now() + PROVIDER_BUDGET_RETRY
+                return
             except TelegramMigrateToChat:
                 self._failures = {k: v for k, v in self._failures.items() if k[0] != chat_id}
                 raise
@@ -1469,12 +1502,14 @@ class Dispatcher:
                     self._failures = {k: v for k, v in self._failures.items() if k[0] != chat_id}
                     for rem_tid, _, rem_newest in unread_topics[idx:]:
                         await store.mark_chat_read(chat_id, rem_newest.msg_id, thread_id=rem_tid)
+                    self._discard_interrupted(chat_id)
                     await self._tell_owner_gave_up(chat_id, exc, True)
                     return
                 if topic_gone or failures >= MAX_TURN_FAILURES:
                     log.warning("giving up on the unread messages in chat %s (%s)", chat_id, type(exc).__name__)
                     self._failures.pop(fkey, None)
                     await store.mark_chat_read(chat_id, topic_newest.msg_id, thread_id=topic_thread_id)
+                    self._discard_topic_interrupted(chat_id, topic_thread_id)
                     await self._tell_owner_gave_up(chat_id, exc, topic_gone)
                     continue
                 return
@@ -1560,8 +1595,10 @@ class Dispatcher:
             if escalation_retry.repair_state is not None:  # a withdrawn nudge and a used put-back stay so (P2)
                 attempt.repair_state = escalation_retry.repair_state
         prior = self._interrupted_in(chat_id, topic_thread_id)
+        if escalation_retry is None:
+            attempt.tool_results = self._take_failed_tools(chat_id, topic_thread_id)
         if escalation_retry is None and prior:
-            attempt.tool_results = prior[-1].tool_results
+            attempt.tool_results = prior[-1].tool_results  # it already carried any failed attempt's results
             attempt.repair_state = prior[-1].repair_state  # the same turn composed again: its repairs carry (P2)
             attempt.notices, prior[-1].notices = prior[-1].notices, []
             attempt.credit = prior[-1].credit + prior[-1].shown
@@ -1577,6 +1614,7 @@ class Dispatcher:
         completed = False
         restarting = False
         migrating = False
+        failed = False
         woke = state == "online"
         new_until = until
         flood_limited = False
@@ -1654,6 +1692,9 @@ class Dispatcher:
         except asyncio.CancelledError:
             restarting = trace.superseded and not self._closing
             raise
+        except Exception:
+            failed = True
+            raise
         finally:
             del self._active[chat_id]
             if attempt.retry_offer is not None:
@@ -1687,6 +1728,8 @@ class Dispatcher:
                     topics.pop(topic_thread_id, None)
                 if not topics:
                     del self._followups[chat_id]
+            if failed and attempt.escalation_retry is None and attempt.tool_results:
+                self._failed_tools.setdefault(chat_id, {})[topic_thread_id] = attempt.tool_results
             if bot_key is not None:
                 self._bots_in_flight.remove(bot_key)
             if not restarting and not migrating:
@@ -1764,15 +1807,24 @@ class Dispatcher:
     def _interrupted_in(self, chat_id: int, thread_id: int | None) -> list[TurnAttempt]:
         return self._interrupted.get(chat_id, {}).get(thread_id, [])
 
+    def _take_failed_tools(self, chat_id: int, thread_id: int | None) -> dict[tuple[str, str, int], str]:
+        topics = self._failed_tools.get(chat_id, {})
+        results = topics.pop(thread_id, {})
+        if not topics:
+            self._failed_tools.pop(chat_id, None)
+        return results
+
     def _discard_interrupted(self, chat_id: int, *, notice_chat_id: int | None = None) -> None:
-        """Drop every restarted attempt in the chat, sending any notices they held."""
+        """Drop every restarted or failed attempt in the chat, sending any notices they held."""
+        self._failed_tools.pop(chat_id, None)
         target = chat_id if notice_chat_id is None else notice_chat_id
         for attempts in self._interrupted.pop(chat_id, {}).values():
             for attempt in attempts:
                 self._finish_notices(target, attempt)
 
     def _discard_topic_interrupted(self, chat_id: int, thread_id: int | None) -> None:
-        """Drop one topic's restarted attempts; the chat's other topics keep theirs."""
+        """Drop one topic's restarted or failed attempts; the chat's other topics keep theirs."""
+        self._take_failed_tools(chat_id, thread_id)
         topics = self._interrupted.get(chat_id, {})
         attempts = topics.pop(thread_id, [])
         if not topics:
@@ -2368,7 +2420,7 @@ class Dispatcher:
             attempt.commit()
             notice = self._spawn(self._provider_budget_notice(route, exc), committed=True)
             await asyncio.shield(notice)
-            return False, False
+            raise  # nothing was answered: the messages stay unread for after the top-up or reset
         finally:
             if typing is not None:
                 attempt.shown = typing.stop()
@@ -2379,7 +2431,8 @@ class Dispatcher:
                      or (actions.gif and app.gifs) or actions.voice or actions.video_note or actions.image)
             ):
                 now = self.now()
-                self._bot_replies = {k: t for k, t in self._bot_replies.items() if now - t < BOT_DEDUP_WINDOW}
+                keep = max(BOT_DEDUP_WINDOW, timedelta(seconds=app.config.dispatch.bot_reply_interval_seconds))
+                self._bot_replies = {k: t for k, t in self._bot_replies.items() if now - t < keep}
                 self._bot_replies[(chat_id, newest.sender_user_id)] = now
 
     async def _screen_studio(
@@ -3122,6 +3175,7 @@ class Dispatcher:
                 escalation is None or escalation.choice != "switch"
             ):
                 await self.provider_budget.clear(route)
+                self._budget_retry_at = None
         finally:
             if turn_intent is not None:
                 turn_intent.cancel()  # stops an unfinished Jev call; a settled verdict stays cached

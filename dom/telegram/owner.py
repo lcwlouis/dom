@@ -362,9 +362,17 @@ async def decide_pending_chat(app: App, chat_id: int, decision: str, who: str) -
     if status is None or app.owner_id is None:
         raise ValueError("Choose approve or ignore.")
     resolved = await app.store.resolve_chat_id(chat_id)
-    chat = await app.store.resolve_pending_chat(resolved, status)
-    if chat is None:
-        return None, "already handled"
+    # Under the chat's ingest lock, so a message arriving mid-approval is either held (and picked up below) or waits
+    # and arrives as a normal message, never both: its attachment is downloaded once.
+    async with app.ingest_locks[int(resolved)]:
+        chat = await app.store.resolve_pending_chat(resolved, status)
+        if chat is None:
+            return None, "already handled"
+        if status == "approved":
+            try:
+                await app.dispatch.media_held_for_approval(int(chat["chat_id"]), chat["title"] or "")
+            except Exception:  # the approval is saved; a held attachment is caught up later instead
+                log.exception("Could not pick up the attachments held for approval in chat %s", resolved)
     label = "Approved" if decision == "approve" else "Ignored"
     await record_event(app, f"{who} {label.lower()} {display_title(chat, app.owner_id)}")
     return chat, label

@@ -320,6 +320,29 @@ class UsageRecorder:
     def __init__(self, store: Store, now: Callable[[], datetime] | None = None):
         self.store = store
         self.now = now or (lambda: datetime.now(timezone.utc))
+        self._unpriced: set[str] = set()  # cloud hosts already reported as answering with tokens but no cost
+
+    async def _warn_unpriced(self, host: str) -> None:
+        """A cloud provider answered with token counts but no cost, and Dom has no price for it: its calls count as $0,
+        so the spend caps can't see them. The owner hears it once per host (a home-lab host is free and never named)."""
+        if host in self._unpriced or self.store.owner_id is None:
+            return
+        self._unpriced.add(host)
+        try:
+            name = httpx.URL(f"http://{host}").host
+        except httpx.InvalidURL:
+            name = ""
+        if not name or on_own_network(name):
+            return
+        log.warning("%s reports no cost for its calls; the spend caps count them as $0", host)
+        try:
+            await self.store.record_owner_event_once(
+                f"unpriced-provider:{host}",
+                f"{host} reports no cost for its calls, so Usage and the spend caps count them as $0 and can't pause "
+                "for them. Keep an eye on its spending on the provider's own site.",
+            )
+        except Exception:
+            log.exception("could not record the unpriced provider note for %s", host)
 
     async def record(
         self, kind: Kind, model: str, host: str, usage: dict | None,
@@ -368,6 +391,8 @@ class UsageRecorder:
         if anthropic:  # Anthropic's reply carries tokens, never a cost
             cost, estimated = anthropic_cost(model, usage)
             usage = {**usage, "cost": cost}
+        if "cost" not in usage and any(token_counts(usage)[:2]):
+            await self._warn_unpriced(host)
         if kind == "chat" and usage:
             input_tokens, output_tokens, cached_tokens = token_counts(usage)
             log.info(

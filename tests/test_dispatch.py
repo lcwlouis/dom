@@ -1294,6 +1294,43 @@ async def test_a_successful_turn_resets_the_failure_count(setup_dispatch):
     assert (await app.store.get_unread(GROUP))[0] == 2
 
 
+async def test_an_exhausted_provider_budget_leaves_the_messages_unread_and_retries_later(setup_dispatch, monkeypatch):
+    from dom.dispatch import PROVIDER_BUDGET_RETRY
+    from dom.llm import BudgetRefusal, ChatBudgetExhausted
+
+    app, dispatch, clock = await setup_dispatch()
+    await dispatch.presence.go_online(GROUP, parse_habits(""))
+    exhausted = ChatBudgetExhausted((BudgetRefusal("openrouter_credits", None, None, None, None),))
+    answer = app.client.complete
+    refusing = True
+
+    async def complete(*args, **kwargs):
+        if refusing:
+            raise exhausted
+        return await answer(*args, **kwargs)
+
+    monkeypatch.setattr(app.client, "complete", complete)
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(GROUP), msg_id=1, sender_user_id=FRIEND, text="you there?",
+        visibility_scope=app.store.visibility_for(GROUP), created_at=(clock.at - timedelta(seconds=20)).isoformat(),
+    ))
+    await dispatch.tick()
+    await drain_dispatch(dispatch)
+    assert (await app.store.get_unread(GROUP))[0] == 1  # not marked read, and no 👀 that says it was
+    assert app.bot.of("react", GROUP) == [] and app.bot.of("send", GROUP) == []
+    assert "insufficient credits" in app.bot.of("send", OWNER)[-1][2]
+
+    refusing = False  # topped up
+    clock.advance(minutes=1)
+    await dispatch.tick()
+    await drain_dispatch(dispatch)
+    assert (await app.store.get_unread(GROUP))[0] == 1  # the tick waits out the backoff
+    clock.advance(seconds=PROVIDER_BUDGET_RETRY.total_seconds())
+    await dispatch.tick()
+    await drain_dispatch(dispatch)
+    assert (await app.store.get_unread(GROUP))[0] == 0 and len(app.bot.of("send", GROUP)) == 1
+
+
 async def test_online_chat_with_an_orphaned_unread_message_is_answered_on_tick(setup_dispatch):
     app, dispatch, clock = await setup_dispatch()
     await dispatch.presence.go_online(GROUP, parse_habits(""))

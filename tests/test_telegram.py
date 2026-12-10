@@ -11,8 +11,14 @@ from aiogram.types import (
     ChatMemberLeft,
     ChatMemberMember,
     ChatMemberUpdated,
+    Contact,
+    Dice,
+    Location,
     PhotoSize,
+    Poll,
+    PollOption,
     User,
+    Venue,
 )
 from tghelpers import BOT_USER, FRIEND, GROUP, NOW, OWNER, FakeBot, drain_dispatch, no_sleep, tg
 
@@ -53,7 +59,39 @@ def test_convert_caption_and_reply():
     assert plain.media is None and plain.reply_to is None
 
 
+@pytest.mark.parametrize(("content", "text"), [
+    ({"location": Location(latitude=1.29, longitude=103.85)}, "[location: 1.29000, 103.85000]"),
+    ({"venue": Venue(location=Location(latitude=1.29, longitude=103.85), title="Corner Cafe", address="1 Main St")},
+     "[venue: Corner Cafe, 1 Main St (1.29000, 103.85000)]"),
+    ({"contact": Contact(phone_number="+1 555 0100", first_name="Alex", last_name="Tan")},
+     "[contact: Alex Tan, +1 555 0100]"),
+    ({"poll": Poll.model_construct(  # only the fields Dom reads; the full schema changes with each Bot API
+        question="Lunch where?", type="regular",
+        options=[PollOption.model_construct(text="Cafe"), PollOption.model_construct(text="Noodles")],
+    )},
+     "[poll: Lunch where? Options: Cafe / Noodles]"),
+    ({"dice": Dice(emoji="🎲", value=4)}, "[dice 🎲: 4]"),
+])
+def test_a_place_contact_poll_or_dice_arrives_as_text(content, text):
+    assert to_incoming(tg(text=None, **content)).text == text
+
+
 # ---- gate + handlers -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("service", [
+    {"pinned_message": tg(msg_id=1, text="lunch at 2")},
+    {"left_chat_member": User(id=FRIEND + 1, is_bot=False, first_name="Sam")},
+    {"new_chat_title": "Renamed"},
+])
+async def test_a_service_message_is_not_a_message_to_answer(make_app, service):
+    app = make_app()
+    await approve(app, GROUP)
+    await go_online(app, GROUP)
+    await handlers.handle_message(app, tg(msg_id=2, text=None, **service))
+    await drain_dispatch(app.dispatch)
+    assert await app.store.get_recent_chat_window(GROUP) == []
+    assert app.script.requests == [] and app.bot.of("send", GROUP) == []
 
 async def test_pending_chat_prompts_owner_once(make_app):
     app = make_app()
@@ -284,6 +322,30 @@ async def test_edited_message_updates_store(make_app):
     await handlers.handle_edited_message(app, edited)
     window = await app.store.get_recent_chat_window(GROUP)
     assert window[0].text == "second draft" and window[0].is_edited
+
+
+async def test_replacing_a_photo_without_a_caption_keeps_the_kind_and_takes_the_new_file(make_app, monkeypatch):
+    app = make_app()
+    await approve(app, GROUP)
+    described = []
+    monkeypatch.setattr(app.dispatch, "describe_media", lambda msg: described.append(msg.media["file_id"]))
+
+    def photo(file_id, **kw):
+        return tg(text=None, photo=[PhotoSize(file_id=file_id, file_unique_id=file_id, width=2, height=2)], **kw)
+
+    await handlers.handle_message(app, photo("old"))
+    await app.store.set_media_description(GROUP, 1, "a cat")
+    await handlers.handle_edited_message(app, photo("new", edit_date=1))
+    [row] = await app.store.get_recent_chat_window(GROUP)
+    assert row.text == "[photo]" and row.is_edited
+    assert json.loads(row.media_json) == {"description": None, "kind": "photo", "file_id": "new", "file_size": None,
+                                          "mime": "image/jpeg"}
+    assert described == ["old", "new"]
+
+    await handlers.handle_edited_message(app, photo("new", caption="the new one", edit_date=2))  # a caption, same file
+    [row] = await app.store.get_recent_chat_window(GROUP)
+    assert row.text == "the new one" and json.loads(row.media_json)["file_id"] == "new"
+    assert described == ["old", "new"]
 
 
 async def test_model_failure_does_not_crash_handler(make_app):

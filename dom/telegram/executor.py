@@ -361,6 +361,16 @@ async def edit_text(bot, chat_id: int, message_id: int, text: str, *, sleep=asyn
     return await with_entities(edit, *chunks[0], **options)
 
 
+def literal_bubbles(text: str) -> list[Bubble]:
+    """Bubbles that send `text` exactly as written: no Markdown is read, so asterisks and backticks go out as typed."""
+    bubbles = []
+    for chunk in format_text(text, literal=True):
+        bubble = Bubble(text=chunk[0])
+        bubble._telegram_chunk = chunk
+        bubbles.append(bubble)
+    return bubbles
+
+
 def _delivery_bubbles(bubbles: Sequence[Bubble]) -> list[Bubble]:
     delivery = []
     for bubble in bubbles:

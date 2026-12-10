@@ -430,18 +430,25 @@ class MessagesMixin:
         msg_id: int,
         new_text: str,
         dom_was_online_and_read: bool | None = None,
+        media: dict[str, Any] | None = None,
     ) -> StoredMessage | None:
-        return await self._run(self._record_message_edit, str(chat_id), msg_id, new_text, dom_was_online_and_read)
+        """Record an edit. `media` is the edited message's attachment: a different file replaces the stored one, and its
+        description is cleared for the new file to be described."""
+        return await self._run(self._record_message_edit, str(chat_id), msg_id, new_text, dom_was_online_and_read, media)
 
     def _record_message_edit(
-        self, chat_id: str, msg_id: int, new_text: str, dom_was_online_and_read: bool | None
+        self, chat_id: str, msg_id: int, new_text: str, dom_was_online_and_read: bool | None,
+        media: dict[str, Any] | None = None,
     ) -> StoredMessage | None:
         with self._tx() as conn:
             row = self._get_message(chat_id, msg_id)
             if row is None:
                 return None
-            if row["text"] == new_text:  # e.g. reaction/entity-only edit events: nothing changed
-                return _row_to_message(row)
+            media_json = row["media_json"]
+            if media is not None and (_read_media_json(media_json) or {}).get("file_id") != media.get("file_id"):
+                media_json = json.dumps({"description": None, **media}, ensure_ascii=False)
+            if row["text"] == new_text and media_json == row["media_json"]:
+                return _row_to_message(row)  # e.g. reaction/entity-only edit events: nothing changed
 
             chat = conn.execute(
                 "SELECT is_offline, is_sleeping, last_read_msg_id FROM chats WHERE chat_id = ?", (chat_id,)
@@ -467,10 +474,11 @@ class MessagesMixin:
             conn.execute(
                 """
                 UPDATE messages
-                SET text = ?, is_edited = 1, original_seen_before_edit = ?, previous_seen_text = ?, updated_at = ?
+                SET text = ?, media_json = ?, is_edited = 1, original_seen_before_edit = ?, previous_seen_text = ?,
+                    updated_at = ?
                 WHERE id = ? AND is_deleted = 0
                 """,
-                (new_text, int(seen_before), previous, _now(), row["id"]),
+                (new_text, media_json, int(seen_before), previous, _now(), row["id"]),
             )
             self.drop_knowledge_messages(conn, "id = ?", (row["id"],), redo=True)
             updated = conn.execute(

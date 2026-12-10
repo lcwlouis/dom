@@ -1084,8 +1084,10 @@ class CrossChat:
                         if not sent and refused:
                             raise DeliveryRefused(refused[-1])
                     else:
+                        # the owner's /relay goes out exactly as he typed it; Dom's own drafts read Markdown as his replies do
+                        bubbles = executor.literal_bubbles(row["text"]) if body.get("relay") else [Bubble(text=row["text"])]
                         sent = await executor.perform(
-                            self.app.bot, self.store, target, None, Actions(bubbles=[Bubble(text=row["text"])]),
+                            self.app.bot, self.store, target, None, Actions(bubbles=bubbles),
                             sleep=self.app.sleep, now=self.now, record=row["kind"] != "alert",
                             disable_notification=silent, link_previews=False, retry_refused=True,
                             authorize_message=authorize_message,
