@@ -1,9 +1,9 @@
 """The code word lists of the draft checks V5 (sensitive kinds) and V6 (time words): spec Appendix A.
 
 This file is the source of truth. Matching is on whole, case-folded words, with stems on both sides: a predicate token
-hits when it, or its V8 stem, equals a list word or that word's V8 stem (see `words.hits`). "ill" and "wake" are left
-out (owner decision 2026-12-11): in chats they are mostly "I'll" and waking up; "sick", "unwell", "funeral" and the rest
-still cover those senses, and Jev's care reads them.
+hits when it, or its V8 stem, equals a list word or that word's V8 stem (see `words.hits`). "ill" and "wake" are not
+list words (owner decision 2026-12-11): in chats they are mostly "I'll" and waking up. Their sensitive senses count
+through SENSITIVE_PHRASES instead.
 """
 
 from __future__ import annotations
@@ -56,6 +56,17 @@ ORDINARY_PHRASES = (
     r"phone\s+charging", r"charging\s+(?:my\s+|the\s+|his\s+|her\s+|your\s+)?(?:phone|laptop|cable|port|station|battery)",
     r"screen\s+time", r"fast\s+food", r"i\s+hear\s+you", r"did\s+(?:you|u)\s+hear",
 )
+
+# Exact phrases that carry a sensitive sense of a word the lists leave out ("ill", "wake": owner decision 2026-12-11),
+# each read as the list word it stands for. Only these phrases, so "ill clear my desk" and "wake me up" stay plain.
+_NOT_UP = r"(?![\s-]+up\b)"
+SENSITIVE_PHRASES = {
+    "unwell": (
+        r"i['\u2019]?m\s+ill", r"i\s+am\s+ill", r"feel(?:s|ing)?\s+ill", r"felt\s+ill", r"been\s+ill", r"fell\s+ill",
+        r"ill\s+with", r"(?:seriously|terminally|mentally)\s+ill",
+    ),
+    "funeral": (rf"the\s+wake{_NOT_UP}", r"a\s+wake\s+for", rf"(?:his|her|their)\s+wake{_NOT_UP}", r"wake\s+is\s+on"),
+}
 
 MONTHS = (
     "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",

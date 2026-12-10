@@ -204,9 +204,25 @@ def test_v5_a_list_word_in_an_exact_ordinary_phrase_is_not_sensitive(text):  # L
     assert "march" in TIME_WORDS  # a month is still a time word
 
 
-@pytest.mark.parametrize("text", ["ok ill clear my desk", "wake me up at 7", "I'm ill", "feeling ill"])
+@pytest.mark.parametrize("text", [
+    "ok ill clear my desk", "ill be there at 7", "ill check with him", "wake me up at 7", "the wake up call",
+    "his wake up time is 6", "i wake early", "a wake-up call", "wake up!",
+])
 def test_v5_ill_and_wake_are_off_the_lists(text):  # owner decision 2026-12-11: "ill" is "I'll", "wake" is waking up
     assert W.sensitive_kind(text) is None
+
+
+@pytest.mark.parametrize(("text", "kind"), [
+    ("I'm ill", "health"), ("I\u2019m ill today", "health"), ("im ill", "health"), ("I am ill", "health"),
+    ("feeling ill", "health"), ("she felt ill at work", "health"), ("he's been ill all week", "health"),
+    ("his mum fell ill", "health"), ("ill with a bad cold", "health"), ("ILL WITH SOMETHING", "health"),
+    ("seriously ill", "health"), ("terminally ill", "health"), ("mentally ill", "health"),
+    ("the wake is on friday", "bereavement"), ("going to the wake", "bereavement"), ("a wake for his dad", "bereavement"),
+    ("her wake", "bereavement"), ("at their wake tonight", "bereavement"), ("his wake", "bereavement"),
+    ("wake is on sunday", "bereavement"),
+])
+def test_v5_the_illness_and_mourning_phrases_still_hit(text, kind):  # owner: "ill" and "wake" only lost the chat-speak
+    assert W.sensitive_kind(text) == kind
 
 
 @pytest.mark.parametrize(("text", "kind"), [

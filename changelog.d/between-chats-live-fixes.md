@@ -11,8 +11,9 @@
   a quote unless three of them are names Dom knows from that chat, numbers or times. Capital letters prove nothing.
 - **Fewer false "sensitive" words.** "5 March", "in March", "phone charging", "screen time", "fast food" and "did you
   hear" no longer count as sensitive. Any other use of those words still does ("the march on Saturday", "charging me",
-  "a breast screen", "going to fast tomorrow"). As you decided, "ill" (usually "I'll") and "wake" are off the lists;
-  "sick", "unwell", "funeral" and the rest still count, and the classifier still rates how sensitive it is.
+  "a breast screen", "going to fast tomorrow"). As you decided, "ill" (usually "I'll") and "wake" alone no longer
+  count; "I'm ill", "feeling ill", "been ill", "seriously ill", "the wake", "a wake for" and the like still do, while
+  "ill clear my desk" and "wake me up" don't.
 - **More asks reach you.** A friend asking Dom to check with you ("can u check if he saw my text"), or asking what you
   want, now pings you.
 - **Your answer to a friend's DM gets back to them.** When you answer an ask from a friend's DM, Dom is now told that

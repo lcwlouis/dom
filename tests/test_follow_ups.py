@@ -1797,6 +1797,9 @@ def test_a_database_at_73_takes_delicate_and_keeps_its_items(tmp_path):
     (("ask how the march went", "joining the march on saturday"), "sensitive"),
     (("ask how friday went", "my sentences come up friday"), "sensitive"),
     (("ask how lunch went", "not eating much lately"), "sensitive"),
+    (("ask how she is feeling", "been ill all week"), "sensitive"),  # "ill" in an illness phrase still counts
+    (("ask how saturday went", "going to the wake on saturday"), "sensitive"),  # and "wake" in a mourning one
+    (("ask how the early start went", "wake me up at 6 tmr"), "plain"),
 ])
 def test_the_word_lists_read_every_kind_and_the_message_too(texts, care):
     assert fu.care_of(*texts) == care
