@@ -8,7 +8,7 @@ from datetime import date
 
 import pytest
 
-from dom.memory import db, migrate
+from dom.memory import db, engine, migrate
 from dom.memory import visibility as vis
 from dom.store import Store
 
@@ -321,6 +321,44 @@ def test_the_same_words_with_different_dates_stay_two_facts(home, store):
     assert trips == [("", "fact"), ("2027-01-01", "plan"), ("2027-04-30", "plan")]
     assert sorted(f["valid_from"] for f in rows if f["text"] == "Works nights") == ["2026-05", "2026-09"]
     assert len([f for f in rows if f["text"] == "Likes rain"]) == 1  # the very same line twice is still one fact
+
+
+HEADED = "---\nperson_key: uid_42\ntelegram_user_id: null\npreferred_name: Mei\n---\n# Mei\n- Plays bass\n"
+
+
+def open_cards(store):
+    return [r[0] for r in store._conn.execute(
+        "SELECT proposed_text FROM memory_inbox WHERE kind = 'unfiled' AND state = 'needs_owner' ORDER BY id")]
+
+
+def test_a_notes_front_matter_is_never_moved(home, store):
+    """People notes' YAML headers were parked line by line as Not filed cards (48 on one home)."""
+    write(home, "memory/people/42.md", HEADED)
+    assert migrate.dry_run(home, OWNER, today=TODAY, hot_budget=2000).counts()["lost"] == 0
+    run(home, store)
+    assert "Plays bass" in by_text(store)
+    assert not any(t in ("---", "person_key: uid_42", "telegram_user_id: null", "preferred_name: Mei")
+                   for t in open_cards(store))
+
+
+def test_cards_an_earlier_move_made_from_front_matter_close_once(home, store):
+    write(home, "memory/people/42.md", HEADED)
+    write(home, "memory/people/43.md", "telegram_user_id: null\n- Likes jazz\n")  # no front matter: a real line
+    run(home, store)
+    before = open_cards(store)
+    with store._tx() as conn:  # what the move parked before it skipped front matter
+        unit = engine.open_unit(conn, "migration", "old move")
+        for text, rel in (("---", "memory/people/42.md"), ("person_key: uid_42", "memory/people/42.md"),
+                          ("telegram_user_id: null", "memory/people/42.md"), ("Plays drums", "memory/people/42.md"),
+                          ("telegram_user_id: null", "memory/people/43.md"), ("---", "memory/people/missing.md")):
+            unit.inbox_create("unfiled", text, "old", payload=json.dumps({"file": rel}))
+    with store._tx() as conn:
+        assert migrate.dismiss_front_matter(home, conn) == 3
+    assert open_cards(store)[len(before):] == ["Plays drums", "telegram_user_id: null", "---"]
+    with store._tx() as conn:
+        assert migrate.dismiss_front_matter(home, conn) == 0
+    unit = store._conn.execute("SELECT actor, label FROM memory_change_units ORDER BY id DESC LIMIT 1").fetchone()
+    assert tuple(unit) == ("doctor", migrate.FRONT_MATTER_LABEL)
 
 
 def test_a_chat_note_line_tagged_for_another_chat_narrows_to_the_owners_dm(home, store):

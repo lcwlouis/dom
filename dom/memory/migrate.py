@@ -47,7 +47,7 @@ from typing import Any
 
 from dom import notes
 from dom.fsutil import write_atomic
-from dom.home import _MEMORY_WRITE_LOCK, Home, has_room
+from dom.home import _MEMORY_WRITE_LOCK, Home, has_room, parse_front_matter
 from dom.memory import db, engine
 from dom.memory import visibility as vis
 
@@ -319,7 +319,8 @@ def plan(home: Path, conn: sqlite3.Connection, owner_id: int, *, today: date, ho
             out.dom_places += not notes.is_former(rel)
             continue  # Dom's own place: its note stays on his life page
         page = _page_for(rel, owner_id, labels)
-        text = (home / rel).read_text(encoding="utf-8", errors="replace")
+        # A note's YAML front matter (`---`, `telegram_user_id: …`) says whose note it is: never a line to move.
+        _, text = parse_front_matter((home / rel).read_text(encoding="utf-8", errors="replace"))
         former_file = notes.is_former(rel)
         heading = ""
         for raw in text.split("\n"):
@@ -696,6 +697,57 @@ def move_dom_places(conn: sqlite3.Connection, own: frozenset[str]) -> int:
         touched += unit.seq > logged
     engine.drop_if_empty(unit)
     return touched
+
+
+FRONT_MATTER_LABEL = "Note header lines taken out of the Inbox"
+FRONT_MATTER_REASON = "A note's header (its front matter) only says whose note it is: nothing to remember"
+
+
+def dismiss_front_matter(home: Path, conn: sqlite3.Connection) -> int:
+    """Inbox cards an earlier move parked for the header lines of a note (its YAML front matter: `---`,
+    `telegram_user_id: null`), before it skipped them. A card closes only when its words are exactly a header line of
+    the note it came from, as that note reads now; anything else stays for the owner. One `doctor` unit, undone whole
+    from Recent changes. Once closed there is nothing left to close, so later starts change nothing. Returns how many
+    closed."""
+    cards = conn.execute(
+        "SELECT id, proposed_text, json_extract(payload_json, '$.file') FROM memory_inbox WHERE kind = 'unfiled' "
+        "AND state IN ('needs_owner', 'waiting', 'refused') AND json_extract(payload_json, '$.file') IS NOT NULL "
+        "ORDER BY id",
+    ).fetchall()
+    headers: dict[str, set[str]] = {}
+    unit, closed = None, 0
+    for card, text, rel in cards:
+        rel = str(rel)
+        if rel not in headers:
+            headers[rel] = _front_matter_lines(home, rel)
+        if text.strip() in headers[rel]:
+            unit = unit or engine.open_unit(conn, "doctor", FRONT_MATTER_LABEL, reason=FRONT_MATTER_REASON)
+            unit.inbox_resolve(card, "dismissed", reason=FRONT_MATTER_REASON)
+            closed += 1
+    return closed
+
+
+def _front_matter_lines(home: Path, rel: str) -> set[str]:
+    """The words a move before the fix parked for each line of `rel`'s front matter (`parse_front_matter`'s fences
+    included), in each form `plan` gave them; empty when the note has none or can't be read."""
+    root = home.resolve()
+    path = (root / rel).resolve()
+    try:
+        if not path.is_relative_to(root) or not path.is_file():
+            return set()
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return set()
+    if not text.startswith("---\n"):
+        return set()
+    head, sep, _ = text[4:].partition("\n---")
+    if not sep:
+        return set()
+    lines = {"---"}
+    for raw in head.split("\n"):
+        if raw.strip():
+            lines |= {raw.strip(), notes.strip_meta(raw).strip(), db.normalise_text(notes.strip_meta(raw))}
+    return lines
 
 
 class Blocked(ValueError):
