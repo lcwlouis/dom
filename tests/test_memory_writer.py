@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from tghelpers import FRIEND, GROUP, OWNER
 
+from dom.jev import JevUnavailable
 from dom.memory import db, engine, migrate, writer
 from dom.memory_pass import MemoryPass
 from dom.models import StoredMessage
@@ -405,60 +406,97 @@ async def test_the_owners_note_replaces_a_dated_plan_and_undo_brings_it_back(mak
     assert f["Dentist"]["status"] == "current" and "Dentist on 20 Dec" not in f
 
 
+class CorrectionJev:
+    """Answers whose correction each candidate is, as Jev would: `choice` at `confidence`, or no answer."""
+
+    def __init__(self, choice="own", confidence=0.95, error=None):
+        self.choice, self.confidence, self.error = choice, confidence, error
+        self.asked = []
+
+    async def decide(self, state, questions):
+        self.asked.append((state, questions))
+        if self.error is not None:
+            raise self.error
+        return {key: {"type": "choice", "choice": self.choice, "confidence": self.confidence} for key in questions}
+
+
+def stall_plan(app):
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "owner", "seed")
+        return unit.add(db.owner_entity(conn, OWNER), "Has flea market stall B-27 on 3 Jan", voice="said",
+                        source_kind="owner", kind="plan", valid_until="2027-01-03")
+
+
+async def correct_stall(app, said):
+    plan = stall_plan(app)
+    app.script.contents.append(ops({"op": "update", "fact": plan, "text": "Has flea market stall B-28 on 3 Jan", "msg": 1}))
+    await put(app, OWNER, 1, said, sender=OWNER, name="Lou")
+    assert await MemoryPass(app).run(OWNER)
+    return plan, facts(app)
+
+
 @pytest.mark.parametrize("said", [
     "correction: the flea stall is B-28, not B-27",
     "the flea stall is B-28, not B-27",
     "actually I meant stall B-28 not B-27",
+    "I said the flea stall was B-27 but it's B-28",  # review: "I said" is still his own correction
+    'my flea stall is "B-28", not "B-27"',  # review: and so is one with quotes in it
 ])
-async def test_the_owners_plain_correction_replaces_his_dated_plan(make_app, said):
+async def test_the_owners_own_correction_replaces_his_dated_plan(make_app, said):
     """R2-1: "correction: the flea stall is B-28, not B-27" in the owner's DM became a Disputed card and the plan kept
-    B-27. His own correction of his own plan is applied like a note request."""
+    B-27. The words nominate the message; Jev confirms it is his own correction, and then it applies."""
     app = await layered(make_app)
-    with app.store._tx() as conn:
-        unit = engine.open_unit(conn, "owner", "seed")
-        plan = unit.add(db.owner_entity(conn, OWNER), "Has flea market stall B-27 on 3 Jan", voice="said",
-                        source_kind="owner", kind="plan", valid_until="2027-01-03")
-    app.script.contents.append(ops({"op": "update", "fact": plan, "text": "Has flea market stall B-28 on 3 Jan", "msg": 1}))
-    await put(app, OWNER, 1, said, sender=OWNER, name="Lou")
-    assert await MemoryPass(app).run(OWNER)
-    f = facts(app)
+    app.dispatch.jev = jev = CorrectionJev()
+    plan, f = await correct_stall(app, said)
     assert f["Has flea market stall B-27 on 3 Jan"]["status"] == "replaced"
     assert f["Has flea market stall B-28 on 3 Jan"]["status"] == "current"
     assert inbox(app) == []
+    [(state, questions)] = jev.asked
+    assert "<message>" in state and list(questions) == ["m1"]
+
+
+@pytest.mark.parametrize(("said", "jev"), [
+    ("Alice texted the flea stall is B-28, not B-27", CorrectionJev("reported")),  # review: Jev says whose it is
+    ("Alice said the flea stall is B-28, not B-27", CorrectionJev("reported")),
+    ("correction: the flea stall is B-28, not B-27", CorrectionJev("own", 0.6)),  # not confident: nothing changes
+    ("correction: the flea stall is B-28, not B-27", CorrectionJev(error=JevUnavailable("down"))),  # no answer
+    ("correction: the flea stall is B-28, not B-27", None),  # no decisions model at all
+])
+async def test_a_correction_jev_does_not_confirm_as_his_own_waits_for_the_owner(make_app, said, jev):
+    """Review of #387: reported speech ("Alice texted …") never replaces the owner's plan, and without a confident
+    answer nothing changes on its own: the plan waits for him as a Disputed card, as before R2-1."""
+    app = await layered(make_app)
+    app.dispatch.jev = jev
+    plan, f = await correct_stall(app, said)
+    assert f["Has flea market stall B-27 on 3 Jan"]["status"] == "current"
+    assert [(i["kind"], i["target_fact_id"]) for i in inbox(app)] == [("disputed", plan)]
+
+
+async def test_only_a_message_that_reads_as_a_correction_is_asked_about(make_app):
+    app = await layered(make_app)
+    app.dispatch.jev = jev = CorrectionJev()
+    app.script.contents.append(ops())
+    await put(app, OWNER, 1, "ugh the dentist again", sender=OWNER, name="Lou")
+    assert await MemoryPass(app).run(OWNER)
+    assert jev.asked == []
 
 
 @pytest.mark.parametrize(("said", "corrects"), [
     ("correction: the flea stall is B-28, not B-27", True),
     ("I meant Tuesday, not Monday", True),
     ("actually it's the 29th not the 28th", True),
+    ("I said B-27 but it's B-28", True),
+    ('my stall is "B-28", not "B-27"', True),
+    ("Alice texted the stall is B-28, not B-27", True),  # the words only nominate it: Jev says whose it is
     ("nope, that was last sat", False),  # F2: a passing contradiction is still asked about
     ("is it B-28, not B-27?", False),
     ("the cat is not happy", False),
     ("Sorry I'm not coming tonight", False),
-    # Review of #387: someone else's words, reported or quoted, are not the owner's own correction.
-    ("Alice said the flea stall is B-28, not B-27", False),
-    ("correction from Sam: he says it's B-28, not B-27", False),
-    ('Fran: "the flea stall is B-28, not B-27"', False),
-    ("apparently the flea stall is B-28, not B-27", False),
 ])
-def test_only_an_explicit_correction_counts(said, corrects):
+def test_the_words_that_nominate_a_correction(said, corrects):
     from dom.turn_ledger import correction
 
     assert correction(said) is corrects
-
-
-async def test_someone_elses_reported_correction_never_replaces_the_owners_plan(make_app):
-    """Review of #387: "Alice said the flea stall is B-28, not B-27" is her claim, so the plan waits for the owner."""
-    app = await layered(make_app)
-    with app.store._tx() as conn:
-        unit = engine.open_unit(conn, "owner", "seed")
-        plan = unit.add(db.owner_entity(conn, OWNER), "Has flea market stall B-27 on 3 Jan", voice="said",
-                        source_kind="owner", kind="plan", valid_until="2027-01-03")
-    app.script.contents.append(ops({"op": "update", "fact": plan, "text": "Has flea market stall B-28 on 3 Jan", "msg": 1}))
-    await put(app, OWNER, 1, "Alice said the flea stall is B-28, not B-27", sender=OWNER, name="Lou")
-    assert await MemoryPass(app).run(OWNER)
-    assert facts(app)["Has flea market stall B-27 on 3 Jan"]["status"] == "current"
-    assert [(i["kind"], i["target_fact_id"]) for i in inbox(app)] == [("disputed", plan)]
 
 
 async def test_a_held_plan_change_tells_the_owner_it_waits_for_his_ok(make_app, monkeypatch):

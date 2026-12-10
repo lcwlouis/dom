@@ -382,47 +382,44 @@ _NOTE_DENIAL = re.compile(
 )
 
 
-# An explicit correction ("correction: the stall is B-28, not B-27", "I meant Tuesday, not Monday") asks Dom to replace
-# what he has, as much as "note that" does (R2-1). A question asks, it corrects nothing, and a passing contradiction
-# ("nope, that was last sat") is no correction: a dated plan it touches is still asked about (F2, v0.9.6).
+# An explicit correction ("correction: the stall is B-28, not B-27", "I meant Tuesday, not Monday"), as words alone can
+# tell (R2-1). It is a cheap trigger: whose correction it is (the owner's own, or what someone else said, quoted or
+# reported) only Jev can tell, so the memory pass asks it before a correction changes anything
+# (`memory_pass.owners_corrections`). A turn's reply check uses the trigger alone, which only ever holds a reply to a
+# promise. A question asks, it corrects nothing, and a passing contradiction ("nope, that was last sat") is no
+# correction: a dated plan it touches is still asked about (F2, v0.9.6).
 _CORRECTION = re.compile(
     r"^\s*(?:(?:a\s+)?(?:small|quick|one)\s+)?correction\b"
     r"|\b(?:actually|i\s+meant)\b[^?\n]*\bnot\s+(?:the\s+|a\s+|an\s+)?[\w'-]+\s*[.!]*\s*$"
-    r"|,\s*not\s+(?:the\s+|a\s+|an\s+)?[\w'-]+(?:\s+[\w'-]+)?\s*[.!]*\s*$",
-    re.I,
-)
-# Someone else's words, reported or quoted ("Alice said the stall is B-28, not B-27"), are a claim, not the owner's own
-# correction: they never replace his plan (forwarded messages are never his own words to begin with).
-_REPORTED_SPEECH = re.compile(
-    r"\b(?:said|says|saying|told|tells|telling|according\s+to|wrote|writes|mentioned|mentions|claims?|claimed|reckons?"
-    r"|heard|hears|apparently)\b|[\"“”«»]",
+    r"|,[\"”']?\s*not\s+[\"“']?(?:the\s+|a\s+|an\s+)?[\w'-]+(?:\s+[\w'-]+)?\s*[.!\"”']*\s*$"
+    r"|\bbut\s+(?:it'?s|it\s+is)\b[^?\n]*$",
     re.I,
 )
 _CORRECTED = re.compile(r"\b(?:fixed|updated|corrected|changed|swapped)\b", re.I)
 
 
 def correction(text: str) -> bool:
-    """Whether the owner's message corrects something Dom has, in his own words."""
-    return (
-        bool(_CORRECTION.search(text)) and not text.rstrip().endswith("?") and not _REPORTED_SPEECH.search(text)
-    )
+    """Whether a message reads like a correction (the trigger; see above for who decides whose it is)."""
+    return bool(_CORRECTION.search(text)) and not text.rstrip().endswith("?")
 
 
 def note_request(text: str) -> str | None:
-    """"keep" or "remove" when the owner's message is an explicit request to note or forget something; a correction is
-    a request to note the corrected version."""
+    """"keep" or "remove" when the owner's message is an explicit request to note or forget something."""
     if _MEMORY_REQUEST.match(text):
         return "remove" if _NOTE_REMOVAL.match(text) else "keep"
-    return "keep" if correction(text) else None
+    return None
 
 
 def memory_request(ctx) -> str | None:
-    """The owner DM's background memory pass can act on an explicit note request."""
+    """The owner DM's background memory pass can act on an explicit note request, or a correction: a reply to either
+    promises the change and never says it is made."""
     if ctx.scope != "owner_dm" or ctx.chat_id != ctx.owner_id or ctx.sender_id not in (None, ctx.owner_id):
         return None
     for text in reversed(ctx.owner_texts or ()):
         if kind := note_request(text):
             return kind
+        if correction(text):
+            return "keep"
     return None
 
 

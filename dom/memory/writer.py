@@ -14,7 +14,8 @@ What the model may do, and what code enforces whatever it says:
 - **update** or mark **outdated** only a fact this chat was shown (so only one it may see), as it was shown (a fact
   changed while the model thought, by the owner on the dashboard or anyone else, is left as it now is), and only on a
   message a person wrote here. A fact the owner confirmed, or a dated plan, is changed only from his own words in his DM (a plan
-  only when the message the op cites asks for the change or asks Dom to note it, and is about that plan: `request_topics`); anywhere else the change becomes a
+  only when the message the op cites asks for the change, asks Dom to note it or is his own correction (Jev confirms whose it is:
+  `owners_corrections`), and is about that plan: `request_topics`); anywhere else the change becomes a
   Disputed card in the Inbox, one per fact, and the fact stays as it is. **dispute** always asks him. An update keeps the fact's lock, dates
   and kind, and never lets more chats see it than before.
 - One op can never cost the rest: each runs in its own savepoint, and at most MAX_OPS run per pass.
@@ -434,7 +435,7 @@ async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
     """`MemoryPass.run` in layered mode. The same contract: False when there was nothing to do, True when the model
     was asked; a model failure raises and leaves the cursor, and so does an unreadable reply (`MemoryPass.unreadable`)
     until it has failed too often."""
-    from dom.memory_pass import BATCH_SIZE, request_topics
+    from dom.memory_pass import BATCH_SIZE, owners_corrections, request_topics
 
     app, store = memory_pass.app, memory_pass.app.store
     owner_id = int(app.config.owner_id)  # type: ignore[arg-type]
@@ -466,11 +467,12 @@ async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
     reply = await memory_pass.reply(chat_id, request, messages)
     if reply is None or not await store.is_chat_approved(chat_id):
         return False
+    corrections = await owners_corrections(app, chat_id, messages, owner_id) if scope == "owner_dm" else frozenset()
     window = Window(
         {m.msg_id: (m.id, m.sender_user_id if m.role == "user" and not m.is_bot else None)
          for m in messages if m.msg_id is not None and m.id is not None},
         {f["id"]: f["updated_at"] for f in shown}, status, frozenset(known),
-        {m.msg_id: words for m, words in request_topics(messages, owner_id) if m.msg_id is not None}
+        {m.msg_id: words for m, words in request_topics(messages, owner_id, corrections) if m.msg_id is not None}
         if scope == "owner_dm" else {},
     )
     ops = _parse(reply)
