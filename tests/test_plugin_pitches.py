@@ -590,3 +590,48 @@ async def test_an_offline_pitch_carries_no_sample_pages(make_app):
                     PitchJev())
     [row] = await rows(app)
     assert "sample_urls" not in plugin_pitches.payload(row) and "Sample pages" not in plugin_pitches.card_text(row)
+
+
+async def test_sample_pages_with_private_or_group_text_never_reach_the_pitch_or_the_build(make_app, monkeypatch):
+    """A sample URL is checked when the pitch is made, as written and percent-decoded: no instance credential, no
+    private-note line, no group line or group-only handle. It is left off the card, so Build it never fetches it."""
+    from dom.telegram.handlers import handle_callback
+
+    app = make_app()
+    monkeypatch.setenv("KLIPY_API_KEY", "fake-secret-value-123")
+    (app.home.root / "private").mkdir(exist_ok=True)
+    (app.home.root / "private" / "NOTES.md").write_text("- Saving up for the Kyoto trip\n")
+    await app.store.set_chat_auth_status(GROUP, "approved", title="Crew")
+    await two_days(app)
+    await add_msg(app, GROUP, "the reunion is at the old pier on Friday", 401, delta=timedelta(hours=1))
+    await add_msg(app, GROUP, "ask @sam_example for tickets", 402, sender=FRIEND, delta=timedelta(hours=1))
+    clean = "https://bus.example.org/arrivals?stop=1"
+    urls = [
+        "https://bus.example.org/a?key=fake-secret-value-123",  # an instance credential
+        "https://bus.example.org/b?q=saving%20up%20for%20the%20kyoto%20trip",  # a private-note line, encoded
+        "https://bus.example.org/c?q=the%2520reunion%2520is%2520at%2520the%2520old%2520pier%2520on%2520friday",  # a group line, twice
+        "https://bus.example.org/d?who=%40sam_example",  # a group-only handle, encoded
+        clean,
+    ]
+    await run_night(app, {"plugin_gap": {**gap([201, 301]), "sample_urls": urls}}, PitchJev())
+    [row] = await rows(app)
+    assert plugin_pitches.payload(row)["sample_urls"] == [clean]
+    assert "kyoto" not in plugin_pitches.card_text(row).casefold() and "pier" not in plugin_pitches.card_text(row)
+    await handle_callback(app, callback(f"notice:do:{row['public_id']}"))
+    [(_, _, build)] = app.desktop_worker.calls
+    assert build["samples"] == [clean]
+
+
+async def test_build_it_checks_the_pitchs_sample_pages_again(make_app):
+    """A note written after the pitch was made still stops Build it from fetching a page that spells it."""
+    app = make_app()
+    await two_days(app)
+    url = "https://bus.example.org/b?q=saving+up+for+the+kyoto+trip"
+    await run_night(app, {"plugin_gap": {**gap([201, 301]), "sample_urls": [url]}}, PitchJev())
+    [row] = await rows(app)
+    assert plugin_pitches.payload(row)["sample_urls"] == [url]
+    (app.home.root / "private").mkdir(exist_ok=True)
+    (app.home.root / "private" / "NOTES.md").write_text("- Saving up for the Kyoto trip\n")
+    ok, message, after = await app.noticings.decide(row["id"], accept=True)
+    assert not ok and "private notes" in message and after["status"] == "pending"
+    assert app.desktop_worker.calls == []

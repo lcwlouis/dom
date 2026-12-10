@@ -25,13 +25,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape, quoteattr
 from zoneinfo import ZoneInfo
 
-from dom import projects
+from dom import guard, projects
 from dom.jev import JevUnavailable, probability
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
@@ -179,20 +179,38 @@ class Gap:
     network: bool
     cited: tuple[dict, ...]
     days: tuple[str, ...]  # the local days the owner's own cited messages were written on
-    samples: tuple[str, ...] = ()  # a network plugin's public sample pages, for its offline build (draft_plugin's)
+    # A network plugin's public sample pages, for its offline build (draft_plugin's): up to `projects.SAMPLES` once
+    # `consider` has checked them for private text.
+    samples: tuple[str, ...] = ()
+
+
+SAMPLE_CANDIDATES = 10  # proposed sample URLs looked at, before the checks keep up to projects.SAMPLES
 
 
 def _samples(raw: object, safe) -> tuple[str, ...]:
-    """Up to `projects.SAMPLES` of the proposed sample URLs that are public https:// addresses and pass `safe`; the
-    others are left out."""
+    """The proposed sample URLs that are public https:// addresses and pass `safe` however they are read (as written
+    and percent-decoded, as a fetch would send them); the others are left out."""
     kept: list[str] = []
-    for url in raw if isinstance(raw, list) else []:
+    for url in raw[:SAMPLE_CANDIDATES] if isinstance(raw, list) else []:
         try:
             url = projects.check_sample_url(url)
         except projects.ProjectError:
             continue
-        if url not in kept and safe(url):
+        if url not in kept and all(safe(reading) for reading in guard.url_readings(url)):
             kept.append(url)
+    return tuple(kept)
+
+
+def _private_free(app: App, urls: tuple[str, ...]) -> tuple[str, ...]:
+    """Up to `projects.SAMPLES` of `urls` with no instance credential or private-note line in them, read as a fetch
+    sends them; a URL the notes can't be checked against is left out too. Blocks: call it through a thread."""
+    kept = []
+    for url in urls:
+        try:
+            guard.check_url_private_text(app.config, app.home, [url])
+        except Exception:  # private, or the notes could not be read: never kept
+            continue
+        kept.append(url)
     return tuple(kept[:projects.SAMPLES])
 
 
@@ -322,6 +340,8 @@ async def consider(app: App, raw: object, evidence: Evidence | None, day: str, n
     if gap is None:
         log.info("plugin gap refused: no owner-DM evidence on %s or more days, or group text in it; no pitch", MIN_DAYS)
         return None
+    if gap.samples:  # shown on the card and fetched by the build: never with private text in them
+        gap = replace(gap, samples=await asyncio.to_thread(_private_free, app, gap.samples))
     if reason := await _refusal(app, gap, now):
         log.info("plugin pitch for %s stopped by code: %s", gap.name, reason)
         return None
@@ -371,8 +391,6 @@ async def start_build(app: App, row: dict, claim) -> str:
     approval. `claim` takes the pitch (pending → accepted) and returns an error or None; it is called only once the
     desktop can start the build, so a busy desktop leaves the pitch waiting. Returns what to tell the owner. Raises
     ValueError with the reason it could not start."""
-    from dom.guard import check_local_private_text, check_url_private_text
-
     if not app.config.desktop.builds.enabled or app.desktop_worker is None:
         raise ValueError("builds are off here, so I can't make a plugin now")
     body = payload(row)
@@ -386,8 +404,8 @@ async def start_build(app: App, row: dict, claim) -> str:
         task["why"] = " ".join(str(body.get("gap") or brief).split())[:projects.WHY_LIMIT]
     if samples := body.get("sample_urls"):  # checked again with the build spec: public https:// only
         task["sample_urls"] = samples
-        check_url_private_text(app.config, app.home, projects.check_samples(samples))
-    check_local_private_text(app.config, app.home, [name, brief, task.get("why", "")])
+        await asyncio.to_thread(guard.check_url_private_text, app.config, app.home, projects.check_samples(samples))
+    await asyncio.to_thread(guard.check_local_private_text, app.config, app.home, [name, brief, task.get("why", "")])
     build = projects.build_spec(task)
     task_id = await app.desktop_worker.enqueue(app.owner_id, task["brief"], None, claim=claim, build=build)
     ref = await app.store.public_id("d", task_id)
