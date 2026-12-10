@@ -140,6 +140,33 @@ def test_a_day_inside_a_quote_is_not_one_the_owner_named(words, named):
     assert owner_named_day([words], date(2026, 1, 2), date(2026, 1, 1)) is named
 
 
+def test_tomorrow_said_in_the_small_hours_names_the_day_after_his_sleep():
+    """R3-5: one meaning of "tomorrow" for the reminder check and the turn note (`owner_time.tomorrow`)."""
+    from dom.tools import owner_named_day
+
+    today = date(2026, 12, 11)
+    assert owner_named_day(["ok tomorrow at 5pm then"], today, today, tomorrow=today)
+    assert not owner_named_day(["ok tomorrow at 5pm then"], date(2026, 12, 12), today, tomorrow=today)
+
+
+async def test_a_reply_saying_tomorrow_in_the_small_hours_matches_a_reminder_for_today(make_app):
+    from datetime import datetime, timezone
+
+    from dom.actions import Actions, Bubble
+    from dom.tools import TurnCtx
+    from dom.turn_ledger import TurnLedger, verify
+
+    app = make_app()
+    app.dispatch.now = lambda: datetime(2026, 12, 11, 1, 30, tzinfo=timezone.utc)  # UTC owner, still up after midnight
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app, owner_texts=("remind me tmrw 5pm",))
+    ledger = TurnLedger()
+    ledger.record({"name": "remind"}, json.dumps({"text": "kiln", "when": "2026-12-11T17:00:00+00:00"}),
+                  ("remind", "create", 0))
+    draft = "set for tomorrow at 5pm, Fri 11 Dec."
+    answer = await verify(Actions(bubbles=[Bubble(text=draft)]), ledger, (), ctx, False)
+    assert answer.bubbles[0].text == draft
+
+
 async def test_after_a_past_day_refusal_a_quoted_day_is_not_the_owners(make_app):
     """Re-check of #388: 'She said "tomorrow"' let a reminder for tomorrow through that Dom had only guessed."""
     from dom.tools import PAST_DAY_REMINDER, REMIND_TOOL, TurnCtx

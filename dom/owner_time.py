@@ -6,7 +6,7 @@ config are the only inputs. New code uses these; the older `ZoneInfo(config.time
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
@@ -28,6 +28,29 @@ def owner_now(app: App) -> datetime:
 def owner_today(app: App) -> date:
     """The owner's calendar date right now."""
     return owner_now(app).date()
+
+
+# The owner's night ends at 06:00: before then the day still going on is yesterday's date (a nightly job run at 01:00
+# belongs to it), and "tomorrow" is the day they wake up to, today's calendar date (R3-5). One meaning for the reminder
+# check, the reply check and the turn note.
+NIGHT_ENDS = time(6)
+
+
+def tomorrow(now: datetime) -> date:
+    """The day the owner's "tomorrow" means at `now` (their local time): after their sleep."""
+    return now.date() + timedelta(days=0 if now.time() < NIGHT_ENDS else 1)
+
+
+def day_words(now: datetime) -> str:
+    """The turn note's line on what "today" and "tomorrow" mean at `now` (the owner's local time)."""
+    if now.time() >= NIGHT_ENDS:
+        return f'"Today" is {day_label(now, year=False)}; "tomorrow" means {day_label(tomorrow(now), year=False)}.'
+    return (
+        "It is after midnight and the owner's night isn't over: \"tonight\" is the night going on now, "
+        f'and "tomorrow" means {day_label(tomorrow(now), year=False)}, the day after their sleep, which is today\'s '
+        f"date. Whenever you name a day for a reminder or a plan, name the date too (\"later today, "
+        f'{day_label(now, year=False)}"), so it can\'t be read two ways.'
+    )
 
 
 def day_label(value: date | datetime | str, *, clock: bool = False, year: bool = True) -> str:

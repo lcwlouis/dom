@@ -40,3 +40,19 @@ def test_today_follows_the_clock_across_midnight():
 def test_an_unknown_timezone_raises_instead_of_falling_back_to_utc():
     with pytest.raises(ZoneInfoNotFoundError):
         owner_zone(SimpleNamespace(timezone="Mars/Olympus"))
+
+
+def test_tomorrow_in_the_small_hours_is_the_day_the_owner_wakes_to():
+    """R3-5: at 01:30 on Fri 11 Dec one reply said "tmrw (fri 11 dec)" and the next "tmrw sat 12 dec". Until the night
+    is over, the owner's "tomorrow" is the day after his sleep: today's calendar date."""
+    from datetime import date
+
+    from dom.owner_time import day_words, tomorrow
+
+    tz = ZoneInfo("Asia/Singapore")
+    assert tomorrow(datetime(2026, 12, 11, 1, 30, tzinfo=tz)) == date(2026, 12, 11)
+    assert tomorrow(datetime(2026, 12, 11, 6, 0, tzinfo=tz)) == date(2026, 12, 12)
+    assert tomorrow(datetime(2026, 12, 10, 23, 59, tzinfo=tz)) == date(2026, 12, 11)
+    late = day_words(datetime(2026, 12, 11, 1, 30, tzinfo=tz))
+    assert '"tomorrow" means Fri 11 Dec' in late and "Sat 12 Dec" not in late and "name the date" in late
+    assert '"tomorrow" means Sat 12 Dec' in day_words(datetime(2026, 12, 11, 9, 0, tzinfo=tz))

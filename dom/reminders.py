@@ -31,6 +31,7 @@ from dom.instruction_text import reads_as_instruction, text_digest
 from dom.memory import prompt as memory_prompt
 from dom.models import StoredMessage
 from dom.notice import send_notice, shorten
+from dom import owner_time
 from dom.owner_time import day_label
 from dom.prompt import build_messages
 from dom.telegram.executor import FloodBudget, send_chunk, send_text
@@ -342,6 +343,10 @@ class Reminders:
     def today(self) -> date:
         """Today's date in the owner's time zone."""
         return self._now().astimezone(self._tz).date()
+
+    def tomorrow(self) -> date:
+        """The day the owner's "tomorrow" means now (`owner_time.tomorrow`): today's date until his night is over."""
+        return owner_time.tomorrow(self._now().astimezone(self._tz))
 
     def local_day(self, when: object) -> date | None:
         """The owner's local date a `when` falls on, or None when it doesn't parse."""

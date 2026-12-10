@@ -68,6 +68,7 @@ from dom.prompt import PromptCache, build_messages, online_window_note, report_m
 from dom import style as tone
 from dom.reflection import mood
 from dom.reminders import Reminders
+from dom.owner_time import day_words
 from dom.stickers import resolve_sticker
 from dom.store import UnreadText
 from dom.skills import skill_view, skills_list
@@ -2895,6 +2896,7 @@ class Dispatcher:
             f"messages that arrived while away: {away_count}"
         )
         if scope == "owner_dm":
+            note += f"\n{day_words(now)}"  # one meaning of "tomorrow" for the reply and the reminder check (R3-5)
             note += (
                 "\nIf the owner corrects a date, check your notes first. If they say something else, tell him what they "
                 "say and ask whether the date moved."
