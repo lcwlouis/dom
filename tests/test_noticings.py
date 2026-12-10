@@ -297,12 +297,14 @@ async def test_cards_whose_subject_passed_was_dropped_or_repeats_leave_for_you(m
     newest = await made(1, "8am job died twice and never said so")
     await made(1, f"Dinner with Sam on {ahead.day} {ahead:%b}", kind="deadline")
     await made(1, "Two tiny static pages, same shape", kind="idea")
+    since = now - timedelta(days=4)
+    await made(1, f"Running streak since {since.day} {since:%b}", kind="idea")  # a day gone when it was made: context
     await app.goals.set_status(goal["id"], "dropped")
     await app.goals.set_status(linked["id"], "done")
 
     titles = [row["title"] for row in await app.noticings.pending()]
     assert sorted(titles) == sorted([newest["title"], f"Dinner with Sam on {ahead.day} {ahead:%b}",
-                                     "Two tiny static pages, same shape"])
+                                     "Two tiny static pages, same shape", f"Running streak since {since.day} {since:%b}"])
     assert await app.store.dismissed_noticings() == []  # over, not a "Not now"
     over = {row["title"]: row["outcome"] for row in await app.store.list_noticings(status="dismissed")}
     assert sorted(over.values()) == sorted([noticings.OVER_DAYS] * 2 + [noticings.OVER_GOAL] * 2 + [noticings.OVER_REPEAT] * 2)

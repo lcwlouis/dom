@@ -300,8 +300,11 @@ def _over(
             at = None
         if at is not None and (at if at.tzinfo else at.replace(tzinfo=tz)) <= now:
             return OVER_DAYS
-    days = _named_days(f"{card['title']}\n{card['body']}", made.astimezone(tz).date())
-    if days and max(days) < today:
+    # Only days the card looked ahead to: one that names a day already gone when it was made ("since 1 Dec", "did you
+    # call on the 5th?") is about something else.
+    made_on = made.astimezone(tz).date()
+    days = _named_days(f"{card['title']}\n{card['body']}", made_on)
+    if days and made_on <= min(days) and max(days) < today:
         return OVER_DAYS
     if goal_status.get(payload.get("goal_id"), "active") in ("dropped", "done"):
         return OVER_GOAL
@@ -633,7 +636,7 @@ class Noticings:
     async def tidy(self, now: datetime) -> None:
         """Settle every waiting card that is over (R3-4), so For you and the openers only hold what still matters:
         - one nobody answered in a week, as a plugin pitch is;
-        - one whose subject has passed: every day it names is gone, or the time its reminder would be set for;
+        - one whose subject has passed: every day it looked ahead to is gone, or the time its reminder would be set for;
         - one about a goal closed (dropped or done) since it was made: the goal it links to, or one whose telling words
           it shares;
         - one that says what a newer card of its kind says, about one subject: only the newest waits.

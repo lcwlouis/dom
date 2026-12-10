@@ -42,6 +42,7 @@ from dom.interests import NOT_A_SEED
 from dom.memory import db, engine, recall
 from dom.memory import visibility as vis
 from dom.notice import send_notice
+from dom.style import DASHES
 from dom.turn_ledger import UNSUPPORTED_NAG
 
 if TYPE_CHECKING:
@@ -307,7 +308,7 @@ def _one(
 # was said, which words alone can't judge. Nor can they judge a fact whose first piece the messages don't back (one told
 # in another language, or put in other words): it is left as it is.
 _PIECE = re.compile(
-    r"\s*(?:[,;:()]|\s[\u2014\u2013-]\s|\b(?:because|since|so that|in order to|so as to|as|so|to|for|which|who)\b)\s*",
+    rf"\s*(?:[,;:()]|\s[{re.escape(DASHES)}-]\s|\b(?:because|since|so that|in order to|so as to|as|so|to|for|which|who)\b)\s*",
     re.IGNORECASE,
 )
 _REASON = re.compile(r"\W*(?:because|since|so that|in order to|so as to|so|to)\b", re.IGNORECASE)
@@ -331,7 +332,7 @@ def said_only(text: str, said: str) -> str:
         return text
     for start, piece in pieces[1:]:
         if _REASON.match(piece) and not _backed(_telling(_PIECE.sub(" ", piece)), backing):
-            return text[:start].rstrip(" ,;:([\u2014\u2013-")
+            return text[:start].rstrip(f" ,;:([-{DASHES}")
     return text
 
 
