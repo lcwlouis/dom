@@ -578,14 +578,16 @@ def _chat_window_lines(
         kind = media.get("kind") or media.get("type")
         if isinstance(kind, str) and kind:
             emoji, description = media.get("emoji"), media.get("description")
-            emoji_attr = f" emoji={attr(emoji)}" if isinstance(emoji, str) and emoji else ""
+            sticker_attrs = f" emoji={attr(emoji)}" if isinstance(emoji, str) and emoji else ""
+            if isinstance(set_name := media.get("set_name"), str) and set_name:
+                sticker_attrs += f" set={attr(set_name)}"
             if not isinstance(description, str) and media_notes:
                 description = media_notes.get(m.msg_id)
             description = escape(description) if isinstance(description, str) else ""
             # Media Dom sent says so, so a photo that is no longer attached is not taken for someone else's, and
             # theirs not for his. A user's media is told by the msg's own from and name.
             by_attr = ' by="you"' if m.role == "assistant" else ""
-            body += f"<media kind={attr(kind)}{by_attr}{emoji_attr}>{description}</media>"
+            body += f"<media kind={attr(kind)}{by_attr}{sticker_attrs}>{description}</media>"
         if m.is_edited and m.original_seen_before_edit and m.previous_seen_text is not None:
             body += f"<previous_seen_text>{escape(m.previous_seen_text)}</previous_seen_text>"
         out.append(f"  <msg {' '.join(attrs)}>{body}</msg>")

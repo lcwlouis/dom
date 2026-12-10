@@ -51,6 +51,7 @@ from dom.stt import SttClient
 from dom.video_links import VideoLinks
 from dom.media_files import MediaFiles
 from dom.memory_doctor import CALLBACK as DOCTOR_CALLBACK, MemoryDoctor
+from dom.memory import service as memory_service
 from dom.memory_import import MemoryImport
 from dom.models import IncomingMessage, StoredMessage
 from dom.notice import shorten
@@ -172,6 +173,7 @@ class App:
             describer=lambda: self.media_describer,
             spawn=lambda coro: self.dispatch._spawn(coro),
             request_context=lambda: self.dispatch.sticker_media_request(),
+            notes_in_files=lambda: not memory_service.layered(self),
         )
         self.memory_import = MemoryImport(self)
         self.memory_doctor = MemoryDoctor(self)
