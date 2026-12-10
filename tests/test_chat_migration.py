@@ -373,3 +373,83 @@ async def test_the_owner_hears_when_an_upgrade_cannot_carry_the_group(make_app):
     assert await app.dispatch.migrate_chat(OLD, NEW, "Book Club") == "conflict"
     [sent] = [c[2] for c in app.bot.of("send", OWNER)]
     assert "Book Club became a supergroup" in sent
+
+
+FORGET_TABLES = {
+    "plugin_chat_storage": "chat_id", "plugin_shares": "chat_id", "plugin_uploads": "chat_id", "pac_heard": "chat_id",
+    "mind": "source_chat_id", "pac_views": "chat_id", "pac_evidence": "chat_id", "pac_card_state": "chat_id",
+    "messages": "chat_id", "side_threads": "chat_id",
+}
+
+
+def chat_data(store, chat):
+    """A row for `chat` in every table forgetting a chat clears, and a transcript."""
+    run, key = store._conn.execute, str(chat)
+    run("INSERT OR IGNORE INTO plugins (name, status, hash, manifest_json, updated_at) "
+        "VALUES ('tally', 'approved', 'h', '{}', ?)", (NOW,))
+    run("INSERT INTO plugin_chat_storage (name, chat_id, value_json) VALUES ('tally', ?, '{}')", (key,))
+    run("INSERT INTO plugin_shares (id, plugin, chat_id, scope, posted_by, created_at, expires_at) "
+        "VALUES (?, 'tally', ?, 'group', 'owner', ?, ?)", (f"share{key}", key, NOW, LATER))
+    run("INSERT INTO plugin_uploads (id, plugin, chat_id, viewer, kind, size, created_at) "
+        "VALUES (?, 'tally', ?, 'v', 'png', 3, ?)", (f"up{key}", key, NOW))
+    history = run("INSERT INTO pac_history (position, event_id, started_at, ended_at) VALUES ('activity', 1, ?, ?)",
+                  (NOW, NOW)).lastrowid
+    heard = run("INSERT INTO pac_heard (history_id, chat_id, rendering, from_at) VALUES (?, ?, 'general', ?)",
+                (history, chat, NOW)).lastrowid
+    run("INSERT INTO pac_reply_heard (message_id, heard_id) VALUES (?, ?)", (abs(chat), heard))
+    run("INSERT INTO mind (kind, source_chat_id, source_scope, gist, created_at, updated_at, expires_at) "
+        "VALUES ('happening', ?, 'group', 'gist', ?, ?, ?)", (chat, NOW, NOW, LATER))
+    run("INSERT INTO pac_views (chat_id) VALUES (?)", (chat,))
+    run("INSERT INTO pac_evidence (entry_id, chat_id) VALUES (1, ?)", (chat,))
+    run("INSERT INTO pac_card_state (entry_id, chat_id) VALUES (1, ?)", (chat,))
+    run("INSERT INTO pac_levels (subject, audience, level, origin, changed_at) VALUES ('f:x', ?, 'general', 'tap', ?)",
+        (f"chat:{chat}", NOW))
+    run("INSERT INTO messages (chat_id, role, visibility_scope, text, created_at) VALUES (?, 'user', 'group', 'hi', ?)",
+        (key, NOW))
+    run("INSERT INTO side_threads (chat_id, thread_id, kind, title, origin, created_at) "
+        "VALUES (?, 1, 'topic', 'T', 'dashboard', ?)", (key, NOW))
+    transcript = store.home / "transcripts" / f"{key}.jsonl"
+    transcript.parent.mkdir(parents=True, exist_ok=True)
+    transcript.write_text("{}\n")
+
+
+def held_by(store, chat):
+    """How many rows of `chat` each table holds, and whether its transcript is still there."""
+    counts = {table: one(store, f"SELECT COUNT(*) FROM {table} WHERE {column} = ?", chat)[0]
+              for table, column in FORGET_TABLES.items()}
+    counts["pac_levels"] = one(store, "SELECT COUNT(*) FROM pac_levels WHERE audience = ?", f"chat:{chat}")[0]
+    counts["transcript"] = int((store.home / "transcripts" / f"{chat}.jsonl").exists())
+    return counts
+
+
+def upgraded_with_data(store):
+    assert store._migrate_chat(str(OLD), str(NEW), "Book Club")[0] == "migrated"
+    store._conn.execute("DELETE FROM messages")  # the upgrade's own event line
+    store._conn.execute("DELETE FROM pac_history")
+    for chat in (OLD, NEW):
+        chat_data(store, chat)
+
+
+def test_forgetting_the_old_group_never_touches_its_supergroup(store):
+    """The old group's row is `left` after the upgrade, so the owner can forget it: that reaches the old id only."""
+    upgraded_with_data(store)
+    before = held_by(store, NEW)
+    assert set(before.values()) == {1}
+
+    assert store._forget_chat(str(OLD), delete_history=True)
+
+    assert held_by(store, NEW) == before
+    assert set(held_by(store, OLD).values()) == {0}
+    assert one(store, "SELECT authorization_status FROM chats WHERE chat_id = ?", str(NEW))[0] == "approved"
+    assert store._resolve_chat_id(str(OLD)) == str(NEW)  # a late update from the old id still finds the supergroup
+
+
+def test_forgetting_the_supergroup_takes_the_old_groups_leftovers(store):
+    upgraded_with_data(store)
+    store._conn.execute("UPDATE chats SET authorization_status = 'left' WHERE chat_id = ?", (str(NEW),))
+
+    assert store._forget_chat(str(NEW), delete_history=True)
+
+    for chat in (OLD, NEW):
+        assert set(held_by(store, chat).values()) == {0}, chat
+    assert one(store, "SELECT COUNT(*) FROM chat_migrations")[0] == 0

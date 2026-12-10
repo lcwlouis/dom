@@ -245,7 +245,8 @@ async def forget_chat(request: Request) -> dict:
         raise HTTPException(409, "Cannot forget your own DM.")
     if update.delete_history and not update.confirm:
         raise HTTPException(422, "Confirm history deletion before forgetting this chat's messages.")
-    aliases = await app.store.chat_id_aliases(update.chat_id)  # before the forget drops the migration records
+    # Before the forget drops the migration records; never the supergroup an old group became.
+    aliases = await app.store.chat_ids_merged_into(update.chat_id)
     if not await app.store.forget_chat(update.chat_id, delete_history=update.delete_history):
         raise HTTPException(404, "Unknown chat, or one Dom can still reach.")
     await uploads.sweep(app)  # its plugin pages' uploads: the forget deleted their rows

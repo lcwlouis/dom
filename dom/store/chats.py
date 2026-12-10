@@ -149,6 +149,23 @@ class ChatsMixin:
         ).fetchall()
         return {str(chat_id), canonical, *(row[0] for row in rows)}
 
+    async def chat_ids_merged_into(self, chat_id: int | str) -> set[str]:
+        """What forgetting `chat_id` reaches: the id and every older id that migrated into it."""
+        return await self._run(self._chat_ids_merged_into, str(chat_id))
+
+    def _chat_ids_merged_into(self, chat_id: str) -> set[str]:
+        """`chat_id` plus every id that migrated into it, never the id it migrated to: forgetting an upgraded group's
+        old row must not reach the supergroup it became."""
+        found, frontier = {chat_id}, [chat_id]
+        while frontier:
+            marks = ",".join("?" * len(frontier))
+            rows = self._conn.execute(
+                f"SELECT old_chat_id FROM chat_migrations WHERE new_chat_id IN ({marks})", frontier,
+            ).fetchall()
+            frontier = [row[0] for row in rows if row[0] not in found]
+            found.update(frontier)
+        return found
+
     async def resolve_chat_id(self, chat_id: int | str) -> str:
         """Return the current chat id for `chat_id`, following any recorded supergroup migration."""
         return await self._run(self._resolve_chat_id, str(chat_id))
@@ -598,7 +615,7 @@ class ChatsMixin:
         if self._is_owner_chat(chat_id):
             return False
         with self._tx() as conn:
-            aliases = sorted(self._chat_id_aliases(chat_id))
+            aliases = sorted(self._chat_ids_merged_into(chat_id))
             cur = conn.execute(
                 "DELETE FROM chats WHERE chat_id = ? AND (reachable = 0 OR authorization_status = 'left')", (chat_id,),
             )
@@ -608,7 +625,8 @@ class ChatsMixin:
             conn.execute("DELETE FROM chat_topic_reads WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM booking_offers WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM video_watched WHERE chat_id = ?", (chat_id,))
-            # Plugin pages: the chat's storage partitions and shares go with it, under every id it had.
+            # Plugin pages: the chat's storage partitions and shares go with it, under every id it had (never under the
+            # id it migrated to: that chat lives on).
             chats = ",".join("?" * len(aliases))
             conn.execute(f"DELETE FROM plugin_chat_storage WHERE chat_id IN ({chats})", aliases)
             conn.execute(f"DELETE FROM plugin_shares WHERE chat_id IN ({chats})", aliases)
@@ -640,8 +658,11 @@ class ChatsMixin:
                 self.drop_knowledge_messages(conn, f"chat_id IN ({marks})", tuple(aliases))
                 conn.execute(f"DELETE FROM messages WHERE chat_id IN ({marks})", aliases)
                 conn.execute(f"DELETE FROM side_threads WHERE chat_id IN ({marks})", aliases)
+                # Its upgrades go, but an old group's record of the supergroup it became stays while that supergroup
+                # does: a late update or owner command on the old id still resolves through it.
                 conn.execute(
-                    f"DELETE FROM chat_migrations WHERE old_chat_id IN ({marks}) OR new_chat_id IN ({marks})",
+                    f"DELETE FROM chat_migrations WHERE new_chat_id IN ({marks}) OR (old_chat_id IN ({marks}) "
+                    "AND new_chat_id NOT IN (SELECT chat_id FROM chats))",
                     (*aliases, *aliases),
                 )
         if delete_history:
