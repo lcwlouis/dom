@@ -513,6 +513,48 @@ async def test_a_change_waiting_as_a_memory_edit_gets_no_second_card(make_app):
     assert inbox(app) == []
 
 
+@pytest.mark.parametrize("tool_first", [True, False])
+async def test_one_correction_is_one_approval_item_whichever_files_first(make_app, tool_first):
+    """R3-1 replayed: "oh wait, I meant Sun 17 Jan for the craft fair, not Sat 16 Jan" got a memory-edit card from the
+    turn and a Disputed card from the pass. Whichever asks first, the other sees a change already waiting on that fact
+    and files nothing: the owner gets one approval item. Another fact's edit in the same turn still gets its card."""
+    from dom.memory_edit import PROPOSE_MEMORY_EDIT_TOOL
+    from dom.tools import TurnCtx
+
+    app = await layered(make_app)
+    app.config = app.config.model_copy(update={"memory_self_edit": True})
+    app.dispatch.jev = CorrectionJev(error=JevUnavailable("down"))  # nobody says whose correction: the pass asks
+    plan = fair_plan(app)
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "owner", "seed")
+        address = unit.add(db.owner_entity(conn, OWNER), "Lives at 12 Elm St", voice="said", source_kind="owner")
+    said = "oh wait, I meant Sun 17 Jan for the craft fair, not Sat 16 Jan"
+    ctx = TurnCtx(scope="owner_dm", chat_id=OWNER, sender_id=OWNER, home=app.home.scoped(allow_private=True),
+                  store=app.store, owner_id=app.owner_id, app=app, owner_texts=(said,), owner_texts_unread=True)
+
+    async def turn():
+        return await PROPOSE_MEMORY_EDIT_TOOL.handler(
+            {"fact": plan, "op": "replace", "old": "Sat 16 Jan", "text": "Sun 17 Jan", "reason": "the owner corrected it"},
+            ctx,
+        )
+
+    async def memory_pass():
+        app.script.contents.append(ops({"op": "update", "fact": plan, "text": "Craft fair on Sun 17 Jan", "msg": 1}))
+        assert await MemoryPass(app).run(OWNER)
+
+    await put(app, OWNER, 1, said, sender=OWNER, name="Lou")
+    if tool_first:
+        assert "waiting for the owner" in await turn()
+        await memory_pass()
+    else:
+        await memory_pass()
+        assert (await turn()).startswith("error:")
+    asked = [row for row in await app.proposals.pending()] + [row for row in inbox(app) if row["state"] in ("needs_owner", "waiting")]
+    assert len(asked) == 1
+    other = await PROPOSE_MEMORY_EDIT_TOOL.handler({"fact": address, "op": "remove", "reason": "moved"}, ctx)
+    assert "waiting for the owner" in other
+
+
 async def test_recall_says_a_change_waits_for_the_owner(make_app):
     """R3-1: after a held change, "which day is the fair?" got the old date as fact. The owner's DM prompt shows the
     waiting change on the fact's line; other chats don't see the proposed words."""
@@ -557,8 +599,8 @@ async def test_a_reason_nobody_gave_is_not_filed_as_said(make_app):
 
 
 class ReasonJev:
-    """Says whether each candidate's reason was said, as Jev would: yes for a reason holding one of `said`, else no (or
-    `error`, for that question alone). Each owner's correction is his own."""
+    """Says whether each candidate's reason was said, as Jev would: yes for a candidate (its fact and reason) holding
+    one of `said`, else no (or `error`, for that question alone). Each owner's correction is his own."""
 
     def __init__(self, said=(), error=None):
         self.said, self.error, self.asked = said, error, []
@@ -568,10 +610,11 @@ class ReasonJev:
             return {key: {"type": "choice", "choice": "own", "confidence": 0.95} for key in questions}
         if self.error is not None:
             raise self.error
-        reasons = dict(re.findall(r'<candidate id="(r\d+)">.*?<reason>(.*?)</reason>', state, re.DOTALL))
-        self.asked.extend(reasons.values())
+        found = re.findall(r'<candidate id="(r\d+)"><fact>(.*?)</fact><reason>(.*?)</reason>', state, re.DOTALL)
+        candidates = {key: f"{fact} | {reason}" for key, fact, reason in found}
+        self.asked.extend(reason for _, _, reason in found)
         return {key: {"type": "choice", "confidence": 0.9,
-                      "choice": "yes" if any(word in reasons.get(key, "") for word in self.said) else "no"}
+                      "choice": "yes" if any(word in candidates.get(key, "") for word in self.said) else "no"}
                 for key in questions}
 
 
@@ -602,6 +645,25 @@ async def test_a_reason_put_in_other_words_stays_when_jev_says_it_was_said(make_
             else "Quit the studio job last month") in current
     if kept:
         assert sorted(jev.asked) == ["because the manager was hostile", "to leave room for kiln firing"]
+
+
+async def test_a_reason_jev_confirms_for_one_fact_is_not_kept_in_another(make_app):
+    """The same reason in two facts is two questions: the owner gave it for quitting, not for skipping the dinner."""
+    app = await layered(make_app)
+    jev = app.dispatch.jev = ReasonJev(said=("Quit",))
+    app.script.contents.append(ops(
+        {"op": "add", "about": "owner", "voice": "said", "msg": 1,
+         "text": "Quit the studio job last month because the manager was hostile"},
+        {"op": "add", "about": "owner", "voice": "said", "msg": 2,
+         "text": "Skipped the studio team dinner because the manager was hostile"},
+    ))
+    await put(app, OWNER, 1, "quit the studio job last month, my boss was abusive", sender=OWNER, name="Lou")
+    await put(app, OWNER, 2, "skipped the studio team dinner too", sender=OWNER, name="Lou")
+    assert await MemoryPass(app).run(OWNER)
+    current = {text for text, fact in facts(app).items() if fact["status"] == "current"}
+    assert "Quit the studio job last month because the manager was hostile" in current
+    assert "Skipped the studio team dinner" in current
+    assert jev.asked == ["because the manager was hostile"] * 2
 
 
 @pytest.mark.parametrize(("said", "filed"), [

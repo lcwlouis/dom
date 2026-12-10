@@ -102,6 +102,14 @@ def waiting_changes(conn: sqlite3.Connection) -> dict[int, str]:
     return found
 
 
+def disputed(conn: sqlite3.Connection, fact_id: int) -> bool:
+    """Whether an open Disputed card asks the owner about the fact (`waiting_changes`)."""
+    return conn.execute(
+        "SELECT 1 FROM memory_inbox WHERE kind = 'disputed' AND state IN ('needs_owner', 'waiting') AND target_fact_id = ?",
+        (fact_id,),
+    ).fetchone() is not None
+
+
 def sources(conn: sqlite3.Connection, fact_id: int) -> list[dict[str, Any]]:
     cols = ("id", "fact_id", "message_id", "import_batch_id", "excerpt", "noted_at")
     return [dict(zip(cols, row)) for row in conn.execute(

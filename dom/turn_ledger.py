@@ -402,22 +402,12 @@ _CORRECTION = re.compile(
     r"|\bbut\s+(?:it'?s|it\s+is)\b[^?\n]*$",
     re.I,
 )
-_CORRECTED_AWAY = re.compile(
-    r"\b(?:not|instead\s+of)\s+(?:the\s+|a\s+|an\s+|my\s+)?[\"“']?([^.,;:!?\n\"”]+?)[\"”']?\s*(?=$|[.,;:!?\n]|\s(?:and|but|also|for)\b)",
-    re.I,
-)
 _CORRECTED = re.compile(r"\b(?:fixed|updated|corrected|changed|swapped)\b", re.I)
 
 
 def correction(text: str) -> bool:
     """Whether a message reads like a correction (the trigger; see above for who decides whose it is)."""
     return bool(_CORRECTION.search(text)) and not text.rstrip().endswith("?")
-
-
-def corrected_away(text: str) -> list[str]:
-    """What a correction says was wrong ("I meant tea, not coffee" → "coffee"); none where it doesn't say ("Correction:
-    it's Tuesday")."""
-    return [match[1].strip() for match in _CORRECTED_AWAY.finditer(text)] if correction(text) else []
 
 
 def note_request(text: str) -> str | None:

@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import re
-import sqlite3
 from collections import Counter
 from datetime import date
 from difflib import SequenceMatcher, unified_diff
@@ -656,47 +655,12 @@ def card_text(heading: str, body: dict) -> tuple[str, int]:
 # One change, one approval item (R3-1): the owner correcting himself in his DM is the memory pass's to apply, once
 # Jev says the correction is his own, or to ask about once as a Disputed card. A card from the turn too would ask
 # twice, and stay waiting on the old words after the pass had applied the change.
-CORRECTION_LEFT_TO_PASS = (
-    "error: the owner just corrected what they said. Your memory pass applies the owner's own correction after this "
-    "turn (or asks them once, if it can't tell), so don't propose an edit for it: say you'll note it."
-)
-
-
-async def _owner_corrected(args: dict, ctx: TurnCtx) -> bool:
-    """Whether the edit changes a fact the owner just corrected: one holding what an unread correction says was wrong
-    ("I meant tea, not coffee" → the fact with "coffee"). Their other edits in the turn go through."""
-    from dom.fact_match import tokens
-    from dom.memory import db as memory_db
-    from dom.turn_ledger import corrected_away
-
-    gone = [words for text in (ctx.owner_texts or ()) for words in corrected_away(text)] if ctx.owner_texts_unread else []
-    if not gone:
-        return False
-    target = [args[key] for key in ("old", "in_line") if isinstance(args.get(key), str)]
-    fact_id = args.get("fact")
-    if isinstance(fact_id, int) and not isinstance(fact_id, bool) and ctx.app is not None:
-        try:
-            if (fact := await ctx.app.store.pac_read(memory_db.fact_row, fact_id)) is not None:
-                target.append(fact["text"])
-        except sqlite3.Error:  # layered memory not set up: the edit fails on its own
-            pass
-
-    def words(text: str) -> set[str]:
-        found = tokens(text)
-        return {word for word, _ in found.content | found.fixed}
-
-    held = words("\n".join(target))
-    return any((wrong := words(text)) and wrong <= held for text in gone)
-
-
 async def _propose_memory_edit(args: dict, ctx: TurnCtx) -> str:
     app = ctx.app
     if app is None or not ctx.is_owner_dm():
         return "error: memory edits can only be proposed in the owner's DM"
     if not app.config.memory_self_edit:
         return "error: memory self-edit is turned off"
-    if await _owner_corrected(args, ctx):
-        return CORRECTION_LEFT_TO_PASS
     payload = {key: args[key] for key in ("file", "op", "text", "old", "in_line", "fact", "reason") if key in args}
     replaced: list[dict] = []
     try:

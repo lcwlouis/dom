@@ -37,6 +37,7 @@ from dom.agent import unfence
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
 from dom.desktop.receipts import shown_status
 from dom.owner_time import day_label
+from dom.style import DASHES
 from dom.home import Home, PrivateAccessError
 from dom.jobs import Unfinished
 from dom.memory import known
@@ -248,19 +249,53 @@ class Sources:
         return all(self._clause(clause) for clause in _CLAUSE_RE.split(text) if clause and clause.strip())
 
 
-def _named_days(text: str, made_on: date) -> list[date]:
-    """The days `text` names ("12 Dec", "Dec 12 2027", "2026-12-12"): in the year it gives, or else the next one on or
-    after `made_on`, the day the card was made."""
+# A card's day passes only when it names that day plainly: a day with its month named ("12 Dec", "Dec 12th"), with its
+# year or "this year" / "next year" after it, or else the next one on or after the card was made. A card that also
+# reads relative ("tomorrow", "next week", a weekday on its own), a range ("12-14 Dec", "12 Dec to 3 Jan"), a date in
+# numbers alone (12/11, 2026-12-12), or 29 Feb is never settled by its days: it waits for the week's expiry instead.
+_MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|(?-i:May)|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?"
+          r"|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_DAY_OF_MONTH = r"(?:[12]\d|3[01]|0?[1-9])(?:st|nd|rd|th)?"
+_WEEKDAY_NAME = r"(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?"
+_NAMED_DAY = re.compile(
+    rf"\b(?:{_WEEKDAY_NAME},?\s+)?(?:(?P<day>{_DAY_OF_MONTH})\s+(?:of\s+)?(?P<month>{_MONTH})\.?"
+    rf"|(?P<month2>{_MONTH})\.?\s+(?P<day2>{_DAY_OF_MONTH}))\b"
+    r"(?:,?\s+(?P<year>\d{4})\b|\s+(?P<which>this|next)\s+year\b)?",
+    re.IGNORECASE,
+)
+_SPAN = rf"(?:[-{DASHES}]|to|and|through|thru|till|until)"
+_UNSURE = re.compile(
+    rf"\d\s*{_SPAN}\s*§|§\s*{_SPAN}\s*(?:§|\d)|\bbetween\b[^.\n]*§"  # a range
+    r"|\b\d{1,4}[/.-]\d{1,2}(?:[/.-]\d{1,4})?\b"  # a date in numbers alone
+    rf"|\b{_WEEKDAY_NAME}\b|\b(?:today|tonight|tomorrow|tmrw?|yesterday|weekend|week|month|year|days|weeks|months|years"
+    r"|every|daily|weekly|monthly|ago|later|soon)\b|" + notes.RELATIVE_TIME_PATTERN,
+    re.IGNORECASE,
+)
+
+
+def _named_days(text: str, made_on: date) -> list[date] | None:
+    """The days `text` names plainly (see above), each resolved to one date; None when any of them can't be, or the
+    text reads relative or names a range, a date in numbers or 29 Feb."""
     found = []
-    for month, day, year in fact_match.named_dates(text):
-        for option in ((year,) if year else (made_on.year, made_on.year + 1)):
-            try:
-                named = date(option, month, day)
-            except ValueError:
-                continue
-            if year or named >= made_on:
-                found.append(named)
-                break
+    for match in _NAMED_DAY.finditer(text):
+        month = _MONTHS.index((match["month"] or match["month2"])[:3].lower()) + 1
+        day = int(re.match(r"\d+", match["day"] or match["day2"])[0])
+        if (month, day) == (2, 29):
+            return None
+        if match["year"]:
+            years = (int(match["year"]),)
+        elif match["which"]:
+            years = (made_on.year + (match["which"].lower() == "next"),)
+        else:
+            years = (made_on.year, made_on.year + 1)
+        try:
+            options = [date(year, month, day) for year in years]
+        except ValueError:
+            return None
+        found.append(options[0] if len(options) == 1 or options[0] >= made_on else options[1])
+    if _UNSURE.search(_NAMED_DAY.sub("§", text)):
+        return None
     return found
 
 

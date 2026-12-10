@@ -714,12 +714,19 @@ async def test_sticker_labels_never_reach_a_reply(env):
     assert "🐶1" not in shown and "🐶2" not in shown and "🐶" in shown
 
 
-@pytest.mark.parametrize("text", ["read 🐶 2 chapters of the dog book, 🐶1 more to go", "📚2 chapters left", "🎉 2 wins today"])
+@pytest.mark.parametrize("text", ["read 🐶 2 chapters of the dog book", "📚2 chapters left", "🎉 2 wins today"])
 def test_an_emoji_with_a_number_as_words_is_no_sticker_label(text):
     """Only a pick on offer, written as offered, is a label; an emoji the reply writes with a number as words keeps its
     numbers."""
     assert shown_labels(text, {**STICKERS, "📚": ["book"]}) == []
     assert without_labels(text, {**STICKERS, "📚": ["book"]}) == text
+
+
+def test_each_sticker_label_is_judged_on_its_own():
+    """A number as words beside one emoji doesn't shield a real label of the same emoji elsewhere in the reply."""
+    text = "read 🐶 2 chapters of the dog book, so here's 🐶1"
+    assert shown_labels(text, STICKERS) == ["🐶1"]
+    assert without_labels(text, STICKERS) == "read 🐶 2 chapters of the dog book, so here's 🐶"
 
 
 PROMISED = json.dumps({"bubbles": [{"text": "sending you a pic in a sec"}]})

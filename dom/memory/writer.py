@@ -212,7 +212,8 @@ class Window:
     # msg id -> plan words, for the owner's own requests in his DM to change or note something (`request_topics`)
     owner_requests: dict[int, frozenset[str]] = field(default_factory=dict)
     said: str | None = None  # what the people in the window wrote (never Dom): what a said fact may hold (`said_only`)
-    said_reasons: frozenset[str] = frozenset()  # reasons words can't back that Jev says were said (`confirmed_reasons`)
+    # (fact text, reason) for each reason words can't back that Jev says was said (`confirmed_reasons`)
+    said_reasons: frozenset[tuple[str, str]] = frozenset()
 
 
 def apply(
@@ -357,26 +358,26 @@ def unsaid_reasons(text: str, said: str) -> list[tuple[int, str]]:
             for start, piece in pieces[1:] if start in ends and not _backed(_telling(_PIECE.sub(" ", piece)), backing)]
 
 
-def said_only(text: str, said: str, confirmed: frozenset[str] = frozenset()) -> str:
-    """`text` up to its first reason nobody in `said` gave (see above), but for those Jev `confirmed`: the whole of it
-    when there is none."""
+def said_only(text: str, said: str, confirmed: frozenset[tuple[str, str]] = frozenset()) -> str:
+    """`text` up to its first reason nobody in `said` gave (see above), but for those Jev `confirmed` for this fact: the
+    whole of it when there is none."""
     for start, reason in unsaid_reasons(text, said):
-        if reason not in confirmed:
+        if (text, reason) not in confirmed:
             return text[:start].rstrip(f" ,;:([-{DASHES}")
     return text
 
 
 async def confirmed_reasons(app: Any, chat_id: int, ops: list[Any], window: Window, shown: list[dict],
-                            messages: list[StoredMessage]) -> frozenset[str]:
-    """The reasons in `ops`' said facts that words alone can't back, which Jev says a person in the window stated or
-    clearly implied (`said_only`). One call for the batch; with no answer, none."""
+                            messages: list[StoredMessage]) -> frozenset[tuple[str, str]]:
+    """(fact, reason) for each reason in `ops`' said facts that words alone can't back and Jev says a person in the
+    window stated or clearly implied for that fact (`said_only`). One call for the batch; with no answer, none."""
     from dom.jev import JevUnavailable
 
     jev = getattr(app.dispatch, "jev", None)
     if jev is None or window.said is None:
         return frozenset()
     texts = {fact["id"]: fact["text"] for fact in shown}
-    asked: dict[str, str] = {}
+    asked: dict[str, tuple[str, str]] = {}
     blocks = []
     for op in ops[:MAX_OPS]:
         if not isinstance(op, dict) or not isinstance(op.get("text"), str):
@@ -389,9 +390,9 @@ async def confirmed_reasons(app: Any, chat_id: int, ops: list[Any], window: Wind
         else:
             continue
         for _, reason in unsaid_reasons(text, said):
-            if reason not in asked.values():
+            if (text, reason) not in asked.values():
                 key = f"r{len(asked) + 1}"
-                asked[key] = reason
+                asked[key] = (text, reason)
                 blocks.append(f'<candidate id="{key}"><fact>{escape(text)}</fact><reason>{escape(reason)}</reason>'
                               "</candidate>")
     if not asked:
@@ -415,12 +416,12 @@ async def confirmed_reasons(app: Any, chat_id: int, ops: list[Any], window: Wind
         log.info("memory pass in chat %s: no answer on whether a reason was said; it is left out", chat_id)
         return frozenset()
     found = set()
-    for key, reason in asked.items():
+    for key, pair in asked.items():
         answer = answers.get(key) if isinstance(answers, dict) else None
         confidence = answer.get("confidence") if isinstance(answer, dict) else None
         if (isinstance(answer, dict) and answer.get("choice") == "yes" and type(confidence) in (int, float)
                 and confidence >= REASON_CONFIDENT):
-            found.add(reason)
+            found.add(pair)
     return frozenset(found)
 
 

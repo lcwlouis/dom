@@ -946,14 +946,10 @@ def resolve_sticker(stickers: Mapping[str, Sequence[str]] | None, raw: str | Non
     return None
 
 
-def _label_pattern(text: str, stickers: Mapping[str, Sequence[str]]) -> re.Pattern[str] | None:
-    """The numbered picks on offer (📚2) as `text` writes them, exactly, longest first so 📚12 is never read as 📚1. An
-    emoji `text` also writes with a number as words ("📚 2 chapters") is left alone: there its numbers are text."""
-    labels = sorted(
-        (key for key in stickers if (match := _NUMBERED.match(key)) and key == key.strip()
-         and not re.search(rf"{re.escape(match['emoji'].strip())}\s+\d", text)),
-        key=len, reverse=True,
-    )
+def _label_pattern(stickers: Mapping[str, Sequence[str]]) -> re.Pattern[str] | None:
+    """The numbered picks on offer (📚2), each written exactly as offered, longest first so 📚12 is never read as 📚1.
+    An emoji with a number as words ("📚 2 chapters") is no label: each one written is judged on its own."""
+    labels = sorted((key for key in stickers if _NUMBERED.match(key) and key == key.strip()), key=len, reverse=True)
     if not labels:
         return None
     return re.compile("|".join(rf"{re.escape(key)}(?!\d)" for key in labels))
@@ -962,13 +958,13 @@ def _label_pattern(text: str, stickers: Mapping[str, Sequence[str]]) -> re.Patte
 def shown_labels(text: str, stickers: Mapping[str, Sequence[str]] | None) -> list[str]:
     """The sticker labels (📚2) a bubble shows. They name a pick for the "sticker" field and mean nothing to the reader,
     so a reply never shows them (R3-3)."""
-    pattern = _label_pattern(text, stickers or {})
+    pattern = _label_pattern(stickers or {})
     return [match.group() for match in pattern.finditer(text)] if pattern else []
 
 
 def without_labels(text: str, stickers: Mapping[str, Sequence[str]] | None) -> str:
     """`text` with every sticker label written as its bare emoji (📚2 -> 📚)."""
-    pattern = _label_pattern(text, stickers or {})
+    pattern = _label_pattern(stickers or {})
     if pattern is None:
         return text
     return pattern.sub(lambda match: _NUMBERED.match(match.group())["emoji"].strip(), text)

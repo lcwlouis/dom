@@ -317,6 +317,38 @@ async def test_cards_whose_subject_passed_was_dropped_or_repeats_leave_for_you(m
     assert sorted(over.values()) == sorted([noticings.OVER_DAYS] * 2 + [noticings.OVER_GOAL] + [noticings.OVER_REPEAT] * 2)
 
 
+@pytest.mark.parametrize(("made", "today", "title", "over"), [
+    ("2026-12-09", "2027-01-05", "Show on 12 Dec", True),
+    ("2026-12-09", "2027-01-05", "Show on Sat 12 Dec", True),
+    ("2026-12-09", "2027-01-05", "Show on 12 Dec this year", True),
+    ("2026-12-09", "2027-01-05", "Show on 12 Dec next year", False),
+    ("2026-12-09", "2027-01-05", "Show on 12 Dec 2027", False),
+    ("2026-12-09", "2027-01-05", "Dentist 10 or 12 Dec?", True),
+    # numbers alone, a range, something relative: never settled by its days
+    ("2026-12-09", "2027-01-05", "Show on 12/12", False),
+    ("2026-12-09", "2027-01-05", "Show on 2026-12-12", False),
+    ("2026-12-09", "2027-01-05", "Show runs 12-14 Dec", False),
+    ("2026-12-09", "2027-01-05", "Show runs 12 Dec to 3 Jan", False),
+    ("2026-12-09", "2027-01-05", "Show between 12 and 14 Dec", False),
+    ("2026-12-09", "2027-01-05", "Show on 12 Dec, tickets go on sale tomorrow", False),
+    ("2026-12-09", "2027-01-05", "Show on 12 Dec, then dinner on Friday", False),
+    # a leap day is never resolved: 29 Feb on a card made in a year without one
+    ("2027-12-09", "2028-03-05", "Show on 28 Feb", True),
+    ("2027-12-09", "2028-03-05", "Show on 29 Feb", False),
+])
+def test_only_a_plainly_named_day_that_passed_settles_a_card(made, today, title, over):
+    """R3-4 review: a card's days settle it only when each resolves to one date; anything unsure keeps it for the
+    week's expiry."""
+    from datetime import date, datetime
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo("Asia/Singapore")
+    card = {"title": title, "body": "", "action_kind": "chat", "action_payload_json": "{}",
+            "created_at": datetime.fromisoformat(f"{made}T10:00:00+08:00").isoformat()}
+    now = datetime.fromisoformat(f"{today}T10:00:00+08:00")
+    assert (noticings._over(card, now, date.fromisoformat(today), tz, {}) == noticings.OVER_DAYS) is over
+
+
 async def test_a_card_keeps_the_year_it_names(make_app):
     """A card made on 9 Dec 2026 about "12 Dec 2027" looks a year ahead, not back to 12 Dec 2026. A day with no year is
     its next one on or after the day the card was made."""
