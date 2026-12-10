@@ -97,8 +97,12 @@ class Evidence:
 
 
 def enabled(app: App) -> bool:
-    """Pitches are on (`[plugins] pitches`) and could be acted on: builds are on and there is a desktop."""
-    return bool(app.config.plugins.pitches and app.config.desktop.builds.enabled and app.desktop_worker is not None)
+    """Pitches are on (`[plugins] pitches`) and could be acted on: builds are on and there is a local desktop host, the
+    only place a build runs (fleet.BUILDS_LOCAL)."""
+    return bool(
+        app.config.plugins.pitches and app.config.desktop.builds.enabled and app.desktop_worker is not None
+        and any(host.mode == "local" for host in app.config.desktop_hosts)
+    )
 
 
 def card_text(row: dict) -> str:

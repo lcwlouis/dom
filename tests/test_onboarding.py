@@ -1364,3 +1364,15 @@ def test_the_plugins_module_asks_the_chosen_plugin_runner(tmp_path, monkeypatch)
     assert plugins.configured(ctx) is True
     monkeypatch.setattr(doctor, "choose_runner", lambda *args: Runner("No Bubblewrap or Docker here."))
     assert plugins.configured(ctx) is False
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_plugins_are_listed_on_a_mac_too_where_they_run_in_docker(tmp_path, monkeypatch, platform):
+    from dataclasses import replace
+
+    from dom.onboarding.modules import module_status
+    init_home(tmp_path)
+    runner = type("Runner", (), {"unavailable": lambda self: None})()
+    monkeypatch.setattr(doctor, "choose_runner", lambda *args: runner)
+    ctx = replace(ctx_for(tmp_path), platform=platform)
+    assert module_status(REGISTRY["plugins"], ctx, []) == "done"

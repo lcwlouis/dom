@@ -85,7 +85,7 @@ def _plugin_runner(runner: PluginRunner) -> list[Check]:
     if reason:
         checks.append(Check("warn", "network plugins", "plugin.sandbox", "plugins", f"Off: {reason}. Offline plugins still work."))
     else:
-        checks.append(Check("ok", "network plugins", "plugin.sandbox", "plugins", "Last check from the plugin network: the public test address connects; the lan_probes services, "
+        checks.append(Check("ok", "network plugins", "plugin.sandbox", "plugins", "Last check from the plugin network: the public test address connects and a public name resolves; the lan_probes services, "
                             "this host, the bridge's gateway, sampled private addresses and the cloud metadata address do not "
                             "answer."))
     return checks

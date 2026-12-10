@@ -19,6 +19,8 @@ generic_cidrs = [
     "172.30.1.0/24", # The default plugin bridge (container runner).
     "100.64.0.0", # Tailscale's CGNAT range (100.64.0.0/10), as written in docs
     "100.64.0.10", # a generic Tailscale address in tests
+    "100.100.100.100", # Tailscale's fixed MagicDNS resolver, the same on every tailnet
+    "192.168.1.1", # a typical home router's default address, as a LAN resolver in docs and tests
 ]
 
 # Tailscale's published IPv6 ULA prefix (fd7a:115c:a1e0::/48), not anyone's network.

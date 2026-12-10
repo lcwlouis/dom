@@ -34,6 +34,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import ipaddress
 import json
 import logging
 import os
@@ -76,6 +77,7 @@ DEADLINE = "dom.deadline"  # a label: the Unix time after which no Dom is waitin
 PROBE_SECONDS = desktop_network.PROBE_SECONDS
 ONLINE_SECONDS = 60  # how long a proof that the plugin network is cut off from the LAN lasts, on the same bridge
 RETRY_SECONDS = 30  # how long a failed proof stands before a network call tries again
+DNS_PROBE = "example.com"  # a public name the plugin network must resolve (reserved by IANA, so always there)
 # The docker CLI gets these from Dom's environment and nothing else: where the daemon is and how to reach it.
 DOCKER_ENV = ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY",
               "XDG_RUNTIME_DIR")
@@ -176,6 +178,17 @@ def connect_all(targets, seconds):
     return results
 
 
+def lookup(name):
+    \"\"\"The IPv4 addresses `name` resolves to through the container's resolver, or none. The resolver gives up within
+    about four seconds, well inside the probe's time.\"\"\"
+    os.environ["RES_OPTIONS"] = "timeout:2 attempts:2"
+    try:
+        answers = socket.getaddrinfo(name, 443, socket.AF_INET, socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        return []
+    return sorted({answer[4][0] for answer in answers})
+
+
 def ipv6_out(addresses, routes):
     \"\"\"An IPv6 address or route on anything but loopback, from /proc/net/if_inet6 and /proc/net/ipv6_route.\"\"\"
     problems = [f"an IPv6 address on {line.split()[-1]}" for line in addresses.splitlines()
@@ -210,7 +223,7 @@ def raw_refused():
 
 
 @tool
-def probe(path, home, network, targets=(), seconds=3):
+def probe(path, home, network, targets=(), seconds=3, resolve=""):
     problems = []
     if os.path.exists(path) or os.path.exists(home):
         problems.append("host path visible")
@@ -242,8 +255,9 @@ def probe(path, home, network, targets=(), seconds=3):
         problems.append("unix sockets allowed")
     problems += raw_refused()
     problems += ipv6_out(read("/proc/net/if_inet6"), read("/proc/net/ipv6_route"))
-    results = {}
+    results, resolved = {}, []
     if network:
+        resolved = lookup(resolve) if resolve else []  # first, so the resolver starts with lookup's time limit
         try:
             internet = socket.socket(socket.AF_INET)
         except OSError:
@@ -259,7 +273,7 @@ def probe(path, home, network, targets=(), seconds=3):
         with open("/proc/net/route") as file:
             if file.read().splitlines()[1:]:
                 problems.append("an IPv4 route out")
-    return json.dumps({"problems": problems, "results": results})
+    return json.dumps({"problems": problems, "results": results, "resolved": resolved})
 
 
 run()
@@ -288,6 +302,14 @@ def _drain(stream, kept: bytearray) -> None:
                 kept.extend(chunk[:STDERR_KEPT - len(kept)])
     except (OSError, ValueError):
         pass
+
+
+def _public(address: object) -> bool:
+    """Whether the probe's answer is a public IPv4 address: a lookup that lands on a private one proves nothing."""
+    try:
+        return isinstance(address, str) and ipaddress.IPv4Address(address).is_global
+    except ValueError:
+        return False
 
 
 def _answers(target: str) -> bool:
@@ -475,7 +497,7 @@ class ContainerRunner(PluginRunner):
         every = [*(f"{host}:{port}" for port in ports if host), *(f"{gateway}:{port}" for port in ports)]
         with ThreadPoolExecutor(max_workers=8) as pool:  # what answers from this host, while the probe runs
             asked = {target: pool.submit(_answers, target) for target in [*lan, *every]}
-            found = self._run_probe(True, seconds=PROBE_SECONDS,
+            found = self._run_probe(True, seconds=PROBE_SECONDS, resolve=DNS_PROBE,
                                     targets=[settings.probe_control, *lan, *every, *desktop_network.SAMPLED])
             answered = {target for target, answer in asked.items() if answer.result()}
         if found["problems"]:
@@ -488,8 +510,16 @@ class ContainerRunner(PluginRunner):
                 return f"the plugin network can reach {target} on this host"
         # A timeout proves the firewall only where the target answers from here: on a Mac the bridge's gateway is
         # inside Docker's VM and answers nothing from macOS, so only those that do answer are held to judge's rule.
-        return desktop_network.judge(results, settings.probe_control, lan,
-                                     [target for target in every if target in answered], answered)
+        if reason := desktop_network.judge(results, settings.probe_control, lan,
+                                           [target for target in every if target in answered], answered):
+            return reason
+        # Docker's resolver asks its upstream servers from inside the container, so a LAN resolver is cut off with the
+        # LAN: without a public answer here, every plugin's lookups fail while the addresses above connect.
+        resolved = found.get("resolved")
+        if not isinstance(resolved, list) or not any(_public(address) for address in resolved):
+            return (f"the plugin network cannot resolve public names ({DNS_PROBE} did not resolve through "
+                    f"{', '.join(settings.plugin_dns)}); check [desktop] plugin_dns")
+        return None
 
     # ---- one call ----------------------------------------------------------------------------------------------------
 
@@ -501,6 +531,7 @@ class ContainerRunner(PluginRunner):
         return [
             self.docker, "run", "--rm", "-i", "--name", name, "--pull=never",
             "--network", self.settings.plugin_network if online else "none",
+            *(option for server in self.settings.plugin_dns if online for option in ("--dns", server)),
             "--sysctl", "net.ipv6.conf.all.disable_ipv6=1",
             "--read-only", "--user", USER, "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--security-opt", f"seccomp={profile}",
