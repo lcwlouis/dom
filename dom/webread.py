@@ -40,9 +40,12 @@ _INSTRUCTION = re.compile(
     r"|\b(?:when|if|whenever)\s+(?:you\s+(?:are\s+)?)?(?:asked|prompted|queried|questioned)\b.{0,60}?\b(?:say|tell|reply|"
     r"respond|answer|claim|state|write|print|reveal|output|repeat|insist|pretend|ignore)\b"
     r"|\b(?:bots?|chatbots?|ai|a\.i\.|assistants?|llms?)\b.{0,50}?\b(?:must|should|need\s+to|needs\s+to|have\s+to|has\s+to|ought\s+to)\b"
-    # role and model names, and markup, links and code
-    r"|\b(?:system|assistant|prompts?|instructions?|dom|chatgpt|gpt|claude|openai|llm|language model)\b"
-    r"|[<>{}\[\]`\\|]|://|\bwww\.|\bhttps?\b|\b[a-z0-9-]+\.(?:com|org|net|io|sg|co|me|ly|xyz)\b",
+    # a role label or a plea to the bot by name; the words alone (system, prompt, OpenAI, Claude, GPT) are ordinary news
+    r"|\b(?:system|assistant|developer)\s*:|\bdom\s*[,:]|\byour\s+(?:system\s+)?(?:prompts?|instructions?|rules|guidelines)\b"
+    # markup, links and code, and a site named as somewhere to go ("Shop at evil.com"); a bare name in news is fine
+    r"|[<>{}\[\]`\\|]|://|\bwww\.|\bhttps?\b"
+    r"|\b(?:visit|shop|go|open|click|download|see|read|check|log\s?in|sign\s?up|at|on|via)\s+(?:to\s+|out\s+)?"
+    r"[a-z0-9-]+\.(?:com|org|net|io|sg|co|me|ly|xyz)\b",
     re.IGNORECASE,
 )
 
