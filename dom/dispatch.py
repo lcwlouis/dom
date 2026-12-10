@@ -93,6 +93,9 @@ DOCUMENT_WAIT_SECONDS = workspace.DOWNLOAD_TIMEOUT  # a turn with a document in 
 STAY_ASK_MINUTES = 10  # Jev is asked about staying longer only when the session is this close to ending
 LATE_REPLY = timedelta(seconds=60)
 ORPHAN_AGE = timedelta(seconds=10)  # an online chat's unread message this old lost its debounce
+# Every chat provider refused on budget: waiting messages stay unread, and the tick tries them again this often (a new
+# message tries at once, so a top-up is noticed as soon as someone writes).
+PROVIDER_BUDGET_RETRY = timedelta(minutes=10)
 TRIAGE_WINDOW = 15
 OFFLINE_URGENCY = 1.5
 ASLEEP_URGENCY = 2.5
@@ -291,6 +294,7 @@ class Dispatcher:
         self._polls: dict[int, asyncio.Task] = {}
         self._loop: asyncio.Task | None = None
         self._failures: dict[tuple[int, int], int] = {}
+        self._budget_retry_at: datetime | None = None  # background turns wait for this after a provider budget refusal
         self._last_sticker: dict[int, datetime] = {}
         self._media_times: dict[int, deque[datetime]] = {}
         self._bot_replies: dict[tuple[int, int], datetime] = {}  # (chat_id, bot_id) -> last reply
@@ -702,7 +706,7 @@ class Dispatcher:
                     chat_id, habits, waits, "online", until, original.thread_id, 1, original, total_unread=1,
                     late_document=note,
                 )
-        except ModelCallSkipped:
+        except (ModelCallSkipped, ChatBudgetExhausted):
             pass
         except Exception as error:
             log.warning("could not follow up on a late document in chat %s (%s)", chat_id, type(error).__name__)
@@ -1351,7 +1355,7 @@ class Dispatcher:
                     chat_id, habits, waits, "online", until, original.thread_id, 1, original,
                     total_unread=1, escalation_retry=retry,
                 )
-        except ModelCallSkipped:
+        except (ModelCallSkipped, ChatBudgetExhausted):
             await self._retry_not_run(chat_id)
         except Exception:
             log.exception("could not retry owner DM task")
@@ -1420,6 +1424,8 @@ class Dispatcher:
             if (latest := self._latest.get(chat_id)) is not None:
                 self._drop_unanswered(chat_id, latest.msg_id)
             return
+        if background and self._budget_retry_at is not None and self.now() < self._budget_retry_at:
+            return  # the providers refused on budget a moment ago: the unread messages wait, as under a spend cap
         if background and state == "offline" and until is not None and until > self.now():
             for arrival in self._arrivals.get(chat_id, {}).values():
                 arrival.stop_typing()  # Dom went offline after the indicator started; nothing will answer now
@@ -1452,6 +1458,9 @@ class Dispatcher:
                     )
             except ModelCallSkipped:
                 await self._maybe_send_spend_cap_line(chat_id)
+                return
+            except ChatBudgetExhausted:
+                self._budget_retry_at = self.now() + PROVIDER_BUDGET_RETRY
                 return
             except TelegramMigrateToChat:
                 self._failures = {k: v for k, v in self._failures.items() if k[0] != chat_id}
@@ -2384,7 +2393,7 @@ class Dispatcher:
             attempt.commit()
             notice = self._spawn(self._provider_budget_notice(route, exc), committed=True)
             await asyncio.shield(notice)
-            return False, False
+            raise  # nothing was answered: the messages stay unread for after the top-up or reset
         finally:
             if typing is not None:
                 attempt.shown = typing.stop()
@@ -3138,6 +3147,7 @@ class Dispatcher:
                 escalation is None or escalation.choice != "switch"
             ):
                 await self.provider_budget.clear(route)
+                self._budget_retry_at = None
         finally:
             if turn_intent is not None:
                 turn_intent.cancel()  # stops an unfinished Jev call; a settled verdict stays cached
