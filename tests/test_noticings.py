@@ -69,7 +69,7 @@ async def test_reflection_caps_noticings_at_three_updates_goals_and_tracks_spend
                 "action_kind": "chat", "action_payload": {},
                 "source_kind": "owner_dm", "source_chat_id": str(OWNER), "source_msg_id": 101,
             }
-            for i in range(1, 6)
+            for i in "ABCDE"  # letters: a number the sources don't hold drops the card (R2-11)
         ],
     }
 
@@ -90,7 +90,7 @@ async def test_reflection_caps_noticings_at_three_updates_goals_and_tracks_spend
     assert calls == 1
     assert len(created) == MAX_PER_NIGHT == 3
     assert second == []
-    assert [n["title"] for n in created] == ["Item 1", "Item 2", "Item 3"]
+    assert [n["title"] for n in created] == ["Item A", "Item B", "Item C"]
     assert all(n["source_chat_id"] == str(OWNER) and n["source_msg_id"] == 101 for n in created)
 
     # Goal progress updated from reflection
@@ -114,6 +114,44 @@ async def test_reflection_caps_noticings_at_three_updates_goals_and_tracks_spend
         daily_cap=3,
     )
     assert extra == []
+
+
+async def test_a_card_or_progress_note_stating_what_no_source_holds_is_dropped(make_app):
+    """R2-11: an Idea card said "only 4 of your first 7 came out usable", which no message or fact held. A card or goal
+    note whose numbers, dates, times or quotes aren't in what the night read is dropped; one that keeps to them stays."""
+    app = make_app()
+    goal = await app.goals.create("Finish the soap batch", category="interests", target_date="2026-12-29")
+    await add_msg(app, OWNER, "the flea market stall is B-28 on 3 Jan, see you at 9am", msg_id=101)
+
+    def card(title, body):
+        return {"kind": "idea", "title": title, "body": body, "action_kind": "chat", "action_payload": {},
+                "source_kind": "goal", "source_chat_id": None, "source_msg_id": None}
+
+    reply = {
+        "goal_updates": [{"goal_id": goal["public_id"], "note": "12 bars cut"}],
+        "noticings": [
+            card("batch due 29 dec, stall 3 jan, thin margin", "only 4 of your first 7 came out usable, want a buffer plan?"),
+            card("stall B-28 is close", 'you said "see you at 9am" for the stall on 3 Jan, want a reminder the night before?'),
+            card("a quote nobody said", 'you said "the soap is cursed", want me to look into it?'),
+            card("five day gap", "the batch is due five days before the stall, want a plan?"),
+        ],
+    }
+
+    async def respond(request):
+        return completion(json.dumps(reply), {"cost": 0.001})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        app.client = chat(http, app)
+        created = await app.noticings.reflect()
+
+    assert [n["title"] for n in created] == ["stall B-28 is close"]
+    assert (await app.goals.get(goal["id"]))["progress_note"] in (None, "")
+
+
+def test_sources_back_dates_times_and_their_parts():
+    sources = noticings.Sources(["Batch due Tue 29 Dec 2026", "meet at 09:30"])
+    assert sources.back("due on the 29th") and sources.back("29 Dec") and sources.back("half past 9")
+    assert sources.back("in 2026") and not sources.back("30 Dec") and not sources.back("only 4 of 7")
 
 
 async def test_reflection_respects_spend_cap(make_app):

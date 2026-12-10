@@ -32,7 +32,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from dom import goals as goals_mod
 from dom import public_id
-from dom import interests, notes, plugin_pitches, projects, reflection, selfwork
+from dom import fact_match, interests, notes, plugin_pitches, projects, reflection, selfwork
 from dom.agent import unfence
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
 from dom.desktop.receipts import shown_status
@@ -136,6 +136,46 @@ def contains_group_verbatim(candidate: str, group_texts: Iterable[str]) -> bool:
     return False
 
 
+_NUMBER_WORDS = {
+    word: number for number, word in enumerate(
+        "three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen "
+        "nineteen twenty".split(), start=3,
+    )
+}  # "one" and "two" are left out: "one more thing", "a thing or two"
+_WORD_RE = re.compile(r"[^\W\d_]+")
+
+
+def _specifics(text: str) -> set[str]:
+    """The numbers, dates and times `text` states (`fact_match` tokens: "#4", "@d12-29", "@t09:00"), counting a number
+    word from three to twenty as its number."""
+    found = {token for token, _ in fact_match.tokens(text).fixed}
+    found.update(f"#{_NUMBER_WORDS[word]}" for word in _WORD_RE.findall(text.casefold()) if word in _NUMBER_WORDS)
+    return found
+
+
+class Sources:
+    """What one night's reflection read, for checking that a card states nothing specific it didn't (R2-11: an Idea
+    card said "only 4 of your first 7 came out usable", found in no message or fact)."""
+
+    def __init__(self, texts: Iterable[str]):
+        text = "\n".join(texts)
+        self.normalized = _normalize(text)
+        self.specifics = _specifics(text)
+        for token in list(self.specifics):  # "29 Dec" also backs "the 29th", "09:00" backs "9"
+            if token.startswith("@d"):
+                self.specifics.add(f"#{int(token[-2:])}")
+            elif token.startswith("@t"):
+                hour = int(token[2:4])
+                self.specifics.update({f"#{hour}", f"#{hour % 12 or 12}"})
+            elif token.startswith("@y"):
+                self.specifics.add(f"#{token[2:]}")
+
+    def back(self, text: str) -> bool:
+        """Whether every number, date, time and quote in `text` is in the sources."""
+        quoted = (_normalize(match.group(1)) for match in _QUOTED_RE.finditer(text))
+        return _specifics(text) <= self.specifics and all(span in self.normalized for span in quoted)
+
+
 def _group_handles(group_texts: Iterable[str], owner_texts: Iterable[str]) -> set[str]:
     owner_handles = {m.group(0).casefold() for text in owner_texts for m in _HANDLE_RE.finditer(text)}
     return {
@@ -194,8 +234,10 @@ def validate_noticing_item(
     max_minutes: int,
     max_steps: int,
     search: bool = False,
+    sources: Sources | None = None,
 ) -> dict | None:
-    """Validate and sanitize one model-proposed noticing. Enforces source & R13 group rules in code."""
+    """Validate and sanitize one model-proposed noticing. Enforces source & R13 group rules in code, and with `sources`,
+    that it states no number, date, time or quote they don't hold."""
     if not isinstance(raw, dict):
         return None
     kind = str(raw.get("kind") or "").strip().lower()
@@ -251,6 +293,9 @@ def validate_noticing_item(
     title = clean_noticing_text(raw.get("title"), MAX_TITLE)
     body = clean_noticing_text(raw.get("body"), limit)
     if not title or not body:
+        return None
+    if sources is not None and not (sources.back(title) and sources.back(body)):
+        log.info("dropped a noticing that states a detail its sources don't hold: %s", title[:80])
         return None
 
     # No group content may leak verbatim in ANY noticing (even one claiming another source).
@@ -598,11 +643,17 @@ class Noticings:
             })
             return []
 
+        _, soul = app.home.scoped(allow_private=False).soul()
+        sources = Sources([
+            soul, notes_text, *(str(m.get("text") or "") for m in (*owner_msgs, *group_msgs)), *group_note_lines,
+            *(f"{g['text']} {g.get('progress_note') or ''} {day_label(g['target_date']) if g.get('target_date') else ''}"
+              for g in active_goals),
+            *(f"{t['goal']} {shown_status(t)}" for t in recent_self),
+        ])
         owner_msg_ids = {int(m["msg_id"]) for m in owner_msgs if m.get("msg_id") is not None}
         owner_texts = [str(m.get("text") or "") for m in owner_msgs]
         leaked_handles = _group_handles(group_texts, owner_texts)
 
-        _, soul = app.home.scoped(allow_private=False).soul()
         context = self._build_context(
             soul, notes_text, owner_msgs, group_msgs, group_note_lines, active_goals, recent_self, dismissed,
         )
@@ -653,7 +704,7 @@ class Noticings:
                 if gid is None or gid in seen_goals:
                     continue
                 note = goals_mod.clean_text(item.get("note"), goals_mod.MAX_NOTE)
-                if not note or contains_group_verbatim(note, group_texts):
+                if not note or contains_group_verbatim(note, group_texts) or not sources.back(note):
                     continue
                 seen_goals.add(gid)
                 try:
@@ -678,6 +729,7 @@ class Noticings:
                     max_minutes=app.config.self_work.max_minutes,
                     max_steps=app.config.self_work.max_steps,
                     search=app.self_work.searchable(),
+                    sources=sources,
                 )
                 if validated is not None:
                     valid_items.append(validated)
