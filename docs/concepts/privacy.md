@@ -264,6 +264,8 @@ holds private notes: keep it as safe as the instance home.
 The backup command makes an archive of the instance home and a consistent
 SQLite snapshot. Archives include credentials and private data. Keep the
 instance home and its backups outside the checkout and restrict access to them.
+`state.db`, its WAL files and the copy Dom takes before each database migration
+(`state.db.vNN.bak`, the newest three kept) are readable by Dom's own user only.
 Local desktop browser state lives outside the instance home in a persistent
 profile directory. It can contain signed-in sessions and needs its own file
 permissions and backup policy.
