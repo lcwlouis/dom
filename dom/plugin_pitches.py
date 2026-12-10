@@ -12,7 +12,9 @@ A pitch is a noticing of kind `plugin`, made in the nightly noticings pass:
 - Pace: one pitch a week and one open at a time, none while the owner is away (no message from him for three days)
   and none while builds are off.
 
-The pitch goes out as the day's noticing card, with Build it, Not now and Not that. Build it is the owner's start
+The pitch goes out as the day's noticing card, with Build it, Not now and Not that, even with openers off
+(dom.openers: then it is the only card that does). A pitch never sent and left a week is settled as never sent, which
+is no refusal. Build it is the owner's start
 approval: Dom's code starts the plugin build (spec §3), and the plugin card afterwards is the second gate. Not now puts
 it off for 30 days; Not that declines it for 180 days and Jev is told so. The `[plugins] pitches` switch (Settings, or
 "stop pitching plugins" in words) is read here, so no pitch is made or sent while it is off.

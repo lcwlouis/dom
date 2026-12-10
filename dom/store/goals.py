@@ -394,12 +394,16 @@ class GoalsMixin:
             )
         ])
 
-    async def next_unsent_noticing(self, since_day: str, *, plugin: bool = True) -> dict[str, Any] | None:
-        """The newest pending noticing not yet sent, from `since_day` on; a plugin pitch only when `plugin`."""
+    async def next_unsent_noticing(
+        self, since_day: str, *, plugin: bool = True, only_plugin: bool = False,
+    ) -> dict[str, Any] | None:
+        """The newest pending noticing not yet sent, from `since_day` on; a plugin pitch only when `plugin`, and
+        nothing else when `only_plugin`."""
         def select() -> dict[str, Any] | None:
             row = self._conn.execute(
                 "SELECT * FROM noticings WHERE status = 'pending' AND sent_as_opener_at IS NULL "
-                "AND day >= ? AND (? OR kind != 'plugin') ORDER BY id DESC LIMIT 1", (since_day, int(plugin)),
+                "AND day >= ? AND (? OR kind != 'plugin') AND (? = 0 OR kind = 'plugin') ORDER BY id DESC LIMIT 1",
+                (since_day, int(plugin), int(only_plugin)),
             ).fetchone()
             return dict(row) if row is not None else None
 
@@ -498,10 +502,12 @@ class GoalsMixin:
         )])
 
     async def expire_noticings(self, before: str, at: str) -> int:
-        """Noticings still waiting that were made before `before` (a plugin pitch or any other) are put off, as a "Not
-        now" would."""
+        """Noticings still waiting that were made before `before` are over: put off, as a "Not now" would. A plugin
+        pitch that never reached the owner is settled as never sent instead, which stops no like pitch."""
+        unsent = "kind = 'plugin' AND sent_as_opener_at IS NULL"
         return await self._run(lambda: self._conn.execute(
-            "UPDATE noticings SET status = 'dismissed', outcome = 'Expired', decided_at = ? "
+            f"UPDATE noticings SET status = CASE WHEN {unsent} THEN 'shadow' ELSE 'dismissed' END, "
+            f"outcome = CASE WHEN {unsent} THEN 'Never sent' ELSE 'Expired' END, decided_at = ? "
             "WHERE status = 'pending' AND julianday(created_at) < julianday(?)",
             (at, before),
         ).rowcount)

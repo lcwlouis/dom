@@ -454,8 +454,9 @@ class Noticings:
             return None
         return await self.app.store.get_noticing(noticing_id)
 
-    async def opener_due(self, now: datetime) -> dict | None:
-        """Return at most one pending unsent noticing if no noticing opener has gone out today."""
+    async def opener_due(self, now: datetime, *, pitch_only: bool = False) -> dict | None:
+        """Return at most one pending unsent noticing if no noticing opener has gone out today; only a plugin pitch
+        when `pitch_only` (openers are off, and a pitch still goes to the owner's DM: dom.openers)."""
         if self.app.owner_id is None:
             return None
         day_start, day_end = self._day_bounds_utc(now)
@@ -463,9 +464,12 @@ class Noticings:
             return None
         # Only the last two nights' noticings: an old "deadline" one is stale news.
         since = (now.astimezone(self._tz).date() - timedelta(days=CARD_WAITS)).isoformat()
+        pitches = plugin_pitches.enabled(self.app)
+        if pitch_only:
+            return await self.app.store.next_unsent_noticing(since, plugin=pitches, only_plugin=True)
         if card := await self._due_card(since, now):  # a waiting interest card goes first: one comes a week at most
             return card
-        return await self.app.store.next_unsent_noticing(since, plugin=plugin_pitches.enabled(self.app))
+        return await self.app.store.next_unsent_noticing(since, plugin=pitches)
 
     async def _due_card(self, since: str, now: datetime) -> dict | None:
         """The newest interest card still waiting to be sent, checked again now: one past its CARD_WAITS days, one

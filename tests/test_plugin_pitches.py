@@ -497,6 +497,7 @@ async def test_private_notes_in_the_why_stop_the_build(make_app):
 async def test_a_pitch_left_a_week_expires_and_frees_the_next(make_app):
     app = make_app()
     row = await pitched(app)
+    await app.noticings.mark_opener_sent(row["id"], app.dispatch.now() - timedelta(days=8), 900)  # sent, then left
     await app.store._run(app.store._conn.execute, "UPDATE noticings SET created_at = ? WHERE id = ?",
                          ((app.dispatch.now() - timedelta(days=8)).isoformat(), row["id"]))
     await app.store.kv_set_many({"job:reflection:noticings:last": "", "noticings:last_end": ""})
@@ -523,3 +524,40 @@ def test_the_fallback_only_hears_the_pitches_themselves(text):
     from dom.actions import requested_actions
 
     assert "plugin_pitches" not in [action.kind for action in requested_actions(text)]
+
+
+async def test_a_pitch_reaches_the_owner_dm_with_openers_off(make_app):
+    """`[plugins] pitches` is the pitch's own switch: with the default `[openers] enabled = false` its card still goes
+    to the owner's DM, and nothing else does (no ordinary noticing, no composed opener)."""
+    from dom.config import OpenersConfig
+    from test_openers import Draw
+
+    app = make_app()
+    row = await pitched(app)
+    await app.store.create_noticings(row["day"], [{
+        "kind": "idea", "title": "Other", "body": "Something else", "action_kind": "chat", "action_payload_json": "{}",
+        "source_kind": "memory", "source_chat_id": None, "source_msg_id": None, "source_label": "Memory",
+    }], app.dispatch.now().isoformat())  # newer than the pitch: an opener would send it first
+    app.config = app.config.model_copy(update={"openers": OpenersConfig(enabled=False)})
+    app.dispatch.openers.rng = Draw(0)
+    await app.store.mark_chat_read(OWNER, 301)  # Dom has read the owner's last message, two hours ago
+    await app.dispatch.openers.maybe(app.dispatch.now())
+    [send] = app.bot.of("send", OWNER)
+    assert send[2] == plugin_pitches.card_text(row)
+    assert [button.text for button in send[3]["reply_markup"].inline_keyboard[0]] == ["Build it", "Not now", "Not that"]
+    assert (await app.store.get_noticing(row["id"]))["sent_as_opener_at"] is not None
+    app.dispatch.now.advance(days=1, hours=4)  # the next day: no pitch is due, so nothing at all goes out
+    await app.dispatch.openers.maybe(app.dispatch.now())
+    assert len(app.bot.of("send", OWNER)) == 1
+
+
+async def test_an_unsent_pitch_expires_as_never_sent_not_as_not_now(make_app):
+    app = make_app()
+    row = await pitched(app)
+    await app.store._run(app.store._conn.execute, "UPDATE noticings SET created_at = ? WHERE id = ?",
+                         ((app.dispatch.now() - timedelta(days=8)).isoformat(), row["id"]))
+    await plugin_pitches.ready(app, app.dispatch.now(), app.dispatch.now())
+    after = await app.store.get_noticing(row["id"])
+    assert (after["status"], after["outcome"]) == ("shadow", "Never sent")
+    gap_ = plugin_pitches.Gap("g", "bus_times", "b", "p", True, (), ())
+    assert await plugin_pitches._refusal(app, gap_, app.dispatch.now()) is None  # a like pitch may come again
