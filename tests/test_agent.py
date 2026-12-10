@@ -10,6 +10,7 @@ from dom.config import ModelEndpoint
 from dom.home import Home
 from dom.llm import ChatClient, FallbackClient
 from dom.models import StoredMessage
+from dom.stickers import shown_labels, without_labels
 from dom.store import Store
 from dom.style import REPEAT_REQUEST, RoomStyle, TurnStyle
 from dom.tools import Tool, TurnCtx, core_tools
@@ -701,7 +702,7 @@ async def test_an_unknown_sticker_that_stands_after_the_put_back_is_never_handed
 async def test_sticker_labels_never_reach_a_reply(env):
     """Live R3-3: "dog stickers i got: 🐶9 or 🐶20, both happy dogs. pick one". The numbered labels are for the sticker
     field only: the reply is put back once, and a label still standing is sent as its bare emoji."""
-    listed = json.dumps({"bubbles": [{"text": "dog stickers i got: 🐶1 or 🐶 2, both happy dogs. pick one"}]})
+    listed = json.dumps({"bubbles": [{"text": "dog stickers i got: 🐶1 or 🐶2, both happy dogs. pick one"}]})
     script = Script(reply(listed), reply(listed))
     actions = await run_turn(
         make_client(script), [{"role": "user", "content": "another one, a dog sticker this time"}], [], ctx_for(env),
@@ -710,7 +711,15 @@ async def test_sticker_labels_never_reach_a_reply(env):
     asked = script.requests[1]["messages"][-1]["content"]
     assert "labels" in asked and "🐶1" in asked
     shown = " ".join(bubble.text for bubble in actions.bubbles)
-    assert "🐶1" not in shown and "🐶 2" not in shown and "🐶" in shown
+    assert "🐶1" not in shown and "🐶2" not in shown and "🐶" in shown
+
+
+@pytest.mark.parametrize("text", ["read 🐶 2 chapters of the dog book, 🐶1 more to go", "📚2 chapters left", "🎉 2 wins today"])
+def test_an_emoji_with_a_number_as_words_is_no_sticker_label(text):
+    """Only a pick on offer, written as offered, is a label; an emoji the reply writes with a number as words keeps its
+    numbers."""
+    assert shown_labels(text, {**STICKERS, "📚": ["book"]}) == []
+    assert without_labels(text, {**STICKERS, "📚": ["book"]}) == text
 
 
 PROMISED = json.dumps({"bubbles": [{"text": "sending you a pic in a sec"}]})

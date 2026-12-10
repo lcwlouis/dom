@@ -556,6 +556,54 @@ async def test_a_reason_nobody_gave_is_not_filed_as_said(make_app):
     assert not any("kiln" in text or "unwind" in text for text in current)
 
 
+class ReasonJev:
+    """Says whether each candidate's reason was said, as Jev would: yes for a reason holding one of `said`, else no (or
+    `error`, for that question alone). Each owner's correction is his own."""
+
+    def __init__(self, said=(), error=None):
+        self.said, self.error, self.asked = said, error, []
+
+    async def decide(self, state, questions):
+        if all(key.startswith("m") for key in questions):
+            return {key: {"type": "choice", "choice": "own", "confidence": 0.95} for key in questions}
+        if self.error is not None:
+            raise self.error
+        reasons = dict(re.findall(r'<candidate id="(r\d+)">.*?<reason>(.*?)</reason>', state, re.DOTALL))
+        self.asked.extend(reasons.values())
+        return {key: {"type": "choice", "confidence": 0.9,
+                      "choice": "yes" if any(word in reasons.get(key, "") for word in self.said) else "no"}
+                for key in questions}
+
+
+@pytest.mark.parametrize("jev", [ReasonJev(said=("hostile",)), ReasonJev(error=JevUnavailable("down"))])
+async def test_a_reason_put_in_other_words_stays_when_jev_says_it_was_said(make_app, jev):
+    """Words alone read "because the manager was hostile" as nobody's reason: the owner said "my boss was abusive".
+    Jev reads the window: a reason a person stated or clearly implied stays, one only Dom gave goes, and with no answer
+    from Jev both go."""
+    app = await layered(make_app)
+    app.dispatch.jev = jev
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "owner", "seed")
+        plan = unit.add(db.owner_entity(conn, OWNER), "Glaze 20 clay test mugs by Sat 9 Jan 2027", voice="said",
+                        source_kind="owner", kind="plan", valid_until="2027-01-09")
+    app.script.contents.append(ops({
+        "op": "update", "fact": plan, "msg": 1,
+        "text": "Glaze 20 clay test mugs by Mon 11 Jan 2027, pushed back from Sat 9 Jan to leave room for kiln firing",
+    }, {"op": "add", "about": "owner", "voice": "said", "msg": 3,
+        "text": "Quit the studio job last month because the manager was hostile"}))
+    await put(app, OWNER, 1, "change of plan, the 20 mugs are due Mon 11 Jan now, not the 9th", sender=OWNER, name="Lou")
+    await put(app, OWNER, 2, "nice, that extra day should help with the firing slot", role="assistant")
+    await put(app, OWNER, 3, "quit the studio job last month, my boss was abusive", sender=OWNER, name="Lou")
+    assert await MemoryPass(app).run(OWNER)
+    current = {text for text, fact in facts(app).items() if fact["status"] == "current"}
+    assert "Glaze 20 clay test mugs by Mon 11 Jan 2027, pushed back from Sat 9 Jan" in current
+    kept = jev.error is None
+    assert ("Quit the studio job last month because the manager was hostile" if kept
+            else "Quit the studio job last month") in current
+    if kept:
+        assert sorted(jev.asked) == ["because the manager was hostile", "to leave room for kiln firing"]
+
+
 @pytest.mark.parametrize(("said", "filed"), [
     # a reason the owner gave stays
     ("glazing the mugs by 11 Jan because the kiln is booked on the 9th",

@@ -65,9 +65,6 @@ CARD_WAITS = 2  # days a noticing may still go out as an opener after the night 
 OVER_DAYS = "Expired: its day has passed"
 OVER_GOAL = "Expired: its goal was closed"
 OVER_REPEAT = "Expired: a newer card says the same"
-_CALENDAR_DATE = re.compile(notes.CALENDAR_DATE_PATTERN, re.IGNORECASE)
-_DAY_TOKEN = re.compile(r"@d(\d\d)-(\d\d)")
-SAME_SUBJECT = 2  # telling words two cards (or a card and a goal) share to be about one thing
 MAX_OPENERS_PER_DAY = 1
 MAX_TITLE = 140
 MAX_BODY = 500
@@ -251,30 +248,37 @@ class Sources:
         return all(self._clause(clause) for clause in _CLAUSE_RE.split(text) if clause and clause.strip())
 
 
-def _subject(text: str) -> frozenset[str]:
-    """What a card or goal is about: its topic words without its dates or everyday words."""
-    return frozenset(word for word in notes.topic_words(_CALENDAR_DATE.sub(" ", text)) if not notes.everyday(word))
-
-
-def _same_subject(words: frozenset[str], others: frozenset[str]) -> bool:
-    return len(notes.shared_words(words, others)) >= SAME_SUBJECT
-
-
-def _named_days(text: str, around: date) -> list[date]:
-    """The days `text` names ("12 Dec", "Dec 12", "2026-12-12"), each in the year that puts it nearest `around`."""
+def _named_days(text: str, made_on: date) -> list[date]:
+    """The days `text` names ("12 Dec", "Dec 12 2027", "2026-12-12"): in the year it gives, or else the next one on or
+    after `made_on`, the day the card was made."""
     found = []
-    for token, _ in fact_match.tokens(text).fixed:
-        if (match := _DAY_TOKEN.fullmatch(token)) is None:
-            continue
-        options = []
-        for year in (around.year - 1, around.year, around.year + 1):
+    for month, day, year in fact_match.named_dates(text):
+        for option in ((year,) if year else (made_on.year, made_on.year + 1)):
             try:
-                options.append(date(year, int(match[1]), int(match[2])))
+                named = date(option, month, day)
             except ValueError:
-                pass
-        if options:
-            found.append(min(options, key=lambda day: abs((day - around).days)))
+                continue
+            if year or named >= made_on:
+                found.append(named)
+                break
     return found
+
+
+def _source(card: dict) -> tuple | None:
+    """What a card was drawn from: the goal it links to, else the message it cites, else None."""
+    try:
+        payload = json.loads(card.get("action_payload_json") or "{}")
+    except ValueError:
+        payload = {}
+    if isinstance(payload, dict) and isinstance(goal := payload.get("goal_id"), str):
+        return ("goal", goal)
+    if card.get("source_msg_id") is not None:
+        return ("message", card.get("source_kind"), card.get("source_chat_id"), card["source_msg_id"])
+    return None
+
+
+def _plain_title(title: str) -> str:
+    return " ".join(re.findall(r"\w+", title.casefold()))
 
 
 def _instant(stamp: str) -> datetime:
@@ -282,10 +286,7 @@ def _instant(stamp: str) -> datetime:
     return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
 
 
-def _over(
-    card: dict, now: datetime, today: date, tz: ZoneInfo, goal_status: dict[str, str],
-    closed: list[tuple[str, frozenset[str]]],
-) -> str | None:
+def _over(card: dict, now: datetime, today: date, tz: ZoneInfo, goal_status: dict[str, str]) -> str | None:
     """Why a waiting card is over (`Noticings.tidy`), or None while it still matters."""
     try:
         payload = json.loads(card.get("action_payload_json") or "{}")
@@ -307,9 +308,6 @@ def _over(
     if days and made_on <= min(days) and max(days) < today:
         return OVER_DAYS
     if goal_status.get(payload.get("goal_id"), "active") in ("dropped", "done"):
-        return OVER_GOAL
-    words = _subject(f"{card['title']}\n{card['body']}")
-    if any(_instant(at) > made and _same_subject(words, goal) for at, goal in closed):
         return OVER_GOAL
     return None
 
@@ -637,9 +635,9 @@ class Noticings:
         """Settle every waiting card that is over (R3-4), so For you and the openers only hold what still matters:
         - one nobody answered in a week, as a plugin pitch is;
         - one whose subject has passed: every day it looked ahead to is gone, or the time its reminder would be set for;
-        - one about a goal closed (dropped or done) since it was made: the goal it links to, or one whose telling words
-          it shares;
-        - one that says what a newer card of its kind says, about one subject: only the newest waits.
+        - one linked to a goal now closed (dropped or done);
+        - one a newer card of its kind repeats: drawn from the same goal or message, or under the same title. Only that
+          sure a match settles a card; cards that merely share words both wait.
         Plugin pitches keep their own course (`dom.plugin_pitches`)."""
         app = self.app
         stamp = now.astimezone(timezone.utc).isoformat()
@@ -649,17 +647,17 @@ class Noticings:
             return
         goals = await app.store.list_goals(limit=500)
         status = {goal["public_id"]: goal["status"] for goal in goals}
-        closed = [(goal["closed_at"], _subject(goal["text"])) for goal in goals
-                  if goal["status"] in ("dropped", "done") and goal.get("closed_at")]
         today = now.astimezone(self._tz).date()
-        newer: list[tuple[str, frozenset[str]]] = []
+        newer: set[tuple] = set()  # (kind, source) and (kind, title) of the cards that wait
         for card in sorted(cards, key=lambda card: card["id"], reverse=True):
-            words = _subject(card["title"])
-            why = _over(card, now, today, self._tz, status, closed)
-            if why is None and any(kind == card["kind"] and _same_subject(words, other) for kind, other in newer):
+            same = {(card["kind"], "title", _plain_title(card["title"]))}
+            if (source := _source(card)) is not None:
+                same.add((card["kind"], *source))
+            why = _over(card, now, today, self._tz, status)
+            if why is None and same & newer:
                 why = OVER_REPEAT
             if why is None:
-                newer.append((card["kind"], words))
+                newer |= same
             else:
                 await app.store.decide_noticing(card["id"], "dismissed", why, stamp)
 

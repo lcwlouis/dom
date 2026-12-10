@@ -387,6 +387,19 @@ def _perfect(lows: list[str], i: int, possessive: Sequence[bool] = ()) -> bool:
     return j >= 0 and (lows[j] in _PERFECT or (lows[j] in ("he", "she", "it") and j < len(possessive) and possessive[j]))
 
 
+def named_dates(text: str) -> list[tuple[int, int, int | None]]:
+    """The calendar days `text` names, as (month, day, year), the year None where the text gave none."""
+    found = []
+    for kind, value in _scan(text):
+        if kind != "fixed":
+            continue
+        day = next((token for token in value if token.startswith("@d")), None)
+        if day is not None:
+            year = next((int(token[2:]) for token in value if token.startswith("@y")), None)
+            found.append((int(day[2:4]), int(day[5:7]), year))
+    return found
+
+
 def tokens(text: str, *, wish: bool = False) -> Tokens:
     """The tokens of `text`. With `wish`, every clause reads as a wish too (a goal note's lines are goals)."""
     content: set[tuple[str, str]] = set()

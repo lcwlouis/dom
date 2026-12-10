@@ -80,19 +80,26 @@ async def test_off_by_default_tool_not_offered_and_handler_refuses(make_app):
 async def test_an_owner_correction_is_left_to_the_memory_pass(make_app):
     """R3-1: "oh wait, I meant Sun 17 Jan for the craft fair, not Sat 16 Jan" got a memory-edit card from the turn and a
     Disputed card from the pass, for one change. The pass owns the owner's own corrections (Jev says whose it is), so
-    the turn files no card of its own and says why."""
+    the turn files no card for the fact holding what was wrong, and says why. Its other edits go through."""
     import dataclasses
 
     app = make_app()
     _enable_self_edit(app)
-    ctx = dataclasses.replace(
-        _ctx(app), owner_texts=("oh wait, I meant Sun 17 Jan for the craft fair, not Sat 16 Jan",), owner_texts_unread=True,
-    )
+    put(app.home, "private/NOTES.md", "- Craft fair on Sat 16 Jan\n- Lives at 12 Elm St")
+    ctx = dataclasses.replace(_ctx(app), owner_texts_unread=True, owner_texts=(
+        "oh wait, I meant Sun 17 Jan for the craft fair, not Sat 16 Jan. Also drop my old address",
+    ))
     result = await PROPOSE_MEMORY_EDIT_TOOL.handler(
-        {"file": "private/NOTES.md", "op": "add", "text": "Craft fair on Sun 17 Jan", "reason": "corrected"}, ctx,
+        {"file": "private/NOTES.md", "op": "replace", "old": "Sat 16 Jan", "text": "Sun 17 Jan", "reason": "corrected"},
+        ctx,
     )
     assert result.startswith("error:") and "memory pass" in result
     assert await app.proposals.pending() == []
+    result = await PROPOSE_MEMORY_EDIT_TOOL.handler(
+        {"file": "private/NOTES.md", "op": "remove", "old": "Lives at 12 Elm St", "reason": "moved"}, ctx,
+    )
+    assert json.loads(result)["status"] == "waiting for the owner's approval"
+    assert len(await app.proposals.pending()) == 1
 
 
 # ---- owner-DM-only enforcement ----------------------------------------------
