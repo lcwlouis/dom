@@ -229,6 +229,27 @@ async def test_a_backlog_past_one_batch_is_read_oldest_first(make_app, monkeypat
     assert await app.store.get_memory_cursor(GROUP) == 7 and not second.again
 
 
+async def test_a_restart_before_the_cursor_moves_never_files_a_batch_twice(make_app, monkeypatch):
+    """The ops committed first and the cursor moved after, so a restart between them replayed the batch and its
+    Not filed card was made twice. Now both commit together or not at all."""
+    reply = ops({"op": "add", "about": "group", "text": "Meets on Fridays", "voice": "said", "msg": 6})
+    app = await layered(make_app, reply, reply)
+    await put(app, GROUP, 5, "hello")
+    await put(app, GROUP, 6, "We meet on Fridays", role="assistant")  # Dom's own words: parked as Not filed
+
+    def power_cut(conn, chat_id, msg_id):
+        raise RuntimeError("power cut")
+
+    monkeypatch.setattr(app.store, "_move_memory_cursor", power_cut)
+    with pytest.raises(RuntimeError):
+        await MemoryPass(app).run(GROUP)
+    monkeypatch.undo()
+    assert inbox(app) == [] and await app.store.get_memory_cursor(GROUP) == 0
+    assert await MemoryPass(app).run(GROUP)
+    assert [card["kind"] for card in inbox(app)] == ["unfiled"]
+    assert await app.store.get_memory_cursor(GROUP) == 6
+
+
 async def test_a_pass_is_one_unit_the_owner_can_undo(make_app):
     app = await layered(make_app, ops(
         {"op": "add", "about": f"person:{FRIEND}", "text": "Vegetarian", "voice": "said", "msg": 5},

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import sqlite3
+from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, TypeVar
 
 from dom.models import StoredMessage
 from dom.store.store import (
@@ -19,6 +21,7 @@ from dom.store.store import (
 )
 
 
+T = TypeVar("T")
 _UNREADABLE = "memory-unreadable:"  # kv key prefix: "<cursor>:<unreadable replies in a row>" per chat
 
 
@@ -172,12 +175,28 @@ class MemoryMixin:
 
     def _advance_memory_cursor(self, chat_id: str, msg_id: int) -> None:
         with self._tx() as conn:
-            self._ensure_chat(conn, chat_id)
-            conn.execute(
-                "UPDATE chats SET memory_cursor_msg_id = MAX(memory_cursor_msg_id, ?) WHERE chat_id = ?",
-                (msg_id, chat_id),
-            )
-            conn.execute("DELETE FROM kv WHERE key = ?", (_UNREADABLE + chat_id,))
+            self._move_memory_cursor(conn, chat_id, msg_id)
+
+    async def settle_memory_batch(
+        self, chat_id: int | str, msg_id: int, fn: Callable[..., T], *args: Any,
+    ) -> T:
+        """Run `fn(conn, *args)` (the batch's memory changes) and move the memory cursor to `msg_id` in one
+        transaction, so a restart between the two can never replay a batch whose changes already committed."""
+        def run() -> T:
+            with self._tx() as conn:
+                result = fn(conn, *args)
+                self._move_memory_cursor(conn, str(chat_id), msg_id)
+                return result
+
+        return await self._run(run)
+
+    def _move_memory_cursor(self, conn: sqlite3.Connection, chat_id: str, msg_id: int) -> None:
+        self._ensure_chat(conn, chat_id)
+        conn.execute(
+            "UPDATE chats SET memory_cursor_msg_id = MAX(memory_cursor_msg_id, ?) WHERE chat_id = ?",
+            (msg_id, chat_id),
+        )
+        conn.execute("DELETE FROM kv WHERE key = ?", (_UNREADABLE + chat_id,))
 
     async def note_unreadable_memory_reply(self, chat_id: int | str) -> int:
         """Count one more unreadable memory-pass reply for the messages past the chat's cursor, and return how many

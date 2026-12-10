@@ -565,8 +565,10 @@ class MemoryPass:
             if day not in days:
                 days.append(day)
         count = f"{len(messages)} message{'' if len(messages) == 1 else 's'}"
-        try:
-            await store.record_owner_event(
+        cursor = await store.get_memory_cursor(chat_id)
+        try:  # once per batch: a restart before the cursor moves runs this again
+            await store.record_owner_event_once(
+                f"memory-let-go:{chat_id}:{cursor}",
                 f"Dom's memory pass could not read its own answer {tries} times in a row, so it noted nothing from "
                 f"{count} in {where}{' (' + ' to '.join(days) + ')' if days else ''}. They are still in the chat "
                 "history: ask him about them if something there should be remembered."

@@ -458,14 +458,16 @@ async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
     ops = _parse(reply)
     if ops is None and await memory_pass.unreadable(chat_id, reply, messages):
         return True
+    # The ops and the cursor commit together: a restart between them would replay the batch and file it twice.
+    # What runs before (follow-up and news candidates, the let-go note) is kept once per message or batch.
     await memory_pass.notice(chat_id, scope, reply)
-    outcome = Outcome()
-    if ops is not None:
-        outcome = await store.pac_tx(apply, owner_id, scope, chat_id, ops, window)
-        if outcome.refused:
-            log.info("memory pass in chat %s dropped %d op(s): %s", chat_id, len(outcome.refused),
-                     "; ".join(sorted(set(outcome.refused))))
-    await store.advance_memory_cursor(chat_id, max(m.msg_id for m in messages if m.msg_id is not None))
+    outcome = await store.settle_memory_batch(
+        chat_id, max(m.msg_id for m in messages if m.msg_id is not None), apply, owner_id, scope, chat_id,
+        ops or [], window,
+    )
+    if outcome.refused:
+        log.info("memory pass in chat %s dropped %d op(s): %s", chat_id, len(outcome.refused),
+                 "; ".join(sorted(set(outcome.refused))))
     memory_pass.again = len(messages) >= BATCH_SIZE
     app.dispatch._spawn(app.knowledge.run_background())
     if scope == "owner_dm" and outcome.told:
