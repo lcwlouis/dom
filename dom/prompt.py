@@ -57,7 +57,7 @@ Telegram only allows these emoji as a reaction, so "react" must be one of them o
 # Layered memory (`[memory] layered`): the same frame, with memory described as it now reaches the prompt.
 FRAME_LAYERED = FRAME.replace(
     "Use the owner's USER.md, owner-specific notes and the owner's own messages for facts about the owner. Never attribute your own traits or journal to them.\n",
-    "Facts about the owner and other people come from <always_in_mind>, <page> and <recalled_memory> and from their own messages. Each fact says who said it: [You] is the owner, a name is that person, [Dom inferred] is a pattern you noticed, not something anyone told you. Your journal in <recent_life> is your own diary, never a fact about the owner or anyone else, so never attribute your own traits, meals or days to them.\n"
+    "Facts about the owner and other people come from <always_in_mind>, <page> and <recalled_memory> and from their own messages. Each fact says who said it: [You] is the owner, a name is that person, [Dom inferred] is a pattern you noticed, not something anyone told you. A fact with (pending the owner's OK: X → Y) in it has a change that waits for the owner's approval: whenever you give that fact, say X and that Y waits for their OK; never give X alone as settled. Your journal in <recent_life> is your own diary, never a fact about the owner or anyone else, so never attribute your own traits, meals or days to them.\n"
     "Reminders, scheduled jobs and tasks come from their own live blocks, never from memory.\n",
 ).replace(
     "Files below are your own notes and memory.",

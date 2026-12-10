@@ -42,3 +42,36 @@ async def test_a_reply_that_needs_no_rewording_never_sees_the_sentence(env):
     script = Script(reply(SHORT))
     await run_turn(make_client(script), [{"role": "user", "content": "hi"}], [], ctx_for(env), style=turn_style())
     assert len(script.requests) == 1 and KEEP not in json.dumps(script.requests[0])
+
+
+CANCELLED = (
+    "All four cancelled: stretch (today 04:35), water cactus (today 10:00), sort test records (Mon 14 Dec 15:00), "
+    "repot cactus (Wed 16 Dec 20:00). Only the resin cure check this morning is left, so the rest of the week is clear "
+    "for whatever you want to do with it."
+)
+REWORDED = (
+    "Killed all four, stretch and cactus water tonight, test records Monday 15:00, repot Wednesday 20:00. "
+    "Still running: the resin cure check at 9 this morning."
+)
+
+
+async def test_a_rewording_keeps_the_first_answers_days_and_times_and_never_loses_them(env, monkeypatch):
+    """R4-4, live: after 4 reminders were cancelled, "say it a new way" turned "water cactus (today 10:00)" into
+    "cactus water tonight"; the claim check then cut that line and the owner saw only "Still running: …". The request
+    quotes every day and time back, and a rewording the claim check would cut gives way to the first answer."""
+    from dom import agent
+
+    async def claim_check(actions, *args, **kwargs):  # stands in for the receipts: "tonight" is not when it was
+        return actions.model_copy(update={"bubbles": [
+            bubble.model_copy(update={"text": bubble.text.split(". ", 1)[1]}) if "tonight" in bubble.text else bubble
+            for bubble in actions.bubbles
+        ]})
+
+    monkeypatch.setattr(agent, "verify", claim_check)
+    script = Script(reply(json.dumps({"bubbles": [{"text": CANCELLED}]})),
+                    reply(json.dumps({"bubbles": [{"text": REWORDED}]})))
+    actions = await run_turn(make_client(script), [{"role": "user", "content": "cancel them"}], [], ctx_for(env),
+                             style=turn_style())
+    asked = script.requests[1]["messages"][-1]["content"]
+    assert ('"today 04:35", "today 10:00", "Mon 14 Dec 15:00", "Wed 16 Dec 20:00", "this morning"' in asked)
+    assert [b.text for b in actions.bubbles] == [CANCELLED]

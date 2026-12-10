@@ -61,6 +61,16 @@ def probability(answer: object, choice: str) -> float | None:
     return float(confidence) if picked == choice else 0.0
 
 
+def confident(answer: object, choice: str, bar: float) -> bool:
+    """Whether Jev chose `choice` with its confidence at `bar` or over: the gate automatic changes use (memory
+    corrections, said reasons, pass_on, follow-ups), stricter than `probability`, so an unsure answer leaves the change
+    to the owner."""
+    if not isinstance(answer, dict) or answer.get("choice") != choice:
+        return False
+    value = answer.get("confidence")
+    return type(value) in (int, float) and value >= bar
+
+
 class JevClient:
     """One decisions endpoint, with the backups (triage's `[[models.triage.fallbacks]]`) asked in order when it is
     down or refuses its key. A backup's calls are recorded as fallback calls in usage and the turn log."""

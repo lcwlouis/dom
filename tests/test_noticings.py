@@ -148,6 +148,32 @@ async def test_a_card_or_progress_note_stating_what_no_source_holds_is_dropped(m
     assert (await app.goals.get(goal["id"]))["progress_note"] in (None, "")
 
 
+async def test_a_card_about_a_goal_carries_it_and_leaves_when_the_goal_is_dropped(make_app):
+    """R4 live: the coaster idea card stayed in For you after its goal was dropped: only a reminder card could carry the
+    goal's id. Any card about a goal now does, and settles with it."""
+    app = make_app()
+    goal = await app.goals.create("Finish the coaster batch", category="interests")
+    await add_msg(app, OWNER, "the coaster batch is going slowly", msg_id=101)
+    reply = {"goal_updates": [], "noticings": [{
+        "kind": "idea", "title": "coaster batch pace", "body": "want a plan to speed up the coaster batch?",
+        "action_kind": "chat", "action_payload": {"goal_id": goal["public_id"]},
+        "source_kind": "goal", "source_chat_id": None, "source_msg_id": None,
+    }]}
+
+    async def respond(request):
+        assert "A noticing about one of the goals gives its id" in json.dumps(json.loads(request.content))
+        return completion(json.dumps(reply), {"cost": 0.001})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        app.client = chat(http, app)
+        [card] = await app.noticings.reflect()
+    assert json.loads(card["action_payload_json"]) == {"goal_id": goal["public_id"]}
+    await app.goals.set_status(goal["id"], "dropped")
+    assert await app.noticings.pending() == []
+    [settled] = await app.store.list_noticings(status="dismissed")
+    assert settled["outcome"] == noticings.OVER_GOAL
+
+
 def test_sources_back_dates_times_and_their_parts():
     sources = noticings.Sources(["Batch due Tue 29 Dec 2026", "meet at 09:30"])
     assert sources.back("due on the 29th") and sources.back("29 Dec") and sources.back("half past 9")

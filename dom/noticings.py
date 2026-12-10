@@ -100,7 +100,8 @@ REFLECT_FORMAT = (
     '"action_kind": "chat|reminder|self_work|cross_chat|brief", "action_payload": {}, '
     '"source_kind": "owner_dm|group_paraphrase|memory|self_work|goal", '
     '"source_chat_id": "optional chat id or null", "source_msg_id": 123}]}. '
-    "At most 3 noticings. For reminder actions, action_payload may have when (ISO-8601), text, importance, repeat, goal_id. "
+    "At most 3 noticings. A noticing about one of the goals gives its id as action_payload.goal_id. "
+    "For reminder actions, action_payload may have when (ISO-8601), text, importance, repeat, goal_id. "
     "For self_work ideas, action_payload may have goal, why, tools, sites, minutes, steps. "
     "For cross_chat actions, action_payload may have chat, text, reason (these always ask the owner via an approval card)."
 )
@@ -482,6 +483,7 @@ def validate_noticing_item(
     if any(contains_group_verbatim(val, group_texts) for val in _iter_strings(payload)):
         return None
 
+    goal = payload.get("goal_id") if public_id.kind_of(payload.get("goal_id")) == "g" else None
     if action_kind == "self_work":
         parsed = selfwork.parse_task(payload, max_minutes, max_steps, search)
         if parsed is None:
@@ -513,6 +515,8 @@ def validate_noticing_item(
             payload = {"chat": chat, "text": text, "reason": reason}
     else:
         payload = {}
+    if goal is not None and action_kind in ("chat", "brief"):  # the goal it is about: it settles when that goal closes
+        payload = {**payload, "goal_id": goal}
 
     return {
         "kind": kind,

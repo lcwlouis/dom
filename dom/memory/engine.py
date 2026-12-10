@@ -14,11 +14,14 @@ Forget is the one hard delete: the fact goes, and its earlier audit events keep 
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any
 
+from dom import fact_match
 from dom.memory import db
 from dom.memory import visibility as vis
 
@@ -171,9 +174,14 @@ class Unit:
         self._add_sources(fact_id, message_ids, import_batch_id, excerpt)
 
     def correct(self, fact_id: int, text: str, *, reason: str = "", confirmed: bool | None = None) -> None:
-        """New wording for the same fact; History keeps the old."""
+        """New wording for the same fact; History keeps the old. A day it moves moves its end with it (`moved_day`)."""
         text = _text(text)
-        changes: dict[str, Any] = {"text": text, "content_hash": db.content_hash(text)}
+        old = self._fact_state(fact_id)
+        changes: dict[str, Any] = {
+            "text": text, "content_hash": db.content_hash(text),
+            "valid_until": moved_day(old["valid_until"], old["text"], text),
+            "event_date": moved_day(old["event_date"], old["text"], text),
+        }
         if confirmed is not None:
             changes["confirmed_by_owner"] = int(confirmed)
         self._update(fact_id, "correct", changes, "Corrected: {text}", reason)
@@ -867,3 +875,34 @@ def _text(text: str) -> str:
 def _check(ok: bool, code: str) -> None:
     if not ok:
         raise Refused(code)
+
+
+_ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def moved_day(day: str | None, old: str, new: str) -> str | None:
+    """A dated fact's `valid_until` (or `event_date`) once its wording goes from `old` to `new` (R4-2: the vinyl swap
+    moved to Sun 24 Jan 2027 and still ran "until 2027-01-23"): moved as far as the fact's date moved, from one full
+    date to another ("Sat 23 Jan 2027" to "Sun 24 Jan 2027", "23 Jan 2027" to "24 Jan 2028"; the old day named again
+    without its year, "moved from Wed 13 Jan", is not a new one).
+
+    It fails safe by staying as it was, the end the fact was filed with, whenever the move is not one sure pair: the old
+    wording names more than one date, the new one more than one other, or either date has no year (a year can't be
+    worked out the way the memory pass worked it out on filing, from the message dates, so none is guessed)."""
+    if not day or not _ISO_DAY.fullmatch(day):
+        return day
+    before = set(fact_match.named_dates(old))
+    if len(before) != 1:
+        return day
+    was = next(iter(before))
+    came = {named for named in fact_match.named_dates(new)
+            if not (named[:2] == was[:2] and named[2] in (None, was[2]))}
+    if len(came) != 1:
+        return day
+    now = next(iter(came))
+    if was[2] is None or now[2] is None:
+        return day
+    try:
+        return (date.fromisoformat(day) + (date(now[2], now[0], now[1]) - date(was[2], was[0], was[1]))).isoformat()
+    except (ValueError, OverflowError):
+        return day
