@@ -113,7 +113,18 @@ def test_owner_commands():
         ("import", "Bring memories from another assistant"),
         ("export", "Get a zip of everything Dom remembers"),
         ("update", "Check for and install a new release"),
+        ("help", "List these commands"),
     ]
+
+
+async def test_help_lists_the_owner_commands_without_a_model_turn(make_app):
+    app = make_app()
+    app.bot.calls.clear()
+    await say(app, OWNER, OWNER, "/help", 900)
+    [(_, chat_id, text, _)] = app.bot.of("send")
+    assert chat_id == OWNER and text.startswith("Your commands:")
+    assert all(f"/{c.command} - {c.description}" in text for c in OWNER_COMMANDS)
+    assert app.script.requests == []  # answered by code, not the chat model
 
 
 async def test_publish_menu_scopes_commands_to_the_owner_and_clears_the_default():

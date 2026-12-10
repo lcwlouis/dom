@@ -533,7 +533,7 @@ _SILENT_NON_OWNER_COMMANDS = frozenset({
 })
 _OWNER_ONLY_COMMANDS = _SILENT_NON_OWNER_COMMANDS | frozenset({
     "/pending", "/status", "/chats", "/stickers", "/reminders",
-    "/proposals", "/preset", "/fresh", "/update", "/wake", "/sleep",
+    "/proposals", "/preset", "/fresh", "/update", "/wake", "/sleep", "/help",
 })
 
 
@@ -595,6 +595,9 @@ async def _execute_core_owner_command(
         return
     if command == "/setup":
         await owner.show_setup(app, msg.text.split()[1:])
+        return
+    if command == "/help":
+        await _send(app, msg.chat_id, await owner.help_text(app), literal=True)
         return
     if command == "/studio":
         from dom.studio.profile import status_text

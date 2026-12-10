@@ -88,6 +88,7 @@ OWNER_COMMANDS = [
     BotCommand(command="import", description="Bring memories from another assistant"),
     BotCommand(command="export", description="Get a zip of everything Dom remembers"),
     BotCommand(command="update", description="Check for and install a new release"),
+    BotCommand(command="help", description="List these commands"),
 ]
 
 PROPOSALS_PER_PAGE = 10
@@ -182,6 +183,12 @@ async def publish_menu(bot, owner_id: int, extra: list[BotCommand] | None = None
     except Exception:
         log.exception("could not clear the default command menu")
     return ok
+
+
+async def help_text(app: App) -> str:
+    """/help: the owner's commands, from the same list as the Telegram menu, approved plugin commands after them."""
+    commands = [*OWNER_COMMANDS, *await surfaces.menu_commands(app)][:surfaces.MAX_MENU]
+    return "Your commands:\n" + "\n".join(f"/{c.command} - {c.description}" for c in commands)
 
 
 async def refresh_menu(app: App) -> bool:

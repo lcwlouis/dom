@@ -3,3 +3,4 @@
 - **A sticker you ask for arrives.** Asking Dom for a sticker ("send another sticker") now skips the short sticker cooldown, so "sticker incoming" is followed by one.
 - **Lists survive the claim check.** When Dom's reply loses a line it can't back up, the rest keeps its line breaks instead of running together, and "scheduled jobs" in a list of what Dom can do no longer counts as a claim that he scheduled one.
 - **Dom gets the weekday right.** Goal dates, reminder times, chat message times and Dom's own reminder confirmations now carry the weekday worked out in code ("Mon 21 Dec"), so Dom no longer guesses it (he once called a Monday a Sunday).
+- **/help lists your commands.** `/help` now answers at once with every owner command and approved plugin command (the same list as Telegram's menu), on Telegram and the Talk page, instead of going to the chat model.

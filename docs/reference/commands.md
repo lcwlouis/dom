@@ -10,6 +10,7 @@ them in its command menu and shows the numbered action buttons on command cards.
 | Command | What it does |
 | --- | --- |
 | `/claim <code>` | Claim a new bot from a private chat using the code from `dom init`. |
+| `/help` | Lists the owner commands and approved plugin commands, the same list as Telegram's menu. |
 | `/status` | Shows presence, unread messages and usage. |
 | `/setup` | Shows what is set up and what isn't, as a card that closes itself, with a dashboard link when `web.public_url` is set. It never takes a secret and refuses anything shaped like a key. Change a part in **Settings → Setup**, or with `dom setup <home> <module>`. |
 | `/chats` | Lists groups and DMs Dom knows about. |
