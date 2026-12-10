@@ -1296,7 +1296,21 @@ class Proposals:
 
     async def expire(self) -> None:
         now = self.app.dispatch.now().astimezone(timezone.utc)
-        await self.app.store.expire_proposals((now - timedelta(days=14)).isoformat(), now.isoformat())
+        expired = await self.app.store.expire_proposals((now - timedelta(days=14)).isoformat(), now.isoformat())
+        if any(row["kind"] == "plugin" for row in expired):
+            waiting = {  # a newer card for the same plugin still offers its update: that one decides it
+                json.loads(row["body_json"]).get("name")
+                for row in await self.app.store.pending_proposals() if row["kind"] == "plugin"
+            }
+        for row in expired:
+            if row["kind"] != "plugin":
+                continue
+            try:  # an update nobody answered must not leave the approved version off
+                body = json.loads(row["body_json"])
+                if body["name"] not in waiting:
+                    await self.app.plugins.lapse(body["name"], body["hash"])
+            except Exception:  # this card is settled already: one failure must not strand the others
+                log.exception("could not bring back the approved version after a plugin update card expired")
         await self.close_stale()
         await self.settle_cards()
 

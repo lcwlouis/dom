@@ -210,7 +210,7 @@ class PluginRegistry:
             return None
         return {"hash": found["hash"], "test_run": found.get("test_run")}
 
-    async def _restore(self, name: str, digest: str) -> str | None:
+    async def _restore(self, name: str, digest: str, *, why: str = "Rejected") -> str | None:
         """Reject an update by putting back the approved version it replaced (spec §5), only if its saved snapshot
         hashes to the approved hash. The row becomes that version's first, then the files follow, then the update's
         record goes: a crash or a failed write in between leaves the row approved and the update's bytes on disk, so
@@ -244,9 +244,20 @@ class PluginRegistry:
             return "Could not bring back the approved version. The update waits again; try Reject once more."
         await self.store.kv_delete(update_key(name))
         await self.store.record_owner_event(
-            f"Rejected plugin {name} ({digest[:12]}); the approved version ({plugin.hash[:12]}) is back"
+            f"{why} plugin {name} ({digest[:12]}); the approved version ({plugin.hash[:12]}) is back"
         )
         return "Rejected"
+
+    async def lapse(self, name: str, digest: str) -> None:
+        """An update's card expired unanswered: put the approved version it replaced back, as Reject does, so the old
+        version is not left off with nothing waiting. A new plugin's version stays pending (nothing ran before it)."""
+        async with self.lock:
+            restored = await self._restore(name, digest, why="Nobody answered the update to")
+        if restored == "Rejected" and self.on_change is not None:
+            try:
+                await self.on_change()
+            except Exception:
+                log.exception("could not update after a plugin update expired")
 
     async def live(self, name: str, digest: str) -> dict | None:
         """This version's live checks: how many ran, the last result and whether it passed; None before the first."""

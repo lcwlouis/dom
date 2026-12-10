@@ -96,6 +96,81 @@ async def test_rejecting_an_update_brings_the_approved_version_back(make_app):
     assert drift.startswith(f"plugins/{NAME}/ is not what this project's plugin/ holds")
 
 
+async def test_an_update_card_nobody_answers_expires_and_the_approved_version_comes_back(make_app):
+    app, box, old = await approved_dice(make_app)
+    receipt = await update(app, box)
+    new = receipt["plugin"]["hash"]
+    card, = await app.proposals.pending()
+    await app.proposals.expire()  # fresh: still waiting, the approved version still off
+    assert [row["id"] for row in await app.proposals.pending()] == [card["id"]] and await app.plugins.approved() == []
+    app.store._conn.execute("UPDATE proposals SET created_at = ? WHERE id = ?", ("2000-01-01T00:00:00+00:00", card["id"]))
+    await app.proposals.expire()
+    row, = await app.store.list_plugins()
+    assert (row["hash"], row["status"], row["approved_hash"]) == (old, "approved", old)
+    assert read_plugin(app.home.root / "plugins" / NAME).hash == old
+    assert [plugin.hash for plugin in await app.plugins.approved()] == [old]
+    assert (await app.store.get_proposal(card["id"]))["status"] == "expired"  # the card says expired, not rejected
+    assert await app.plugins.update_of(NAME, new) is None
+    assert "Nobody answered the update to plugin" in str(await events(app))  # not "Rejected": the owner never did
+
+
+OLD = "2000-01-01T00:00:00+00:00"
+
+
+def copy_card(app, card_id, **changes):
+    """A second proposals row like `card_id`, with `changes`; returns its id."""
+    conn = app.store._conn
+    columns = [row[1] for row in conn.execute("PRAGMA table_info(proposals)") if row[1] not in ("id", "public_id")]
+    row = dict(conn.execute(f"SELECT {', '.join(columns)} FROM proposals WHERE id = ?", (card_id,)).fetchone())
+    row.update(changes)
+    return conn.execute(
+        f"INSERT INTO proposals ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", list(row.values()),
+    ).lastrowid
+
+
+async def test_an_old_card_expiring_leaves_a_newer_card_for_the_same_update_waiting(make_app):
+    app, box, old = await approved_dice(make_app)
+    new = (await update(app, box))["plugin"]["hash"]
+    first, = await app.proposals.pending()
+    copy_card(app, first["id"], created_at=app.dispatch.now().isoformat())  # a same-bytes rebuild files a second card
+    app.store._conn.execute("UPDATE proposals SET created_at = ? WHERE id = ?", (OLD, first["id"]))
+    await app.proposals.expire()
+    assert (await app.store.get_proposal(first["id"]))["status"] == "expired"
+    second, = await app.proposals.pending()
+    row, = await app.store.list_plugins()
+    assert (row["hash"], row["approved_hash"]) == (new, old)  # still the update, waiting on the newer card
+    await app.plugins.mark_reviewed(NAME, new)
+    assert await app.plugins.decide(NAME, new, "approve") == "Approved"
+
+
+async def test_one_expired_update_that_cannot_be_restored_does_not_strand_the_others(make_app, monkeypatch):
+    app, box, old = await approved_dice(make_app)
+    await update(app, box)
+    card, = await app.proposals.pending()
+    for name in ("first", "second"):
+        copy_card(app, card["id"], created_at=OLD, body_json=json.dumps({"name": name, "hash": "h" * 64}))
+    app.store._conn.execute("DELETE FROM proposals WHERE id = ?", (card["id"],))
+    tried = []
+
+    async def lapse(name, digest):
+        tried.append(name)
+        if name == "first":
+            raise OSError("disk")
+
+    monkeypatch.setattr(app.plugins, "lapse", lapse)
+    await app.proposals.expire()
+    assert tried == ["first", "second"]
+
+
+async def test_a_new_plugin_whose_card_expires_stays_pending_for_the_plugins_page(make_app):
+    row, receipt, box, app = await run_fixture(make_app, "plugin-dice-passes")
+    card, = await app.proposals.pending()
+    app.store._conn.execute("UPDATE proposals SET created_at = ? WHERE id = ?", ("2000-01-01T00:00:00+00:00", card["id"]))
+    await app.proposals.expire()
+    plugin, = await app.store.list_plugins()
+    assert (plugin["hash"], plugin["status"]) == (receipt["plugin"]["hash"], "pending")  # nothing ran before it
+
+
 async def test_a_tampered_snapshot_is_not_restored(make_app):
     app, box, old = await approved_dice(make_app)
     snapshot = json.loads(await app.store.kv_get(f"plugin-files:{NAME}"))

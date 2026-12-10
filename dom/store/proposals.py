@@ -823,11 +823,13 @@ class ProposalsMixin:
 
         return await self._run(decide)
 
-    async def expire_proposals(self, before: str, at: str) -> None:
-        await self._run(self._conn.execute,
-            "UPDATE proposals SET status = 'expired', decided_at = ? WHERE status = 'pending' AND created_at < ? AND kind != 'cross_chat'",
-            (at, before),
-        )
+    async def expire_proposals(self, before: str, at: str) -> list[dict[str, Any]]:
+        """Expire every pending proposal made before `before` (a message for another chat has its own, shorter clock);
+        the `kind` and `body_json` of each one expired."""
+        return await self._run(lambda: [dict(row) for row in self._conn.execute(
+            "UPDATE proposals SET status = 'expired', decided_at = ? WHERE status = 'pending' AND created_at < ? "
+            "AND kind != 'cross_chat' RETURNING kind, body_json", (at, before),
+        )])
 
     async def get_proposal(self, proposal_id: int) -> dict[str, Any] | None:
         def select() -> dict[str, Any] | None:

@@ -2,7 +2,8 @@
 
 A plugin declares the names in plugin.toml (`secrets = ["bus-api-key"]`). Approving that exact version makes a
 `plugin_secret` allowance for each (dom.allowances); the owner can remove one on Access, and the next call goes without
-it. At call time `granted` reads the values here, in Dom's own code, and the runner puts them in the request line,
+it. Deleting a secret removes its allowances too, so one saved again under the same name waits for the owner's Allow
+on the plugin's review page. At call time `granted` reads the values here, in Dom's own code, and the runner puts them in the request line,
 where `_dom.secret(name)` finds them. They are never a tool argument, never in the tool list, and the runner removes
 them, in every encoding the tracer knows, from whatever the plugin gives back. A trial, a live check and a page check get
 TRIAL_SECRET instead.
@@ -102,9 +103,14 @@ def _value(payload: object) -> str | None:
     return value.strip() if isinstance(value, str) else None
 
 
-async def states(app: App, names: tuple[str, ...] | list[str]) -> dict[str, str]:
-    """For a plugin's card and review page: each name as "set", "unset" or "short" (saved, but under MIN_SECRET_CHARS
-    characters, so never handed over). Reads values to measure them, and never logs one."""
+async def states(
+    app: App, names: tuple[str, ...] | list[str], *, approved: str | None = None,
+) -> dict[str, str]:
+    """For a plugin's card and review page: each name as "set", "unset", "short" (saved, but under MIN_SECRET_CHARS
+    characters, so never handed over) or, for the approved plugin `approved` names, "denied" (saved, but with no
+    allowance: deleting a secret removes its allowance, so one saved again under the same name needs a new yes). A
+    version not yet approved is never "denied": approving it makes the allowance. Reads values to measure them, and
+    never logs one."""
     from dom.secrets import SecretStoreError
 
     saved_names = await saved(app) if names else set()
@@ -117,8 +123,18 @@ async def states(app: App, names: tuple[str, ...] | list[str]) -> dict[str, str]
             value = _value(await app.secrets.get("owner_secret", name))
         except (SecretStoreError, ValueError):
             value = None  # it can't be read now: a call logs why, so the card does not call it short
-        found[name] = "short" if value is not None and len(value) < MIN_SECRET_CHARS else "set"
+        if value is not None and len(value) < MIN_SECRET_CHARS:
+            found[name] = "short"
+        elif approved is not None and not await app.store.pac_read(allowances.allowed, "plugin_secret", name, approved):
+            found[name] = "denied"
+        else:
+            found[name] = "set"
     return found
+
+
+async def allow(app: App, plugin: str, name: str) -> None:
+    """The owner's yes, from the dashboard, for this approved plugin to use this saved secret again."""
+    await app.store.pac_tx(allowances.add, "plugin_secret", name, plugin, via="dashboard")
 
 
 async def options(app: App, plugin: Plugin, *, owner: bool, outside: bool = False) -> dict[str, dict[str, str]]:

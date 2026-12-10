@@ -38,6 +38,7 @@ PREFIX = "/api/system"
 JSON_POSTS = {
     f"{PREFIX}/plugins/reviewed", f"{PREFIX}/plugins/decide", f"{PREFIX}/plugins/review-again", f"{PREFIX}/plugins/delete",
     f"{PREFIX}/plugins/panel", f"{PREFIX}/plugins/live", f"{PREFIX}/plugins/fix", f"{PREFIX}/plugins/secret",
+    f"{PREFIX}/plugins/secret/allow",
     f"{PREFIX}/restart",
     f"{PREFIX}/plugins/page-link", f"{PREFIX}/plugins/stop-share", f"{PREFIX}/plugins/wipe-uploads",
 }
@@ -124,10 +125,13 @@ async def _review(app, name: str, digest: str) -> dict:
     if review is None:
         raise HTTPException(404, "This version of the plugin is no longer on disk.")
     manifest = review["plugin"].manifest
-    states = await plugin_secrets.states(app, manifest.secrets)
+    states = await plugin_secrets.states(
+        app, manifest.secrets, approved=manifest.name if review["status"] == "approved" else None,
+    )
     return {
         "name": manifest.name, "description": manifest.description, "status": review["status"],
-        "secrets": [{"name": name, "set": state != "unset", "short": state == "short"} for name, state in states.items()],
+        "secrets": [{"name": name, "set": state != "unset", "short": state == "short", "allowed": state != "denied"}
+                    for name, state in states.items()],
         "secret_network": SECRET_NETWORK_NOTICE if manifest.network and manifest.secrets else None,
         "hash": review["plugin"].hash, "network": manifest.network, "storage": manifest.storage,
         "surfaces_changed": review["surfaces_changed"], "reviewed": review["reviewed"],
@@ -242,6 +246,19 @@ async def plugin_secret(request: Request) -> dict:
     message = ("The secure card is in your Telegram DM." if created["card_sent"]
                else "The secure entry waits on the Waiting page.")
     return {"ok": True, "message": message, "review": review}
+
+
+@router.post(PREFIX + "/plugins/secret/allow")
+async def plugin_secret_allow(request: Request) -> dict:
+    """The owner lets this approved plugin version use a saved secret again: one that was deleted and saved again."""
+    app = owner_app(request)
+    update = await _input(request, PluginSecret)
+    review = await _review(app, update.name, update.digest)
+    if not any(item["name"] == update.secret and not item["allowed"] for item in review["secrets"]):
+        raise HTTPException(409, "This plugin version does not use that secret, or it is allowed already.")
+    await plugin_secrets.allow(app, update.name, update.secret)
+    return {"ok": True, "message": f"Allowed {update.name} to use {update.secret}.",
+            "review": await _review(app, update.name, update.digest)}
 
 
 class PageLink(Strict):
