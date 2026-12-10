@@ -180,20 +180,33 @@
       if (wasTyping && !typing) onsettled?.();
       if ((added || data.turns?.length) && stick) await toBottom(true);
     } catch {
-      // a missed poll is retried on the next one; the conversation keeps what it has
+      // a missed poll is retried on the next one; the conversation keeps what it has (a sign-in that ran out is the
+      // shell's to say, on every page)
     }
   }
 
+  let loadingOlder = $state(false);
+  let olderFailed = $state("");
+
   async function older() {
     const oldest = messages[0]?.id;
-    if (!oldest) return;
-    const height = scroller?.scrollHeight ?? 0;
-    const data = await getJSON<TalkData>(`/api/talk?${query}before=${oldest}${traceOn ? "&trace=1" : ""}`, abort.signal);
-    merge(data.messages, true);
-    mergeTurns(data.turns);
-    hasMore = data.has_more;
-    await tick();
-    if (scroller) scroller.scrollTop += scroller.scrollHeight - height;
+    if (!oldest || loadingOlder) return;
+    loadingOlder = true;
+    olderFailed = "";
+    try {
+      const height = scroller?.scrollHeight ?? 0;
+      const data = await getJSON<TalkData>(`/api/talk?${query}before=${oldest}${traceOn ? "&trace=1" : ""}`, abort.signal);
+      merge(data.messages, true);
+      mergeTurns(data.turns);
+      hasMore = data.has_more;
+      await tick();
+      if (scroller) scroller.scrollTop += scroller.scrollHeight - height;
+    } catch (error) {
+      if (abort.signal.aborted) return;
+      olderFailed = error instanceof Error ? error.message : "Unknown error";
+    } finally {
+      loadingOlder = false;
+    }
   }
 
   onMount(() => {
@@ -345,7 +358,10 @@
       </div>
     {:else}
       {#if hasMore}
-        <div class="mb-4 text-center"><Button variant="outline" size="sm" onclick={older}>Load earlier messages</Button></div>
+        <div class="mb-4 grid justify-items-center gap-1 text-center">
+          <Button variant="outline" size="sm" disabled={loadingOlder} onclick={older}>{olderFailed ? "Try loading earlier messages again" : "Load earlier messages"}</Button>
+          {#if olderFailed}<p role="alert" class="text-meta text-muted-foreground">Couldn't load earlier messages: {olderFailed}.</p>{/if}
+        </div>
       {/if}
       {#if sided}
         <!-- What the side thread is about: the message it started from, and where Dom says it stands. -->

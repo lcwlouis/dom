@@ -10,7 +10,7 @@ export type ShellStatus = {
   tone: "live" | "waiting" | "idle" | "rest";
   href: string;
 };
-export type ShellData = { waiting: number; version: string; status: ShellStatus | null; memory_layered?: boolean };
+export type ShellData = { waiting: number; version: string; status: ShellStatus | null; memory_layered?: boolean; session?: boolean };
 
 export type Upcoming = {
   at: string; when: string; kind: "reminder" | "calendar" | "checkin" | "sending"; text: string;
@@ -74,8 +74,14 @@ export type HomeData =
       goals?: { active_count: number };
     };
 
+/** Said when Dom's middleware refuses a request (dom/web/app.py answers a bare "Forbidden"): the sign-in ran out. */
+export const EXPIRED = "Dashboard access expired: reload to sign in";
+
+/** A read. A 403 from the middleware (plain text, not a route's JSON) means the sign-in ran out: an ApiError(403)
+ * saying so, which a page can tell from any other failure. */
 export async function getJSON<T>(path: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(path, { credentials: "same-origin", headers: { Accept: "application/json" }, signal });
+  if (response.status === 403 && !response.headers.get("content-type")?.includes("json")) throw new ApiError(403, EXPIRED);
   if (!response.ok) throw new Error(`${response.status} ${response.statusText}`.trim());
   return (await response.json()) as T;
 }
@@ -123,7 +129,7 @@ export async function send<T>(path: string, body: unknown, { quiet = false }: { 
       return fail(new ApiError(response.status, "Dom answered with something that isn't JSON. Reload and try again."), quiet);
     }
   }
-  if (response.status === 403) return fail(new ApiError(403, "Dashboard access expired. Reload to sign in."), quiet);
+  if (response.status === 403) return fail(new ApiError(403, `${EXPIRED}.`), quiet);
   let result: { detail?: unknown; errors?: { index: number; error: string }[] } = {};
   try {
     result = await response.json();

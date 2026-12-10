@@ -24,6 +24,7 @@ from dom.google_tools import next_calendar_events
 from dom.models import media_label
 from dom.presence import parse_habits
 from dom.web import APP_INDEX, NOT_BUILT
+from dom.web.login import cookie_name
 from dom.web.home_presence import home_habits, preview as _preview, surfacing, upcoming_row, when as _when
 from dom.noticings import format_card
 from dom.web.shared import _chats, _proposals, owner_app, presence_line, presence_rows
@@ -305,6 +306,8 @@ async def shell_api(request: Request) -> dict:
     return {
         "waiting": waiting_count,
         "memory_layered": app.owner_id is not None and await memory_layered(app),
+        # Signed in with the sign-in link's cookie: the Access page offers Sign out (POST /api/logout).
+        "session": bool(request.cookies.get(cookie_name(request))),
         "status": now,
         "version": await asyncio.to_thread(running_version),
     }

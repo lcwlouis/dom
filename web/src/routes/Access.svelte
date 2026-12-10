@@ -3,6 +3,7 @@
   import Eye from "@lucide/svelte/icons/eye";
   import EyeOff from "@lucide/svelte/icons/eye-off";
   import KeyRound from "@lucide/svelte/icons/key-round";
+  import LogOut from "@lucide/svelte/icons/log-out";
   import Pencil from "@lucide/svelte/icons/pencil";
   import Plus from "@lucide/svelte/icons/plus";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
@@ -35,6 +36,7 @@
   import { Label } from "$lib/components/ui/label";
   import * as Tabs from "$lib/components/ui/tabs";
   import type { Destination, Tab } from "$lib/nav";
+  import { shell } from "$lib/shell.svelte";
   import { toast } from "$lib/toast.svelte";
 
   let { destination, tab }: { destination: Destination; tab: Tab } = $props();
@@ -215,9 +217,27 @@
     const parsed = new Date(iso);
     return Number.isNaN(parsed.getTime()) ? iso : parsed.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   }
+
+  /** End this browser's sign-in (POST /api/logout answers 204, no JSON) and go to the sign-in page. */
+  async function signOut() {
+    try {
+      const response = await fetch("/api/logout", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" });
+      if (!response.ok) throw new Error(String(response.status));
+      location.assign("/app/login");
+    } catch {
+      toast.show("error", "Couldn't sign out. Reload and try again.");
+    }
+  }
 </script>
 
-<PageHeader kicker={destination.label} title={tab.label} subtitle={tab.blurb} />
+<PageHeader kicker={destination.label} title={tab.label} subtitle={tab.blurb}>
+  {#snippet aside()}
+    {#if shell.session}
+      <!-- Only a sign-in link's cookie can be ended here; a token or Access sign-in has nothing to sign out of. -->
+      <Button variant="outline" onclick={signOut}><LogOut aria-hidden="true" />Sign out of this browser</Button>
+    {/if}
+  {/snippet}
+</PageHeader>
 <PageTabs {destination} {tab} />
 
 {#if data === null && failed}

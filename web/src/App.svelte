@@ -148,6 +148,12 @@
           fill && "max-lg:flex max-lg:min-h-0 max-lg:w-full max-lg:flex-1 max-lg:flex-col max-lg:pb-3",
         )}
       >
+        {#if shell.expired}
+          <p role="alert" class="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-coral/45 bg-coral-tint px-4 py-2.5 text-sm">
+            <span class="min-w-0 flex-1">Dashboard access expired. What you see stopped updating.</span>
+            <Button variant="outline" size="sm" onclick={() => location.reload()}>Reload to sign in</Button>
+          </p>
+        {/if}
         {#if isGallery}
           <Gallery />
         {:else if isWaiting}
