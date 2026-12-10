@@ -387,11 +387,48 @@ async def test_tool_calls_queued_behind_the_answer_are_counted_and_checked(
     assert (result.steps, result.stopped, seen) == (steps, stopped, list(range(1, steps + 1)))
 
 
-async def test_a_run_stops_at_its_wall_clock(tmp_path):
-    result, *_, agent_log = await run(tmp_path, agent_mode="hang", seconds=1)
+async def test_a_run_stops_at_its_wall_clock(tmp_path, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(subscription, "monotonic", lambda: clock[0])
+    original = acp._Process
+    ready = asyncio.Event()
+
+    class ReadyProcess(original):
+        def __init__(self, *args, watch, **kwargs):
+            def observe(update):
+                if update.get("sessionUpdate") == "prompt_ready":
+                    ready.set()
+                    clock[0] = 2.0
+                watch(update)
+            super().__init__(*args, watch=observe, **kwargs)
+
+    monkeypatch.setattr(acp, "_Process", ReadyProcess)
+    result, *_, agent_log = await run(tmp_path, agent_mode="hang_ready", seconds=1)
+    assert ready.is_set() and lines(agent_log, "prompt")
     assert result.stopped == "time" and result.steps == 0
     assert lines(agent_log, "cancel")  # cancelled first, then the group is killed
-    assert await wait_gone(lines(agent_log, "start")[0]["pid"])
+    with pytest.raises(ProcessLookupError):
+        os.killpg(lines(agent_log, "start")[0]["pid"], 0)
+
+
+async def test_a_run_can_time_out_during_startup(tmp_path, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(subscription, "monotonic", lambda: clock[0])
+    original = acp._Process
+    pids = []
+
+    class SlowStart(original):
+        async def start(self):
+            await super().start()
+            pids.append(self.proc.pid)
+            clock[0] = 2.0
+
+    monkeypatch.setattr(acp, "_Process", SlowStart)
+    result, *_, agent_log = await run(tmp_path, agent_mode="hang", seconds=1)
+    assert result.stopped == "time" and result.steps == 0
+    assert not lines(agent_log, "cancel")
+    with pytest.raises(ProcessLookupError):
+        os.killpg(pids[0], 0)
 
 
 async def test_a_project_past_its_size_cap_stops_the_run(tmp_path):

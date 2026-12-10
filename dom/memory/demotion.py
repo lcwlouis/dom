@@ -44,10 +44,6 @@ def hot_facts(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return db.facts(conn, layers=("hot",))
 
 
-def hot_tokens(conn: sqlite3.Connection) -> int:
-    return sum(tokens(f["text"]) for f in hot_facts(conn))
-
-
 def age_plans(conn: sqlite3.Connection, today: date) -> int:
     """Plans whose end day has passed: Past, out of Always in mind. Returns how many. Not a `locked` plan, and not
     one the owner brought back by undoing its aging while its date is still the same (M3: he said no). A month

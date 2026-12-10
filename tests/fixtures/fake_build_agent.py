@@ -57,6 +57,8 @@ for line in sys.stdin:
         log(event="cancel")
     elif method == "session/prompt":
         log(event="prompt", text="".join(block.get("text", "") for block in params["prompt"]))
+        if mode == "hang_ready":
+            update("prompt_ready")
         if mode == "crash":
             sys.exit(3)
         if mode == "build":
