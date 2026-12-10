@@ -11,8 +11,14 @@ from aiogram.types import (
     ChatMemberLeft,
     ChatMemberMember,
     ChatMemberUpdated,
+    Contact,
+    Dice,
+    Location,
     PhotoSize,
+    Poll,
+    PollOption,
     User,
+    Venue,
 )
 from tghelpers import BOT_USER, FRIEND, GROUP, NOW, OWNER, FakeBot, drain_dispatch, no_sleep, tg
 
@@ -53,7 +59,25 @@ def test_convert_caption_and_reply():
     assert plain.media is None and plain.reply_to is None
 
 
+@pytest.mark.parametrize(("content", "text"), [
+    ({"location": Location(latitude=1.29, longitude=103.85)}, "[location: 1.29000, 103.85000]"),
+    ({"venue": Venue(location=Location(latitude=1.29, longitude=103.85), title="Corner Cafe", address="1 Main St")},
+     "[venue: Corner Cafe, 1 Main St (1.29000, 103.85000)]"),
+    ({"contact": Contact(phone_number="+10000000000", first_name="Alex", last_name="Tan")},
+     "[contact: Alex Tan, +10000000000]"),
+    ({"poll": Poll.model_construct(  # only the fields Dom reads; the full schema changes with each Bot API
+        question="Lunch where?", type="regular",
+        options=[PollOption.model_construct(text="Cafe"), PollOption.model_construct(text="Noodles")],
+    )},
+     "[poll: Lunch where? Options: Cafe / Noodles]"),
+    ({"dice": Dice(emoji="🎲", value=4)}, "[dice 🎲: 4]"),
+])
+def test_a_place_contact_poll_or_dice_arrives_as_text(content, text):
+    assert to_incoming(tg(text=None, **content)).text == text
+
+
 # ---- gate + handlers -------------------------------------------------------------
+
 
 async def test_pending_chat_prompts_owner_once(make_app):
     app = make_app()
