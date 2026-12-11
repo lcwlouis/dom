@@ -1065,3 +1065,94 @@ async def test_yesterdays_attempt_time_does_not_delay_todays_job(make_app):
     await app.store.kv_set("job:late:attempts", f"{yesterday}/1/{(now - timedelta(minutes=5)).isoformat()}")
     await jobs.tick()
     assert ran == [True]
+
+
+# ---- review round three -------------------------------------------------------------------------------------------------
+
+
+async def test_a_picture_is_one_request_to_one_provider_with_a_short_answer(tmp_path):
+    media = ModelEndpoint(
+        base_url="https://media.test/v1", model="vision", fallbacks=[ModelEndpoint(base_url="https://backup.test/v1", model="backup")],
+    )
+    config = config_for(tmp_path)
+    config = config.model_copy(update={"models": {**config.models, "media": media}})
+    net = Net({
+        ("media.test", "/v1/chat/completions"): lambda request: httpx.Response(500, json={}),
+        ("backup.test", "/v1/chat/completions"): say("A red circle."),
+    })
+    the_rig = rig(config, tmp_path, net)
+    result = (await selftest._once(the_rig, CHECKS["pictures"]))[0]
+    assert result.status == "fail"  # the backup was never asked, however the first answered
+    assert [r.url.host for r in net.requests] == ["media.test"]
+    assert json.loads(net.requests[0].content)["max_tokens"] == selftest.PICTURE_TOKENS
+
+
+async def test_a_check_that_may_make_one_request_is_stopped_at_its_second(tmp_path):
+    net = Net({("a.test", "/x"): {"ok": True}})
+    the_rig = rig(config_for(tmp_path), tmp_path, net)
+
+    async def hook(request):  # the run's client hook, as `run` installs it
+        if the_rig.requests_left is not None:
+            if the_rig.requests_left <= 0:
+                raise selftest.CapReached
+            the_rig.requests_left -= 1
+
+    the_rig.http.event_hooks["request"].append(hook)
+    the_rig.requests_left = 1
+    await the_rig.http.get("https://a.test/x")
+    with pytest.raises(selftest.CapReached):
+        await the_rig.http.get("https://a.test/x")
+    assert len(net.requests) == 1
+
+
+async def test_a_paid_reply_without_a_cost_counts_as_the_most_it_could_have_cost(tmp_path):
+    tally = selftest.Tally(None)
+    await tally.record("chat", "m", "api.example.com", {"prompt_tokens": 5})
+    assert tally.spent == selftest.CALL_CEILING_USD
+    await tally.record("chat", "m", "api.example.com", {"cost": 0.0002})
+    await tally.record("chat", "m", "api.example.com", {"cost": 0})  # a price of nothing is a price
+    assert tally.spent == pytest.approx(selftest.CALL_CEILING_USD + 0.0002)
+    await tally.record("chat", "m", "localhost:8000", {})  # the owner's own machine costs nothing
+    assert tally.spent == pytest.approx(selftest.CALL_CEILING_USD + 0.0002)
+
+
+async def test_a_check_waiting_on_the_spend_question_does_not_start_after_dom_wakes(tmp_path, monkeypatch):
+    state = {"asleep": True}
+    ran = []
+
+    async def blocked():
+        state["asleep"] = False  # the sleep window ends while this is being asked
+        return False
+
+    async def work(rig):
+        ran.append(True)
+        return "fine"
+
+    monkeypatch.setattr(selftest, "CANARIES", (Canary("p", "search", "Search", work, paid=True),))
+    report = await selftest.run(
+        config_for(tmp_path), tmp_path, spend_blocked=blocked, asleep=lambda: state["asleep"],
+        http=httpx.AsyncClient(transport=httpx.MockTransport(Net())),
+    )
+    assert ran == [] and [(r.id, r.status) for r in report.results] == [("p", "skip")] and "waking up" in report.results[0].detail
+
+
+async def test_a_setup_check_that_timed_out_and_then_got_through_leaves_no_failure_behind(tmp_path):
+    calls = []
+
+    async def aggregate(rig):
+        calls.append(True)
+        if len(calls) == 1:
+            raise Broken("it did not finish in time")
+        return [Result("doctor.soul", "setup", "soul", "ok", "fine"), Result("doctor.disk", "setup", "disk", "ok", "fine")]
+
+    results = await selftest._execute(rig(config_for(tmp_path), tmp_path, Net()), Canary("setup", "setup", "Setup checks", aggregate))
+    assert [(r.id, r.status) for r in results] == [("doctor.soul", "ok"), ("doctor.disk", "ok")]
+
+    calls.clear()
+
+    async def still_stuck(rig):
+        calls.append(True)
+        raise Broken("it did not finish in time")
+
+    stuck = await selftest._execute(rig(config_for(tmp_path), tmp_path, Net()), Canary("setup", "setup", "Setup checks", still_stuck))
+    assert [(r.id, r.status) for r in stuck] == [("setup", "fail")]

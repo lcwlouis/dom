@@ -67,7 +67,7 @@ from dom.reminders import Reminders
 from dom.search import routed_search_client
 from dom.store import Store
 from dom.stt import stt_client
-from dom.usage import UsageRecorder
+from dom.usage import UsageRecorder, is_local_url
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -257,7 +257,10 @@ class Tally(UsageRecorder):
 
     async def record(self, kind, model, host, usage, chat_id=None, fallback=False, estimated=False):
         cost = (usage or {}).get("cost") if isinstance(usage, dict) else None
-        self.spent += float(cost) if type(cost) in (int, float) and cost > 0 else 0.0
+        if type(cost) in (int, float) and cost >= 0:
+            self.spent += float(cost)
+        elif not is_local_url(f"http://{host}"):
+            self.spent += CALL_CEILING_USD  # a paid host's reply that says nothing of its cost: the most it could have been
         if self.inner is not None:
             return await self.inner.record(kind, model, host, usage, chat_id, fallback, estimated)
         return None
@@ -295,6 +298,7 @@ class Rig:
     deadline: float = 0.0
     paying: bool = False  # a paid check is running: each request it makes on `http` is charged against the cap first
     awake: Callable[[], bool] | None = None  # whether Dom is still asleep; no check starts once he is up
+    requests_left: int | None = None  # of the check running: the requests it may still make on `http`
 
 
 class CapReached(Exception):
@@ -495,20 +499,19 @@ def picture() -> bytes:
 
 
 class Single:
-    """A model client that makes one attempt and answers briefly: no retries, no long answers, so what one picture can
-    cost is bounded (`CALL_CEILING_USD`)."""
+    """A model client that makes one request and answers briefly: one provider (never its fallbacks), no retries, no long
+    answer (and the run's client lets no second request through: `Rig.requests_left`), so what one picture can cost is
+    bounded (`CALL_CEILING_USD`)."""
 
     def __init__(self, client: ChatClient | FallbackClient):
-        self.client = client
+        self.client = client.primary if isinstance(client, FallbackClient) else client
 
     @property
     def available(self) -> bool:
         return self.client.available
 
     async def complete(self, messages: list[dict], tools: list[dict]) -> dict:
-        if isinstance(self.client, ChatClient):
-            return await self.client.complete(messages, tools, once=True, max_tokens=PICTURE_TOKENS)
-        return await self.client.complete(messages, tools, once=True)
+        return await self.client.complete(messages, tools, once=True, max_tokens=PICTURE_TOKENS)
 
 
 async def _pictures(rig: Rig) -> str:
@@ -531,8 +534,11 @@ async def _pictures(rig: Rig) -> str:
         describer.image_reader = metered
     if not await describer.sees_images():
         raise Skip("no model that sees pictures is set up")
+    rig.requests_left = 1
     try:
         description = await describer.describe_desktop(picture())
+    except CapReached:
+        raise Broken("the description failed (its one request did not answer)") from None
     except Exception as exc:
         raise Broken(f"the description failed ({_why(exc)})") from None
     if not description:
@@ -610,6 +616,8 @@ async def _execute(rig: Rig, canary: Canary) -> list[Result]:
         again = await _once(rig, canary)
         # Per check: the second answer stands, unless the second try could not run it (a cap held it back): the first stays.
         second = {result.id: result for result in again if result.status != "skip"}
+        if second and canary.id not in second:  # the second try got through: its own answers, not the first one's "it didn't"
+            found = [result for result in found if result.id != canary.id]
         merged = [second.pop(result.id, result) for result in found]
         return merged + list(second.values()) + [
             result for result in again if result.status == "skip" and result.id not in {r.id for r in found}
@@ -637,6 +645,8 @@ async def _once(rig: Rig, canary: Canary) -> list[Result]:
             return one("skip", CAP_NOTE)
         if rig.spend_blocked is not None and await rig.spend_blocked():
             return one("skip", "Dom's own spend cap is reached")
+    if rig.awake is not None and not rig.awake():  # the questions above can take a while: asked again as it starts
+        return one("skip", "Dom is waking up")
     refused = rig.usage.refused
     rig.paying = canary.paid
     try:
@@ -654,7 +664,7 @@ async def _once(rig: Rig, canary: Canary) -> list[Result]:
         log.warning("self-test check %s could not run (%s)", canary.id, type(exc).__name__)
         return failed(f"it could not run ({_why(exc)})")
     finally:
-        rig.paying = False
+        rig.paying, rig.requests_left = False, None
     return one("ok", found) if isinstance(found, str) else found
 
 
@@ -676,6 +686,10 @@ async def run(
     )
 
     async def charge(request: httpx.Request) -> None:
+        if rig.requests_left is not None:
+            if rig.requests_left <= 0:
+                raise CapReached
+            rig.requests_left -= 1
         if rig.paying and not rig.usage.charge():
             raise CapReached
 
