@@ -1,5 +1,6 @@
 <script lang="ts">
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
+  import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import CircleAlert from "@lucide/svelte/icons/circle-alert";
   import CircleCheck from "@lucide/svelte/icons/circle-check";
   import CircleDashed from "@lucide/svelte/icons/circle-dashed";
@@ -65,6 +66,12 @@
     unavailable: { icon: CircleSlash, tone: "text-muted-foreground", label: "Not on this machine" },
   } as const;
 
+  // Only a row that needs the owner stays open with its words: one needing attention, or a required or recommended part
+  // not set up yet. The rest (set up, optional, not on this machine) are one line; a tap on the name opens the rest.
+  const needsYou = (row: SetupRow) => row.status === "attention" || (row.status === "not_set_up" && row.tier !== "optional");
+  let opened = $state<string[]>([]);
+  const toggle = (id: string) => (opened = opened.includes(id) ? opened.filter((other) => other !== id) : [...opened, id]);
+
   const title = $derived(module ? (data?.rows.find((row) => row.id === module)?.title ?? "Set up") : "Setup");
   // A row's help is the guide's section on GitHub, a link rather than a path to read (F-11).
   const DOCS = "https://github.com/lcwlouis/dom/blob/main";
@@ -115,32 +122,54 @@
         <ul class="mt-2 divide-y rounded-xl border">
           {#each rows as row (row.id)}
             {@const glyph = GLYPH[row.status]}
-            <li class="grid gap-2 px-3.5 py-3">
-              <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+            {@const folds = !needsYou(row)}
+            {@const open = !folds || opened.includes(row.id)}
+            {@const more = Boolean(row.detail || row.command || row.docs)}
+            <li class={["grid grid-cols-1 gap-2 px-3.5", folds ? "py-2" : "py-3"]}>
+              <div class="flex items-center gap-x-3 gap-y-1 {folds ? '' : 'flex-wrap'}">
                 <span class={["inline-flex items-center gap-1.5", glyph.tone]}>
                   <glyph.icon class="size-4" aria-hidden="true" /><span class="sr-only">{glyph.label}</span>
                 </span>
-                <span class="min-w-0 flex-1 font-medium">{row.title}</span>
+                {#if folds && more}
+                  <button
+                    type="button"
+                    class="flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                    aria-expanded={open}
+                    aria-controls={`setup-row-${row.id}`}
+                    onclick={() => toggle(row.id)}
+                  >
+                    <span class="shrink-0 font-medium">{row.title}</span>
+                    {#if row.detail && !open}<span class="hidden min-w-0 truncate text-sm text-muted-foreground sm:block">{row.detail.split("\n")[0]}</span>{/if}
+                    <ChevronDown class={["ml-auto size-4 shrink-0 text-muted-foreground transition-transform duration-(--motion-quick)", open && "rotate-180"]} aria-hidden="true" />
+                  </button>
+                {:else}
+                  <span class="min-w-0 flex-1 font-medium">{row.title}</span>
+                {/if}
                 {#if row.status !== "unavailable"}
-                  <span class="flex flex-wrap items-center gap-2">
+                  <span class="flex shrink-0 flex-wrap items-center gap-2">
                     {#if row.can_test}
                       <Button size="sm" variant="ghost" onclick={() => check(row)} disabled={checking !== ""}>
                         {#if checking === row.id}<LoaderCircle class="animate-spin motion-reduce:animate-none" aria-hidden="true" />{/if} Check
+                        <span class="sr-only">{row.title}</span>
                       </Button>
                     {/if}
                     {#if row.set_up}
-                      <Button size="sm" variant="outline" href={row.set_up}>{row.status === "done" ? "Change" : "Set up"}</Button>
+                      <Button size="sm" variant="outline" href={row.set_up}>{row.status === "done" ? "Change" : "Set up"}<span class="sr-only"> {row.title}</span></Button>
                     {:else if row.card_href}
-                      <Button size="sm" variant="outline" href={row.card_href}>Open</Button>
+                      <Button size="sm" variant="outline" href={row.card_href}>Open<span class="sr-only"> {row.title}</span></Button>
                     {/if}
                   </span>
                 {/if}
               </div>
-              {#if row.detail}<p class="text-sm whitespace-pre-line text-muted-foreground">{row.detail}</p>{/if}
-              {#if row.command}
-                <p class="text-sm text-muted-foreground">On the machine Dom runs on: <code class="font-mono">{row.command}</code></p>
+              {#if more}
+                <div id={`setup-row-${row.id}`} hidden={!open} class="grid gap-2">
+                  {#if row.detail}<p class="text-sm whitespace-pre-line text-muted-foreground">{row.detail}</p>{/if}
+                  {#if row.command}
+                    <p class="text-sm text-muted-foreground">On the machine Dom runs on: <code class="font-mono">{row.command}</code></p>
+                  {/if}
+                  {#if row.docs}<a class="w-fit text-meta text-muted-foreground underline underline-offset-4 hover:text-foreground" href={`${DOCS}/${row.docs}`} target="_blank" rel="noreferrer">What this means<span class="sr-only"> for {row.title}</span></a>{/if}
+                </div>
               {/if}
-              {#if row.docs}<a class="w-fit text-meta text-muted-foreground underline underline-offset-4 hover:text-foreground" href={`${DOCS}/${row.docs}`} target="_blank" rel="noreferrer">What this means<span class="sr-only"> for {row.title}</span></a>{/if}
               {#if checks[row.id]}
                 <ul class="grid gap-1 text-sm" aria-label={`${row.title} checks`}>
                   {#each checks[row.id] as item (item.id)}
