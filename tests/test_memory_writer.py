@@ -540,8 +540,9 @@ async def test_an_owner_correction_over_doms_own_card(make_app, confidence, appl
         walk = unit.add(db.owner_entity(conn, OWNER), old, voice="said", source_kind="owner", kind="event",
                         valid_until="2027-01-30")
     said = "correction: the charity walk is Sun 31 Jan, not Sat 30 Jan"
+    # Dom's card, filed before he stated the correction: the turn that answers it can no longer file one (G-2)
     ctx = TurnCtx(scope="owner_dm", chat_id=OWNER, sender_id=OWNER, home=app.home.scoped(allow_private=True),
-                  store=app.store, owner_id=app.owner_id, app=app, owner_texts=(said,), owner_texts_unread=True)
+                  store=app.store, owner_id=app.owner_id, app=app)
     card = await PROPOSE_MEMORY_EDIT_TOOL.handler(
         {"fact": walk, "op": "replace", "old": "Sat 30 Jan", "text": "Sun 31 Jan", "reason": "the owner corrected it"}, ctx,
     )
@@ -583,8 +584,10 @@ async def test_one_correction_is_one_approval_item_whichever_files_first(make_ap
     said = "oh wait, I meant Sun 17 Jan for the craft fair, not Sat 16 Jan"
     ctx = TurnCtx(scope="owner_dm", chat_id=OWNER, sender_id=OWNER, home=app.home.scoped(allow_private=True),
                   store=app.store, owner_id=app.owner_id, app=app, owner_texts=(said,), owner_texts_unread=True)
+    earlier = TurnCtx(scope="owner_dm", chat_id=OWNER, sender_id=OWNER, home=app.home.scoped(allow_private=True),
+                      store=app.store, owner_id=app.owner_id, app=app)  # a card Dom filed in a turn before the correction
 
-    async def turn():
+    async def turn(ctx=earlier):
         return await PROPOSE_MEMORY_EDIT_TOOL.handler(
             {"fact": plan, "op": "replace", "old": "Sat 16 Jan", "text": "Sun 17 Jan", "reason": "the owner corrected it"},
             ctx,
@@ -600,11 +603,35 @@ async def test_one_correction_is_one_approval_item_whichever_files_first(make_ap
         await memory_pass()
     else:
         await memory_pass()
-        assert (await turn()).startswith("error:")
+        assert (await turn(earlier)).startswith("error:")  # a change already waiting on that fact: no second card
+        assert (await turn(ctx)).startswith("error:")  # and the turn that answers him files nothing either
     asked = [row for row in await app.proposals.pending()] + [row for row in inbox(app) if row["state"] in ("needs_owner", "waiting")]
     assert len(asked) == 1
     other = await PROPOSE_MEMORY_EDIT_TOOL.handler({"fact": address, "op": "remove", "reason": "moved"}, ctx)
     assert "waiting for the owner" in other
+
+
+async def test_layered_an_unrelated_fact_edit_beside_a_stated_change_still_gets_its_card(make_app):
+    """Review of #403, layered memory: the pass can only change a fact it was shown, so a typo fix beside "I moved to
+    Tampines" must not be refused with the move."""
+    from dom.memory_edit import PROPOSE_MEMORY_EDIT_TOOL
+    from dom.tools import TurnCtx
+
+    app = await layered(make_app)
+    app.config = app.config.model_copy(update={"memory_self_edit": True})
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "owner", "seed")
+        home = unit.add(db.owner_entity(conn, OWNER), "Lives in Bedok", voice="said", source_kind="owner")
+        brother = unit.add(db.owner_entity(conn, OWNER), "Brother Jonh plays chess", voice="said", source_kind="owner")
+    said = ("I moved to Tampines", "Fix the typo in my brother's name, Jonh should be John")
+    ctx = TurnCtx(scope="owner_dm", chat_id=OWNER, sender_id=OWNER, home=app.home.scoped(allow_private=True),
+                  store=app.store, owner_id=app.owner_id, app=app, owner_texts=said, owner_texts_unread=True)
+    typo = await PROPOSE_MEMORY_EDIT_TOOL.handler(
+        {"fact": brother, "op": "replace", "old": "Jonh", "text": "John", "reason": "typo"}, ctx)
+    assert "waiting for the owner" in typo
+    move = await PROPOSE_MEMORY_EDIT_TOOL.handler(
+        {"fact": home, "op": "replace", "old": "Bedok", "text": "Tampines", "reason": "moved"}, ctx)
+    assert move.startswith("error: no card")
 
 
 VINYL = "Signed up for stall V-7 at the Tampines vinyl swap on Sat 23 Jan 2027, bringing spare jazz records."

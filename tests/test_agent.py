@@ -686,7 +686,7 @@ async def test_here_you_go_with_a_sticker_dom_does_not_have_is_put_back(env):
     )
     assert actions.sticker == "🎉"
     asked = script.requests[1]["messages"][-1]["content"]
-    assert '"🙃" is not one of your stickers' in asked and "closest" in asked and "none for that" in asked
+    assert '"🙃" is not one of your stickers' in asked and "closest" in asked and "no sticker for that" in asked
 
 
 async def test_an_unknown_sticker_that_stands_after_the_put_back_is_never_handed_over(env):
@@ -697,6 +697,43 @@ async def test_an_unknown_sticker_that_stands_after_the_put_back_is_never_handed
         media_offered=frozenset({"sticker"}), media_asked=frozenset({"sticker"}), stickers=STICKERS,
     )
     assert [bubble.text for bubble in actions.bubbles] != ["There you go"]
+
+
+async def test_a_bare_pick_dom_has_no_sticker_for_is_put_back_and_never_sent_as_an_emoji(env):
+    """Live R4-5: "send me a cat sticker" got {"sticker": "🐱"} and nothing else. No bubble promised anything, so the
+    put-back never fired, and the pick went out as a bare 🐱 line, a fake sticker, with no word that he has no cat one."""
+    honest = json.dumps({"bubbles": [{"text": "no cat one, closest I've got is the party"}], "sticker": "🎉"})
+    script = Script(reply(json.dumps({"bubbles": [], "sticker": "🐱"})), reply(honest))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "send me a cat sticker"}], [], ctx_for(env),
+        media_offered=frozenset({"sticker"}), media_asked=frozenset({"sticker"}), stickers=STICKERS,
+    )
+    asked = script.requests[1]["messages"][-1]["content"]
+    assert '"🐱" is not one of your stickers' in asked and "no sticker for that" in asked
+    assert "promises media" not in asked  # nothing was promised: the pick alone is what is put back
+    assert (actions.sticker, [bubble.text for bubble in actions.bubbles]) == ("🎉", ["no cat one, closest I've got is the party"])
+
+
+async def test_an_unknown_bare_pick_that_stands_after_the_put_back_sends_no_sticker_and_no_emoji(env):
+    bare = json.dumps({"bubbles": [], "sticker": "🐱"})
+    script = Script(reply(bare), reply(bare))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "send me a cat sticker"}], [], ctx_for(env),
+        media_offered=frozenset({"sticker"}), media_asked=frozenset({"sticker"}), stickers=STICKERS,
+    )
+    assert actions.sticker is None and actions.bubbles and all("🐱" not in bubble.text for bubble in actions.bubbles)
+
+
+async def test_an_unknown_pick_beside_an_ordinary_bubble_is_put_back_too(env):
+    """Not only a hand-over ("here you go") is a fake sticker: a bubble that promises nothing beside an unknown pick."""
+    said = json.dumps({"bubbles": [{"text": "none, sorry"}]})
+    script = Script(reply(json.dumps({"bubbles": [{"text": "hmm"}], "sticker": "🐱"})), reply(said))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "a cat sticker pls"}], [], ctx_for(env),
+        media_offered=frozenset({"sticker"}), media_asked=frozenset({"sticker"}), stickers=STICKERS,
+    )
+    assert actions.sticker is None and [bubble.text for bubble in actions.bubbles] == ["none, sorry"]
+    assert len(script.requests) == 2
 
 
 async def test_a_reply_that_is_only_a_sticker_is_a_reply(env):
@@ -1716,3 +1753,96 @@ async def test_lazy_intent_reminder_beats_name_change_and_resolves_before_post_l
     )
     assert retry_calls == 1
     assert actions.bubbles[0].text == "What else?"
+
+
+# ---- review of #403 --------------------------------------------------------------------------------------------------
+
+
+async def test_a_sticker_repair_that_answers_nothing_keeps_the_drafts_words(env):
+    """Review of #403: "Lunch is at two" beside a cat sticker he has none of lost the lunch answer when the repair
+    came back as no_response."""
+    draft = json.dumps({"bubbles": [{"text": "Lunch is at two"}], "sticker": "🐱"})
+    script = Script(reply(draft), reply(json.dumps({"no_response": True, "bubbles": []})))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "when's lunch? and send a cat sticker"}], [], ctx_for(env),
+        media_offered=frozenset({"sticker"}), media_asked=frozenset({"sticker"}), stickers=STICKERS,
+    )
+    texts = [bubble.text for bubble in actions.bubbles]
+    assert actions.sticker is None and texts[0] == "Lunch is at two"
+    assert "sticker" in texts[-1].lower()  # and the cat is told plainly to be missing
+
+
+async def test_a_sticker_repair_that_repeats_the_draft_says_the_sticker_is_not_coming(env):
+    """Last resort only: the repair told him to say so in his own words and he did not. The line is in his register."""
+    from dom.agent import NO_STICKER
+
+    draft = json.dumps({"bubbles": [{"text": "Lunch is at two"}], "sticker": "🐱"})
+    script = Script(reply(draft), reply(draft))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "when's lunch? and send a cat sticker"}], [], ctx_for(env),
+        media_offered=frozenset({"sticker"}), media_asked=frozenset({"sticker"}), stickers=STICKERS,
+    )
+    texts = [bubble.text for bubble in actions.bubbles]
+    assert actions.sticker is None and texts == ["Lunch is at two", NO_STICKER]
+    assert NO_STICKER == NO_STICKER.lower() and "lol" in NO_STICKER  # his register, not a system notice
+
+
+async def test_the_repair_tells_the_model_to_say_the_sticker_is_missing_in_his_own_words(env):
+    """The fixed line is never first choice: the repair asks him to say it himself, and when he does, no line is added."""
+    draft = json.dumps({"bubbles": [{"text": "Lunch is at two"}], "sticker": "🐱"})
+    said = json.dumps({"bubbles": [{"text": "lunch is at two. no cat sticker tho, i've only got dogs and a party"}],
+                       "sticker": "🐱"})  # he says so, but still names the cat: the pick is cut, his words stay
+    script = Script(reply(draft), reply(said))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "when's lunch? and send a cat sticker"}], [], ctx_for(env),
+        media_offered=frozenset({"sticker"}), media_asked=frozenset({"sticker"}), stickers=STICKERS,
+    )
+    asked = script.requests[1]["messages"][-1]["content"]
+    assert "say in your own words" in asked and "no sticker for that" in asked
+    assert actions.sticker is None
+    assert [bubble.text for bubble in actions.bubbles] == ["lunch is at two. no cat sticker tho, i've only got dogs and a party"]
+
+
+async def test_an_unasked_unknown_sticker_that_stands_is_dropped_without_a_word(env):
+    draft = json.dumps({"bubbles": [{"text": "Lunch is at two"}], "sticker": "🐱"})
+    script = Script(reply(draft), reply(draft))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "when's lunch?"}], [], ctx_for(env),
+        media_offered=frozenset({"sticker"}), media_asked=frozenset(), stickers=STICKERS,
+    )
+    assert actions.sticker is None and [bubble.text for bubble in actions.bubbles] == ["Lunch is at two"]
+
+
+async def test_a_repair_that_is_only_a_sticker_keeps_the_drafts_other_words(env):
+    """Review of #403: a repair holding just a valid sticker dropped "Lunch is at two" from the draft."""
+    draft = json.dumps({"bubbles": [{"text": "Lunch is at two"}], "sticker": "🐱"})
+    script = Script(reply(draft), reply(json.dumps({"bubbles": [], "sticker": "🎉"})))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "when's lunch? and send a cat sticker"}], [], ctx_for(env),
+        media_offered=frozenset({"sticker"}), media_asked=frozenset({"sticker"}), stickers=STICKERS,
+    )
+    assert actions.sticker == "🎉" and [bubble.text for bubble in actions.bubbles] == ["Lunch is at two"]
+
+
+async def test_a_repair_that_only_says_no_cat_sticker_keeps_the_drafts_other_words(env):
+    draft = json.dumps({"bubbles": [{"text": "Lunch is at two"}], "sticker": "🐱"})
+    script = Script(reply(draft), reply(json.dumps({"bubbles": [{"text": "No cat sticker"}]})))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "when's lunch? and send a cat sticker"}], [], ctx_for(env),
+        media_offered=frozenset({"sticker"}), media_asked=frozenset({"sticker"}), stickers=STICKERS,
+    )
+    assert [bubble.text for bubble in actions.bubbles] == ["Lunch is at two", "No cat sticker"]
+
+
+async def test_the_fallback_line_is_decided_after_a_promising_bubble_is_cut(env):
+    """Review of #403: "Here's a sticker" beside a pick he has none of counted as having said so, then was cut as a
+    promise, and the reader got nothing."""
+    from dom.agent import NO_STICKER
+
+    draft = json.dumps({"bubbles": [{"text": "Here's a sticker"}], "sticker": "🐱"})
+    script = Script(reply(draft), reply(draft))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "send me a cat sticker"}], [], ctx_for(env),
+        media_offered=frozenset({"sticker"}), media_asked=frozenset({"sticker"}), stickers=STICKERS,
+    )
+    assert actions.sticker is None and [bubble.text for bubble in actions.bubbles] == [NO_STICKER]

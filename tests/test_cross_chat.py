@@ -35,6 +35,32 @@ async def draft(app, *, chat=GROUP, text="see you\n  there!", reason="Confirm th
     return await call_tool(app, "owner_dm", OWNER, "message_chat", **args)
 
 
+async def test_message_chat_aimed_at_the_owners_own_chat_says_replies_here_carry_stickers(make_app):
+    """Live G-6: asked for a sticker in his DM, Dom aimed message_chat at the owner's own DM. The refusal listed other
+    chats only, so Dom decided stickers don't work here, and said so twice. A chat's replies carry their own media."""
+    app = make_app()
+    await approve_chat(app, GROUP, "Book club")
+    for chat in (OWNER, str(OWNER)):
+        refused = await draft(app, chat=chat, text="🫥")
+        assert refused.startswith("error:") and "this chat" in refused
+        assert '"sticker"' in refused and "no tool" in refused  # how: a field of the answer, never a tool
+        assert "Book club" not in refused  # it is not a list of other chats to pick from
+    assert await app.store.cross_chat_items() == []
+    other = await draft(app, chat="Nowhere")
+    assert "Choose a single approved chat" in other and "Book club" in other  # a wrong name still lists the chats
+
+
+async def test_a_group_titled_with_the_owners_id_is_reported_as_ambiguous_with_its_id(make_app):
+    """Review of #403: "this chat" was said before title matching, so an approved group whose title is the owner's
+    numeric id could never be reached by title. It is now named, with the ID that reaches it."""
+    app = make_app()
+    await approve_chat(app, GROUP, str(OWNER))
+    await approve_chat(app, GROUP + 1, str(OWNER))  # two of them: both IDs, not only the first
+    refused = await draft(app, chat=str(OWNER), text="hi")
+    assert refused.startswith("error:") and str(GROUP) in refused and str(GROUP + 1) in refused and "its ID" in refused
+    assert not (await draft(app, chat=str(GROUP), text="hi")).startswith("error:")  # its ID still reaches it
+
+
 async def test_cross_chat_voice_note_requires_approval_and_delivers_via_studio(make_app):
     from types import SimpleNamespace
 

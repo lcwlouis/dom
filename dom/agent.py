@@ -15,7 +15,7 @@ from pydantic import ValidationError
 
 from dom import turn_log
 from dom.adapters import WithheldTools
-from dom.actions import MAX_BUBBLES, Actions, Bubble, RequestedAction
+from dom.actions import MAX_BUBBLES, NOTHING_LEFT, Actions, Bubble, RequestedAction
 from dom.desktop.tools import OUTSIDE_RULE, carries_outside_content
 from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient
 from dom.salvage import Salvaged
@@ -66,6 +66,9 @@ MEDIA_FIELD_SHAPES = {
     "sticker": '"sticker": "<one of the offered emoji>"',
     "gif": '"gif": "<a short search query>"',
 }
+# The last resort, in his register: said only when his pick still names no sticker after the repair has told him it
+# does not, and he did not say so himself (R4-5).
+NO_STICKER = "don't have a sticker for that lol"
 MEDIA_NAMES = {"image": "photo", "voice": "voice note", "video_note": "video note", "sticker": "sticker", "gif": "GIF"}
 _FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL)
 Rescue = Callable[[str | None], Awaitable[Salvaged | None]]  # plain prose in, bubbles out (dom.salvage), or None
@@ -249,9 +252,10 @@ def media_promise_request(
     now = sorted(unkept & media_offered)
     never = sorted(unkept - media_offered)
     parts = ["Your reply promises media that it does not carry, so nothing would be sent."] if unkept else []
-    if unknown_sticker and "sticker" in now:
+    if unknown_sticker:
         parts.append(f'"{unknown_sticker}" is not one of your stickers. Put the closest one you have from the list in '
-                     'your note in "sticker", or say plainly that you have none for that.')
+                     'your note in "sticker". If you send none, say in your own words, in this same answer, that you have '
+                     'no sticker for that, and keep what else you were saying.')
     if labels:
         parts.append(f"Your bubbles show sticker labels ({', '.join(dict.fromkeys(labels))}). They only name a pick for "
                      'the "sticker" field and mean nothing to the reader: never write them in a bubble. Send the one you '
@@ -506,6 +510,29 @@ async def run_turn(
         labels = [label for bubble in actions.bubbles for label in shown_labels(bubble.text, stickers)]
         return (actions.model_copy(update={"sticker": None}) if unknown else actions), unknown, labels
 
+    def cut_unknown(checked: Actions, unknown: str | None) -> Actions:
+        """`checked` (its unknown sticker pick already taken out) with every sentence that promises media nothing
+        carries cut out. A pick still unknown when a sticker was asked for is told plainly, beside whatever else the
+        reply says: the sticker is not coming, and the reader should not wait for it."""
+        cut = checked.without_unkept_media_promises(media_asked)
+        said_so = any("sticker" in bubble.text.casefold() for bubble in cut.bubbles)  # judged after the cut: "here's a sticker" is gone
+        if unknown and "sticker" in media_asked and not said_so:
+            left = [bubble for bubble in cut.bubbles if bubble.text != NOTHING_LEFT]  # the line says it better
+            cut = cut.model_copy(update={"bubbles": [*left, Bubble(text=NO_STICKER)]})
+        return cut
+
+    def keep_draft_words(draft: Actions, repair: Actions) -> Actions:
+        """A repair that talks only about the sticker (none, or "no cat sticker") is not the whole answer: what the
+        draft said besides, and the repair does not carry on, stays before it."""
+        if any("sticker" not in bubble.text.casefold() for bubble in repair.bubbles):
+            return repair
+        heard = notes_mod.topic_words(" ".join(bubble.text for bubble in repair.bubbles))
+        lost = [
+            bubble for bubble in cut_unknown(sticker_faults(draft)[0], None).bubbles
+            if bubble.text != NOTHING_LEFT and (words := notes_mod.topic_words(bubble.text)) and not notes_mod.shared_words(words, heard)
+        ]
+        return repair.model_copy(update={"bubbles": [*lost, *repair.bubbles]}) if lost else repair
+
     async def succeed(actions: Actions) -> Actions:
         if stickers is not None and any(shown_labels(bubble.text, stickers) for bubble in actions.bubbles):
             turn_log.step("sticker labels taken out")
@@ -609,12 +636,12 @@ async def run_turn(
             actions = actions.without_studio_media()
         checked, unknown, labels = sticker_faults(actions)
         unkept = checked.unkept_media_promises(media_asked) if check_media_promises and not actions.no_response else set()
-        if (unkept or labels) and (nudge_withdrawn or repair_state.put_back_used):
-            if unkept:
+        if (unkept or labels or unknown) and (nudge_withdrawn or repair_state.put_back_used):
+            if unkept or unknown:  # a pick he has no sticker for is never sent: it would go out as a bare emoji (R4-5)
                 turn_log.step("media promise cut")
-                actions = checked.without_unkept_media_promises(media_asked)
-            unkept, labels = set(), []  # a label left goes out as its bare emoji (`succeed`)
-        if not unkept and not labels:
+                actions = cut_unknown(checked, unknown)
+            unkept, labels, unknown = set(), [], None  # a label left goes out as its bare emoji (`succeed`)
+        if not unkept and not labels and not unknown:
             actions = capped(actions)
             notes = style_faults(actions) if restyle and not failed_over else []
             if not notes:
@@ -637,11 +664,13 @@ async def run_turn(
         except Exception as exc:  # the promise is a lesser fault than losing the reply
             log.warning("media promise nudge failed in chat %s (%s)", ctx.chat_id, type(exc).__name__)
             fixed = None
-        result = capped(actions if fixed is None else fixed)
-        checked = sticker_faults(result)[0]
-        if checked.unkept_media_promises(media_asked):  # one repair only: a promise still standing is cut out, never sent
+        # A repair that answers nothing ("no_response", or no bubble and no media) leaves the draft's words standing.
+        usable = fixed is not None and not fixed.no_response and not fixed.says_nothing()
+        result = capped(keep_draft_words(actions, fixed) if usable else actions)
+        checked, still_unknown, _ = sticker_faults(result)
+        if still_unknown or checked.unkept_media_promises(media_asked):  # one repair only: what still stands is cut out, never sent
             turn_log.step("media promise cut")
-            result = checked.without_unkept_media_promises(media_asked)
+            result = cut_unknown(checked, still_unknown)
         return await succeed(result)
 
     async def restyled(actions: Actions, reply: dict | None, notes: list[str]) -> Actions:

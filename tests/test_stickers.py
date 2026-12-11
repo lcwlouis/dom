@@ -140,6 +140,22 @@ async def test_here_you_go_with_no_sticker_for_one_asked_for_is_put_back_never_s
     assert "promises media that it does not carry" in put_back and '"sticker"' in put_back
 
 
+async def test_a_cat_sticker_he_has_none_of_is_never_sent_as_a_bare_emoji_line(make_app):
+    """Live R4-5, through the dispatcher: the pick 🐱 with no sticker for it went out as a "🐱" text line and Dom never
+    said he had none. It is put back, and he says so in his own words; no sticker and no emoji line is sent."""
+    app = make_app(contents=(
+        '{"bubbles":[],"sticker":"🐱"}', '{"bubbles":[{"text":"no cat one, sorry. i do have the books"}]}',
+    ))
+    sticker_bot(app, {SET: [("📚", "file-a")]})
+    put(app.home, "stickers.toml", f"sets = [{json.dumps(SET)}]")
+    await app.stickers.refresh()
+    await online(app, OWNER)
+    await deliver(app, tg(OWNER, OWNER, "send me a cat sticker"))
+    assert [call[2] for call in app.bot.of("send")] == ["no cat one, sorry. i do have the books"]
+    assert not app.bot.of("sticker")
+    assert '"🐱" is not one of your stickers' in app.script.requests[1]["messages"][-1]["content"]
+
+
 async def test_unknown_sticker_emoji_ignored_and_logged(make_app, caplog):
     app = make_app()
     await executor.perform(
