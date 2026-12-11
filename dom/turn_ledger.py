@@ -69,7 +69,7 @@ _PENDING_PREFIX = ("asked the owner", "waiting for the owner's", "shown to the o
 _REFUSED_PREFIX = ("error:", "tool not available", "search failed", "search unavailable", "not started", "not sent:", "couldn't ")
 _RECEIPT_FIELDS = (
     "id", "when", "text", "repeat", "title", "status", "last_fired", "goal_id", "reason", "include_history", "unchecked_result",
-    "project", "checks",
+    "project", "checks", "moved_with_goal",
 )
 
 
@@ -179,6 +179,12 @@ class TurnLedger:
     def reminder_created(self) -> bool:
         return bool(self.match("remind", "create"))
 
+    def goal_moved_reminders(self) -> list[Receipt]:
+        """A receipt for each reminder a goal's date move moved (`goals update`: moved_with_goal), as if remind update
+        had moved it."""
+        return [Receipt("remind", "update", "done", row, True) for item in self.match("goals", "update")
+                for row in item.facts.get("reminders", ()) if row.get("moved_with_goal")]
+
     def job_proposed(self) -> bool:
         """A job card went up for the owner's approval: nothing runs yet, but the scheduling request has been handled."""
         return bool(self.match("propose_job", "run", outcome="pending"))
@@ -195,7 +201,10 @@ _USER_ACTION = re.compile(r"\b(?:you|they|he|she)\s+(?:(?:just|already)\s+)?(?:c
 _REMINDER = re.compile(r"\b(?:reminders?|pings?|nudges?|alarms?)\b", re.I)
 _DESKTOP = re.compile(r"\b(?:desktop|self-directed|browser task|own work)\b|#[ds][0-9a-f]{15}\b", re.I)
 _CANCEL = re.compile(r"\b(?:cancell?ed|cleared|killed|scrapped|binned|removed|deleted|stopped|gone|wiped)\b", re.I)
-_UPDATE = re.compile(r"\b(?:moved|changed|updated|shifted|rescheduled|pushed back)\b", re.I)
+_UPDATE = re.compile(
+    r"\b(?:moved|changed|updated|shifted|rescheduled|pushed back|slid|slides|bumped|(?:moves|went|came|followed) along)\b",
+    re.I,
+)
 _CREATE = re.compile(r"\b(?:set|added|scheduled|created|made)\b", re.I)
 _FINISHED = re.compile(r"\b(?:done|finished|completed|wrapped up|got the result|came back)\b", re.I)
 _STARTED = re.compile(r"\b(?:running|queued|started|launched|working on|checking now|pulled .* up)\b", re.I)
@@ -793,7 +802,10 @@ def _verdict(
                 continue
             if action == "create" and _BARE_DONE.fullmatch(clean) and not ledger.match("remind", "create"):
                 continue
-            return _reminder_claim(text, ledger.match("remind", action), ctx), "reminder"
+            entries = ledger.match("remind", action)
+            if action == "update":  # a goal's date move moves its linked reminders too: those rows back a move
+                entries += ledger.goal_moved_reminders()
+            return _reminder_claim(text, entries, ctx), "reminder"
         if move_requested and _BARE_DONE.search(clean):
             return bool(ledger.match("remind", "update")), "reminder"
 

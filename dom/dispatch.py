@@ -69,7 +69,7 @@ from dom import style as tone
 from dom.reflection import mood
 from dom.reminders import Reminders
 from dom.owner_time import day_words
-from dom.stickers import resolve_sticker
+from dom.stickers import resolve_sticker, sticker_fallback
 from dom.store import UnreadText
 from dom.skills import skill_view, skills_list
 from dom.telegram import executor, gate
@@ -2388,11 +2388,15 @@ class Dispatcher:
             if scope != "owner_dm" and (actions.sticker or actions.gif):
                 media = await app.active_context.directive(chat_id, "media")
                 if media == "off":  # the owner asked for no stickers or GIFs here (PAC §3.6)
-                    actions = actions.model_copy(update={"sticker": None, "gif": None})
+                    without = actions.model_copy(update={"sticker": None, "gif": None})
+                    if without.says_nothing():  # a reply that was only media says its emoji or GIF in words instead
+                        line = sticker_fallback(actions.sticker) if actions.sticker else f"*{actions.gif}*"
+                        without = without.model_copy(update={"bubbles": [Bubble(text=line or "🙂")]})
+                    actions = without
                 elif media == "less":
                     sticker_cooldown = max(sticker_cooldown * 4, 30 * 60)
-            # The cooldown keeps Dom from sending stickers on his own too often, a reply that is only a sticker too; one
-            # the owner asks for goes out.
+            # The cooldown keeps Dom from sending stickers on his own too often; one the owner asks for goes out, and so
+            # does one that is the whole reply in the owner's DM, where taking it would answer him with nothing (F-4).
             sticker_asked = newest is not None and newest.sender_user_id == app.owner_id and asks_for_sticker(newest.text or "")
             if actions.sticker and sticker_cooldown > 0 and not sticker_asked:
                 last_sticker = self._last_sticker.get(chat_id)
@@ -2400,7 +2404,8 @@ class Dispatcher:
                     without = actions.model_copy(update={"sticker": None})  # Actions is a pydantic model
                     asked = asked_media(newest.text or "") if newest is not None and not newest.is_bot else frozenset()
                     # Never a "here you go" with what it hands over taken away (R4-3).
-                    if "sticker" not in without.unkept_media_promises(asked):
+                    whole_reply = scope == "owner_dm" and without.says_nothing()
+                    if not whole_reply and "sticker" not in without.unkept_media_promises(asked):
                         actions = without
 
             pac_heard = await app.active_context.heard_at_send(chat_id) if attempt.pac_turn is not None else ()

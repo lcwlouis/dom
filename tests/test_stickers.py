@@ -684,7 +684,7 @@ async def test_the_cooldown_never_takes_the_sticker_a_reply_hands_over(make_app)
     assert [call[0] for call in app.bot.calls if call[0] != "action"] == ["send", "sticker"]
 
 
-async def sticker_only_turn(make_app, text, *, sender=FRIEND, ago=60, media=None):
+async def sticker_only_turn(make_app, text, *, sender=FRIEND, ago=60, media=None, chat=GROUP):
     """A reply that is only a sticker, a sticker having gone out `ago` seconds before: what the owner sees."""
     app = make_app(contents=('{"bubbles":[],"sticker":"📚"}',))
     sticker_bot(app, {SET: [("📚", "file-a")]})
@@ -695,9 +695,9 @@ async def sticker_only_turn(make_app, text, *, sender=FRIEND, ago=60, media=None
         async def directive(chat_id, kind):
             return media if kind == "media" else None
         app.active_context.directive = directive
-    await online(app)
-    app.dispatch._last_sticker[GROUP] = app.dispatch.now() - timedelta(seconds=ago)
-    await deliver(app, tg(GROUP, sender, text))
+    await online(app, chat)
+    app.dispatch._last_sticker[chat] = app.dispatch.now() - timedelta(seconds=ago)
+    await deliver(app, tg(chat, sender, text))
     return [call[0] for call in app.bot.calls if call[0] != "action"]
 
 
@@ -714,6 +714,17 @@ async def test_a_reply_that_is_only_a_sticker_keeps_the_cooldown(make_app, text,
 async def test_a_sticker_only_reply_keeps_the_chats_media_setting(make_app, media, sent):
     """Five minutes after a sticker the cooldown (3 min) has passed, but "less" stickers here stretches it to 30 min."""
     assert ("sticker" in await sticker_only_turn(make_app, "haha nice", ago=300, media=media)) == sent
+
+
+async def test_in_the_owners_dm_the_cooldown_never_leaves_a_reply_empty(make_app):
+    """F-4, live: "any sticker you like" got only 👀. The reply was only a sticker, and the cooldown took it."""
+    assert "sticker" in await sticker_only_turn(make_app, "any sticker you like", sender=OWNER, chat=OWNER)
+
+
+async def test_with_media_off_a_sticker_only_reply_says_its_emoji_instead(make_app):
+    """F-4: the chat's "no stickers" setting takes the sticker, and a reply that was only that sends its emoji."""
+    calls = await sticker_only_turn(make_app, "haha nice", ago=3600, media="off")
+    assert calls == ["send"]
 
 
 async def test_the_turn_note_spells_out_a_few_stickers_of_a_big_collection(make_app):

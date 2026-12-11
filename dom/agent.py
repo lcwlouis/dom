@@ -729,17 +729,32 @@ async def run_turn(
         )})
         return True
 
-    def put_back_required_tool(reply: dict | None) -> bool:
-        """Give a required tool one put-back. A reminder needs a successful call, including on a recomposed turn."""
+    required_first: Actions | None = None  # the answer a required-tool put-back asked again about
+
+    def put_back_required_tool(actions: Actions | None, reply: dict | None) -> bool:
+        """Give a required tool one put-back. A reminder needs a successful call, including on a recomposed turn. The
+        answer put back is kept: if the retry comes back empty or fails, it goes out instead (F-3)."""
+        nonlocal required_first
         if repair_state.put_back_used or not required_tool_missing():
             return False
         repair_state.put_back_used = True
+        if actions is not None and not actions.no_response and not actions.says_nothing():
+            required_first = actions
         trace.append("required tool")
         turn_log.step("Required tool put back")
         log.info("chat %s: %s was asked for and did not complete, put back once", ctx.chat_id, required_tool[0])
         messages.append({"role": "assistant", "content": (reply or {}).get("content") or ""})
         messages.append({"role": "user", "content": required_tool[1]})
         return True
+
+    def first_answer(why: str) -> tuple[Actions, dict | None]:
+        """The answer the required-tool put-back asked again about, when the retry gave `why` instead (F-3: "remind me
+        yesterday at 5pm" answered rightly, then the retry said nothing, and only 👀 went out)."""
+        assert required_first is not None
+        trace.append("first answer")
+        turn_log.step("Required tool retry gave nothing; the first answer goes out")
+        log.info("chat %s: the required-tool retry gave %s; the first answer goes out", ctx.chat_id, why)
+        return required_first, None
 
     def put_back_untaken_nudge(actions: Actions, reply: dict | None) -> bool:
         """At a good moment the note named (`media_nudge`), an answer with no voice note, photo or video note (a sticker
@@ -785,7 +800,7 @@ async def run_turn(
         return True
 
     def put_back(actions: Actions, reply: dict) -> bool:
-        if put_back_required_tool(reply) or put_back_action(actions, reply):
+        if put_back_required_tool(actions, reply) or put_back_action(actions, reply):
             return True
         if not actions.no_response and not repair_state.put_back_used and not tools_called:
             sentence = draft_issue(actions, ledger, requested, ctx, keep_word and bool(offered or requested))
@@ -852,6 +867,8 @@ async def run_turn(
             if actions is not None:
                 if put_back(actions, reply):
                     continue
+                if required_first is not None and (actions.no_response or actions.says_nothing()):
+                    actions, reply = first_answer("an empty answer")
                 return await settle(actions, reply)
         trace.append("malformed")
         if escalation is not None:
@@ -872,6 +889,9 @@ async def run_turn(
         reply = None
 
     await resolve()
+    if required_first is not None and required_tool_missing():
+        actions, reply = first_answer("no usable answer")
+        return await settle(actions, reply, restyle=False)
     # Ask again without tools: with them offered the model may call one more instead of answering.
     # The shape of what was wrong (keys and error kinds, never text) lets the model fix that instead of repeating it.
     request = f"{CORRECTION} What was wrong: {malformed_shape(reply)}." if reply is not None else FINAL_REQUEST

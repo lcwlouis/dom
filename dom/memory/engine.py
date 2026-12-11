@@ -880,18 +880,34 @@ def _check(ok: bool, code: str) -> None:
 _ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
+# The memory writer's note on a change it made, a bracket that opens with the change: "(corrected 11 Dec 2026 from Thu
+# 7 Jan)", "(moved from Wed 13 Jan)", "(was Sat 16 Jan)".
+_CHANGE_NOTE = re.compile(
+    r"\s*\(\s*(?:corrected|moved|changed|updated|rescheduled|was)\b[^()]*\)", re.IGNORECASE,
+)
+
+
 def moved_day(day: str | None, old: str, new: str) -> str | None:
     """A dated fact's `valid_until` (or `event_date`) once its wording goes from `old` to `new` (R4-2: the vinyl swap
     moved to Sun 24 Jan 2027 and still ran "until 2027-01-23"): moved as far as the fact's date moved, from one full
     date to another ("Sat 23 Jan 2027" to "Sun 24 Jan 2027", "23 Jan 2027" to "24 Jan 2028"; the old day named again
     without its year, "moved from Wed 13 Jan", is not a new one).
 
+    The writer's own note on a change ("(corrected 11 Dec 2026 from Thu 7 Jan)", "(moved from …)") names no date of
+    the fact and is left out of both wordings (F-5). When the old wording names `day` itself, that is the date that
+    moves, whatever else it names ("Sat 16 Jan 2027 …; flying up Fri 15 Jan").
+
     It fails safe by staying as it was, the end the fact was filed with, whenever the move is not one sure pair: the old
-    wording names more than one date, the new one more than one other, or either date has no year (a year can't be
-    worked out the way the memory pass worked it out on filing, from the message dates, so none is guessed)."""
+    wording names more than one date and none is `day`, the new one more than one other, or either date has no year (a
+    year can't be worked out the way the memory pass worked it out on filing, from the message dates, so none is
+    guessed)."""
     if not day or not _ISO_DAY.fullmatch(day):
         return day
+    old, new = _CHANGE_NOTE.sub("", old), _CHANGE_NOTE.sub("", new)
     before = set(fact_match.named_dates(old))
+    filed = date.fromisoformat(day)
+    if (filed.month, filed.day, filed.year) in before:
+        before = {(filed.month, filed.day, filed.year)}
     if len(before) != 1:
         return day
     was = next(iter(before))

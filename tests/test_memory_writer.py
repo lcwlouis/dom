@@ -648,6 +648,23 @@ def test_an_end_moves_only_with_one_sure_move_of_a_full_date(old, new, until):
     assert engine.moved_day("2027-01-23", old, new) == until
 
 
+@pytest.mark.parametrize(("day", "old", "new", "until"), [
+    # F-5, live: the writer's own note names the day it wrote the change, a second full date
+    ("2027-01-07", "Book club meets Thu 7 Jan 2027 at 8pm at Bishan library, reading The Remains of the Day.",
+     "Book club meets Fri 8 Jan 2027 at 8pm at Bishan library, reading The Remains of the Day (corrected 11 Dec 2026 "
+     "from Thu 7 Jan).", "2027-01-08"),
+    # the old wording names another day too: the one the fact was filed under is the one that moved
+    ("2027-01-16", "Cousin Mei's wedding is Sat 16 Jan 2027 in Penang; flying up Fri 15 Jan.",
+     "Cousin Mei's wedding is Sun 17 Jan 2027 in Penang (corrected 11 Dec 2026 from Sat 16 Jan); his flight up is "
+     "unconfirmed.", "2027-01-17"),
+    ("2027-01-23", "Show on Sat 23 Jan 2027", "Show on Sun 24 Jan 2027 (was Sat 23 Jan 2027)", "2027-01-24"),
+    # a bracket that is no note of a change still counts
+    ("2027-01-23", "Show on Sat 23 Jan 2027", "Show on Sun 24 Jan 2027 (doors 25 Jan 2027)", "2027-01-23"),
+])
+def test_the_writers_note_on_a_change_names_no_date_of_the_fact(day, old, new, until):
+    assert engine.moved_day(day, old, new) == until
+
+
 async def test_an_approved_rewording_or_disputed_change_moves_the_end_with_the_day(make_app):
     """R4-2: an approved edit card (`Unit.correct`) and an accepted Disputed card move the end too; the Disputed one
     used to lose it."""

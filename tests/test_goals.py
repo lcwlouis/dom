@@ -104,6 +104,20 @@ async def test_goal_validation_rejects_bad_inputs(make_app, kwargs, match):
         await app.goals.create(**kwargs)
 
 
+async def test_a_goal_created_with_a_note_keeps_it_as_its_first_progress_note(make_app):
+    """F-2, live: goals create was refused three times over a `note`, and Dom gave up on the goal."""
+    app = make_app()
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, reminders=app.dispatch.reminders, app=app)
+    created = json.loads(await GOALS_TOOL.handler(
+        {"action": "create", "text": "Finish reading Paper Lanterns", "target_date": "2026-12-20",
+         "note": "Finish reading Paper Lanterns by Sun 20 Dec 2026."}, ctx))
+    assert created["status"] == "active" and created["progress_note"].startswith("Finish reading Paper Lanterns")
+    [goal] = json.loads(await GOALS_TOOL.handler({"action": "list"}, ctx))
+    assert goal["progress_note"] == created["progress_note"]
+    refused = await GOALS_TOOL.handler({"action": "create", "text": "Run 5k", "reminder_id": "r1"}, ctx)
+    assert refused.startswith("error: create does not use reminder_id") and "without reminder_id" in refused
+
+
 async def test_a_goal_update_refuses_a_field_it_would_ignore(make_app):
     app = make_app()
     ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, reminders=app.dispatch.reminders, app=app)
@@ -518,3 +532,35 @@ async def test_the_unused_goal_routes_are_gone(make_app, browser):
             assert (await client.post(f"/api/goals/{name}", json=body, headers=JSON)).status_code in (403, 404, 405), name  # the guard refuses a POST nobody lists
         [kept] = (await client.get("/api/goals")).json()["goals"]
         assert kept["text"] == "Read more" and kept["progress_note"] == ""
+
+
+async def test_a_reminder_move_is_claimed_only_when_the_goal_move_moved_it(make_app):
+    """F-1, live: after a goal's date moved, Dom said its check-in "slid along… Sat 26 Dec, 20:00 now". It was never
+    linked, the move result listed no reminder, and the claim check let it through."""
+    from dom.actions import Actions, Bubble
+    from dom.turn_ledger import TurnLedger, verify
+
+    app = make_app()
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, reminders=app.dispatch.reminders, app=app)
+    gid = json.loads(await GOALS_TOOL.handler(
+        {"action": "create", "text": "Finish reading Paper Lanterns", "target_date": "2026-12-20"}, ctx))["id"]
+    await REMIND_TOOL.handler({"action": "create", "when": "2026-12-19T20:00", "text": "Paper Lanterns check-in"}, ctx)
+    args = {"action": "update", "goal_id": gid, "target_date": "2026-12-27"}
+    unlinked = await GOALS_TOOL.handler(args, ctx)
+    assert json.loads(unlinked)["reminders_moved"] == [] and "none is linked" in json.loads(unlinked)["note"]
+    claim = "pushed it to Sun 27 Dec. the check-in reminder slid along with it, so it's Sat 26 Dec, 20:00 now."
+
+    async def checked(result):
+        ledger = TurnLedger()
+        ledger.record({"name": "goals", "arguments": json.dumps(args)}, result, ("goals", "update", 0))
+        return (await verify(Actions(bubbles=[Bubble(text=claim)]), ledger, (), ctx, False)).bubbles[0].text
+
+    assert "slid along" not in await checked(unlinked)
+    # linked, as the remind tool now asks for a goal's check-in: the move moves it, and the same claim stands
+    linked = json.loads(await REMIND_TOOL.handler(
+        {"action": "create", "when": "2026-12-26T20:00", "text": "Paper Lanterns check-in", "goal_id": gid}, ctx))
+    args["target_date"] = "2027-01-03"
+    moved = await GOALS_TOOL.handler(args, ctx)
+    assert json.loads(moved)["reminders_moved"] == [linked["id"]]
+    claim = "pushed it to Sun 3 Jan. the check-in reminder slid along with it, so it's Sat 2 Jan, 20:00 now."
+    assert "slid along" in await checked(moved)
