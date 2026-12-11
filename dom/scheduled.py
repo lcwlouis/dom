@@ -95,6 +95,19 @@ STEERS_BOTS_IN_MESSAGE = (
 OUTPUT_SCREEN_BARS = (webread.MIN_CONFIDENCE, 0.5)
 OUTPUT_SCREENS = 2  # an undecided screen is asked once more before the run is held
 UNDECIDED = "output screen could not decide"
+UNAVAILABLE = "output screen unavailable"
+FLAGGED = "the output screen flagged the message"
+# The stored reasons stay the code's (a held run is matched on UNDECIDED); the owner reads these words (F-11).
+SHOWN_DETAIL = {
+    UNDECIDED: "Dom wasn't sure it was safe to send",
+    UNAVAILABLE: "the safety check couldn't run",
+    FLAGGED: "the safety check stopped it",
+}
+
+
+def shown_detail(detail: str) -> str:
+    """A run's reason as the owner reads it on Jobs, Setup and the turn log."""
+    return SHOWN_DETAIL.get(detail, detail)
 UNDECIDED_NOTE = "Held because the safety check couldn't decide whether it was safe to send. Here it is, unchecked:"
 _URL = re.compile(r"""\b(?:[a-z][a-z0-9+.-]*://|(?:mailto|tel|sms|tg):)[^\s<>()"'\x60]*""", re.IGNORECASE)
 _DOMAIN = re.compile(
@@ -712,7 +725,7 @@ class ScheduledJobs:
                     detail = "model unavailable" if model else f"unexpected error ({type(exc).__name__})"
                     if delivery_started:
                         detail = "delivery failed; may have been sent"
-                turn_log.outcome(f"Scheduled job {OUTCOME_WORDS.get(state, state)}" + (f": {detail}" if detail else ""))
+                turn_log.outcome(f"Scheduled job {OUTCOME_WORDS.get(state, state)}" + (f": {shown_detail(detail)}" if detail else ""))
         except asyncio.CancelledError:
             # A restarted app also recovers any claim that survived cancellation during a database write.
             current = await store.get_job_run(run["id"])
@@ -787,9 +800,7 @@ class ScheduledJobs:
                         break
                 if verdict != [True, True]:
                     log.info("scheduled job output held: output screen %s", why or "flagged the message")
-                    reason = {
-                        "unavailable": "output screen unavailable", "undecided": UNDECIDED,
-                    }.get(why, "the output screen flagged the message")
+                    reason = {"unavailable": UNAVAILABLE, "undecided": UNDECIDED}.get(why, FLAGGED)
             if not reason:
                 draft = [bubble.text for bubble in actions.bubbles]
             return reason or None

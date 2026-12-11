@@ -2115,3 +2115,9 @@ async def test_a_follow_up_in_its_own_chat_is_held_when_the_leak_check_cannot_ru
     await tick_at(app, at("2026-01-03T18:00"))
     assert app.bot.of("send", GROUP) == []
     assert items(app)[0]["drop_reason"] == "held back: possible leak"
+
+
+def test_the_gist_names_the_thing_not_the_person():
+    """F-11: Between chats showed "You: Ask how the lunch with his friend went." The gist the owner reads beside his own
+    name is asked for without he or his."""
+    assert '"how the Suntec lunch went"' in MIND_NOTE and "never he, she, his or her" in MIND_NOTE

@@ -66,6 +66,8 @@
   } as const;
 
   const title = $derived(module ? (data?.rows.find((row) => row.id === module)?.title ?? "Set up") : "Setup");
+  // A row's help is the guide's section on GitHub, a link rather than a path to read (F-11).
+  const DOCS = "https://github.com/lcwlouis/dom/blob/main";
 </script>
 
 <PageHeader
@@ -138,7 +140,7 @@
               {#if row.command}
                 <p class="text-sm text-muted-foreground">On the machine Dom runs on: <code class="font-mono">{row.command}</code></p>
               {/if}
-              {#if row.docs}<p class="text-meta text-muted-foreground">What this means: <code class="font-mono">{row.docs}</code></p>{/if}
+              {#if row.docs}<a class="w-fit text-meta text-muted-foreground underline underline-offset-4 hover:text-foreground" href={`${DOCS}/${row.docs}`} target="_blank" rel="noreferrer">What this means<span class="sr-only"> for {row.title}</span></a>{/if}
               {#if checks[row.id]}
                 <ul class="grid gap-1 text-sm" aria-label={`${row.title} checks`}>
                   {#each checks[row.id] as item (item.id)}

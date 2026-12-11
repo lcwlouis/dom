@@ -365,6 +365,26 @@ async def test_an_unsure_no_to_the_action_question_is_not_taken_at_the_bot_quest
     assert not app.store._conn.execute("SELECT 1 FROM messages WHERE role = 'assistant'").fetchall()
 
 
+async def test_an_undecided_run_reads_in_plain_words_on_jobs_setup_and_the_turn_log(make_app, browser):
+    """F-11: the stored reason stays the code's; what the owner reads says what happened, and Setup names each job."""
+    app = await ready(make_app, BRIEF, BRIEF)
+    app.jev.answer = lambda state, key: verdict(confidence=0.6 if key == "h1" else 1)
+    first = await create(app)
+    await create(app, title="Evening brief")
+    await tick(app)
+    plain = "Dom wasn't sure it was safe to send"
+    assert (await latest(app, first))["detail"] == "output screen could not decide"  # stored as before
+    async with browser(app) as client:
+        jobs = (await client.get("/api/work/jobs")).json()
+        turns = (await client.get("/api/system/turns")).json()["turns"]
+    assert [job["last_run"]["detail"] for job in jobs["jobs"]] == [plain, plain]
+    assert all("output screen" not in turn["outcome"] for turn in turns)
+    assert any(turn["outcome"] == f"Scheduled job held: {plain}" for turn in turns)
+    [check] = [check for check in _scheduled_jobs(app.config, app.home.root) if check.id == "jobs.runs"]
+    assert "output screen" not in check.detail and plain in check.detail
+    assert "Daily brief" in check.detail and "Evening brief" in check.detail  # every job that didn't go out, named
+
+
 async def test_an_undecided_output_is_screened_once_more_then_shown_to_the_owner_unsent(make_app, caplog):
     caplog.set_level("INFO")
     text = "Morning. A reminder:\nmerge the PRs\n\nand the docs one too"

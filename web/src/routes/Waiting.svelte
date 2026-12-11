@@ -239,7 +239,7 @@
     <ReviewItem kind={KINDS[card.kind] ?? card.label} title={card.title} icon={ICONS[card.kind] ?? NotebookPen} id={card.id} problem={pending[card.id]}>
       {#if card.label !== KINDS[card.kind] && !ACTIVITY_KINDS.has(card.kind)}<p class="text-meta text-muted-foreground">{card.label}</p>{/if}
       {#if card.kind === "soul_edit" || card.kind === "memory_edit"}
-        {#if card.diff?.length}<ScrollRegion label={`Changes in #${card.id}`}><DiffLines lines={card.diff} language="markdown" /></ScrollRegion>{/if}
+        {#if card.diff?.length}<ScrollRegion label={`Changes in ${card.title}`}><DiffLines lines={card.diff} language="markdown" /></ScrollRegion>{/if}
       {:else if card.kind === "skill"}
         <p>{card.description}</p>
         <Code text={card.text ?? ""} language="markdown" focusable class="max-h-64 overflow-auto rounded-lg border bg-raised/50 p-3 text-[0.8rem] break-words whitespace-pre-wrap" />
@@ -571,9 +571,9 @@
             <li id={`settled-${row.id}`} tabindex="-1" class={cn("flex flex-wrap items-center gap-x-3 gap-y-2 border-t pt-2 outline-none first:border-t-0 first:pt-0", row.id === linked && "rounded-md ring-2 ring-signal/70")}>
               <div class="min-w-0 flex-1">
                 <p class="flex flex-wrap items-center gap-2 text-sm font-medium">{row.label} <Badge variant={row.status === "approved" ? "secondary" : "outline"}>{row.outcome}</Badge></p>
-                <p class="text-sm break-words text-muted-foreground"><span class="font-mono">#{row.id}</span> {row.title}</p>
+                <p class="text-sm break-words text-muted-foreground">{row.title}</p>
               </div>
-              <Button variant="destructive" size="sm" disabled={page.busy} aria-label={`Delete settled proposal ${row.id}`} onclick={() => (deleting = row)}>Delete</Button>
+              <Button variant="destructive" size="sm" disabled={page.busy} aria-label={`Delete settled: ${row.title}`} onclick={() => (deleting = row)}>Delete</Button>
             </li>
           {/each}
         </ul>
@@ -593,7 +593,7 @@
 />
 <Confirm
   bind:open={() => deleting !== null, (open) => !open && (deleting = null)}
-  title={`Delete settled proposal #${deleting?.id}?`}
+  title="Delete this settled item?"
   description="A copy is saved to the deletion archive."
   keep="Keep it"
   action="Delete proposal"

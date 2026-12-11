@@ -39,7 +39,12 @@ def _default_port(ctx: Context) -> int:
 
 def _state(ctx: Context) -> StepState:
     web = ctx.config.web
-    detail = "Off" if not web.enabled else "Cloudflare Access" if web.access_team else "This machine only"
+    # A public address without Cloudflare Access (a Tailscale Serve name) reaches it too: /setup links that address.
+    public = urlsplit(web.public_url.strip()).netloc
+    detail = (
+        "Off" if not web.enabled else "Cloudflare Access" if web.access_team
+        else f"This machine and {public}" if public else "This machine only"
+    )
     return StepState(web.enabled, detail)
 
 

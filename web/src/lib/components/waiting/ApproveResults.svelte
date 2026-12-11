@@ -35,7 +35,7 @@
       <li class="flex items-start gap-2.5 text-sm">
         <StatusGlyph status={GLYPH[outcome.status]} class="mt-0.5" />
         <div class="min-w-0 flex-1">
-          <p class="[overflow-wrap:anywhere]"><span class="font-mono text-muted-foreground">#{outcome.id}</span> {outcome.title}</p>
+          <p class="[overflow-wrap:anywhere]">{outcome.title}</p>
           <p class={cn("text-meta [overflow-wrap:anywhere]", outcome.status === "failed" ? "text-coral" : "text-muted-foreground")}>{why(outcome)}</p>
         </div>
       </li>

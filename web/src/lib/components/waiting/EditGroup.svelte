@@ -55,16 +55,16 @@
               <span class="pt-0.5 font-mono text-xs text-muted-foreground" aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
               <div class="min-w-0 flex-1 basis-48">
                 <p class="text-sm font-medium [overflow-wrap:anywhere]">{inGroup(item.title, file)}</p>
-                <p class="text-meta text-muted-foreground">{item.label} · #{item.id}</p>
+                <p class="text-meta text-muted-foreground">{item.label}</p>
               </div>
               <div class="flex gap-1.5">
-                <Button size="sm" disabled={busy} onclick={() => ondecide(item.id, true)}>Approve<span class="sr-only"> #{item.id}</span></Button>
-                <Button size="sm" variant="destructive" disabled={busy} onclick={() => ondecide(item.id, false)}>Reject<span class="sr-only"> #{item.id}</span></Button>
+                <Button size="sm" disabled={busy} aria-label={`Approve: ${inGroup(item.title, file)}`} onclick={() => ondecide(item.id, true)}>Approve</Button>
+                <Button size="sm" variant="destructive" disabled={busy} aria-label={`Reject: ${inGroup(item.title, file)}`} onclick={() => ondecide(item.id, false)}>Reject</Button>
               </div>
             </div>
             <div class="px-3.5 pt-2 pb-3.5 text-sm">
               {#if item.diff?.length}
-                <ScrollRegion label={`Changes in #${item.id}`}><DiffLines lines={item.diff} language="markdown" /></ScrollRegion>
+                <ScrollRegion label={`Changes in ${inGroup(item.title, file)}`}><DiffLines lines={item.diff} language="markdown" /></ScrollRegion>
               {:else if item.text}
                 <p class="[overflow-wrap:anywhere]">{item.text}</p>
               {/if}

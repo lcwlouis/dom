@@ -1,5 +1,5 @@
 /** Layered memory's pages (dom/web/api_layered.py): the overview, a page, a fact's drawer, the Inbox and Dom's own life. */
-import { getJSON, send } from "$lib/api";
+import { getJSON, remembered, send } from "$lib/api";
 
 export const LAYERED = "/api/memory/layered";
 
@@ -58,12 +58,25 @@ export type DomLife = {
   journal: { date: string; mood: string; entry: string }[]; // newest first, one item per entry
 };
 
+// The views a revisit starts from (`remembered`), as the other pages do (#397), so Memory comes back at once (F-8).
+const VIEWS = {
+  overview: LAYERED, page: (id: number) => `${LAYERED}/page?id=${id}`, inbox: `${LAYERED}/inbox`, dom: `${LAYERED}/dom`,
+};
+const keep = { keep: true };
+
 export const memory = {
-  overview: () => getJSON<Overview>(LAYERED),
-  page: (id: number) => getJSON<PageView>(`${LAYERED}/page?id=${id}`),
+  overview: () => getJSON<Overview>(VIEWS.overview, undefined, keep),
+  page: (id: number) => getJSON<PageView>(VIEWS.page(id), undefined, keep),
   fact: (id: number) => getJSON<FactDetail>(`${LAYERED}/fact?id=${id}`),
-  inbox: () => getJSON<Inbox>(`${LAYERED}/inbox`),
-  dom: () => getJSON<DomLife>(`${LAYERED}/dom`),
+  inbox: () => getJSON<Inbox>(VIEWS.inbox, undefined, keep),
+  dom: () => getJSON<DomLife>(VIEWS.dom, undefined, keep),
+  /** What the last visit showed, while a fresh read runs. */
+  last: {
+    overview: () => remembered<Overview>(VIEWS.overview),
+    page: (id: number | null) => (id ? remembered<PageView>(VIEWS.page(id)) : null),
+    inbox: () => remembered<Inbox>(VIEWS.inbox),
+    dom: () => remembered<DomLife>(VIEWS.dom),
+  },
   act: (id: number, action: string, value: string | number | null = null) => send<{ unit: number }>(`${LAYERED}/fact`, { id, action, value }),
   addFact: (id: number, text: string, layer: Layer) => send<{ unit: number }>(`${LAYERED}/page/add`, { id, text, layer }),
   merge: (id: number, other: number) => send<{ unit: number; page: number }>(`${LAYERED}/page/merge`, { id, other }),
@@ -74,6 +87,15 @@ export const memory = {
   answer: (id: number, action: string, page: number | null = null) => send<{ unit: number }>(`${LAYERED}/inbox`, { id, action, page }),
   domAction: (action: string, body: { id?: number; text?: string }) => send<{ message: string }>(`${LAYERED}/dom`, { action, ...body }),
 };
+
+/** "Sam's", "James'": a name's possessive (F-10: never "mugs's"). */
+export const possessive = (name: string) => (/s$/i.test(name) ? `${name}'` : `${name}'s`);
+
+/** A fact's page in a sentence: "your page", "Sam's page", or a topic's "the Glaze 20 test mugs page". */
+export function pageName(kind: string, label: string): string {
+  if (kind === "owner") return "your page";
+  return kind === "person" ? `${possessive(label)} page` : `the ${label} page`;
+}
 
 /** "2026-11-22T20:30:00+00:00" -> "22 Nov, 20:30", on the viewer's clock. */
 export function when(stamp: string | null | undefined): string {

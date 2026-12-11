@@ -1,0 +1,7 @@
+- **Turn log says when Dom didn't answer you.** A message in your DM that got no reply now shows "Not answered" (with "marked seen 👀" when he reacted) instead of a green "Done".
+- **Memory opens straight away on a revisit.** The Library, a page, the Inbox and Dom's notes show what you saw last while they refresh, instead of a skeleton every time.
+- **Same date format on Reminders.** Every due time reads like "Sat 26 Dec, 12:00", with the year only when it's far off. Today's presence line no longer ends in "..".
+- **Clearer network check wording.** Setup, Tasks and Today say the time is from Dom's last own task and that he checks again before each one, so an old time after a restart no longer looks broken.
+- **Plain words instead of internal ones.** Jobs, Setup and the turn log say "Dom wasn't sure it was safe to send" instead of internal check names; Setup names every job whose last run failed; held tasks explain the network check in plain words; Waiting no longer shows internal ids; Setup's "What this means" opens the docs on GitHub; Between chats drops "You:" on your own notes; Memory page names read right (no more "mugs's").
+- **Fewer repeat ideas in For you.** Dom's night reflection now sees the cards still waiting for you and goals you just dropped or finished, so it stops writing new cards that repeat them.
+- **Setup shows where the dashboard is reachable.** With a public address set, the dashboard step names it.

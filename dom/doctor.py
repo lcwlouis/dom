@@ -180,12 +180,14 @@ def _scheduled_jobs(config: Config, home: Path) -> list[Check]:
     if needs_search and not search_ready(config):
         findings.append(Check("warn", "scheduled jobs", "jobs.search", "jobs", f"{needs_search} jobs need a configured web search route."))
     if failing := [(title, state, detail) for title, state, detail in latest if state in ("held", "failed", "missed")]:
-        title, state, detail = failing[0]
-        findings.append(Check(
-            "warn", "scheduled jobs", "jobs.runs", "jobs",
-            f"The latest run of {len(failing)} of {len(latest)} jobs did not go out: {title} was {state}"
-            + (f" ({detail})" if detail else "") + ". See Today → Jobs.",
-        ))
+        from dom.scheduled import shown_detail  # lazily: doctor runs without the bot's modules loaded
+
+        def said(title: str, state: str, detail: str) -> str:
+            return f"{title} was {state}" + (f" ({shown_detail(detail)})" if detail else "")
+
+        runs = "; ".join(said(*row) for row in failing)  # each one, never one named for "2 of 2"
+        lead = "The latest run didn't go out" if len(failing) == 1 else f"The latest run of {len(failing)} jobs didn't go out"
+        findings.append(Check("warn", "scheduled jobs", "jobs.runs", "jobs", f"{lead}: {runs}. See Today → Jobs."))
     return findings
 
 
@@ -329,11 +331,19 @@ def _self_work(config: Config, home: Path) -> Check:
     at = _local_stamp(at, config)
     if ok is not True:
         # Plain words for Setup and /setup; the probe's own reason (`detail`) is on the Own work page, behind its glyph.
+        # The time is the last task's: the guard runs inside a started sandbox, so a restart doesn't check it (R4-9).
         return Check(
             "warn", "self-directed work", "self-work", "desktop",
-            f"Dom's own tasks are paused: he couldn't confirm his sandbox is cut off from your home network (checked {at}). {hint}",
+            f"Dom's last own task was held back ({at}): he couldn't confirm his sandbox is cut off from your home "
+            f"network. {AGAIN} {hint}",
         )
-    return Check("ok", "self-directed work", "self-work", "desktop", f"Dom's sandbox is cut off from your home network (checked {at}).")
+    return Check(
+        "ok", "self-directed work", "self-work", "desktop",
+        f"Dom's sandbox was cut off from your home network at his last own task ({at}). {AGAIN}",
+    )
+
+
+AGAIN = "He checks again before each task."
 
 
 def _local_stamp(stamp: object, config: Config) -> str:

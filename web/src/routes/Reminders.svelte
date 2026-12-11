@@ -58,15 +58,16 @@
     { id: "done", title: "Done", rows: newest(rows.filter((row) => row.status === "done")) },
     { id: "cancelled", title: "Cancelled", rows: newest(rows.filter((row) => row.status === "cancelled")) },
   ].filter((section) => section.id === "upcoming" || section.rows.length > 0));
-  const thisYear = new Date().getFullYear();
-  // "Sat 5 Dec, 20:00" (with the year when it isn't this one); a server without `due_at` sends its own words.
+  // "Sat 5 Dec, 20:00", one shape for every row: the year only when the day is half a year or more away, where the
+  // month alone could mean two dates (G-3). A server without `due_at` sends its own words.
+  const parts = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  const HALF_YEAR = 182 * 86_400_000;
   function dueLabel(row: Reminder): string {
     if (!row.due_at) return row.due;
     const at = new Date(row.due_at);
-    return at.toLocaleString("en-GB", {
-      weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
-      ...(at.getFullYear() === thisYear ? {} : { year: "numeric" }),
-    });
+    const part = Object.fromEntries(parts.formatToParts(at).map((item) => [item.type, item.value]));
+    const year = Math.abs(at.getTime() - Date.now()) >= HALF_YEAR ? ` ${part.year}` : "";
+    return `${part.weekday} ${part.day} ${part.month}${year}, ${part.hour}:${part.minute}`;
   }
   // A reminder that left the list (deleted elsewhere) drops out of the selection.
   const chosen = $derived(rows.filter((row) => selected.includes(row.id)));

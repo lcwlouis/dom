@@ -30,6 +30,8 @@ export const rowIcons = {
 };
 export const upcomingLabels = { reminder: "reminder", calendar: "calendar", checkin: "goal check-in", sending: "sending soon" };
 export const mediaLabels = { photo: "Photo", voice: "Voice note", video_note: "Video note" };
+/** A line as a spoken sentence: a full stop only where it doesn't end in one already ("…a new one." not "..") (G-3). */
+export const sentence = (text: string) => (!text || /[.!?…]$/.test(text.trim()) ? text : `${text}.`);
 export const money = (amount: number) => `$${amount.toFixed(2)}`;
 export const spendPercent = (item: Extract<PresenceItem, { id: "spend" }>) => Math.floor(100 * item.amount / item.cap);
 
