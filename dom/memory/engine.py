@@ -137,8 +137,11 @@ class Unit:
                 (entity["id"], digest),
             ).fetchone()
             if same is not None:
-                self._add_sources(same[0], message_ids, import_batch_id, excerpt)
-                db.used(self.conn, [int(same[0])])
+                new = self._add_sources(same[0], message_ids, import_batch_id, excerpt)
+                # A use once per message that backs it anew, and never a forward: one message (or someone else's
+                # words passed on) can't make a fact look much used.
+                if not message_ids or any(not db.forwarded(self.conn, m) for m in new):
+                    db.used(self.conn, [int(same[0])])
                 self.corroborated.append(int(same[0]))
                 return int(same[0])
         stamp = db.now()
@@ -452,11 +455,15 @@ class Unit:
 
     def _add_sources(
         self, fact_id: int, message_ids: Sequence[int], import_batch_id: str | None, excerpt: str,
-    ) -> None:
+    ) -> list[int]:
+        """The messages (and the batch or excerpt) as sources of the fact. Returns the messages that were new."""
         stamp = db.now()
         existing = {s["message_id"] for s in db.sources(self.conn, fact_id) if s["message_id"] is not None}
+        new = []
         for message_id in message_ids:
             if message_id not in existing:
+                new.append(message_id)
+                existing.add(message_id)
                 self.conn.execute(
                     "INSERT INTO memory_fact_sources (fact_id, message_id, excerpt, noted_at) VALUES (?, ?, '', ?)",
                     (fact_id, message_id, stamp),
@@ -466,6 +473,7 @@ class Unit:
                 "INSERT INTO memory_fact_sources (fact_id, import_batch_id, excerpt, noted_at) VALUES (?, ?, ?, ?)",
                 (fact_id, import_batch_id, excerpt[:300], stamp),
             )
+        return new
 
 
 def page_in_use(conn: sqlite3.Connection, entity_id: int) -> bool:

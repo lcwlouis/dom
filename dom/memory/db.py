@@ -345,5 +345,11 @@ def human_message(conn: sqlite3.Connection, message_id: int) -> bool:
     return row is not None and row[0] == "user" and not row[1] and not row[2] and not row[3]
 
 
+def forwarded(conn: sqlite3.Connection, message_id: int) -> bool:
+    """Whether `messages.id` was forwarded (or quotes another chat): not its sender's own words (migration 0074)."""
+    row = conn.execute("SELECT forwarded FROM messages WHERE id = ?", (int(message_id),)).fetchone()
+    return bool(row and row[0])
+
+
 def _marks(values: Sequence[Any]) -> str:
     return ", ".join("?" for _ in values)

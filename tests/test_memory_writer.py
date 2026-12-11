@@ -1239,3 +1239,23 @@ async def test_a_correction_survives_upkeep_moving_the_fact_while_the_model_thin
     f = facts(app)
     assert f["Works at the bakery"]["status"] == "replaced"
     assert (f["Works at the library"]["status"], f["Works at the library"]["layer"]) == ("current", "warm")
+
+
+@pytest.mark.parametrize("forwarded", [False, True])
+async def test_one_message_saying_a_fact_again_and_again_is_one_use_and_a_forward_none(make_app, forwarded):
+    """Review #408 round 2, item 3: three identical adds against one message stored one source but three uses, enough
+    to move an old fact up. A message counts once per fact, and a forward (someone else's words) not at all."""
+    app = await layered(make_app)
+    fact = seed(app, "owner", "Allergic to peanuts")
+    app.script.contents.append(ops(*[{"op": "add", "about": "owner", "text": "Allergic to peanuts", "voice": "said",
+                                      "msg": 1}] * 3))
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(OWNER), msg_id=1, sender_user_id=OWNER, authored=not forwarded, forwarded=forwarded,
+        sender_name="Lou", role="user", is_bot=False, visibility_scope=app.store.visibility_for(OWNER),
+        text="Allergic to peanuts, remember", created_at=LONG_AGO.format(1),
+    ))
+    assert await MemoryPass(app).run(OWNER)
+    conn = app.store._conn
+    assert len([s for s in db.sources(conn, fact) if s["message_id"] is not None]) == 1
+    uses = conn.execute("SELECT COUNT(*) FROM memory_fact_uses WHERE fact_id = ?", (fact,)).fetchone()[0]
+    assert uses == (0 if forwarded else 1)
