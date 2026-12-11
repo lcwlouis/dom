@@ -136,7 +136,7 @@
         <Card.Header><Card.Title class="text-base">{LAYER_LABELS[layer]}</Card.Title></Card.Header>
         <Card.Content>
           {#if data.layers[layer].length}
-            <ul class="-mx-3 grid gap-0.5">{#each data.layers[layer] as fact (fact.id)}<FactRow {fact} {onopen} />{/each}</ul>
+            <ul class="-mx-3 grid gap-0.5">{#each data.layers[layer] as fact (fact.id)}<FactRow {fact} pageDefault={data.page.default_visibility} {onopen} />{/each}</ul>
           {:else}
             <p class="text-sm text-muted-foreground">Nothing here.</p>
           {/if}
@@ -148,7 +148,7 @@
     <Card.Root>
       <!-- Past holds facts you marked no longer true as well as plans whose date went by, so not "Past plans". -->
       <Card.Header><Card.Title class="text-base">In the past</Card.Title></Card.Header>
-      <Card.Content><ul class="-mx-3 grid gap-0.5">{#each data.past as fact (fact.id)}<FactRow {fact} {onopen} />{/each}</ul></Card.Content>
+      <Card.Content><ul class="-mx-3 grid gap-0.5">{#each data.past as fact (fact.id)}<FactRow {fact} pageDefault={data.page.default_visibility} {onopen} />{/each}</ul></Card.Content>
     </Card.Root>
   {/if}
   {#if data.linked.length}
@@ -160,7 +160,7 @@
   {#if data.replaced.length}
     <details class="rounded-xl border bg-surface px-4 py-3">
       <summary class="cursor-pointer text-sm font-medium">Older wording ({data.replaced.length})</summary>
-      <ul class="-mx-3 mt-2 grid gap-0.5">{#each data.replaced as fact (fact.id)}<FactRow {fact} {onopen} />{/each}</ul>
+      <ul class="-mx-3 mt-2 grid gap-0.5">{#each data.replaced as fact (fact.id)}<FactRow {fact} pageDefault={data.page.default_visibility} {onopen} />{/each}</ul>
     </details>
   {/if}
 </div>
