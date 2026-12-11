@@ -83,6 +83,16 @@ async def start(app: App) -> None:
 
         # Overnight, in the reflection window: dated plans age out and Always in mind is kept near its budget.
         app.dispatch.jobs.register("layered-memory", reflection.due, partial(demotion.run, app))
+        try:  # once, on the first start with v0.11.0: Always in mind re-sorted by importance, with room to spare
+            from dom.owner_time import owner_zone
+
+            if (resorted := await app.store.pac_tx(
+                demotion.resort_once, budget, app.dispatch.now(), owner_zone(app.config),
+            )) is not None:
+                log.info("re-sorted Always in mind: %(moved)d moved down, %(promoted)d moved up, %(asked)d asked",
+                         resorted)
+        except Exception:
+            log.exception("could not re-sort Always in mind; nightly upkeep will tidy it")
         try:  # a note edit still waiting from before the move would change a copy Dom no longer reads: closed as moved
             await app.proposals.close_stale()
         except Exception:

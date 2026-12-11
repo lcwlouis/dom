@@ -3,7 +3,8 @@ said, in the turn note after the chat window (uncached).
 
 A plain word match over the facts' full-text index, no model call and no embedding on the reply path, at most
 `LIMIT` facts, each one passed through `dom.memory.visibility` for this chat first. A recalled fact counts as used, so
-it stays in mind longer.
+it stays in mind longer; so does a fact already loaded (Always in mind, the chat's pages) that the turn talks about
+(`mentioned`), or nightly upkeep could never tell which of those Dom actually uses.
 """
 
 from __future__ import annotations
@@ -34,22 +35,39 @@ def query_words(texts: Iterable[str]) -> list[str]:
     return words[:_MAX_WORDS]
 
 
-def recall(
-    conn: sqlite3.Connection, owner_id: int, scope: str, chat_id: int | str, participant_ids: list[int],
-    texts: list[str], loaded: frozenset[int],
-) -> list[dict]:
+def _hits(conn: sqlite3.Connection, texts: list[str]) -> list[int]:
+    """Fact ids matching what was said, best first."""
     words = query_words(texts)
     if not words:
         return []
     match = " OR ".join('"' + w.replace('"', '""') + '"' for w in words)
     try:
-        ids = [row[0] for row in conn.execute(
+        return [row[0] for row in conn.execute(
             "SELECT rowid FROM memory_facts_fts WHERE memory_facts_fts MATCH ? ORDER BY bm25(memory_facts_fts) LIMIT 60",
             (match,),
         )]
     except sqlite3.OperationalError:
         return []
-    ids = [i for i in ids if i not in loaded]
+
+
+def mentioned(conn: sqlite3.Connection, texts: list[str], loaded: frozenset[int]) -> list[int]:
+    """Loaded facts the turn talks about: among the best `LIMIT` matches, sharing two of their topic words with what
+    was said (or their only one). One shared everyday word is not a mention."""
+    said = frozenset().union(*(notes.topic_words(t) for t in texts))
+    found = []
+    for fact_id in [i for i in _hits(conn, texts) if i in loaded][:LIMIT]:
+        row = conn.execute("SELECT text FROM memory_facts WHERE id = ?", (fact_id,)).fetchone()
+        own = notes.topic_words(row[0]) if row else frozenset()
+        if own and len(notes.shared_words(own, said)) >= min(2, len(own)):
+            found.append(fact_id)
+    return found
+
+
+def recall(
+    conn: sqlite3.Connection, owner_id: int, scope: str, chat_id: int | str, participant_ids: list[int],
+    texts: list[str], loaded: frozenset[int],
+) -> list[dict]:
+    ids = [i for i in _hits(conn, texts) if i not in loaded]
     if not ids:
         return []
     owner_chat = str(owner_id)
@@ -65,12 +83,12 @@ def _recall_and_touch(
     texts: list[str], loaded: frozenset[int],
 ) -> str:
     found = recall(conn, owner_id, scope, chat_id, participant_ids, texts, loaded)
+    stamp = db.now()
+    for fact_id in [*(f["id"] for f in found), *mentioned(conn, texts, loaded)]:
+        conn.execute("UPDATE memory_facts SET last_used_at = ?, use_count = use_count + 1 WHERE id = ?",
+                     (stamp, fact_id))
     if not found:
         return ""
-    stamp = db.now()
-    for fact in found:
-        conn.execute("UPDATE memory_facts SET last_used_at = ?, use_count = use_count + 1 WHERE id = ?",
-                     (stamp, fact["id"]))
     speakers = _speakers(conn, found)
     lines = [f"{fact_line(f, speakers)} (about {f['entity_label'] if f['entity_kind'] != 'owner' else 'you'})"
              for f in found]

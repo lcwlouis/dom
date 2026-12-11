@@ -28,6 +28,7 @@ from dom.memory import visibility as vis
 ACTORS = ("memory_pass", "import", "auto_demote", "date_age", "owner", "doctor", "migration", "undo")
 FORGOTTEN = "Forgotten fact"
 KEEP_IN_MIND_REASON = "You moved it back to Always in mind; Dom will ask before moving it down again"
+LEAVE_OUT_REASON = "You took it back out of Always in mind; Dom won't move it up on his own"
 _VOLATILE = frozenset({"updated_at", "last_used_at", "use_count", "_sources", "_links"})
 _OWNERISH = ("owner", "undo", "migration")  # actors that may widen who sees a fact past where it was said
 _INVERSE = {"add": "remove", "remove": "add", "demote": "promote", "promote": "demote", "link": "unlink", "unlink": "link"}
@@ -614,8 +615,8 @@ def undoable(conn: sqlite3.Connection, unit_id: int) -> bool:
 def undo_unit(conn: sqlite3.Connection, unit_id: int, *, partial: bool = False, label: str = "") -> int:
     """Reverse a whole unit in one new `undo` unit, newest op first. If any fact changed since in a way the unit's
     ops touched (a later edit of the same field, or a Forget), nothing is undone and `UndoConflict` names those facts,
-    unless `partial`, which undoes the untouched ops only. Undoing Dom's move of a fact out of Always in mind also
-    makes Dom ask before moving it again (M3)."""
+    unless `partial`, which undoes the untouched ops only. Undoing Dom's move of a fact out of (or into) Always in mind
+    also makes Dom ask before moving it again (M3)."""
     unit = conn.execute("SELECT actor, undone_by_unit_id, label FROM memory_change_units WHERE id = ?",
                         (unit_id,)).fetchone()
     if unit is None:
@@ -637,10 +638,11 @@ def undo_unit(conn: sqlite3.Connection, unit_id: int, *, partial: bool = False, 
         if event["id"] in dirty:
             continue
         _reverse(undo, event)
-        if event["op"] == "demote" and actor not in ("owner", "undo") and event["fact_id"] is not None:
+        if event["op"] in ("demote", "promote") and actor not in ("owner", "undo") and event["fact_id"] is not None:
             fact = db.fact_row(conn, event["fact_id"])
             if fact is not None and fact["demote_policy"] != "locked":  # never lower a lock
-                undo.set_policy(event["fact_id"], "ask", reason=KEEP_IN_MIND_REASON)
+                undo.set_policy(event["fact_id"], "ask",
+                                reason=KEEP_IN_MIND_REASON if event["op"] == "demote" else LEAVE_OUT_REASON)
     if not dirty:
         conn.execute("UPDATE memory_change_units SET undone_by_unit_id = ? WHERE id = ?", (undo.id, unit_id))
     return undo.id

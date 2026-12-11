@@ -1,6 +1,7 @@
 """Overnight upkeep (spec §6.2, M2, M3): plans age out, Always in mind is kept near its budget by logged, undoable
 moves of the least-used facts, and a fact the owner moved back is asked about, never moved again."""
 
+import math
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
@@ -55,7 +56,8 @@ def test_past_plans_age_out_as_one_unit(store):
 
 def test_under_budget_nothing_moves(store):
     add(store, "Allergic to peanuts", used=NOW)
-    assert tx(store, lambda c: demotion.upkeep(c, TODAY, 2000, NOW)) == {"aged": 0, "moved": 0, "asked": 0, "places": 0}
+    assert tx(store, lambda c: demotion.upkeep(c, TODAY, 2000, NOW)) == {"aged": 0, "moved": 0, "asked": 0, "places": 0,
+                                                                         "promoted": 0}
     assert store._conn.execute("SELECT COUNT(*) FROM memory_change_units WHERE actor = 'auto_demote'").fetchone()[0] == 0
 
 
@@ -63,7 +65,7 @@ def test_over_budget_the_least_used_move_down_with_a_reason_never_reworded(store
     fresh = add(store, "Fresh fact " + "a" * 80, used=NOW - timedelta(days=1), uses=5)
     stale = add(store, "Stale fact " + "b" * 80, used=datetime(2026, 11, 9, tzinfo=timezone.utc))
     inferred = add(store, "Inferred " + "c" * 80, used=NOW - timedelta(days=1), voice="inferred", uses=5)
-    budget = tokens(row(store, fresh)["text"]) + 1
+    budget = math.ceil((tokens(row(store, fresh)["text"]) + 1) / demotion.TARGET_SHARE)  # room for fresh alone
     result = tx(store, lambda c: demotion.upkeep(c, TODAY, budget, NOW))
     assert result["moved"] == 2
     assert row(store, stale)["layer"] == "warm" and row(store, inferred)["layer"] == "warm"
@@ -84,7 +86,7 @@ def test_keep_in_mind_then_dom_asks_instead_of_moving_it_again(store):
     tx(store, lambda c: engine.undo_demotion(c, event))
     assert (row(store, fact)["layer"], row(store, fact)["demote_policy"]) == ("hot", "ask")
     result = tx(store, lambda c: demotion.upkeep(c, TODAY, 5, NOW + timedelta(days=1)))
-    assert result == {"aged": 0, "moved": 0, "asked": 1, "places": 0}
+    assert result == {"aged": 0, "moved": 0, "asked": 1, "places": 0, "promoted": 0}
     assert row(store, fact)["layer"] == "hot"
     card = store._conn.execute("SELECT id, kind, state, target_fact_id FROM memory_inbox").fetchone()
     assert tuple(card)[1:] == ("demote_ask", "needs_owner", fact)

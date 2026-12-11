@@ -1,0 +1,189 @@
+"""Always in mind by importance, with headroom (v0.11.0): nightly upkeep trims to a target below the budget, least
+important first, moves down what nobody mentioned for weeks and moves up what Dom keeps recalling, each move logged with
+a plain reason in one undoable unit. A one-time re-sort does the same on the first start."""
+
+import math
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
+
+from dom.memory import dashboard, db, demotion, engine, recall
+from dom.memory.migrate import tokens
+from dom.store import Store
+
+OWNER = 7
+NOW = datetime(2026, 12, 9, 2, 0, tzinfo=timezone.utc)
+TODAY = date(2026, 12, 9)
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = Store(tmp_path, owner_id=OWNER)
+    yield s
+    s.close()
+
+
+def tx(store, fn):
+    with store._tx() as conn:
+        return fn(conn)
+
+
+def add(store, text, *, used, layer="hot", policy="auto", voice="said", uses=0, confirmed=False, page="owner",
+        source="owner"):
+    def run(conn):
+        unit = engine.open_unit(conn, "owner", "seed")
+        entity = db.owner_entity(conn, OWNER) if page == "owner" else db.ensure_entity(
+            conn, "person", page, page.title(), str(OWNER))
+        fact_id = unit.add(entity, text, voice=voice, source_kind=source, layer=layer, policy=policy,
+                           confirmed=confirmed, last_used_at=used.isoformat(), created_at=used.isoformat())
+        conn.execute("UPDATE memory_facts SET use_count = ? WHERE id = ?", (uses, fact_id))
+        return fact_id
+    return tx(store, run)
+
+
+def row(store, fact_id):
+    return db.fact_row(store._conn, fact_id)
+
+
+def layer(store, fact_id):
+    return row(store, fact_id)["layer"]
+
+
+def hot_tokens(store):
+    return sum(tokens(f["text"]) for f in db.facts(store._conn, layers=("hot",)))
+
+
+def night(store, budget, now=NOW):
+    return tx(store, lambda c: demotion.upkeep(c, TODAY, budget, now))
+
+
+def test_the_target_leaves_headroom_under_the_budget():
+    assert demotion.target(2000) == 1300
+
+
+def test_importance_puts_the_owners_confirmed_and_used_facts_first(store):
+    core = add(store, "Allergic to peanuts", used=NOW - timedelta(days=40), confirmed=True)
+    used = add(store, "Training for a half marathon", used=NOW - timedelta(days=1), uses=6)
+    inferred = add(store, "Seems tired on Mondays", used=NOW - timedelta(days=40), voice="inferred",
+                   source="migration")
+    friend = add(store, "Mei likes jazz", used=NOW - timedelta(days=40), page="42", source="migration")
+    facts = {f["id"]: f for f in db.facts(store._conn, layers=("hot",))}
+    rank = sorted(facts, key=lambda i: demotion.importance(facts[i], NOW), reverse=True)
+    assert rank.index(core) < rank.index(inferred) and rank.index(used) < rank.index(inferred)
+    assert rank[-1] in (inferred, friend)
+
+
+def test_over_the_target_the_least_important_move_down_until_it_fits(store):
+    keep = [add(store, f"Core fact {n} " + "k" * 60, used=NOW - timedelta(days=2), uses=4, confirmed=True)
+            for n in range(3)]
+    weak = [add(store, f"Weak guess {n} " + "w" * 60, used=NOW - timedelta(days=2), voice="inferred",
+                source="migration") for n in range(3)]
+    budget = math.ceil(hot_tokens(store) / 0.9)  # under the budget, over the target
+    result = night(store, budget)
+    assert result["moved"] >= 1 and result["asked"] == 0
+    assert hot_tokens(store) <= demotion.target(budget)
+    assert all(layer(store, f) == "hot" for f in keep)
+    assert any(layer(store, f) == "warm" for f in weak)
+    units = store._conn.execute("SELECT label, reason FROM memory_change_units WHERE actor = 'auto_demote'").fetchall()
+    assert len(units) == 1
+    assert f"aiming for about {demotion.target(budget)}" in units[0][1]
+
+
+def test_unmentioned_for_three_weeks_moves_down_even_under_budget_but_confirmed_core_stays(store):
+    quiet = add(store, "Likes rainy days", used=NOW - timedelta(days=30))
+    recent = add(store, "Started pottery", used=NOW - timedelta(days=3))
+    core = add(store, "Lives in a flat by the sea", used=NOW - timedelta(days=90), confirmed=True)
+    result = night(store, 10_000)
+    assert result["moved"] == 1
+    assert layer(store, quiet) == "warm" and layer(store, recent) == "hot" and layer(store, core) == "hot"
+    reason = store._conn.execute("SELECT reason FROM memory_events WHERE op = 'demote'").fetchone()[0]
+    assert reason.startswith("Not mentioned since 9 November")
+
+
+def test_the_three_week_clock_starts_at_the_re_sort(store):
+    old = add(store, "Likes rainy days", used=NOW - timedelta(days=200))
+    tx(store, lambda c: demotion.resort_once(c, 10_000, NOW - timedelta(days=5)))
+    assert night(store, 10_000)["moved"] == 0
+    assert layer(store, old) == "hot"
+    assert night(store, 10_000, NOW + timedelta(days=17))["moved"] == 1
+
+
+def test_facts_dom_keeps_recalling_move_up_into_the_room_left(store):
+    often = add(store, "Plays the cello on Sundays", used=NOW - timedelta(days=1), uses=4, layer="warm")
+    once = add(store, "Once visited Lisbon", used=NOW - timedelta(days=1), uses=1, layer="warm")
+    long_ago = add(store, "Read every Le Guin book", used=NOW - timedelta(days=40), uses=9, layer="warm")
+    asked = add(store, "Hates coriander", used=NOW - timedelta(days=1), uses=9, layer="warm", policy="ask")
+    result = night(store, 10_000)
+    assert result["promoted"] == 1
+    assert layer(store, often) == "hot"
+    assert (layer(store, once), layer(store, long_ago), layer(store, asked)) == ("warm", "warm", "warm")
+    reason = store._conn.execute("SELECT reason FROM memory_events WHERE op = 'promote'").fetchone()[0]
+    assert reason == "Recalled 4 times lately, so Dom keeps it in mind"
+
+
+def test_nothing_moves_up_without_room_under_the_target(store):
+    add(store, "Core fact " + "k" * 200, used=NOW, uses=4, confirmed=True)
+    often = add(store, "Plays the cello on Sundays " + "c" * 40, used=NOW - timedelta(days=1), uses=4, layer="warm")
+    budget = math.ceil(hot_tokens(store) / demotion.TARGET_SHARE)
+    assert night(store, budget)["promoted"] == 0
+    assert layer(store, often) == "warm"
+
+
+def test_ask_and_locked_facts_never_move_on_doms_own(store):
+    asked = add(store, "Kept " + "a" * 80, used=NOW - timedelta(days=90), policy="ask")
+    locked = add(store, "Locked " + "l" * 80, used=NOW - timedelta(days=90), policy="locked")
+    night(store, 40)
+    assert layer(store, asked) == "hot" and layer(store, locked) == "hot"
+
+
+def test_undoing_a_move_up_takes_it_back_and_dom_leaves_it_alone(store):
+    often = add(store, "Plays the cello on Sundays", used=NOW - timedelta(days=1), uses=4, layer="warm")
+    night(store, 10_000)
+    unit = store._conn.execute("SELECT id FROM memory_change_units WHERE actor = 'auto_demote'").fetchone()[0]
+    tx(store, lambda c: engine.undo_unit(c, unit))
+    assert (layer(store, often), row(store, often)["demote_policy"]) == ("warm", "ask")
+    assert night(store, 10_000, NOW + timedelta(days=1))["promoted"] == 0
+
+
+def test_the_owner_moving_a_fact_down_keeps_dom_from_moving_it_back(store):
+    fact = add(store, "Plays the cello on Sundays", used=NOW - timedelta(days=1), uses=4)
+    tx(store, lambda c: dashboard.act(c, OWNER, fact, "layer", "warm"))
+    assert (layer(store, fact), row(store, fact)["demote_policy"]) == ("warm", "ask")
+    assert night(store, 10_000)["promoted"] == 0
+
+
+def test_the_re_sort_runs_once_as_one_unit(store):
+    keep = add(store, "Core fact " + "k" * 60, used=NOW, uses=4, confirmed=True)
+    weak = [add(store, f"Weak guess {n} " + "w" * 60, used=NOW, voice="inferred", source="migration")
+            for n in range(4)]
+    budget = math.ceil(hot_tokens(store) / 0.95)
+    result = tx(store, lambda c: demotion.resort_once(c, budget, NOW))
+    assert result is not None and result["moved"] >= 1
+    assert layer(store, keep) == "hot" and hot_tokens(store) <= demotion.target(budget)
+    units = store._conn.execute("SELECT id, label FROM memory_change_units WHERE actor = 'auto_demote'").fetchall()
+    assert len(units) == 1 and units[0][1].startswith("One-time re-sort")
+    assert tx(store, lambda c: demotion.resort_once(c, budget, NOW)) is None
+    tx(store, lambda c: engine.undo_unit(c, units[0][0]))
+    assert all(layer(store, f) == "hot" for f in weak)
+
+
+def test_a_loaded_fact_the_chat_talks_about_counts_as_used(store):
+    cello = add(store, "Plays the cello in an orchestra", used=NOW - timedelta(days=30))
+    other = add(store, "Allergic to peanuts", used=NOW - timedelta(days=30))
+    loaded = frozenset({cello, other})
+    tx(store, lambda c: recall._recall_and_touch(c, OWNER, "owner_dm", OWNER, [OWNER],
+                                                 ["orchestra rehearsal tonight, cello is heavy"], loaded))
+    assert row(store, cello)["use_count"] == 1
+    assert row(store, other)["use_count"] == 0
+
+
+async def test_the_first_start_with_layered_memory_re_sorts_once(make_app):
+    from dom.memory import service
+
+    app = make_app()
+    app.config = app.config.model_copy(update={"memory": app.config.memory.model_copy(update={"layered": True})})
+    await service.start(app)
+    since = app.store._conn.execute("SELECT value FROM kv WHERE key = ?", (demotion.SINCE_KEY,)).fetchone()
+    assert since is not None
+    await service.start(app)
+    assert app.store._conn.execute("SELECT value FROM kv WHERE key = ?", (demotion.SINCE_KEY,)).fetchone() == since

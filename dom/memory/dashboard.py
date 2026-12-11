@@ -372,6 +372,8 @@ def act(conn: sqlite3.Connection, owner_id: int, fact_id: int, action: str, valu
         unit.set_layer(fact_id, str(value), reason="You moved it")
         if value == "hot" and fact["demote_policy"] == "auto":
             unit.set_policy(fact_id, "ask", reason="You put it in mind; Dom asks before moving it")
+        elif fact["layer"] == "hot" and value != "hot" and fact["demote_policy"] == "auto":
+            unit.set_policy(fact_id, "ask", reason=engine.LEAVE_OUT_REASON)
     elif action == "visibility":
         unit.set_visibility(fact_id, None if value in (None, "") else str(value), reason="You changed who can see it")
     elif action == "confirm":
