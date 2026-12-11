@@ -540,8 +540,9 @@ async def test_an_owner_correction_over_doms_own_card(make_app, confidence, appl
         walk = unit.add(db.owner_entity(conn, OWNER), old, voice="said", source_kind="owner", kind="event",
                         valid_until="2027-01-30")
     said = "correction: the charity walk is Sun 31 Jan, not Sat 30 Jan"
+    # Dom's card, filed before he stated the correction: the turn that answers it can no longer file one (G-2)
     ctx = TurnCtx(scope="owner_dm", chat_id=OWNER, sender_id=OWNER, home=app.home.scoped(allow_private=True),
-                  store=app.store, owner_id=app.owner_id, app=app, owner_texts=(said,), owner_texts_unread=True)
+                  store=app.store, owner_id=app.owner_id, app=app)
     card = await PROPOSE_MEMORY_EDIT_TOOL.handler(
         {"fact": walk, "op": "replace", "old": "Sat 30 Jan", "text": "Sun 31 Jan", "reason": "the owner corrected it"}, ctx,
     )
@@ -583,8 +584,10 @@ async def test_one_correction_is_one_approval_item_whichever_files_first(make_ap
     said = "oh wait, I meant Sun 17 Jan for the craft fair, not Sat 16 Jan"
     ctx = TurnCtx(scope="owner_dm", chat_id=OWNER, sender_id=OWNER, home=app.home.scoped(allow_private=True),
                   store=app.store, owner_id=app.owner_id, app=app, owner_texts=(said,), owner_texts_unread=True)
+    earlier = TurnCtx(scope="owner_dm", chat_id=OWNER, sender_id=OWNER, home=app.home.scoped(allow_private=True),
+                      store=app.store, owner_id=app.owner_id, app=app)  # a card Dom filed in a turn before the correction
 
-    async def turn():
+    async def turn(ctx=earlier):
         return await PROPOSE_MEMORY_EDIT_TOOL.handler(
             {"fact": plan, "op": "replace", "old": "Sat 16 Jan", "text": "Sun 17 Jan", "reason": "the owner corrected it"},
             ctx,
@@ -600,7 +603,8 @@ async def test_one_correction_is_one_approval_item_whichever_files_first(make_ap
         await memory_pass()
     else:
         await memory_pass()
-        assert (await turn()).startswith("error:")
+        assert (await turn(earlier)).startswith("error:")  # a change already waiting on that fact: no second card
+        assert (await turn(ctx)).startswith("error: no card")  # and in the turn that answers him, none to begin with
     asked = [row for row in await app.proposals.pending()] + [row for row in inbox(app) if row["state"] in ("needs_owner", "waiting")]
     assert len(asked) == 1
     other = await PROPOSE_MEMORY_EDIT_TOOL.handler({"fact": address, "op": "remove", "reason": "moved"}, ctx)

@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramMigrateToChat
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions
 
-from dom import asked_send, guard, pings
+from dom import asked_send, guard, notes, pings
 from dom.active_context import db as pac_db
 from dom.actions import Actions, Bubble, VideoNote
 from dom.mind import CODE_ASK, ask_gist, asks_first, describe_rule, message_chat, ping_lessons, switch_for
@@ -257,6 +257,14 @@ class CrossChat:
             for row in await self.store.list_approved_chats() if int(row["chat_id"]) != self.app.owner_id
         ]
         key = str(query).strip().casefold()
+        if key == str(self.app.owner_id):
+            # Live G-6: aimed at the DM it was asked in, the list of other chats told Dom nothing, and he decided
+            # stickers don't work here. A chat's own replies carry their media; no tool sends it.
+            raise ValueError(
+                "That is this chat: you are already talking in it, and message_chat only reaches other chats. Your "
+                'replies here carry stickers, GIFs and the rest themselves: put "sticker": "<one of the offered emoji>" '
+                '(or "gif", "image", "voice") in your final answer, no tool. If it is not on offer this turn, say so.'
+            )
         for chat, title in chats:
             if key == str(chat):
                 return chat, title
@@ -275,13 +283,15 @@ class CrossChat:
             rules = await self.store.mind_rules()
             lines = [f"#{rule['id']}: {describe_rule(rule, await self._rule_names(rule))}" for rule in rules]
             return "\n".join(lines) or "No rules: Dom pings the owner and passes answers back as usual."
+        if action == "drop":
+            return await self._drop_follow_up(args.get("description"))
         if action == "remove":
             number = str(args.get("id", "")).strip().removeprefix("#")
             if not number.isdigit() or not await self.store.revoke_mind_rule(int(number), self.now()):
                 raise ValueError("There is no such rule in force. List them first.")
             return f"Removed rule #{number}."
         if action != "add":
-            raise ValueError("Say add, list or remove.")
+            raise ValueError("Say add, list, remove or drop.")
         effect = args.get("effect")
         if effect not in ("never", "ask", "free"):
             raise ValueError("Say never, ask or free.")
@@ -319,6 +329,32 @@ class CrossChat:
         if about == "everything" and effect != "never":
             saved += " It changes nothing about checking back or passing news on, which only a never rule stops."
         return saved
+
+    async def _drop_follow_up(self, words: object) -> str:
+        """The owner waving off one follow-up in his DM ("no need to check back about the badminton"), F-7: the open one
+        his words name, or the only one open, is closed as his call. It is his own chat's, said by him; a friend's or a
+        group's is not his to wave off from here."""
+        at, owner = self.now(), self.app.owner_id
+        open_ones = [
+            item for item in await self.store.live_mind_items(at)
+            if item["kind"] == "follow_up" and item["source_chat_id"] == owner and item["state"] in ("open", "acting")
+        ]
+        wanted = notes.topic_words(str(words or ""))
+        named = [item for item in open_ones if notes.shared_words(wanted, notes.topic_words(item["gist"]))]
+        chosen = named if wanted else open_ones
+        if not open_ones:
+            raise ValueError("No follow-up is waiting here.")
+        if len(chosen) != 1:
+            listed = "; ".join(f'"{item["gist"]}"' for item in open_ones)
+            raise ValueError(
+                f"More than one fits. Say which one: {listed}." if chosen else
+                f"None of the follow-ups waiting here fits those words: {listed}."
+            )
+        [item] = chosen
+        await self.store.settle_follow_up(
+            item["id"], at, state="dropped", why="the owner said not to check back", drop_reason="the owner said not to",
+        )
+        return f'Dropped the follow-up "{item["gist"]}". You will not check back on it.'
 
     async def _rule_names(self, rule: dict) -> dict:
         labels = await self.store.person_labels(rule["person_id"]) if rule["person_id"] is not None else []

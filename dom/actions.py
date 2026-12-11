@@ -483,8 +483,10 @@ REQUESTED_ACTIONS = (
         r"(?:stop|quit|no\s+more|don'?t|do\s+not|never)\s+(?:\w+\s+){0,2}?(?:ping|alert|bug|bother)(?:ing|s)?\s+me\b"
         r"|(?:stop|don'?t|do\s+not|never)\s+(?:\w+\s+){0,2}?pass(?:ing)?\s+(?:\S+\s+){0,4}?(?:on|to)\b"
         r"|(?:it'?s\s+(?:fine|ok(?:ay)?)|you\s+can|feel\s+free)\s+to\s+(?:tell|pass|ping)\b"
-        # follow-ups: "stop checking in on Sam", "no more check-ins", "don't follow up on book club stuff"
-        r"|(?:stop|quit|no\s+more|don'?t|do\s+not|never)\s+(?!forget\b|remember\b)(?:\w+\s+){0,2}?"
+        # follow-ups: "stop checking in on Sam", "no more check-ins", "don't follow up on book club stuff", "no need to
+        # check back about the badminton" (F-7)
+        r"|(?:(?:you\s+)?(?:don'?t|do\s+not)\s+need\s+to|no\s+need\s+to|stop|quit|no\s+more|don'?t|do\s+not|never)"
+        r"\s+(?!forget\b|remember\b)(?:\w+\s+){0,2}?"
         r"(?:check(?:ing)?[\s-]+(?:in|back)|check-?ins?|follow(?:ing)?[\s-]+ups?)\b",
         r"saved|stopped|turned\s+off|muted",
         r"got\s+it|noted|will\s+do|understood|sure\s+thing|you\s+got\s+it|won'?t\s+happen\s+again"

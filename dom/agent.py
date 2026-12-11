@@ -249,7 +249,7 @@ def media_promise_request(
     now = sorted(unkept & media_offered)
     never = sorted(unkept - media_offered)
     parts = ["Your reply promises media that it does not carry, so nothing would be sent."] if unkept else []
-    if unknown_sticker and "sticker" in now:
+    if unknown_sticker:
         parts.append(f'"{unknown_sticker}" is not one of your stickers. Put the closest one you have from the list in '
                      'your note in "sticker", or say plainly that you have none for that.')
     if labels:
@@ -609,12 +609,12 @@ async def run_turn(
             actions = actions.without_studio_media()
         checked, unknown, labels = sticker_faults(actions)
         unkept = checked.unkept_media_promises(media_asked) if check_media_promises and not actions.no_response else set()
-        if (unkept or labels) and (nudge_withdrawn or repair_state.put_back_used):
-            if unkept:
+        if (unkept or labels or unknown) and (nudge_withdrawn or repair_state.put_back_used):
+            if unkept or unknown:  # a pick he has no sticker for is never sent: it would go out as a bare emoji (R4-5)
                 turn_log.step("media promise cut")
                 actions = checked.without_unkept_media_promises(media_asked)
-            unkept, labels = set(), []  # a label left goes out as its bare emoji (`succeed`)
-        if not unkept and not labels:
+            unkept, labels, unknown = set(), [], None  # a label left goes out as its bare emoji (`succeed`)
+        if not unkept and not labels and not unknown:
             actions = capped(actions)
             notes = style_faults(actions) if restyle and not failed_over else []
             if not notes:
@@ -638,8 +638,8 @@ async def run_turn(
             log.warning("media promise nudge failed in chat %s (%s)", ctx.chat_id, type(exc).__name__)
             fixed = None
         result = capped(actions if fixed is None else fixed)
-        checked = sticker_faults(result)[0]
-        if checked.unkept_media_promises(media_asked):  # one repair only: a promise still standing is cut out, never sent
+        checked, still_unknown, _ = sticker_faults(result)
+        if still_unknown or checked.unkept_media_promises(media_asked):  # one repair only: what still stands is cut out, never sent
             turn_log.step("media promise cut")
             result = checked.without_unkept_media_promises(media_asked)
         return await succeed(result)

@@ -1491,7 +1491,7 @@ async def _message_chat(args: dict, ctx: TurnCtx) -> str:
 async def _between_chats(args: dict, ctx: TurnCtx) -> str:
     if ctx.app is None or not ctx.is_owner_dm() or ctx.sender_id != ctx.owner_id:
         return "Only the owner can change what you carry between chats."
-    if ctx.tainted and args.get("action") in ("add", "remove"):  # outside content may have asked for this
+    if ctx.tainted and args.get("action") in ("add", "remove", "drop"):  # outside content may have asked for this
         return (
             "error: Not changed: you read outside content in this turn, so only the owner changes these rules. Tell "
             "him he can say it again in a new message, or change them on the Between chats page."
@@ -1506,17 +1506,20 @@ BETWEEN_CHATS = Tool(
         "someone elsewhere asks for him, passing his answers back, checking back on what people told you (follow-ups), and "
         "passing news from one chat to another (news). "
         "Save one whenever he tells you to stop, or that something is fine (\"stop pinging me from the book club\", "
-        "\"don't ping me about memes\", \"stop checking in on Sam\", \"never pass work stuff on\"), before you say you will. Without a description a rule is a switch kept exactly; with one (\"memes\") it is a lesson you weigh."
+        "\"don't ping me about memes\", \"stop checking in on Sam\", \"never pass work stuff on\"), before you say you will. Without a description a rule is a switch kept exactly; with one (\"memes\") it is a lesson you weigh. "
+        "When he waves off one thing you were going to check back on (\"no need to ask about the badminton, that was just "
+        "an example\"), call drop with that thing in `description`: it closes that one follow-up, not a rule, and then you "
+        "tell him it is dropped, in a few words."
     ),
     schema={
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["add", "list", "remove"]},
+            "action": {"type": "string", "enum": ["add", "list", "remove", "drop"]},
             "effect": {"type": "string", "enum": ["never", "ask", "free"], "description": "add: never, ask him first, or fine (checking back and news take only never)"},
             "about": {"type": "string", "enum": ["pings", "follow_ups", "news", "everything"], "description": "add: what it covers (default pings)"},
             "chat": {"type": "string", "description": "add: the one chat it is about, by title or ID"},
             "person": {"type": "string", "description": "add: the one person it is about, by name or handle"},
-            "description": {"type": "string", "maxLength": 300, "description": "add: what kind of thing, in his words"},
+            "description": {"type": "string", "maxLength": 300, "description": "add: what kind of thing, in his words; drop: the follow-up he waves off, in his words"},
             "id": {"type": "integer", "description": "remove: the rule's number"},
         },
         "required": ["action"],
@@ -1547,7 +1550,8 @@ MESSAGE_CHAT = Tool(
         "read outside content (web, mail, files, other people's messages) and his own message did not ask you to send "
         "it to that chat, it waits on an approval card. "
         "The result says which. Never tell him it is sent until it is. "
-        "Write as you would text or speak to that chat yourself. Only say the owner asked if he wants that said."
+        "Write as you would text or speak to that chat yourself. Only say the owner asked if he wants that said. "
+        "Never aim it at the chat you are answering in: a sticker, GIF or picture for this chat goes in your own answer."
     ),
     schema={
         "type": "object",

@@ -699,6 +699,43 @@ async def test_an_unknown_sticker_that_stands_after_the_put_back_is_never_handed
     assert [bubble.text for bubble in actions.bubbles] != ["There you go"]
 
 
+async def test_a_bare_pick_dom_has_no_sticker_for_is_put_back_and_never_sent_as_an_emoji(env):
+    """Live R4-5: "send me a cat sticker" got {"sticker": "🐱"} and nothing else. No bubble promised anything, so the
+    put-back never fired, and the pick went out as a bare 🐱 line, a fake sticker, with no word that he has no cat one."""
+    honest = json.dumps({"bubbles": [{"text": "no cat one, closest I've got is the party"}], "sticker": "🎉"})
+    script = Script(reply(json.dumps({"bubbles": [], "sticker": "🐱"})), reply(honest))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "send me a cat sticker"}], [], ctx_for(env),
+        media_offered=frozenset({"sticker"}), media_asked=frozenset({"sticker"}), stickers=STICKERS,
+    )
+    asked = script.requests[1]["messages"][-1]["content"]
+    assert '"🐱" is not one of your stickers' in asked and "none for that" in asked
+    assert "promises media" not in asked  # nothing was promised: the pick alone is what is put back
+    assert (actions.sticker, [bubble.text for bubble in actions.bubbles]) == ("🎉", ["no cat one, closest I've got is the party"])
+
+
+async def test_an_unknown_bare_pick_that_stands_after_the_put_back_sends_no_sticker_and_no_emoji(env):
+    bare = json.dumps({"bubbles": [], "sticker": "🐱"})
+    script = Script(reply(bare), reply(bare))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "send me a cat sticker"}], [], ctx_for(env),
+        media_offered=frozenset({"sticker"}), media_asked=frozenset({"sticker"}), stickers=STICKERS,
+    )
+    assert actions.sticker is None and actions.bubbles and all("🐱" not in bubble.text for bubble in actions.bubbles)
+
+
+async def test_an_unknown_pick_beside_an_ordinary_bubble_is_put_back_too(env):
+    """Not only a hand-over ("here you go") is a fake sticker: a bubble that promises nothing beside an unknown pick."""
+    said = json.dumps({"bubbles": [{"text": "none, sorry"}]})
+    script = Script(reply(json.dumps({"bubbles": [{"text": "hmm"}], "sticker": "🐱"})), reply(said))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "a cat sticker pls"}], [], ctx_for(env),
+        media_offered=frozenset({"sticker"}), media_asked=frozenset({"sticker"}), stickers=STICKERS,
+    )
+    assert actions.sticker is None and [bubble.text for bubble in actions.bubbles] == ["none, sorry"]
+    assert len(script.requests) == 2
+
+
 async def test_a_reply_that_is_only_a_sticker_is_a_reply(env):
     """R4-3, live: `{"bubbles": [{"text": ""}], "sticker": "🫥29"}` was malformed (3 of 6 sticker turns), put back twice,
     once sent to the fallback model. A blank bubble beside a sticker is dropped; the sticker is the answer."""

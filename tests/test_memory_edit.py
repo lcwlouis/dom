@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import sqlite3
 from pathlib import Path
@@ -565,6 +566,43 @@ async def test_memory_pass_write_does_not_invalidate_an_unrelated_self_edit(make
     assert await app.proposals.decide(proposal_id, True) == "Approved"
     current = app.home.scoped(allow_private=True).read("private/USER.md")
     assert "Started learning pottery" in current and "Plays go" in current and "Plays chess" not in current
+
+
+@pytest.mark.parametrize("said", [
+    "oh wait, the quiz night's moved to Thu 21 Jan, same time",
+    "it's now on Sat 23 Jan",
+    "correction: Mei's wedding is Sun 17 Jan, not Sat 16 Jan",
+    "note that I switched to oat milk",
+])
+async def test_an_owners_own_change_gets_no_card_the_memory_pass_applies_it(make_app, said):
+    """Live G-2: "oh wait, X moved to <date>" made a Waiting memory-edit card and "tap when you're up", then the memory
+    pass applied the move and the card expired. A change the owner states himself is the pass's to apply (R3-1): the
+    tool says so, makes no card, and Dom just answers him."""
+    app = make_app()
+    _enable_self_edit(app)
+    put(app.home, "private/USER.md", "- Quiz night on Wed 13 Jan")
+    ctx = dataclasses.replace(_ctx(app), owner_texts=(said,))
+    result = await PROPOSE_MEMORY_EDIT_TOOL.handler({
+        "file": "private/USER.md", "op": "replace", "old": "Wed 13 Jan", "text": "Thu 21 Jan", "reason": "moved",
+    }, ctx)
+    assert result.startswith("error:") and "no card" in result and "after this chat" in result
+    assert await app.proposals.pending() == []
+
+
+async def test_a_memory_edit_card_still_waits_where_the_owner_must_decide(make_app):
+    """Not a change he stated: a request to edit the notes, or a card Dom raises himself, still waits for his tap."""
+    app = make_app()
+    _enable_self_edit(app)
+    put(app.home, "private/USER.md", "- Drinks coffee")
+    args = {"file": "private/USER.md", "op": "replace", "old": "coffee", "text": "espresso", "reason": "clearer"}
+    for texts in (None, ("please tidy my USER.md",), ("what do you know about my drinks?",)):
+        ctx = dataclasses.replace(_ctx(app), owner_texts=texts)
+        assert json.loads(await PROPOSE_MEMORY_EDIT_TOOL.handler(args, ctx))["status"].startswith("waiting")
+    assert len(await app.proposals.pending()) == 1  # the same line: one card waits, each replacing the last
+    # A removal or an addition is his to decide even in a turn where he stated a change.
+    ctx = dataclasses.replace(_ctx(app), owner_texts=("oh wait, the quiz night's moved to Thu 21 Jan",))
+    removal = {"file": "private/USER.md", "op": "remove", "old": "coffee", "reason": "he is off it"}
+    assert json.loads(await PROPOSE_MEMORY_EDIT_TOOL.handler(removal, ctx))["status"].startswith("waiting")
 
 
 async def test_agent_turn_calls_propose_memory_edit_in_owner_dm(make_app):

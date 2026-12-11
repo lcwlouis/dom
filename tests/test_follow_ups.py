@@ -753,6 +753,59 @@ async def test_the_owner_can_stop_follow_ups_about_one_person_in_words(make_app)
     assert "between_chats" not in {tool.name for tool in await enabled_tools(app, "owner_dm")}
 
 
+async def test_the_owner_waves_off_a_follow_up_in_his_dm_and_it_closes(make_app):
+    """Live F-7: "you don't need to check back with me about the badminton, that was just an example" was ignored, and
+    the follow-up stayed open. Dom closes the one his words name, and the owner is told which."""
+    from dom.tools import enabled_tools
+    from test_cross_chat import call_tool
+
+    app = make_app()
+    await setup(app)
+    await say(app, "booked badminton at the sports hall for Tuesday", msg_id=5, chat=OWNER, sender=OWNER)
+    await say(app, "dentist on Friday, a bit nervous", msg_id=6, chat=OWNER, sender=OWNER)
+    badminton, dentist = await app.dispatch.follow_ups.notice(OWNER, "owner_dm", json.dumps({"ops": [], "mind": [
+        candidate(5, "Ask how the badminton session went", "2026-01-03T21:00"),
+        candidate(6, "Ask how the dentist went", "2026-01-04T18:00"),
+    ]}))
+    assert "between_chats" in {tool.name for tool in await enabled_tools(app, "owner_dm")}
+
+    unclear = await call_tool(app, "owner_dm", OWNER, "between_chats", action="drop")
+    assert unclear.startswith("error:") and "badminton" in unclear and "dentist" in unclear  # two are open: which?
+    assert {item["state"] for item in items(app)} == {"open"}
+    nothing = await call_tool(app, "owner_dm", OWNER, "between_chats", action="drop", description="the gym")
+    assert nothing.startswith("error:")
+
+    done = await call_tool(app, "owner_dm", OWNER, "between_chats", action="drop", description="the badminton")
+    assert done.startswith("Dropped") and "badminton" in done
+    by_id = {item["id"]: item for item in items(app)}
+    assert by_id[badminton]["state"] == "dropped" and "owner" in by_id[badminton]["drop_reason"]
+    assert by_id[dentist]["state"] == "open"
+    # The only one left needs no words; none left says so.
+    assert (await call_tool(app, "owner_dm", OWNER, "between_chats", action="drop")).startswith("Dropped")
+    assert (await call_tool(app, "owner_dm", OWNER, "between_chats", action="drop")).startswith("error:")
+
+
+async def test_waving_off_a_follow_up_leaves_other_chats_follow_ups_alone_and_backs_the_claim(make_app):
+    from dom.actions import requested_actions
+    from dom.turn_ledger import TurnLedger
+    from test_cross_chat import call_tool
+
+    app = make_app()
+    await setup(app)
+    group_item = await noted(app)  # a friend's, in the group: not his to wave off from his DM
+    assert (await call_tool(app, "owner_dm", OWNER, "between_chats", action="drop")).startswith("error:")
+    assert items(app)[0]["id"] == group_item and items(app)[0]["state"] == "open"
+
+    text = "you don't need to check back with me about the badminton, that was just an example"
+    [action] = [a for a in requested_actions(text) if a.kind == "rule"]
+    ledger = TurnLedger()
+    call = {"name": "between_chats", "arguments": json.dumps({"action": "drop", "description": "badminton"})}
+    ledger.record(call, "error: nothing open", ("between_chats", "drop", 0))
+    assert not ledger.backs(action)
+    ledger.record(call, 'Dropped the follow-up "Ask how the badminton session went". You will not check back on it.', ("between_chats", "drop", 1))
+    assert ledger.backs(action)
+
+
 # ---- 2b: on -----------------------------------------------------------------------------------------------------
 
 

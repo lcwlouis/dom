@@ -661,6 +661,14 @@ async def _propose_memory_edit(args: dict, ctx: TurnCtx) -> str:
         return "error: memory edits can only be proposed in the owner's DM"
     if not app.config.memory_self_edit:
         return "error: memory self-edit is turned off"
+    from dom.memory_pass import states_a_change  # not at the top: the pass imports the agent, which imports this module
+
+    if args.get("op") == "replace" and states_a_change(ctx.owner_texts or ()):  # a removal or an addition he still decides
+        return (
+            "error: no card for this. The memory pass applies what he just told you himself after this chat, or asks him "
+            "once on its own card if it is unsure, so there is nothing for him to tap. Don't mention a card, and don't say "
+            "it is saved: answer him naturally."
+        )
     payload = {key: args[key] for key in ("file", "op", "text", "old", "in_line", "fact", "reason") if key in args}
     replaced: list[dict] = []
     try:
