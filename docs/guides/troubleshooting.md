@@ -307,14 +307,17 @@ for real, with made-up data: `dom doctor`'s checks (including the plugin sandbox
 model and each fallback, Jev, embeddings, a web search, a made-up picture described, a bundled voice clip
 transcribed, a harmless text through the scheduled jobs' output screen, a reminder scheduled and removed, a made-up
 fact recalled from layered memory (these two on a throwaway copy, never your real reminders or memory), the dashboard
-answering, and the sandbox's network guard. A check that fails is tried once more before it counts. A run stops
-paid checks at about five cents and everything at eight minutes; what it didn't get to shows as skipped.
+answering, and the sandbox's network guard. A check that fails is tried once more before it counts. A run counts every
+paid request against about five cents before it makes it, and stops everything at eight minutes; what it didn't get to
+shows as skipped, and a failure stays on the list until its check has actually run and passed. If the nightly run
+waits for a quiet moment (you are talking, a task is running) it keeps waiting while Dom sleeps; only one self-test
+runs at a time, so `dom selftest` says so while the nightly one is going.
 
 The latest run is one line in **Settings → Setup** (tap it for each check that failed or was skipped) and in
 `dom doctor`. The detail names what failed: fix it as that check's own section here says (`models.chat`, `models.triage`,
 `plugin.sandbox`, `self-work` and the rest), then run `dom selftest <home>` to see it pass. Once it passes you hear
 nothing; if it breaks again later you are told again. Dom also knows what is broken, so he doesn't promise anything
-that depends on it. Turn it off with `[selftest] enabled = false`.
+that depends on it, until the last run is over two days old (Setup then says so, and he stops going by it). Turn it off with `[selftest] enabled = false`.
 
 <a id="service.oom-policy"></a>
 

@@ -27,6 +27,7 @@ told about), read by `dom doctor`, Setup and Dom's turn note.
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import io
 import json
 import logging
@@ -35,7 +36,7 @@ import sqlite3
 import tempfile
 import time
 from collections.abc import Awaitable, Callable, Iterable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from importlib.resources import files
@@ -51,10 +52,10 @@ from xml.sax.saxutils import escape
 from dom import doctor, scheduled, webread
 from dom.config import Config
 from dom.desktop import network
-from dom.desktop.client import SandboxError
+from dom.desktop.client import NotRemoved, SandboxError
 from dom.fsutil import write_atomic
 from dom.jev import decisions_client
-from dom.jobs import Unfinished
+from dom.jobs import Deferred, Unfinished
 from dom.llm import routed_client
 from dom.media import MediaDescriber
 from dom.memory import db as memory_db, engine as memory_engine, recall as memory_recall
@@ -76,7 +77,13 @@ log = logging.getLogger("dom.selftest")
 FILE = "selftest.json"
 HISTORY = 14  # runs kept
 SPEND_CAP_USD = 0.05  # one run's paid calls stop here; the rest are skipped
-TIME_CAP_SECONDS = 480  # the whole run; what is left undone is skipped
+RESERVE_USD = 0.001  # counted for every paid request before it is made, on top of its cost once known: one that is never
+# priced (no cost in the reply, embeddings) can't slip past the cap, and a request is never made once the cap is reached
+TIME_CAP_SECONDS = 480  # the whole run, waits included; what is left undone is skipped
+JOB_SLACK_SECONDS = 120  # what the nightly job allows beyond that for its own questions and the owner's DM
+STALE_AFTER = timedelta(hours=48)  # a run older than this says nothing about now: the nightly run may have stopped
+STALE_NOTE = "That was over two days ago, and no run has happened since."
+LOCK = "selftest.lock"  # held for the whole of a run, by the nightly job or the command line, one at a time
 CANARY_SECONDS = 60  # one check, unless it says otherwise
 RETRY_PAUSE = 20.0  # a check that failed is tried once more after this long, so a blip at 3 a.m. doesn't wake anyone
 SEALED_OWNER = 1  # the owner of a sealed copy: never a real id, so nothing here can be mistaken for the real owner's
@@ -162,10 +169,36 @@ def save(home: Path, state: State) -> None:
     write_atomic(Path(home) / FILE, json.dumps(body, ensure_ascii=False, indent=1))
 
 
+def carry(last: Report | None, report: Report) -> Report:
+    """`report`, with the failures of the run before it that this one could not look at again (a check skipped by a cap,
+    a sandbox that wasn't available) still on it: a failure stays until its check has actually run and passed."""
+    if last is None:
+        return report
+    seen = {result.id for result in report.results if result.status != "skip"}
+    unchecked = {result.group for result in report.results if result.status == "skip"}
+    kept = tuple(
+        replace(result, detail=f"{result.detail.removesuffix(UNCHECKED)}{UNCHECKED}")
+        for result in last.failed() if result.id not in seen and result.group in unchecked
+    )
+    return replace(report, results=(*report.results, *kept)) if kept else report
+
+
+UNCHECKED = " (it broke before, and was not checked again)"
+
+
 def record(state: State, report: Report) -> State:
     """`state` with this run as the last one and in the history."""
+    report = carry(state.last, report)
     entry = {"at": report.at, "source": report.source, "failed": [r.id for r in report.failed()], "total": len(report.results)}
     return replace(state, last=report, history=[*state.history, entry][-HISTORY:])
+
+
+def stale(report: Report, now: datetime | None = None) -> bool:
+    """Whether the last run is too old to say anything about now."""
+    try:
+        return (now or datetime.now(timezone.utc)) - datetime.fromisoformat(report.at) > STALE_AFTER
+    except ValueError:
+        return True
 
 
 def when(at: str, config: Config) -> str:
@@ -188,14 +221,16 @@ def headline(report: Report, config: Config) -> str:
     return f"{stamp}: all {ran} checks passed{skipped}."
 
 
-def summary(home: Path, config: Config) -> dict | None:
+def summary(home: Path, config: Config, now: datetime | None = None) -> dict | None:
     """The last run for Setup: one line (`ok` says which glyph) and, on tap, every check that wasn't fine. None while
     it is off or has never run."""
     last = load(home).last if config.selftest.enabled else None
     if last is None:
         return None
     rest = [{"status": r.status, "name": r.name, "detail": r.detail} for r in last.results if r.status != "ok"]
-    return {"ok": not last.failed(), "line": headline(last, config), "note": last.note, "results": rest}
+    old = stale(last, now)
+    line = f"{headline(last, config)} {STALE_NOTE}" if old else headline(last, config)
+    return {"ok": not last.failed() and not old, "line": line, "note": last.note, "results": rest}
 
 
 # ---- counting what a run spends ----------------------------------------------------------------------------------
@@ -203,10 +238,12 @@ def summary(home: Path, config: Config) -> dict | None:
 
 class Tally(UsageRecorder):
     """Records a call like the real recorder (when there is one: `dom selftest` has none) and adds up what the run spent,
-    which is what its cost cap counts."""
+    which is what its cost cap counts, together with what each request reserved before it was made (`charge`)."""
 
     def __init__(self, inner: UsageRecorder | None = None):
         self.inner, self.spent = inner, 0.0
+        self.reserved = 0.0
+        self.refused = 0  # paid requests held back by the cap
         self.store = inner.store if inner is not None else None
         self.now = inner.now if inner is not None else (lambda: datetime.now(timezone.utc))
         self._unpriced: set[str] = set()
@@ -217,6 +254,17 @@ class Tally(UsageRecorder):
         if self.inner is not None:
             return await self.inner.record(kind, model, host, usage, chat_id, fallback, estimated)
         return None
+
+    def exhausted(self) -> bool:
+        return self.spent + self.reserved >= SPEND_CAP_USD
+
+    def charge(self) -> bool:
+        """Reserve one paid request's share of the cap. False, and nothing reserved, once the cap is reached."""
+        if self.exhausted():
+            self.refused += 1
+            return False
+        self.reserved += RESERVE_USD
+        return True
 
     async def _warn_unpriced(self, host: str) -> None:
         if self.inner is not None:
@@ -237,6 +285,14 @@ class Rig:
     quiet: Callable[[], Awaitable[str | None]] | None = None  # why the run must stop, or None
     spend_blocked: Callable[[], Awaitable[bool]] | None = None  # whether Dom's own spend caps hold paid calls back
     deadline: float = 0.0
+    paying: bool = False  # a paid check is running: each request it makes on `http` is charged against the cap first
+
+
+class CapReached(Exception):
+    """A paid request was not made because the run's cost cap is reached (`Rig.paying`)."""
+
+
+CAP_NOTE = f"the run's cost cap of ${SPEND_CAP_USD:.2f} was reached"
 
 
 @dataclass(frozen=True)
@@ -302,8 +358,12 @@ async def _setup(rig: Rig) -> list[Result]:
 async def _models(rig: Rig) -> list[Result]:
     """`dom doctor --online`'s probes: Telegram, each model route and its fallbacks (the chat model, Jev's decision on a
     fixed harmless input, embeddings) and the OpenRouter key limits. Search has its own check below."""
-    checks = await doctor.online_checks(rig.config, modules={"telegram", "models"}, usage=rig.usage)
-    return [_from_check(check, "models") for check in checks]
+    checks = await doctor.online_checks(rig.config, modules={"telegram", "models"}, usage=rig.usage, allow=rig.usage.charge)
+    return [
+        Result(f"doctor.{check.id}", "models", check.name, "skip", CAP_NOTE)
+        if check.detail == doctor.HELD_BACK else _from_check(check, "models")
+        for check in checks
+    ]
 
 
 async def _reminders(rig: Rig) -> str:
@@ -393,6 +453,8 @@ async def _guard(rig: Rig) -> str:
         raise Skip("the desktop is busy")
     try:
         why = await lane.worker.verify_guard(lambda client: network.verify_inside(client, config))
+    except NotRemoved:
+        raise Broken("the sandbox ran, but could not be removed again") from None
     except SandboxError as exc:
         raise Broken(f"the sandbox would not start ({_why(exc)})") from None
     if why is not None:
@@ -433,6 +495,8 @@ async def _pictures(rig: Rig) -> str:
         describer.image_reader = rig.app.media_describer.image_reader
     if not await describer.sees_images():
         raise Skip("no model that sees pictures is set up")
+    if rig.app is not None and not rig.usage.charge():  # the running Dom's reader makes its request on his own client
+        raise Skip(CAP_NOTE)
     try:
         description = await describer.describe_desktop(picture())
     except Exception as exc:
@@ -521,26 +585,36 @@ async def _once(rig: Rig, canary: Canary) -> list[Result]:
     def one(status: Status, detail: str) -> list[Result]:
         return [Result(canary.id, canary.group, canary.name, status, detail)]
 
+    def failed(detail: str) -> list[Result]:
+        # a paid request the cap held back made it fail: it did not run, which is not a finding
+        return one("skip", CAP_NOTE) if rig.usage.refused > refused else one("fail", detail)
+
     remaining = rig.deadline - time.monotonic()
     if remaining <= 0:
         return one("skip", "the run's time cap was reached")
     if canary.paid:
-        if rig.usage.spent >= SPEND_CAP_USD:
-            return one("skip", f"the run's cost cap of ${SPEND_CAP_USD:.2f} was reached")
+        if rig.usage.exhausted():
+            return one("skip", CAP_NOTE)
         if rig.spend_blocked is not None and await rig.spend_blocked():
             return one("skip", "Dom's own spend cap is reached")
+    refused = rig.usage.refused
+    rig.paying = canary.paid
     try:
         async with asyncio.timeout(min(canary.seconds, remaining)):
             found = await canary.run(rig)
     except Skip as skip:
         return one("skip", str(skip))
     except Broken as broken:
-        return one("fail", str(broken))
+        return failed(str(broken))
     except TimeoutError:
-        return one("fail", "it did not finish in time")
+        if remaining <= canary.seconds:  # it was the run's time cap that ended it
+            return one("skip", "the run's time cap was reached")
+        return failed("it did not finish in time")
     except Exception as exc:
         log.warning("self-test check %s could not run (%s)", canary.id, type(exc).__name__)
-        return one("fail", f"it could not run ({_why(exc)})")
+        return failed(f"it could not run ({_why(exc)})")
+    finally:
+        rig.paying = False
     return one("ok", found) if isinstance(found, str) else found
 
 
@@ -550,19 +624,37 @@ async def run(
     quiet: Callable[[], Awaitable[str | None]] | None = None, spend_blocked: Callable[[], Awaitable[bool]] | None = None,
 ) -> Report:
     """Run every check and return the report; nothing is stored or said here. With `quiet`, a reason it returns stops the
-    run there: the report's `note` says so, and what was left is not in it."""
+    run there: the report's `note` says so, and what was left is not in it. The whole run, the questions to `quiet` and
+    `spend_blocked` included, is under the time cap; what the cap cut off is reported as skipped."""
     started = time.monotonic()
     client = http or httpx.AsyncClient()
     rig = Rig(config, Path(home), client, Tally(usage), app, running, quiet, spend_blocked, deadline=started + TIME_CAP_SECONDS)
+
+    async def charge(request: httpx.Request) -> None:
+        if rig.paying and not rig.usage.charge():
+            raise CapReached
+
+    client.event_hooks["request"].append(charge)
     results: list[Result] = []
     note = ""
+    reached = ""  # the check the time cap found at work, or the first it kept from starting
     try:
-        for canary in CANARIES:
-            if quiet is not None and (reason := await quiet()):
-                note = f"stopped: {reason}"
-                break
-            results += await _execute(rig, canary)
+        try:
+            async with asyncio.timeout(TIME_CAP_SECONDS):
+                for canary in CANARIES:
+                    reached = canary.id
+                    if quiet is not None and (reason := await quiet()):
+                        note = f"stopped: {reason}"
+                        break
+                    results += await _execute(rig, canary)
+                    reached = ""
+        except TimeoutError:
+            note = ""
+            ids = [canary.id for canary in CANARIES]
+            for canary in CANARIES[ids.index(reached) if reached in ids else len(ids):]:
+                results.append(Result(canary.id, canary.group, canary.name, "skip", "the run's time cap was reached"))
     finally:
+        client.event_hooks["request"].remove(charge)
         if http is None:
             await client.aclose()
     return Report(
@@ -586,24 +678,49 @@ def _night(app: App) -> str:
     return (now.date() if now.time() >= NIGHT_ENDS else now.date() - timedelta(days=1)).isoformat()
 
 
+@contextmanager
+def exclusive(home: Path):
+    """Holds this home's self-test lock, so only one run at a time (the nightly job or `dom selftest`, in any process)
+    reads and writes the stored runs. Yields False without waiting when another run holds it."""
+    with open(Path(home) / LOCK, "a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 async def run_night(app: App) -> None:
     """The daily job: once a night, while Dom sleeps, when nobody is talking to him and no desktop task or build runs.
-    Raises Unfinished while it must wait (the job is tried again a quarter of an hour on), or when it was stopped half way."""
+    Raises Deferred while it must wait (tried again a quarter of an hour on, for as long as Dom sleeps, without using up
+    the job's attempts), including when someone started talking half way. Everything here, the questions to the
+    desktop and the database included, is under a time limit."""
     if not app.config.selftest.enabled or app.owner_id is None:
         return
     night = _night(app)
-    if load(app.home.root).night == night:
-        return  # tonight's is done: the job's day turns over at midnight, in the middle of the night
-    if reason := await app.self_work.quiet_reason():
-        raise Unfinished(reason)
-    report = await run(
-        app.config, app.home.root, source="night", app=app, usage=app.dispatch.usage,
-        quiet=app.self_work.quiet_reason,
-        spend_blocked=lambda: app.dispatch.usage.over_cap(app.config, app.bot, notify_owner=False),
-    )
-    if report.note:
-        raise Unfinished(report.note.removeprefix("stopped: "))
-    await settle(app, report, night)
+    try:
+        async with asyncio.timeout(TIME_CAP_SECONDS + JOB_SLACK_SECONDS):
+            with exclusive(app.home.root) as free:
+                if not free:
+                    raise Deferred("another self-test is running")
+                if load(app.home.root).night == night:
+                    return  # tonight's is done: the job's day turns over at midnight, in the middle of the night
+                if reason := await app.self_work.quiet_reason():
+                    raise Deferred(reason)
+                report = await run(
+                    app.config, app.home.root, source="night", app=app, usage=app.dispatch.usage,
+                    quiet=app.self_work.quiet_reason,
+                    spend_blocked=lambda: app.dispatch.usage.over_cap(app.config, app.bot, notify_owner=False),
+                )
+                if report.note:
+                    raise Deferred(report.note.removeprefix("stopped: "))
+                await settle(app, report, night)
+    except TimeoutError:
+        raise Unfinished("it ran out of time") from None
 
 
 def _failures_line(failed: Sequence[Result]) -> str:
@@ -620,19 +737,29 @@ def _working_line(report: Report) -> str:
     return f"Still working: {', '.join(fine)}." if fine else ""
 
 
+def still_told(notified: frozenset[str], report: Report) -> frozenset[str]:
+    """The failures the owner was told about that still stand after `report`: one is forgotten only when its check has
+    run and passed (a check that was skipped hasn't), or when a run that looked at everything no longer has it."""
+    kept = notified - {result.id for result in report.results if result.status in ("ok", "warn")}
+    if not any(result.status == "skip" for result in report.results):
+        kept &= {result.id for result in report.failed()}
+    return frozenset(kept)
+
+
 async def settle(app: App, report: Report, night: str) -> None:
     """Keep the night's run, and tell the owner about each failure that is new: one DM in Dom's voice, saying what broke
     and what still works. A failure he was already told about is not said again until it has passed in between. Dom's
     own context hears it too (`turn_note`), so he doesn't promise what is broken. Never raises."""
     try:
-        state = load(app.home.root)
+        state = record(load(app.home.root), report)
+        report = state.last  # with the failures this run could not look at again
         failing = {result.id: result for result in report.failed()}
         fresh = [result for id, result in failing.items() if id not in state.notified]
-        told = state.notified & failing.keys()
+        told = set(still_told(state.notified, report))
         if fresh:
             if await _tell(app, fresh, report):
                 told |= {result.id for result in fresh}
-        save(app.home.root, replace(record(state, report), notified=frozenset(told), night=night))
+        save(app.home.root, replace(state, notified=frozenset(told), night=night))
     except Exception:
         log.exception("could not keep the self-test's result")
 
@@ -661,12 +788,13 @@ async def _tell(app: App, fresh: Sequence[Result], report: Report) -> bool:
     return True
 
 
-_notes: dict[str, tuple[float, str]] = {}  # home -> (the file's mtime, its turn note)
+_notes: dict[str, tuple[float, str, str]] = {}  # home -> (the file's mtime, when its run ended, its turn note)
 
 
 def turn_note(app: App) -> str:
     """What the owner's DM turn note says while the last run found something broken, so Dom doesn't promise what depends
-    on it: a line per failure, and what still works. Empty when all is well, or it is off."""
+    on it: a line per failure, and what still works. Empty when all is well, when it is off, or when that run is more
+    than two days old (it says nothing about now)."""
     home = app.home.root
     try:
         mtime = (home / FILE).stat().st_mtime
@@ -674,18 +802,20 @@ def turn_note(app: App) -> str:
         return ""
     if not app.config.selftest.enabled:
         return ""
-    if (cached := _notes.get(str(home))) and cached[0] == mtime:
-        return cached[1]
-    last = load(home).last
-    note = ""
-    if last is not None and (failed := last.failed()):
-        lines = "\n".join(f"- {escape(result.name)}: {escape(shorten(result.detail, 120))}" for result in failed[:6])
-        note = (
-            f"<self_test>\nYour nightly self-test ({escape(when(last.at, app.config))}) found these broken. Don't promise "
-            f"anything that depends on them; say so plainly if asked.\n{lines}\n{escape(_working_line(last))}\n</self_test>"
-        )
-    _notes[str(home)] = (mtime, note)
-    return note
+    cached = _notes.get(str(home))
+    if cached is None or cached[0] != mtime:
+        last = load(home).last
+        note, at = "", ""
+        if last is not None and (failed := last.failed()):
+            lines = "\n".join(f"- {escape(result.name)}: {escape(shorten(result.detail, 120))}" for result in failed[:6])
+            note = (
+                f"<self_test>\nYour nightly self-test ({escape(when(last.at, app.config))}) found these broken. Don't promise "
+                f"anything that depends on them; say so plainly if asked.\n{lines}\n{escape(_working_line(last))}\n</self_test>"
+            )
+            at = last.at
+        cached = _notes[str(home)] = (mtime, at, note)
+    _, at, note = cached
+    return "" if note and stale(Report(at, "night", ()), app.dispatch.now()) else note
 
 
 # ---- the command line --------------------------------------------------------------------------------------------
@@ -701,9 +831,15 @@ def command(home: Path, *, running: bool) -> int:
     from dom.config import load_config
 
     config = load_config(home)
-    report = asyncio.run(run(config, Path(home).resolve(), running=running))
-    state = load(Path(home).resolve())
-    save(Path(home).resolve(), record(state, report))
+    home = Path(home).resolve()
+    with exclusive(home) as free:
+        if not free:
+            print("A self-test is already running here (the nightly one, or another dom selftest). Try again in a few minutes.")
+            return 2
+        report = asyncio.run(run(config, home, running=running))
+        state = record(load(home), report)
+        report = state.last
+        save(home, replace(state, notified=still_told(state.notified, report)))
     for result in report.results:
         print(format_result(result))
     spent = f"about ${report.spent_usd:.3f}" if report.spent_usd else "nothing countable"

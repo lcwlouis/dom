@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 import tomllib
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
@@ -363,6 +363,8 @@ def _selftest(home: Path, config: Config) -> Check | None:
     if not config.selftest.enabled or (last := selftest.load(home).last) is None:
         return None
     line = selftest.headline(last, config)
+    if selftest.stale(last):
+        return Check("warn", "self-test", "selftest", "selftest", f"{line} {selftest.STALE_NOTE}")
     if failed := last.failed():
         return Check("warn", "self-test", "selftest", "selftest", f"{line} {selftest.names(failed)}. Run dom selftest for the details.")
     return Check("ok", "self-test", "selftest", "selftest", line)
@@ -617,13 +619,18 @@ def _unique_ids(checks: list[Check]) -> list[Check]:
     return unique
 
 
+def _model_ids(name: str) -> tuple[str, str]:
+    """A model route's check name and id."""
+    label = "models." + (name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:\.fallbacks\[\d+\])?", name) else "<custom>")
+    normalized = re.sub(r"\.fallbacks\[(\d+)\]$", r".fallbacks.\1", name)
+    return label, f"models.{_safe_id_part(normalized, 'custom')}"
+
+
 async def _model(
     http: httpx.AsyncClient, name: str, endpoint: ProviderEndpoint, key: str | None, *,
     usage: UsageRecorder | None = None,
 ) -> Check:
-    label = "models." + (name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:\.fallbacks\[\d+\])?", name) else "<custom>")
-    normalized = re.sub(r"\.fallbacks\[(\d+)\]$", r".fallbacks.\1", name)
-    check_id = f"models.{_safe_id_part(normalized, 'custom')}"
+    label, check_id = _model_ids(name)
     module = "search" if name == "search" or name.startswith("search.") else "models"
     if endpoint.api_key_env and not key:
         return Check("warn", label, check_id, module, "Set the model endpoint's secret to run its online probe.")
@@ -689,11 +696,17 @@ async def _spend(
     return Check("ok", label, check_id, module, f"${remaining:.2f} remaining under the key limit.")
 
 
+HELD_BACK = "Not probed: the caller's spending limit was reached."
+
+
 async def online_checks(
     config: Config, *, modules: Collection[str] | None = None, usage: UsageRecorder | None = None,
+    allow: Callable[[], bool] | None = None,
 ) -> list[Check]:
     """The online probes: Telegram, then every model route and the OpenRouter key limits. With a `usage` recorder the
-    calls are counted like any other (the nightly self-test, dom.selftest, passes one)."""
+    calls are counted like any other. `allow` is asked before each model probe (a paid request, embeddings included,
+    which no recorder sees); when it says no, the probe isn't made and its check says HELD_BACK. The nightly
+    self-test, dom.selftest, passes both."""
     checks = []
     async with httpx.AsyncClient(timeout=8) as http:
         if modules is None or "telegram" in modules:
@@ -709,7 +722,10 @@ async def online_checks(
                 continue
             variable = endpoint.api_key_env
             key = config.secret(variable) if variable else None
-            checks.append(await _model(http, name, endpoint, key, usage=usage))
+            if allow is not None and not allow():
+                checks.append(Check("warn", *_model_ids(name), module, HELD_BACK))
+            else:
+                checks.append(await _model(http, name, endpoint, key, usage=usage))
             try:
                 url = httpx.URL(endpoint.base_url)
             except httpx.InvalidURL:

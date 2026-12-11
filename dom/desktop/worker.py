@@ -30,7 +30,7 @@ import httpx
 from dom.actions import SendFile
 from dom.agent import _well_formed
 from dom.desktop import build as building, checks, guest_files, network, offline, samples, subscription, tools
-from dom.desktop.client import DEFAULT_RESOLUTION, PHONE_RESOLUTION, SandboxClient, SandboxError, url_host
+from dom.desktop.client import DEFAULT_RESOLUTION, PHONE_RESOLUTION, NotRemoved, SandboxClient, SandboxError, url_host
 from dom.desktop.receipts import record_task_receipt
 from dom.desktop.files import (
     OUTBOX_DIR, bind_inbox, discard_bound, download_results, drop_stale, inbox_dir, safe_filename, upload_inbox,
@@ -938,15 +938,28 @@ class DesktopWorker:
             chore.add_done_callback(self._chores.discard)
         return True
 
-    async def _stop_sandbox(self) -> None:
+    async def _stop_sandbox(self) -> SandboxError | None:
+        """Stop the container. Returns why it could not be removed, or None."""
         if (stop := getattr(self.sandbox, "stop", None)) is None:
-            return
+            return None
         try:
             await stop()
         except SandboxError as exc:
             log.warning("could not stop the desktop after a cancel (%s)", exc)
-        else:
-            self.screen_reset()
+            return exc
+        self.screen_reset()
+        return None
+
+    async def _release(self) -> SandboxError | None:
+        """Give up the container this worker's own task held: remove it, staying reserved while that is under way, so a
+        task that starts meanwhile can't claim the sandbox that is being removed (`busy` holds while `_stopping`
+        does). The reservation is taken in the same step that clears the job: no await in between."""
+        self._stopping += 1
+        self._job = None
+        try:
+            return await self._stop_sandbox()
+        finally:
+            self._stopping -= 1
 
     async def resume(self, chat_id: int, task_id: int, steps: int) -> bool:
         async with self.control:
@@ -1760,9 +1773,10 @@ class DesktopWorker:
             return result, files
 
     @contextlib.asynccontextmanager
-    async def _own_container(self):
+    async def _own_container(self, *, strict_removal: bool = False):
         """Dom's own local container, started with an emptied browser profile and held as this worker's job, and
-        removed again on the way out. Raises SandboxError when this isn't a local container or is already busy."""
+        removed again on the way out (reserved until it is gone). Raises SandboxError when this isn't a local container
+        or is already busy, and, with `strict_removal`, when the body went well but the container could not be removed."""
         reset = getattr(self.sandbox, "reset_profile", None)
         if reset is None:
             raise SandboxError("self-directed work needs a local desktop container")
@@ -1775,13 +1789,15 @@ class DesktopWorker:
                 await reset()
                 yield await self.sandbox.ensure_running()  # bounded by the sandbox's own start timeout
         finally:
-            self._job = None
-            await self._stop_sandbox()
+            failed = await self._release()
+        if strict_removal and failed is not None:
+            raise NotRemoved("the sandbox could not be removed again")
 
     async def verify_guard(self, guard: Callable[[SandboxClient], Awaitable[str | None]]) -> str | None:
         """Start Dom's own container as a self-directed task does, run `guard` from inside it, and remove it again,
-        with no task: why the network guard is not verified, or None (the nightly self-test, dom.selftest)."""
-        async with self._own_container() as client:
+        with no task: why the network guard is not verified, or None (the nightly self-test, dom.selftest). Raises
+        SandboxError when the container would not start or could not be removed afterwards."""
+        async with self._own_container(strict_removal=True) as client:
             return await guard(client)
 
     async def work_own_build(
@@ -1830,8 +1846,7 @@ class DesktopWorker:
                 finally:  # however it ended, the project leaves the container and the container is removed
                     await self._return_build(client, build_row["id"], build)
         finally:
-            self._job = None
-            await self._stop_sandbox()
+            await self._release()
 
     async def _recheck(self, run: Run, progress: Progress) -> tuple[SendFile, ...]:
         """A build night's receipt that says done must match a re-run of the checks (coding-agency design §8 item 3):

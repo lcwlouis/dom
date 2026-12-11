@@ -26,6 +26,11 @@ class Unfinished(Exception):
     and has nothing wrong to report: the day is not done, and the job is tried again after RETRY_AFTER."""
 
 
+class Deferred(Unfinished):
+    """The job must wait for a quieter moment (the owner is talking, a task is running) and nothing failed: it is tried
+    again after RETRY_AFTER without using up one of its attempts, for as long as it stays due."""
+
+
 class DailyJobs:
     def __init__(self, app: App, now: Callable[[], datetime]):
         self.app, self.now = app, now
@@ -55,11 +60,14 @@ class DailyJobs:
                     if attempts >= MAX_ATTEMPTS:
                         continue
                     now = self.now()
-                    if attempts and tried_at and now - datetime.fromisoformat(tried_at) < RETRY_AFTER:
+                    if tried_at and now - datetime.fromisoformat(tried_at) < RETRY_AFTER:
                         continue
                     await store.kv_set(f"{key}:attempts", f"{day}/{attempts + 1}/{now.isoformat()}")
                     await run()
                     await store.kv_set(f"{key}:last", day)
+                except Deferred as deferred:
+                    log.info("daily job %s waits: %s", name, deferred)
+                    await store.kv_set(f"{key}:attempts", f"{day}/{attempts}/{self.now().isoformat()}")
                 except Unfinished as unfinished:
                     log.info("daily job %s not done yet: %s", name, unfinished)
                 except Exception:

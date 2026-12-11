@@ -3,6 +3,8 @@
 import asyncio
 import json
 import time
+from dataclasses import replace
+from datetime import timedelta
 from datetime import time as clock_time
 from types import SimpleNamespace
 
@@ -13,7 +15,7 @@ from tghelpers import OWNER
 from dom import cli, doctor, selftest
 from dom.config import Config, JobsConfig, MemoryConfig, ModelEndpoint, SelfTestConfig, SelfWorkConfig, SttConfig, WebConfig, validate_config
 from dom.home import init_home
-from dom.jobs import Unfinished
+from dom.jobs import MAX_ATTEMPTS, RETRY_AFTER, Deferred, Unfinished
 from dom.presence import parse_habits
 from dom.selftest import Broken, Canary, Report, Result, Skip
 
@@ -234,8 +236,8 @@ async def test_the_setup_and_model_checks_reuse_the_doctors(tmp_path, monkeypatc
 
     seen = {}
 
-    async def online(config, *, modules=None, usage=None):
-        seen.update(modules=modules, usage=usage)
+    async def online(config, *, modules=None, usage=None, allow=None):
+        seen.update(modules=modules, usage=usage, allow=allow)
         return [doctor.Check("fail", "models.chat", "models.chat", "models", "HTTP 401")]
 
     monkeypatch.setattr(doctor, "online_checks", online)
@@ -243,6 +245,7 @@ async def test_the_setup_and_model_checks_reuse_the_doctors(tmp_path, monkeypatc
     [result] = await selftest._models(the_rig)
     assert (result.id, result.group, result.status) == ("doctor.models.chat", "models", "fail")
     assert seen["modules"] == {"telegram", "models"} and seen["usage"] is the_rig.usage  # search has its own check; calls are counted
+    assert seen["allow"] == the_rig.usage.charge  # and each probe asks the cost cap first
 
 
 # ---- a run -------------------------------------------------------------------------------------------------------
@@ -663,3 +666,292 @@ def test_dom_selftest_runs_everything_now_prints_it_and_tells_nobody(tmp_path, m
 
     monkeypatch.setattr(selftest, "CANARIES", (fake("a"),))
     assert cli.main(["selftest", str(home)]) == 0
+
+
+# ---- review round: the caps hold, nothing is lost, nothing hangs ---------------------------------------------------------
+
+
+async def test_a_paid_request_is_not_made_once_the_cost_cap_is_reached(tmp_path, monkeypatch):
+    async def chatty(rig):
+        for _ in range(500):  # a check that keeps asking, whatever it costs (the replies carry no cost at all)
+            try:
+                await rig.http.get("https://paid.test/ask")
+            except Exception as exc:
+                raise Broken(f"it failed ({type(exc).__name__})") from None
+        return "fine"
+
+    net = Net({("paid.test", "/ask"): {"ok": True}})
+    monkeypatch.setattr(selftest, "CANARIES", (Canary("p", "search", "Search", chatty, paid=True), fake("free")))
+    report = await selftest.run(config_for(tmp_path), tmp_path, http=httpx.AsyncClient(transport=httpx.MockTransport(net)))
+    assert len(net.requests) == round(selftest.SPEND_CAP_USD / selftest.RESERVE_USD)  # stopped at the cap, not 500
+    assert [(r.id, r.status) for r in report.results] == [("p", "skip"), ("free", "ok")]  # held back, which is not a finding
+    assert "cost cap" in report.results[0].detail
+
+
+async def test_free_checks_are_not_charged_for_their_requests(tmp_path, monkeypatch):
+    async def local(rig):
+        for _ in range(200):
+            await rig.http.get("https://dashboard.test/app")
+        return "fine"
+
+    net = Net({("dashboard.test", "/app"): {"ok": True}})
+    monkeypatch.setattr(selftest, "CANARIES", (Canary("d", "dashboard", "Dashboard", local),))
+    report = await selftest.run(config_for(tmp_path), tmp_path, http=httpx.AsyncClient(transport=httpx.MockTransport(net)))
+    assert [r.status for r in report.results] == ["ok"] and len(net.requests) == 200
+
+
+async def test_each_model_probe_asks_the_cap_first_and_the_ones_held_back_are_skipped_not_failed(tmp_path, monkeypatch):
+    probed = []
+
+    async def model(http, name, endpoint, key, *, usage=None):
+        probed.append(name)
+        return doctor.Check("ok", name, f"models.{name}", "models", "fine")
+
+    monkeypatch.setattr(doctor, "_model", model)
+    the_rig = rig(config_for(tmp_path), tmp_path, Net())
+    the_rig.usage.spent = selftest.SPEND_CAP_USD - selftest.RESERVE_USD / 2  # room for one request only
+    results = await selftest._models(the_rig)
+    by_id = {r.id: r.status for r in results if r.id.startswith("doctor.models.")}
+    assert sorted(by_id.values()) == ["ok", "skip", "skip"] and len(probed) == 1
+    assert not any(r.status == "fail" for r in results)
+    assert all("cost cap" in r.detail for r in results if r.status == "skip")
+
+
+async def test_the_whole_run_is_under_the_time_cap_even_when_a_question_to_the_desktop_hangs(tmp_path, monkeypatch):
+    monkeypatch.setattr(selftest, "TIME_CAP_SECONDS", 0.2)
+    monkeypatch.setattr(selftest, "CANARIES", (fake("a"), fake("b")))
+
+    async def stuck():
+        await asyncio.sleep(30)
+
+    report = await asyncio.wait_for(selftest.run(
+        config_for(tmp_path), tmp_path, quiet=stuck, http=httpx.AsyncClient(transport=httpx.MockTransport(Net())),
+    ), 5)
+    assert [(r.id, r.status) for r in report.results] == [("a", "skip"), ("b", "skip")]
+    assert all("time cap" in r.detail for r in report.results) and report.note == ""
+
+
+async def test_a_nightly_job_whose_database_question_hangs_ends_inside_the_time_limit(make_app, monkeypatch):
+    app = make_app()
+    monkeypatch.setattr(selftest, "TIME_CAP_SECONDS", 0.1)
+    monkeypatch.setattr(selftest, "JOB_SLACK_SECONDS", 0.1)
+    monkeypatch.setattr(selftest, "CANARIES", (fake("a"),))
+
+    async def stuck():
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(app.self_work, "quiet_reason", stuck)
+    with pytest.raises(Unfinished, match="ran out of time"):
+        await asyncio.wait_for(tell_night(app), 5)
+
+
+async def test_a_check_the_cap_skipped_is_not_a_recovery_and_the_owner_is_not_told_twice(make_app, monkeypatch):
+    app = make_app()
+    broken = fake("models", "fail", "HTTP 401", group="models", name="Chat model")
+    install(monkeypatch, broken, fake("reminders", group="reminders"))
+    await tell_night(app)
+    assert len(sends(app)) == 1 and selftest.load(app.home.root).notified == {"models"}
+
+    install(monkeypatch, fake("models", "skip", "the run's cost cap of $0.05 was reached", group="models", name="Chat model"), fake("reminders", group="reminders"))
+    app.dispatch.now.advance(days=1)
+    await tell_night(app)
+    state = selftest.load(app.home.root)
+    assert state.notified == {"models"}  # still a failure the owner was told about
+    assert [(r.id, r.status) for r in state.last.results if r.group == "models"] == [("models", "skip"), ("models", "fail")]
+    assert "not checked again" in state.last.failed()[0].detail and state.last.failed()[0].detail.startswith("HTTP 401")
+    assert "Chat model" in selftest.turn_note(app)  # and Dom still knows
+    assert selftest.summary(app.home.root, app.config)["ok"] is False
+
+    install(monkeypatch, broken, fake("reminders", group="reminders"))
+    app.dispatch.now.advance(days=1)
+    await tell_night(app)
+    assert len(sends(app)) == 1  # it failed again after being skipped: the same ongoing failure, no second message
+
+    install(monkeypatch, fake("models", group="models"), fake("reminders", group="reminders"))
+    app.dispatch.now.advance(days=1)
+    await tell_night(app)
+    assert selftest.load(app.home.root).notified == frozenset() and selftest.turn_note(app) == ""
+
+
+async def test_a_failure_with_its_check_gone_is_forgotten_only_by_a_run_that_looked_at_everything(make_app, monkeypatch):
+    app = make_app()
+    install(monkeypatch, fake("old", "fail", "x", group="voice", name="Voice"))
+    await tell_night(app)
+    install(monkeypatch, fake("other", group="setup"), fake("limited", "skip", "off", group="search"))
+    app.dispatch.now.advance(days=1)
+    await tell_night(app)
+    assert selftest.load(app.home.root).notified == {"old"}  # a skipped check somewhere: not sure it is gone
+    install(monkeypatch, fake("other", group="setup"))
+    app.dispatch.now.advance(days=1)
+    await tell_night(app)
+    assert selftest.load(app.home.root).notified == frozenset()
+
+
+async def test_waiting_for_a_quiet_moment_does_not_use_up_the_jobs_attempts(make_app, monkeypatch):
+    app = make_app()
+    install(monkeypatch, fake("a"))
+    quiet = {"reason": "in a conversation"}
+
+    async def reason():
+        return quiet["reason"]
+
+    monkeypatch.setattr(app.self_work, "quiet_reason", reason)
+    jobs = app.dispatch.jobs
+    jobs._jobs.clear()
+    jobs.register("selftest", lambda local, habits: True, lambda: selftest.run_night(app))
+    for _ in range(MAX_ATTEMPTS + 3):  # a long conversation: far more waits than attempts
+        await jobs.tick()
+        app.dispatch.now.advance(seconds=RETRY_AFTER.total_seconds() + 1)
+    assert selftest.load(app.home.root).last is None
+    quiet["reason"] = None
+    await jobs.tick()
+    assert selftest.load(app.home.root).last is not None  # still tried tonight, once it was quiet
+
+
+async def test_a_real_failure_still_uses_the_jobs_attempts(make_app):
+    app = make_app()
+    calls = []
+
+    async def boom():
+        calls.append(True)
+        raise RuntimeError("bad")
+
+    jobs = app.dispatch.jobs
+    jobs._jobs.clear()
+    jobs.register("selftest", lambda local, habits: True, boom)
+    for _ in range(MAX_ATTEMPTS + 3):
+        await jobs.tick()
+        app.dispatch.now.advance(seconds=RETRY_AFTER.total_seconds() + 1)
+    assert len(calls) == MAX_ATTEMPTS
+
+
+async def test_a_run_waits_while_another_holds_the_lock_and_the_command_line_refuses(make_app, monkeypatch, capsys):
+    app = make_app()
+    (app.home.root / "config.toml").write_text('[models.chat]\nbase_url = "https://llm.test/v1"\nmodel = "m"\n')
+    install(monkeypatch, fake("a"))
+    with selftest.exclusive(app.home.root) as free:
+        assert free
+        with pytest.raises(Deferred, match="another self-test"):
+            await tell_night(app)
+        assert selftest.load(app.home.root).last is None
+        assert selftest.command(app.home.root, running=False) == 2
+        assert "already running" in capsys.readouterr().out
+        assert selftest.load(app.home.root).last is None
+    await tell_night(app)  # free again
+    assert selftest.load(app.home.root).last is not None
+
+
+def test_a_run_nobody_has_made_for_two_days_says_nothing_about_now(tmp_path):
+    from datetime import datetime, timezone
+
+    config = Config(home=tmp_path, timezone="UTC")
+    selftest.save(tmp_path, selftest.record(selftest.State(), report(Result("b", "search", "Web search", "fail", "HTTP 500"))))
+    soon = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    assert selftest.summary(tmp_path, config, soon)["ok"] is False and "two days" not in selftest.summary(tmp_path, config, soon)["line"]
+    later = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
+    shown = selftest.summary(tmp_path, config, later)
+    assert shown["ok"] is False and selftest.STALE_NOTE in shown["line"]
+
+
+async def test_dom_stops_hearing_about_a_failure_nobody_has_checked_for_two_days(make_app, monkeypatch):
+    app = make_app()
+    install(monkeypatch, fake("pictures", "fail", "HTTP 404", group="pictures", name="Picture descriptions"))
+    await tell_night(app)
+    assert "Picture descriptions" in selftest.turn_note(app)
+
+    def ran(hours_ago):  # the stored run's time, as if it ended that long before Dom's clock now
+        state = selftest.load(app.home.root)
+        at = (app.dispatch.now() - timedelta(hours=hours_ago)).isoformat()
+        selftest.save(app.home.root, replace(state, last=replace(state.last, at=at)))
+
+    ran(40)
+    assert "Picture descriptions" in selftest.turn_note(app)
+    ran(50)  # the nightly run has stopped
+    assert selftest.turn_note(app) == ""
+    check = doctor._selftest(app.home.root, app.config)
+    assert check.status == "warn" and selftest.STALE_NOTE in check.detail
+
+
+# ---- the sandbox the guard check starts ----------------------------------------------------------------------------------
+
+
+class Box:
+    """A local container, as far as a worker's own task needs one."""
+
+    def __init__(self, stop_fails=False):
+        self.stop_fails, self.stopped, self.release = stop_fails, 0, None
+
+    async def reset_profile(self):
+        return None
+
+    async def ensure_running(self):
+        return SimpleNamespace()
+
+    def in_use(self):
+        from contextlib import nullcontext
+
+        return nullcontext()
+
+    async def stop(self):
+        from dom.desktop.client import SandboxError
+
+        if self.release is not None:
+            await self.release.wait()
+        self.stopped += 1
+        if self.stop_fails:
+            raise SandboxError("docker rm failed")
+
+
+def own_worker(app, box):
+    from dom.desktop.worker import DesktopWorker
+
+    return DesktopWorker(app, box)
+
+
+async def test_the_container_stays_reserved_while_it_is_being_removed(make_app):
+    from dom.desktop.client import SandboxError
+
+    app = make_app()
+    box = Box()
+    box.release = asyncio.Event()
+    worker = own_worker(app, box)
+
+    async def guard(client):
+        return None
+
+    check_task = asyncio.create_task(worker.verify_guard(guard))
+    for _ in range(50):
+        await asyncio.sleep(0)
+        if worker._stopping:
+            break
+    assert worker._stopping == 1 and worker.busy()  # the job is cleared, the removal is not over: still not free
+    with pytest.raises(SandboxError, match="already on something"):  # a task starting now can't take it and be stopped
+        async with worker._own_container():
+            pass
+    box.release.set()
+    assert await check_task is None
+    assert box.stopped == 1 and not worker.busy() and worker._stopping == 0
+
+
+async def test_a_container_that_could_not_be_removed_is_not_a_pass(make_app, monkeypatch):
+    from dom.desktop.client import NotRemoved
+
+    app = make_app()
+    worker = own_worker(app, Box(stop_fails=True))
+
+    async def guard(client):
+        return None
+
+    with pytest.raises(NotRemoved, match="could not be removed"):
+        await worker.verify_guard(guard)
+    assert not worker.busy() and worker._stopping == 0  # the worker is free again for the next try
+
+    on = app.config.model_copy(update={"self_work": SelfWorkConfig(enabled=True)})
+    monkeypatch.setattr(type(on), "desktop_hosts", property(lambda self: [SimpleNamespace(mode="local", name="default")]))
+
+    async def close():
+        return None
+
+    app.desktop_worker = SimpleNamespace(own_lane=lambda name: _lane(worker), close=close)
+    result = await check("guard", rig(on, app.home.root, Net(), app=app))
+    assert result.status == "fail" and "removed" in result.detail
