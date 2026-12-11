@@ -273,15 +273,6 @@ class ChatClient:
     def available(self) -> bool:
         return bool(self.api_key) or not self.endpoint.api_key_env
 
-    def thinking_can_be_off(self) -> bool:
-        """Whether a call at a turn's `off` level really goes out with thinking off: the route is on auto and its
-        adapter maps `off` to "none" for this model. A fixed effort is sent as it is, and a model that cannot turn
-        thinking off gets its lowest level (or nothing), so a call that needs it quick must not count on either."""
-        return (
-            self.endpoint.reasoning_effort == AUTO_EFFORT
-            and self.adapter.turn_effort("off", self.listed, self.endpoint.model) == "none"
-        )
-
     async def complete(
         self, messages: list[dict], tools: list[dict], *, fallback: bool = False, once: bool = False,
         max_tokens: int | None = None, timeout: float = TIMEOUT_SECONDS,

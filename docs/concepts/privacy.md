@@ -340,11 +340,6 @@ Cloudflare. Keep local bearer-token testing on loopback.
   group, the triage model then gets that chat's latest messages, Dom's persona card and the follow-up's text, to judge
   whether it adds something. Nothing from another chat is added. See
   [Answer now, think more](../reference/providers.md#answer-now-think-more-dispatch-think_more).
-- **The first beat's line** (only with `[dispatch] first_beat` on, in your DM, and only when the chat model is on
-  your own network): now and then, a few seconds before the real answer, your latest message goes to that chat model
-  alone, with Dom's persona card and no notes or tools, for a holding line of at most four words. It is sent only if
-  it is, whole, one of a short list of holding phrases ("hmm", "wait lemme think"), and the leak check does not apply,
-  since it can say nothing from your notes. A reaction beat is the emoji the triage call already chose and sends nothing more.
 - **A group's room line.** In a group, the turn note describes how that group texts (length, emoji, shorthand,
   punctuation, stickers, how lively it is), measured on the host from that group's own last two weeks, or from all groups' lines together when it has too few
   messages of its own (then without how lively it is). The triage model gets how much of the recent talk was Dom's in
