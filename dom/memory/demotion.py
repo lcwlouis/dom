@@ -137,9 +137,14 @@ def target(budget: int) -> int:
 
 def profile_facts(conn: sqlite3.Connection) -> frozenset[int]:
     """Facts moved over from the owner's profile (`private/USER.md`), which was read on every turn: core, like a
-    fact the owner confirmed."""
+    fact the owner confirmed. A fact that replaced one (reworded in a chat, or merged) is one too: the rule still
+    stands, in new words."""
     return frozenset(row[0] for row in conn.execute(
-        "SELECT DISTINCT fact_id FROM memory_fact_sources WHERE excerpt = ? OR excerpt LIKE ?",
+        "WITH RECURSIVE profile(id) AS ("
+        "  SELECT fact_id FROM memory_fact_sources WHERE excerpt = ? OR excerpt LIKE ? "
+        "  UNION SELECT f.superseded_by_fact_id FROM memory_facts f JOIN profile p ON f.id = p.id "
+        "  WHERE f.superseded_by_fact_id IS NOT NULL"
+        ") SELECT id FROM profile",
         (PROFILE, f"{PROFILE} %"),
     ))
 

@@ -330,3 +330,22 @@ def test_a_standing_profile_rule_outranks_a_casual_note_and_stays_past_the_targe
     night(store, budget)
     assert layer(store, rule) == "hot"  # the soft target yields to what the owner's profile says
     assert layer(store, casual) == "warm"
+
+
+def test_a_profile_rule_reworded_in_a_chat_stays_core(store):
+    """Review #408 round 2, item 2: the replacement of an unconfirmed USER.md rule kept no profile source, so it lost
+    its core place and left Always in mind after three weeks unmentioned."""
+    rule = add(store, "Messages only between 06:30 and 21:30", used=NOW - timedelta(days=60), source="migration",
+               excerpt="private/USER.md › Rules")
+
+    def reword(conn):
+        unit = engine.open_unit(conn, "memory_pass", "Noted from a chat")
+        new = unit.add(db.owner_entity(conn, OWNER), "Messages only between 07:00 and 21:30", voice="said",
+                       source_kind="owner", layer="hot", created_at=(NOW - timedelta(days=23)).isoformat(),
+                       last_used_at=(NOW - timedelta(days=23)).isoformat())
+        unit.replace(rule, new)
+        return new
+    successor = tx(store, reword)
+    assert successor in tx(store, demotion.profile_facts)
+    night(store, 10_000)
+    assert layer(store, successor) == "hot"
