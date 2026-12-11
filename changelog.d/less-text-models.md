@@ -1,0 +1,1 @@
+- **Settings → Models is one line per job.** Each job shows its name, model, how many fallbacks it has and a status glyph (ready, a key missing, not set, or a failed test). Tap a job to see its host, fallbacks with Test and Move up, the note on how it falls back, and Edit and Test.

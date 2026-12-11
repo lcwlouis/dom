@@ -7,7 +7,7 @@ const PREVIEW_NOW = new Date("2026-11-22T20:30:00Z");
 const viewports = { phone: { width: 390, height: 844 }, desktop: { width: 1280, height: 900 } } as const;
 // A small tablet: the narrowest screen with a page's tab strip (a phone moves between pages with the menu alone).
 const tablet = { width: 700, height: 900 } as const;
-const pages: { name: string; path: string; heading: string; tab?: string; click?: string; fill?: [string, string]; link?: string; menu?: boolean; phoneOnly?: boolean; desktopOnly?: boolean; folded?: boolean; soul?: string; region?: string; sending?: boolean; strip?: string; peek?: boolean; long?: boolean; all?: boolean; full?: boolean }[] = [
+const pages: { name: string; path: string; heading: string; tab?: string; click?: string; fill?: [string, string]; link?: string; menu?: boolean; phoneOnly?: boolean; desktopOnly?: boolean; folded?: boolean; soul?: string; region?: string; job?: string; sending?: boolean; strip?: string; peek?: boolean; long?: boolean; all?: boolean; full?: boolean }[] = [
   // The shell on a page that shows where the utility pages live (Today's tabs) and Waiting for you at the sidebar's foot.
   { name: "shell", path: "/app/work/reminders", heading: "Reminders" },
   // Today, its own place in the chat-first navigation: the day at a glance, with Tasks, Reminders and Own work beside it.
@@ -25,13 +25,15 @@ const pages: { name: string; path: string; heading: string; tab?: string; click?
   // The folded rail opened for a look by a resting mouse: over the page, which keeps its width.
   { name: "sidebar-peek", path: "/app/work/reminders", heading: "Reminders", folded: true, peek: true, desktopOnly: true },
   { name: "settings-models", path: "/app/system", heading: "Settings" },
+  // One job's line opened: its primary, its fallbacks with Test and Move up, its note, Edit and Test.
+  { name: "settings-models-job", path: "/app/system", heading: "Settings", job: "chat" },
   { name: "settings-providers", path: "/app/system", heading: "Settings", tab: "Providers" },
   { name: "settings-permissions", path: "/app/system", heading: "Settings", tab: "What Dom may do" },
   // Provider setup, and a role's editor with its model picker open on the provider's fetched list.
   { name: "settings-provider-editor", path: "/app/system", heading: "Settings", tab: "Providers", click: "Add provider" },
-  { name: "settings-model-picker", path: "/app/system", heading: "Settings", click: "Edit Chat", fill: ["Model ID", "example/c"] },
+  { name: "settings-model-picker", path: "/app/system", heading: "Settings", job: "chat", click: "Edit Chat", fill: ["Model ID", "example/c"] },
   // Triage's editor with its picker open on OpenRouter's decision models (E71).
-  { name: "settings-triage-picker", path: "/app/system", heading: "Settings", click: "Edit Triage", fill: ["Model ID", "decider"] },
+  { name: "settings-triage-picker", path: "/app/system", heading: "Settings", job: "triage", click: "Edit Triage", fill: ["Model ID", "decider"] },
   // A studio cloud backup's editor: provider, model from OpenRouter's video list, key, voice path and data policy.
   { name: "settings-studio-backup", path: "/app/system", heading: "Settings", click: "Add backup for video notes" },
   // The media limits editor on its own: what is left in the owner's DM and each chat type's limits.
@@ -144,6 +146,13 @@ async function seeded(page: Page) {
     trains: reminder("Check train times for Saturday"),
     charger: reminder("Pack a charger"),
   };
+}
+
+/** Settings → Models: open a job's line (chat, triage, drafting…) so its routes and buttons show. */
+async function openJob(page: Page, role: string) {
+  const line = page.locator(`button[aria-controls="${role}-details"]`);
+  if ((await line.getAttribute("aria-expanded")) !== "true") await line.click();
+  await expect(line).toHaveAttribute("aria-expanded", "true");
 }
 
 async function watch(page: Page) {
@@ -576,7 +585,7 @@ for (const scheme of ["dark", "light"] as const) {
         expect(problems).toEqual([]);
       });
 
-      for (const { name, path, heading, tab, click, fill, link, menu, phoneOnly, desktopOnly, folded, soul, region, sending, strip, peek, long, all, full } of pages) {
+      for (const { name, path, heading, tab, click, fill, link, menu, phoneOnly, desktopOnly, folded, soul, region, sending, strip, peek, long, all, full, job } of pages) {
         if (phoneOnly && device !== "phone") continue;
         if (desktopOnly && device !== "desktop") continue;
         test(name, async ({ page }) => {
@@ -594,6 +603,7 @@ for (const scheme of ["dark", "light"] as const) {
             await expect(page.getByRole("button", { name: "I've read this code" })).toBeVisible();
           }
           if (tab) await page.getByRole("tab", { name: tab }).click();
+          if (job) await openJob(page, job);
           if (click) await page.getByRole("button", { name: click, exact: true }).first().click();
           if (strip) await page.getByRole("button", { name: new RegExp(`^${strip}`) }).click();
           if (soul) {
@@ -1544,6 +1554,7 @@ test.describe("interactions under the CSP", () => {
     const problems = await watch(page);
     await page.goto("/app/system");
     await page.getByRole("tab", { name: "Models" }).click();
+    await openJob(page, "chat");
     await page.getByRole("button", { name: "Edit Chat", exact: true }).click();
     await expect(page.getByLabel("Model ID").first()).toHaveValue("example/chat-model");
     // The home lab (first slot) lists IDs only: no menu, and the line says why. The fallback's list says its models reason.
@@ -1582,6 +1593,7 @@ test.describe("interactions under the CSP", () => {
     await page.getByRole("button", { name: "Add provider", exact: true }).last().click();
     await expect(page.getByRole("status").filter({ hasText: "Provider saved." })).toBeVisible();
     await page.getByRole("tab", { name: "Models" }).click();
+    await openJob(page, "chat");
     await page.getByRole("button", { name: "Edit Chat" }).click();
     await page.getByRole("combobox", { name: "Provider", exact: true }).first().click();
     await page.getByRole("option", { name: "DeepSeek · OpenAI-compatible", exact: true }).click();
@@ -1674,9 +1686,11 @@ test.describe("interactions under the CSP", () => {
     await expect(page.getByRole("status").filter({ hasText: "changes at most every month" })).toBeVisible();
 
     await page.getByRole("tab", { name: "Models" }).click();
+    await openJob(page, "chat");
     await page.getByRole("button", { name: "Test Chat", exact: true }).click();
     await expect(page.getByText(/OK · \d+\.\d s/).first()).toBeVisible();
     // Every saved slot has its own Test, fallbacks included.
+    await openJob(page, "drafting");
     await page.getByRole("button", { name: "Test Drafting fallback 1" }).click();
     await expect(page.getByText(/OK · \d+\.\d s/)).toHaveCount(2);
 
@@ -1879,6 +1893,7 @@ test.describe("interactions under the CSP", () => {
     // Models: the picker searches the provider's list; a reasoning model offers its own effort levels.
     await page.getByRole("tab", { name: "Models" }).click();
     // The backup that once was its own Fallback role is Chat's first fallback.
+    await openJob(page, "chat");
     await page.getByRole("button", { name: "Edit Chat" }).click();
     const model = page.getByLabel("Model ID").nth(1);
     await model.fill("large");
@@ -1925,6 +1940,7 @@ test.describe("interactions under the CSP", () => {
 
     // Triage is edited and tested like any role: it picks from OpenRouter's decision models, and its test is a real
     // decisions request.
+    await openJob(page, "triage");
     await page.getByRole("button", { name: "Edit Triage" }).click();
     await expect(page.getByRole("combobox", { name: "Provider", exact: true })).toHaveText("OpenRouter decisions · OpenRouter");
     const triageModel = page.getByLabel("Model ID").first();
@@ -1950,6 +1966,7 @@ test.describe("interactions under the CSP", () => {
     await expect(voice.locator("[data-studio-state]")).toHaveAttribute("data-studio-state", "off");
     await expect(voice.getByText("If it fails")).toBeVisible();
     // Triage offers Add fallback like any job.
+    await openJob(page, "triage");
     await page.getByRole("button", { name: "Edit Triage" }).click();
     await expect(page.getByRole("button", { name: "Add fallback" })).toBeEnabled();
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -2070,8 +2087,9 @@ test.describe("interactions under the CSP", () => {
 
     // Editing one model slot says why the others wait.
     await page.goto("/app/system");
+    await openJob(page, "drafting");
     await page.getByRole("button", { name: "Edit Drafting" }).click();
-    await expect(page.getByText("Finish editing Drafting first.").first()).toBeVisible();
+    await expect(page.getByText("Finish editing Drafting first.").filter({ visible: true }).first()).toBeVisible();
     await page.getByRole("button", { name: "Cancel" }).click();
 
     // The import prompt is one tap away, and "Other" covers any assistant.
