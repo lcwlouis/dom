@@ -123,6 +123,19 @@ def links(conn: sqlite3.Connection, fact_id: int) -> list[int]:
     )]
 
 
+# What a fact says and who may see it: what a change made elsewhere must leave as it was for the memory pass's change
+# to go ahead. Where it sits (layer, how Dom may move it) and how much it is used are left out, so overnight upkeep
+# moving a fact while the model thinks never costs the owner's correction.
+REVISION_COLUMNS = (
+    "about_entity_id", "text", "voice", "said_by_entity_id", "kind", "status", "visibility_override",
+    "confirmed_by_owner", "valid_from", "valid_until", "event_date", "superseded_by_fact_id",
+)
+
+
+def revision(fact: dict[str, Any]) -> str:
+    return json.dumps([fact.get(column) for column in REVISION_COLUMNS], ensure_ascii=False)
+
+
 def fact_state(conn: sqlite3.Connection, fact_id: int) -> dict[str, Any] | None:
     """A fact with its sources and links: what an audit event snapshots, so Undo puts back all of it."""
     row = fact_row(conn, fact_id)

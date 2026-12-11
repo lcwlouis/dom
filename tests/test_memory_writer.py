@@ -1217,3 +1217,25 @@ async def test_a_correction_never_widens_a_fact_the_owner_kept_to_one_group(make
     assert db.audience(new, str(OWNER)) == f"chat:{GROUP}"
     assert new["visibility_override"] == f"chat:{GROUP}"  # explicit, so the page default never takes over
 
+
+
+async def test_a_correction_survives_upkeep_moving_the_fact_while_the_model_thinks(make_app):
+    """Review #408 P1: upkeep moved the fact to Recalled mid-pass, the layer move bumped `updated_at`, and the writer
+    dropped the owner's correction while the cursor moved past it. A move is not a change to what the fact says."""
+    app = await layered(make_app, ops({"op": "update", "fact": 1, "text": "Works at the library", "msg": 1}))
+    fact = seed(app, "owner", "Works at the bakery")
+    with app.store._tx() as conn:
+        conn.execute("UPDATE memory_facts SET layer = 'hot' WHERE id = ?", (fact,))
+    await put(app, OWNER, 1, "I work at the library now", sender=OWNER, name="Lou")
+    original = app.client.complete
+
+    async def upkeep_moves_it_meanwhile(messages, tools):
+        with app.store._tx() as conn:
+            engine.open_unit(conn, "auto_demote", "night").set_layer(fact, "warm", reason="made room")
+        return await original(messages, tools)
+
+    app.client.complete = upkeep_moves_it_meanwhile
+    assert await MemoryPass(app).run(OWNER)
+    f = facts(app)
+    assert f["Works at the bakery"]["status"] == "replaced"
+    assert (f["Works at the library"]["status"], f["Works at the library"]["layer"]) == ("current", "warm")
