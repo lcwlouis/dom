@@ -16,7 +16,8 @@ Once a night, in the reflection window:
    c. Still past the whole budget, the stalest `ask` facts (the owner moved them back, or pinned them) get a card in
       the Inbox, at most three open at a time, and Always in mind stays over until the owner answers.
    d. Facts Dom keeps recalling (`PROMOTE_USES` uses, the last within `PROMOTE_WITHIN`) move up, most important
-      first, while they fit under the target.
+      first, while they fit under the target. (b) and (d) are one ranking, so a fact Dom keeps recalling can take
+      the place of one nobody uses.
 
 Undoing a move (a single "Keep in mind", or the whole unit) puts the fact back and makes it an `ask` fact
 (`dom.memory.engine`), so Dom never moves it again on his own. `resort_once` runs the same selection once, on the
@@ -201,25 +202,32 @@ def tidy(
     for fact in sorted(movable, key=_staleness):
         if not _core(fact) and _unused(fact, now, start):
             move_down(fact, _since(fact, now, zone))
-    # The shared notes are all that groups and friends keep in mind: room is made elsewhere while they fit their part.
+    # What stays and what comes up is one ranking: the most important fill the target, the facts already in mind
+    # winning ties, and a fact Dom keeps recalling can take the place of one nobody uses. The shared notes are all
+    # that groups and friends keep in mind: room is made elsewhere while they fit their part.
     shared = sum(tokens(f["text"]) for f in facts if f["entity_kind"] == "topic" and f["id"] not in moved)
-    rest = [f for f in movable if f["id"] not in moved and (f["entity_kind"] != "topic" or shared > SHARED_HOT_TOKENS)]
-    for fact in sorted(rest, key=lambda f: (importance(f, now, owner_page), _staleness(f))):
-        if total <= goal:
-            break
+    pool = [f for f in movable if f["id"] not in moved and (f["entity_kind"] != "topic" or shared > SHARED_HOT_TOKENS)]
+    candidates = [f for f in db.facts(conn, layers=("warm",)) if f["demote_policy"] == "auto" and _recalled(f, now)]
+    room = goal - (total - sum(tokens(f["text"]) for f in pool))
+    keep: set[int] = set()
+    for fact in sorted([*pool, *candidates],
+                       key=lambda f: (-importance(f, now, owner_page), f["layer"] != "hot", f["id"])):
+        if (size := tokens(fact["text"])) <= room:
+            keep.add(fact["id"])
+            room -= size
+    for fact in sorted((f for f in pool if f["id"] not in keep),
+                       key=lambda f: (importance(f, now, owner_page), _staleness(f))):
         move_down(fact, ROOM_REASON)
     asked = 0
     if total > budget:
         asked = _ask(conn, [f for f in facts if f["demote_policy"] == "ask"], now, the_unit)
     promoted = 0
-    candidates = [f for f in db.facts(conn, layers=("warm",)) if f["demote_policy"] == "auto" and _recalled(f, now)]
-    for fact in sorted(candidates, key=lambda f: (-importance(f, now, owner_page), f["id"])):
-        size = tokens(fact["text"])
-        if total + size <= goal:
-            the_unit().set_layer(fact["id"], "hot",
-                                 reason=f"Recalled {fact['use_count']} times lately, so Dom keeps it in mind")
-            total += size
-            promoted += 1
+    for fact in sorted((f for f in candidates if f["id"] in keep),
+                       key=lambda f: (-importance(f, now, owner_page), f["id"])):
+        the_unit().set_layer(fact["id"], "hot",
+                             reason=f"Recalled {fact['use_count']} times lately, so Dom keeps it in mind")
+        total += tokens(fact["text"])
+        promoted += 1
     return len(moved), asked, promoted
 
 

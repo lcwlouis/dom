@@ -139,6 +139,16 @@ def test_facts_dom_keeps_recalling_move_up_into_the_room_left(store):
     assert reason == "Recalled 4 times lately, so Dom keeps it in mind"
 
 
+def test_a_fact_dom_keeps_recalling_takes_the_place_of_one_nobody_uses(store):
+    idle = add(store, "Old note " + "i" * 60, used=NOW - timedelta(days=15), source="migration")
+    often = add(store, "Plays the cello on Sundays " + "c" * 40, used=NOW - timedelta(days=1), uses=6, layer="warm",
+                page="42")
+    budget = math.ceil(hot_tokens(store) / demotion.TARGET_SHARE)  # full to the target: no room without a swap
+    result = night(store, budget)
+    assert (result["moved"], result["promoted"]) == (1, 1)
+    assert (layer(store, idle), layer(store, often)) == ("warm", "hot")
+
+
 def test_nothing_moves_up_without_room_under_the_target(store):
     add(store, "Core fact " + "k" * 200, used=NOW, uses=4, confirmed=True)
     often = add(store, "Plays the cello on Sundays " + "c" * 40, used=NOW - timedelta(days=1), uses=4, layer="warm")
