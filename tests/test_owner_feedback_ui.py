@@ -29,6 +29,7 @@ def test_anything_else_is_refused(value):
 
 async def test_adding_by_share_link_lists_the_set_with_a_preview_link(make_app, browser):  # noqa: F811
     app = make_app()
+    app.media_describer = None  # nothing to describe it with: the reply names the set alone
     sticker_bot(app, {SET: [("📚", "file-a")]})
     assert await app.stickers.change("add", SHARE + SET) == f"Added sticker set {SET}"
     assert app.stickers.names() == [SET]

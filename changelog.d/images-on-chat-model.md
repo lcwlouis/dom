@@ -1,0 +1,1 @@
+- **Pictures described on Dom's own model.** When Dom's chat model can see images, it now writes the descriptions of your sticker sets' stickers, photos it isn't shown directly, and desktop screenshots itself. The media model takes over only when the chat model can't see, fails or answers nothing. Voice notes, audio and video still go to speech-to-text and the media model.

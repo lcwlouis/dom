@@ -301,6 +301,7 @@ async def test_reply_turn_never_runs_or_waits_for_media_descriptions(make_app):
     describer, downloads, calls = make_describer({"file-a": "Owl perched on stacked books, studious"})
     put(app.home, "stickers.toml", f"sets = [{json.dumps(SET)}]")
     # Load the set without a media describer, then attach one right before the turn.
+    app.media_describer = None
     await app.stickers.refresh()
     app.media_describer = describer
 
@@ -919,3 +920,19 @@ async def test_a_name_loses_control_characters(make_app):
         await app.stickers.label(SET, 0, "x" * 81)
     await app.stickers.label(SET, 0, "\u200b\u0007")  # nothing left: clears it
     assert app.stickers.dashboard_set(SET)["stickers"][0]["name"] is None
+
+
+def test_a_description_keeps_the_quoted_text_printed_on_the_sticker():
+    from dom.stickers import _clean_description
+
+    assert _clean_description('"Nope" sign held by Mr. Krabs') == '"Nope" sign held by Mr. Krabs'
+    assert _clean_description('SpongeBob shouting "I\'m ready!"') == 'SpongeBob shouting "I\'m ready!"'
+    assert _clean_description('  "Owl perched on books"  ') == "Owl perched on books"  # a wrapped line is unwrapped
+    assert _clean_description("- * Owl perched on books") == "Owl perched on books"
+
+
+def test_the_sticker_prompt_asks_for_text_characters_and_the_telling_detail():
+    assert "max 12 words" in STICKER_PREVIEW_PROMPT
+    assert "Quote any text printed on it" in STICKER_PREVIEW_PROMPT
+    assert "well-known characters" in STICKER_PREVIEW_PROMPT and "tells it apart" in STICKER_PREVIEW_PROMPT
+    assert "no quotes" not in STICKER_PREVIEW_PROMPT

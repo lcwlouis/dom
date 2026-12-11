@@ -44,7 +44,7 @@ or template (`$DB_PASSWORD`, `${…}`, `{{ … }}`), a public, foreign, sort or 
 page, sync or continuation token (as the end of the name only), and, under a plain key name, a snake_case name or a
 date. Under a password name none of that applies: whatever follows is the password, brackets, `$` and all; under a
 secret name a snake_case value or a date is still masked, and under a token name a snake_case value. A password written
-into a sentence has no shape and is not caught, so save those with the secure entry card instead. What the media model
+into a sentence has no shape and is not caught, so save those with the secure entry card instead. What a model
 says a photo, a screenshot, a voice note or a clip holds is masked the same way before it is kept or shown to a model,
 and turn traces mask the same shapes in text; in a trace's JSON any value under a password or secret name is masked, and
 a value under a key or token name is masked when it looks like one. In your own DM he also deletes the message and sends

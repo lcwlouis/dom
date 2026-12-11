@@ -892,3 +892,75 @@ async def test_aged_media_refused_by_the_budget_is_described_once_it_resets(make
     assert json.loads(stored.media_json)["description"] == "A fox & a crescent moon."
     await deliver(app, tg(msg_id=3, text="again"))
     assert len(describer.calls) == 1  # described, so not offered a third time
+
+
+# --- pictures described on the chat model's own eyes ------------------------------------------------------------------
+
+async def test_the_image_reader_is_the_chat_primary_as_a_media_call_only_when_it_takes_images(make_app):
+    app = make_app()
+    assert await app.dispatch.native.image_reader() is None  # make_app's model is text-only
+    chat = see(app)
+    reader = await app.dispatch.native.image_reader()
+    assert reader is not None and reader is not chat
+    assert reader.endpoint == chat.endpoint and reader.kind == "media" and reader.http is chat.http
+    app.config = app.config.model_copy(update={"media_input_images": 0})
+    assert await app.dispatch.native.image_reader() is None
+
+
+async def test_the_image_reader_ignores_the_chat_fallbacks(make_app):
+    from dom.llm import FallbackClient
+
+    app = make_app()
+    blind = ChatClient(endpoint(input=("text",)), None, app.client.http, sleep=no_sleep)
+    seeing = ChatClient(ModelEndpoint(base_url="https://llm.test/v1", model="m2", api_key_env=None, input=SEEING), None, app.client.http, sleep=no_sleep)
+    app.client = FallbackClient(blind, seeing)
+    assert await app.dispatch.native.image_reader() is None
+
+
+async def test_an_unknown_chat_model_leaves_pictures_to_the_media_model_and_is_learned_later(make_app):
+    app = make_app(contents=("Red",))
+    app.client = ChatClient(endpoint(), None, app.client.http, sleep=no_sleep)  # no input info at all
+    assert await app.dispatch.native.image_reader() is None
+    assert not app.script.requests
+    await drain_dispatch(app.dispatch)
+    assert len(app.script.requests) == 1  # the background probe
+    assert (await app.dispatch.native.image_reader()).kind == "media"
+
+
+async def test_a_chat_only_setup_still_describes_stickers_on_the_chat_model(make_app):
+    """No media model and no STT: the describer still exists at start-up, after a routes save and with STT off, and a
+    sticker preview goes to the chat model when it takes images."""
+    app = make_app(contents=("A grinning cat.", "A sleepy cat.", "A waving cat."))
+    sticker = {"kind": "sticker", "file_id": "s1", "file_size": 100, "mime": "image/webp"}
+
+    async def described():
+        app.media_describer.bot = FakeDownload()
+        return await app.media_describer.describe_sticker(sticker)
+
+    assert app.media_describer is not None and app.media_describer.client is None  # start-up
+    assert await described() is None and not app.script.requests  # a text-only chat model: nothing is downloaded
+    see(app)
+    assert await described() == "A grinning cat."
+    media = ModelEndpoint(base_url="https://media.test/v1", model="eyes", api_key_env="NO_MEDIA_KEY")  # no key set
+    seeing = endpoint(input=SEEING)
+    saved = app.config.model_copy(update={"models": {"chat": seeing, "media": media, "drafting": seeing}})
+    app.use_model_routes(app.model_routes(saved))
+    assert app.media_describer is not None and app.media_describer.client is None
+    assert await described() == "A sleepy cat."
+    app.refresh_stt()  # STT is off
+    assert app.media_describer is not None and app.media_describer.stt is None
+    assert await described() == "A waving cat."
+    images = [part for request in app.script.requests for message in request["messages"]
+              for part in (message["content"] if isinstance(message["content"], list) else ()) if part["type"] == "image_url"]
+    assert len(images) == 3
+
+
+async def test_the_app_wires_the_image_reader_into_the_media_describer(make_app):
+    app = make_app()
+    media = ModelEndpoint(base_url="https://media.test/v1", model="eyes", api_key_env=None)
+    saved = app.config.model_copy(update={"models": {
+        **app.config.models, "media": media, "drafting": app.config.models["chat"],
+    }})
+    app.media_describer = None
+    app.use_model_routes(app.model_routes(saved))  # builds the describer from the routes
+    assert app.media_describer is not None and app.media_describer.image_reader == app._image_reader

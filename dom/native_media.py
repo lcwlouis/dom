@@ -140,6 +140,24 @@ class NativeMedia:
         self.last = frozenset(kind for kind in (chosen or ()) if limits.get(kind, 0) > 0)
         return self.last
 
+    async def image_reader(self) -> ChatClient | None:
+        """The chat route's primary model, when it takes images, for describing a picture Dom only needs in words (a
+        sticker preview, a photo he isn't shown as it is, a desktop screenshot) before the media route is asked. Only
+        the first API provider counts, never a fallback, and `media_input_images` at 0 turns it off. While nothing has
+        told yet what it takes, None (the media route describes) and it is learned in the background, as for a turn.
+        The call is counted as a media call, as the media route's would be."""
+        providers = self._chat_providers()
+        primary = providers[0] if providers else None
+        if primary is None or not primary.available or self._limits()["image"] <= 0:
+            return None
+        found = await self.modalities.lookup(primary.endpoint)
+        if found is None:
+            self._learn_later(primary)
+            return None
+        if "image" not in found:
+            return None
+        return ChatClient(primary.endpoint, primary.api_key, primary.http, usage=primary.usage, kind="media")
+
     async def described_by_media_model(self) -> frozenset[str] | None:
         """The types (image, audio, video) the media route's first usable model takes in, or None when there is no
         media model or nothing has told yet what it takes. A model found only by probe was tested with an image alone,

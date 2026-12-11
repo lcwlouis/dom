@@ -56,11 +56,12 @@ emoji for, or one of the six by its number.
 
 The dashboard's **Chat → All chats → Sticker sets** card accepts the same short names and share links as `/stickers`. Select a tile
 to browse up to 120 stickers, with their emoji and Dom's descriptions. Descriptions appear as Dom writes them in the
-background under the configured spend cap, at most 40 media-model calls a pass.
+background under the configured spend cap, at most 40 description calls a pass.
 
 ### What Dom knows about a sticker
 
-The media model describes each sticker once, in one short line. Beside the picture it is told:
+Dom describes each sticker once, in one short line: on his own chat model when it takes images, else (or when that
+fails) on the media model. Beside the picture it is told:
 
 - the set's title (or its short name), and its emoji
 - your name for the set, and your names for up to five of its other stickers

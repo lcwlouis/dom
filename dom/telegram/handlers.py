@@ -189,6 +189,10 @@ class App:
         if self.config.t3.enabled:
             self.t3 = Bridge(self)
         self.dispatch = Dispatcher(self, presence, self.jev, self.sleep, now)
+        # Built here, not only from cli.py, so pictures can still go to the chat model with no media model or STT.
+        if self.media_describer is None:
+            self.media_describer = MediaDescriber(None, self.bot, stt=self.stt)
+        self.media_describer.image_reader = self._image_reader
         self.active_context = ActiveContext(self)
         async def embedding_allowed() -> bool:
             return not await self.dispatch.usage.over_cap(self.config, self.bot, sleep=self.sleep)
@@ -216,6 +220,10 @@ class App:
             self.desktop_worker = DesktopFleet(self)
         if self.cloud_studio is not None and self.cloud_studio.running_chat_keys is None:
             self.cloud_studio.running_chat_keys = self.running_chat_keys
+
+    async def _image_reader(self) -> ChatClient | None:
+        """The chat route's primary model when it takes images (dom.native_media), for the media describer."""
+        return await self.dispatch.native.image_reader()
 
     def _primary_client(self) -> ChatClient:
         return self.client.primary if isinstance(self.client, FallbackClient) else self.client
@@ -275,15 +283,13 @@ class App:
         if isinstance(self.client, FallbackClient):
             routes.chat.last_model = self.client.last_model
             routes.chat.last_fallback_at = self.client.last_fallback_at
-        if routes.media.available or self.stt is not None:
-            media_client = routes.media if routes.media.available else None
-            if self.media_describer is None:
-                self.media_describer = MediaDescriber(media_client, self.bot, stt=self.stt)
-            else:
-                self.media_describer.client = media_client
-                self.media_describer.stt = self.stt
+        # Always kept: with no media model and no STT, pictures still go to the chat model when it takes images.
+        media_client = routes.media if routes.media.available else None
+        if self.media_describer is None:
+            self.media_describer = MediaDescriber(media_client, self.bot, stt=self.stt, image_reader=self._image_reader)
         else:
-            self.media_describer = None
+            self.media_describer.client = media_client
+            self.media_describer.stt = self.stt
         self.jev = self.dispatch.jev = routes.jev
         self.search_client = routes.search
         if self.knowledge.stage(routes.embedding):
@@ -305,15 +311,13 @@ class App:
                 current.http, stt_cfg.base_url, stt_cfg.model, key, stt_cfg.language, usage=current.usage,
             )
             if self.media_describer is None:
-                self.media_describer = MediaDescriber(None, self.bot, stt=self.stt)
+                self.media_describer = MediaDescriber(None, self.bot, stt=self.stt, image_reader=self._image_reader)
             else:
                 self.media_describer.stt = self.stt
         else:
             self.stt = None
-            if self.media_describer is not None:
+            if self.media_describer is not None:  # kept: pictures may still go to the chat model
                 self.media_describer.stt = None
-                if self.media_describer.client is None:
-                    self.media_describer = None
 
     def refresh_triage(self) -> None:
         """Pick up a triage key added to .env since the decisions client was built (or one that was removed)."""

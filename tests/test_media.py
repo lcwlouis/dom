@@ -426,3 +426,83 @@ def test_the_chat_window_shows_a_stickers_set():
         media_json=json.dumps({"kind": "sticker", "emoji": "🦊", "set_name": "ExampleFoxes_by_examplebot"}),
     )
     assert '<media kind="sticker" emoji="🦊" set="ExampleFoxes_by_examplebot">' in format_chat_window_xml("-100", [message])
+
+
+# --- pictures on Dom's own chat model first ---------------------------------------------------------------------------
+
+class Reader:
+    """Stands in for NativeMedia.image_reader: hands back `client` (the chat primary) or None."""
+
+    def __init__(self, client=None):
+        self.client, self.asked = client, 0
+
+    async def __call__(self):
+        self.asked += 1
+        return self.client
+
+
+def sticker_media():
+    return {"kind": "sticker", "file_id": "s1", "file_size": 100, "mime": "image/webp"}
+
+
+async def test_a_picture_is_described_by_the_chat_primary_when_it_takes_images():
+    bot, media, chat = FakeDownload(), FakeMediaClient(), FakeMediaClient(content="  A cat on a keyboard. ")
+    describer = MediaDescriber(media, bot, image_reader=Reader(chat))
+    assert await describer.describe(to_incoming(photo_message()).media) == "A cat on a keyboard."
+    assert await describer.describe_sticker(sticker_media()) == "A cat on a keyboard."
+    assert await describer.describe_desktop(b"png bytes") == "A cat on a keyboard."
+    assert not media.calls and len(chat.calls) == 3
+    text, image = chat.calls[1][0][0]["content"]
+    assert text["text"].startswith("Describe this Telegram sticker") and image["type"] == "image_url"
+    assert image["image_url"]["url"] == f"data:image/webp;base64,{base64.b64encode(b'fake attachment').decode()}"
+
+
+@pytest.mark.parametrize("chat", [
+    FakeMediaClient(error=httpx.ConnectError("down")), FakeMediaClient(content="  "), FakeMediaClient(content=None),
+])
+async def test_a_picture_falls_back_to_the_media_model_when_the_chat_model_fails_or_says_nothing(chat):
+    bot, media = FakeDownload(), FakeMediaClient()
+    describer = MediaDescriber(media, bot, image_reader=Reader(chat))
+    assert await describer.describe_sticker(sticker_media()) == "A fox & a crescent moon."
+    assert await describer.describe_desktop(b"png bytes") == "A fox & a crescent moon."
+    assert len(chat.calls) == 2 and len(media.calls) == 2
+
+
+async def test_a_chat_model_that_takes_no_images_leaves_pictures_to_the_media_model():
+    bot, media, reader = FakeDownload(), FakeMediaClient(), Reader(None)
+    describer = MediaDescriber(media, bot, image_reader=reader)
+    assert await describer.describe(to_incoming(photo_message()).media) == "A fox & a crescent moon."
+    assert reader.asked == 1 and len(media.calls) == 1
+
+
+async def test_voice_never_goes_to_the_chat_model():
+    bot, media, chat = FakeDownload(), FakeMediaClient(), FakeMediaClient(content="chat")
+    reader = Reader(chat)
+    voice = Voice(file_id="fake-voice", file_unique_id="voice-unique", duration=2, mime_type="audio/ogg")
+    describer = MediaDescriber(media, bot, image_reader=reader)
+    assert await describer.describe(to_incoming(tg(text=None, voice=voice)).media) == "A fox & a crescent moon."
+    assert reader.asked == 0 and not chat.calls and media.calls[0][0][0]["content"][1]["type"] == "input_audio"
+
+
+async def test_without_a_media_model_a_picture_still_reaches_the_chat_model_but_voice_does_not():
+    class FailingStt:
+        async def transcribe(self, data, *, mime):
+            raise httpx.ConnectError("down")
+
+    bot, chat = FakeDownload(), FakeMediaClient(content="A dog.")
+    describer = MediaDescriber(None, bot, stt=FailingStt(), image_reader=Reader(chat))
+    assert await describer.describe(to_incoming(photo_message()).media) == "A dog."
+    voice = Voice(file_id="fake-voice", file_unique_id="voice-unique", duration=2, mime_type="audio/ogg")
+    assert await describer.describe(to_incoming(tg(text=None, voice=voice)).media) is None
+    assert len(chat.calls) == 1
+
+
+async def test_a_spend_refusal_on_the_chat_model_is_not_retried_on_the_media_model():
+    from dom.usage import ModelCallSkipped
+
+    bot, media = FakeDownload(), FakeMediaClient()
+    describer = MediaDescriber(media, bot, image_reader=Reader(FakeMediaClient(error=ModelCallSkipped())))
+    with pytest.raises(ModelCallSkipped):
+        await describer.describe_sticker(sticker_media())
+    assert await describer.describe(to_incoming(photo_message()).media) is None
+    assert not media.calls

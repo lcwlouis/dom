@@ -95,7 +95,11 @@ def _set_words(name: str) -> str:
 def _clean_description(text: object) -> str | None:
     if not isinstance(text, str):
         return None
-    line = " ".join(text.split()).strip(" \"'`-•*")
+    line = " ".join(text.split()).strip(" `-•*")
+    # Text printed on a sticker comes quoted, so only quotes wrapping the whole line go: one at either end alone may
+    # belong to that text.
+    while len(line) >= 2 and line[0] == line[-1] and line[0] in "\"'" and line[0] not in line[1:-1]:
+        line = line[1:-1].strip(" `-•*")
     if not line:
         return None
     if len(line) > MAX_DESCRIPTION_CHARS:
