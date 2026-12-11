@@ -687,7 +687,7 @@ async def test_here_you_go_with_a_sticker_dom_does_not_have_is_put_back(env):
     )
     assert actions.sticker == "🎉"
     asked = script.requests[1]["messages"][-1]["content"]
-    assert '"🙃" is not one of your stickers' in asked and "closest" in asked and "none for that" in asked
+    assert '"🙃" is not one of your stickers' in asked and "closest" in asked and "no sticker for that" in asked
 
 
 async def test_an_unknown_sticker_that_stands_after_the_put_back_is_never_handed_over(env):
@@ -710,7 +710,7 @@ async def test_a_bare_pick_dom_has_no_sticker_for_is_put_back_and_never_sent_as_
         media_offered=frozenset({"sticker"}), media_asked=frozenset({"sticker"}), stickers=STICKERS,
     )
     asked = script.requests[1]["messages"][-1]["content"]
-    assert '"🐱" is not one of your stickers' in asked and "none for that" in asked
+    assert '"🐱" is not one of your stickers' in asked and "no sticker for that" in asked
     assert "promises media" not in asked  # nothing was promised: the pick alone is what is put back
     assert (actions.sticker, [bubble.text for bubble in actions.bubbles]) == ("🎉", ["no cat one, closest I've got is the party"])
 
@@ -1888,6 +1888,9 @@ async def test_a_sticker_repair_that_answers_nothing_keeps_the_drafts_words(env)
 
 
 async def test_a_sticker_repair_that_repeats_the_draft_says_the_sticker_is_not_coming(env):
+    """Last resort only: the repair told him to say so in his own words and he did not. The line is in his register."""
+    from dom.agent import NO_STICKER
+
     draft = json.dumps({"bubbles": [{"text": "Lunch is at two"}], "sticker": "🐱"})
     script = Script(reply(draft), reply(draft))
     actions = await run_turn(
@@ -1895,7 +1898,24 @@ async def test_a_sticker_repair_that_repeats_the_draft_says_the_sticker_is_not_c
         media_offered=frozenset({"sticker"}), media_asked=frozenset({"sticker"}), stickers=STICKERS,
     )
     texts = [bubble.text for bubble in actions.bubbles]
-    assert actions.sticker is None and texts[0] == "Lunch is at two" and len(texts) == 2 and "sticker" in texts[1].lower()
+    assert actions.sticker is None and texts == ["Lunch is at two", NO_STICKER]
+    assert NO_STICKER == NO_STICKER.lower() and "lol" in NO_STICKER  # his register, not a system notice
+
+
+async def test_the_repair_tells_the_model_to_say_the_sticker_is_missing_in_his_own_words(env):
+    """The fixed line is never first choice: the repair asks him to say it himself, and when he does, no line is added."""
+    draft = json.dumps({"bubbles": [{"text": "Lunch is at two"}], "sticker": "🐱"})
+    said = json.dumps({"bubbles": [{"text": "lunch is at two. no cat sticker tho, i've only got dogs and a party"}],
+                       "sticker": "🐱"})  # he says so, but still names the cat: the pick is cut, his words stay
+    script = Script(reply(draft), reply(said))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "when's lunch? and send a cat sticker"}], [], ctx_for(env),
+        media_offered=frozenset({"sticker"}), media_asked=frozenset({"sticker"}), stickers=STICKERS,
+    )
+    asked = script.requests[1]["messages"][-1]["content"]
+    assert "say in your own words" in asked and "no sticker for that" in asked
+    assert actions.sticker is None
+    assert [bubble.text for bubble in actions.bubbles] == ["lunch is at two. no cat sticker tho, i've only got dogs and a party"]
 
 
 async def test_an_unasked_unknown_sticker_that_stands_is_dropped_without_a_word(env):

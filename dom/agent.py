@@ -66,7 +66,9 @@ MEDIA_FIELD_SHAPES = {
     "sticker": '"sticker": "<one of the offered emoji>"',
     "gif": '"gif": "<a short search query>"',
 }
-NO_STICKER = "Don't have a sticker for that."  # said only when his pick still names none after one repair (R4-5)
+# The last resort, in his register: said only when his pick still names no sticker after the repair has told him it
+# does not, and he did not say so himself (R4-5).
+NO_STICKER = "don't have a sticker for that lol"
 MEDIA_NAMES = {"image": "photo", "voice": "voice note", "video_note": "video note", "sticker": "sticker", "gif": "GIF"}
 _FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL)
 Rescue = Callable[[str | None], Awaitable[Salvaged | None]]  # plain prose in, bubbles out (dom.salvage), or None
@@ -252,7 +254,8 @@ def media_promise_request(
     parts = ["Your reply promises media that it does not carry, so nothing would be sent."] if unkept else []
     if unknown_sticker:
         parts.append(f'"{unknown_sticker}" is not one of your stickers. Put the closest one you have from the list in '
-                     'your note in "sticker", or say plainly that you have none for that.')
+                     'your note in "sticker". If you send none, say in your own words, in this same answer, that you have '
+                     'no sticker for that, and keep what else you were saying.')
     if labels:
         parts.append(f"Your bubbles show sticker labels ({', '.join(dict.fromkeys(labels))}). They only name a pick for "
                      'the "sticker" field and mean nothing to the reader: never write them in a bubble. Send the one you '
@@ -519,7 +522,8 @@ async def run_turn(
         """`checked` (its unknown sticker pick already taken out) with every sentence that promises media nothing
         carries cut out. A pick still unknown when a sticker was asked for is told plainly, beside whatever else the
         reply says: the sticker is not coming, and the reader should not wait for it."""
-        if unknown and "sticker" in media_asked:
+        said_so = any("sticker" in bubble.text.casefold() for bubble in checked.bubbles)
+        if unknown and "sticker" in media_asked and not said_so:
             checked = checked.model_copy(update={"bubbles": [*checked.bubbles, Bubble(text=NO_STICKER)]})
         return checked.without_unkept_media_promises(media_asked)
 
