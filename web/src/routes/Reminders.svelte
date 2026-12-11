@@ -135,16 +135,17 @@
   <StatusNote title="No reminders yet" detail="Ask Dom to remind you of something and it shows up here." />
 {:else}
   <Tabs.Root bind:value={() => view, show}>
-    <div class="mb-3 flex flex-wrap items-center gap-2">
-      <Tabs.List aria-label="Reminders" class="h-9!">
+    <div class="mb-3 flex items-center gap-2">
+      <Tabs.List aria-label="Reminders" class="h-9! min-w-0">
         {#each views as item (item.value)}
-          <Tabs.Trigger value={item.value} class="gap-1.5 px-3">
+          <Tabs.Trigger value={item.value} class="gap-1 px-2 sm:gap-1.5 sm:px-3">
             {item.label} <span class="font-mono text-xs text-muted-foreground">{item.count}</span>
           </Tabs.Trigger>
         {/each}
       </Tabs.List>
-      <Button variant="outline" size="sm" class="ml-auto" aria-pressed={selecting} onclick={() => (selecting ? stopSelecting() : (selecting = true))}>
-        {selecting ? "Done" : "Select"}
+      <!-- A toggle: pressed while choosing; pressing it again ends selecting. -->
+      <Button variant={selecting ? "secondary" : "outline"} size="sm" class="ml-auto shrink-0" aria-pressed={selecting} onclick={() => (selecting ? stopSelecting() : (selecting = true))}>
+        Select
       </Button>
     </div>
     {#if selecting}

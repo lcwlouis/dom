@@ -94,9 +94,13 @@ for (const [device, viewport] of Object.entries(viewports)) {
         await item(page, "Book the dentist").getByRole("button", { name: /^Actions for reminder/ }).click();
         await expect(page.getByRole("menuitem")).toHaveText(["Reinstate reminder", "Delete reminder"]);
         await page.keyboard.press("Escape");
-        await page.getByRole("button", { name: "Select" }).click();
+        await page.getByRole("button", { name: "Select", exact: true }).click();
         await expect(toolbar(page)).toBeVisible();
         await expect(page.getByRole("list", { name: "Cancelled" }).getByRole("checkbox")).toHaveCount(2);
+        // The ⋯ glyph's tooltip, back on focus after its menu closed, isn't part of the page.
+        await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+        await page.mouse.move(0, 0);
+        await expect(page.locator("[data-bits-floating-content-wrapper]")).toHaveCount(0);
         expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
         await page.screenshot({ path: info.outputPath(`reminders-select-${device}-${colorScheme}.png`), fullPage: true });
         expect(problems).toEqual([]);
@@ -164,8 +168,8 @@ test.describe("reminders: reinstate and the bulk actions", () => {
     ]);
     await page.goto("/app/work/reminders");
     await tabs(page).filter({ hasText: "Cancelled" }).click();
-    await page.getByRole("button", { name: "Select" }).click();
-    await expect(page.getByRole("button", { name: "Done" })).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "Select", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Select", exact: true })).toHaveAttribute("aria-pressed", "true");
     await toolbar(page).getByText("Select all").click();
     await expect(toolbar(page).getByText("3 selected")).toBeVisible();
     // The cancelled one-off whose time has passed needs its own new time (reinstate 2); all three can go.
@@ -190,7 +194,7 @@ test.describe("reminders: reinstate and the bulk actions", () => {
   test("select several, then cancel or delete them after one confirm", async ({ page }) => {
     const writes = await remindersFixture(page);
     await page.goto("/app/work/reminders");
-    await page.getByRole("button", { name: "Select" }).click();
+    await page.getByRole("button", { name: "Select", exact: true }).click();
     await item(page, "Check train times").getByRole("checkbox").check();
     await item(page, "Pack a charger").getByRole("checkbox").check();
     await toolbar(page).getByRole("button", { name: "Cancel 2 reminders selected" }).click();
@@ -207,8 +211,8 @@ test.describe("reminders: reinstate and the bulk actions", () => {
     await expect(page.getByText("Call the bank")).toHaveCount(0);
     expect(writes.map((write) => [write.path, write.body.action])).toEqual([["bulk", "cancel"], ["bulk", "delete"]]);
     expect((writes[1].body.items as { id: string }[]).map((entry) => entry.id)).toEqual(["r04", "r05"]);
-    // Done ends selecting: the checkboxes and the bar go.
-    await page.getByRole("button", { name: "Done" }).click();
+    // Select again ends selecting: the checkboxes and the bar go.
+    await page.getByRole("button", { name: "Select", exact: true }).click();
     await expect(toolbar(page)).toHaveCount(0);
     await expect(page.getByRole("checkbox")).toHaveCount(0);
   });
