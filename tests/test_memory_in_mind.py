@@ -95,6 +95,18 @@ def test_over_the_target_the_least_important_move_down_until_it_fits(store):
     assert reasons == {demotion.ROOM_REASON}
 
 
+def test_making_room_leaves_the_shared_notes_while_they_fit_their_part(store):
+    shared = [add(store, f"Shared note {n} " + "s" * 60, used=NOW - timedelta(days=10), page="topic",
+                  source="migration") for n in range(3)]
+    owner = [add(store, f"Owner note {n} " + "o" * 60, used=NOW - timedelta(days=2), source="migration")
+             for n in range(4)]
+    budget = math.ceil(hot_tokens(store) / 0.9)
+    night(store, budget)
+    assert all(layer(store, f) == "hot" for f in shared)
+    assert any(layer(store, f) == "warm" for f in owner)
+    assert hot_tokens(store) <= demotion.target(budget)
+
+
 def test_unmentioned_for_three_weeks_moves_down_even_under_budget_but_confirmed_core_stays(store):
     quiet = add(store, "Likes rainy days", used=NOW - timedelta(days=30))
     recent = add(store, "Started pottery", used=NOW - timedelta(days=3))

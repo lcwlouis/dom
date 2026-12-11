@@ -11,7 +11,8 @@ Once a night, in the reflection window:
    a. A fact nobody mentioned for `UNUSED` moves to Recalled when needed, even under budget, unless it is an
       owner-confirmed fact about the owner.
    b. Past the target (`TARGET_SHARE` of `[memory] always_in_mind_tokens`), the least important facts Dom may move
-      (`demote_policy = 'auto'`) move down until it fits (`importance`).
+      (`demote_policy = 'auto'`) move down until it fits (`importance`). The shared notes, all that groups and
+      friends keep in mind, are left alone while they fit their part (`SHARED_HOT_TOKENS`).
    c. Still past the whole budget, the stalest `ask` facts (the owner moved them back, or pinned them) get a card in
       the Inbox, at most three open at a time, and Always in mind stays over until the owner answers.
    d. Facts Dom keeps recalling (`PROMOTE_USES` uses, the last within `PROMOTE_WITHIN`) move up, most important
@@ -33,7 +34,7 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import TYPE_CHECKING, Any
 
 from dom.memory import db, engine
-from dom.memory.migrate import dom_places, move_dom_places, tokens
+from dom.memory.migrate import SHARED_HOT_TOKENS, dom_places, move_dom_places, tokens
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -200,7 +201,9 @@ def tidy(
     for fact in sorted(movable, key=_staleness):
         if not _core(fact) and _unused(fact, now, start):
             move_down(fact, _since(fact, now, zone))
-    rest = [f for f in movable if f["id"] not in moved]
+    # The shared notes are all that groups and friends keep in mind: room is made elsewhere while they fit their part.
+    shared = sum(tokens(f["text"]) for f in facts if f["entity_kind"] == "topic" and f["id"] not in moved)
+    rest = [f for f in movable if f["id"] not in moved and (f["entity_kind"] != "topic" or shared > SHARED_HOT_TOKENS)]
     for fact in sorted(rest, key=lambda f: (importance(f, now, owner_page), _staleness(f))):
         if total <= goal:
             break
