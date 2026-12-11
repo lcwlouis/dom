@@ -1,3 +1,0 @@
-- **Network plugins can look names up on the Pi.** The plugin firewall cut plugins off from a LAN or Tailscale DNS server, so on Linux every web address failed to resolve while `dom doctor` said network plugins were on. Plugin containers now ask public DNS servers (`[desktop] plugin_dns`, default 1.1.1.1 and 9.9.9.9), and the network check also resolves a public name, so the doctor says network plugins are off when lookups don't work. The LAN stays cut off.
-- **Plugin ideas only when Dom can build them.** Dom no longer pitches a plugin when the only desktop is a remote one, where Build it always failed.
-- **Setup lists Plugins on a Mac.** The setup list said Plugins was "Not on this machine" on a Mac, where plugins run in Docker; it now shows their real state.

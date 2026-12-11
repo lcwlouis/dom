@@ -4,6 +4,144 @@ All notable changes to Dom are recorded here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions are git tags
 named `vX.Y.Z`.
 
+## [0.10.1] - 2026-12-11
+
+- **Clearer reasons on Between chats.** A ping that wasn't sent now says which limit stopped it (you wrote in that chat
+  in the last 15 minutes, you were pinged about it recently, or six pings this hour), not just "limit". A check-in Dom
+  held back because the classifier wasn't sure says so ("not sure enough that it fits"), instead of "would not fit"
+  next to a yes. An ask from a friend's DM is shown as "Fran's DM", not "a DM with me", and a friend's DM is called by
+  their name even before they have written in it, never by its number.
+- **News cards show only the news.** When Dom drafts news to pass on, a stray `<news>` tag copied from his
+  instructions is taken out before the leak check, so the check reads exactly what the card shows. A draft that
+  repeats anything else from his instructions is dropped, not trimmed.
+- **Follow-ups from a group reach the friend's DM.** Dom now asks the classifier whether a check-in fits in the
+  friend's own DM when that is where it would go. Before, it asked about the group, so the classifier was unsure and
+  most of these were dropped.
+- **A check-in that may just be early waits.** When the classifier can't tell whether now or later is right (say, an
+  hour after a class started), Dom looks again about 6 hours later instead of dropping it, once only and never past
+  the day it would have expired anyway. It still needs the same confident yes to go ahead.
+- **Whether something is news counts at 0.65.** News is passed on when the classifier is fairly sure it is news (0.65,
+  as for pings and follow-ups). Whether it was meant to stay in the group, who it goes to and how sensitive it is still
+  need 0.8, and every piece of news still goes on a card for you to approve.
+- **News that repeats someone's words gets one rewrite.** Six words in a row copied from a message still always count
+  as a quote. When news is dropped for that, Dom restates the one line once, using only its own words, and checks it
+  again in full; a restatement with any new word or number, or one that still quotes, stays dropped.
+- **Fewer false "sensitive" words.** A date ("5 March", "March 5th", "March 2027"), "phone charging",
+  "charging my phone", "fast food" and "did you hear" no longer count as sensitive. "In March" and "March 5" still
+  do, since they could be a march ("we march 5 miles"). Any other use of those words still does ("the march on Saturday", "charging me",
+  "a breast screen", "going to fast tomorrow"). As you decided, "ill" (usually "I'll") and "wake" alone no longer
+  count; "I'm ill", "feeling ill", "been ill", "seriously ill", "the wake", "a wake for" and the like still do, while
+  "ill clear my desk" and "wake me up" don't.
+- **More asks reach you.** A friend asking Dom to check with you ("can u check if he saw my text"), or asking what you
+  want, now pings you.
+- **Your answer to a friend's DM gets back to them.** When you answer an ask from a friend's DM, Dom is now told that
+  chat's ID and the friend's name. Before, he could pick the wrong chat and your answer never arrived.
+- **A court to play on is not a legal matter.** "Court 12", "tennis courts", "badminton court" and the other sports
+  courts, and "the food court", no longer mark news as sensitive. "Court date", "in court 12 days", "court hearing"
+  and every other court still do.
+- **What a friend asked Dom to pass on is yours to share.** When someone asks Dom to tell another chat something and
+  he hands it to you instead, he no longer also offers the same message as news on a card.
+- **No more jump between dashboard pages.** With scrollbars that always show (a Mac with a mouse, Windows), each page
+  change used to drop the scrollbar for a moment while the page loaded, sliding everything 8 px sideways and back. The
+  scrollbar's track now stays put on every page.
+- **Pages load in shape.** A loading page now shows soft placeholders the shape of what is coming (cards, lists,
+  section tabs), so the page is there at once and its data fills it in, instead of "Loading…" or empty boxes. They
+  shimmer gently, and hold still if you have asked your device for less motion. Coming back to a page you just saw
+  (Settings, Setup, Access, Plugins, Today, the Work pages, Waiting for you…) shows what it showed last straight away
+  while it refreshes. Any change you make clears this, so a page never shows something your change replaced.
+- **Phone headers take a line, not half the screen.** On a phone each page's header is now its title on one line,
+  with the line about the page behind an (i) and its buttons (Soul file and imports, Sign out, Talk to Dom about his
+  world) as icon buttons beside it. Waiting for you's Kind and Source filters fold into one filter button, with a dot
+  while a filter is on. Content now starts about 100 px down the screen on every page, where it used to start up to
+  350 px down. Wider screens keep the full header.
+- **The phone menu is the one way between pages.** Phones no longer show the row of tabs under each page's header (or
+  its More and Files dropdowns): the menu lists every page, marks the one you are on under its section, and opens
+  with it in view.
+- **Memory pages fit a phone and have names.** A fact with a long unbroken string, such as a list of web addresses, no longer pushes the Memory page past a phone's width. A person or group page that still has the "Person" or "Group" plus ID label Dom gave it takes the name Dom has for that person or chat at the next start. A page he has no name for reads "Unnamed person" or "Unnamed group", and a name you gave a page is never changed. The page list has a filter box, and pages with nothing on them stay folded until you ask for them.
+- **The Files view lists only files Dom still reads.** With layered memory, MEMORY.md, USER.md, NOTES.md and the old people, chat and place notes are no longer offered. Their facts are on the Memory pages, and before this change opening one could fail.
+- **Plainer words across the dashboard.** Between chats names you and your DM instead of raw ids and keys, and says what Jev judged without its confidence numbers. Context names "Always in mind, this chat only" and "Page: You" instead of internal keys. The Waiting source filter says where a card came from, for example "Sent with an undo". Desktop and the network check say "Dom's own tasks are paused: he couldn't confirm his sandbox is cut off from your home network" and how to fix it. The probe's reason is behind the glyph.
+- **Smaller fixes on Today, Talk and Activities.** Today's For you opens the rest of its list with "Show N more". In another chat's view, a line cut off by a phone's width opens when tapped. The Talk header on a phone shows one ⓘ, and Chat info has its own glyph. While activity sharing is off, Activities shows only Now and folds the rest.
+- **Dashboard polish:** Fixed Between chats fitting on phones and distinguished unnamed memory pages without exposing Telegram identifiers.
+- **Setup and Activities:** Clarified the checklist and hid the sharing pause action while Activities is off.
+- **No decisions model is treated like one that is down.** With the leak check on but no decisions model set up, a
+  network plugin call is held and the plugin is told to try again later, a post from a plugin page is held, and media,
+  decided follow-ups and news are held, just as when the model doesn't answer. Ordinary replies still get the local
+  backup check.
+- **Reworded news must mean the same.** When a gist of news quoted the message and Dom reworded it, a rewording that
+  only reused the same words was accepted, so "Bob beat Alice" could stand for "Alice beat Bob". The decisions model
+  now has to be confident the rewording says exactly the same thing; with no answer, the news is not passed on.
+- **A date with another year is another day.** After a reminder for a day that had passed was refused ("12 Dec
+  2025"), Dom could still set it for 12 Dec 2026 as if you had named that day. The year you write now counts.
+- **Idea cards count what the source counts.** A card's number must sit next to the same thing in what Dom read: "4
+  of your ideas" isn't backed by "4 books and 7 ideas", and "one" and "two" count as numbers when they count
+  something.
+- **Editing a goal's text no longer undoes a date move.** A text-only edit made while the goal's date was being moved
+  could put the old date back and move its reminders back with it.
+- **The calendar says "tomorrow" the way Dom does.** Before 6 am, the agenda calls the day you wake up to "tomorrow"
+  (and an event still in the night "tonight"), as the rest of Dom's day words do.
+- **For you shows every waiting card.** Home counted at most 20 waiting cards and "Show more" stopped there; it now
+  counts and opens all of them.
+- **Dom never answers you with nothing.** A reply in your DM that was only a sticker no longer loses it to the sticker
+  cooldown, and in a chat set to no stickers a reply that was only one says its emoji instead. When Dom is asked again
+  to set a reminder and the second answer is empty or broken, his first answer goes out instead of only 👀.
+- **A corrected date moves the plan's end too.** Dom's own note on a correction ("corrected 11 Dec 2026 from Thu 7
+  Jan") no longer keeps a moved plan on its old end date, and a plan that also names another day moves by the day it
+  was filed under.
+- **A goal's check-in moves with it, and Dom says so only when it did.** Dom now links a check-in reminder to the goal
+  it belongs to, moving a goal's date says exactly which reminders moved (or that none did), and a reply that says a
+  reminder "slid along" with nothing behind it is cut.
+- **A new goal can carry a note.** A note sent with a new goal becomes its first progress note instead of the goal
+  being refused.
+- **"No reminder on it" is no longer read as "you have no reminders".** Dom's confirmation of a new or moved goal that
+  says it has no reminder now goes out as written, and a reply that has to be cut keeps what was done to the goal
+  instead of turning into a reminder list you didn't ask for.
+- **When the leak check can't run, plugins wait and replies get a backup check.** If the decisions model behind the
+  leak check doesn't answer, or the spend rules keep the check from it, a network plugin call is no longer made
+  unchecked: it is held, and the plugin is told to try again later. An ordinary reply in a group or a friend's DM still
+  goes, but first a local check holds it, and tells you, if it copies six or more words in a row from one of your
+  private notes or facts (lookalike letters, invisible characters and markdown marks don't hide a copy), contains
+  something shaped like a password or key or one of this instance's secrets, or the secrets can't be read. With the
+  leak check on but no decisions model set up, replies get the same local check.
+- **The leak check reads every private fact.** It used to send the decisions model only the newest 6,000 characters
+  of what Dom knows privately (3,000 of each private note), so a message repeating an older private fact went out
+  unchecked. Long private notes or facts are now checked in parts of whole facts, together, and the highest score
+  counts. Some parts answered and others not holds the message, as does a single fact too long for one part, or
+  more than 12 parts (about 600 facts): it is never checked against only some of them.
+- **Your corrections stick.** "correction: the stall is B-28, not B-27", "I meant Tuesday, not Monday" and the like in
+  your DM now replace the dated plan they are about, as a note request does, once the decisions model confirms it
+  is your own correction and not something you are passing on ("Alice texted it's B-28"). Dom's reply says he'll fix
+  it rather than that he already has. A passing contradiction ("nope, that was last sat"), someone else's word, or no
+  confident answer still leaves the plan for you to decide, and the Noted message says the old plan stays until you
+  OK it in the Inbox.
+- **Dom knows whether Google is connected.** Each turn in your DM tells Dom Google's real state, so an old note that
+  Calendar and Gmail were connected no longer has him say they are when Google isn't set up or is signed out.
+- **Idea cards don't invent details.** A nightly card or goal progress note with a number, date, time or quote that
+  isn't in the messages, notes, goals or tasks it came from is dropped.
+- **A goal's reminders move with its date.** When a goal's target date moves, its linked one-off reminders move by the same number of days at the same time, so a "day before" check-in stays the day before. Before, Dom could reword the reminder for the new date while it still fired on the old day. The goal and its reminders change together, so a reminder can't fire on the old day halfway through a move, and two moves at once never add up. Repeating reminders keep their own schedule. A reminder stays where it is, and Dom and the dashboard say why, when it is being sent at that moment, its new time has already passed, or its time doesn't exist or happens twice on the new day because the clocks change. Dom is told where each linked reminder now stands, and the dashboard says when one moved with its goal.
+- **No "here you go" without the sticker.** When you ask for a sticker or a GIF, a reply that says "here you go" (or "here's a sticker") but carries neither is sent back to Dom once, to send one or say he couldn't. If he still doesn't fix it, that line is cut instead of sent.
+- **Dom asks when a time has already gone.** "Remind me yesterday at 5pm" no longer becomes a reminder for tomorrow at a time you never gave. For a day that has passed, the reminder is not saved and Dom asks you when you want it. For the rest of that turn he can't set a reminder, or move one, to a day you didn't name, however he words it, and a day inside something you quote ("she said 'tomorrow'") doesn't count as yours. A clock time already passed today ("at 9" when it's 10) still moves to its next occurrence.
+- **Job previews say why they sent nothing.** A run or preview with nothing to send now says why: for example, Dom found nothing worth sending in the search results, or had nothing new to say. A paused job's preview also says the job is paused. The turn log reads "Scheduled job had nothing to send" instead of "Scheduled job nothing", and the Jobs page shows "Nothing to say" rather than a bare state.
+- **Stickers and GIFs show what they are.** In Talk, a sticker or GIF bubble now shows its emoji and what Dom knows of it, such as the description from your sticker sets or the search behind a GIF, instead of a bare "[sticker]". A sticker from one of your sets that you send Dom gets its description straight from the set, with no model call.
+- **Shorter typing pauses.** Dom's typing pause now stops at 4 seconds per bubble (was 20) and 12 seconds per reply, including the time he spent thinking (was 30). A long answer Dom has already written no longer waits about 20 seconds before it is sent. Short replies keep their pace, at 8 characters a second.
+- **"I meant X, not Y" corrections stick, as one question.** "oh wait, I meant Sun 17 Jan for the fair, not Sat 16 Jan" is now read as your own correction wherever "I meant" sits in the message. A correction now asks you at most once per fact: when Dom's own edit card or the memory pass's question already waits on a fact, the other files nothing. While a change waits for your OK, Dom says it is waiting instead of giving the old date as settled.
+- **Stickers: no empty "there you go", no internal labels.** When Dom picks an emoji he has no sticker for, he is asked to choose the closest sticker he has, or to say plainly that he has none. The sticker labels he picks from (🫥9) never reach a reply. An emoji used with a number as words ("📚 2 chapters") is left as written.
+- **For you sheds stale cards.** A card whose day has passed, whose reminder time has gone, or whose linked goal you dropped or finished leaves For you. So does a card that a newer card of the same kind repeats: drawn from the same goal or message, or under the same title. Cards that only share words ("Book dentist appointment", "Cancel dentist appointment") both stay. A card's day counts as passed only when the card names it plainly ("12 Dec", "12 Dec 2027", "12 Dec next year"); one that reads relative, names a range, a date in numbers or 29 Feb waits for the usual week's expiry instead. None of these count as a "Not now".
+- **"Tomorrow" after midnight means one day.** Until 06:00, "tomorrow" means the day after you sleep, which is today's date, in Dom's replies and in his reminder checks. Dom names the date along with it.
+- **Memory keeps only what was said.** A reason nobody gave (Dom's own remark filed as yours, for example) is cut from a fact before it is filed. A reason you gave in other words ("my boss was abusive" filed as "the manager was hostile") stays when Jev confirms you said it.
+- **Job previews show the real message.** A preview now writes the message the job would send at its scheduled time, so a headline job previewed late at night no longer always says "nothing worth sending".
+- **A correction asks you once, and a waiting change is never given as settled.** When the memory pass is sure a correction is your own, it applies it and Dom's own edit card on that fact closes with it. When Jev is unsure (as for "correction: the charity walk is Sun 31 Jan, not Sat 30 Jan" in testing), Dom's one card waits for you. Until you answer, Dom's memory shows the change where the old words stand ("(pending the owner's OK: Sat 30 → Sun 31)"), and he is told to say it waits rather than give the old day as settled. Jev now reads Dom's own replies as his, not someone else's.
+- **A moved plan ends on its new day.** When a dated fact's day moves from one full date to another ("Sat 23 Jan 2027" to "Sun 24 Jan 2027", or to 2028), its end moves with it, through the memory pass, an approved edit card or an accepted Inbox card. When the move isn't one sure pair of dated days (several dates, or a day without its year), the end stays as it was filed. An accepted Inbox card used to drop the end altogether.
+- **Sticker-only replies go out.** A reply that is only a sticker (with an empty text bubble) is no longer rejected as malformed. "A fish sticker this time", "got a pizza sticker?" and similar asks count as asking, so the sticker cooldown no longer takes the sticker, and it never takes one the reply's own "here you go" hands over. The cooldown and a chat's "less stickers" setting now hold for a reply that is only a sticker too.
+- **A reworded reply keeps its times.** When Dom rewords a reply that repeats itself, he is given its days and times to keep word for word. If the rewording still gets a claim wrong, the first answer goes out instead of a cut-down line.
+- **For you: a card about a goal leaves with it.** Any card about one of your goals now carries the goal, so it settles when you drop or finish that goal, not only reminder cards.
+- **Network plugins can look names up on the Pi.** The plugin firewall cut plugins off from a LAN or Tailscale DNS server, so on Linux every web address failed to resolve while `dom doctor` said network plugins were on. Plugin containers now ask public DNS servers (`[desktop] plugin_dns`, default 1.1.1.1 and 9.9.9.9), and the network check also resolves a public name, so the doctor says network plugins are off when lookups don't work. The LAN stays cut off.
+- **Plugin ideas only when Dom can build them.** Dom no longer pitches a plugin when the only desktop is a remote one, where Build it always failed.
+- **Setup lists Plugins on a Mac.** The setup list said Plugins was "Not on this machine" on a Mac, where plugins run in Docker; it now shows their real state.
+- **Try it live checks a real fetch.** A plugin's self-test can now tell it is running in your live check (`online()` from `_dom`), and Dom's builds write network plugins whose self-test then fetches from the real address. The review page says what a live pass does and doesn't prove: a real fetch only if the self-test makes one, and never that your saved key works.
+- **Plugin offers reach your DM.** With openers off (the default), Dom's offer to build a plugin now still comes to your DM as its card, at a quiet moment. An offer that never reached you no longer counts as "Not now" when it lapses after a week, so the same idea isn't blocked for 30 days.
+- **Offered internet plugins are built with sample pages.** When Dom offers to build a plugin that needs the internet, the offer now lists up to three public sample pages, and Build it saves them for the build's offline tests, so the plugin no longer has to guess what the site returns.
+- **Changing an older plugin keeps its code.** Asking Dom to change a plugin you installed by hand, or one made before plugin projects, now starts the build from a copy of its installed files instead of an empty folder, and the start card says so.
+
 ## [0.10.0] - 2026-12-10
 
 - **Dom thinks only as hard as a message needs.** Your chat model now runs at "Auto (Jev picks)" unless you set a fixed reasoning effort: no thinking for small talk, so those replies come sooner, light thinking for lookups and tools, and more only for hard questions (never more than light in groups). Turns where Jev isn't sure run at light, and so does every turn when Jev isn't configured, which on some providers may think a little more than before. A model Dom knows nothing about is sent no effort, as before, and background work on the chat model (memory, journal, reminders) keeps the provider's default. If a provider refuses the level Dom picked, the reply goes out without it instead of failing. Refresh your chat provider's model list once so small talk can run with thinking fully off, and press Test on a home-lab chat model so Dom learns which levels it takes.
