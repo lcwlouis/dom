@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import { getJSON, type TracePart } from "$lib/api";
   import StatusNote from "$lib/components/StatusNote.svelte";
   import { Button } from "$lib/components/ui/button";
@@ -34,8 +35,7 @@
     <Button variant="outline" onclick={load}>Try again</Button>
   </StatusNote>
 {:else if parts === null}
-  <div class="h-24 animate-pulse rounded-lg bg-raised" aria-hidden="true"></div>
-  <span class="sr-only" role="status">Loading the trace…</span>
+  <Skeleton shape="lines" count={4} label="Loading the trace…" class="h-24 content-start" />
 {:else}
   <TraceView {parts} turnId={turnId} />
 {/if}

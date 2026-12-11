@@ -1,4 +1,6 @@
 <script lang="ts">
+  import PageAction from "$lib/components/kit/PageAction.svelte";
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import ImagePlus from "@lucide/svelte/icons/image-plus";
   import MapPin from "@lucide/svelte/icons/map-pin";
   import Pencil from "@lucide/svelte/icons/pencil";
@@ -6,14 +8,14 @@
   import Sparkles from "@lucide/svelte/icons/sparkles";
   import Trash from "@lucide/svelte/icons/trash-2";
   import { onMount } from "svelte";
-  import { ApiError, getJSON, send, type WorldData, type WorldPlace } from "$lib/api";
+  import { ApiError, getJSON, remembered, send, type WorldData, type WorldPlace } from "$lib/api";
   import IconButton from "$lib/components/kit/IconButton.svelte";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import Markdown from "$lib/components/markdown/Markdown.svelte";
   import PageHeader from "$lib/components/PageHeader.svelte";
   import PageTabs from "$lib/components/PageTabs.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
-  import { Button, buttonVariants } from "$lib/components/ui/button";
+  import { Button } from "$lib/components/ui/button";
   import * as Card from "$lib/components/ui/card";
   import { Input } from "$lib/components/ui/input";
   import { Label } from "$lib/components/ui/label";
@@ -24,7 +26,7 @@
   // `embedded`: shown inside Dom's own life (layered memory, M5), under that page's own header and tabs.
   let { destination, tab, embedded = false }: { destination: Destination; tab: Tab; embedded?: boolean } = $props();
 
-  let world = $state<WorldData | null>(null);
+  let world = $state<WorldData | null>(remembered("/api/world")); // the last visit's, while a fresh read runs
   let failed = $state("");
   let busy = $state(false);
   // The sheet's editor: `draft` is null while the sheet is only shown.
@@ -38,7 +40,7 @@
 
   async function load() {
     try {
-      world = await getJSON<WorldData>("/api/world");
+      world = await getJSON<WorldData>("/api/world", undefined, { keep: true });
       failed = "";
     } catch (error) {
       failed = error instanceof Error ? error.message : "Unknown error";
@@ -121,9 +123,7 @@
 <PageHeader kicker={destination.label} title={tab.label} subtitle={tab.blurb}>
   {#snippet aside()}
     <!-- The same conversation as SOUL.md's (E117), opened on WORLD.md; its Back returns here. -->
-    <a href="/app/memory?talk=world&from=world" class={buttonVariants({ variant: "secondary" })}>
-      <Sparkles aria-hidden="true" /> Talk to Dom about his world
-    </a>
+    <PageAction href="/app/memory?talk=world&from=world" variant="secondary" icon={Sparkles} label="Talk to Dom about his world" />
   {/snippet}
 </PageHeader>
 <PageTabs {destination} {tab} />
@@ -134,7 +134,7 @@
     <Button variant="secondary" onclick={load}>Retry</Button>
   </StatusNote>
 {:else if world === null}
-  <div class="h-40 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
+  <Skeleton shape="panels" count={3} />
 {:else}
   <div class="grid gap-6">
     <Card.Root>

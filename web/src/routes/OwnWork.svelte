@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Code from "$lib/components/code/Code.svelte";
   import ShieldAlert from "@lucide/svelte/icons/shield-alert";
   import ShieldCheck from "@lucide/svelte/icons/shield-check";
@@ -43,7 +44,7 @@
     <Button variant="outline" onclick={() => page.load()}>Try again</Button>
   </StatusNote>
 {:else if page.data === null}
-  <div class="h-40 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
+  <Skeleton shape="panels" />
 {:else}
   {@const data = page.data}
   <section aria-labelledby="own-tasks" class="grid gap-3">

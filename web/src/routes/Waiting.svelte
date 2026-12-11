@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Bell from "@lucide/svelte/icons/bell";
   import CalendarCheck from "@lucide/svelte/icons/calendar-check";
   import CalendarClock from "@lucide/svelte/icons/calendar-clock";
@@ -14,7 +15,10 @@
   import Send from "@lucide/svelte/icons/send";
   import Sparkles from "@lucide/svelte/icons/sparkles";
   import WandSparkles from "@lucide/svelte/icons/wand-sparkles";
+  import ListFilter from "@lucide/svelte/icons/list-filter";
+  import { Popover } from "bits-ui";
   import { onMount, type Component, type Snippet } from "svelte";
+  import { MediaQuery } from "svelte/reactivity";
   import { invitesLabel, send, type ApproveAllResult, type WaitingCard, type WaitingData } from "$lib/api";
   import Code from "$lib/components/code/Code.svelte";
   import PageHeader from "$lib/components/PageHeader.svelte";
@@ -27,7 +31,7 @@
   import Notices from "$lib/components/system/Notices.svelte";
   import TrialNote from "$lib/components/system/TrialNote.svelte";
   import { Badge } from "$lib/components/ui/badge";
-  import { Button } from "$lib/components/ui/button";
+  import { Button, buttonVariants } from "$lib/components/ui/button";
   import { Label } from "$lib/components/ui/label";
   import ApproveResults from "$lib/components/waiting/ApproveResults.svelte";
   import EditGroup from "$lib/components/waiting/EditGroup.svelte";
@@ -40,8 +44,9 @@
   import Confirm from "$lib/components/work/Confirm.svelte";
   import { LINKED, linkedId, reveal } from "$lib/deep-link";
   import { shell } from "$lib/shell.svelte";
+  import * as Tooltip from "$lib/components/ui/tooltip";
   import { toast } from "$lib/toast.svelte";
-  import { cn } from "$lib/utils";
+  import { cn, tipTrigger } from "$lib/utils";
   import { WorkPage } from "$lib/work.svelte";
 
   // Everything that needs the owner's yes or no, in one column of cards whose action bars all start at the same
@@ -95,6 +100,8 @@
   type Imported = Extract<WaitingCard, { type: "import" }>;
 
   const page = new WorkPage<WaitingData>("/api/waiting");
+  const wide = new MediaQuery("(min-width: 640px)");
+  let filtering = $state(false); // the phone's filter popover is open
   let kind = $state("");
   let source = $state("");
   let deleting = $state<WaitingData["settled"][number] | null>(null);
@@ -315,7 +322,61 @@
   </li>
 {/snippet}
 
-<PageHeader kicker="For you" title="Waiting for you" subtitle="Everything Dom won't do until you say so." />
+<!-- Kind and Source: side by side from a small tablet up; on a phone one filter glyph in the header's row, with a dot
+     while either narrows the list, opening both. Only one of them is mounted, so their ids stay unique. -->
+{#snippet filterFields(data: WaitingData)}
+  <div class="grid gap-1.5">
+    <Label for="waiting-kind">Kind</Label>
+    <NativeSelect id="waiting-kind" bind:value={kind} onchange={reload}>
+      <option value="">All kinds</option>
+      {#each data.kinds as item (item)}<option value={item}>{KINDS[item] ?? item}</option>{/each}
+    </NativeSelect>
+  </div>
+  <div class="grid gap-1.5">
+    <Label for="waiting-source">Source</Label>
+    <NativeSelect id="waiting-source" bind:value={source} onchange={reload}>
+      <option value="">All sources</option>
+      {#each data.sources as item (item)}<option value={item}>{data.source_labels?.[item] ?? item}</option>{/each}
+    </NativeSelect>
+  </div>
+{/snippet}
+
+<PageHeader kicker="For you" title="Waiting for you" subtitle="Everything Dom won't do until you say so.">
+  {#snippet aside()}
+    {#if page.data?.sources.length && !wide.current}
+      {@const data = page.data}
+      {@const label = kind || source ? "Filter what's waiting, filtered" : "Filter what's waiting"}
+      <Popover.Root bind:open={filtering}>
+        <Tooltip.Root disabled={filtering}>
+          <Tooltip.Trigger>
+            {#snippet child({ props: tip })}
+              <Popover.Trigger>
+                {#snippet child({ props })}
+                  <button {...tipTrigger(tip, props)} type="button" aria-label={label} class={cn(buttonVariants({ variant: "outline", size: "icon" }), "relative")}>
+                    <ListFilter aria-hidden="true" />
+                    {#if kind || source}<span class="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-signal ring-2 ring-background" aria-hidden="true"></span>{/if}
+                  </button>
+                {/snippet}
+              </Popover.Trigger>
+            {/snippet}
+          </Tooltip.Trigger>
+          <Tooltip.Content side="bottom">{label}</Tooltip.Content>
+        </Tooltip.Root>
+        <Popover.Portal>
+          <Popover.Content
+            side="bottom"
+            align="end"
+            sideOffset={6}
+            collisionPadding={16}
+            class="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-open:zoom-in-95 z-50 grid w-[min(20rem,calc(100vw-2rem))] gap-4 rounded-xl border bg-overlay p-4 text-foreground shadow-xl duration-(--motion-quick) outline-none motion-reduce:animate-none"
+          >
+            <div class="grid gap-4" role="group" aria-label="Filter what's waiting">{@render filterFields(data)}</div>
+          </Popover.Content>
+        </Popover.Portal>
+      </Popover.Root>
+    {/if}
+  {/snippet}
+</PageHeader>
 
 {#if gone}<GoneNote text="That proposal is gone. It may have been deleted." ondismiss={() => (gone = false)} />{/if}
 
@@ -324,28 +385,12 @@
     <Button variant="outline" onclick={() => page.load()}>Try again</Button>
   </StatusNote>
 {:else if page.data === null}
-  <p class="sr-only" role="status">Loading…</p>
-  <div class="h-40 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
+  <Skeleton shape="panels" />
 {:else}
   {@const data = page.data}
   <div class="max-w-4xl">
-    {#if data.sources.length}
-      <div class="mb-5 flex flex-wrap gap-4" role="group" aria-label="Filter what's waiting">
-        <div class="grid gap-1.5">
-          <Label for="waiting-kind">Kind</Label>
-          <NativeSelect id="waiting-kind" bind:value={kind} onchange={reload}>
-            <option value="">All kinds</option>
-            {#each data.kinds as item (item)}<option value={item}>{KINDS[item] ?? item}</option>{/each}
-          </NativeSelect>
-        </div>
-        <div class="grid gap-1.5">
-          <Label for="waiting-source">Source</Label>
-          <NativeSelect id="waiting-source" bind:value={source} onchange={reload}>
-            <option value="">All sources</option>
-            {#each data.sources as item (item)}<option value={item}>{data.source_labels?.[item] ?? item}</option>{/each}
-          </NativeSelect>
-        </div>
-      </div>
+    {#if data.sources.length && wide.current}
+      <div class="mb-5 flex flex-wrap gap-4" role="group" aria-label="Filter what's waiting">{@render filterFields(data)}</div>
     {/if}
 
     {#if data.cards.length === 0 && data.chats.length === 0 && data.sending.length === 0 && urgent === 0}

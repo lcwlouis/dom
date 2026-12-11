@@ -16,6 +16,7 @@
 </script>
 
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import IconButton from "$lib/components/kit/IconButton.svelte";
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
   import RotateCcw from "@lucide/svelte/icons/rotate-ccw";
@@ -184,8 +185,7 @@
             <Button variant="secondary" onclick={() => loadSoul(which)}>Retry</Button>
           </StatusNote>
         {:else}
-          <p class="sr-only" role="status">Loading {which}…</p>
-          <div class="h-40 animate-pulse rounded-lg bg-raised" aria-hidden="true"></div>
+          <Skeleton shape="lines" count={6} label={`Loading ${which}…`} />
         {/if}
       </Tabs.Content>
     {/each}

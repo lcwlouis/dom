@@ -30,10 +30,9 @@ import Sparkles from "@lucide/svelte/icons/sparkles";
 import { shell } from "$lib/shell.svelte";
 
 /** A page inside a destination. `shown` hides it from the tab strips and the menu while it says no; its address
- * still works. `badge` is how many things on it need the owner: shown beside its label while above zero. `more`: on a
- * phone it sits behind the strip's More menu, so the destination's main tabs all fit on screen. */
+ * still works. `badge` is how many things on it need the owner: shown beside its label while above zero. */
 export type Tab = {
-  id: string; label: string; href: string; icon: Component; blurb: string; shown?: () => boolean; badge?: () => number; more?: boolean;
+  id: string; label: string; href: string; icon: Component; blurb: string; shown?: () => boolean; badge?: () => number;
 };
 
 export type Destination = {
@@ -85,9 +84,9 @@ export const destinations: Destination[] = [
       { id: "inbox", label: "Inbox", href: "/app/memory/inbox", icon: Inbox, blurb: "What waits for you in Dom's memory: facts he couldn't place or isn't sure of, changes to facts you confirmed, what he'd like to move out of mind, and edits and imports for your yes or no.", shown: () => shell.layered, badge: () => shell.inbox + shell.review },
       { id: "dom-life", label: "Dom's life", href: "/app/memory/dom", icon: Globe, blurb: "Where he lives and works, his interests, his journal, and how he feels about people. Never facts about you or anyone else.", shown: () => shell.layered },
       { id: "world", label: "World", href: "/app/memory/world", icon: Globe, blurb: "Dom's own life: where he lives and works, his routine and the places he goes.", shown: () => !shell.layered },
-      { id: "briefs", label: "Briefs", href: "/app/work/briefs", icon: FileText, blurb: "The briefs Dom wrote for you.", more: true },
-      { id: "files", label: "Files", href: "/app/work/files", icon: FolderOpen, blurb: "The workspace Dom and his desktop share, and the files Dom may read. Browse, preview, upload and download.", more: true },
-      { id: "library", label: "Media", href: "/app/work/library", icon: Images, blurb: "What Dom made and kept: photos, voice and video notes, his own files and exports.", more: true },
+      { id: "briefs", label: "Briefs", href: "/app/work/briefs", icon: FileText, blurb: "The briefs Dom wrote for you." },
+      { id: "files", label: "Files", href: "/app/work/files", icon: FolderOpen, blurb: "The workspace Dom and his desktop share, and the files Dom may read. Browse, preview, upload and download." },
+      { id: "library", label: "Media", href: "/app/work/library", icon: Images, blurb: "What Dom made and kept: photos, voice and video notes, his own files and exports." },
     ],
   },
   {

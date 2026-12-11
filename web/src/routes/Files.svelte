@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import Download from "@lucide/svelte/icons/download";
   import FileIcon from "@lucide/svelte/icons/file";
@@ -238,7 +239,7 @@
       <Button variant="outline" onclick={() => load()}>Try again</Button>
     </StatusNote>
   {:else if listing === null}
-    <div class="h-40 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
+    <Skeleton shape="rows" count={5} />
   {:else}
     <!-- On a wide screen the list and the preview sit side by side, each filling the workspace and scrolling inside. -->
     <div class="grid gap-6 lg:h-full lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] lg:grid-rows-[minmax(0,1fr)] lg:gap-5">
@@ -334,7 +335,7 @@
               {#if previewFailed}
                 <p class="text-sm text-coral" role="alert">Couldn't open this file: {previewFailed}.</p>
               {:else if preview === null}
-                <div class="h-24 animate-pulse rounded-lg bg-raised" aria-hidden="true"></div>
+                <Skeleton shape="block" class="h-24 rounded-lg" label="" />
               {:else if preview.kind === "image"}
                 <img src={raw(selected)} alt={`Preview of ${preview.name}`} class="max-h-[32rem] max-w-full rounded-lg border bg-raised object-contain" />
               {:else if preview.kind === "text"}

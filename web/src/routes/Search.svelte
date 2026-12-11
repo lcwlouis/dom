@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import { getJSON, type SearchData, type SearchHit } from "$lib/api";
   import PageHeader from "$lib/components/PageHeader.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
@@ -136,5 +137,5 @@
     {/each}
   </div>
 {:else if loading}
-  <div class="h-40 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
+  <Skeleton shape="rows" label="Searching…" />
 {/if}

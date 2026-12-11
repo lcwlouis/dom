@@ -1,6 +1,9 @@
 <script lang="ts">
+  import PageAction from "$lib/components/kit/PageAction.svelte";
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Archive from "@lucide/svelte/icons/archive";
   import ArrowRight from "@lucide/svelte/icons/arrow-right";
+  import History from "@lucide/svelte/icons/history";
   import CircleAlert from "@lucide/svelte/icons/circle-alert";
   import CirclePause from "@lucide/svelte/icons/circle-pause";
   import CirclePlay from "@lucide/svelte/icons/circle-play";
@@ -186,9 +189,7 @@
 <PageHeader kicker={destination.label} title={tab.label} subtitle={tab.blurb}>
   {#snippet aside()}
     {#if shell.carried}
-      <a href="/app/memory/carried" class="inline-flex h-9 items-center gap-2 rounded-[0.65rem] border border-border px-3 text-sm font-medium hover:border-signal/60 hover:bg-raised">
-        Carried history <ArrowRight class="size-4" aria-hidden="true" />
-      </a>
+      <PageAction href="/app/memory/carried" icon={History} label="Carried history" />
     {/if}
   {/snippet}
 </PageHeader>
@@ -199,10 +200,7 @@
     <Button variant="secondary" onclick={() => page.load()}>Retry</Button>
   </StatusNote>
 {:else if page.data === null}
-  <p class="sr-only" role="status">Loading…</p>
-  <div class="grid gap-4" aria-hidden="true">
-    {#each [0, 1] as index (index)}<div class="h-48 animate-pulse rounded-xl border bg-surface"></div>{/each}
-  </div>
+  <Skeleton shape="panels" count={3} />
 {:else}
   {@const data = page.data}
   {@const settings = data.settings}

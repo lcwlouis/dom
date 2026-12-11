@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Monitor from "@lucide/svelte/icons/monitor";
   import type { HomeData } from "$lib/api";
   import { ACTIVITY_LABELS } from "$lib/components/Orbit.svelte";
@@ -46,5 +47,5 @@
     </section>
   </div>
 {:else}
-  <div class="h-40 animate-pulse rounded-lg bg-raised" aria-hidden="true"></div>
+  <Skeleton shape="lines" count={5} />
 {/if}

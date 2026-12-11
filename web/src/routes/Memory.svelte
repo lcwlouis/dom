@@ -1,4 +1,6 @@
 <script lang="ts">
+  import PageAction from "$lib/components/kit/PageAction.svelte";
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import CodeEditor from "$lib/components/code/CodeEditor.svelte";
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
   import Archive from "@lucide/svelte/icons/archive";
@@ -49,7 +51,7 @@
   import StatusNote from "$lib/components/StatusNote.svelte";
   import * as AlertDialog from "$lib/components/ui/alert-dialog";
   import { Badge } from "$lib/components/ui/badge";
-  import { Button, buttonVariants } from "$lib/components/ui/button";
+  import { Button } from "$lib/components/ui/button";
   import * as Card from "$lib/components/ui/card";
   import { Label } from "$lib/components/ui/label";
   import type { Destination, Tab } from "$lib/nav";
@@ -494,19 +496,18 @@
 
 {#snippet actions()}
   <PageTabs {destination} {tab} class="mr-auto max-w-full min-w-0" />
+  <!-- On a phone these are icon buttons, one row under the header. -->
   <div class="flex flex-wrap items-center gap-2">
-  <a href="/api/memory/export" download class={buttonVariants({ variant: "outline", size: "sm" })}>
-    <Download aria-hidden="true" /> Export memory
-  </a>
-  <Button variant="outline" size="sm" onclick={() => (importOpen = true)}><Upload aria-hidden="true" /> Import memories</Button>
-  <Button
-    variant={talking ? "default" : "secondary"}
-    size="sm"
-    aria-pressed={talking}
-    onclick={() => (talking ? stopTalking() : talk(open === "memory/WORLD.md" ? "WORLD.md" : "SOUL.md"))}
-  >
-    <Sparkles aria-hidden="true" /> Talk to Dom about his soul and world
-  </Button>
+    <PageAction href="/api/memory/export" download size="sm" icon={Download} label="Export memory" />
+    <PageAction size="sm" onclick={() => (importOpen = true)} icon={Upload} label="Import memories" />
+    <PageAction
+      variant={talking ? "default" : "secondary"}
+      size="sm"
+      aria-pressed={talking}
+      onclick={() => (talking ? stopTalking() : talk(open === "memory/WORLD.md" ? "WORLD.md" : "SOUL.md"))}
+      icon={Sparkles}
+      label="Talk to Dom about his soul and world"
+    />
   </div>
 {/snippet}
 
@@ -522,10 +523,9 @@
     <Button variant="secondary" onclick={load}>Retry</Button>
   </StatusNote>
 {:else if index === null}
-  <p class="sr-only" role="status">Loading memory…</p>
-  <div class="grid gap-4 lg:grid-cols-[17rem_minmax(0,1fr)]" aria-hidden="true">
-    <div class="h-72 animate-pulse rounded-xl border bg-surface"></div>
-    <div class="h-96 animate-pulse rounded-xl border bg-surface"></div>
+  <div class="grid gap-4 lg:grid-cols-[17rem_minmax(0,1fr)]">
+    <Skeleton shape="rows" count={5} label="Loading memory…" />
+    <Skeleton shape="panels" count={1} label="" class="[&>div]:min-h-96" />
   </div>
 {:else}
   {@const memory = index}
@@ -817,7 +817,7 @@
                 <Button variant="secondary" onclick={openCore}>Retry</Button>
               </StatusNote>
             {:else if core === null}
-              <div class="h-40 animate-pulse rounded-lg bg-raised/60" aria-hidden="true"></div>
+              <Skeleton shape="lines" count={4} label="Loading core memories…" />
             {:else if core.items.length === 0}
               <StatusNote title="No core memories yet" detail="Dom pins the moments that matter to him; lines you write here are pinned too." />
             {:else}
@@ -946,8 +946,7 @@
           {/if}
         </Card.Root>
       {:else}
-        <p class="sr-only" role="status">Loading the file…</p>
-        <div class="h-96 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
+        <Skeleton shape="panels" count={1} label="Loading the file…" class="[&>div]:min-h-96" />
       {/if}
     </div>
   </div>

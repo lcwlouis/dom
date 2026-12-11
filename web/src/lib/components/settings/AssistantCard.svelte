@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import { onMount, untrack } from "svelte";
   import { getJSON, send, type AssistantView } from "$lib/api";
@@ -103,6 +104,6 @@
       </div>
     {/each}
   {:else}
-    <p class="text-sm text-muted-foreground">Loading…</p>
+    <Skeleton shape="lines" />
   {/if}
 </SettingCard>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Eye from "@lucide/svelte/icons/eye";
   import EyeOff from "@lucide/svelte/icons/eye-off";
   import ShieldCheck from "@lucide/svelte/icons/shield-check";
@@ -117,8 +118,7 @@
 <PageHeader kicker="Secure entry" title="Enter secret" subtitle="Your value goes straight to Dom's encrypted store or .env — never through chat or a model." />
 
 {#if loading}
-  <p class="sr-only" role="status">Loading secret request…</p>
-  <div class="h-40 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
+  <Skeleton shape="panels" count={1} label="Loading secret request…" />
 {:else if done === "saved"}
   <StatusNote title="Secret saved securely" detail="Dom was notified only that it is set. You can close this page or return to the dashboard.">
     <Button href="/app/system/access" variant="outline">View Access</Button>

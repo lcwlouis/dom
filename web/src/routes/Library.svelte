@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Download from "@lucide/svelte/icons/download";
   import FileText from "@lucide/svelte/icons/file-text";
   import Image from "@lucide/svelte/icons/image";
@@ -114,8 +115,7 @@
 <section aria-labelledby="library-media" class="mb-8">
   <h2 id="library-media" class="mb-3 text-lg font-semibold">Media Dom sent</h2>
   {#if !loaded}
-    <p class="sr-only" role="status">Loading the library…</p>
-    <div class="h-56 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
+    <Skeleton shape="panels" count={3} label="Loading the library…" />
   {:else if failed && files.length === 0}
     <StatusNote tone="error" title="Couldn't load the library" detail={`Dom's dashboard answered: ${failed}.`}>
       <Button variant="outline" onclick={load}>Try again</Button>

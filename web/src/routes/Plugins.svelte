@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import { onMount } from "svelte";
   import { send, type PluginRow, type PluginShare, type PluginsData } from "$lib/api";
   import PageHeader from "$lib/components/PageHeader.svelte";
@@ -61,7 +62,7 @@
     <Button variant="outline" onclick={() => page.load()}>Try again</Button>
   </StatusNote>
 {:else if page.data === null}
-  <div class="h-40 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
+  <Skeleton shape="panels" />
 {:else}
   {@const data = page.data}
   {#if data.plugins.length === 0}

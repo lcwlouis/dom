@@ -64,7 +64,7 @@
     >
       {#if !list}
         <div class="grid gap-2 p-2" aria-hidden="true">
-          {#each [0, 1, 2] as index (index)}<div class="h-12 animate-pulse rounded-lg bg-raised"></div>{/each}
+          {#each [0, 1, 2] as index (index)}<div class="skeleton h-12 rounded-lg"></div>{/each}
         </div>
         <p class="sr-only" role="status">Loading chats…</p>
       {:else}

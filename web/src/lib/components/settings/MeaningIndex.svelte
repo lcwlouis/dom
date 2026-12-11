@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import { onDestroy } from "svelte";
   import { getJSON, send, type IndexEstimate, type IndexProgress } from "$lib/api";
@@ -75,7 +76,7 @@
         <Button variant="secondary" onclick={load}>Retry</Button>
       </StatusNote>
     {:else if !progress || !estimate}
-      <p role="status" class="text-sm text-muted-foreground">Loading…</p>
+      <Skeleton shape="lines" />
     {:else}
       {@const total = progress.done + progress.left}
       <dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-sm sm:grid-cols-4">

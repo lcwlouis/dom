@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import ResultText from "$lib/components/code/ResultText.svelte";
   import CircleStop from "@lucide/svelte/icons/circle-stop";
   import Download from "@lucide/svelte/icons/download";
@@ -137,7 +138,7 @@
     <Button variant="outline" onclick={() => desk.load(query())}>Try again</Button>
   </StatusNote>
 {:else if desk.data === null}
-  <div class="h-56 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
+  <Skeleton shape="rows" count={5} />
 {:else}
   {@const data = desk.data}
   {#if desk.failed}

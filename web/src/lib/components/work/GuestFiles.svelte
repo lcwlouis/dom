@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Download from "@lucide/svelte/icons/download";
   import Trash2 from "@lucide/svelte/icons/trash-2";
   import { onMount } from "svelte";
@@ -60,7 +61,7 @@
     <Button variant="outline" onclick={load}>Try again</Button>
   </StatusNote>
 {:else if listing === null}
-  <div class="h-40 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
+  <Skeleton shape="rows" count={3} />
 {:else if listing.tasks.length === 0}
   <StatusNote
     title="No guest screenshots yet"

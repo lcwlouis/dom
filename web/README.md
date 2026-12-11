@@ -81,6 +81,17 @@ All in `src/app.css`, for both themes; every text pair is checked for WCAG AA by
 
 ## Building blocks (`kit/`)
 
+- **`PageHeader`** (`components/`): every page's header. From 640 px up: the kicker, the title, the line on what the
+  page is for and its `aside` actions. On a phone one compact row: the title on one line, the line behind an
+  `InfoGlyph`, and the actions as icon buttons, so the page's content starts in the top eighth of the screen.
+- **`PageAction`**: a page's own action in its header or bar (Soul file and imports, Sign out, Export memory): a
+  worded button from 640 px up, an `IconButton` with the same label on a phone.
+- **`Skeleton`**: every loading state, in the shape of what is coming, with one status line for screen readers:
+  `cards` (settings cards), `panels` (stacked full-width cards), `rows` (a list in one card), `lines` (a card's own
+  body) or `block` (sized by `class`). `sections` adds a page's section tabs above it. The sweep is `.skeleton` in
+  `app.css` and holds still under reduced motion. A page that reads with `getJSON(path, undefined, { keep: true })`
+  and starts from `remembered(path)` (`WorkPage` does both) shows its last data at once when you come back, while it
+  reads again; every `send` forgets them all, unless it passes `reads` (a POST that changes nothing).
 - **`IconButton`**: every icon-only button. `label` is required; it is the accessible name and the tooltip shown on
   hover and keyboard focus. `shortcut` adds a key hint.
 - **`InfoGlyph`**: the glyph rule, below. `icon` swaps the (i) for a hint with its own glyph (a level's origin, how a
@@ -181,6 +192,11 @@ kept their addresses when they moved between destinations (only Home moved, to `
 `nav.ts` finds a page's destination from its tab, not its address. Talk's tab strip shows only on a wide screen: on a
 phone the conversation keeps the whole screen and the menu lists Chat's tabs.
 
+On a phone (under 640 px) no page shows a tab strip: the menu is the one way between a destination's pages. It lists
+every visible tab of every destination (`visibleTabs`, the same list the strips show), marks the current page and the
+line of its destination's pages, and opens with the current page in view. The page's compact header names where you
+are.
+
 ## Talk: every chat, conversation first
 
 Stage 1's S4 merged the Chats page into Talk, Muse-style (the owner's decisions of 2026-12-07): the chat on screen
@@ -212,8 +228,8 @@ every route. Each chat's last line is what the conversation shows for it: `_line
 kind only), with the store's private-scope filter, and who wrote it. A chat with no name is listed as "A group with no
 name" or "A friend's DM", never by its id. Side threads (S7) will nest under your DM in this list.
 
-On a phone each page mounts its own tab strip. It opens where the last strip of that destination was scrolled to,
-moved only as far as needed to show the current tab, before the page paints, so it never jumps or slides.
+Each page mounts its own tab strip (from a small tablet up). It opens where the last strip of that destination was
+scrolled to, moved only as far as needed to show the current tab, before the page paints, so it never jumps or slides.
 
 On a desktop the sidebar folds to a rail (the logo spot's button, or `[`). A resting mouse opens the folded rail for a
 look, over the page, which keeps its width; moving away folds it again. The logo spot is the fold button: the Orbit

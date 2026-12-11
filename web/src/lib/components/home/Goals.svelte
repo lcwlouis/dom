@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Check from "@lucide/svelte/icons/check";
   import Pause from "@lucide/svelte/icons/pause";
   import Pencil from "@lucide/svelte/icons/pencil";
@@ -119,7 +120,7 @@
         <Button variant="secondary" size="sm" onclick={load}>Retry</Button>
       </StatusNote>
     {:else if !data}
-      <p role="status" class="text-sm text-muted-foreground">Loading…</p>
+      <Skeleton shape="lines" />
     {:else}
       {#if editing === "new"}{@render editor()}{/if}
       {#if open.length}

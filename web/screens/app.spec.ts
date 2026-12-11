@@ -5,6 +5,8 @@ import { PREVIEW_PORT as PORT } from "./preview";
 /** tests/web_preview.py's NOW: the fictional Dom's clock, which the browser's is pinned to. */
 const PREVIEW_NOW = new Date("2026-11-22T20:30:00Z");
 const viewports = { phone: { width: 390, height: 844 }, desktop: { width: 1280, height: 900 } } as const;
+// A small tablet: the narrowest screen with a page's tab strip (a phone moves between pages with the menu alone).
+const tablet = { width: 700, height: 900 } as const;
 const pages: { name: string; path: string; heading: string; tab?: string; click?: string; fill?: [string, string]; link?: string; menu?: boolean; phoneOnly?: boolean; desktopOnly?: boolean; folded?: boolean; soul?: string; region?: string; sending?: boolean; strip?: string; peek?: boolean; long?: boolean; all?: boolean; full?: boolean }[] = [
   // The shell on a page that shows where the utility pages live (Today's tabs) and Waiting for you at the sidebar's foot.
   { name: "shell", path: "/app/work/reminders", heading: "Reminders" },
@@ -239,6 +241,19 @@ async function pendingSend(page: Page, cancelled: number[] = [], send: typeof SE
   });
 }
 
+/** Pick a kind in Waiting's filter: inline from a small tablet up; on a phone behind the header's one filter glyph,
+ *  which then shows its dot and closes. */
+async function filterWaiting(page: Page, kind: string) {
+  const phone = page.viewportSize()!.width < 640;
+  const glyph = page.getByRole("button", { name: /^Filter what's waiting/ });
+  if (phone) await glyph.click();
+  await page.getByRole("combobox", { name: "Kind" }).selectOption(kind);
+  if (!phone) return;
+  await expect(glyph).toHaveAccessibleName("Filter what's waiting, filtered");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("combobox", { name: "Kind" })).toBeHidden();
+}
+
 for (const scheme of ["dark", "light"] as const) {
   for (const [device, viewport] of Object.entries(viewports)) {
     test.describe(`${device} ${scheme}`, () => {
@@ -264,7 +279,7 @@ for (const scheme of ["dark", "light"] as const) {
           ] } });
         });
         await page.goto("/app/waiting");
-        await page.getByRole("combobox", { name: "Kind" }).selectOption("reminder");
+        await filterWaiting(page, "reminder");
         const reminder = page.getByRole("group", { name: /Stretching/ });
         const task = page.getByRole("group", { name: /Send a morning market brief/ });
         await expect(reminder.getByRole("button", { name: "Approve" })).toBeVisible();
@@ -464,7 +479,7 @@ for (const scheme of ["dark", "light"] as const) {
           await route.fulfill({ response, json: { ...data, count: 1, cards: [card] } });
         });
         await page.goto("/app/waiting");
-        await page.getByRole("combobox", { name: "Kind" }).selectOption("memory_edit");
+        await filterWaiting(page, "memory_edit");
         const changes = page.getByRole("group", { name: "Proposed changes" });
         await expect(changes.locator("del")).toHaveText("removed: 20");
         await expect(changes.locator("ins")).toHaveText(["added: 30", "added: the old"]);
@@ -2075,7 +2090,7 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
-  test("w8 phone: the menu navigates and closes, the tab pill keeps its place, the soul request opens", async ({ page }) => {
+  test("w8 phone: the menu navigates and closes, marks the page it opened, the soul request opens", async ({ page }) => {
     await page.setViewportSize(viewports.phone);
     const problems = await watch(page);
     await page.goto("/app");
@@ -2094,12 +2109,12 @@ test.describe("interactions under the CSP", () => {
     await expect(page).toHaveURL(/\/app\/work\/briefs$/);
     await expect(page.getByRole("heading", { level: 1, name: "Briefs" })).toBeVisible();
 
-    // The pill shows the current tab: on a phone Briefs sits behind More, which then reads Briefs, within the pill.
-    const pill = page.getByRole("navigation", { name: "Library pages" }).getByRole("list");
-    const current = pill.getByRole("button", { name: "More: Briefs" });
-    const [pillBox, tabBox] = [await pill.boundingBox(), await current.boundingBox()];
-    expect(tabBox!.x + tabBox!.width).toBeLessThanOrEqual(pillBox!.x + pillBox!.width + 1);
+    // No tab strip on a phone: the menu is the way between Library's pages, and marks the one you are on.
+    await expect(page.getByRole("navigation", { name: "Library pages" })).toBeHidden();
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    await menu.click();
+    await expect(sheet.getByRole("list", { name: "Library pages" }).getByRole("link", { name: "Briefs" })).toHaveAttribute("aria-current", "page");
+    await page.keyboard.press("Escape");
 
     // The soul request replaces the file list on a phone and takes focus.
     await page.goto("/app/memory");
@@ -3395,8 +3410,8 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
-  test("w8b phone: a tab strip opens where it was, with the tab tapped in view, and never slides", async ({ page }) => {
-    await page.setViewportSize(viewports.phone);
+  test("w8b tablet: a tab strip opens where it was, with the tab tapped in view, and never slides", async ({ page }) => {
+    await page.setViewportSize(tablet);
     const problems = await watch(page);
     await page.goto("/app/system");
     const strip = () => page.getByRole("navigation", { name: "Settings pages" }).getByRole("list");
@@ -3439,15 +3454,15 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
-  test("w8b phone: a tab brought into view on arrival stays in view when the strip narrows after", async ({ page }) => {
-    await page.setViewportSize(viewports.phone);
+  test("w8b tablet: a tab brought into view on arrival stays in view when the strip narrows after", async ({ page }) => {
+    await page.setViewportSize(tablet);
     const problems = await watch(page);
     await page.goto("/app/system/turns");
     const strip = page.getByRole("navigation", { name: "Settings pages" }).getByRole("list");
     await expect(strip.getByRole("link", { name: "Turn log" })).toHaveAttribute("aria-current", "page");
     // A classic scrollbar appearing once the page grows taller (desktop Linux, Windows) narrows the strip after the
     // tab was placed; the tab must be brought back into view.
-    await page.setViewportSize({ width: viewports.phone.width - 30, height: viewports.phone.height });
+    await page.setViewportSize({ width: tablet.width - 30, height: tablet.height });
     // The strip's ResizeObserver brings the tab back on its own schedule: wait for it to be in view, not a fixed time.
     await expect.poll(async () => {
       const [box, tab] = [await strip.boundingBox(), await strip.getByRole("link", { name: "Turn log" }).boundingBox()];
@@ -3456,24 +3471,35 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
-  test("phone: Library's memory tabs all fit, with Briefs, Files and Media behind More (owner decision D)", async ({ page }) => {
-    await page.setViewportSize(viewports.phone);
-    const problems = await watch(page);
-    await page.goto("/app/memory");
-    const strip = page.getByRole("navigation", { name: "Library pages" }).getByRole("list");
-    await expect(strip.getByRole("link", { name: "Briefs" })).toBeHidden();
-    expect(await strip.evaluate((list) => list.scrollWidth <= list.clientWidth)).toBe(true); // nothing off screen
-    const more = strip.getByRole("button", { name: "More" });
-    await more.click();
-    const menu = page.getByRole("menu");
-    await expect(menu.getByRole("menuitem")).toHaveText(["Briefs", "Files", "Media"]);
-    await menu.getByRole("menuitem", { name: "Media" }).click();
-    await expect(page).toHaveURL(/\/app\/work\/library$/);
-    await expect(strip.getByRole("button", { name: "More: Media" })).toBeVisible();
-    // A desktop shows every tab in the strip, and no More.
+  test("phone: no tab strip; the menu reaches every page a strip does, marks the one you are on, and opens with it in view", async ({ page }) => {
     await page.setViewportSize(viewports.desktop);
-    await expect(strip.getByRole("link", { name: "Media" })).toHaveAttribute("aria-current", "page");
-    await expect(strip.getByRole("button", { name: /^More/ })).toBeHidden();
+    const problems = await watch(page);
+    // Every page each destination's strip offers on a wide screen.
+    const strips: Record<string, string[]> = {};
+    for (const [path, name] of [["/app", "Chat"], ["/app/today", "Today"], ["/app/memory", "Library"], ["/app/system", "Settings"]]) {
+      await page.goto(path);
+      const links = page.getByRole("navigation", { name: `${name} pages` }).getByRole("link");
+      await expect(links.first()).toBeVisible();
+      strips[name] = await links.evaluateAll((items) => items.map((item) => item.getAttribute("href")!));
+    }
+    await page.setViewportSize(viewports.phone);
+    await page.goto("/app/system/turns");
+    await expect(page.getByRole("heading", { level: 1, name: "Turn log" })).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Settings pages" })).toBeHidden();
+    // The header is one row: no kicker, the line on what the page is for behind its (i).
+    await expect(page.getByText("Every turn: what Dom did, how long it took and which model ran.")).toBeHidden();
+    await expect(page.getByRole("button", { name: "About Turn log" })).toBeVisible();
+    await page.getByRole("button", { name: /^Menu/ }).click();
+    const menu = page.getByRole("navigation", { name: "Menu" });
+    for (const [name, hrefs] of Object.entries(strips)) {
+      const listed = await menu.getByRole("list", { name: `${name} pages` }).getByRole("link").evaluateAll((items) => items.map((item) => item.getAttribute("href")!));
+      expect(listed, `${name}'s pages in the menu`).toEqual(hrefs);
+    }
+    // Turn log, last of the longest list, is marked and in view as the menu opens.
+    const here = menu.getByRole("link", { name: "Turn log" });
+    await expect(here).toHaveAttribute("aria-current", "page");
+    await expect(here).toBeInViewport();
+    await expect(menu.locator('[aria-current="page"]')).toHaveCount(1);
     expect(problems).toEqual([]);
   });
 
@@ -4119,15 +4145,23 @@ for (const scheme of ["dark", "light"] as const) {
           route.fulfill({ json: { ...doctor, needs_look: saved ? [] : [file] } }),
         );
         await page.goto("/app/memory/review");
-        const memoryNav = page.getByRole("navigation", { name: "Library pages" });
-        const review = memoryNav.getByRole("link", { name: "Review 1 need you", exact: true });
-        await expect(review).toBeVisible();
+        // Library's pages: its tab strip from a small tablet up, the menu on a phone (which then stays open).
+        const libraryPages = async () => {
+          if (page.viewportSize()!.width >= 640) return page.getByRole("navigation", { name: "Library pages" });
+          await page.getByRole("button", { name: /^Menu/ }).click();
+          return page.getByRole("dialog").getByRole("list", { name: "Library pages" });
+        };
+        await expect((await libraryPages()).getByRole("link", { name: "Review 1 need you", exact: true })).toBeVisible();
+        if (page.viewportSize()!.width < 640) {
+          await page.keyboard.press("Escape");
+          await expect(page.getByRole("dialog")).toBeHidden();
+        }
         const health = page.getByRole("region", { name: "Memory health" });
         await health.getByRole("button", { name: "places/the-bakery.md" }).click();
         await page.getByRole("tab", { name: "Edit", exact: true }).click();
         await page.getByRole("button", { name: "Save unchanged" }).click();
         await expect(page.getByText("Saved the note.")).toBeVisible();
-        await memoryNav.getByRole("link", { name: "Review", exact: true }).click();
+        await (await libraryPages()).getByRole("link", { name: "Review", exact: true }).click();
         await expect(health).not.toContainText("Needs a look");
         await expect(health).toContainText("Almost full");
         expect(saved).toBe(true);

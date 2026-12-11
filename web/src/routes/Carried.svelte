@@ -1,5 +1,7 @@
 <script lang="ts">
-  import ArrowRight from "@lucide/svelte/icons/arrow-right";
+  import PageAction from "$lib/components/kit/PageAction.svelte";
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
+  import Radio from "@lucide/svelte/icons/radio";
   import EyeOff from "@lucide/svelte/icons/eye-off";
   import MessageSquare from "@lucide/svelte/icons/message-square";
   import TriangleAlert from "@lucide/svelte/icons/triangle-alert";
@@ -153,9 +155,7 @@
 
 <PageHeader kicker={destination.label} title={tab.label} subtitle={tab.blurb}>
   {#snippet aside()}
-    <a href="/app/memory/activities" class="inline-flex h-9 items-center gap-2 rounded-[0.65rem] border border-border px-3 text-sm font-medium hover:border-signal/60 hover:bg-raised">
-      Activities <ArrowRight class="size-4" aria-hidden="true" />
-    </a>
+    <PageAction href="/app/memory/activities" icon={Radio} label="Activities" />
   {/snippet}
 </PageHeader>
 <PageTabs {destination} {tab} />
@@ -217,8 +217,7 @@
     <Button variant="secondary" onclick={load}>Retry</Button>
   </StatusNote>
 {:else if data === null}
-  <p class="sr-only" role="status">Loading…</p>
-  <div class="h-48 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
+  <Skeleton shape="rows" />
 {:else}
   {#if data.mode === "shadow"}
     <p class="mb-4 text-sm text-muted-foreground">Shadow mode: no chat hears anything, so nothing is recorded.</p>

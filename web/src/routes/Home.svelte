@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Bell from "@lucide/svelte/icons/bell";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import Inbox from "@lucide/svelte/icons/inbox";
@@ -6,7 +7,7 @@
   import Send from "@lucide/svelte/icons/send";
   import Sparkles from "@lucide/svelte/icons/sparkles";
   import { onMount } from "svelte";
-  import { getJSON, send, type HomeData, type Upcoming } from "$lib/api";
+  import { getJSON, remembered, send, type HomeData, type Upcoming } from "$lib/api";
   import EstimateMark from "$lib/components/kit/EstimateMark.svelte";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import HourlyBars from "$lib/components/HourlyBars.svelte";
@@ -32,7 +33,7 @@
   const REFRESH_MS = 15_000; // the orbit follows Dom's activity this closely
   const CALENDAR_REFRESH_MS = 60_000;
 
-  let data = $state<HomeData | null>(null);
+  let data = $state<HomeData | null>(remembered("/api/home")); // the last visit's, while a fresh read runs
   let calendar = $state<Upcoming[]>([]);
   let failed = $state("");
   let calendarChecked = -Infinity;
@@ -54,7 +55,7 @@
 
   async function load() {
     try {
-      data = await getJSON<HomeData>("/api/home");
+      data = await getJSON<HomeData>("/api/home", undefined, { keep: true });
       failed = "";
       if (!data.setup && !calendarRequest.signal.aborted) void loadCalendar();
     } catch (error) {
@@ -112,11 +113,7 @@
     <Button variant="secondary" onclick={load}>Retry</Button>
   </StatusNote>
 {:else if data === null}
-  <div class="grid gap-4 lg:grid-cols-[1.45fr_1fr]" aria-hidden="true">
-    {#each [0, 1, 2, 3] as index (index)}
-      <div class="h-52 animate-pulse rounded-xl border bg-surface"></div>
-    {/each}
-  </div>
+  <Skeleton shape="panels" count={4} label="Loading what Dom has been up to…" class="lg:grid-cols-[1.45fr_1fr] [&>div]:min-h-52" />
 {:else}
   {@const home = data}
 

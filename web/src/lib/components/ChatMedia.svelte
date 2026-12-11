@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import { onMount } from "svelte";
   import { getJSON, type MediaStanding } from "$lib/api";
   import { Button } from "$lib/components/ui/button";
@@ -27,8 +28,7 @@
   {#if failed}
     <p role="alert" class="text-sm text-coral">Couldn't load the media limits: {failed}. <Button variant="link" size="xs" onclick={load}>Retry</Button></p>
   {:else if !standing}
-    <div class="h-16 animate-pulse rounded-lg bg-raised/60" aria-hidden="true"></div>
-    <p class="sr-only" role="status">Loading media limits…</p>
+    <Skeleton shape="lines" label="Loading media limits…" />
   {:else}
     <ul class="grid gap-1 text-sm">
       {#each standing.kinds as item (item.kind)}

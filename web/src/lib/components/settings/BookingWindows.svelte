@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import Plus from "@lucide/svelte/icons/plus";
   import Trash2 from "@lucide/svelte/icons/trash-2";
@@ -163,6 +164,6 @@
       </Button>
     </div>
   {:else}
-    <p class="text-sm text-muted-foreground">Loading…</p>
+    <Skeleton shape="lines" />
   {/if}
 </section>
