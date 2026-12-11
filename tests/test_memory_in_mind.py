@@ -266,3 +266,12 @@ def test_undoing_a_move_up_after_the_fact_was_reworded_is_a_conflict(store):
     assert layer(store, successor) == "hot"
     assert store._conn.execute("SELECT undone_by_unit_id FROM memory_change_units WHERE id = ?",
                                (unit,)).fetchone()[0] is None
+
+
+def test_the_owner_bringing_a_fact_back_from_the_archive_keeps_dom_from_moving_it_up(store):
+    """Review #408 finding 6: Archive -> Recalled by the owner left the fact `auto`, so upkeep could promote it the
+    same night."""
+    fact = add(store, "Plays the cello on Sundays", used=NOW - timedelta(days=1), uses=4, layer="cold")
+    tx(store, lambda c: dashboard.act(c, OWNER, fact, "layer", "warm"))
+    assert (layer(store, fact), row(store, fact)["demote_policy"]) == ("warm", "ask")
+    assert night(store, 10_000)["promoted"] == 0
