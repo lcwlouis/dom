@@ -184,9 +184,12 @@ CHECK_UNAVAILABLE = "the privacy check is unavailable right now, so the call was
 async def _held_by_leak_check(app: App, ctx: TurnCtx, plugin: Plugin, args: dict) -> str | None:
     """Arguments to an online plugin leave the machine, so they get the check outgoing messages get: why the call is
     held, or None when it may run. With no answer from Jev it is held too (owner decision, 11 Dec 2026), with an
-    error saying to try again later."""
-    if not plugin.manifest.network or app.jev is None or app.config.leak_cutoff is None:
+    error saying to try again later; an install with no Jev endpoint is held the same way."""
+    if not plugin.manifest.network or app.config.leak_cutoff is None:
         return None
+    if app.jev is None:
+        log.warning("leak check unavailable for plugin %s: no Jev endpoint; held", plugin.manifest.name)
+        return CHECK_UNAVAILABLE
     text = "\n".join(_argument_texts(args))
 
     async def allowed() -> bool:

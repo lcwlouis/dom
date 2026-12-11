@@ -476,7 +476,9 @@ class Pages:
             held = True
         else:
             held = False
-            if app.jev is not None and app.config.leak_cutoff is not None:
+            if app.config.leak_cutoff is not None and app.jev is None:  # no Jev endpoint: as if Jev gave no score
+                held = True
+            elif app.config.leak_cutoff is not None:
                 dispatch = getattr(app, "dispatch", None)
 
                 async def allowed() -> bool:

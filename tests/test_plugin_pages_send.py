@@ -169,6 +169,8 @@ async def test_the_leak_check_for_that_chat_holds_a_send_and_an_unanswered_one(m
         assert (await send(http, config, png(), "Results")).json()["ok"] is False
         assert (await send(http, config, png(), "Results")).json()["ok"] is False
         assert (await send(http, config, png(), "Results")).json() == {"ok": True}
+        app.jev = None  # no Jev endpoint is no score too (final review of 0.10.1)
+        assert (await send(http, config, png(), "Results")).json()["ok"] is False
     assert chats == [GROUP] * 3 and len(sent) == 1
 
 

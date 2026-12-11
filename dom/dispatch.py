@@ -2586,10 +2586,15 @@ class Dispatcher:
         if self.jev is None or app.config.leak_cutoff is None:
             if screened:
                 return await self._screen_unavailable(chat_id, text, "no leak guard")
-            # With the leak check on but no Jev endpoint set up, the local backup check still runs.
-            return app.config.leak_cutoff is not None and await self._backup_held(
-                chat_id, text, title, media, thread_id, "no Jev leak check is set up",
-            )
+            if app.config.leak_cutoff is None:
+                return False
+            # With the leak check on but no Jev endpoint set up, it is as if Jev were down: a send that needs the
+            # semantic check is held, and the rest go after the local backup check.
+            if hold_if_unavailable:
+                log.warning("leak check unavailable in chat %s: no Jev endpoint", chat_id)
+                turn_log.event("leak_check", score=None, held=True, text=text, note="no Jev leak check is set up")
+                return True
+            return await self._backup_held(chat_id, text, title, media, thread_id, "no Jev leak check is set up")
         beyond = None
         try:
             with model_request("guard", chat_id, partial(self.model_allowed, chat_id)):

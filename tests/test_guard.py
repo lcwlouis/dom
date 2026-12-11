@@ -297,6 +297,34 @@ async def test_with_no_jev_endpoint_an_ordinary_group_reply_still_gets_the_backu
     assert [call[2] for call in app.bot.of("send", GROUP)][-1] == reply
 
 
+async def test_with_no_jev_endpoint_a_send_that_needs_the_semantic_check_is_held(make_app):
+    """Final review of 0.10.1: no Jev endpoint is treated like Jev being down. A send that needs the semantic check
+    (media, decided follow-ups, news: hold_if_unavailable) is held; an ordinary reply gets the backup check."""
+    app = make_app()
+    await online(app)
+    app.config = app.config.model_copy(update={"leak_check": True})
+    put(app.home, "private/NOTES.md", FRAN + "\n")
+    app.dispatch.jev = None
+    hold = app.dispatch._hold_text_for_leak_check
+    assert await hold(GROUP, "sure, see you at the market", "The Group", hold_if_unavailable=True)
+    assert not await hold(GROUP, "sure, see you at the market", "The Group")
+    app.config = app.config.model_copy(update={"leak_check": False})
+    assert not await hold(GROUP, "sure, see you at the market", "The Group", hold_if_unavailable=True)
+
+
+async def test_with_no_jev_endpoint_a_network_plugin_call_is_held_until_jev_answers():
+    """Final review of 0.10.1: with the leak check on, a network plugin call is held when no Jev is set up, as when
+    Jev is down; with the leak check off it runs."""
+    from dom.plugins import tools as plugin_tools
+
+    app = SimpleNamespace(jev=None, config=SimpleNamespace(leak_cutoff=1.5))
+    plugin = SimpleNamespace(manifest=SimpleNamespace(network=True, name="lookup"))
+    ctx = SimpleNamespace(chat_id=OWNER, model_allowed=None)
+    assert await plugin_tools._held_by_leak_check(app, ctx, plugin, {"q": "weather"}) == plugin_tools.CHECK_UNAVAILABLE
+    app.config.leak_cutoff = None
+    assert await plugin_tools._held_by_leak_check(app, ctx, plugin, {"q": "weather"}) is None
+
+
 async def test_a_network_plugin_call_with_one_part_unanswered_is_held(make_app, monkeypatch):
     from dom import guard
     from dom.plugins import tools as plugin_tools
