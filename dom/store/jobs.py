@@ -7,6 +7,14 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable
 
+JOB_DRAFT_SCREEN_VERSION = 3
+_HELD_NOTICE = "jobs:held-notice:"
+_REWRITE = "jobs:rewrite:"
+
+
+def _run_key(prefix: str, run_id: int) -> str:
+    return f"{prefix}{run_id:020d}"
+
 
 class JobsMixin:
     # ---- owner scheduled jobs ------------------------------------------------
@@ -306,6 +314,10 @@ class JobsMixin:
                     return False
                 if conn.execute("SELECT 1 FROM job_runs WHERE job_id = ? AND state = 'delivering'", (job_id,)).fetchone() is not None:
                     raise RuntimeError("delivering")
+                run_ids = [row[0] for row in conn.execute(
+                    "SELECT id FROM job_runs WHERE job_id = ? AND slot NOT LIKE 'preview:%'", (job_id,),
+                )]
+                conn.executemany("DELETE FROM kv WHERE key = ?", [(_run_key(_REWRITE, run_id),) for run_id in run_ids])
                 # Preview limits are independent of whether their source job still exists.
                 conn.execute("UPDATE job_runs SET job_id = NULL WHERE job_id = ? AND slot LIKE 'preview:%'", (job_id,))
                 conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
@@ -360,7 +372,8 @@ class JobsMixin:
                 if claimed.get("draft_json"):
                     try:
                         payload = json.loads(claimed["draft_json"])
-                        valid = isinstance(payload, dict) and payload.get("stamp") == job["updated_at"]
+                        valid = (isinstance(payload, dict) and payload.get("stamp") == job["updated_at"]
+                                 and payload.get("screen_version") == JOB_DRAFT_SCREEN_VERSION)
                     except ValueError:
                         valid = False
                     if not valid:
@@ -417,16 +430,32 @@ class JobsMixin:
         )
         return cursor.rowcount == 1
 
+    async def reserve_job_rewrite(self, run: dict) -> bool:
+        """Spend the slot's one rewrite before asking the model, fenced against stale claims."""
+        def reserve() -> bool:
+            with self._tx() as conn:
+                if conn.execute(
+                    "SELECT 1 FROM job_runs WHERE id = ? AND claim_seq = ? AND state = 'generating'",
+                    (run["id"], run["claim_seq"]),
+                ).fetchone() is None:
+                    return False
+                return conn.execute(
+                    "INSERT OR IGNORE INTO kv (key, value, updated_at) VALUES (?, '1', ?)",
+                    (_run_key(_REWRITE, run["id"]), datetime.now(timezone.utc).isoformat()),
+                ).rowcount == 1
+        return await self._run(reserve)
+
     async def finish_job_run(
         self, run: dict, state: str, at: str, *, detail: str = "", output: str | None = None,
         turn_id: int | None = None, retry_at: str | None = None, job_stamp: str | None = None, event: str = "",
         waiting: bool = False, draft: list[str] | None = None,
+        held_notice: tuple[int, str, str] | None = None,
     ) -> tuple[dict[str, Any] | None, bool, bool]:
         """Settle only the claimed attempt. Return the saved run and whether to notify or announce an auto-pause."""
         def finish() -> tuple[dict[str, Any] | None, bool, bool]:
             notify = paused = False
             draft_json = (
-                json.dumps({"stamp": job_stamp, "bubbles": draft})
+                json.dumps({"stamp": job_stamp, "screen_version": JOB_DRAFT_SCREEN_VERSION, "bubbles": draft})
                 if state == "deferred" and draft is not None and job_stamp is not None
                 else None
             )
@@ -470,6 +499,17 @@ class JobsMixin:
                         (failures, at, "paused" if paused else "active", "failures" if paused else "",
                          self._job_stamp(at, job_stamp) if paused else job_stamp, job["id"]),
                     )
+                if state == "held" and held_notice is not None:
+                    owner, public_id, title = held_notice
+                    notice = {
+                        "run_id": run["id"], "owner_id": str(owner), "job_public_id": public_id,
+                        "title": title, "detail": detail, "paused": paused, "attempts": 0,
+                        "delivered": False, "created_at": at,
+                    }
+                    conn.execute(
+                        "INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?)",
+                        (_run_key(_HELD_NOTICE, run["id"]), json.dumps(notice), at),
+                    )
                 events = [event] if event else []
                 if paused:
                     events.append(f"Paused job #{job['public_id']} after 3 failed runs.")
@@ -480,6 +520,43 @@ class JobsMixin:
             return dict(row), notify, paused
 
         return await self._run(finish)
+
+    async def pending_job_held_notices(self, owner: int) -> list[int]:
+        def pending() -> list[int]:
+            rows = self._conn.execute(
+                "SELECT value FROM kv WHERE key >= ? AND key < ? ORDER BY key", (_HELD_NOTICE, _HELD_NOTICE + "\uffff"),
+            )
+            notices = (json.loads(row[0]) for row in rows)
+            return [notice["run_id"] for notice in notices
+                    if notice["owner_id"] == str(owner) and not notice["delivered"] and notice["attempts"] < 2]
+        return await self._run(pending)
+
+    async def claim_job_held_notice(self, run_id: int, owner: int) -> dict[str, Any] | None:
+        def claim() -> dict[str, Any] | None:
+            key = _run_key(_HELD_NOTICE, run_id)
+            with self._tx() as conn:
+                row = conn.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
+                if row is None:
+                    return None
+                notice = json.loads(row[0])
+                if notice["owner_id"] != str(owner) or notice["delivered"] or notice["attempts"] >= 2:
+                    return None
+                notice["attempts"] += 1
+                self._write_kv(conn, {key: json.dumps(notice)})
+                return notice
+        return await self._run(claim)
+
+    async def mark_job_held_notice_delivered(self, run_id: int, owner: int) -> None:
+        def mark() -> None:
+            key = _run_key(_HELD_NOTICE, run_id)
+            with self._tx() as conn:
+                row = conn.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
+                if row is not None:
+                    notice = json.loads(row[0])
+                    if notice["owner_id"] == str(owner):
+                        notice["delivered"] = True
+                        self._write_kv(conn, {key: json.dumps(notice)})
+        await self._run(mark)
 
     async def recover_job_runs(self, at: str) -> list[dict[str, Any]]:
         """Recover interrupted generation and return ambiguous deliveries for permanent failure settlement."""
@@ -514,8 +591,18 @@ class JobsMixin:
         return await self._run(select)
 
     async def prune_job_runs(self, before: datetime) -> None:
-        await self._run(
-            self._conn.execute,
-            "DELETE FROM job_runs WHERE started_at < ? AND state NOT IN ('generating', 'delivering')",
-            (before.astimezone(timezone.utc).isoformat(),),
-        )
+        cutoff = before.astimezone(timezone.utc).isoformat()
+        def prune() -> None:
+            with self._tx() as conn:
+                ids = [row[0] for row in conn.execute(
+                    "SELECT id FROM job_runs WHERE started_at < ? AND state NOT IN ('generating', 'delivering')", (cutoff,),
+                )]
+                conn.executemany("DELETE FROM kv WHERE key = ?", [(_run_key(_REWRITE, run_id),) for run_id in ids])
+                conn.execute("DELETE FROM job_runs WHERE started_at < ? AND state NOT IN ('generating', 'delivering')", (cutoff,))
+                # Keep unsent notices for recovery; delivered notice snapshots follow job-run retention.
+                rows = conn.execute(
+                    "SELECT key, value FROM kv WHERE key >= ? AND key < ?", (_HELD_NOTICE, _HELD_NOTICE + "\uffff"),
+                ).fetchall()
+                keys = [(row[0],) for row in rows if (notice := json.loads(row[1]))["delivered"] and notice["created_at"] < cutoff]
+                conn.executemany("DELETE FROM kv WHERE key = ?", keys)
+        await self._run(prune)

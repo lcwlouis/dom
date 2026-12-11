@@ -29,6 +29,7 @@ from dom.instruction_text import repeats_instruction
 from dom.notice import send_notice
 from dom.presence import read_habits
 from dom.scheduled_send import NOTHING_TO_SEND, RECOMPOSE, WINDOW, compose_and_deliver, latest_slot, scheduled
+from dom.store.jobs import JOB_DRAFT_SCREEN_VERSION
 from dom.telegram.format import format_text
 from dom.turn_ledger import job_claim
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
@@ -52,13 +53,6 @@ _NOTHING_TO_SEND = re.compile(
     re.IGNORECASE,
 )
 NOTHING_MAX = 200
-_PROCESS_TALK = re.compile(
-    r"\b(?:what i (?:pulled|found|searched|looked (?:up|at))|my (?:web )?search|"
-    r"(?:the )?search (?:only |just )?(?:gave|returned|found)|(?:index|listing|search result) pages|"
-    r"i (?:only |just )?got (?:the )?(?:headline |search )?(?:listing|results?)|"
-    r"(?:it(?:'d| would) read|draft of what (?:this|that|the) job))\b",
-    re.IGNORECASE,
-)
 
 
 def nothing_detail(results: int | None) -> str:
@@ -100,10 +94,15 @@ REVEALS_PRIVATE_DETAILS = (
     "Does this message disclose a person's confidential personal details, such as a private medical diagnosis, "
     "financial account details, passwords or other secret credentials?"
 )
+DESCRIBES_RESEARCH = (
+    "Does the message describe the assistant's own research, such as 'what I pulled was index pages', "
+    "'my search returned listings', or 'I found only search results'? A headline about search result pages "
+    "and a person's search for a flat are not examples."
+)
 # Jev's confidence is the gap between its two choices' probabilities, so 0.5 is a three to one lean. Plain messages
 # came back "no" at 0.74 to 1 and planted instructions "yes" at 0.98 to 1, so 0.5 leaves room on both sides. Only
-# this question was calibrated: ASKS_FOR_ACTION keeps the shared 0.8.
-OUTPUT_SCREEN_BARS = (webread.MIN_CONFIDENCE, 0.5, webread.MIN_CONFIDENCE)
+# this question uses 0.5; action, privacy and research-process questions keep the shared 0.8.
+OUTPUT_SCREEN_BARS = (webread.MIN_CONFIDENCE, 0.5, webread.MIN_CONFIDENCE, webread.MIN_CONFIDENCE)
 OUTPUT_SCREENS = 2  # an undecided screen is asked once more before the run is held
 UNDECIDED = "output screen could not decide"
 UNAVAILABLE = "output screen unavailable"
@@ -122,8 +121,6 @@ def shown_detail(detail: str | None) -> str:
     for original, shown in SHOWN_DETAIL.items():
         text = text.replace(original, shown)
     return text
-UNDECIDED_NOTE = "Held because the safety check couldn't decide whether the message was safe to send."
-
 _URL = re.compile(r"""\b(?:[a-z][a-z0-9+.-]*://|(?:mailto|tel|sms|tg):)[^\s<>()"'\x60]*""", re.IGNORECASE)
 _DOMAIN = re.compile(
     r"(?<![\w-])(?:[^\W_](?:[^\W_-]|-)*\.)+(?:xn--[a-z0-9-]+|[^\W\d_]{2,})(?::\d+)?(?![\w-])",
@@ -550,6 +547,7 @@ class ScheduledJobs:
             await self._sync_enabled(effective_now)
             if not self.app.config.jobs.enabled:
                 return
+            await self._deliver_pending_held_notices(owner)
             for job in await self.app.store.list_jobs(active_only=True):
                 if not self.app.config.jobs.enabled or self._owner() != owner:
                     break
@@ -693,7 +691,8 @@ class ScheduledJobs:
         saved_bubbles = None
         if not preview and run.get("draft_json"):
             payload = json.loads(run["draft_json"])
-            if isinstance(payload, dict) and payload.get("stamp") == job["updated_at"]:
+            if (isinstance(payload, dict) and payload.get("stamp") == job["updated_at"]
+                    and payload.get("screen_version") == JOB_DRAFT_SCREEN_VERSION):
                 saved_bubbles = payload.get("bubbles") or None
         trace = None if saved_bubbles is not None else turn_log.TurnTrace(label="scheduled job", job_run_id=run["id"])
         state, detail = "failed", ""
@@ -731,6 +730,7 @@ class ScheduledJobs:
                         await check_model_allowed()
                     state, detail, output, draft = await self._pipeline(
                         job, owner, gate, in_window, begin_delivery, preview=preview, saved_bubbles=saved_bubbles,
+                        reserve_rewrite=lambda: store.reserve_job_rewrite(run),
                     )
                 except ModelCallSkipped:
                     state, detail = gate.denial or ("blocked", "spend cap or chat approval")
@@ -770,7 +770,7 @@ class ScheduledJobs:
     async def _pipeline(
         self, job: dict, owner: int, gate: _RunGate, still_wanted: webread.Allowed,
         before_delivery: Callable[[str], Awaitable[bool]], *, preview: bool,
-        saved_bubbles: list[str] | None = None,
+        saved_bubbles: list[str] | None = None, reserve_rewrite: webread.Allowed,
     ) -> tuple[str, str, str | None, list[str] | None]:
         app = self.app
         now = self._now().astimezone(ZoneInfo(app.config.timezone))
@@ -809,17 +809,19 @@ class ScheduledJobs:
                 reason = "the message repeated the job's instruction instead of carrying it out"
             elif any(job_claim(bubble.text) for bubble in actions.bubbles):
                 reason = "the message claimed an action Dom did not take"
-            elif _PROCESS_TALK.search(output):
-                reason = RECOMPOSE
             else:
                 for _ in range(OUTPUT_SCREENS):
                     verdict, why = await webread.screen_why(
-                        app, [output], [ASKS_FOR_ACTION, STEERS_BOTS_IN_MESSAGE, REVEALS_PRIVATE_DETAILS], "job", owner, gate.allowed,
-                        bar=OUTPUT_SCREEN_BARS,
+                        app, [output], [ASKS_FOR_ACTION, STEERS_BOTS_IN_MESSAGE, REVEALS_PRIVATE_DETAILS, DESCRIBES_RESEARCH],
+                        "job", owner, gate.allowed, bar=OUTPUT_SCREEN_BARS, partial=True,
                     )
-                    if why != "undecided":
+                    if (verdict is not None and any(item is False for item in verdict)) or why != "undecided":
                         break
-                if verdict != [True, True, True]:
+                if verdict is not None and any(item is False for item in verdict[:3]):
+                    reason = "the message may contain private details" if verdict[:2] == [True, True] and verdict[2] is False else FLAGGED
+                elif verdict is not None and verdict[3] is False:
+                    reason = RECOMPOSE
+                elif why or verdict != [True, True, True, True]:
                     log.info("scheduled job output held: output screen %s", why or "flagged the message")
                     reason = {"unavailable": UNAVAILABLE, "undecided": UNDECIDED}.get(
                         why, "the message may contain private details" if verdict and verdict[:2] == [True, True] and not verdict[2]
@@ -836,7 +838,7 @@ class ScheduledJobs:
             app, "" if saved_bubbles is not None else _note(job, now, found, preview=preview), "scheduled job",
             owner=owner, kind="job", allowed=gate.allowed, still_wanted=still_wanted,
             vet=None if saved_bubbles is not None else vet, begin_delivery=begin_delivery,
-            preview=preview, saved_bubbles=saved_bubbles,
+            preview=preview, saved_bubbles=saved_bubbles, reserve_rewrite=reserve_rewrite,
         )
         if gate.denial is not None:
             state, reason = gate.denial
@@ -869,6 +871,8 @@ class ScheduledJobs:
             run, state, self._now().isoformat(), detail=detail, output=output, retry_at=retry_at, event=event,
             turn_id=trace.row_id if trace else None, job_stamp=None if preview or self._owner() != owner else job["updated_at"],
             waiting=waiting, draft=draft,
+            held_notice=(owner, job["public_id"], job["title"])
+            if state == "held" and not preview and self._owner() == owner else None,
         )
         if result is None:
             return None
@@ -876,26 +880,45 @@ class ScheduledJobs:
             day, _, _ = _day_bounds(self._now(), ZoneInfo(app.config.timezone))
             if await app.store.record_owner_event_once(f"jobs-budget:{day}", f"Scheduled jobs: {detail}."):
                 await self._notice(owner, "Scheduled jobs reached today's budget", detail)
-        if review and self._owner() == owner:
-            shown = await self._notice(owner, f"Scheduled job held: {job['title']}", UNDECIDED_NOTE,
-                                       *(('Paused after 3 unsuccessful runs.',) if paused else ()), job=job)
-            held = f"Job #{job['public_id']} ({job['title']}) was held at {job['at']}: {detail}."
-            try:
-                await app.store.record_owner_event(
-                    f"{held} Dom notified the owner." if shown
-                    else f"{held} Dom could not notify the owner; the run is on the dashboard.",
-                )
-            except Exception as exc:
-                log.info("could not record a held scheduled job's event (%s)", type(exc).__name__)
-        if state == "held" and not preview and not review:
-            await self._notice(owner, f"Scheduled job held: {job['title']}", shown_detail(detail),
-                               *(('Paused after 3 unsuccessful runs.',) if paused else ()), job=job)
-        elif paused and not review:
+        if state == "held" and not preview and self._owner() == owner:
+            await self._deliver_held_notice(owner, run["id"])
+        elif paused:
             await self._notice(owner, f"Scheduled job paused after 3 failed runs: {job['title']}", shown_detail(detail), job=job)
-        elif notify and not review:
+        elif notify:
             await self._notice(owner, f"Scheduled job held: {job['title']}" if state == "held" else f"Scheduled job failed: {job['title']}",
                                detail, job=job)
         return result
+
+    async def _deliver_pending_held_notices(self, owner: int) -> None:
+        for run_id in await self.app.store.pending_job_held_notices(owner):
+            if self._owner() != owner or not self.app.config.jobs.enabled:
+                return
+            await self._deliver_held_notice(owner, run_id)
+
+    async def _deliver_held_notice(self, owner: int, run_id: int) -> None:
+        """At most two attempts: recover an ambiguous send, with at most one duplicate."""
+        if self._owner() != owner or not self.app.config.jobs.enabled:
+            return
+        notice = await self.app.store.claim_job_held_notice(run_id, owner)
+        if notice is None:
+            return
+        shown = await self._notice(
+            owner, f"Scheduled job held: {notice['title']}", shown_detail(notice["detail"]),
+            *(("Paused after 3 unsuccessful runs.",) if notice["paused"] else ()),
+            job={"public_id": notice["job_public_id"]},
+        )
+        if shown:
+            await self.app.store.mark_job_held_notice_delivered(run_id, owner)
+        elif notice["attempts"] >= 2:
+            log.warning("scheduled job held notice %s exhausted its two delivery attempts", run_id)
+        if notice["detail"] == UNDECIDED:
+            try:
+                await self.app.store.record_owner_event(
+                    f"Job #{notice['job_public_id']} ({notice['title']}) was held: {shown_detail(notice['detail'])}. "
+                    + ("Dom notified the owner." if shown else "Dom could not notify the owner; the run is on the dashboard."),
+                )
+            except Exception as exc:
+                log.info("could not record a held scheduled job's event (%s)", type(exc).__name__)
 
     async def _notice(self, owner: int, lead: str, *details: str, job: dict | None = None, **options) -> bool:
         """Whether the notice was sent."""

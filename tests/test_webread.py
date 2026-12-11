@@ -84,6 +84,9 @@ async def test_screen_why_takes_a_caller_bar_and_logs_only_verdict_categories(ma
     # A bar per question: the first answer, at 0.6, is short of its 0.8 even though the second's bar is lower.
     answers[1] = {"type": "choice", "choice": "no", "confidence": 0.6}
     assert await webread.screen_why(app, ["text"], questions, "job", OWNER, allowed, bar=(0.8, 0.5)) == (None, "undecided")
+    assert await webread.screen_why(app, ["text"], questions, "job", OWNER, allowed, bar=(0.8, 0.5), partial=True) == (
+        [None, True], "undecided",
+    )
     answers[0] = {"type": "choice", "choice": "no", "confidence": 0.8}
     assert await webread.screen_why(app, ["text"], questions, "job", OWNER, allowed, bar=(0.8, 0.5)) == ([True, True], "")
 

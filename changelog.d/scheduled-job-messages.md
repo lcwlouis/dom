@@ -1,1 +1,1 @@
-- **Scheduled jobs:** Drafts that describe the search are rewritten once before delivery. Held runs tell the owner why, and the dashboard and setup describe screen holds in plain language.
+- **Scheduled jobs:** Drafts that describe Dom's research are rewritten once per run before delivery. Held-run notices recover after interruption, and the dashboard and setup describe screen holds in plain language.

@@ -54,7 +54,7 @@ async def compose_and_deliver(
     still_wanted: Allowed, vet: Callable[[Actions], Awaitable[str | None]] | None = None,
     begin_delivery: Allowed | None = None, preview: bool = False,
     delivered: Callable[[int, str, list[str]], Awaitable[None]] | None = None,
-    saved_bubbles: Sequence[str] | None = None,
+    saved_bubbles: Sequence[str] | None = None, reserve_rewrite: Allowed | None = None,
 ) -> str:
     """Share the turn slot and delivery checks. A vet also enables the stricter scheduled-job path."""
     dispatch, store = app.dispatch, app.store
@@ -124,7 +124,8 @@ async def compose_and_deliver(
                     if reason == RECOMPOSE and attempt == 0:
                         if not preview and (interrupted := await interruption(latest)):
                             return interrupted
-                        continue
+                        if reserve_rewrite is not None and await reserve_rewrite():
+                            continue
                     if reason:
                         turn_log.outcome(f"Held the {label}: {reason}")
                         return "held"
