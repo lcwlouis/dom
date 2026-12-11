@@ -98,7 +98,8 @@ def _speakers(conn: sqlite3.Connection, facts: list[dict[str, Any]]) -> dict[int
     return {int(r[0]): ("You" if r[1] == "owner" else str(r[2])) for r in rows}
 
 
-def _shared(fact: dict[str, Any], owner_chat: str) -> bool:
+def shared_fact(fact: dict[str, Any], owner_chat: str) -> bool:
+    """A fact of the shared block: may be read anywhere, and not about one person."""
     return db.audience(fact, owner_chat) == vis.ANY and fact["entity_kind"] not in ("person", "owner")
 
 
@@ -109,7 +110,7 @@ def render(
     present = db.entities_for_users(conn, participant_ids)
     where = vis.Where(str(chat_id), scope, frozenset(present.values()))
     hot = db.facts(conn, layers=("hot",))
-    shared = [f for f in hot if _shared(f, owner_chat)]
+    shared = [f for f in hot if shared_fact(f, owner_chat)]
     shared_ids = {f["id"] for f in shared}
     chat_hot = [f for f in db.visible_facts(hot, where, owner_chat) if f["id"] not in shared_ids]
     pages = _pages(conn, owner_id, scope, chat_id, present)

@@ -29,7 +29,7 @@ def tx(store, fn):
 
 
 def add(store, text, *, used, layer="hot", policy="auto", voice="said", uses=0, confirmed=False, page="owner",
-        source="owner", said_by_owner=False, excerpt=""):
+        source="owner", said_by_owner=False, excerpt="", override=None):
     def run(conn):
         unit = engine.open_unit(conn, "owner", "seed")
         entity = (db.owner_entity(conn, OWNER) if page == "owner"
@@ -37,7 +37,7 @@ def add(store, text, *, used, layer="hot", policy="auto", voice="said", uses=0, 
                   else db.ensure_entity(conn, "person", page, page.title(), str(OWNER)))
         fact_id = unit.add(entity, text, voice=voice, source_kind=source, layer=layer, policy=policy,
                            said_by=db.owner_entity(conn, OWNER) if said_by_owner else None,
-                           excerpt=excerpt,
+                           excerpt=excerpt, override=override,
                            confirmed=confirmed, last_used_at=used.isoformat(), created_at=used.isoformat())
         conn.execute("UPDATE memory_facts SET use_count = ? WHERE id = ?", (uses, fact_id))
         return fact_id
@@ -99,7 +99,7 @@ def test_over_the_target_the_least_important_move_down_until_it_fits(store):
 
 def test_making_room_leaves_the_shared_notes_while_they_fit_their_part(store):
     shared = [add(store, f"Shared note {n} " + "s" * 60, used=NOW - timedelta(days=10), page="topic",
-                  source="migration") for n in range(3)]
+                  source="migration", override="any") for n in range(3)]
     owner = [add(store, f"Owner note {n} " + "o" * 60, used=NOW - timedelta(days=2), source="migration")
              for n in range(4)]
     budget = math.ceil(hot_tokens(store) / 0.9)
@@ -275,3 +275,16 @@ def test_the_owner_bringing_a_fact_back_from_the_archive_keeps_dom_from_moving_i
     tx(store, lambda c: dashboard.act(c, OWNER, fact, "layer", "warm"))
     assert (layer(store, fact), row(store, fact)["demote_policy"]) == ("warm", "ask")
     assert night(store, 10_000)["promoted"] == 0
+
+
+def test_private_topic_notes_do_not_use_up_the_shared_allowance(store):
+    """Review #408 finding 7: DM-only notes on a topic page counted toward the 800-token shared allowance, so a
+    public note within it was moved out to make room."""
+    public = add(store, "The climbing group meets Thursdays " + "c" * 950, used=NOW - timedelta(days=20),
+                 page="topic", source="migration", override="any")
+    private = [add(store, f"Private topic note {n} " + "p" * 950, used=NOW - timedelta(days=2), page="topic",
+                   source="migration", override="owner_dm") for n in range(4)]
+    budget = math.ceil(hot_tokens(store) / 0.9)
+    night(store, budget)
+    assert layer(store, public) == "hot"
+    assert any(layer(store, f) == "warm" for f in private)

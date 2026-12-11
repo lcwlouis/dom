@@ -350,7 +350,7 @@ def test_a_dom_place_line_upkeep_moved_still_leaves_the_owners_pages(store):
     """Review #408 finding 5: the start-up re-sort moved a line of Dom's own place note out of Always in mind, and that
     audit event made the place clean-up treat the line as the owner's own and leave it stranded."""
     bakery, _, ids, _ = _seed_dom_place(store)
-    store._conn.execute("UPDATE memory_facts SET layer = 'hot' WHERE id = ?", (ids["open"],))
+    store._conn.execute("UPDATE memory_facts SET layer = 'hot', visibility_override = NULL WHERE id = ?", (ids["open"],))
     assert tx(store, lambda c: demotion.resort_once(c, 10, NOW))["moved"] >= 1
     assert row(store, ids["open"])["layer"] == "warm"
     assert tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW, dom_places=frozenset({"the-bakery"})))["places"] == 1

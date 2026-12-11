@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any
 
 from dom.memory import db, engine
 from dom.memory.migrate import SHARED_HOT_TOKENS, dom_places, move_dom_places, tokens
+from dom.memory.prompt import shared_fact
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -219,8 +220,10 @@ def tidy(
     # What stays and what comes up is one ranking: the most important fill the target, the facts already in mind
     # winning ties, and a fact Dom keeps recalling can take the place of one nobody uses. The shared notes are all
     # that groups and friends keep in mind: room is made elsewhere while they fit their part.
-    shared = sum(tokens(f["text"]) for f in facts if f["entity_kind"] == "topic" and f["id"] not in moved)
-    pool = [f for f in movable if f["id"] not in moved and (f["entity_kind"] != "topic" or shared > SHARED_HOT_TOKENS)]
+    owner_chat = str(owner["telegram_user_id"]) if owner and owner["telegram_user_id"] is not None else ""
+    in_block = {f["id"] for f in facts if f["id"] not in moved and shared_fact(f, owner_chat)}
+    shared = sum(tokens(f["text"]) for f in facts if f["id"] in in_block)
+    pool = [f for f in movable if f["id"] not in moved and (f["id"] not in in_block or shared > SHARED_HOT_TOKENS)]
     candidates = [f for f in db.facts(conn, layers=("warm",)) if f["demote_policy"] == "auto" and _recalled(f, now)]
     room = goal - (total - sum(tokens(f["text"]) for f in pool))
     keep: set[int] = set()
