@@ -27,6 +27,16 @@ def no_pause_before_a_second_try(monkeypatch):
     monkeypatch.setattr(selftest, "RETRY_PAUSE", 0)
 
 
+def sleeping(start_hour, end_hour):
+    return replace(parse_habits(""), sleep_start=clock_time(start_hour), sleep_end=clock_time(end_hour))
+
+
+@pytest.fixture(autouse=True)
+def dom_sleeps_all_day(monkeypatch):
+    """The tests' clocks stand at noon: Dom sleeps then, unless a test sets his hours."""
+    monkeypatch.setattr(selftest, "read_habits", lambda home: sleeping(0, 23))
+
+
 def config_for(home, **settings) -> Config:
     models = {
         "chat": ModelEndpoint(base_url="https://llm.test/v1", model="m", input=("text",)),
@@ -683,7 +693,8 @@ async def test_a_paid_request_is_not_made_once_the_cost_cap_is_reached(tmp_path,
     net = Net({("paid.test", "/ask"): {"ok": True}})
     monkeypatch.setattr(selftest, "CANARIES", (Canary("p", "search", "Search", chatty, paid=True), fake("free")))
     report = await selftest.run(config_for(tmp_path), tmp_path, http=httpx.AsyncClient(transport=httpx.MockTransport(net)))
-    assert len(net.requests) == round(selftest.SPEND_CAP_USD / selftest.RESERVE_USD)  # stopped at the cap, not 500
+    room = (selftest.SPEND_CAP_USD - selftest.CALL_CEILING_USD) / selftest.RESERVE_USD  # one more could cost the ceiling
+    assert room - 1 <= len(net.requests) <= room + 1  # stopped at the cap, not 500
     assert [(r.id, r.status) for r in report.results] == [("p", "skip"), ("free", "ok")]  # held back, which is not a finding
     assert "cost cap" in report.results[0].detail
 
@@ -709,7 +720,7 @@ async def test_each_model_probe_asks_the_cap_first_and_the_ones_held_back_are_sk
 
     monkeypatch.setattr(doctor, "_model", model)
     the_rig = rig(config_for(tmp_path), tmp_path, Net())
-    the_rig.usage.spent = selftest.SPEND_CAP_USD - selftest.RESERVE_USD / 2  # room for one request only
+    the_rig.usage.spent = selftest.SPEND_CAP_USD - selftest.CALL_CEILING_USD - selftest.RESERVE_USD / 2  # room for one
     results = await selftest._models(the_rig)
     by_id = {r.id: r.status for r in results if r.id.startswith("doctor.models.")}
     assert sorted(by_id.values()) == ["ok", "skip", "skip"] and len(probed) == 1
@@ -955,3 +966,102 @@ async def test_a_container_that_could_not_be_removed_is_not_a_pass(make_app, mon
     app.desktop_worker = SimpleNamespace(own_lane=lambda name: _lane(worker), close=close)
     result = await check("guard", rig(on, app.home.root, Net(), app=app))
     assert result.status == "fail" and "removed" in result.detail
+
+
+# ---- review round two ---------------------------------------------------------------------------------------------------
+
+
+async def test_the_running_doms_picture_reader_is_asked_once_on_the_runs_own_metered_client(make_app):
+    from dom.llm import ChatClient
+
+    app = make_app()
+    net = Net({("reader.test", "/v1/chat/completions"): lambda request: httpx.Response(200, json={
+        **say("A red circle on white."), "usage": {"prompt_tokens": 90, "completion_tokens": 9, "cost": 0.003},
+    })})
+    elsewhere = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: pytest.fail("Dom's own client was used")))
+    endpoint = ModelEndpoint(base_url="https://reader.test/v1", model="vision-chat", input=("text", "image"))
+
+    async def reader():
+        return ChatClient(endpoint, "key", elsewhere, usage=None, kind="media")
+
+    app.media_describer.image_reader = reader
+    the_rig = rig(config_for(app.home.root), app.home.root, net, app=app)
+    the_rig.paying = True
+    result = await check("pictures", the_rig)
+    assert result.status == "ok", result
+    assert len(net.requests) == 1 and json.loads(net.requests[0].content)["max_tokens"] == selftest.PICTURE_TOKENS
+    assert the_rig.usage.spent == pytest.approx(0.003)  # its real cost reached the run's tally
+
+    failing = Net({("reader.test", "/v1/chat/completions"): lambda request: httpx.Response(500, json={})})
+    the_rig = rig(config_for(app.home.root), app.home.root, failing, app=app)
+    await selftest._once(the_rig, CHECKS["pictures"])  # one try of the check, not the run's second try after a failure
+    assert len([r for r in failing.requests if r.url.host == "reader.test"]) == 1  # no retries of a paid call
+
+
+async def test_a_retry_keeps_the_first_failure_of_a_probe_the_cap_held_back_the_second_time(tmp_path, monkeypatch):
+    calls = []
+
+    async def probes(rig):
+        calls.append(True)
+        if len(calls) == 1:
+            return [Result("p.a", "models", "A", "fail", "HTTP 500"), Result("p.b", "models", "B", "fail", "HTTP 500")]
+        return [Result("p.a", "models", "A", "skip", "the run's cost cap of $0.05 was reached"), Result("p.b", "models", "B", "ok", "fine")]
+
+    canary = Canary("models", "models", "Models", probes)
+    the_rig = rig(config_for(tmp_path), tmp_path, Net())
+    results = await selftest._execute(the_rig, canary)
+    assert [(r.id, r.status) for r in results] == [("p.a", "fail"), ("p.b", "ok")]  # B recovered, A is not known to have
+
+
+def test_a_skipped_setup_check_keeps_the_plugin_failures_it_covered(tmp_path):
+    old = report(Result("doctor.plugin.sandbox", "plugins", "plugin sandbox", "fail", "no isolation"), Result("doctor.soul", "setup", "soul", "ok"))
+    new = report(Result("setup", "setup", "Setup checks", "skip", "it did not finish in time"))
+    carried = selftest.carry(old, new)
+    assert [r.id for r in carried.failed()] == ["doctor.plugin.sandbox"]
+
+
+async def test_no_check_starts_once_dom_is_waking_up_and_the_rest_is_skipped(tmp_path, monkeypatch):
+    state = {"asleep": True}
+
+    async def wake(rig):
+        state["asleep"] = False  # the sleep window ends while this check runs
+        return "fine"
+
+    monkeypatch.setattr(selftest, "CANARIES", (Canary("a", "setup", "A", wake), fake("b"), fake("c", paid=True)))
+    report = await selftest.run(
+        config_for(tmp_path), tmp_path, asleep=lambda: state["asleep"],
+        http=httpx.AsyncClient(transport=httpx.MockTransport(Net())),
+    )
+    assert [(r.id, r.status) for r in report.results] == [("a", "ok"), ("b", "skip"), ("c", "skip")]
+    assert "waking up" in report.results[1].detail and report.note == ""
+
+
+async def test_the_nightly_run_stops_starting_checks_when_the_sleep_window_ends(make_app, monkeypatch):
+    app = make_app()
+
+    async def late(rig):
+        app.dispatch.now.advance(hours=12)  # past the sleep window
+        return "fine"
+
+    install(monkeypatch, Canary("a", "setup", "A", late), fake("b"))
+    monkeypatch.setattr(selftest, "read_habits", lambda home: sleeping(8, 18))
+    await tell_night(app)
+    last = selftest.load(app.home.root).last
+    assert [(r.id, r.status) for r in last.results] == [("a", "ok"), ("b", "skip")] and "waking up" in last.results[1].detail
+
+
+async def test_yesterdays_attempt_time_does_not_delay_todays_job(make_app):
+    app = make_app()
+    ran = []
+
+    async def work():
+        ran.append(True)
+
+    jobs = app.dispatch.jobs
+    jobs._jobs.clear()
+    jobs.register("late", lambda local, habits: True, work)
+    now = app.dispatch.now()
+    yesterday = (now - timedelta(days=1)).astimezone(__import__("zoneinfo").ZoneInfo(app.config.timezone)).date().isoformat()
+    await app.store.kv_set("job:late:attempts", f"{yesterday}/1/{(now - timedelta(minutes=5)).isoformat()}")
+    await jobs.tick()
+    assert ran == [True]

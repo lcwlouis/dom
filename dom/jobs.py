@@ -60,7 +60,7 @@ class DailyJobs:
                     if attempts >= MAX_ATTEMPTS:
                         continue
                     now = self.now()
-                    if tried_at and now - datetime.fromisoformat(tried_at) < RETRY_AFTER:
+                    if attempt_day == day and tried_at and now - datetime.fromisoformat(tried_at) < RETRY_AFTER:
                         continue
                     await store.kv_set(f"{key}:attempts", f"{day}/{attempts + 1}/{now.isoformat()}")
                     await run()

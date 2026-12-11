@@ -56,13 +56,13 @@ from dom.desktop.client import NotRemoved, SandboxError
 from dom.fsutil import write_atomic
 from dom.jev import decisions_client
 from dom.jobs import Deferred, Unfinished
-from dom.llm import routed_client
+from dom.llm import ChatClient, FallbackClient, routed_client
 from dom.media import MediaDescriber
 from dom.memory import db as memory_db, engine as memory_engine, recall as memory_recall
 from dom.notice import shorten
 from dom.owner_time import NIGHT_ENDS
 from dom.plugins import runner as plugin_runner
-from dom.presence import Habits
+from dom.presence import Habits, read_habits
 from dom.reminders import Reminders
 from dom.search import routed_search_client
 from dom.store import Store
@@ -77,8 +77,11 @@ log = logging.getLogger("dom.selftest")
 FILE = "selftest.json"
 HISTORY = 14  # runs kept
 SPEND_CAP_USD = 0.05  # one run's paid calls stop here; the rest are skipped
-RESERVE_USD = 0.001  # counted for every paid request before it is made, on top of its cost once known: one that is never
-# priced (no cost in the reply, embeddings) can't slip past the cap, and a request is never made once the cap is reached
+RESERVE_USD = 0.0005  # counted for every paid request before it is made, on top of its cost once known: one that is never
+# priced (no cost in the reply, embeddings) can't slip past the cap
+CALL_CEILING_USD = 0.01  # what one request here can cost at the very most (a few hundred tokens out, a small picture in):
+# a request is made only while the cap still has this much room beyond what is spent and reserved
+PICTURE_TOKENS = 300  # the most a picture's description may run to
 TIME_CAP_SECONDS = 480  # the whole run, waits included; what is left undone is skipped
 JOB_SLACK_SECONDS = 120  # what the nightly job allows beyond that for its own questions and the owner's DM
 STALE_AFTER = timedelta(hours=48)  # a run older than this says nothing about now: the nightly run may have stopped
@@ -175,7 +178,11 @@ def carry(last: Report | None, report: Report) -> Report:
     if last is None:
         return report
     seen = {result.id for result in report.results if result.status != "skip"}
-    unchecked = {result.group for result in report.results if result.status == "skip"}
+    covers = {canary.id: {canary.group, *canary.also} for canary in CANARIES}  # a check's results can be in several groups
+    unchecked: set[str] = set()
+    for result in report.results:
+        if result.status == "skip":
+            unchecked |= covers.get(result.id, {result.group})
     kept = tuple(
         replace(result, detail=f"{result.detail.removesuffix(UNCHECKED)}{UNCHECKED}")
         for result in last.failed() if result.id not in seen and result.group in unchecked
@@ -256,7 +263,8 @@ class Tally(UsageRecorder):
         return None
 
     def exhausted(self) -> bool:
-        return self.spent + self.reserved >= SPEND_CAP_USD
+        """Whether one more request could take the run past its cap."""
+        return self.spent + self.reserved + CALL_CEILING_USD > SPEND_CAP_USD
 
     def charge(self) -> bool:
         """Reserve one paid request's share of the cap. False, and nothing reserved, once the cap is reached."""
@@ -286,6 +294,7 @@ class Rig:
     spend_blocked: Callable[[], Awaitable[bool]] | None = None  # whether Dom's own spend caps hold paid calls back
     deadline: float = 0.0
     paying: bool = False  # a paid check is running: each request it makes on `http` is charged against the cap first
+    awake: Callable[[], bool] | None = None  # whether Dom is still asleep; no check starts once he is up
 
 
 class CapReached(Exception):
@@ -303,6 +312,7 @@ class Canary:
     run: Callable[[Rig], Awaitable[str | list[Result]]]  # the ok detail, or its own results
     paid: bool = False
     seconds: float = CANARY_SECONDS
+    also: tuple[str, ...] = ()  # the other groups its results belong to
 
 
 def _why(exc: Exception) -> str:
@@ -484,19 +494,43 @@ def picture() -> bytes:
     return out.getvalue()
 
 
+class Single:
+    """A model client that makes one attempt and answers briefly: no retries, no long answers, so what one picture can
+    cost is bounded (`CALL_CEILING_USD`)."""
+
+    def __init__(self, client: ChatClient | FallbackClient):
+        self.client = client
+
+    @property
+    def available(self) -> bool:
+        return self.client.available
+
+    async def complete(self, messages: list[dict], tools: list[dict]) -> dict:
+        if isinstance(self.client, ChatClient):
+            return await self.client.complete(messages, tools, once=True, max_tokens=PICTURE_TOKENS)
+        return await self.client.complete(messages, tools, once=True)
+
+
 async def _pictures(rig: Rig) -> str:
-    """A picture is described the way a photo of the owner's is: by the chat model when it sees images, else the media model."""
+    """A picture is described the way a photo of the owner's is: by the chat model when it sees images, else the media
+    model. Both are asked on this run's own client, so each request is charged and its cost counted."""
     try:
         media = routed_client(rig.config, "media", rig.http, rig.usage)
     except (ValueError, KeyError):
         media = None
-    describer = MediaDescriber(media if media is not None and media.available else None, None)
+    describer = MediaDescriber(Single(media) if media is not None and media.available else None, None)
     if rig.app is not None:
-        describer.image_reader = rig.app.media_describer.image_reader
+        reader = rig.app.media_describer.image_reader  # the chat model, when it takes images: asked here as the media model
+
+        async def metered() -> Single | None:
+            found = await reader()
+            if found is None:
+                return None
+            return Single(ChatClient(found.endpoint, found.api_key, rig.http, usage=rig.usage, kind="media"))
+
+        describer.image_reader = metered
     if not await describer.sees_images():
         raise Skip("no model that sees pictures is set up")
-    if rig.app is not None and not rig.usage.charge():  # the running Dom's reader makes its request on his own client
-        raise Skip(CAP_NOTE)
     try:
         description = await describer.describe_desktop(picture())
     except Exception as exc:
@@ -551,7 +585,7 @@ async def _screen(rig: Rig) -> str:
 
 
 CANARIES = (
-    Canary("setup", "setup", "Setup checks", _setup, seconds=150),
+    Canary("setup", "setup", "Setup checks", _setup, seconds=150, also=("plugins",)),
     Canary("reminders", "reminders", "Reminders", _reminders),
     Canary("memory", "memory", "Memory recall", _memory),
     Canary("dashboard", "dashboard", "Dashboard", _dashboard),
@@ -574,8 +608,12 @@ async def _execute(rig: Rig, canary: Canary) -> list[Result]:
     if any(result.status == "fail" for result in found) and rig.deadline - time.monotonic() > RETRY_PAUSE:
         await asyncio.sleep(RETRY_PAUSE)
         again = await _once(rig, canary)
-        if any(result.status != "skip" for result in again):
-            return again
+        # Per check: the second answer stands, unless the second try could not run it (a cap held it back): the first stays.
+        second = {result.id: result for result in again if result.status != "skip"}
+        merged = [second.pop(result.id, result) for result in found]
+        return merged + list(second.values()) + [
+            result for result in again if result.status == "skip" and result.id not in {r.id for r in found}
+        ]
     return found
 
 
@@ -592,6 +630,8 @@ async def _once(rig: Rig, canary: Canary) -> list[Result]:
     remaining = rig.deadline - time.monotonic()
     if remaining <= 0:
         return one("skip", "the run's time cap was reached")
+    if rig.awake is not None and not rig.awake():
+        return one("skip", "Dom is waking up")
     if canary.paid:
         if rig.usage.exhausted():
             return one("skip", CAP_NOTE)
@@ -622,13 +662,18 @@ async def run(
     config: Config, home: Path, *, source: Literal["night", "cli"] = "cli", app: App | None = None,
     http: httpx.AsyncClient | None = None, usage: UsageRecorder | None = None, running: bool = False,
     quiet: Callable[[], Awaitable[str | None]] | None = None, spend_blocked: Callable[[], Awaitable[bool]] | None = None,
+    asleep: Callable[[], bool] | None = None,
 ) -> Report:
     """Run every check and return the report; nothing is stored or said here. With `quiet`, a reason it returns stops the
     run there: the report's `note` says so, and what was left is not in it. The whole run, the questions to `quiet` and
-    `spend_blocked` included, is under the time cap; what the cap cut off is reported as skipped."""
+    `spend_blocked` included, is under the time cap; what the cap cut off is reported as skipped. With `asleep`, no check
+    starts once it says False (Dom is waking up): the rest is skipped too."""
     started = time.monotonic()
     client = http or httpx.AsyncClient()
-    rig = Rig(config, Path(home), client, Tally(usage), app, running, quiet, spend_blocked, deadline=started + TIME_CAP_SECONDS)
+    rig = Rig(
+        config, Path(home), client, Tally(usage), app, running, quiet, spend_blocked, deadline=started + TIME_CAP_SECONDS,
+        awake=asleep,
+    )
 
     async def charge(request: httpx.Request) -> None:
         if rig.paying and not rig.usage.charge():
@@ -715,6 +760,7 @@ async def run_night(app: App) -> None:
                     app.config, app.home.root, source="night", app=app, usage=app.dispatch.usage,
                     quiet=app.self_work.quiet_reason,
                     spend_blocked=lambda: app.dispatch.usage.over_cap(app.config, app.bot, notify_owner=False),
+                    asleep=lambda: due(app.dispatch.now().astimezone(ZoneInfo(app.config.timezone)), read_habits(app.home)),
                 )
                 if report.note:
                     raise Deferred(report.note.removeprefix("stopped: "))
