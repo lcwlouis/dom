@@ -7,7 +7,7 @@ from collections.abc import Iterable, Iterator, Set
 
 from pydantic import BaseModel
 
-from dom.config import AcpAgent, ActiveContextConfig, AssistantConfig, BetweenChatsConfig, BuildsConfig, Config, SubscriptionBuildsConfig, DesktopConfig, DispatchConfig, DesktopHost, GuestDesktopConfig, JobsConfig, ModelEndpoint, PagesConfig, PluginsConfig, KnowledgeConfig, MemoryConfig, OpenersConfig, PresenceConfig, ProviderEndpoint, ProviderSetup, SelfWorkConfig, SttConfig, StudioConfig, StudioFallback, StudioLimits, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, VideoLinksConfig, WebConfig, WorkspaceConfig, WorldConfig, starter_config
+from dom.config import AcpAgent, ActiveContextConfig, AssistantConfig, BetweenChatsConfig, BuildsConfig, Config, SubscriptionBuildsConfig, DesktopConfig, DispatchConfig, DesktopHost, GuestDesktopConfig, JobsConfig, ModelEndpoint, PagesConfig, PluginsConfig, KnowledgeConfig, MemoryConfig, OpenersConfig, PresenceConfig, ProviderEndpoint, ProviderSetup, SelfTestConfig, SelfWorkConfig, SttConfig, StudioConfig, StudioFallback, StudioLimits, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, VideoLinksConfig, WebConfig, WorkspaceConfig, WorldConfig, starter_config
 
 MODEL_ROLES = {
     "chat": ("Required", "Primary chat and desktop worker model."),
@@ -61,7 +61,7 @@ def render() -> str:
         "Regenerate this file from the checkout after changing an option.",
         "```sh\nuv run python scripts/config_reference.py > docs/reference/configuration.md\n```",
         "## Top-level keys",
-        table(fields(Config, exclude={"home", "desktop_mode", "models", "provider_setups", "desktop", "openers", "assistant", "jobs", "plugins", "dispatch", "presence", "self_work", "stt", "video_links", "workspace", "studio", "knowledge", "memory", "world", "web", "tracer", "t3", "acp", "update", "active_context", "between_chats"})),
+        table(fields(Config, exclude={"home", "desktop_mode", "models", "provider_setups", "desktop", "openers", "assistant", "jobs", "plugins", "dispatch", "presence", "self_work", "selftest", "stt", "video_links", "workspace", "studio", "knowledge", "memory", "world", "web", "tracer", "t3", "acp", "update", "active_context", "between_chats"})),
         "## Models",
         table((f"models.{key}", default, meaning) for key, (default, meaning) in MODEL_ROLES.items()),
         "Each `[models.<name>]` table defines its primary provider. Use HTTPS for cloud providers. "
@@ -321,6 +321,9 @@ def render() -> str:
         "## Self-directed work",
         table(fields(SelfWorkConfig, "self_work.")),
         "See [Self-directed work](../guides/desktop.md#self-directed-work) for the network guard it needs and what it may do.",
+        "## Self-test",
+        table(fields(SelfTestConfig, "selftest.")),
+        "See [Self-test](../guides/troubleshooting.md#selftest) for what it tries each night and when it speaks up.",
         "## Web",
         table(fields(WebConfig, "web.")),
         "## Debug tracer",

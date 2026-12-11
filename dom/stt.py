@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import logging
 import struct
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 import httpx
 
 from dom.usage import UsageRecorder, on_own_network
+
+if TYPE_CHECKING:
+    from dom.config import Config
 
 log = logging.getLogger("dom.stt")
 
@@ -108,3 +112,12 @@ class SttClient:
         """Send a 0.2s silent WAV to verify the endpoint accepts transcription requests. Returns a short status note."""
         text = await self.transcribe(_silent_wav(), mime="audio/wav", filename="probe.wav")
         return f"Answered ({text[:40]!r})" if text else "Answered (silence)"
+
+
+def stt_client(config: Config, http: httpx.AsyncClient, usage: UsageRecorder | None = None) -> SttClient | None:
+    """The `[stt]` route's client, or None when it is not set up."""
+    settings = config.stt
+    if not settings.configured:
+        return None
+    key = config.secret(settings.api_key_env) if settings.api_key_env else None
+    return SttClient(http, settings.base_url, settings.model, key, settings.language, usage=usage)

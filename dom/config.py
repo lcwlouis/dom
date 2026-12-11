@@ -371,6 +371,20 @@ MIN_BOT_REPLY_INTERVAL_SECONDS, MAX_BOT_REPLY_INTERVAL_SECONDS = 0, 300
 DEFAULT_BOT_REPLY_INTERVAL_SECONDS = 10
 
 
+class SelfTestConfig(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    enabled: bool = Field(
+        True,
+        description=(
+            "Let Dom test himself once a night, while he sleeps and nobody is talking to him, and tell you in your DM "
+            "only when something broke. Every route and feature that is switched on is tried for real with made-up data "
+            "that never touches your chats, memory or reminders (about a cent or two a night). `dom selftest` runs it on "
+            "demand."
+        ),
+    )
+
+
 class DispatchConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -1525,6 +1539,7 @@ class Config(BaseModel):
     stt: SttConfig = Field(default_factory=SttConfig)
     video_links: VideoLinksConfig = Field(default_factory=VideoLinksConfig)
     self_work: SelfWorkConfig = Field(default_factory=SelfWorkConfig)
+    selftest: SelfTestConfig = Field(default_factory=SelfTestConfig)
     studio: StudioConfig = Field(default_factory=StudioConfig)
     knowledge: KnowledgeConfig = Field(default_factory=KnowledgeConfig)
     memory: MemoryConfig = Field(default_factory=MemoryConfig)

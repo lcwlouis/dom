@@ -45,6 +45,31 @@ test("the checklist groups the parts by how much they matter and never shows a k
   expect(await page.content()).not.toMatch(/sk-or-v1-[A-Za-z0-9]{16}/);
 });
 
+test("the checklist shows the last self-test in one line, and what failed on tap", async ({ page }) => {
+  await page.route("**/api/setup", async (route) => {
+    const data = await (await route.fetch()).json();
+    await route.fulfill({
+      json: {
+        ...data,
+        selftest: {
+          ok: false, note: "", line: "Self-test Sat 12 Dec 02:10: 1 of 19 checks failed.",
+          results: [
+            { status: "fail", name: "Picture descriptions", detail: "the media model answered 404" },
+            { status: "skip", name: "Voice notes", detail: "no speech-to-text is set up" },
+          ],
+        },
+      },
+    });
+  });
+  await page.goto("/app/system/setup");
+  const test = page.getByTestId("selftest");
+  await expect(test.getByText("1 of 19 checks failed")).toBeVisible();
+  await expect(page.getByText("Picture descriptions: the media model answered 404")).toBeHidden();
+  await test.getByText("1 of 19 checks failed").click();
+  await expect(page.getByText("Picture descriptions: the media model answered 404")).toBeVisible();
+  await expect(page.getByText("Voice notes: no speech-to-text is set up")).toBeVisible();
+});
+
 test("set-up and optional parts are one line that opens on a tap; parts that need you stay open", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   // Whether Plugins can run depends on the machine (bubblewrap on Linux), so the test fixes it as needing attention.

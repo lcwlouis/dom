@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 import tomllib
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
@@ -328,7 +328,7 @@ def _self_work(config: Config, home: Path) -> Check:
         guard = None
     if guard is None:
         return Check("ok", "self-directed work", "self-work", "desktop", "No task has run yet; Dom verifies the network guard before each one.")
-    at = _local_stamp(at, config)
+    at = local_stamp(at, config)
     if ok is not True:
         # Plain words for Setup and /setup; the probe's own reason (`detail`) is on the Own work page, behind its glyph.
         # The time is the last task's: the guard runs inside a started sandbox, so a restart doesn't check it (R4-9).
@@ -346,13 +346,28 @@ def _self_work(config: Config, home: Path) -> Check:
 AGAIN = "He checks again before each task."
 
 
-def _local_stamp(stamp: object, config: Config) -> str:
+def local_stamp(stamp: object, config: Config) -> str:
     """A stored UTC ISO time as the owner reads it: "Wed 9 Dec 02:02" in the configured timezone."""
     try:
         local = datetime.fromisoformat(str(stamp)).astimezone(ZoneInfo(config.timezone))
     except (ValueError, ZoneInfoNotFoundError):
         return str(stamp)
     return f"{local:%a} {local.day} {local:%b %H:%M}"
+
+
+def _selftest(home: Path, config: Config) -> Check | None:
+    """The last nightly self-test (dom.selftest): fine, or what it found broken. Nothing until one has run. It is a
+    warning, never a failure: a broken feature is not a broken setup, and `dom doctor` has its own exit code."""
+    from dom import selftest  # lazily: the self-test runs these checks
+
+    if not config.selftest.enabled or (last := selftest.load(home).last) is None:
+        return None
+    line = selftest.headline(last, config)
+    if selftest.stale(last):
+        return Check("warn", "self-test", "selftest", "selftest", f"{line} {selftest.STALE_NOTE}")
+    if failed := last.failed():
+        return Check("warn", "self-test", "selftest", "selftest", f"{line} {selftest.names(failed)}. Run dom selftest for the details.")
+    return Check("ok", "self-test", "selftest", "selftest", line)
 
 
 def _video_links(config: Config) -> Check:
@@ -604,13 +619,18 @@ def _unique_ids(checks: list[Check]) -> list[Check]:
     return unique
 
 
+def _model_ids(name: str) -> tuple[str, str]:
+    """A model route's check name and id."""
+    label = "models." + (name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:\.fallbacks\[\d+\])?", name) else "<custom>")
+    normalized = re.sub(r"\.fallbacks\[(\d+)\]$", r".fallbacks.\1", name)
+    return label, f"models.{_safe_id_part(normalized, 'custom')}"
+
+
 async def _model(
     http: httpx.AsyncClient, name: str, endpoint: ProviderEndpoint, key: str | None, *,
     usage: UsageRecorder | None = None,
 ) -> Check:
-    label = "models." + (name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:\.fallbacks\[\d+\])?", name) else "<custom>")
-    normalized = re.sub(r"\.fallbacks\[(\d+)\]$", r".fallbacks.\1", name)
-    check_id = f"models.{_safe_id_part(normalized, 'custom')}"
+    label, check_id = _model_ids(name)
     module = "search" if name == "search" or name.startswith("search.") else "models"
     if endpoint.api_key_env and not key:
         return Check("warn", label, check_id, module, "Set the model endpoint's secret to run its online probe.")
@@ -676,7 +696,17 @@ async def _spend(
     return Check("ok", label, check_id, module, f"${remaining:.2f} remaining under the key limit.")
 
 
-async def _online(config: Config, *, modules: Collection[str] | None = None) -> list[Check]:
+HELD_BACK = "Not probed: the caller's spending limit was reached."
+
+
+async def online_checks(
+    config: Config, *, modules: Collection[str] | None = None, usage: UsageRecorder | None = None,
+    allow: Callable[[], bool] | None = None,
+) -> list[Check]:
+    """The online probes: Telegram, then every model route and the OpenRouter key limits. With a `usage` recorder the
+    calls are counted like any other. `allow` is asked before each model probe (a paid request, embeddings included,
+    which no recorder sees); when it says no, the probe isn't made and its check says HELD_BACK. The nightly
+    self-test, dom.selftest, passes both."""
     checks = []
     async with httpx.AsyncClient(timeout=8) as http:
         if modules is None or "telegram" in modules:
@@ -692,7 +722,10 @@ async def _online(config: Config, *, modules: Collection[str] | None = None) -> 
                 continue
             variable = endpoint.api_key_env
             key = config.secret(variable) if variable else None
-            checks.append(await _model(http, name, endpoint, key))
+            if allow is not None and not allow():
+                checks.append(Check("warn", *_model_ids(name), module, HELD_BACK))
+            else:
+                checks.append(await _model(http, name, endpoint, key, usage=usage))
             try:
                 url = httpx.URL(endpoint.base_url)
             except httpx.InvalidURL:
@@ -753,6 +786,8 @@ def collect(home: Path, *, online: bool = False, modules: Collection[str] | None
             checks.append(_video_links(config))
         if (oom_policy := _oom_policy()) is not None:
             checks.append(oom_policy)
+    if wanted("selftest") and config is not None and (found := _selftest(home, config)) is not None:
+        checks.append(found)
     if wanted("jobs") and config is not None and not misplaced_key:
         checks.extend((*_jobs_setup(config), *_scheduled_jobs(config, home)))
     if wanted("plugins"):
@@ -762,7 +797,7 @@ def collect(home: Path, *, online: bool = False, modules: Collection[str] | None
         )))
     if online and config is not None and not misplaced_key:
         try:
-            checks.extend(asyncio.run(_online(config, modules=modules)))
+            checks.extend(asyncio.run(online_checks(config, modules=modules)))
         except (OSError, ValueError):
             checks.append(Check("fail", "online checks", "online", "home", "Make .env readable as UTF-8 and retry."))
     return _unique_ids([check for check in checks if wanted(check.module)])
@@ -775,7 +810,7 @@ DOCUMENTED_IDS = frozenset({
     "backups", "bwrap", "config", "config.unknown", "dashboard", "database", "desktop", "disk", "gifs", "google.client",
     "google.connected", "home", "jobs.budget", "jobs.paused", "jobs.prereq", "jobs.runs", "jobs.search", "memory", "models",
     "models.chat", "models.search", "models.triage", "online", "openrouter.spend", "owner", "plugin.sandbox",
-    "secrets", "self-work", "service.oom-policy", "soul", "studio", "stt", "t3", "telegram.bot-change",
+    "secrets", "selftest", "self-work", "service.oom-policy", "soul", "studio", "stt", "t3", "telegram.bot-change",
     "telegram.menu", "telegram.privacy", "telegram.token", "timezone", "video-links", "web", "workspace",
 })
 
