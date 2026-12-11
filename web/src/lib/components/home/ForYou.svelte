@@ -126,15 +126,17 @@
         {/if}
       </ul>
       {#if earlier.length}
-        <button
-          type="button"
-          class="flex min-h-11 w-full items-center justify-between gap-2 rounded-md border-t text-left text-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
-          aria-expanded={older}
-          onclick={() => (older = !older)}
-        >
-          {earlier.length} older {earlier.length === 1 ? "idea" : "ideas"}
-          <ChevronDown class={cn("size-4 transition-transform duration-(--motion-quick)", older && "rotate-180")} aria-hidden="true" />
-        </button>
+        <div class="border-t">
+          <button
+            type="button"
+            class="flex min-h-11 w-full items-center justify-between gap-2 rounded-md text-left text-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+            aria-expanded={older}
+            onclick={() => (older = !older)}
+          >
+            {earlier.length} older {earlier.length === 1 ? "idea" : "ideas"}
+            <ChevronDown class={cn("size-4 transition-transform duration-(--motion-quick)", older && "rotate-180")} aria-hidden="true" />
+          </button>
+        </div>
       {/if}
     {:else}
       <p class="text-sm text-muted-foreground">Nothing new. Dom shares what he notices after his nightly reflection.</p>

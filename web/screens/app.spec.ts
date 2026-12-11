@@ -2777,8 +2777,8 @@ test.describe("interactions under the CSP", () => {
     const train = ids.find((item: { title: string }) => item.title.startsWith("Saturday"));
     const alex = ids.find((item: { title: string }) => item.title.startsWith("Ask Alex"));
     // Each card is its title: the body, the buttons and where it came from open on a tap, one card at a time.
-    const trainCard = forYou.getByRole("button", { name: "Saturday's train needs booking" });
-    const alexCard = forYou.getByRole("button", { name: "Ask Alex how the night shift went" });
+    const trainCard = forYou.getByRole("button", { name: "Saturday's train needs booking", exact: true });
+    const alexCard = forYou.getByRole("button", { name: "Ask Alex how the night shift went", exact: true });
     await expect(forYou.getByText("Fares go up on Thursday.")).toBeHidden();
     await expect(forYou.getByRole("button", { name: "Coming up" })).toBeVisible(); // the kind, as a glyph with its word
     await trainCard.click();
@@ -2790,10 +2790,10 @@ test.describe("interactions under the CSP", () => {
     await trainCard.click();
     // The older night's card folds under its count until opened.
     const older = forYou.getByRole("button", { name: "1 older idea" });
-    await expect(forYou.getByText("Try the noodle bar by the station")).toBeHidden();
+    await expect(forYou.getByRole("button", { name: "Try the noodle bar by the station", exact: true })).toBeHidden();
     await older.click();
     await expect(older).toHaveAttribute("aria-expanded", "true");
-    await expect(forYou.getByText("Try the noodle bar by the station")).toBeVisible();
+    await expect(forYou.getByRole("button", { name: "Try the noodle bar by the station", exact: true })).toBeVisible();
     await older.click();
     await forYou.getByRole("button", { name: /^Let's do it\s*: Saturday's train/ }).click();
     await expect(forYou.getByText("Saturday's train needs booking")).toHaveCount(0);
@@ -2803,7 +2803,7 @@ test.describe("interactions under the CSP", () => {
     await expect(forYou.getByText("Ask Alex how the night shift went")).toHaveCount(0);
     expect(decided).toEqual([{ id: train.id, decision: "accept" }, { id: alex.id, decision: "dismiss" }]);
     // With the latest night done, the older card is the latest: on show, with nothing left to fold.
-    await expect(forYou.getByText("Try the noodle bar by the station")).toBeVisible();
+    await expect(forYou.getByRole("button", { name: "Try the noodle bar by the station", exact: true })).toBeVisible();
     await expect(forYou.getByRole("button", { name: /older idea/ })).toHaveCount(0);
     expect(problems).toEqual([]);
   });
