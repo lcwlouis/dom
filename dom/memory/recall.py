@@ -9,20 +9,25 @@ A plain word match over the facts' full-text index, no model call and no embeddi
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Iterable
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 from dom import notes
 from dom.memory import db
 from dom.memory import visibility as vis
-from dom.memory.prompt import Views, fact_line, _speakers
+from dom.memory.prompt import OLD, Views, fact_line, heard, _speakers
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
 
 LIMIT = 8
 _MAX_WORDS = 24
+CHECK_KEY = "memory:stale_check"
+CHECK_REST = timedelta(days=7)  # from one check to the next
+CHECK_AGAIN = timedelta(days=60)  # before the same fact is checked again
 
 
 def query_words(texts: Iterable[str]) -> list[str]:
@@ -105,6 +110,75 @@ def _recall_and_touch(
     )
 
 
+def _stale(fact: dict, now: datetime) -> bool:
+    at = heard(fact)
+    return at is not None and now - at >= OLD
+
+
+def _check_state(conn: sqlite3.Connection) -> tuple[dict, dict[int, str]]:
+    try:
+        state = json.loads((conn.execute("SELECT value FROM kv WHERE key = ?", (CHECK_KEY,)).fetchone() or ["{}"])[0])
+    except ValueError:
+        state = {}
+    state = state if isinstance(state, dict) else {}
+    asked = {int(k): v for k, v in (state.get("asked") or {}).items() if str(k).isdigit() and isinstance(v, str)}
+    return state, asked
+
+
+def stale_check(conn: sqlite3.Connection, now: datetime) -> dict | None:
+    """The fact for the owner's DM turn note's `<memory_check>`: one important fact Dom may be out of date on (in
+    Always in mind, on the owner's page, a fact or preference last heard over six months ago), for a casual check when
+    it fits; None when there is nothing to check. Offered until a reply that goes out asks it (`checked`): then a rest until
+    `CHECK_REST`, and the same fact not again for `CHECK_AGAIN`. Read only, so a turn that is cancelled or sends
+    nothing hasn't asked. A fact heard again (said, confirmed, reworded) drops out at once."""
+    from dom.memory.demotion import importance
+
+    state, asked = _check_state(conn)
+    since = _at(state.get("since"))
+    if since is not None and now - since < CHECK_REST:
+        return None
+    waiting = db.waiting_changes(conn)
+    due = [f for f in db.facts(conn, layers=("hot",)) if f["entity_kind"] == "owner"
+           and f["kind"] in ("fact", "preference") and f["id"] not in waiting and _stale(f, now)
+           and ((at := _at(asked.get(f["id"]))) is None or now - at >= CHECK_AGAIN)]
+    if not due:
+        return None
+    owner = db.find_entity(conn, "owner", "owner")
+    owner_page = int(owner["id"]) if owner else None
+    return max(due, key=lambda f: (importance(f, now, owner_page), -f["id"]))
+
+
+def checked(conn: sqlite3.Connection, fact_id: int, now: datetime) -> None:
+    """A reply went out from a turn whose note offered the check on `fact_id`: it has had its one chance."""
+    state, asked = _check_state(conn)
+    asked[int(fact_id)] = now.isoformat()
+    value = json.dumps({"fact": int(fact_id), "since": now.isoformat(),
+                        "asked": {str(k): v for k, v in asked.items() if (a := _at(v)) and now - a < CHECK_AGAIN}})
+    conn.execute(
+        "INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, "
+        "updated_at = excluded.updated_at", (CHECK_KEY, value, db.now()),
+    )
+
+
+def _at(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        at = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return at if at.tzinfo is not None else at.replace(tzinfo=timezone.utc)
+
+
+def _check_block(fact: dict) -> str:
+    at = heard(fact)
+    when = f" (last heard {at:%B %Y})" if at is not None else ""
+    return (
+        f"<memory_check>\nYou may be out of date on this{when}: {fact['text']}\n"
+        "If it fits what you're talking about, check it once, casually; otherwise leave it.\n</memory_check>"
+    )
+
+
 async def block_for_turn(
     app: App, chat_id: int, scope: str, participant_ids: list[int], texts: list[str], views: Views | None,
 ) -> str:
@@ -114,3 +188,27 @@ async def block_for_turn(
     return await app.store.pac_tx(
         _recall_and_touch, int(app.config.owner_id), scope, chat_id, list(participant_ids), texts, views.loaded,
     )
+
+
+async def check_for_turn(
+    app: App, chat_id: int, scope: str, views: Views | None,
+) -> tuple[tuple[int, str], str] | None:
+    """In the owner's DM with layered memory on: the fact to check (`stale_check`), as its id and words, and its
+    `<memory_check>` block. The turn calls `checked_in_turn` with what its reply said once it goes out."""
+    if views is None or scope != "owner_dm" or str(chat_id) != str(app.config.owner_id):
+        return None
+    fact = await app.store.pac_tx(stale_check, app.dispatch.now())
+    return ((int(fact["id"]), str(fact["text"])), _check_block(fact)) if fact is not None else None
+
+
+def asked_in(fact_text: str, sent: list[str]) -> bool:
+    """Whether a reply brought the fact up: it names its subject (a topic word of the fact). "hey" doesn't."""
+    return bool(notes.shared_words(notes.topic_words(fact_text), _said(sent)))
+
+
+async def checked_in_turn(app: App, check: tuple[int, str], sent: list[str]) -> bool:
+    """Marks the check asked (`checked`) when the reply that went out brought it up; otherwise it stays offered."""
+    if not asked_in(check[1], sent):
+        return False
+    await app.store.pac_tx(checked, check[0], app.dispatch.now())
+    return True

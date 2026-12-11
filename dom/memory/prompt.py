@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 from xml.sax.saxutils import quoteattr
 
@@ -44,10 +45,47 @@ class Views:
     loaded: frozenset[int]
 
 
-def fact_line(fact: dict[str, Any], speakers: dict[int, str], waiting: dict[int, str] | None = None) -> str:
+OLD = timedelta(days=182)
+VERY_OLD = timedelta(days=365)
+
+
+def heard(fact: dict[str, Any]) -> datetime | None:
+    """When Dom last heard the fact was so (`db.HEARD_AT`), as an aware time; None when it can't be read."""
+    try:
+        at = datetime.fromisoformat(fact.get("heard_at") or fact["created_at"])
+    except (TypeError, ValueError):
+        return None
+    return at if at.tzinfo is not None else at.replace(tzinfo=timezone.utc)
+
+
+def doubts(fact: dict[str, Any], speakers: dict[int, str], now: datetime) -> list[str]:
+    """Why Dom can't be sure of a fact (approved idea #100): imported or second-hand and never confirmed by the owner,
+    or last heard long ago. Coarse on purpose, so a line changes rarely and the cached prompt holds. Dom's own
+    inferences say so in their `[Dom inferred]` mark already."""
+    out = []
+    if not fact["confirmed_by_owner"]:
+        said_by = fact.get("said_by_entity_id")
+        if fact["source_kind"] == "import":
+            out.append("imported")
+        elif (said_by and said_by != fact["about_entity_id"] and speakers.get(said_by) != "You"
+              and fact.get("entity_kind") in ("person", "owner")):
+            out.append("second-hand")
+    at = heard(fact)
+    if at is not None and now - at >= VERY_OLD:
+        out.append("last heard over a year ago")
+    elif at is not None and now - at >= OLD:
+        out.append("last heard over 6 months ago")
+    return out
+
+
+def fact_line(
+    fact: dict[str, Any], speakers: dict[int, str], waiting: dict[int, str] | None = None,
+    now: datetime | None = None,
+) -> str:
     """`- [You] Vegetarian (until 2027-04-30)` or `- [Dom inferred] Prefers short replies before 9am`. `waiting`: the
     changes waiting for the owner's OK (`db.waiting_changes`), shown on their fact's line so recall never states the
-    old words as settled (R3-1); only the owner's DM is given them."""
+    old words as settled (R3-1); only the owner's DM is given them. A fact Dom can't be sure of ends in
+    `(not sure: …)` (`doubts`)."""
     if fact["voice"] == "inferred":
         who = "Dom inferred"
     elif fact.get("said_by_entity_id") and fact["said_by_entity_id"] in speakers:
@@ -59,6 +97,8 @@ def fact_line(fact: dict[str, Any], speakers: dict[int, str], waiting: dict[int,
         text = pending_change(text, waiting[fact["id"]])
     if fact.get("valid_until"):
         text += f" (until {fact['valid_until']})"
+    if why := doubts(fact, speakers, now or datetime.now(timezone.utc)):
+        text += f" (not sure: {'; '.join(why)})"
     return scrub_dashes(f"- [{who}] {text}" if who else f"- {text}")
 
 

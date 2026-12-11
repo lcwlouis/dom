@@ -267,6 +267,19 @@ def _chat_title(conn: sqlite3.Connection, chat_id: int | str) -> str:
 # ---- reads ---------------------------------------------------------------
 
 
+# When Dom last heard a fact was so: written, said again in a message a person wrote, confirmed or reworded. A note
+# line moved over, an import batch or a forward is not hearing it again, and neither is an undo (it logs the same op
+# back).
+HEARD_AT = (
+    "MAX(f.created_at, "
+    "COALESCE((SELECT MAX(s.noted_at) FROM memory_fact_sources s LEFT JOIN messages m ON m.id = s.message_id "
+    "WHERE s.fact_id = f.id AND s.message_id IS NOT NULL AND NOT COALESCE(m.forwarded, 0)), ''), "
+    "COALESCE((SELECT MAX(ev.created_at) FROM memory_events ev JOIN memory_change_units u ON u.id = ev.unit_id "
+    "WHERE ev.fact_id = f.id AND ev.op IN ('confirm', 'correct') AND ev.undone_by_unit_id IS NULL "
+    "AND u.actor != 'undo'), ''))"
+)
+
+
 def facts(
     conn: sqlite3.Connection,
     *,
@@ -276,7 +289,7 @@ def facts(
     ids: Iterable[int] | None = None,
 ) -> list[dict[str, Any]]:
     """Facts with their page's kind and visibility fields joined in (`entity_kind`, `entity_default`,
-    `entity_chat`), ordered by id so rendering is deterministic."""
+    `entity_chat`), and `heard_at` (`HEARD_AT`), ordered by id so rendering is deterministic."""
     where = [f"f.layer IN ({_marks(layers := tuple(layers))})", f"f.status IN ({_marks(statuses := tuple(statuses))})"]
     args: list[Any] = [*layers, *statuses]
     if entity_ids is not None:
@@ -293,14 +306,15 @@ def facts(
         args.extend(ids)
     cols = ", ".join(f"f.{c}" for c in FACT_COLUMNS)
     rows = conn.execute(
-        f"SELECT {cols}, e.kind, e.default_visibility, e.telegram_chat_id, e.label FROM memory_facts f "
+        f"SELECT {cols}, e.kind, e.default_visibility, e.telegram_chat_id, e.label, {HEARD_AT} FROM memory_facts f "
         f"JOIN memory_entities e ON e.id = f.about_entity_id WHERE {' AND '.join(where)} ORDER BY f.id",
         args,
     ).fetchall()
     out = []
     for row in rows:
         fact = dict(zip(FACT_COLUMNS, row))
-        fact["entity_kind"], fact["entity_default"], fact["entity_chat"], fact["entity_label"] = row[len(FACT_COLUMNS):]
+        (fact["entity_kind"], fact["entity_default"], fact["entity_chat"], fact["entity_label"],
+         fact["heard_at"]) = row[len(FACT_COLUMNS):]
         out.append(fact)
     return out
 

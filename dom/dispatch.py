@@ -219,6 +219,7 @@ class TurnAttempt:
     pac_turn: PacTurn | None = None  # the activity-sharing view this recipient turn was composed with (PAC §6.6)
     repair_state: TurnRepairState = field(default_factory=TurnRepairState)
     follow_ups: list[int] = field(default_factory=list)  # the follow-up the note offered (dom.follow_ups.offer)
+    memory_check: tuple[int, str] | None = None  # the fact the note's <memory_check> named: asked once a reply asks it
 
     def commit(self) -> None:
         self.committed = True
@@ -2376,6 +2377,12 @@ class Dispatcher:
                 else:  # a recorded reply already marked it read in the same transaction (`commit_with`)
                     await app.store.mark_chat_read(chat_id, newest.msg_id, thread_id=thread_id)
                 attempt.read = True
+            if attempt.memory_check is not None and actions is not None:  # asked in the reply: not offered again
+                check, attempt.memory_check = attempt.memory_check, None
+                try:
+                    await memory_recall.checked_in_turn(app, check, [bubble.text for bubble in actions.bubbles])
+                except Exception:
+                    log.exception("could not note that the memory check went out")
             if actions is not None and (offered := weaves(actions)):  # settled at once, as a follow-up of his own is
                 woven.extend(offered)
                 await self.follow_ups.woven(chat_id, [bubble.text for bubble in actions.bubbles], offered)
@@ -3271,6 +3278,9 @@ class Dispatcher:
                 app, chat_id, scope, participants, [item.text for item in unread], layered,
             ):
                 note += f"\n{recalled}"
+            if (check := await memory_recall.check_for_turn(app, chat_id, scope, layered)) is not None:
+                attempt.memory_check, block = check
+                note += f"\n{block}"
             if told := await self.mind.told_note(chat_id, scope, self.now(), self.presence.tz):
                 note += f"\n{told}"  # last, where the model's attention is: who asked and that he was told
         attachments, media_notes = [], {}

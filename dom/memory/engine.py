@@ -31,6 +31,9 @@ KEEP_IN_MIND_REASON = "You moved it back to Always in mind; Dom will ask before 
 LEAVE_OUT_REASON = "You took it back out of Always in mind; Dom won't move it up on his own"
 _VOLATILE = frozenset({"updated_at", "last_used_at", "use_count", "_sources", "_links", "_uses"})
 _OWNERISH = ("owner", "undo", "migration")  # actors that may widen who sees a fact past where it was said
+# The excerpt of a source that is the owner saying, in their own words, that a fact still holds (`heard_again`): while
+# one remains, the fact stays confirmed, whichever confirmation Undo takes back.
+STILL_HOLDS = "The owner said it still holds"
 _INVERSE = {"add": "remove", "remove": "add", "demote": "promote", "promote": "demote", "link": "unlink", "unlink": "link"}
 
 
@@ -173,6 +176,25 @@ class Unit:
         for message_id in message_ids:
             _check(db.human_message(self.conn, message_id), "not_a_human_message")
         self._add_sources(fact_id, message_ids, import_batch_id, excerpt)
+
+    def heard_again(self, fact_id: int, message_ids: Iterable[int], *, confirm: bool = False, reason: str = "") -> None:
+        """Someone says a known fact still holds: the message becomes a source, so Dom has heard it lately
+        (`db.HEARD_AT`), and the owner's word confirms it. One `confirm` event, so Undo takes the source back with the
+        confirmation and the fact is no fresher than before."""
+        before = self._fact_state(fact_id)
+        message_ids = tuple(int(m) for m in message_ids)
+        for message_id in message_ids:
+            _check(db.human_message(self.conn, message_id), "not_a_human_message")
+        self._add_sources(fact_id, message_ids, None, STILL_HOLDS if confirm else "")
+        confirming = confirm and not before["confirmed_by_owner"]
+        if confirming:  # confirming is using it: upkeep won't move it tonight
+            stamp = db.now()
+            self.conn.execute("UPDATE memory_facts SET confirmed_by_owner = 1, last_used_at = ?, updated_at = ? "
+                              "WHERE id = ?", (stamp, stamp, fact_id))
+        after = self._fact_state(fact_id)
+        if confirming or after["_sources"] != before["_sources"]:
+            self.log("confirm", f"{'Confirmed' if confirming else 'Heard again'}: {after['text']}", fact_id=fact_id,
+                     before=before, after=after, reason=reason)
 
     def correct(self, fact_id: int, text: str, *, reason: str = "", confirmed: bool | None = None) -> None:
         """New wording for the same fact; History keeps the old. A day it moves moves its end with it (`moved_day`)."""
@@ -465,8 +487,8 @@ class Unit:
                 new.append(message_id)
                 existing.add(message_id)
                 self.conn.execute(
-                    "INSERT INTO memory_fact_sources (fact_id, message_id, excerpt, noted_at) VALUES (?, ?, '', ?)",
-                    (fact_id, message_id, stamp),
+                    "INSERT INTO memory_fact_sources (fact_id, message_id, excerpt, noted_at) VALUES (?, ?, ?, ?)",
+                    (fact_id, message_id, excerpt[:300], stamp),
                 )
         if not message_ids and (import_batch_id or excerpt):
             self.conn.execute(
@@ -712,12 +734,32 @@ def _reverse(undo: Unit, event: dict[str, Any]) -> None:
                 conn.execute("DELETE FROM memory_fact_sources WHERE id = ?", (source["id"],))
             for source in change.sources_removed:
                 _insert_source(conn, row_id, source)
+            if "confirmed_by_owner" in fields or any(s.get("excerpt") == STILL_HOLDS for s in change.sources_added):
+                # What confirms the fact now: a time the owner said it still holds that stands, or another
+                # confirmation (its add, the dashboard) that wasn't undone.
+                conn.execute("UPDATE memory_facts SET confirmed_by_owner = ? WHERE id = ?",
+                             (int(_still_confirmed(conn, row_id, event["id"])), row_id))
     undo.log(
         _INVERSE.get(event["op"], event["op"]), f"Undone: {event['summary']}"[:300],
         fact_id=event["fact_id"], entity_id=event["entity_id"], inbox_id=event["inbox_id"],
         before=was, after=_current(conn, table, row_id),
     )
     conn.execute("UPDATE memory_events SET undone_by_unit_id = ? WHERE id = ?", (undo.id, event["id"]))
+
+
+def _still_confirmed(conn: sqlite3.Connection, fact_id: int, undoing: int) -> bool:
+    """Whether a fact stays confirmed once event `undoing` is undone: a source of the owner saying it still holds
+    remains, or a live event other than a `still` (its add, a confirm on the dashboard) confirmed it."""
+    if conn.execute("SELECT 1 FROM memory_fact_sources WHERE fact_id = ? AND excerpt = ?",
+                    (fact_id, STILL_HOLDS)).fetchone():
+        return True
+    for event in _events(conn, "fact_id = ? AND undone_by_unit_id IS NULL AND id != ?", (fact_id, undoing)):
+        before, after = db.loads(event["before_json"]), db.loads(event["after_json"])
+        if after is None or not after.get("confirmed_by_owner") or (before or {}).get("confirmed_by_owner"):
+            continue
+        if before is None or not any(s.get("excerpt") == STILL_HOLDS for s in _change(before, after).sources_added):
+            return True
+    return False
 
 
 def _insert(conn: sqlite3.Connection, table: str, row: dict[str, Any]) -> None:
