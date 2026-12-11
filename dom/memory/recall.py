@@ -26,7 +26,6 @@ if TYPE_CHECKING:
 LIMIT = 8
 _MAX_WORDS = 24
 CHECK_KEY = "memory:stale_check"
-CHECK_SHOWN = timedelta(days=2)  # one check stays in the owner's turn note this long
 CHECK_REST = timedelta(days=7)  # from one check to the next
 CHECK_AGAIN = timedelta(days=60)  # before the same fact is checked again
 
@@ -116,41 +115,49 @@ def _stale(fact: dict, now: datetime) -> bool:
     return at is not None and now - at >= OLD
 
 
-def stale_check(conn: sqlite3.Connection, owner_id: int, now: datetime) -> str:
-    """The owner's DM turn note's `<memory_check>`: one important fact Dom may be out of date on (in Always in mind,
-    on the owner's page, a fact or preference last heard over six months ago), for a casual check when it fits. One
-    at a time: shown for `CHECK_SHOWN`, then a rest until `CHECK_REST` from its start; the same fact not again for
-    `CHECK_AGAIN`. A fact heard again (said, confirmed, reworded) drops out at once. "" when there is nothing to
-    check."""
-    from dom.memory.demotion import importance
-
+def _check_state(conn: sqlite3.Connection) -> tuple[dict, dict[int, str]]:
     try:
         state = json.loads((conn.execute("SELECT value FROM kv WHERE key = ?", (CHECK_KEY,)).fetchone() or ["{}"])[0])
     except ValueError:
         state = {}
     state = state if isinstance(state, dict) else {}
     asked = {int(k): v for k, v in (state.get("asked") or {}).items() if str(k).isdigit() and isinstance(v, str)}
-    owner = db.find_entity(conn, "owner", "owner")
-    waiting = db.waiting_changes(conn)
-    facts = [f for f in db.facts(conn, layers=("hot",)) if f["entity_kind"] == "owner"
-             and f["kind"] in ("fact", "preference") and f["id"] not in waiting and _stale(f, now)]
+    return state, asked
+
+
+def stale_check(conn: sqlite3.Connection, now: datetime) -> dict | None:
+    """The fact for the owner's DM turn note's `<memory_check>`: one important fact Dom may be out of date on (in
+    Always in mind, on the owner's page, a fact or preference last heard over six months ago), for a casual check when
+    it fits; None when there is nothing to check. Offered until a reply goes out with it (`checked`): then a rest until
+    `CHECK_REST`, and the same fact not again for `CHECK_AGAIN`. Read only, so a turn that is cancelled or sends
+    nothing hasn't asked. A fact heard again (said, confirmed, reworded) drops out at once."""
+    from dom.memory.demotion import importance
+
+    state, asked = _check_state(conn)
     since = _at(state.get("since"))
     if since is not None and now - since < CHECK_REST:
-        shown = next((f for f in facts if f["id"] == state.get("fact")), None)
-        return _check_block(shown) if shown is not None and now - since < CHECK_SHOWN else ""
-    due = [f for f in facts if (at := _at(asked.get(f["id"]))) is None or now - at >= CHECK_AGAIN]
+        return None
+    waiting = db.waiting_changes(conn)
+    due = [f for f in db.facts(conn, layers=("hot",)) if f["entity_kind"] == "owner"
+           and f["kind"] in ("fact", "preference") and f["id"] not in waiting and _stale(f, now)
+           and ((at := _at(asked.get(f["id"]))) is None or now - at >= CHECK_AGAIN)]
     if not due:
-        return ""
+        return None
+    owner = db.find_entity(conn, "owner", "owner")
     owner_page = int(owner["id"]) if owner else None
-    chosen = max(due, key=lambda f: (importance(f, now, owner_page), -f["id"]))
-    asked[chosen["id"]] = now.isoformat()
-    value = json.dumps({"fact": chosen["id"], "since": now.isoformat(),
+    return max(due, key=lambda f: (importance(f, now, owner_page), -f["id"]))
+
+
+def checked(conn: sqlite3.Connection, fact_id: int, now: datetime) -> None:
+    """A reply went out from a turn whose note offered the check on `fact_id`: it has had its one chance."""
+    state, asked = _check_state(conn)
+    asked[int(fact_id)] = now.isoformat()
+    value = json.dumps({"fact": int(fact_id), "since": now.isoformat(),
                         "asked": {str(k): v for k, v in asked.items() if (a := _at(v)) and now - a < CHECK_AGAIN}})
     conn.execute(
         "INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, "
         "updated_at = excluded.updated_at", (CHECK_KEY, value, db.now()),
     )
-    return _check_block(chosen)
 
 
 def _at(value: object) -> datetime | None:
@@ -175,13 +182,22 @@ def _check_block(fact: dict) -> str:
 async def block_for_turn(
     app: App, chat_id: int, scope: str, participant_ids: list[int], texts: list[str], views: Views | None,
 ) -> str:
-    """The turn note's `<recalled_memory>` block and, in the owner's DM, its `<memory_check>` (`stale_check`), or ""
-    (layered memory off, nothing said, nothing found)."""
+    """The turn note's `<recalled_memory>` block, or "" (layered memory off, nothing said, nothing found)."""
     if views is None or not any(t.strip() for t in texts):
         return ""
-    owner = int(app.config.owner_id)
-    found = await app.store.pac_tx(_recall_and_touch, owner, scope, chat_id, list(participant_ids), texts, views.loaded)
-    if scope == "owner_dm" and str(chat_id) == str(owner):
-        if check := await app.store.pac_tx(stale_check, owner, app.dispatch.now()):
-            found = f"{found}\n{check}" if found else check
-    return found
+    return await app.store.pac_tx(
+        _recall_and_touch, int(app.config.owner_id), scope, chat_id, list(participant_ids), texts, views.loaded,
+    )
+
+
+async def check_for_turn(app: App, chat_id: int, scope: str, views: Views | None) -> tuple[int, str] | None:
+    """In the owner's DM with layered memory on: the fact to check (`stale_check`) and its `<memory_check>` block.
+    The turn calls `checked_in_turn` once its reply goes out."""
+    if views is None or scope != "owner_dm" or str(chat_id) != str(app.config.owner_id):
+        return None
+    fact = await app.store.pac_tx(stale_check, app.dispatch.now())
+    return (int(fact["id"]), _check_block(fact)) if fact is not None else None
+
+
+async def checked_in_turn(app: App, fact_id: int) -> None:
+    await app.store.pac_tx(checked, fact_id, app.dispatch.now())

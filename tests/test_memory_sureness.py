@@ -81,29 +81,58 @@ def test_the_prompt_marks_what_dom_is_not_sure_of(store):
 
 
 def check(store, now):
-    return tx(store, lambda c: recall.stale_check(c, OWNER, now))
+    found = tx(store, lambda c: recall.stale_check(c, now))
+    return found["text"] if found else ""
+
+
+def asked(store, text, now):
+    fact_id = store._conn.execute("SELECT id FROM memory_facts WHERE text = ?", (text,)).fetchone()[0]
+    tx(store, lambda c: recall.checked(c, fact_id, now))
 
 
 def test_one_stale_important_fact_at_a_time_gets_a_casual_check(store):
-    job = add(store, "Works at the bakery", age=timedelta(days=300))
-    flat = add(store, "Rents a flat in town", age=timedelta(days=250))
+    add(store, "Works at the bakery", age=timedelta(days=300))
+    add(store, "Rents a flat in town", age=timedelta(days=250))
     add(store, "Fresh fact", age=timedelta(days=2))
     add(store, "Old trip", age=timedelta(days=300), kind="plan")  # a plan is not asked about
     add(store, "Old warm fact", age=timedelta(days=300), layer="warm")  # only what Dom keeps in mind
     first = check(store, NOW)
-    assert first.startswith("<memory_check>")
-    assert ("Works at the bakery" in first) != ("Rents a flat in town" in first)  # one at a time
-    picked = job if "Works at the bakery" in first else flat
-    assert check(store, NOW + timedelta(days=1)) == first  # the same one, for a day or two
+    assert first in ("Works at the bakery", "Rents a flat in town")  # one at a time
+    asked(store, first, NOW)
     assert check(store, NOW + timedelta(days=3)) == ""  # then a rest
     later = check(store, NOW + timedelta(days=8))
-    other = flat if picked == job else job
-    assert fact(store, other)["text"] in later  # a different fact next time
+    assert later and later != first  # a different fact next time
+
+
+def test_the_check_waits_for_a_reply_to_go_out_and_is_never_offered_twice(store):
+    add(store, "Works at the bakery", age=timedelta(days=300))
+    assert check(store, NOW) == "Works at the bakery"
+    assert check(store, NOW + timedelta(minutes=5)) == "Works at the bakery"  # a cancelled turn asked nothing
+    asked(store, "Works at the bakery", NOW + timedelta(minutes=6))
+    assert check(store, NOW + timedelta(minutes=7)) == ""  # asked once: not on the next turn
+    assert check(store, NOW + timedelta(days=30)) == ""  # nor after the rest, for weeks
+
+
+async def test_a_turn_that_sends_its_reply_uses_up_the_check(make_app):
+    from test_memory_prompt import _turn, layered_app
+    from tghelpers import FINAL, turn_requests
+
+    from dom.presence import parse_habits
+
+    app = await layered_app(make_app, (FINAL, FINAL))
+    add(app.store, "Works at the bakery", age=timedelta(days=300) + (NOW - app.dispatch.now()))  # the turn's clock
+    await app.store.set_chat_auth_status(OWNER, "approved", title="Owner")
+    await app.dispatch.presence.wake(OWNER, parse_habits(""))
+    await _turn(app, OWNER, OWNER, 1, "hey", minutes=0)
+    await _turn(app, OWNER, OWNER, 2, "how's it going")
+    notes = [r["messages"][1]["content"] for r in turn_requests(app)]
+    assert len(notes) == 2
+    assert "<memory_check>" in notes[0] and "<memory_check>" not in notes[1]
 
 
 def test_a_fact_heard_again_is_no_longer_checked(store):
     job = add(store, "Works at the bakery", age=timedelta(days=300))
-    assert "Works at the bakery" in check(store, NOW)
+    assert check(store, NOW) == "Works at the bakery"
     tx(store, lambda c: engine.open_unit(c, "owner", "yes").confirm(job))
     assert check(store, NOW + timedelta(days=1)) == ""
 
@@ -130,3 +159,4 @@ async def test_the_owner_saying_it_still_holds_refreshes_it(make_app):
     row = fact(app.store, job)
     assert row["confirmed_by_owner"] == 1 and row["text"] == "Works at the bakery"
     assert layered.doubts(row, {}, datetime.now(timezone.utc)) == []
+
