@@ -1,1 +1,0 @@
-- **Try it live checks a real fetch.** A plugin's self-test can now tell it is running in your live check (`online()` from `_dom`), and Dom's builds write network plugins whose self-test then fetches from the real address. The review page says what a live pass does and doesn't prove: a real fetch only if the self-test makes one, and never that your saved key works.

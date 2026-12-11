@@ -1,1 +1,0 @@
-- **Plugin offers reach your DM.** With openers off (the default), Dom's offer to build a plugin now still comes to your DM as its card, at a quiet moment. An offer that never reached you no longer counts as "Not now" when it lapses after a week, so the same idea isn't blocked for 30 days.

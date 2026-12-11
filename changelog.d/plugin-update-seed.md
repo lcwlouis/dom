@@ -1,1 +1,0 @@
-- **Changing an older plugin keeps its code.** Asking Dom to change a plugin you installed by hand, or one made before plugin projects, now starts the build from a copy of its installed files instead of an empty folder, and the start card says so.
