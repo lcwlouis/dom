@@ -1,11 +1,12 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import CircleAlert from "@lucide/svelte/icons/circle-alert";
   import CircleCheck from "@lucide/svelte/icons/circle-check";
   import CircleDashed from "@lucide/svelte/icons/circle-dashed";
   import CircleSlash from "@lucide/svelte/icons/circle-slash";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import { onMount } from "svelte";
-  import { getJSON, send, type ClaimState, type SetupCheck, type SetupData, type SetupRow } from "$lib/api";
+  import { getJSON, remembered, send, type ClaimState, type SetupCheck, type SetupData, type SetupRow } from "$lib/api";
   import PageHeader from "$lib/components/PageHeader.svelte";
   import PageTabs from "$lib/components/PageTabs.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
@@ -21,8 +22,9 @@
   // browser can't change it. `module` is set on the wizard's own page.
   let { destination, tab, module = undefined }: { destination: Destination; tab: Tab; module?: string } = $props();
 
-  let data = $state<SetupData | null>(null);
-  let claim = $state<ClaimState | null>(null);
+  // What the last visit read shows at once while a fresh read runs (stale-while-revalidate, $lib/api).
+  let data = $state<SetupData | null>(remembered("/api/setup"));
+  let claim = $state<ClaimState | null>(remembered("/api/onboarding/state"));
   let failed = $state("");
   let checking = $state<string>("");
   let saves = $state(0); // bumped when a step saves, so what depends on it (the job starters) is read again
@@ -30,9 +32,9 @@
 
   async function load() {
     try {
-      data = await getJSON<SetupData>("/api/setup");
+      data = await getJSON<SetupData>("/api/setup", undefined, { keep: true });
       failed = "";
-      claim = await getJSON<ClaimState>("/api/onboarding/state").catch(() => null);
+      claim = await getJSON<ClaimState>("/api/onboarding/state", undefined, { keep: true }).catch(() => null);
     } catch (error) {
       failed = error instanceof Error ? error.message : "Unknown error";
     }
@@ -80,7 +82,7 @@
 {:else if failed}
   <StatusNote tone="error" title="Couldn't load the checklist" detail={failed} />
 {:else if !data}
-  <p class="flex items-center gap-2 text-sm text-muted-foreground"><LoaderCircle class="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading…</p>
+  <Skeleton shape="rows" count={5} label="Loading the checklist…" />
 {:else}
   {#if claim && !claim.claimed}
     <Card.Root class="mb-5 border-signal/40">

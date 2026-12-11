@@ -1,8 +1,9 @@
-import { getJSON, send } from "$lib/api";
+import { getJSON, remembered, send } from "$lib/api";
 import { toast } from "$lib/toast.svelte";
 
 /**
- * One Work tab's data: loaded with a GET, replaced by the answer of every write.
+ * One Work tab's data: loaded with a GET, replaced by the answer of every write. A page opened again starts from what
+ * its last load read (`remembered`), shown while the fresh load runs.
  * A write answers { ok, message, ...fresh data }; `ok: false` is a refusal Dom explains (shown as an error toast).
  * A refused request (4xx) toasts its reason through send() and leaves the data as it was.
  */
@@ -11,11 +12,13 @@ export class WorkPage<T extends object> {
   failed = $state("");
   busy = $state(false); // one write at a time: each answer replaces the data
 
-  constructor(readonly path: string) {}
+  constructor(readonly path: string) {
+    this.data = remembered<T>(path);
+  }
 
   async load(query = ""): Promise<void> {
     try {
-      this.data = await getJSON<T>(this.path + query);
+      this.data = await getJSON<T>(this.path + query, undefined, { keep: !query });
       this.failed = "";
     } catch (error) {
       this.failed = error instanceof Error ? error.message : "Unknown error";

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Code from "$lib/components/code/Code.svelte";
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
   import KeyRound from "@lucide/svelte/icons/key-round";
@@ -80,7 +81,7 @@
     <Button variant="outline" href="/app/system/plugins">All plugins</Button>
   </StatusNote>
 {:else if review === null}
-  <div class="h-56 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
+  <Skeleton shape="panels" count={1} class="[&>div]:min-h-56" />
 {:else}
   {@const item = review}
   <Card.Root>

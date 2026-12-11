@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import ArrowRight from "@lucide/svelte/icons/arrow-right";
   import Bell from "@lucide/svelte/icons/bell";
   import BellOff from "@lucide/svelte/icons/bell-off";
@@ -218,7 +219,7 @@
       {/if}
     </div>
   {:else}
-    <div class="h-40 animate-pulse rounded-lg bg-raised/40" aria-hidden="true"></div>
+    <Skeleton shape="lines" count={5} />
   {/if}
   {#snippet footer()}
     <Button onclick={save} disabled={!changed || saving || !holdValid}>Save</Button>

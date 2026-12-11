@@ -1,11 +1,12 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Activity from "@lucide/svelte/icons/activity";
   import AudioLines from "@lucide/svelte/icons/audio-lines";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import Pencil from "@lucide/svelte/icons/pencil";
   import Plus from "@lucide/svelte/icons/plus";
   import { onMount, untrack } from "svelte";
-  import { getJSON, send, type SttView, type TestResult } from "$lib/api";
+  import { getJSON, remembered, send, type SttView, type TestResult } from "$lib/api";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
   import { Badge } from "$lib/components/ui/badge";
@@ -47,13 +48,16 @@
 
   async function load() {
     try {
-      sync(await getJSON<SttView>("/api/media/stt"));
+      sync(await getJSON<SttView>("/api/media/stt", undefined, { keep: true }));
       failed = "";
     } catch (error) {
       failed = error instanceof Error ? error.message : "Unknown error";
     }
   }
 
+  // The last visit's read shows at once while a fresh one runs (stale-while-revalidate, $lib/api).
+  const kept = remembered<SttView>("/api/media/stt");
+  if (kept) sync(kept);
   onMount(load);
 
   $effect(() => {
@@ -145,8 +149,7 @@
     <Button variant="secondary" onclick={load}>Retry</Button>
   </StatusNote>
 {:else if !view}
-  <p role="status" class="sr-only">Loading speech-to-text…</p>
-  <div class="h-48 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
+  <Skeleton shape="cards" count={1} class="contents" label="Loading speech-to-text…" />
 {:else if editing}
   <Card.Root class="col-span-full" aria-labelledby={`${id}-editor-title`}>
     <form onsubmit={save} class="contents">

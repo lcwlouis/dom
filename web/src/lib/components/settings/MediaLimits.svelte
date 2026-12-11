@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import { onMount, untrack } from "svelte";
   import { getJSON, send, type SpendView, type Spontaneity, type StudioLimits, type StudioLimitsView, type StudioScope, type StudioTier } from "$lib/api";
@@ -270,7 +271,7 @@
       <Button variant="secondary" onclick={load}>Retry</Button>
     </StatusNote>
   {:else if !view || !drafts}
-    <p role="status" class="text-sm text-muted-foreground">Loading…</p>
+    <Skeleton shape="lines" count={4} />
   {:else}
     {@const owner = view.owner}
     <div class="@container/limits grid gap-4">

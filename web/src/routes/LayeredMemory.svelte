@@ -1,4 +1,6 @@
 <script lang="ts">
+  import PageAction from "$lib/components/kit/PageAction.svelte";
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import FolderOpen from "@lucide/svelte/icons/folder-open";
   import { untrack } from "svelte";
   import DomLifeView from "$lib/components/memory/layered/DomLife.svelte";
@@ -9,7 +11,6 @@
   import PageHeader from "$lib/components/PageHeader.svelte";
   import PageTabs from "$lib/components/PageTabs.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
-  import { buttonVariants } from "$lib/components/ui/button";
   import type { ReviewKind } from "$lib/components/waiting/review";
   import { memory, type DomLife, type Fact, type Inbox, type Overview, type PageView } from "$lib/memory-api";
   import type { Destination, Tab } from "$lib/nav";
@@ -92,7 +93,7 @@
   <PageHeader kicker={destination.label} title={view === "dom" ? "Dom's own life" : tab.label} subtitle={tab.blurb}>
     {#snippet aside()}
       {#if view === "overview"}
-        <a href="/app/memory?files=1" class={buttonVariants({ variant: "secondary" })}><FolderOpen aria-hidden="true" />Soul file and imports</a>
+        <PageAction href="/app/memory?files=1" variant="secondary" icon={FolderOpen} label="Soul file and imports" />
       {/if}
     {/snippet}
   </PageHeader>
@@ -101,7 +102,7 @@
   {#if loaded === null && failed}
     <StatusNote tone="error" title="Couldn't load Dom's memory" detail={`Dom's dashboard answered: ${failed}.`} />
   {:else if loaded === null}
-    <div class="h-40 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
+    <Skeleton shape="panels" count={3} />
   {:else if view === "overview" && overview}
     <OverviewView data={overview} onopen={open} onchanged={load} />
   {:else if view === "page" && page}

@@ -79,12 +79,33 @@ export const EXPIRED = "Dashboard access expired: reload to sign in";
 
 /** A read. A 403 from the middleware (plain text, not a route's JSON) means the sign-in ran out: an ApiError(403)
  * saying so, which a page can tell from any other failure. */
-export async function getJSON<T>(path: string, signal?: AbortSignal): Promise<T> {
+export async function getJSON<T>(path: string, signal?: AbortSignal, { keep = false }: { keep?: boolean } = {}): Promise<T> {
+  const since = writes;
   const response = await fetch(path, { credentials: "same-origin", headers: { Accept: "application/json" }, signal });
   if (response.status === 403 && !response.headers.get("content-type")?.includes("json")) throw new ApiError(403, EXPIRED);
   if (!response.ok) throw new Error(`${response.status} ${response.statusText}`.trim());
-  return (await response.json()) as T;
+  const data = (await response.json()) as T;
+  // A read that began before a write may hold what the write changed: it is shown, but never kept.
+  if (keep && since === writes) {
+    kept.delete(path);
+    kept.set(path, data);
+    if (kept.size > KEPT) kept.delete(kept.keys().next().value!);
+  }
+  return data;
 }
+
+/**
+ * Stale-while-revalidate for a page's own data: a page reads with `getJSON(path, undefined, { keep: true })` and starts
+ * from `remembered(path)`, so coming back to it shows what it showed last at once while the fresh read replaces it,
+ * instead of a loading state each time. Only this tab's memory holds them, the last few pages' worth. Any write forgets
+ * them all, so a page never comes back showing something a write since changed (a switch flipping back, then forward).
+ */
+export function remembered<T>(path: string): T | null {
+  return (kept.get(path) as T | undefined) ?? null;
+}
+const kept = new Map<string, unknown>();
+const KEPT = 40;
+let writes = 0;
 
 /** A failed write: the status and the server's `detail`, plus per-slot `errors` where the route gives them. */
 export class ApiError extends Error {
@@ -107,10 +128,13 @@ export class ApiError extends Error {
  *   throws an ApiError so the caller can put things back or mark the failing field. Pass `quiet` when the caller
  *   shows the error itself.
  * - Settings writes take the GET's `revision`; a 409 means the file moved under the page: reload, then retry.
+ * - Every write forgets the pages' remembered reads (`remembered`). Pass `reads` for a POST that changes nothing (a
+ *   plugin panel's render), so it doesn't.
  * - Optimistic UI only where a write cannot fail on content (a switch): flip at once, flip back in the catch.
  *   Anything the server checks or tests (a provider) waits for the answer.
  */
-export async function send<T>(path: string, body: unknown, { quiet = false }: { quiet?: boolean } = {}): Promise<T> {
+export async function send<T>(path: string, body: unknown, { quiet = false, reads = false }: { quiet?: boolean; reads?: boolean } = {}): Promise<T> {
+  if (!reads) forget();
   let response: Response;
   try {
     response = await fetch(path, {
@@ -119,6 +143,7 @@ export async function send<T>(path: string, body: unknown, { quiet = false }: { 
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify(body),
     });
+    if (!reads) forget(); // a read that began while this write was under way may predate it too
   } catch {
     return fail(new ApiError(0, "Couldn't reach Dom. Check the connection and try again."), quiet);
   }
@@ -138,6 +163,12 @@ export async function send<T>(path: string, body: unknown, { quiet = false }: { 
   }
   const detail = typeof result.detail === "string" ? result.detail : `Request failed (${response.status}).`;
   return fail(new ApiError(response.status, detail, Array.isArray(result.errors) ? result.errors : []), quiet);
+}
+
+/** Drop every remembered read: called around every write. */
+export function forget() {
+  writes++;
+  kept.clear();
 }
 
 function fail(error: ApiError, quiet: boolean): never {

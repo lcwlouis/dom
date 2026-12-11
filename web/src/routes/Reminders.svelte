@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Bell from "@lucide/svelte/icons/bell";
   import { onMount } from "svelte";
   import type { RemindersData, Reminder } from "$lib/api";
@@ -105,7 +106,7 @@
     <Button variant="outline" onclick={() => page.load()}>Try again</Button>
   </StatusNote>
 {:else if page.data === null}
-  <div class="h-40 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
+  <Skeleton shape="rows" />
 {:else if rows.length === 0}
   <StatusNote title="No reminders yet" detail="Ask Dom to remind you of something and it shows up here." />
 {:else}

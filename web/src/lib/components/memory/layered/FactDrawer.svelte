@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Lock from "@lucide/svelte/icons/lock";
   import Trash from "@lucide/svelte/icons/trash-2";
   import X from "@lucide/svelte/icons/x";
@@ -215,7 +216,7 @@
         </section>
       </div>
     {:else}
-      <div class="m-4 h-40 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
+      <Skeleton shape="lines" count={5} class="m-4" />
     {/if}
   </Sheet.Content>
 </Sheet.Root>

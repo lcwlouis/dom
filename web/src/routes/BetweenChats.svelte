@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import ArrowLeftRight from "@lucide/svelte/icons/arrow-left-right";
   import { onMount } from "svelte";
   import { getJSON, type BetweenChatsData, type BetweenItem, type BetweenPage } from "$lib/api";
@@ -79,7 +80,7 @@
     <Button variant="outline" onclick={() => page.load()}>Try again</Button>
   </StatusNote>
 {:else if page.data === null}
-  <div class="h-40 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
+  <Skeleton shape="panels" count={3} />
 {:else}
   <p class="mb-3 text-sm text-muted-foreground" role="status">
     {MODES[page.data.pings] ?? ""} {FOLLOW_UPS[page.data.follow_ups] ?? ""} {PASS_ON[page.data.pass_on] ?? ""} Change them in

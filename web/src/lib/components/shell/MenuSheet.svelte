@@ -11,12 +11,15 @@
   import { cn } from "$lib/utils";
 
   // Phone and tablet: the four destinations and their tabs, behind one button in the top row. Nothing stays on screen.
+  // On a phone it is the one way between a destination's pages (there is no tab strip there), so it opens with the
+  // page you are on in view, marked, under its destination with its sibling pages around it.
   let { path, current }: { path: string; current: Destination } = $props();
 
   // The page the menu marks: the tab the address belongs to (Reminders, never Tasks, at /app/work/reminders).
   const located = $derived(locate(path).tab);
 
   let open = $state(false);
+  let list = $state<HTMLElement | null>(null);
   let navigated = false; // a tap on a link lands focus on the new page's heading, not back on the button
 
   function go() {
@@ -28,6 +31,12 @@
     "flex min-h-11 items-center gap-3 rounded-[0.7rem] border border-transparent px-3 text-[0.95rem] text-muted-foreground transition-colors hover:bg-raised hover:text-foreground";
   const active = "border-signal/35 bg-tint text-foreground hover:bg-tint";
   const label = $derived(shell.waiting ? `Menu, ${shell.waiting} waiting for you` : "Menu");
+
+  // A page low in the list (Settings' Turn log) would open below the fold: bring it into view, at once.
+  $effect(() => {
+    if (!open || !list) return;
+    list.querySelector<HTMLElement>('[aria-current="page"]')?.scrollIntoView({ block: "nearest" });
+  });
 </script>
 
 <Sheet.Root bind:open>
@@ -53,7 +62,7 @@
       </Sheet.Close>
     </div>
     <Sheet.Description class="sr-only">Every page of Dom's dashboard.</Sheet.Description>
-    <nav aria-label="Menu" class="no-scrollbar flex-1 overflow-y-auto px-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+    <nav bind:this={list} aria-label="Menu" class="no-scrollbar flex-1 overflow-y-auto px-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
       <a
         href={waiting.href}
         onclick={go}
@@ -89,7 +98,7 @@
               {destination.label}
             </a>
             {#if destination.tabs}
-              <ul class="mt-0.5 mb-1 ml-[1.15rem] grid gap-0.5 border-l pl-3" aria-label={`${destination.label} pages`}>
+              <ul class={cn("mt-0.5 mb-1 ml-[1.15rem] grid gap-0.5 border-l pl-3", here && "border-signal/45")} aria-label={`${destination.label} pages`}>
                 {#each visibleTabs(destination) as tab (tab.id)}
                   {@const on = here && located?.id === tab.id}
                   <li>

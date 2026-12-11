@@ -1,6 +1,7 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import { onMount, untrack } from "svelte";
-  import { getJSON, type ServicesView } from "$lib/api";
+  import { getJSON, remembered, type ServicesView } from "$lib/api";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
   import { Button } from "$lib/components/ui/button";
@@ -22,13 +23,16 @@
 
   async function load() {
     try {
-      show(await getJSON<ServicesView>("/api/services"));
+      show(await getJSON<ServicesView>("/api/services", undefined, { keep: true }));
       failed = "";
     } catch (error) {
       failed = error instanceof Error ? error.message : "Unknown error";
     }
   }
 
+  // The last visit's read shows at once while a fresh one runs (stale-while-revalidate, $lib/api).
+  const kept = remembered<ServicesView>("/api/services");
+  if (kept) show(kept);
   onMount(load);
   $effect(() => {
     const current = revision;
@@ -48,8 +52,7 @@
     <Button variant="secondary" onclick={load}>Retry</Button>
   </StatusNote>
 {:else if !view}
-  <p class="sr-only" role="status">Loading services…</p>
-  <div class="h-64 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
+  <Skeleton shape="cards" label="Loading services…" />
 {:else}
   <div class="mb-4 flex items-center gap-1.5">
     <h2 class="text-lg font-semibold">Services</h2>

@@ -1,4 +1,4 @@
-import { ApiError, getJSON, send, type ActivitiesData } from "$lib/api";
+import { ApiError, getJSON, remembered, send, type ActivitiesData } from "$lib/api";
 import { shell } from "$lib/shell.svelte";
 import { toast } from "$lib/toast.svelte";
 
@@ -13,13 +13,13 @@ export type Outcome = { ok: boolean; error?: string };
  * the caller to show beside the field instead of a toast (the checks' plain words, such as "copies your words").
  */
 export class ActivitiesPage {
-  data = $state<ActivitiesData | null>(null);
+  data = $state<ActivitiesData | null>(remembered<ActivitiesData>(BASE)); // the last read, shown while a fresh one loads
   failed = $state("");
   busy = $state(false);
 
   async load(): Promise<void> {
     try {
-      this.take(await getJSON<ActivitiesData>(BASE));
+      this.take(await getJSON<ActivitiesData>(BASE, undefined, { keep: true }));
       this.failed = "";
     } catch (error) {
       this.failed = error instanceof Error ? error.message : "Unknown error";

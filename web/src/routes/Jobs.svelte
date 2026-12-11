@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import CalendarClock from "@lucide/svelte/icons/calendar-clock";
   import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import ChevronUp from "@lucide/svelte/icons/chevron-up";
@@ -229,7 +230,7 @@
     <Button variant="outline" onclick={() => page.load()}>Try again</Button>
   </StatusNote>
 {:else if data === null}
-  <div class="h-44 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
+  <Skeleton shape="rows" />
 {:else}
   {#if !data.enabled}
     <StatusNote

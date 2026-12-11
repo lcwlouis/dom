@@ -1,8 +1,9 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
   import { onMount } from "svelte";
-  import { getJSON, send, type MediaInputs } from "$lib/api";
+  import { getJSON, remembered, send, type MediaInputs } from "$lib/api";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
   import { Badge } from "$lib/components/ui/badge";
@@ -12,13 +13,13 @@
 
   // What each chat model takes as input (E73): photos and voice go to it natively when it accepts them, and as a
   // description otherwise. "Probe again" re-runs the one-off image test on models without an `input` setting.
-  let data = $state<MediaInputs | null>(null);
+  let data = $state<MediaInputs | null>(remembered("/api/media/inputs")); // the last visit's, while a fresh read runs
   let failed = $state("");
   let probing = $state(false);
 
   async function load() {
     try {
-      data = await getJSON<MediaInputs>("/api/media/inputs");
+      data = await getJSON<MediaInputs>("/api/media/inputs", undefined, { keep: true });
       failed = "";
     } catch (error) {
       failed = error instanceof Error ? error.message : "Unknown error";
@@ -68,7 +69,7 @@
         <Button variant="secondary" onclick={load}>Retry</Button>
       </StatusNote>
     {:else if !data}
-      <p role="status" class="text-sm text-muted-foreground">Loading…</p>
+      <Skeleton shape="lines" />
     {:else}
       <p class="mb-3 text-sm">
         The chat route takes: {data.route_accepts.length ? data.route_accepts.map(word).join(", ") : "text only"}.

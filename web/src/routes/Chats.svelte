@@ -1,7 +1,10 @@
 <script lang="ts">
+  import Inbox from "@lucide/svelte/icons/inbox";
+  import PageAction from "$lib/components/kit/PageAction.svelte";
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Sparkles from "@lucide/svelte/icons/sparkles";
   import { onMount } from "svelte";
-  import { getJSON, send, type ChatList as ChatListData, type ChatsData } from "$lib/api";
+  import { getJSON, remembered, send, type ChatList as ChatListData, type ChatsData } from "$lib/api";
   import PageHeader from "$lib/components/PageHeader.svelte";
   import PageTabs from "$lib/components/PageTabs.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
@@ -23,14 +26,15 @@
 
   type Written = ChatsData & { message: string; changed?: boolean };
 
-  let data = $state<ChatsData | null>(null);
-  let list = $state<ChatListData | null>(null);
+  // What the last visit read shows at once while a fresh read runs (stale-while-revalidate, $lib/api).
+  let data = $state<ChatsData | null>(remembered("/api/chats"));
+  let list = $state<ChatListData | null>(remembered("/api/chats/list"));
   let failed = $state("");
   let busy = $state(false); // one write at a time: each answer replaces the page data
 
   async function load() {
     try {
-      [data, list] = await Promise.all([getJSON<ChatsData>("/api/chats"), getJSON<ChatListData>("/api/chats/list")]);
+      [data, list] = await Promise.all([getJSON<ChatsData>("/api/chats", undefined, { keep: true }), getJSON<ChatListData>("/api/chats/list", undefined, { keep: true })]);
       failed = "";
     } catch (error) {
       failed = error instanceof Error ? error.message : "Unknown error";
@@ -66,7 +70,7 @@
 <PageHeader kicker={destination.label} title="All chats" subtitle={tab.blurb}>
   {#snippet aside()}
     {#if data && data.pending}
-      <Button href="/app/waiting" variant="secondary" size="sm">{data.pending} waiting for approval</Button>
+      <PageAction href="/app/waiting" variant="secondary" icon={Inbox} label={`${data.pending} waiting for approval`} />
     {/if}
   {/snippet}
 </PageHeader>
@@ -77,10 +81,7 @@
     <Button variant="secondary" onclick={load}>Retry</Button>
   </StatusNote>
 {:else if data === null || list === null}
-  <p class="sr-only" role="status">Loading chats…</p>
-  <div class="grid gap-4" aria-hidden="true">
-    {#each [0, 1, 2] as index (index)}<div class="h-28 animate-pulse rounded-xl border bg-surface"></div>{/each}
-  </div>
+  <Skeleton shape="panels" count={3} label="Loading chats…" />
 {:else}
   {@const chats = data}
   <Card.Root class="mb-6" aria-labelledby="vibe-title">

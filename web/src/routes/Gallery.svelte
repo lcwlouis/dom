@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Activity from "@lucide/svelte/icons/activity";
   import Check from "@lucide/svelte/icons/check";
   import Plus from "@lucide/svelte/icons/plus";
@@ -502,6 +503,23 @@
       <StatusNote tone="error" title="Couldn't connect" detail="Homelab is not answering. Check the endpoint and try again.">
         <Button variant="secondary" size="sm">Retry</Button>
       </StatusNote>
+    </Card.Content>
+  </Card.Root>
+
+  <Card.Root class="md:col-span-2" aria-labelledby="g-loading">
+    <Card.Header>
+      <Card.Title id="g-loading" class="text-lg">Loading</Card.Title>
+      <Card.Description>
+        Skeleton: a page's loading state in the shape of what is coming, so it is there at once and its data fills in.
+        Panels, rows and lines here; cards and a block too. Still under reduced motion.
+      </Card.Description>
+    </Card.Header>
+    <Card.Content class="grid gap-4 md:grid-cols-2">
+      <Skeleton shape="panels" count={1} sections={3} label="" />
+      <div class="grid content-start gap-4">
+        <Skeleton shape="rows" count={2} label="" />
+        <Skeleton shape="lines" label="" />
+      </div>
     </Card.Content>
   </Card.Root>
 

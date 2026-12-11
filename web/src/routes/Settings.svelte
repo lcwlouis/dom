@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Activity from "@lucide/svelte/icons/activity";
   import ArrowDown from "@lucide/svelte/icons/arrow-down";
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
@@ -20,7 +21,7 @@
   import Trash from "@lucide/svelte/icons/trash";
   import { onMount, untrack, type Component } from "svelte";
   import {
-    getJSON,
+    getJSON, remembered,
     send,
     type ModelSettings,
     type Permission,
@@ -123,26 +124,37 @@
   async function load() {
     try {
       const [loadedModels, loadedPermissions] = await Promise.all([
-        getJSON<ModelSettings>("/api/models"),
-        getJSON<Permissions>("/api/permissions"),
+        getJSON<ModelSettings>("/api/models", undefined, { keep: true }),
+        getJSON<Permissions>("/api/permissions", undefined, { keep: true }),
       ]);
-      models = loadedModels;
+      take(loadedModels, loadedPermissions);
       void loadStudio();
-      permissions = loadedPermissions.items;
-      desktopSteps = loadedPermissions.desktop_steps;
-      replyControls = loadedPermissions.reply_controls;
-      jobsLimits = loadedPermissions.jobs_limits;
-      pings = loadedPermissions.between_chats_pings;
-      followUps = loadedPermissions.between_chats_follow_ups;
-      passOn = loadedPermissions.between_chats_pass_on;
-      profileEvery = loadedPermissions.profile_photo_every_days;
-      revision = loadedModels.revision;
       failed = "";
     } catch (error) {
       failed = error instanceof Error ? error.message : "Unknown error";
     }
   }
 
+  function take(loadedModels: ModelSettings, loadedPermissions: Permissions) {
+    models = loadedModels;
+    permissions = loadedPermissions.items;
+    desktopSteps = loadedPermissions.desktop_steps;
+    replyControls = loadedPermissions.reply_controls;
+    jobsLimits = loadedPermissions.jobs_limits;
+    pings = loadedPermissions.between_chats_pings;
+    followUps = loadedPermissions.between_chats_follow_ups;
+    passOn = loadedPermissions.between_chats_pass_on;
+    profileEvery = loadedPermissions.profile_photo_every_days;
+    revision = loadedModels.revision;
+  }
+
+  // What the last visit read shows at once while a fresh read runs (stale-while-revalidate, $lib/api). A save made
+  // in the meantime still carries a revision, so one against settings that moved is refused, not lost.
+  {
+    const keptModels = remembered<ModelSettings>("/api/models");
+    const keptPermissions = remembered<Permissions>("/api/permissions");
+    if (keptModels && keptPermissions) take(keptModels, keptPermissions);
+  }
   onMount(load);
 
   async function loadStudio() {
@@ -723,10 +735,7 @@
     <Button variant="secondary" onclick={load}>Retry</Button>
   </StatusNote>
 {:else if models === null}
-  <p class="sr-only" role="status">Loading settings…</p>
-  <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3" aria-hidden="true">
-    {#each [0, 1, 2] as index (index)}<div class="h-64 animate-pulse rounded-xl border bg-surface"></div>{/each}
-  </div>
+  <Skeleton shape="cards" sections={4} label="Loading settings…" />
 {:else}
   {@const settings = models}
   {#if settings.restart_required || servicesRestart}

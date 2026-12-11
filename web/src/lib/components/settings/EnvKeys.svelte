@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import KeyRound from "@lucide/svelte/icons/key-round";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import { onMount } from "svelte";
@@ -79,7 +80,7 @@
           <Button variant="secondary" onclick={load}>Retry</Button>
         </StatusNote>
       {:else if keys === null}
-        <p role="status" class="text-sm text-muted-foreground">Loading…</p>
+        <Skeleton shape="lines" />
       {:else if keys.length}
         <ul class="divide-y rounded-xl border">
           {#each keys as row (row.name)}

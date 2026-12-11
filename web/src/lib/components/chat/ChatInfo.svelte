@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import { send, type Chat, type ChatsData, type HomeData } from "$lib/api";
   import ChatMedia from "$lib/components/ChatMedia.svelte";
   import * as AlertDialog from "$lib/components/ui/alert-dialog";
@@ -70,7 +71,7 @@
   {#if own}<DomNow {home} />{/if}
 
   {#if !chat}
-    {#if !data}<div class="h-32 animate-pulse rounded-lg bg-raised" aria-hidden="true"></div>{/if}
+    {#if !data}<Skeleton shape="lines" count={4} />{/if}
   {:else}
     {@const target = chat}
     <section aria-labelledby="info-presence" class={own ? "border-t pt-4" : ""}>

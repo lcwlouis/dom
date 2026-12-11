@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import { onMount, tick } from "svelte";
   import { getJSON, type ChatMessages } from "$lib/api";
   import MessageBubble from "$lib/components/MessageBubble.svelte";
@@ -91,8 +92,7 @@
   {#if !loaded && failed}
     <p role="alert" class="text-sm text-coral">Couldn't load the messages: {failed}. <Button variant="link" size="xs" onclick={load}>Retry</Button></p>
   {:else if !loaded}
-    <div class="h-24 animate-pulse rounded-lg bg-raised/60" aria-hidden="true"></div>
-    <p class="sr-only" role="status">Loading messages…</p>
+    <Skeleton shape="lines" count={4} label="Loading messages…" />
   {:else if messages.length === 0}
     <p class="text-sm text-muted-foreground">No messages yet.</p>
   {:else if full}

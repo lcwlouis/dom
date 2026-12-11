@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
   import { onMount } from "svelte";
   import { ApiError, send, type PanelResult } from "$lib/api";
@@ -17,7 +18,7 @@
     if (loading) return;
     loading = true;
     try {
-      result = await send<PanelResult>("/api/system/plugins/panel", { name: plugin, panel_id: id }, { quiet: true });
+      result = await send<PanelResult>("/api/system/plugins/panel", { name: plugin, panel_id: id }, { quiet: true, reads: true });
       failed = "";
     } catch (error) {
       failed = error instanceof ApiError ? error.message : "The panel could not run.";
@@ -43,7 +44,7 @@
     {#if failed || result?.error}
       <p class="text-coral" role="status">{failed || result?.error}</p>
     {:else if result === null}
-      <p class="text-muted-foreground">Loading from plugin {plugin}…</p>
+      <Skeleton shape="lines" label={`Loading from plugin ${plugin}…`} />
     {:else}
       {#each result.paragraphs as text, index (index)}<p class="break-words whitespace-pre-wrap">{text}</p>{/each}
       {#if result.pairs.length}

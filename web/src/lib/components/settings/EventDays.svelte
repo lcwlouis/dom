@@ -1,6 +1,7 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import { onMount } from "svelte";
-  import { getJSON, send, type StudioEventDays } from "$lib/api";
+  import { getJSON, remembered, send, type StudioEventDays } from "$lib/api";
   import { Button } from "$lib/components/ui/button";
   import { toast } from "$lib/toast.svelte";
   import SettingCard from "./SettingCard.svelte";
@@ -8,13 +9,13 @@
   // Days in Dom's own life (a trip, a concert, his birthday) on which he raised his media limits himself. The owner
   // sets the ceiling and the weekly allowance in config.toml ([studio] event_day_max_multiplier, event_days_per_week)
   // and can cancel a day here; the limits go back to normal at once.
-  let view = $state<StudioEventDays | null>(null);
+  let view = $state<StudioEventDays | null>(remembered("/api/studio/event-days")); // the last visit's, while a fresh read runs
   let failed = $state("");
   let cancelling = $state<number | null>(null);
 
   async function load() {
     try {
-      view = await getJSON<StudioEventDays>("/api/studio/event-days");
+      view = await getJSON<StudioEventDays>("/api/studio/event-days", undefined, { keep: true });
       failed = "";
     } catch (error) {
       failed = error instanceof Error ? error.message : "Unknown error";
@@ -50,7 +51,7 @@
     <p role="alert" class="text-sm text-coral">Couldn't load the event days: {failed}.</p>
     <Button variant="secondary" class="mt-2" onclick={load}>Retry</Button>
   {:else if !view}
-    <p role="status" class="text-sm text-muted-foreground">Loading…</p>
+    <Skeleton shape="lines" />
   {:else if view.ceiling <= 1}
     <p class="text-sm text-muted-foreground">Event days are off. Set <code>event_day_max_multiplier</code> above 1 to allow them.</p>
   {:else if !view.events.length}

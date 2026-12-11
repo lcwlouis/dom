@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Code from "$lib/components/code/Code.svelte";
   import Copy from "@lucide/svelte/icons/copy";
   import { onMount } from "svelte";
@@ -36,7 +37,7 @@
     <Button variant="outline" onclick={() => page.load()}>Try again</Button>
   </StatusNote>
 {:else if page.data === null}
-  <div class="h-40 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
+  <Skeleton shape="rows" />
 {:else if page.data.briefs.length === 0}
   <StatusNote
     title="No core-change briefs yet"

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import PageAction from "$lib/components/kit/PageAction.svelte";
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import NativeSelect from "$lib/components/kit/NativeSelect.svelte";
   import Eye from "@lucide/svelte/icons/eye";
   import EyeOff from "@lucide/svelte/icons/eye-off";
@@ -10,7 +12,7 @@
   import Trash from "@lucide/svelte/icons/trash";
   import { onMount } from "svelte";
   import {
-    getJSON,
+    getJSON, remembered,
     invitesLabel,
     send,
     type AccessData,
@@ -41,8 +43,9 @@
 
   let { destination, tab }: { destination: Destination; tab: Tab } = $props();
 
-  let data = $state<AccessData | null>(null);
-  let allowanceList = $state<Allowance[] | null>(null);
+  // What the last visit read shows at once while a fresh read runs (stale-while-revalidate, $lib/api).
+  let data = $state<AccessData | null>(remembered("/api/access"));
+  let allowanceList = $state<Allowance[] | null>(remembered<AllowancesData>("/api/access/allowances")?.allowances ?? null);
   let failed = $state("");
   let busy = $state(false);
   let section = $state("logins");
@@ -95,7 +98,7 @@
 
   async function load(query = "") {
     try {
-      data = await getJSON<AccessData>(`/api/access${query}`);
+      data = await getJSON<AccessData>(`/api/access${query}`, undefined, { keep: !query });
       failed = "";
     } catch (error) {
       failed = error instanceof Error ? error.message : "Unknown error";
@@ -104,7 +107,7 @@
 
   async function loadAllowances() {
     try {
-      allowanceList = (await getJSON<AllowancesData>("/api/access/allowances")).allowances;
+      allowanceList = (await getJSON<AllowancesData>("/api/access/allowances", undefined, { keep: true })).allowances;
     } catch {
       allowanceList = null;
     }
@@ -234,7 +237,7 @@
   {#snippet aside()}
     {#if shell.session}
       <!-- Only a sign-in link's cookie can be ended here; a token or Access sign-in has nothing to sign out of. -->
-      <Button variant="outline" onclick={signOut}><LogOut aria-hidden="true" />Sign out of this browser</Button>
+      <PageAction onclick={signOut} icon={LogOut} label="Sign out of this browser" />
     {/if}
   {/snippet}
 </PageHeader>
@@ -245,8 +248,7 @@
     <Button variant="outline" onclick={() => load()}>Try again</Button>
   </StatusNote>
 {:else if data === null}
-  <p class="sr-only" role="status">Loading…</p>
-  <div class="h-44 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
+  <Skeleton shape="panels" count={3} sections={3} />
 {:else}
   {#if data.pending_permissions.length > 0}
     <Card.Root class="mb-5 border-signal/50">

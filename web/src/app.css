@@ -203,6 +203,11 @@
   html {
     @apply bg-background text-foreground font-sans antialiased;
     font-feature-settings: "ss01", "cv11";
+    /* A classic scrollbar (a Mac set to always show them, a mouse plugged in, Windows) always keeps its track, so a
+       page change that shortens the page for a moment (a load, a short page) never takes it away and slides
+       everything sideways. `scrollbar-gutter: stable` alone isn't kept on the root everywhere (Safari has none).
+       Overlay scrollbars (phones, a Mac's default) take no room either way. */
+    overflow-y: scroll;
   }
   body {
     @apply min-h-dvh;
@@ -235,8 +240,29 @@
       animation: none;
     }
   }
+  /* A loading placeholder in the shape of what is coming (kit/Skeleton.svelte): a soft band sweeps across it. Under
+     reduced motion it holds still. */
+  .skeleton {
+    background: linear-gradient(90deg, var(--raised) 0%, color-mix(in oklab, var(--raised) 45%, var(--surface)) 50%, var(--raised) 100%);
+    background-size: 200% 100%;
+    animation: skeleton-sweep 1.6s ease-in-out infinite;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .skeleton {
+      animation: none;
+    }
+  }
   .kicker {
     @apply font-mono text-[0.7rem] tracking-[0.16em] uppercase text-muted-foreground;
+  }
+}
+
+@keyframes skeleton-sweep {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
   }
 }
 

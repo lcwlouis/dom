@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import { onMount } from "svelte";
   import type { Breakdown, UsageData, UsagePart } from "$lib/api";
   import EstimateMark from "$lib/components/kit/EstimateMark.svelte";
@@ -89,7 +90,7 @@
     <Button variant="outline" onclick={() => page.load()}>Try again</Button>
   </StatusNote>
 {:else if page.data === null}
-  <div class="h-56 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
+  <Skeleton shape="panels" count={2} class="lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)] [&>div]:min-h-56" />
 {:else}
   {@const data = page.data}
   <div class="grid gap-4 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]">

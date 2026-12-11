@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import HeartOff from "@lucide/svelte/icons/heart-off";
   import ScrollText from "@lucide/svelte/icons/scroll-text";
@@ -98,7 +99,7 @@
     <Button variant="outline" onclick={() => page.load()}>Try again</Button>
   </StatusNote>
 {:else if page.data === null}
-  <div class="h-56 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
+  <Skeleton shape="rows" count={6} />
 {:else}
   {@const data = page.data}
   {#if data.visits.length || data.cross_chat.length}

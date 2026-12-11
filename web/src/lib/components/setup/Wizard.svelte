@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import CircleCheck from "@lucide/svelte/icons/circle-check";
   import CircleX from "@lucide/svelte/icons/circle-x";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
@@ -139,7 +140,7 @@
 {#if failed}
   <StatusNote tone="error" title="Couldn't load the setup steps" detail={failed} />
 {:else if !steps}
-  <p class="flex items-center gap-2 text-sm text-muted-foreground"><LoaderCircle class="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading…</p>
+  <Skeleton shape="panels" count={1} />
 {:else if step}
   <nav aria-label="Setup steps" class="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-meta text-muted-foreground">
     {#each steps as item, position (item.id)}

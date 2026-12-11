@@ -1,7 +1,8 @@
 <script lang="ts">
+  import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import { onMount } from "svelte";
-  import { getJSON, send, type SpendArea, type SpendView } from "$lib/api";
+  import { getJSON, remembered, send, type SpendArea, type SpendView } from "$lib/api";
   import EstimateMark from "$lib/components/kit/EstimateMark.svelte";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import PageHeader from "$lib/components/PageHeader.svelte";
@@ -41,13 +42,16 @@
 
   async function load() {
     try {
-      show(await getJSON<SpendView>("/api/spend"));
+      show(await getJSON<SpendView>("/api/spend", undefined, { keep: true }));
       failed = "";
     } catch (error) {
       failed = error instanceof Error ? error.message : "Unknown error";
     }
   }
 
+  // What the last visit read shows at once while a fresh read runs (stale-while-revalidate, $lib/api).
+  const kept = remembered<SpendView>("/api/spend");
+  if (kept) show(kept);
   onMount(load);
 
   const money = (amount: number) => `$${amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -168,8 +172,7 @@
     <Button variant="outline" onclick={load}>Try again</Button>
   </StatusNote>
 {:else if view === null || draft === null}
-  <p class="sr-only" role="status">Loading spend…</p>
-  <div class="h-56 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
+  <Skeleton shape="panels" count={3} label="Loading spend…" />
 {:else}
   {@const data = view}
   {@const plot = chart(data)}
