@@ -714,11 +714,12 @@ def backed(ledger: TurnLedger, action: RequestedAction, owner_text: str) -> bool
     )
 
 
-# A goal's check-in said to have moved: the check-in first, then a move verb in the same clause ("the check-in slid
-# along with it", "your check-ins moved to Sat"). A goal's check-in rhythm said in passing names no move.
+# A goal's check-in said to have moved: the check-in first, then a past move verb in the same clause ("the check-in slid
+# along with it", "your check-ins have moved to Sat"). How goals work ("your check-in slides along with the goal",
+# "it will move") and a check-in rhythm said in passing name no move done.
 _CHECK_IN_MOVE = re.compile(
-    r"\bcheck[- ]?ins?\b(?:\s+reminders?)?(?P<gap>[^.!?;\n]{0,60}?)\b(?:moved|shifted|rescheduled|pushed back|slid|slides"
-    r"|bumped|(?:moves|went|came|followed) along)\b",
+    r"\bcheck[- ]?ins?\b(?:\s+reminders?)?(?P<gap>[^.!?;\n]{0,60}?)\b(?:moved|shifted|rescheduled|pushed back|slid"
+    r"|bumped|(?:went|came|followed) along)\b",
     re.IGNORECASE,
 )
 

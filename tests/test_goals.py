@@ -564,6 +564,10 @@ async def test_a_reminder_move_is_claimed_only_when_the_goal_move_moved_it(make_
     # review of #399: a check-in is a goal's reminder, whatever the sentence calls it
     assert "slid along" not in await checked(unlinked, "pushed it to Sun 27 Dec. the check-in slid along with it.")
     assert "hasn't moved" in await checked(unlinked, "pushed it to Sun 27 Dec. the check-in hasn't moved.")
+    # round 2: how goals work is no move claimed
+    how = "pushed it to Sun 27 Dec. your check-in slides along with the goal."
+    assert await checked(unlinked, how) == how
+    assert "have moved" not in await checked(unlinked, "pushed it to Sun 27 Dec. your check-ins have moved too.")
     # linked, as the remind tool now asks for a goal's check-in: the move moves it, and the same claim stands
     linked = json.loads(await REMIND_TOOL.handler(
         {"action": "create", "when": "2026-12-26T20:00", "text": "Paper Lanterns check-in", "goal_id": gid}, ctx))

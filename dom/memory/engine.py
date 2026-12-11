@@ -908,16 +908,18 @@ def moved_day(day: str | None, old: str, new: str) -> str | None:
     before = set(fact_match.named_dates(old))
     filed = date.fromisoformat(day)
     if len(before) > 1 and (filed.month, filed.day, filed.year) in before:
-        # Another date in the text may change while the fact's own stays: only the filed day gone from the new wording,
-        # with or without its year, is evidence that it moved.
-        if any(named[:2] == (filed.month, filed.day) for named in fact_match.named_dates(new)):
+        # Another date in the text may change while the fact's own stays: only the filed day gone from the new wording
+        # (named without a year, or with its own year) is evidence that it moved.
+        if any(named[:2] == (filed.month, filed.day) and named[2] in (None, filed.year)
+               for named in fact_match.named_dates(new)):
             return day
         before = {(filed.month, filed.day, filed.year)}
     if len(before) != 1:
         return day
     was = next(iter(before))
+    kept = set(fact_match.named_dates(old))  # a date the old wording named too is no new one
     came = {named for named in fact_match.named_dates(new)
-            if not (named[:2] == was[:2] and named[2] in (None, was[2]))}
+            if named not in kept and not (named[:2] == was[:2] and named[2] in (None, was[2]))}
     if len(came) != 1:
         return day
     now = next(iter(came))

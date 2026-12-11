@@ -663,6 +663,11 @@ def test_an_end_moves_only_with_one_sure_move_of_a_full_date(old, new, until):
      "2027-01-16"),
     ("2027-01-16", "Wedding Sat 16 Jan 2027; flying Fri 15 Jan 2027", "Wedding Sat 16 Jan; flying Thu 14 Jan 2027",
      "2027-01-16"),
+    # round 2: the same day in another year is a move
+    ("2027-01-16", "Wedding Sat 16 Jan 2027; flying Fri 15 Jan 2027", "Wedding Sun 16 Jan 2028; flying Fri 15 Jan 2027",
+     "2028-01-16"),
+    ("2027-01-16", "Wedding Sat 16 Jan 2027; flying Fri 15 Jan 2027", "Wedding Sun 16 Jan 2028; flying Sat 15 Jan 2028",
+     "2027-01-16"),  # both moved: not one sure pair
     # a bracket that is no note of a change still counts
     ("2027-01-23", "Show on Sat 23 Jan 2027", "Show on Sun 24 Jan 2027 (doors 25 Jan 2027)", "2027-01-23"),
 ])
