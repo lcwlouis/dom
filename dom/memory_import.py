@@ -1016,14 +1016,17 @@ class MemoryImport:
         if self._organize_lock.locked():
             return
         now = self.app.dispatch.now()
-        if self._retry_after is not None and now < self._retry_after:
-            return
+        backed_off = self._retry_after is not None and now < self._retry_after
         try:
             backoff = json.loads(await self.app.store.kv_get(FAILURE_BACKOFF_KEY) or "{}")
             if backoff.get("until") and now < datetime.fromisoformat(backoff["until"]):
-                return
+                backed_off = True
         except (ValueError, TypeError, AttributeError):
             pass
+        if backed_off:
+            from dom.memory import service as memory_service
+            if not await memory_service.ready(self.app):
+                return  # layered imports need no organizer call and should not inherit its old backoff
         if not (await self._rejudge_due() or await self.ready()) or not await self.is_downtime():
             return
         async with self._organize_lock:
@@ -1231,6 +1234,8 @@ class MemoryImport:
         with model_request("memory", app.owner_id, partial(app.dispatch.background_allowed, app.owner_id)):
             await check_model_allowed()
             reply = await client.complete(messages, [], once=True)
+        from dom.llm import capture_message_lengths
+        capture_message_lengths(reply)
         plan = json.loads(unfence(str(reply.get("content") or "")))
         if not isinstance(plan, dict):
             raise ValueError("the memory model's reply must be a JSON object")
@@ -1299,7 +1304,18 @@ class MemoryImport:
             f"<existing_entities>\n{escape(entities_block.strip())}\n</existing_entities>\n\n"
             f"<imported_facts>\n{facts_block}\n</imported_facts>"
         )
-        plan = await self._ask(_ORGANIZE_SYSTEM, user_prompt)
+        from dom.llm import response_metadata
+
+        def log_bad_plan(metadata: dict) -> None:
+            log.warning("import organizer unusable plan: finish_reason=%s content_length=%s reasoning_length=%s batch_size=%s",
+                        metadata["finish_reason"], metadata["content_length"], metadata["reasoning_length"], len(batch))
+
+        with response_metadata() as metadata:
+            try:
+                plan = await self._ask(_ORGANIZE_SYSTEM, user_prompt)
+            except (ValueError, TypeError, KeyError, IndexError):
+                log_bad_plan(metadata)
+                raise
         has_any = (
             (isinstance(_entry_text(plan.get("user_md")), str) and bool(_entry_text(plan["user_md"]).strip()))
             or any(isinstance(plan.get(name), list) and bool(plan[name]) for name in ("notes_add", "entities", "reminders", "known"))
@@ -1307,6 +1323,7 @@ class MemoryImport:
         # Only a fact the plan must place makes an empty plan a failed call: one the owner asked to add is written by
         # itself, and one about Dom's own abilities is left out.
         if not has_any and any(not item.get("add") and not _states_own_capability(item["text"]) for item in batch):
+            log_bad_plan(metadata)
             raise ValueError("organizer returned an empty plan for a batch that needs one")
         return await self._apply_plan(plan, home, batch)
 

@@ -612,6 +612,26 @@ async def test_organizer_backoff_grows_across_different_failing_batches(make_app
     assert len(app.script.requests) == 2
 
 
+async def test_layered_import_does_not_wait_for_legacy_organizer_backoff(make_app, monkeypatch):
+    from dom.memory import importer, service
+
+    app = make_app()
+    await downtime(app)
+    await stage_all(app, "Likes tea")
+    app.script.contents = ["not json"]
+    await app.memory_import.tick()
+    called = []
+    async def ready(_):
+        return True
+    async def organize(_):
+        called.append(True)
+        return {"placed": 1, "remaining": 0, "full": {}, "stuck": 0}
+    monkeypatch.setattr(service, "ready", ready)
+    monkeypatch.setattr(importer, "organize", organize)
+    await app.memory_import.tick()
+    assert called == [True]
+
+
 async def test_organizer_failure_notice_is_not_duplicated_after_recording_it(make_app, monkeypatch):
     app = make_app()
     now = await downtime(app)
@@ -634,6 +654,53 @@ async def test_organizer_failure_notice_is_not_duplicated_after_recording_it(mak
     app.script.contents = ["not json"]
     await app.memory_import.tick()
     assert len([event for event in await events(app) if "organizer failed" in str(event)]) == 1
+
+
+@pytest.mark.parametrize("content", ["", "{invalid", "{}"])
+async def test_bad_organizer_plan_logs_only_model_metadata(make_app, caplog, content):
+    import httpx
+    from dom.config import ModelEndpoint
+    from dom.llm import ChatClient
+
+    reasoning = "private reasoning marker"
+    def reply(request):
+        return httpx.Response(200, json={"choices": [{"finish_reason": "length", "message": {
+            "role": "assistant", "content": content, "reasoning_content": reasoning,
+        }}]})
+    app = make_app()
+    await downtime(app)
+    await stage_all(app, "Likes tea")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+        app.draft_client = ChatClient(ModelEndpoint(base_url="https://example.test/v1", model="test"), None, http)
+        await app.memory_import.tick()
+    assert "finish_reason=length" in caplog.text
+    assert f"content_length={len(content)}" in caplog.text
+    assert f"reasoning_length={len(reasoning)}" in caplog.text
+    assert "batch_size=1" in caplog.text
+    assert reasoning not in caplog.text and (not content or content not in caplog.text)
+
+
+def test_model_metadata_counts_native_thinking_without_exposing_it():
+    from dom.llm import _capture_response_metadata, response_metadata
+
+    with response_metadata() as metadata:
+        _capture_response_metadata({"stop_reason": "max_tokens", "content": [
+            {"type": "thinking", "thinking": "private thought"}, {"type": "text", "text": "answer"},
+        ]})
+    assert metadata == {"finish_reason": "length", "content_length": 6, "reasoning_length": 15}
+
+
+async def test_organizer_logs_lengths_when_client_has_no_transport_metadata(make_app, monkeypatch, caplog):
+    class Client:
+        async def complete(self, *args, **kwargs):
+            return {"content": "{invalid", "reasoning_content": "private thought"}
+    app = make_app()
+    await downtime(app)
+    await stage_all(app, "Likes tea")
+    monkeypatch.setattr(app.memory_import, "_model_client", lambda: Client())
+    await app.memory_import.tick()
+    assert "finish_reason=unknown content_length=8 reasoning_length=15 batch_size=1" in caplog.text
+    assert "private thought" not in caplog.text and "{invalid" not in caplog.text
 
 
 async def test_fifteen_minutes_of_bad_replies_does_not_strand_a_batch(make_app):

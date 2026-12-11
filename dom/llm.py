@@ -42,6 +42,57 @@ MEDIA_REFUSALS = (400, 413, 415, 422)  # a server turning down the request itsel
 
 
 _turn_effort: ContextVar[TurnEffort | None] = ContextVar("turn_effort", default=None)
+_response_metadata: ContextVar[dict | None] = ContextVar("response_metadata", default=None)
+
+
+@contextmanager
+def response_metadata():
+    """Capture only safe lengths and the finish reason for a scoped model call."""
+    metadata = {"finish_reason": "unknown", "content_length": 0, "reasoning_length": 0}
+    token = _response_metadata.set(metadata)
+    try:
+        yield metadata
+    finally:
+        _response_metadata.reset(token)
+
+
+def _capture_response_metadata(payload: dict) -> None:
+    metadata = _response_metadata.get()
+    if metadata is None:
+        return
+    try:
+        if isinstance(payload.get("content"), list):  # native Anthropic Messages
+            blocks = [block for block in payload["content"] if isinstance(block, dict)]
+            texts = [block["text"] for block in blocks if block.get("type") == "text" and isinstance(block.get("text"), str)]
+            thoughts = [block["thinking"] for block in blocks
+                        if block.get("type") == "thinking" and isinstance(block.get("thinking"), str)]
+            reason = {"max_tokens": "length", "end_turn": "stop", "tool_use": "tool_calls"}.get(payload.get("stop_reason"), "unknown")
+            metadata.update(finish_reason=reason, content_length=len("\n".join(texts)),
+                            reasoning_length=sum(map(len, thoughts)))
+            return
+        choice = payload["choices"][0]
+        message = choice.get("message") or {}
+        reason = choice.get("finish_reason")
+        content = message.get("content")
+        reasoning = message.get("reasoning_content") or message.get("reasoning")
+        metadata.update(finish_reason=reason if reason in ("stop", "length", "tool_calls", "content_filter") else "unknown",
+                        content_length=len(content) if isinstance(content, str) else 0,
+                        reasoning_length=len(reasoning) if isinstance(reasoning, str) else 0)
+    except (KeyError, IndexError, TypeError, AttributeError):
+        pass
+
+
+def capture_message_lengths(message: dict) -> None:
+    """Fill lengths when a client returned a message without transport metadata."""
+    metadata = _response_metadata.get()
+    if metadata is None:
+        return
+    content = message.get("content")
+    reasoning = message.get("reasoning_content") or message.get("reasoning")
+    if isinstance(content, str):
+        metadata["content_length"] = len(content)
+    if isinstance(reasoning, str):
+        metadata["reasoning_length"] = len(reasoning)
 
 
 @contextmanager
@@ -323,7 +374,9 @@ class ChatClient:
         if deepseek and response.status_code == 402:
             raise ProviderBudgetError(response, BudgetRefusal("deepseek_credits", None, None, None, None))
         response.raise_for_status()
-        return self.adapter.parse(response.json(), self.endpoint.model)
+        payload = response.json()
+        _capture_response_metadata(payload)
+        return self.adapter.parse(payload, self.endpoint.model)
 
 
     async def _stream(

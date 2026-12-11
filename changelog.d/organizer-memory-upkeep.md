@@ -1,1 +1,1 @@
-- **Memory upkeep.** Dom backs off repeated import organizer failures across batches and remembers to report them; the memory doctor offers tidy-ups for oversized chat notes. The doctor also counts note metadata and allowed growth consistently with the memory writer.
+- **Memory upkeep.** Dom backs off repeated import organizer failures across batches and reports them. The doctor also counts note metadata and allowed growth consistently with the memory writer.
