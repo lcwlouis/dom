@@ -244,3 +244,25 @@ async def test_the_first_start_with_layered_memory_re_sorts_once(make_app):
     assert since is not None
     await service.start(app)
     assert app.store._conn.execute("SELECT value FROM kv WHERE key = ?", (demotion.SINCE_KEY,)).fetchone() == since
+
+
+def test_undoing_a_move_up_after_the_fact_was_reworded_is_a_conflict(store):
+    """Review #408 finding 4: the successor inherited Always in mind, and Undo moved only the old row back while
+    saying the move was undone."""
+    often = add(store, "Plays the cello on Sundays", used=NOW - timedelta(days=1), uses=4, layer="warm")
+    night(store, 10_000)
+    unit = store._conn.execute("SELECT id FROM memory_change_units WHERE actor = 'auto_demote'").fetchone()[0]
+
+    def reword(conn):
+        old = db.fact_row(conn, often)
+        u = engine.open_unit(conn, "memory_pass", "chat")
+        new = u.add(old["about_entity_id"], "Plays the cello on Saturdays", voice="said", source_kind="owner",
+                    layer=old["layer"])
+        u.replace(often, new)
+        return new
+    successor = tx(store, reword)
+    with pytest.raises(engine.UndoConflict):
+        tx(store, lambda c: engine.undo_unit(c, unit))
+    assert layer(store, successor) == "hot"
+    assert store._conn.execute("SELECT undone_by_unit_id FROM memory_change_units WHERE id = ?",
+                               (unit,)).fetchone()[0] is None

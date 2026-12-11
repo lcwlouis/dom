@@ -598,6 +598,8 @@ def _clean(conn: sqlite3.Connection, event: dict[str, Any], undone_with: frozens
             return False
         return _same(current, after)
     change = _change(before, after)
+    if "layer" in change.fields and current.get("superseded_by_fact_id") != after.get("superseded_by_fact_id"):
+        return False  # reworded since: its successor took the layer, so moving only the old row back undoes nothing
     links = set(current.get("_links", []))
     sources = {s["id"] for s in current.get("_sources", [])}
     return (all(current.get(k) == after.get(k) for k in change.fields)
