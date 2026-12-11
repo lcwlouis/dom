@@ -147,7 +147,7 @@ async def home(app: App) -> dict:
     desktop_tasks = (
         await app.store.desktop_tasks(app.owner_id, active=True) if app.desktop_worker is not None else []
     )
-    pending_noticings = await app.noticings.pending(limit=20)
+    pending_noticings = await app.noticings.pending(limit=None)  # all: the count is true and "Show more" opens every one
     active_goals = await app.goals.active()
     proposals = await _proposals(app)
     desktop = {"brief": desktop_tasks[0]["brief"], "status": desktop_tasks[0]["status"]} if desktop_tasks else None

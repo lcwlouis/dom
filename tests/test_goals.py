@@ -157,6 +157,35 @@ async def test_moving_a_goals_date_moves_its_linked_one_off_reminders_with_it(ma
     assert (await app.store.get_reminder(OWNER, weekly))["due_at"] == weekly_due
 
 
+async def test_a_text_edit_beside_a_date_move_keeps_the_new_date_and_the_moved_reminders(make_app):
+    """Final review of 0.10.1: a text-only edit read the old target date before the lock and wrote it back, moving the
+    reminders back too, when a date move landed in between."""
+    from zoneinfo import ZoneInfo
+
+    app = make_app()
+    tz = ZoneInfo(app.config.timezone)
+    target = app.dispatch.now().astimezone(tz).date() + timedelta(days=10)
+    goal = await app.goals.create("Finish the batch", target_date=target.isoformat())
+    rid = await app.dispatch.reminders.create(f"{(target - timedelta(days=1)).isoformat()}T09:00", "Batch due tomorrow")
+    await app.goals.link_reminder(goal["id"], rid)
+    later = (target + timedelta(days=2)).isoformat()
+    get_goal, raced = app.store.get_goal, []
+
+    async def move_meanwhile(goal_id):  # the text edit reads the goal, then a date move lands before it writes
+        row = await get_goal(goal_id)
+        if not raced:
+            raced.append(None)
+            raced[0] = await app.goals.update(goal_id, target_date=later)
+        return row
+
+    app.store.get_goal = move_meanwhile
+    edited = await app.goals.update(goal["id"], text="Finish the whole batch")
+    assert raced[0]["moved_reminders"] and edited["moved_reminders"] == []
+    assert edited["text"] == "Finish the whole batch" and edited["target_date"] == later
+    due = datetime.fromisoformat((await app.store.get_reminder(OWNER, rid))["due_at"]).astimezone(tz)
+    assert due.replace(tzinfo=None) == datetime.fromisoformat(f"{(target + timedelta(days=1)).isoformat()}T09:00")
+
+
 async def test_a_linked_reminder_that_would_move_into_the_past_stays_where_it_is(make_app):
     from zoneinfo import ZoneInfo
 

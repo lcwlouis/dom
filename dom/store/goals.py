@@ -6,6 +6,7 @@ import json
 import sqlite3
 from collections.abc import Callable
 from datetime import datetime, timezone
+from types import EllipsisType
 from typing import Any
 
 from dom.deletion import stamp_matches
@@ -104,32 +105,41 @@ class GoalsMixin:
         self,
         goal_id: int,
         *,
-        text: str,
-        category: str,
-        target_date: str | None,
-        check_in_rhythm: str,
+        text: str | None = None,
+        category: str | None = None,
+        target_date: str | None | EllipsisType = ...,
+        check_in_rhythm: str | None = None,
         at: str,
         source: str = "owner",
         retime: Callable[[str | None, dict[str, Any]], tuple[str | None, str]] | None = None,
     ) -> dict[str, Any] | None:
-        """Update a goal. With `retime`, its linked active one-off reminders move in the same transaction: for each,
-        `retime(the goal's target date as read here, the reminder row)` gives the new due_at, or None and why it
-        stays (an empty reason: it has nothing to move for). The goal comes back with `reminder_moves`, one
-        {id, public_id, text, moved, reason} per reminder that moved or could not."""
+        """Update a goal. A field left out (None, or ... for `target_date`, where None clears it) keeps the value this
+        transaction reads, so an edit never writes back a value another one changed meanwhile. With `retime`, its
+        linked active one-off reminders move in the same transaction: for each, `retime(the goal's target date as read
+        here, the reminder row)` gives the new due_at, or None and why it stays (an empty reason: it has nothing to
+        move for). The goal comes back with `reminder_moves`, one {id, public_id, text, moved, reason} per reminder
+        that moved or could not."""
         def update() -> dict[str, Any] | None:
             with self._tx() as conn:
                 old = conn.execute("SELECT * FROM goals WHERE id = ?", (goal_id,)).fetchone()
                 if old is None:
                     return None
+                new_text = old["text"] if text is None else text
                 conn.execute(
                     "UPDATE goals SET text = ?, category = ?, target_date = ?, check_in_rhythm = ?, updated_at = ? "
                     "WHERE id = ?",
-                    (text, category, target_date, check_in_rhythm, at, goal_id),
+                    (
+                        new_text,
+                        old["category"] if category is None else category,
+                        old["target_date"] if target_date is ... else target_date,
+                        old["check_in_rhythm"] if check_in_rhythm is None else check_in_rhythm,
+                        at, goal_id,
+                    ),
                 )
                 conn.execute(
                     "INSERT INTO goal_history (goal_id, kind, note, source, created_at) "
                     "VALUES (?, 'edited', ?, ?, ?)",
-                    (goal_id, text[:300], source, at),
+                    (goal_id, new_text[:300], source, at),
                 )
                 moves = self._retime_goal_reminders(conn, goal_id, old["target_date"], retime) if retime else []
                 row = conn.execute("SELECT * FROM goals WHERE id = ?", (goal_id,)).fetchone()
@@ -386,8 +396,9 @@ class GoalsMixin:
         return await self._run(select)
 
     async def list_noticings(
-        self, *, status: str | None = None, kind: str | None = None, limit: int = 50,
+        self, *, status: str | None = None, kind: str | None = None, limit: int | None = 50,
     ) -> list[dict[str, Any]]:
+        """Noticings, pending first, newest first; `limit` None for all of them."""
         def select() -> list[dict[str, Any]]:
             clauses: list[str] = []
             params: list[Any] = []
@@ -398,7 +409,7 @@ class GoalsMixin:
                 clauses.append("kind = ?")
                 params.append(kind)
             where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-            params.append(limit)
+            params.append(-1 if limit is None else limit)  # SQLite: a negative LIMIT is none
             return [
                 dict(row) for row in self._conn.execute(
                     f"SELECT * FROM noticings {where} "
@@ -409,7 +420,7 @@ class GoalsMixin:
 
         return await self._run(select)
 
-    async def pending_noticings(self, limit: int = 20) -> list[dict[str, Any]]:
+    async def pending_noticings(self, limit: int | None = 20) -> list[dict[str, Any]]:
         return await self.list_noticings(status="pending", limit=limit)
 
     async def dismissed_noticings(self, limit: int = 15) -> list[dict[str, Any]]:

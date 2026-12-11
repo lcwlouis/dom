@@ -376,12 +376,13 @@ _QUOTE_MARKS = str.maketrans({"“": '"', "”": '"', "„": '"', "‘": "'", "�
 def owner_named_day(texts: Sequence[str], day: date | None, today: date, *, tomorrow: date | None = None) -> bool:
     """Whether the owner's own words, outside anything he quotes, name `day`: as today or tomorrow (`tomorrow`: the day
     his "tomorrow" means now, `owner_time.tomorrow`; the next date when not given), by its weekday within the coming
-    week (never "last friday"), or by its date. Only such a day stands once a reminder was refused for a day that has
+    week (never "last friday"), or by its date (with its own year, if one is given). Only such a day stands once a reminder was refused for a day that has
     gone."""
     if day is None:
         return False
-    names = [day.isoformat(), rf"{day.day}(?:st|nd|rd|th)?\s+(?:of\s+)?{_MONTHS[day.month - 1]}\w*",
-             rf"{_MONTHS[day.month - 1]}\w*\s+{day.day}(?:st|nd|rd|th)?\b"]
+    other_year = rf"(?!,?\s*(?!{day.year}\b)\d{{4}}\b)"  # "12 Dec 2025" never names 12 Dec 2026
+    names = [day.isoformat(), rf"{day.day}(?:st|nd|rd|th)?\s+(?:of\s+)?{_MONTHS[day.month - 1]}\w*\b{other_year}",
+             rf"{_MONTHS[day.month - 1]}\w*\s+{day.day}(?:st|nd|rd|th)?\b{other_year}"]
     if day == today:
         names.append(r"today|tonight|this\s+(?:morning|afternoon|evening)")
     if day == (tomorrow or today + timedelta(days=1)):

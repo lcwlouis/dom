@@ -140,6 +140,22 @@ def test_a_day_inside_a_quote_is_not_one_the_owner_named(words, named):
     assert owner_named_day([words], date(2026, 1, 2), date(2026, 1, 1)) is named
 
 
+@pytest.mark.parametrize("words,named", [
+    ("remind me on 12 Dec 2025 at 9", False),  # final review of 0.10.1: another year is another day
+    ("remind me on 12th of December, 2025 at 9", False),
+    ("remind me on Dec 12, 2025 at 9", False),
+    ("remind me on december 12 2025", False),
+    ("remind me on 12 Dec 2026 at 9", True),
+    ("remind me on Dec 12, 2026", True),
+    ("remind me on 12 Dec at 9", True),  # no year: the coming one
+    ("remind me on 2026-12-12", True),
+])
+def test_a_date_with_another_year_does_not_name_the_day(words, named):
+    from dom.tools import owner_named_day
+
+    assert owner_named_day([words], date(2026, 12, 12), date(2026, 12, 11)) is named
+
+
 def test_tomorrow_said_in_the_small_hours_names_the_day_after_his_sleep():
     """R3-5: one meaning of "tomorrow" for the reminder check and the turn note (`owner_time.tomorrow`)."""
     from dom.tools import owner_named_day

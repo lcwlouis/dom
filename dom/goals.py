@@ -247,17 +247,17 @@ class Goals:
         source: str = "owner",
     ) -> dict:
         self._require_owner()
-        existing = await self.app.store.get_goal(goal_id)
-        if existing is None:
+        if await self.app.store.get_goal(goal_id) is None:
             raise ValueError("Goal not found.")
-        new_text = existing["text"] if text is None else clean_text(text, MAX_TEXT)
-        if not new_text:
+        # Fields left out stay None (or ... for the date): the store reads them inside the transaction that writes, so
+        # a text-only edit next to a date move never writes the old date back or moves reminders back.
+        new_text = None if text is None else clean_text(text, MAX_TEXT)
+        if new_text == "":
             raise ValueError("goal text must be non-empty")
-        new_cat = existing["category"] if category is None else validate_category(category)
-        new_due = existing["target_date"] if target_date is ... else validate_target_date(target_date)
-        new_rhythm = existing["check_in_rhythm"] if check_in_rhythm is None else validate_rhythm(check_in_rhythm)
-        # Checked even when the date read above is unchanged: a move in flight may have changed it by the time it is written.
-        moving = new_due is not None
+        new_cat = None if category is None else validate_category(category)
+        new_due = ... if target_date is ... else validate_target_date(target_date)
+        new_rhythm = None if check_in_rhythm is None else validate_rhythm(check_in_rhythm)
+        moving = isinstance(new_due, str)
         reminders = self.app.dispatch.reminders
 
         async def write() -> dict | None:
@@ -269,7 +269,7 @@ class Goals:
                 check_in_rhythm=new_rhythm,
                 at=self._now().isoformat(),
                 source=source,
-                retime=partial(self._retime, new_due, reminders.is_delivering) if moving else None,
+                retime=partial(self._retime, new_due, reminders.is_delivering) if isinstance(new_due, str) else None,
             )
 
         # The goal and its reminders move in one transaction, under the reminders' delivery lock: none is claimed for
@@ -281,7 +281,7 @@ class Goals:
         row = await (reminders.retime(write, moved) if moving else write())
         if row is None:
             raise ValueError("Goal not found.")
-        await self.app.store.record_owner_event(f"Updated goal #{row['public_id']}: {new_text[:120]}")
+        await self.app.store.record_owner_event(f"Updated goal #{row['public_id']}: {row['text'][:120]}")
         moves = row.pop("reminder_moves", [])
         row["moved_reminders"] = [m["public_id"] for m in moves if m["moved"]]
         row["unmoved_reminders"] = [{"id": m["public_id"], "text": m["text"], "reason": m["reason"]}

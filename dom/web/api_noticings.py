@@ -56,7 +56,7 @@ def _public_row(row: dict) -> dict:
 
 async def _listing(app, status: str | None = None, kind: str | None = None) -> dict:
     rows = await app.noticings.list_all(status=status, kind=kind)
-    pending = await app.noticings.pending()
+    pending = await app.noticings.pending(limit=None)
     return {
         "noticings": [_public_row(r) for r in rows],
         "pending_count": len(pending),
