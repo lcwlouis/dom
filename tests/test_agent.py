@@ -1,3 +1,4 @@
+import dataclasses
 import json
 
 import httpx
@@ -1753,3 +1754,26 @@ async def test_lazy_intent_reminder_beats_name_change_and_resolves_before_post_l
     )
     assert retry_calls == 1
     assert actions.bubbles[0].text == "What else?"
+
+
+async def test_the_put_back_for_a_claimed_but_undone_request_names_the_tool_that_does_it(env):
+    """Live F-7: told only "your tool can do it, call it now", the chat model answered with empty JSON. The tool the
+    request needs is named."""
+    from dom.actions import requested_actions
+    from dom.tools import Tool
+
+    async def handler(args, ctx):
+        return "Dropped the follow-up \"x\". You will not check back on it."
+
+    tool = Tool(name="between_chats", description="d", schema={"type": "object", "properties": {}},
+                handler=handler, scopes={"owner_dm"})
+    script = Script(reply(json.dumps({"bubbles": [{"text": "got it"}]})),
+                    reply(json.dumps({"bubbles": [{"text": "closed"}]})))
+    await run_turn(
+        make_client(script), [{"role": "user", "content": "you don't need to check back with me about the badminton"}],
+        [tool], dataclasses.replace(
+            ctx_for(env, scope="owner_dm", chat_id=OWNER, sender=OWNER),
+            owner_texts=("you don't need to check back with me about the badminton",),
+        ), keep_word=True, requested=requested_actions("you don't need to check back with me about the badminton"),
+    )
+    assert "(between_chats)" in script.requests[1]["messages"][-1]["content"]

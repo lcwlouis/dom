@@ -406,3 +406,25 @@ def test_a_partial_state_never_lets_jevs_no_drop_a_regex_hit():
     whole = [UnreadText("thanks!", True, 1)]
     assert not intent.partial(whole)
     assert intent.merge(no, intent.regex_intent(whole, None, True)).reminders == 0
+@pytest.mark.parametrize("text", [
+    "you don't need to check back with me about the badminton, that was just an example",
+    "no need to check back on the lunch", "you can stop checking back about the juggling club", "no more follow-ups on that",
+])
+def test_calling_off_a_check_in_requires_the_between_chats_call(text):
+    """Live F-7: the chat model answered "noted, won't check back" with no tool call, and the follow-up stayed open."""
+    from dom.intent import CHECK_BACK_OFF_TASK, required_lookup
+
+    item = UnreadText(text, True, 1)
+    assert required_lookup([item], {"between_chats"}) == ("between_chats", CHECK_BACK_OFF_TASK)
+    assert required_lookup([item], {"remind"}) is None  # the tool is not on offer: nothing to require
+
+
+@pytest.mark.parametrize("text", [
+    "don't forget to check back", "can you check back tomorrow?", "I'll check back later", "no need to check the oven",
+])
+def test_other_talk_of_checking_back_requires_nothing(text):
+    from dom.intent import required_lookup
+
+    assert required_lookup([UnreadText(text, True, 1)], {"between_chats"}) is None
+
+

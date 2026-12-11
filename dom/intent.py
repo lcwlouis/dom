@@ -218,12 +218,31 @@ _REMINDER_HISTORY = re.compile(
 )
 
 
+# The owner calling off a check-in ("you don't need to check back about the badminton", "no more follow-ups on that"):
+# the chat model answers "noted" without the tool call that closes it (F-7), so the call is required.
+_CHECK_BACK_OFF = re.compile(
+    r"(?:^|[.!?,;]\s*)\s*(?:(?:ok(?:ay)?|hey|so|also|oh|and|then|pls|please|dom)[\s,]+)*"
+    r"(?:(?:you\s+)?(?:can|could)\s+)?"
+    r"(?:(?:you\s+)?(?:don'?t|do\s+not)\s+need\s+to|no\s+need\s+to|stop|quit|no\s+more|don'?t|do\s+not|never)\s+"
+    r"(?!forget\b|remember\b)(?:\w+\s+){0,2}?(?:check(?:ing)?[\s-]+(?:in|back)|check-?ins?|follow(?:ing)?[\s-]+ups?)\b",
+    re.I,
+)
+CHECK_BACK_OFF_TASK = (
+    "The owner called off checking back. If he means one thing you were going to ask about (the badminton), call "
+    "between_chats with action=drop and description=that thing in his words; if he means a person or a chat, save a "
+    "never rule with about=follow_ups. Call it now, then tell him in a few words what you did, or what is still needed "
+    "if it was refused."
+)
+
+
 def required_lookup(unread: Sequence[UnreadText], offered: Collection[str]) -> tuple[str, str] | None:
     for item in reversed(unread):
         if not item.authored:
             continue
         if "web_search" in offered and _SEARCH_REQUEST.search(item.text):
             return ("web_search", "The owner explicitly asked you to look it up. Search now, then say what you found or if the search failed.")
+        if "between_chats" in offered and _CHECK_BACK_OFF.search(item.text.replace("\u2019", "'")):
+            return ("between_chats", CHECK_BACK_OFF_TASK)
         if "remind" in offered and _REMINDER_HISTORY.search(item.text):
             return ("remind", "To check if a reminder fired, call remind with action=list and include_history=true. "
                     "Look for confirmed delivery for that reminder. Say what is unknown if the history doesn't establish it.")

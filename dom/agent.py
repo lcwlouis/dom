@@ -313,14 +313,15 @@ def action_promise_request(sentence: str) -> str:
     )
 
 
-def completion_request(sentence: str, *, tools_available: bool) -> str:
+def completion_request(sentence: str, *, tools_available: bool, tools: Sequence[str] = ()) -> str:
     """What the model is told when a bubble claims a requested action done that no tool did this turn."""
     correction = (
         f'Your reply says it is done ("{sentence}"), but the tool that does it was not called successfully this turn. '
         "Only report what actually happened. "
     )
     if tools_available:
-        correction += "If the owner asked for it and your tool can do it, call it now. "
+        which = f" ({', '.join(tools)})" if tools else ""
+        correction += f"If the owner asked for it and your tool{which} can do it, call it now. "
     return correction + "If you can't do it, say what is still needed. Answer with ONLY the required JSON."
 
 
@@ -579,7 +580,8 @@ async def run_turn(
                          reason_only="picture"):
             correction = picture_request(sentence)
         else:
-            correction = completion_request(sentence, tools_available=tools_available)
+            named = sorted({name for action in unbacked() for name in action.tools if name in offered})
+            correction = completion_request(sentence, tools_available=tools_available, tools=named)
         return [
             {"role": "assistant", "content": (reply or {}).get("content") or ""},
             {"role": "user", "content": correction},
