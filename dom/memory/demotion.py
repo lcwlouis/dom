@@ -27,6 +27,7 @@ first start with this release, and starts the clock for (a) then.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import sqlite3
 import calendar
@@ -48,6 +49,7 @@ UNUSED = timedelta(days=21)
 PROMOTE_USES = 3
 PROMOTE_WITHIN = timedelta(days=14)
 MAX_UP = 5  # moves up a night: what Dom keeps in mind shifts a few facts at a time
+UPS_KEY = "memory:in_mind_ups"  # {"day": the owner's day, "count": moves up made that day}, so a restart never adds more
 ROOM_REASON = "Made room for what matters more; still recalled when relevant"
 SINCE_KEY = "memory:in_mind_since"
 PROFILE = "private/USER.md"  # when mentions of loaded facts started counting as use (`resort_once`)
@@ -227,7 +229,9 @@ def tidy(
     candidates = [f for f in db.facts(conn, layers=("warm",)) if f["demote_policy"] == "auto" and _recalled(f, now)]
     room = goal - (total - sum(tokens(f["text"]) for f in pool))
     keep: set[int] = set()
-    ups = 0
+    day = now.astimezone(zone or timezone.utc).date().isoformat()
+    ups = _ups_today(conn, day)
+    before = ups
     for fact in sorted([*pool, *candidates],
                        key=lambda f: (-importance(f, now, owner_page, profile), f["layer"] != "hot", f["id"])):
         coming = fact["layer"] != "hot"
@@ -248,7 +252,22 @@ def tidy(
                              reason=f"Recalled {fact['use_count']} times lately, so Dom keeps it in mind")
         total += tokens(fact["text"])
         promoted += 1
+    if ups != before:
+        conn.execute(
+            "INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET "
+            "value = excluded.value, updated_at = excluded.updated_at",
+            (UPS_KEY, json.dumps({"day": day, "count": ups}), db.now()),
+        )
     return len(moved), asked, promoted
+
+
+def _ups_today(conn: sqlite3.Connection, day: str) -> int:
+    row = conn.execute("SELECT value FROM kv WHERE key = ?", (UPS_KEY,)).fetchone()
+    try:
+        stored = json.loads(row[0]) if row else {}
+    except ValueError:
+        stored = {}
+    return int(stored.get("count") or 0) if isinstance(stored, dict) and stored.get("day") == day else 0
 
 
 def _recalled(fact: dict[str, Any], now: datetime) -> bool:

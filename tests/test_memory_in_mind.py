@@ -288,3 +288,15 @@ def test_private_topic_notes_do_not_use_up_the_shared_allowance(store):
     night(store, budget)
     assert layer(store, public) == "hot"
     assert any(layer(store, f) == "warm" for f in private)
+
+
+def test_the_five_a_night_cap_holds_across_runs_the_same_day(store):
+    """Review #408 finding 8: the start-up re-sort promoted five, then the nightly job five more the same night (and a
+    restart after commit five more again)."""
+    loud = [add(store, f"Project note {n} " + "p" * 40, used=NOW - timedelta(days=1), uses=6, layer="warm",
+                page="42") for n in range(12)]
+    first = tx(store, lambda c: demotion.resort_once(c, 10_000, NOW))
+    assert first["promoted"] == demotion.MAX_UP
+    assert night(store, 10_000, NOW + timedelta(hours=1))["promoted"] == 0
+    assert night(store, 10_000, NOW + timedelta(days=1))["promoted"] == demotion.MAX_UP
+    assert sum(layer(store, f) == "hot" for f in loud) == 2 * demotion.MAX_UP
