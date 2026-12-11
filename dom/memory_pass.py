@@ -362,11 +362,10 @@ def _asks_for_a_change(text: str) -> bool:
     return bool(_CHANGE_REQUEST.search(text)) or (note_request(text) == "keep" and not _NOT_A_NOTE.search(text))
 
 
-def stated_changes(texts: tuple[str, ...]) -> list[frozenset[str]]:
-    """The topic of each of the owner's messages that states a change of his own ("the quiz night moved to Thu",
-    "correction: ...", "note that ..."): the pass applies it after the chat, or asks about it once as a Disputed card.
-    A change that names nothing of its own ("it's now on Sat 23") is about whatever came before, so its topic is empty."""
-    return [_plan_topic(text) for text in texts if _asks_for_a_change(text) or correction(text)]
+def stated_changes(texts: tuple[str, ...]) -> list[str]:
+    """The owner's messages that state a change of his own ("the quiz night moved to Thu", "correction: ...", "note
+    that ..."): the pass applies it after the chat, or asks about it once as a Disputed card."""
+    return [text for text in texts if _asks_for_a_change(text) or correction(text)]
 
 
 def change_requests(

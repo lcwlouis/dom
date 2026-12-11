@@ -493,6 +493,7 @@ class Proposals:
             if not isinstance(text, str) or not text.strip() or not isinstance(file, str) or file not in MEMORY_FILES:
                 raise ValueError("a memory fact needs a memory filename and text")
         elif kind == "memory_edit":
+            edit_op = body.get("op")  # a note's prepared body no longer says which op made it
             if await self._on_facts(body):
                 title, body = await self.app.store.pac_tx(
                     fact_edits.prepare, int(self.app.config.owner_id), body, self.app.config)  # type: ignore[arg-type]
@@ -528,7 +529,7 @@ class Proposals:
                 body["drift"] = drift
         else:
             raise ValueError("unknown proposal kind")
-        if kind == "memory_edit" and source == CHAT_SOURCE and owner_texts and stated_by_owner(body, owner_texts):
+        if kind == "memory_edit" and source == CHAT_SOURCE and owner_texts and stated_by_owner(body, owner_texts, edit_op):
             raise ValueError(NO_CARD)
         older: list[dict] = []
         if kind == "memory_edit" and source == CHAT_SOURCE:

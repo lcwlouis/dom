@@ -15,7 +15,7 @@ from pydantic import ValidationError
 
 from dom import turn_log
 from dom.adapters import WithheldTools
-from dom.actions import MAX_BUBBLES, Actions, Bubble, RequestedAction
+from dom.actions import MAX_BUBBLES, NOTHING_LEFT, Actions, Bubble, RequestedAction
 from dom.desktop.tools import OUTSIDE_RULE, carries_outside_content
 from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient
 from dom.salvage import Salvaged
@@ -317,15 +317,14 @@ def action_promise_request(sentence: str) -> str:
     )
 
 
-def completion_request(sentence: str, *, tools_available: bool, tools: Sequence[str] = ()) -> str:
+def completion_request(sentence: str, *, tools_available: bool) -> str:
     """What the model is told when a bubble claims a requested action done that no tool did this turn."""
     correction = (
         f'Your reply says it is done ("{sentence}"), but the tool that does it was not called successfully this turn. '
         "Only report what actually happened. "
     )
     if tools_available:
-        which = f" ({', '.join(tools)})" if tools else ""
-        correction += f"If the owner asked for it and your tool{which} can do it, call it now. "
+        correction += "If the owner asked for it and your tool can do it, call it now. "
     return correction + "If you can't do it, say what is still needed. Answer with ONLY the required JSON."
 
 
@@ -477,19 +476,12 @@ async def run_turn(
         nonlocal intent_resolved, tools_called
         if intent_resolved or intent is None:
             return
-        from dom import intent as intent_module  # not at the top: it imports this module's neighbours
-
         intent_resolved = True
         verdict = await intent()
         next_required = required_tool
         if verdict.reminders and "remind" in offered:
             suffix = f" {REMIND_SEVERAL}" if verdict.reminders > 1 else ""
             next_required = ("remind", f"{REMIND_REQUEST}{suffix}")
-        if (
-            next_required is None and "between_chats" in offered and ctx.owner_texts
-            and any(action.kind == "rule" for action in verdict.requested) and intent_module.called_off(ctx.owner_texts)
-        ):
-            next_required = ("between_chats", intent_module.CHECK_BACK_OFF_TASK)  # F-7: his words, and Jev says he asked
         apply(verdict.requested, next_required)
         tools_called = tools_called or (required_reminder and ledger.reminder_created())
 
@@ -522,10 +514,24 @@ async def run_turn(
         """`checked` (its unknown sticker pick already taken out) with every sentence that promises media nothing
         carries cut out. A pick still unknown when a sticker was asked for is told plainly, beside whatever else the
         reply says: the sticker is not coming, and the reader should not wait for it."""
-        said_so = any("sticker" in bubble.text.casefold() for bubble in checked.bubbles)
+        cut = checked.without_unkept_media_promises(media_asked)
+        said_so = any("sticker" in bubble.text.casefold() for bubble in cut.bubbles)  # judged after the cut: "here's a sticker" is gone
         if unknown and "sticker" in media_asked and not said_so:
-            checked = checked.model_copy(update={"bubbles": [*checked.bubbles, Bubble(text=NO_STICKER)]})
-        return checked.without_unkept_media_promises(media_asked)
+            left = [bubble for bubble in cut.bubbles if bubble.text != NOTHING_LEFT]  # the line says it better
+            cut = cut.model_copy(update={"bubbles": [*left, Bubble(text=NO_STICKER)]})
+        return cut
+
+    def keep_draft_words(draft: Actions, repair: Actions) -> Actions:
+        """A repair that talks only about the sticker (none, or "no cat sticker") is not the whole answer: what the
+        draft said besides, and the repair does not carry on, stays before it."""
+        if any("sticker" not in bubble.text.casefold() for bubble in repair.bubbles):
+            return repair
+        heard = notes_mod.topic_words(" ".join(bubble.text for bubble in repair.bubbles))
+        lost = [
+            bubble for bubble in cut_unknown(sticker_faults(draft)[0], None).bubbles
+            if bubble.text != NOTHING_LEFT and (words := notes_mod.topic_words(bubble.text)) and not notes_mod.shared_words(words, heard)
+        ]
+        return repair.model_copy(update={"bubbles": [*lost, *repair.bubbles]}) if lost else repair
 
     async def succeed(actions: Actions) -> Actions:
         if stickers is not None and any(shown_labels(bubble.text, stickers) for bubble in actions.bubbles):
@@ -600,8 +606,7 @@ async def run_turn(
                          reason_only="picture"):
             correction = picture_request(sentence)
         else:
-            named = sorted({name for action in unbacked() for name in action.tools if name in offered})
-            correction = completion_request(sentence, tools_available=tools_available, tools=named)
+            correction = completion_request(sentence, tools_available=tools_available)
         return [
             {"role": "assistant", "content": (reply or {}).get("content") or ""},
             {"role": "user", "content": correction},
@@ -661,7 +666,7 @@ async def run_turn(
             fixed = None
         # A repair that answers nothing ("no_response", or no bubble and no media) leaves the draft's words standing.
         usable = fixed is not None and not fixed.no_response and not fixed.says_nothing()
-        result = capped(fixed if usable else actions)
+        result = capped(keep_draft_words(actions, fixed) if usable else actions)
         checked, still_unknown, _ = sticker_faults(result)
         if still_unknown or checked.unkept_media_promises(media_asked):  # one repair only: what still stands is cut out, never sent
             turn_log.step("media promise cut")
@@ -724,10 +729,6 @@ async def run_turn(
             return not (ledger.reminder_created() if required_reminder else any(
                 item.facts.get("include_history") for item in ledger.match("remind", "list")
             ))
-        if name == "between_chats":  # a list or a refused call calls nothing off: it needs a drop or a rule saved
-            return not any(
-                item.tool == name and item.action in ("drop", "add") and item.outcome == "done" for item in ledger.entries
-            )
         return name not in repair_state.tools_succeeded and name not in called
 
     malformed_put_back = False
@@ -840,18 +841,7 @@ async def run_turn(
     refusals: Counter[tuple[str, str]] = Counter()  # (tool, refusal text) -> times seen this turn
     stuck = False
     for _ in range(max_steps):
-        try:
-            reply = await complete(messages, schemas)
-        except (ModelCallSkipped, ChatBudgetExhausted):
-            raise
-        except Exception as exc:
-            if required_first is None:
-                raise
-            # The put-back for a required tool asked again about an answer that was whole: a call that fails or times
-            # out must not lose it (F-7). It goes through the usual checks, as any first answer does.
-            log.warning("required-tool retry failed in chat %s (%s)", ctx.chat_id, type(exc).__name__)
-            actions, reply = first_answer("a failed call")
-            return await settle(actions, reply, restyle=False)
+        reply = await complete(messages, schemas)
         calls = reply.get("tool_calls")
         if calls and _well_formed(calls):
             trace.append("tools:" + ",".join(str((c.get("function") or {}).get("name")) for c in calls))

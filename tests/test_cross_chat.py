@@ -55,8 +55,9 @@ async def test_a_group_titled_with_the_owners_id_is_reported_as_ambiguous_with_i
     numeric id could never be reached by title. It is now named, with the ID that reaches it."""
     app = make_app()
     await approve_chat(app, GROUP, str(OWNER))
+    await approve_chat(app, GROUP + 1, str(OWNER))  # two of them: both IDs, not only the first
     refused = await draft(app, chat=str(OWNER), text="hi")
-    assert refused.startswith("error:") and str(GROUP) in refused and "its ID" in refused
+    assert refused.startswith("error:") and str(GROUP) in refused and str(GROUP + 1) in refused and "its ID" in refused
     assert not (await draft(app, chat=str(GROUP), text="hi")).startswith("error:")  # its ID still reaches it
 
 

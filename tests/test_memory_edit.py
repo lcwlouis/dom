@@ -605,6 +605,34 @@ async def test_an_unrelated_edit_in_a_turn_where_he_stated_a_change_still_gets_i
     assert (await PROPOSE_MEMORY_EDIT_TOOL.handler(move, ctx)).startswith("error: no card")
 
 
+@pytest.mark.parametrize(("said", "line", "typo"), [
+    ("it's now on Sat 23 Jan", "- Housewarming on Sun 17 Jan\n- Brother Jonh plays chess", ("Jonh", "John")),  # names nothing
+    ("I moved to Tampines", "- Lives in Bedok\n- Brother Jonh lives in Tampines too", ("Jonh", "John")),  # line mentions it
+])
+async def test_a_typo_fix_beside_a_stated_change_gets_its_card(make_app, said, line, typo):
+    """Review of #403: a stated change with no topic of its own, or a typo on a line that merely shares one word with
+    it, was refused. Only an edit whose new words are the ones he said is the pass's."""
+    app = make_app()
+    _enable_self_edit(app)
+    put(app.home, "private/USER.md", line)
+    ctx = dataclasses.replace(_ctx(app), owner_texts=(said,))
+    result = await PROPOSE_MEMORY_EDIT_TOOL.handler({
+        "file": "private/USER.md", "op": "replace", "old": typo[0], "text": typo[1], "reason": "typo",
+    }, ctx)
+    assert json.loads(result)["status"].startswith("waiting")
+
+
+async def test_a_set_is_never_refused_as_a_stated_change(make_app):
+    app = make_app()
+    _enable_self_edit(app)
+    put(app.home, "private/USER.md", "- Lives in Bedok")
+    ctx = dataclasses.replace(_ctx(app), owner_texts=("I moved to Tampines",))
+    result = await PROPOSE_MEMORY_EDIT_TOOL.handler({
+        "file": "private/USER.md", "op": "set", "text": "- Lives in Tampines", "reason": "moved",
+    }, ctx)
+    assert not result.startswith("error: no card")
+
+
 async def test_a_memory_edit_card_still_waits_where_the_owner_must_decide(make_app):
     """Not a change he stated: a request to edit the notes, or a card Dom raises himself, still waits for his tap."""
     app = make_app()
