@@ -483,8 +483,6 @@ class Dispatcher:
                 if owner is not None and self.jev is not None:
                     await self._asleep_owner_check(arrival, scope, owner, lessons)
                 return
-            if state == "offline" and scope == "owner_dm":
-                return  # the owner's DM wakes him after the debounce whatever the urgency, so nothing is asked
             if state == "online" and await store.is_catch_up_pending(chat_id, msg.thread_id):
                 return  # a flood-limited catch-up is waiting to retry as a catch-up, not a plain online turn
             count, newest = await store.get_unread(chat_id, thread_id=msg.thread_id, filter_thread=True)
@@ -504,15 +502,18 @@ class Dispatcher:
             if self._latest.get(chat_id) is not msg:
                 return  # a newer message took over before this request started
             arrival.state = state
+            # The owner's DM answers an offline Dom after the debounce, whatever the urgency, so it is judged as if he were
+            # online: the same one Jev call, which now ends the debounce early and picks the effort, as it does online.
+            judged = state == "online" or (state == "offline" and scope == "owner_dm")
             card, xml = persona_card(self.app.home), self._triage_xml(chat_id, rows)
-            skills = await self._skill_choices() if state == "online" else []
+            skills = await self._skill_choices() if judged else []
             with turn_log.track(arrival.trace), model_request("triage", chat_id, partial(self.model_allowed, chat_id)):
                 turn_log.event(
                     "arrival", stage="triage", msg_id=msg.msg_id, state=state, scope=scope, unread=count,
                     skills=[name for name, _ in skills],
                 )
                 await check_model_allowed()
-                if state == "online":
+                if judged:
                     arrival.verdict = await triage_online(
                         self.jev, card, xml, owner_dm=scope == "owner_dm", skills=skills,
                         min_confidence=self.app.config.dispatch.triage_confidence, owner=owner, lessons=lessons,
@@ -535,7 +536,7 @@ class Dispatcher:
             return
 
         verdict = arrival.verdict
-        if verdict is None or state != "online" or self._latest.get(chat_id) is not msg or self._closing:
+        if verdict is None or not judged or self._latest.get(chat_id) is not msg or self._closing:
             return
         pending = self._arrivals.get(chat_id, {})
         if pending.get(msg.msg_id) is not arrival or not arrival.feedback:
@@ -543,9 +544,9 @@ class Dispatcher:
         attempt = self._active.get(chat_id)
         followups = self._followups.get(chat_id, {}).get(msg.thread_id)
         if (attempt is None or attempt.msg_id == msg.msg_id) and not followups:
-            if verdict.confident and verdict.action == "react" and verdict.emoji:
+            if state == "online" and verdict.confident and verdict.action == "react" and verdict.emoji:
                 arrival.reaction = self._spawn(self._perform_reaction(chat_id, msg.msg_id, verdict.emoji))
-            elif verdict.action == "reply" or not verdict.confident:
+            elif state == "offline" or verdict.action == "reply" or not verdict.confident:  # an offline Dom wakes to answer
                 if self.attention.can_type(chat_id, scope):
                     arrival.typing = executor.TypingIndicator(self.app.bot, chat_id, msg.thread_id, monotonic)
                 if self.app.config.dispatch.first_beat and (
@@ -2042,6 +2043,8 @@ class Dispatcher:
                 return False, until, False
         elif state == "offline":
             wake = resume_wake or background or count_wakes or scope == "owner_dm"  # away waits at most the debounce
+            if scope == "owner_dm" and use_arrival and arrival.verdict is not None:
+                triage, picked = arrival.verdict, arrival.verdict.skill  # its effort and skill count; a react or ignore does not
             if not wake and scope == "group" and self.jev is not None:
                 if use_arrival:
                     triage = arrival.verdict

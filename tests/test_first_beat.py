@@ -140,7 +140,9 @@ class Jev:
 
 @pytest.fixture
 def chat(make_app):
-    async def setup(*, beat=True, rolls=(0.0, 0.9), jev=None, contents=(), host="https://llm.test/v1", chat_id=OWNER):
+    async def setup(
+        *, beat=True, rolls=(0.0, 0.9), jev=None, contents=(), host="https://llm.test/v1", chat_id=OWNER, online=True,
+    ):
         app = make_app(contents=contents)
         config = app.config.model_copy(update={"dispatch": DispatchConfig(first_beat=beat)})
         endpoint = ModelEndpoint(base_url=host, model="m", api_key_env=None, input=("text",))
@@ -151,7 +153,8 @@ def chat(make_app):
         jev = jev or Jev()
         app.dispatch = Dispatcher(app, presence, jev, no_sleep, clock)
         await app.store.set_chat_auth_status(chat_id, "approved")
-        await app.dispatch.presence.wake(chat_id, app.dispatch._habits())  # online, so the message is judged at once
+        if online:
+            await app.dispatch.presence.wake(chat_id, app.dispatch._habits())  # online, so the message is judged at once
         return app, jev
 
     return setup
@@ -252,3 +255,20 @@ async def test_a_hosted_chat_model_never_writes_a_line(chat):
     await send(app)
     assert [call[2] for call in app.bot.of("send")] == ["so here is the answer"] and len(app.script.requests) == 1
     assert len(app.bot.of("react")) == 1
+
+
+async def test_an_offline_dom_in_the_owner_dm_gets_the_beat_too_and_is_judged_in_the_one_call(chat):
+    app, jev = await chat(online=False)
+    assert (await app.dispatch.presence.state(OWNER, app.dispatch._habits()))[0] == "offline"
+    await send(app)
+    assert [list(q)[:2] for q in jev.calls if "action" in q] == [["action", "emoji"]]  # no urgency question: that call
+    assert not [q for q in jev.calls if "urgency" in q]
+    assert len(app.bot.of("react")) == 1
+    assert len(app.bot.of("send")) == 1  # woken by the message, he answers
+    assert (await app.dispatch.presence.state(OWNER, app.dispatch._habits()))[0] == "online"
+
+
+async def test_an_offline_dom_never_stays_quiet_on_a_react_verdict_in_the_owner_dm(chat):
+    app, _ = await chat(online=False, jev=Jev(action="react"))
+    await send(app, "ok thanks")
+    assert len(app.bot.of("send")) == 1 and not app.bot.of("react")  # as before, the wake answers; no beat, no reaction
