@@ -101,6 +101,16 @@ def test_oversized_notes_are_a_warning(home, capsys, relative, value):
     assert "warn memory:" in capsys.readouterr().out
 
 
+def test_memory_limits_ignore_tags_and_allow_room_note_growth(home):
+    chat = home / "memory/chats/100.md"
+    chat.parent.mkdir(parents=True, exist_ok=True)
+    chat.write_text("\n".join("- {chat 12345} " + "x" * 30 for _ in range(25)))
+    project = home / "memory/projects/example.md"
+    project.parent.mkdir(parents=True, exist_ok=True)
+    project.write_text("x" * 1500)
+    assert doctor._memory(doctor.Home(home, allow_private=True)).status == "ok"
+
+
 @pytest.mark.parametrize(("relative", "value", "label"), [
     ("SOUL.md", None, "SOUL.md"),
     ("SOUL.md", "x" * (MAX_SOUL + 1), "SOUL.md"),

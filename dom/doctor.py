@@ -27,10 +27,10 @@ from pydantic import BaseModel
 
 from dom.backup import ARCHIVE_NAME
 from dom.config import Config, DesktopConfig, ProviderEndpoint, WebConfig, validate_config
-from dom import service, video_links, workspace
+from dom import notes, service, video_links, workspace
 from dom.desktop.sandbox import desktop_profile_path, valid_remote_url
 from dom.embedding import EmbeddingProvider
-from dom.home import LIMITS, MAX_SOUL, Home
+from dom.home import LIMITS, MAX_SOUL, ROOM_GROWTH, Home, has_room
 from dom.jev import JevClient, JevUnavailable
 from dom.adapters import adapter_for
 from dom.llm import MissingProviderKey
@@ -106,7 +106,9 @@ def _memory(home: Home) -> Check:
     for pattern, limit in LIMITS.items():
         for path in home.root.glob(pattern):
             try:
-                if not path.is_file() or len(home.read_memory_file(path.relative_to(home.root).as_posix())) > limit:
+                rel = path.relative_to(home.root).as_posix()
+                effective_limit = limit * ROOM_GROWTH if has_room(rel) else limit
+                if not path.is_file() or notes.visible_len(home.read_memory_file(rel)) > effective_limit:
                     too_long += 1
             except (ValueError, OSError):
                 unreadable += 1
@@ -119,8 +121,8 @@ def _memory(home: Home) -> Check:
     if too_long:  # imported notes often start over their limit; Dom's notes pass trims them
         return Check(
             "warn", "memory", "memory", "home",
-            f"{too_long} non-file or oversized entries. Dom trims oversized notes over time; "
-            "edit them in the dashboard to fix it now.",
+            f"{too_long} non-file or oversized entries. Review them in the dashboard; "
+            "some notes may need editing to fit their limits.",
         )
     return Check("ok", "memory", "memory", "home", "Notes are within their character limits.")
 
