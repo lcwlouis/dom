@@ -125,7 +125,7 @@
             {@const folds = !needsYou(row)}
             {@const open = !folds || opened.includes(row.id)}
             {@const more = Boolean(row.detail || row.command || row.docs)}
-            <li class={["grid gap-2 px-3.5", folds ? "py-2" : "py-3"]}>
+            <li class={["grid grid-cols-1 gap-2 px-3.5", folds ? "py-2" : "py-3"]}>
               <div class="flex items-center gap-x-3 gap-y-1 {folds ? '' : 'flex-wrap'}">
                 <span class={["inline-flex items-center gap-1.5", glyph.tone]}>
                   <glyph.icon class="size-4" aria-hidden="true" /><span class="sr-only">{glyph.label}</span>
@@ -139,7 +139,7 @@
                     onclick={() => toggle(row.id)}
                   >
                     <span class="shrink-0 font-medium">{row.title}</span>
-                    {#if row.detail && !open}<span class="min-w-0 truncate text-sm text-muted-foreground">{row.detail.split("\n")[0]}</span>{/if}
+                    {#if row.detail && !open}<span class="hidden min-w-0 truncate text-sm text-muted-foreground sm:block">{row.detail.split("\n")[0]}</span>{/if}
                     <ChevronDown class={["ml-auto size-4 shrink-0 text-muted-foreground transition-transform duration-(--motion-quick)", open && "rotate-180"]} aria-hidden="true" />
                   </button>
                 {:else}

@@ -65,7 +65,7 @@ test("set-up and optional parts are one line that opens on a tap; parts that nee
   await expect(desktop).toHaveAttribute("aria-expanded", "true");
   await expect(main.getByText("sudo dom desktop-setup <home> --yes")).toBeVisible();
   // Check stays on the line, named for its part.
-  await expect(main.getByRole("button", { name: "Check Spend" })).toBeVisible();
+  await expect(main.getByRole("button", { name: "Check Persona" })).toBeVisible();
 });
 
 test("setup mode's page walks the steps, then Start shows the claim line", async ({ page }) => {
