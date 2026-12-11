@@ -15,7 +15,7 @@ Once a night, in the reflection window:
       friends keep in mind, are left alone while they fit their part (`SHARED_HOT_TOKENS`).
    c. Still past the whole budget, the stalest `ask` facts (the owner moved them back, or pinned them) get a card in
       the Inbox, at most three open at a time, and Always in mind stays over until the owner answers.
-   d. Facts Dom keeps recalling (`PROMOTE_USES` uses, the last within `PROMOTE_WITHIN`) move up, most important
+   d. Facts Dom keeps recalling (`PROMOTE_USES` good matches within `PROMOTE_WITHIN`) move up, most important
       first, while they fit under the target, at most `MAX_UP` a night. (b) and (d) are one ranking, so a fact Dom
       keeps recalling can take the place of one nobody uses.
 
@@ -226,7 +226,11 @@ def tidy(
     in_block = {f["id"] for f in facts if f["id"] not in moved and shared_fact(f, owner_chat)}
     shared = sum(tokens(f["text"]) for f in facts if f["id"] in in_block)
     pool = [f for f in movable if f["id"] not in moved and (f["id"] not in in_block or shared > SHARED_HOT_TOKENS)]
-    candidates = [f for f in db.facts(conn, layers=("warm",)) if f["demote_policy"] == "auto" and _recalled(f, now)]
+    window = (now - PROMOTE_WITHIN).astimezone(timezone.utc).isoformat()
+    conn.execute("DELETE FROM memory_fact_uses WHERE used_at < ?", (window,))
+    recent = db.recent_uses(conn, window)
+    candidates = [f for f in db.facts(conn, layers=("warm",))
+                  if f["demote_policy"] == "auto" and recent.get(f["id"], 0) >= PROMOTE_USES]
     room = goal - (total - sum(tokens(f["text"]) for f in pool))
     keep: set[int] = set()
     day = now.astimezone(zone or timezone.utc).date().isoformat()
@@ -249,7 +253,7 @@ def tidy(
     for fact in sorted((f for f in candidates if f["id"] in keep),
                        key=lambda f: (-importance(f, now, owner_page, profile), f["id"])):
         the_unit().set_layer(fact["id"], "hot",
-                             reason=f"Recalled {fact['use_count']} times lately, so Dom keeps it in mind")
+                             reason=f"Recalled {recent[fact['id']]} times lately, so Dom keeps it in mind")
         total += tokens(fact["text"])
         promoted += 1
     if ups != before:
@@ -268,11 +272,6 @@ def _ups_today(conn: sqlite3.Connection, day: str) -> int:
     except ValueError:
         stored = {}
     return int(stored.get("count") or 0) if isinstance(stored, dict) and stored.get("day") == day else 0
-
-
-def _recalled(fact: dict[str, Any], now: datetime) -> bool:
-    at = _when(fact["last_used_at"])
-    return int(fact["use_count"] or 0) >= PROMOTE_USES and at is not None and now - at <= PROMOTE_WITHIN
 
 
 def resort_once(

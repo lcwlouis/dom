@@ -138,10 +138,7 @@ class Unit:
             ).fetchone()
             if same is not None:
                 self._add_sources(same[0], message_ids, import_batch_id, excerpt)
-                self.conn.execute(
-                    "UPDATE memory_facts SET use_count = use_count + 1, last_used_at = ? WHERE id = ?",
-                    (db.now(), same[0]),
-                )
+                db.used(self.conn, [int(same[0])])
                 self.corroborated.append(int(same[0]))
                 return int(same[0])
         stamp = db.now()
@@ -283,11 +280,7 @@ class Unit:
 
     def touch(self, fact_ids: Iterable[int], at: str | None = None) -> None:
         """Recalled or corroborated: counts toward staying in mind. Not an event (no content changes)."""
-        stamp = at or db.now()
-        for fact_id in fact_ids:
-            self.conn.execute(
-                "UPDATE memory_facts SET last_used_at = ?, use_count = use_count + 1 WHERE id = ?", (stamp, fact_id),
-            )
+        db.used(self.conn, fact_ids, at)
 
     # ---- pages ------------------------------------------------------------
 

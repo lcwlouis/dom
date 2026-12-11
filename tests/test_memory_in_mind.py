@@ -40,6 +40,8 @@ def add(store, text, *, used, layer="hot", policy="auto", voice="said", uses=0, 
                            excerpt=excerpt, override=override,
                            confirmed=confirmed, last_used_at=used.isoformat(), created_at=used.isoformat())
         conn.execute("UPDATE memory_facts SET use_count = ? WHERE id = ?", (uses, fact_id))
+        conn.executemany("INSERT INTO memory_fact_uses (fact_id, used_at) VALUES (?, ?)",
+                         [(fact_id, used.isoformat())] * uses)  # each use, at the last-use time
         return fact_id
     return tx(store, run)
 
@@ -300,3 +302,22 @@ def test_the_five_a_night_cap_holds_across_runs_the_same_day(store):
     assert night(store, 10_000, NOW + timedelta(hours=1))["promoted"] == 0
     assert night(store, 10_000, NOW + timedelta(days=1))["promoted"] == demotion.MAX_UP
     assert sum(layer(store, f) == "hot" for f in loud) == 2 * demotion.MAX_UP
+
+
+def test_one_shared_word_is_not_a_use_and_old_uses_do_not_count(store):
+    """Review #408 finding 9: three turns about violin lessons promoted "Mira stores allergy supplies in a violin
+    case". Only a good match counts as a use, and only uses within the window count toward moving up."""
+    case = add(store, "Mira stores allergy supplies in a violin case", used=NOW - timedelta(days=30), layer="warm",
+               page="42")
+    lessons = add(store, "Takes violin lessons with Mira", used=NOW - timedelta(days=30), layer="warm")
+    old = add(store, "Plays the cello on Sundays", used=NOW - timedelta(days=20), uses=9, layer="warm")
+    for text in ("violin lessons were rough today", "my violin teacher Mira says lessons go well",
+                 "more violin lessons with Mira tomorrow"):
+        tx(store, lambda c, t=text: recall._recall_and_touch(c, OWNER, "owner_dm", OWNER, [OWNER], [t], frozenset()))
+    tx(store, lambda c: recall._recall_and_touch(c, OWNER, "owner_dm", OWNER, [OWNER], ["cello on Sundays"],
+                                                 frozenset()))
+    night(store, 10_000, datetime.now(timezone.utc) + timedelta(minutes=1))
+    assert layer(store, case) == "warm"
+    assert layer(store, old) == "warm"  # nine uses, but only one lately
+    assert layer(store, lessons) == "hot"
+

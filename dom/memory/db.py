@@ -160,6 +160,22 @@ def loads(value: str | None) -> dict[str, Any] | None:
     return out if isinstance(out, dict) else None
 
 
+def used(conn: sqlite3.Connection, fact_ids: Iterable[int], stamp: str | None = None) -> None:
+    """Dom used these facts: they count toward staying in mind (`use_count`, `last_used_at`) and toward moving up
+    (`memory_fact_uses`). Not an event: what they say doesn't change."""
+    stamp = stamp or now()
+    for fact_id in dict.fromkeys(fact_ids):
+        conn.execute("UPDATE memory_facts SET last_used_at = ?, use_count = use_count + 1 WHERE id = ?", (stamp, fact_id))
+        conn.execute("INSERT INTO memory_fact_uses (fact_id, used_at) VALUES (?, ?)", (fact_id, stamp))
+
+
+def recent_uses(conn: sqlite3.Connection, since: str) -> dict[int, int]:
+    """Fact id -> how often Dom used it since `since`."""
+    return {int(r[0]): int(r[1]) for r in conn.execute(
+        "SELECT fact_id, COUNT(*) FROM memory_fact_uses WHERE used_at >= ? GROUP BY fact_id", (since,),
+    )}
+
+
 # ---- pages ---------------------------------------------------------------
 
 
