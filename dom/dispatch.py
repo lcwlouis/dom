@@ -168,8 +168,11 @@ class Arrival:
     typing: executor.TypingIndicator | None = None
     feedback: bool = True
     owner_call: Triage | None = None  # Jev's verdict on whether this arrival is someone trying to reach the owner
-    beat: asyncio.Task | None = None  # a first-beat line on its way (dom.first_beat): the reply waits for it before it sends
-    beat_line: str | None = None  # what it said, when it was a line: the turn is told, so the reply never says it again
+    beat: asyncio.Task | None = None  # the first beat on its way (dom.first_beat); the reply settles it before it sends
+    beat_kind: first_beat.Kind | None = None
+    beat_line: str | None = None  # what it said, once a line was delivered: the turn is told, so the reply never says it again
+    beat_reacted: bool = False  # the beat's reaction is on the message, so the reply does not pick a second one
+    beat_closed: bool = False  # the arrival was dropped or the reply is going out: nothing more of the beat is sent
 
     def note_owner_call(self, verdict: Triage) -> None:
         self.owner_call = verdict
@@ -178,6 +181,12 @@ class Arrival:
         if self.typing is not None:
             self.typing.stop()
             self.typing = None
+
+    def close_beat(self) -> None:
+        """No more of the beat: one still on its way is cancelled, which also ends its flood-wait retries."""
+        self.beat_closed = True
+        if self.beat is not None and not self.beat.done():
+            self.beat.cancel()
 
 
 @dataclass
@@ -551,58 +560,100 @@ class Dispatcher:
                     arrival.typing = executor.TypingIndicator(self.app.bot, chat_id, msg.thread_id, monotonic)
                 if self.app.config.dispatch.first_beat and (
                     kind := first_beat.choose(
-                        verdict, owner_dm=scope == "owner_dm", addressed=self._directly_addressed(newest, rows),
-                        reactions=chat_id not in self._reactions_off, line_possible=self._beat_line_possible(),
-                        rng=self.presence.rng, last=self._last_beat.get(chat_id), now=self.now(),
+                        verdict, scope=scope, reactions=chat_id not in self._reactions_off,
+                        line_possible=self._beat_line_possible(), rng=self.presence.rng,
+                        last=self._last_beat.get(chat_id), now=self.now(),
                     )
                 ):
-                    self._last_beat[chat_id] = self.now()
-                    beat = self._spawn(self._first_beat(arrival, kind, verdict.emoji))
-                    if kind == "line":
-                        arrival.beat = beat  # the reply waits for a line (it goes out first); a reaction waits for nobody
-        if verdict.ready and (timer := self._debounces.pop(chat_id, None)) is not None:
+                    earlier = self._last_beat.get(chat_id)
+                    self._last_beat[chat_id] = self.now()  # held while it is on its way; set again when it lands
+                    arrival.beat_kind = kind
+                    arrival.beat = self._spawn(self._first_beat(arrival, kind, verdict.emoji, earlier))
+        # The owner's DM answers an offline Dom after its whole 2-4 s wait, as it did when only urgency was asked, so a
+        # burst of messages is one turn; online, Jev's "done" ends the wait early.
+        if verdict.ready and not (state == "offline" and scope == "owner_dm") \
+                and (timer := self._debounces.pop(chat_id, None)) is not None:
             timer.cancel()
             first = self._first_notify.pop(chat_id)
             self._spawn(self._decide(chat_id, debounce_started=first, early=True))
 
     def _beat_line_possible(self) -> bool:
-        """Whether the chat model is on the home lab, which a first-beat line needs: it answers in about a second with
-        thinking off, and no message goes to a hosted provider for it."""
+        """Whether a first-beat line can be written: the chat model is on the home lab, so no message goes to a hosted
+        provider for it, and its route really turns thinking off (it answers in a fraction of a second then)."""
         primary = getattr(self.app.client, "primary", self.app.client)
-        return primary.available and is_local_url(primary.endpoint.base_url)
+        return primary.available and is_local_url(primary.endpoint.base_url) and primary.thinking_can_be_off()
 
-    async def _first_beat(self, arrival: Arrival, kind: first_beat.Kind, emoji: str | None) -> None:
-        """Send the first beat for an arrival (dom.first_beat): its reaction, or a tiny line from the home model, which
-        goes out only while nothing of the real reply has, and only if the message is still the newest."""
+    async def _beat_open(self, arrival: Arrival) -> bool:
+        """Whether the beat may still go out: Dom is running, the chat is still approved and he is not asleep, the
+        message is still the one he is answering, and nothing of its reply has been sent."""
+        msg = arrival.msg
+        chat_id = msg.chat_id
+        if self._closing or arrival.beat_closed or self._latest.get(chat_id) is not msg:
+            return False
+        attempt = self._active.get(chat_id)
+        if attempt is not None and attempt.committed:
+            return False
+        if not await self._approved(chat_id):
+            return False
+        state, _ = self.presence.peek(await self.app.store.get_presence(chat_id), self._habits())
+        return state != "asleep" and not arrival.beat_closed and self._latest.get(chat_id) is msg
+
+    async def _first_beat(
+        self, arrival: Arrival, kind: first_beat.Kind, emoji: str | None, earlier: datetime | None,
+    ) -> None:
+        """Send the first beat for an arrival (dom.first_beat): its reaction, or a tiny line from the home model. Every
+        send is checked first (`_beat_open`), and the whole beat has `first_beat.DEADLINE`, flood-wait retries included,
+        so it never holds the real reply. The chat's gap runs from the delivery; a beat that did not land gives its
+        slot back."""
         msg, started = arrival.msg, monotonic()
         chat_id = msg.chat_id
         try:
-            if kind == "line":
-                line = await self._beat_line(arrival)
-                attempt = self._active.get(chat_id)
-                if line is None or self._latest.get(chat_id) is not msg or (attempt is not None and attempt.committed):
-                    kind = "reaction"  # nothing usable in time: the emoji Jev picked, as before
-                else:
-                    arrival.beat_line = line
-                    await executor.perform(
-                        self.app.bot, self.app.store, chat_id, msg.msg_id, Actions(bubbles=[Bubble(text=line)]),
-                        sleep=self.app.sleep, now=self.now, thread_id=msg.thread_id,
-                        typed_already=executor.MAX_REPLY_TYPING_SECONDS,  # instant: it is a beat, not a message to type
-                    )
-            if kind == "reaction":
-                if emoji is None:
-                    return
-                result = await self._perform_reaction(chat_id, msg.msg_id, emoji)
-                if result.reaction_result is False:
-                    self._reactions_off.add(chat_id)
-                if not result.reacted:
-                    return
+            async with asyncio.timeout(first_beat.DEADLINE):
+                if kind == "line":
+                    line = await self._beat_line(arrival)
+                    if line is not None and await self._beat_open(arrival):
+                        async def said(_msg_id: int) -> None:
+                            arrival.beat_line = line  # set only once Telegram has taken it
+
+                        await executor.perform(
+                            self.app.bot, self.app.store, chat_id, msg.msg_id, Actions(bubbles=[Bubble(text=line)]),
+                            sleep=self.app.sleep, now=self.now, thread_id=msg.thread_id, on_sent=said,
+                            typed_already=executor.MAX_REPLY_TYPING_SECONDS,  # instant: it is a beat, not a message to type
+                        )
+                    else:
+                        kind = "reaction"  # nothing usable in time: the emoji Jev picked, as before
+                if kind == "reaction" and arrival.beat_line is None:
+                    if (
+                        emoji is not None and chat_id not in self._reactions_off and await self._beat_open(arrival)
+                    ):
+                        result = await self._perform_reaction(chat_id, msg.msg_id, emoji)
+                        if result.reaction_result is False:
+                            self._reactions_off.add(chat_id)
+                        arrival.beat_reacted = result.reacted
+        except TimeoutError:
+            log.info("first beat in chat %s ran past its %.0f s and was dropped", chat_id, first_beat.DEADLINE)
         except Exception:
             log.exception("could not send the first beat in chat %s", chat_id)
+        finally:
+            if arrival.beat_line is not None or arrival.beat_reacted:
+                self._last_beat[chat_id] = self.now()  # the gap runs from the delivery
+            elif earlier is None:
+                self._last_beat.pop(chat_id, None)
+            else:
+                self._last_beat[chat_id] = earlier
+        delivered = "line" if arrival.beat_line is not None else "reaction" if arrival.beat_reacted else None
+        if delivered is not None:
+            arrival.trace.steps.append(f"First beat: {delivered}")
+            log.info("first beat (%s) in chat %s, %d ms after the verdict", delivered, chat_id, round((monotonic() - started) * 1000))
+
+    async def _settle_beat(self, arrival: Arrival | None) -> None:
+        """Before a reply goes out: let the beat on its way finish (it has its own deadline), then close it, so nothing
+        of it lands after the reply's first message."""
+        if arrival is None:
             return
-        took = round((monotonic() - started) * 1000)
-        arrival.trace.steps.append(f"First beat: {kind}")
-        log.info("first beat (%s) in chat %s, %d ms after the verdict", kind, chat_id, took)
+        if arrival.beat is not None and not arrival.beat.done():
+            await asyncio.wait([arrival.beat])
+        arrival.close_beat()
 
     async def _beat_line(self, arrival: Arrival) -> str | None:
         """A holding line for the arrival's message from the home chat model, thinking off, or None: too slow, down,
@@ -1261,6 +1312,7 @@ class Dispatcher:
         self._memory_asked.discard(old_chat_id)
         for arrival in self._arrivals.pop(old_chat_id, {}).values():
             arrival.stop_typing()
+            arrival.close_beat()
             if arrival.task is not None:
                 arrival.task.cancel()
         for task in self._media_tasks.pop(old_chat_id, ()):
@@ -1925,7 +1977,8 @@ class Dispatcher:
     ) -> None:
         """A dispatch that will not answer: its arrivals are done, and an interrupted attempt must not leak into the
         next, unrelated turn or count against its restart cap."""
-        self._take_arrivals(chat_id, through, thread_id=thread_id, filter_thread=filter_thread)
+        for arrival in self._take_arrivals(chat_id, through, thread_id=thread_id, filter_thread=filter_thread):
+            arrival.close_beat()
         if filter_thread:
             self._discard_topic_interrupted(chat_id, thread_id)
         else:
@@ -2331,7 +2384,7 @@ class Dispatcher:
             away_count = attempt.escalation_retry.away_count
             skill = attempt.escalation_retry.skill
         thread_id = newest.thread_id if newest.thread_id is not None else (live.thread_id if live else None)
-        if arrival is not None and arrival.beat is not None:
+        if arrival is not None and arrival.beat_kind == "line" and arrival.beat is not None:
             await asyncio.wait([arrival.beat])  # a line goes out before the reply, and the reply knows what it said
         typing = arrival.typing if arrival is not None else None
         if typing is not None and not self.attention.can_type(chat_id, scope):
@@ -2464,11 +2517,14 @@ class Dispatcher:
                         follow_ups=weaves(actions),
                     )
 
-            if (
-                arrival is not None and arrival.beat_line is not None and len(actions.bubbles) > 1
-                and first_beat.same(arrival.beat_line, actions.bubbles[0].text)
-            ):
-                actions = actions.model_copy(update={"bubbles": actions.bubbles[1:]})  # the beat already said it
+            await self._settle_beat(arrival)  # nothing of the beat lands after the reply's first message
+            if arrival is not None:
+                if arrival.beat_reacted and actions.react:
+                    actions = actions.model_copy(update={"react": None})  # one reaction on the message: the beat's
+                if arrival.beat_line is not None and actions.bubbles and first_beat.same(arrival.beat_line, actions.bubbles[0].text):
+                    actions = actions.model_copy(update={"bubbles": actions.bubbles[1:]})  # the beat already said it
+                    if actions.says_nothing() and not actions.react:
+                        actions = actions.model_copy(update={"no_response": True})  # and that was all of it
             queue_studio = None
             if actions.voice or actions.video_note or actions.image:
                 def queue_studio() -> None:

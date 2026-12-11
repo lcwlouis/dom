@@ -1,11 +1,12 @@
 """The first beat: something small within about two seconds when the full reply will take a while.
 
 Before Dom's real answer is ready, a reaction on the message (usually) or a tiny line in his voice (sometimes, in the
-owner's DM only) shows he is there. The reaction is the emoji Jev already picked for the message in the triage call, so
-it costs nothing extra. The line comes from the home chat model with a tiny prompt and thinking off, and goes out only
-if every word of it is a filler word from `FILLER`, which is what keeps it from stating a fact, promising an action or
-answering the question. A beat is chosen by rules (`choose`): never when the answer will be quick, never twice within
-`GAP`, and not on every slow turn.
+owner's DM only) shows he is there. Only DMs get one: a group's reply is screened for leaks before it goes out, and a
+reaction there would be public before that. The reaction is the emoji Jev already picked for the message in the triage
+call, so it costs nothing extra. The line comes from the home chat model with a tiny prompt and thinking off, and goes
+out only if it is, whole, one of the holding phrases in `PHRASES`, which is what keeps it from stating a fact, promising
+an action or answering the question. A beat is chosen by rules (`choose`): never when the answer will be quick, never
+twice within `GAP`, and not on every slow turn. `DEADLINE` bounds it from the moment it is chosen.
 """
 
 from __future__ import annotations
@@ -25,15 +26,24 @@ HEAVY_CHANCE = 0.9  # a long task, a deep question, or one that needs a skill
 LINE_CHANCE = 0.3  # of the beats that go out in the owner's DM, how many are a line instead of a reaction
 LINE_TIMEOUT = 1.2  # seconds the home model gets for the line; past that the beat is a reaction, or nothing
 LINE_TOKENS = 12
-MAX_WORDS = 4
-MAX_CHARS = 28
+DEADLINE = 3.0  # seconds, end to end: a slow model or a Telegram flood wait never holds the real reply for long
 
-# The only words a line may be made of. Every one is a hold-up sound or a filler: no verb that promises (check, look,
-# send, remind), no yes or no, no number, no name. A line with any other word is dropped.
-FILLER = frozenset("""
-a ah ahh ahhh alright aight and bruh damn em eh ha haha heh hm hmm hmmm hold huh k lmao lmfao lol me moment nice
-oh ohh ok okay on ooh oof one sec so think thinking uh uhh um umm up wait well wow yo gimme give lemme let mm mmm
-""".split())
+# The only lines that go out, whole. Each is a hold-up sound or a filler: no verb that promises (check, look, send,
+# remind), no yes or no, no number, no name, and no bare "ok", which would read as agreeing to something. One ASCII space
+# between words; a line may end in one short run of punctuation. Anything else is dropped.
+_SOUNDS = (
+    "ah aha ahh damn eh ha haha heh hm hmm hmmm huh lmao lmfao lol mm mmm oh ohh ooh oof uh uhh um umm wait well wow yo"
+).split()
+_LINES = (
+    "hold on, hold up, wait wait, wait a sec, hold on a sec, one sec, one moment, gimme a sec, gimme a moment, "
+    "lemme think, let me think, wait lemme think, hold on lemme think, one sec lemme think, hmm lemme think, "
+    "hmm let me think, hmm wait, hmm hold on, hmm one sec, hmm ok, hmm okay, ooh ok, ooh okay, ooh nice, ooh wait, "
+    "oh ok, oh okay, oh wait, oh nice, oh hold on, ah ok, ah okay, ah wait, lmao ok, lmao okay, lmao wait, "
+    "lmao hold on, lol ok, lol okay, lol wait, lol hold on, haha ok, haha wait, haha hold on, wow ok, damn ok, "
+    "huh wait, uh wait, um wait, hm wait, hm ok, ooh hold on"
+).split(", ")
+PHRASES = frozenset([*_SOUNDS, *_LINES])
+_LINE = re.compile(r"([a-z]+(?: [a-z]+)*)(?:\.{1,3}|…|[!?]{1,3})?")  # a phrase, then at most one short ending
 
 SYSTEM = (
     "You are Dom, texting a friend. They just sent a message and your full answer will take a few seconds. Send one "
@@ -53,18 +63,20 @@ def slow(verdict: Triage) -> bool:
 
 
 def choose(
-    verdict: Triage, *, owner_dm: bool, addressed: bool, reactions: bool, line_possible: bool, rng: Random,
-    last: datetime | None, now: datetime,
+    verdict: Triage, *, scope: str, reactions: bool, line_possible: bool, rng: Random, last: datetime | None,
+    now: datetime,
 ) -> Kind | None:
-    """The beat for this message, or None. `addressed` is a group message that mentions Dom or replies to him, the only
-    group turn known to get an answer; a group beat is a reaction and never a line. `reactions` is whether Telegram
-    takes reactions here; `line_possible` whether a home model can write a line in time. The dice are drawn last."""
+    """The beat for this message, or None. Only a DM gets one: a group's reply is screened for leaks before it goes
+    out, and a reaction there would be public first. A line is for the owner's DM alone. `reactions` is whether Telegram
+    takes reactions here; `line_possible` whether the home model can write a line with thinking off. The dice are drawn
+    last."""
+    if scope not in ("owner_dm", "friend_dm"):
+        return None
     if verdict.confident and verdict.action in ("ignore", "react"):
         return None  # no answer is coming, so there is nothing to wait for
-    if not owner_dm and not (addressed and verdict.action == "reply" and verdict.confident):
-        return None
     if not slow(verdict) or (last is not None and now - last < GAP):
         return None
+    owner_dm = scope == "owner_dm"
     kinds: list[Kind] = [*(["reaction"] if reactions and verdict.emoji else []), *(["line"] if owner_dm and line_possible else [])]
     if not kinds or rng.random() >= (HEAVY_CHANCE if heavy(verdict) else SLOW_CHANCE):
         return None
@@ -81,25 +93,20 @@ def messages(card: str, text: str) -> list[dict]:
 
 
 def clean(line: str | None) -> str | None:
-    """The model's line if it is only filler words, else None (which includes its "-")."""
+    """The model's line if it is, whole, one of the holding phrases (`PHRASES`) with at most a short ending, else None
+    (which includes its "-"). One ASCII space between words: any other space, digit, symbol or word drops it."""
     if not line:
         return None
-    line = line.strip().strip("\"'`").strip().lower()
-    if "\n" in line or len(line) > MAX_CHARS:
-        return None
-    words = re.findall(r"[a-z]+", line)
-    if not words or len(words) > MAX_WORDS or any(word not in FILLER for word in words):
-        return None
-    if re.sub(r"[a-z\s]", "", line).strip(".!…,") not in ("", "?"):  # only a trailing ... or ! or ? may remain
-        return None
-    return line
+    line = line.strip(" \t\r\n").strip("\"'`").lower()
+    match = _LINE.fullmatch(line)
+    return line if match is not None and match.group(1) in PHRASES else None
 
 
 def same(line: str, bubble: str) -> bool:
-    """Whether a reply's bubble is just the beat said again."""
-    def plain(text: str) -> str:
-        return re.sub(r"[^a-z]+", " ", text.lower()).strip()
-    return plain(line) == plain(bubble)
+    """Whether a reply's bubble is just the beat said again: the same holding phrase, nothing more. A bubble that
+    carries anything else, a digit included, is the answer and stays."""
+    said, again = clean(line), clean(bubble)
+    return said is not None and again is not None and _LINE.fullmatch(said).group(1) == _LINE.fullmatch(again).group(1)
 
 
 def note(line: str) -> str:
