@@ -21,7 +21,9 @@ export type Unit = {
   can_undo: boolean; changes: Change[];
 };
 export type PageSummary = { id: number; kind: string; label: string; default_visibility: string; facts: number; always_in_mind: number };
-export type Overview = { budget: number; used: number; always_in_mind: Fact[]; pages: PageSummary[]; inbox: number; recent: Unit[] };
+export type Overview = {
+  budget: number; target: number; used: number; always_in_mind: Fact[]; pages: PageSummary[]; inbox: number; recent: Unit[];
+};
 
 // `stays`: merging this page in keeps it and folds the current page into it (it is tied to a Telegram account)
 export type PageRef = { id: number; label: string; stays: boolean };

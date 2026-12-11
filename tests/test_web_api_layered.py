@@ -64,7 +64,7 @@ async def test_overview_page_and_drawer(make_app, browser):
     async with browser(app) as client:
         over = (await client.get(P)).json()
         assert [f["text"] for f in over["always_in_mind"]] == ["Allergic to peanuts"]
-        assert over["budget"] == 2000 and over["used"] > 0
+        assert over["budget"] == 2000 and over["target"] == 1300 and over["used"] > 0
         assert {p["label"] for p in over["pages"]} >= {"You", "Fran"}
         fran = next(p for p in over["pages"] if p["label"] == "Fran")
         page = (await client.get(f"{P}/page", params={"id": fran["id"]})).json()

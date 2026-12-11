@@ -188,6 +188,18 @@ test.describe("layered memory", () => {
     await expect(pages.getByRole("link", { name: /^Unnamed person 990/ })).toBeVisible();
   });
 
+  test("Always in mind is one line, with the tokens on tap", async ({ page }) => {
+    await page.goto("/app/memory");
+    const card = page.locator("[data-slot=card]").filter({ hasText: "Always in mind" }).first();
+    await expect(card.getByText(/^Dom keeps \d+ things? in mind/)).toBeVisible();
+    await expect(card.getByRole("meter")).toHaveCount(0);
+    const details = card.getByText(/of 2,000 tokens/);
+    await expect(details).toBeHidden();
+    await card.locator("summary").click();
+    await expect(details).toBeVisible();
+    await expect(details).toContainText("keeps it near 1,300");
+  });
+
   test("a card Dom couldn't place picks no page for you", async ({ page }) => {
     await page.goto("/app/memory/inbox");
     const card = page.getByRole("group", { name: /^Not filed: Is learning the accordion/ });
