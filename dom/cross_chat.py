@@ -288,6 +288,13 @@ class CrossChat:
         if action == "list":
             rules = await self.store.mind_rules()
             lines = [f"#{rule['id']}: {describe_rule(rule, await self._rule_names(rule))}" for rule in rules]
+            waiting = [
+                f'#{item["id"]} "{item["gist"]}" ({await self._whose(item)})'
+                for item in await self.store.live_mind_items(self.now())
+                if item["kind"] == "follow_up" and item["state"] in ("open", "acting")
+            ]
+            if waiting:  # what drop can close, by number
+                lines += ["Follow-ups waiting (close one with action=drop and its number): " + "; ".join(waiting)]
             return "\n".join(lines) or "No rules: Dom pings the owner and passes answers back as usual."
         if action == "drop":
             return await self._drop_follow_up(args.get("description"), args.get("id"))

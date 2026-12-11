@@ -1491,7 +1491,8 @@ async def _message_chat(args: dict, ctx: TurnCtx) -> str:
 async def _between_chats(args: dict, ctx: TurnCtx) -> str:
     if ctx.app is None or not ctx.is_owner_dm() or ctx.sender_id != ctx.owner_id:
         return "Only the owner can change what you carry between chats."
-    if ctx.tainted and args.get("action") in ("add", "remove", "drop"):  # outside content may have asked for this
+    # Outside content may have asked for a rule. Calling off one check-in only does less, so it is never held back for it.
+    if ctx.tainted and args.get("action") in ("add", "remove"):
         return (
             "error: Not changed: you read outside content in this turn, so only the owner changes these rules. Tell "
             "him he can say it again in a new message, or change them on the Between chats page."

@@ -2214,3 +2214,15 @@ def test_the_gist_names_the_thing_not_the_person():
     """F-11: Between chats showed "You: Ask how the lunch with his friend went." The gist the owner reads beside his own
     name is asked for without he or his."""
     assert '"how the Suntec lunch went"' in MIND_NOTE and "never he, she, his or her" in MIND_NOTE
+
+
+async def test_listing_shows_the_follow_ups_waiting_with_their_numbers(make_app):
+    """Live F-7 re-check: asked which of two, the model could only list rules and then claimed it had closed one."""
+    from test_cross_chat import call_tool
+
+    app = make_app()
+    await setup(app)
+    assert (await call_tool(app, "owner_dm", OWNER, "between_chats", action="list")).startswith("No rules")
+    [first] = await open_in_dm(app, [("pottery class on Saturday", "Ask how the pottery class went")])
+    listed = await call_tool(app, "owner_dm", OWNER, "between_chats", action="list")
+    assert f'#{first} "Ask how the pottery class went"' in listed and "action=drop" in listed
