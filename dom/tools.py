@@ -656,7 +656,7 @@ async def _goals(args: dict, ctx: TurnCtx) -> str:
                 note=None if _placeholder(note := args.get("note")) else note,
                 source="owner",
             )
-            created = {"id": goal["public_id"], "status": goal["status"]}
+            created = {"id": goal["public_id"], "text": goal["text"], "status": goal["status"]}
             if goal.get("progress_note"):
                 created["progress_note"] = goal["progress_note"]
             return json.dumps(created, ensure_ascii=False)

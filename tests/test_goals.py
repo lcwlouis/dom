@@ -582,3 +582,41 @@ async def test_a_reminder_move_is_claimed_only_when_the_goal_move_moved_it(make_
     assert await checked(moved, both) == both
     other_goal = both.replace(gid, "g" + "0" * 15)
     assert await checked(moved, other_goal) != other_goal
+
+
+@pytest.mark.parametrize(("action", "args", "draft"), [
+    # G-1, live (turns 394, 395, 399, 400): a goal's own "no reminder" was read as "you have no reminders"
+    ("create", {"text": "Tidy the test bookshelf", "target_date": "2026-12-18"},
+     "bookshelf goal's up: tidy it by Fri 18 Dec, no reminder attached. Glass Harbour check-in stays on Sat 26 Dec."),
+    ("update", {"target_date": "2026-12-24"},
+     "bookshelf goal moved to Thu 24 Dec, no reminder on it so nothing else shifted"),
+    ("create", {"text": "Run a test 5k", "target_date": "2027-01-31", "note": "knees"},
+     "test 5k goal's in, finish by Sun 31 Jan, with the knees note on it. no reminder unless you ask."),
+    ("create", {"text": "Bake a sourdough loaf", "target_date": "2027-01-03"},
+     "sourdough goal's in for Sun 3 Jan. No reminder on this one, say the word if you want one."),
+])
+async def test_a_goals_own_no_reminder_is_no_claim_about_the_reminder_list(make_app, action, args, draft):
+    from dom.actions import Actions, Bubble
+    from dom.turn_ledger import TurnLedger, verify
+
+    app = make_app()
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, reminders=app.dispatch.reminders, app=app)
+    gid = json.loads(await GOALS_TOOL.handler({"action": "create", "text": "Tidy the test bookshelf"}, ctx))["id"]
+    await REMIND_TOOL.handler({"action": "create", "when": "2026-12-26T20:00", "text": "Glass Harbour check-in"}, ctx)
+    from dataclasses import replace
+
+    ctx = replace(ctx, active_reminders=[{"id": "r1", "text": "Glass Harbour check-in", "when": "2026-12-26T20:00:00+08:00"}])
+    call = {"action": action, **args, **({"goal_id": gid} if action == "update" else {})}
+    ledger = TurnLedger()
+    ledger.record({"name": "goals", "arguments": json.dumps(call)}, await GOALS_TOOL.handler(call, ctx),
+                  ("goals", action, 0))
+    answer = await verify(Actions(bubbles=[Bubble(text=draft)]), ledger, (), ctx, True)
+    assert answer.bubbles[0].text == draft
+    # the owner's reminders as a whole are still held to the list
+    cut = (await verify(Actions(bubbles=[Bubble(text="goal's in. you have no reminders pending.")]), ledger, (), ctx,
+                        True)).bubbles[0].text
+    assert cut == "goal's in."
+    # and a reply cut whole says what went through, not a reminder list nobody asked for
+    whole = (await verify(Actions(bubbles=[Bubble(text="you have no reminders pending.")]), ledger, (), ctx,
+                          True)).bubbles[0].text
+    assert whole.startswith(f"{'added' if action == 'create' else 'updated'} your goal") and "pending:" not in whole

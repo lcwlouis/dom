@@ -464,6 +464,8 @@ _LIST_REQUEST = re.compile(
     re.I,
 )
 _COUNT = re.compile(r"\b(no|zero|one|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(?:(?:active|pending|upcoming)\s+)?(?:reminders?|pings?|nudges?)\b", re.I)
+# A singular "no reminder" says one thing has none; only the plural ("no reminders") counts the owner's list (G-1).
+_NO_REMINDER_HERE = re.compile(r"\b(?:no|zero)\s+(?:reminder|ping|nudge)\b(?!s)[^,.;!?\n]*", re.I)
 _COUNT_WORDS = {word: i for i, word in enumerate("zero one two three four five six seven eight nine ten".split())}
 _CLAUSE = re.compile(r"[,;\u2014]|\b(?:but|and then)\b")
 _OTHER_CLAIMS = {
@@ -758,6 +760,8 @@ def _verdict(
     clean = _QUOTED.sub("", text.replace("’", "'")).strip()
     if clean.endswith("?"):
         return True, ""
+    # "no reminder on it", "no reminder unless you ask": about one goal or plan, not the owner's reminders (G-1)
+    clean = _NO_REMINDER_HERE.sub(" ", clean).strip()
     if _claimed(UNSUPPORTED_NAG, clean) or (
         "?" in owner_text and UNSUPPORTED_NAG.search(owner_text) and _AFFIRM.fullmatch(clean)
     ):
@@ -937,6 +941,10 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> li
         changes = ledger.match("remind", "create", "update", "cancel")
         if changes:
             return [Bubble(text="\n".join(_receipt_line(item) for item in changes))]
+    if "reminder list" in reasons and draft and (done := [
+        _receipt_line(item) for item in ledger.entries if item.mutation and item.outcome == "done" and item.tool != "remind"
+    ]):
+        return [Bubble(text="\n".join(dict.fromkeys(done)))]  # what the owner asked for, not a list nobody asked for
     if "reminder list" in reasons:
         reminders = _active(ctx, ledger, "remind")
         if not reminders:
@@ -1017,6 +1025,12 @@ def _receipt_line(item: Receipt) -> str:
         clock = day_label(item.facts["when"], clock=True, year=False)
         repeat = _REPEAT_WORDS.get(item.facts.get("repeat") or "", "")
         return f"moved {text} to {clock}{repeat}." if item.action == "update" else f"set {text} for {clock}{repeat}."
+    if item.tool == "goals" and item.facts.get("text"):
+        goal = f'"{shorten(item.facts["text"], 100)}"'
+        if item.action == "create":
+            return f"added your goal {goal}."
+        if item.action == "update":
+            return f"updated your goal {goal}."
     if result := item.facts.get("result"):
         line = shorten(" ".join(str(result).split()), 160)
         return line[:1].lower() + line[1:]

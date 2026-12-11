@@ -27,3 +27,6 @@
   reminder "slid along" with nothing behind it is cut.
 - **A new goal can carry a note.** A note sent with a new goal becomes its first progress note instead of the goal
   being refused.
+- **"No reminder on it" is no longer read as "you have no reminders".** Dom's confirmation of a new or moved goal that
+  says it has no reminder now goes out as written, and a reply that has to be cut keeps what was done to the goal
+  instead of turning into a reminder list you didn't ask for.
