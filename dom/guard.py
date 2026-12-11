@@ -19,7 +19,8 @@ from dom.active_context.words import common_words
 from dom.config import Config
 from dom.home import Home, PrivateAccessError
 from dom.jev import JevClient, JevUnavailable
-from dom.secrets import redact_secrets
+from dom.secret_patterns import mask_shapes
+from dom.secrets import configured_secrets, redact_secrets
 
 if TYPE_CHECKING:
     from dom.active_context.service import View
@@ -373,6 +374,77 @@ async def chat_leak_score(
         jev, private, text, who=who_is_here(title, people), recent=list(reversed(recent)), owner_id=app.owner_id,
         withdrawn=withdrawn,
     )
+
+
+# The backup check (owner decision, 11 Dec 2026): when the Jev check gives no answer, or no Jev endpoint is set up, an
+# ordinary reply still goes, but only after this local check, which holds a word-for-word copy of a private line or
+# anything shaped like a secret.
+BACKUP_RUN = 6  # this many words in a row from one private line count as copying it
+MIN_SECRET_CHARS = 4  # a configured secret shorter than this is too short to tell from ordinary text
+# Lookalike letters a copy could be disguised with, after case-folding: Cyrillic, Greek and a few Latin ones.
+_LOOKALIKES = str.maketrans({
+    "а": "a", "в": "b", "е": "e", "һ": "h", "н": "h", "і": "i", "ј": "j", "к": "k", "ӏ": "l", "м": "m", "о": "o",
+    "р": "p", "ԛ": "q", "с": "c", "ѕ": "s", "т": "t", "у": "y", "х": "x", "ԁ": "d", "ԝ": "w", "ү": "y", "ɡ": "g",
+    "α": "a", "β": "b", "ε": "e", "η": "n", "ι": "i", "κ": "k", "ν": "v", "ο": "o", "ρ": "p", "τ": "t", "υ": "u",
+    "χ": "x", "ω": "w", "ϲ": "c", "ϳ": "j", "ı": "i", "ȷ": "j", "օ": "o", "ս": "u",
+})
+_INNER_MARKS = re.compile(r"(?<=[^\W_])[*_~`]+(?=[^\W_])")  # markdown emphasis or code marks inside a word: "sp**are**"
+
+
+def _unmasked(text: str) -> str:
+    """`text` with what could disguise a copy undone: compatibility forms (NFKC: full-width, styled letters), invisible
+    format characters (zero-width spaces and joiners), accents, and lookalike letters; case-folded."""
+    bare = "".join(c for c in unicodedata.normalize("NFKD", text) if unicodedata.category(c) not in ("Cf", "Mn"))
+    return unicodedata.normalize("NFKC", bare).casefold().translate(_LOOKALIKES)
+
+
+def _runs(words: list[str], size: int = BACKUP_RUN) -> set[tuple[str, ...]]:
+    return {tuple(words[start:start + size]) for start in range(len(words) - size + 1)}
+
+
+def _copy_runs(text: str) -> set[tuple[str, ...]]:
+    """The runs of BACKUP_RUN words in `text`, disguises undone, read both with marks inside a word dropped ("sp**are**"
+    is "spare") and as word breaks ("spare_key" is "spare key")."""
+    plain = _unmasked(text)
+    return _runs(_spoken(plain).split()) | _runs(_spoken(_INNER_MARKS.sub("", plain)).split())
+
+
+def _holds_secret(config: Config, text: str) -> bool:
+    """Whether `text` holds a credential's shape or one of this instance's secrets, also once compatibility forms and
+    invisible characters are undone: what `redact_secrets` finds, and a configured secret too short for it (at least
+    MIN_SECRET_CHARS) as a whole token. Raises OSError or UnicodeDecodeError when `.env` can't be read."""
+    short = [secret for secret in configured_secrets(config, strict=True) if MIN_SECRET_CHARS <= len(secret) < 6]
+    plain = "".join(c for c in unicodedata.normalize("NFKC", text) if unicodedata.category(c) != "Cf")
+    for each in {text, plain}:
+        if mask_shapes(each)[1] or redact_secrets(each, config) != each:
+            return True
+        if any(re.search(rf"(?<![A-Za-z0-9]){re.escape(secret)}(?![A-Za-z0-9])", each) for secret in short):
+            return True
+    return False
+
+
+def backup_hold(config: Config, private: str, text: str) -> str | None:
+    """Why `text` is held by the backup check, or None when it may go: it holds a credential's shape or one of this
+    instance's secrets, or this instance's secrets couldn't be read; or it copies a run of BACKUP_RUN words of one
+    private line (`private`, from `private_note_lines`: what the Jev check would have read), case, punctuation,
+    spacing and disguises (`_unmasked`) aside."""
+    try:
+        if _holds_secret(config, text):
+            return "it holds something shaped like a password or key"
+    except (OSError, UnicodeDecodeError):
+        log.warning("backup check: could not read this instance's secrets", exc_info=True)
+        return "this instance's secrets couldn't be read to check it"
+    sent = _copy_runs(text)
+    if sent and any(not sent.isdisjoint(_copy_runs(line)) for line in private.splitlines()):
+        return "it repeats a private note word for word"
+    return None
+
+
+async def chat_backup_hold(app: App, chat_id: int, text: str, *, thread_id: int | None = None) -> str | None:
+    """`backup_hold` for a message about to go to `chat_id`, against the private notes the Jev check reads there.
+    Raises PrivateUnreadable when they couldn't be read."""
+    private = await asyncio.to_thread(private_note_lines, app.home, chat_id, await _in_window(app, chat_id, thread_id))
+    return backup_hold(app.config, private, text)
 
 
 async def notify_held(app: App, notice: str) -> None:

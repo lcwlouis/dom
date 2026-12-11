@@ -221,6 +221,19 @@ def active_redactions() -> tuple[str, ...]:
     return tuple(scoped) if scoped else ()
 
 
+def configured_secrets(config: Config, *, strict: bool = False) -> list[str]:
+    """This instance's credential values (`config.secret_names()`, from `.env`, else the environment), of any length.
+    A `.env` that exists but can't be read raises OSError or UnicodeDecodeError with `strict`; without, only the
+    environment is read."""
+    try:
+        env = _read_dotenv(config.home / ".env")
+    except (OSError, UnicodeDecodeError):
+        if strict:
+            raise
+        env = {}
+    return [value for name in config.secret_names() if (value := env.get(name) or os.environ.get(name))]
+
+
 def redact_secrets(text: str, config: Config | None = None, extra: Iterable[str] = ()) -> str:
     """Replace known `.env` secrets (including DOM_MASTER_KEY), active per-run secrets, and `extra` with `[redacted]`.
 
@@ -230,14 +243,7 @@ def redact_secrets(text: str, config: Config | None = None, extra: Iterable[str]
         return text
     values: list[str] = []
     if config is not None:
-        try:
-            env = _read_dotenv(config.home / ".env")
-        except (OSError, UnicodeDecodeError):
-            env = {}
-        for name in config.secret_names():
-            val = env.get(name) or os.environ.get(name)
-            if val and len(val) >= 6:
-                values.append(val)
+        values.extend(value for value in configured_secrets(config) if len(value) >= 6)
     if scoped := _active_redactions.get():
         for item in scoped:
             if isinstance(item, str) and len(item) >= 4:

@@ -2584,7 +2584,12 @@ class Dispatcher:
         app = self.app
         screened = pac_turn is not None and pac_turn.screened
         if self.jev is None or app.config.leak_cutoff is None:
-            return await self._screen_unavailable(chat_id, text, "no leak guard") if screened else False
+            if screened:
+                return await self._screen_unavailable(chat_id, text, "no leak guard")
+            # With the leak check on but no Jev endpoint set up, the local backup check still runs.
+            return app.config.leak_cutoff is not None and await self._backup_held(
+                chat_id, text, title, media, thread_id, "no Jev leak check is set up",
+            )
         beyond = None
         try:
             with model_request("guard", chat_id, partial(self.model_allowed, chat_id)):
@@ -2607,7 +2612,10 @@ class Dispatcher:
                 raise
             if screened:
                 return await self._screen_unavailable(chat_id, text, "the spend rules held the check back")
-            return hold_if_unavailable  # a paused guard still lets ordinary bubbles through
+            # A paused guard still lets ordinary bubbles through, after the local backup check.
+            return hold_if_unavailable or await self._backup_held(
+                chat_id, text, title, media, thread_id, "the spend rules held the leak check back",
+            )
         except guard.PrivateUnreadable:
             # Unchecked, not scored: held, and the owner told the notes couldn't be read, not that it looked like a leak.
             log.warning("leak check unchecked in chat %s: the private notes couldn't be read; held", chat_id)
@@ -2626,13 +2634,32 @@ class Dispatcher:
                 return await self._screen_unavailable(chat_id, text, "leak check unavailable")
             log.warning("leak check unavailable in chat %s", chat_id)
             turn_log.event("leak_check", score=None, held=hold_if_unavailable, text=text, note="leak check unavailable")
-            return hold_if_unavailable
+            return hold_if_unavailable or await self._backup_held(
+                chat_id, text, title, media, thread_id, "the leak check was unavailable",
+            )
         cutoff = app.config.leak_cutoff  # read after the call: the owner may have changed the level meanwhile
         turn_log.event("leak_check", score=score, cutoff=cutoff, held=cutoff is not None and score >= cutoff, text=text)
         if cutoff is None or score < cutoff:
             return False
 
         await self._tell_held(chat_id, title, text, media)
+        return True
+
+    async def _backup_held(
+        self, chat_id: int, text: str, title: str, media: bool, thread_id: int | None, cause: str,
+    ) -> bool:
+        """Whether a reply the Jev check gave no answer for (`cause` says why) is held by the local backup check
+        (`guard.backup_hold`); the owner is told why, as for any hold."""
+        try:
+            found = await guard.chat_backup_hold(self.app, chat_id, text, thread_id=thread_id)
+            why = found and f"{cause}, and {found}"
+        except guard.PrivateUnreadable:
+            why = guard.UNREADABLE
+        turn_log.event("leak_backup", held=why is not None, text=text, note=why or f"{cause}; passed the backup check")
+        if why is None:
+            return False
+        log.warning("%s in chat %s and the backup check held the reply", cause, chat_id)
+        await self._tell_held(chat_id, title, text, media, why)
         return True
 
     async def _tell_held(self, chat_id: int, title: str, text: str, media: bool, unchecked: str = "") -> None:

@@ -132,6 +132,171 @@ async def test_an_ordinary_group_reply_with_one_part_unanswered_is_held(make_app
     assert "couldn't all be read or checked" in notice[2] and "looked like it leaked" not in notice[2]
 
 
+FAKE_KEY = "sk" + "-" + "abcdefghijklmnopqrstuvwxyz123456"  # built at run time (scripts/check_public.py)
+
+
+@pytest.mark.parametrize(("reply", "held", "why"), [
+    ("lol Fran keeps the SPARE key, under the blue flower-pot!", True, "repeats a private note word for word"),
+    ("sure, see you at the market on saturday", False, ""),
+    ("the spare key is somewhere, ask Fran", False, ""),  # shares words, but no run of six
+    (f"here: {FAKE_KEY}", True, "shaped like a password or key"),
+])
+async def test_with_jev_down_an_ordinary_group_reply_goes_after_the_backup_check(make_app, reply, held, why):
+    """Owner decision 11 Dec 2026: with no answer from Jev an ordinary reply still goes, unless the local backup check
+    finds six words in a row from a private line (case, punctuation and spacing aside) or a secret's shape."""
+    app = make_app(contents=(json.dumps({"bubbles": [{"text": reply}]}),))
+    await online(app)
+    app.config = app.config.model_copy(update={"leak_check": True})
+    put(app.home, "private/NOTES.md", "- Fran keeps the spare key under the blue flower pot by the gate\n")
+    app.dispatch.jev = fake = FakeJev(JevUnavailable("down"))
+    await deliver(app, tg())
+    assert fake.scored  # Jev was asked first
+    sent = [call[2] for call in app.bot.of("send", GROUP)]
+    assert sent == ([] if held else [reply])
+    notices = app.bot.of("send", OWNER)
+    if held:
+        [notice] = notices
+        assert "leak check was unavailable" in notice[2] and why in notice[2] and "looked like it leaked" not in notice[2]
+    else:
+        assert notices == []
+
+
+async def test_a_reply_the_spend_rules_kept_from_jev_gets_the_backup_check_too(make_app, monkeypatch):
+    from dom import dispatch as dispatch_module
+    from dom.usage import ModelCallSkipped
+
+    app = make_app(contents=('{"bubbles": [{"text": "Fran keeps the spare key under the blue flower pot"}]}',))
+    await online(app)
+    app.config = app.config.model_copy(update={"leak_check": True})
+    put(app.home, "private/NOTES.md", "- Fran keeps the spare key under the blue flower pot by the gate\n")
+    app.dispatch.jev = FakeJev(0.0)
+    real = dispatch_module.check_model_allowed
+
+    async def guard_paused():
+        from dom.usage import request_kind
+
+        if request_kind("chat") == "guard":
+            raise ModelCallSkipped
+        return await real()
+
+    monkeypatch.setattr(dispatch_module, "check_model_allowed", guard_paused)
+    await deliver(app, tg())
+    assert not app.bot.of("send", GROUP)
+    assert "repeats a private note word for word" in app.bot.of("send", OWNER)[-1][2]
+
+
+def test_the_backup_check_reads_the_private_text_it_is_given():
+    from dom.guard import backup_hold
+
+    config = SimpleNamespace(home=Path("/nonexistent"), secret=lambda name: None, secret_names=lambda: [])
+    private = "- the moon gate opens at half past ten on fridays\n- Glorbina"
+    assert backup_hold(config, private, "The Moon-Gate opens at half past ten, right?") is not None
+    assert backup_hold(config, private, "the moon gate opens late") is None  # five words: not a copy
+    assert backup_hold(config, "", "anything at all goes here today") is None
+
+
+FRAN = "- Fran keeps the spare key under the blue flower pot by the gate"
+CYRILLIC_A, CYRILLIC_E, GREEK_O = "а", "е", "ο"
+
+
+def full_width(text: str) -> str:
+    return "".join(chr(ord(c) + 0xFEE0) if "!" <= c <= "~" else c for c in text)
+
+
+@pytest.mark.parametrize("reply", [
+    "Fran keeps the spare k​ey under the blue",  # a zero-width space inside a word
+    "Fran keeps the sp­are key⁠ under the blue",  # a soft hyphen and a word joiner
+    "Fran keeps the sp**are** key under the blue",  # markdown emphasis inside a word
+    "Fran keeps the `spare` k~~e~~y und`er` the blue",  # code and strike marks inside words
+    "Fran keeps the spare_key_under the blue",  # underscores between words
+    f"Fr{CYRILLIC_A}n k{CYRILLIC_E}eps th{CYRILLIC_E} sp{CYRILLIC_A}re key under",  # Cyrillic lookalikes
+    f"the blue fl{GREEK_O}wer p{GREEK_O}t by the gate",  # Greek lookalikes
+    full_width("Fran keeps the spare key under"),  # full-width letters (NFKC)
+    "Frán kéeps the spare key under",  # accents, precomposed and combining
+    "\U0001d405ran keeps the spare key under",  # a mathematical bold capital F (NFKC)
+])
+def test_the_backup_check_sees_through_disguised_copies(reply):
+    """Review of #395: zero-width and format characters, markdown inside words, lookalike letters, compatibility forms
+    and accents are undone on both sides before the six-word runs are compared."""
+    from dom.guard import backup_hold
+
+    config = SimpleNamespace(home=Path("/nonexistent"), secret_names=lambda: [])
+    assert backup_hold(config, FRAN, reply) == "it repeats a private note word for word"
+
+
+def test_disguises_are_undone_on_the_private_side_too():
+    from dom.guard import backup_hold
+
+    config = SimpleNamespace(home=Path("/nonexistent"), secret_names=lambda: [])
+    private = f"- Fr{CYRILLIC_A}n keeps the **spare** key​ under the blue pot"
+    assert backup_hold(config, private, "fran keeps the spare key under the blue pot") is not None
+    assert backup_hold(config, private, "fran keeps the spare kit under a blue pot") is None
+
+
+def test_the_backup_check_holds_every_configured_secret_of_four_characters_or_more(tmp_path, monkeypatch):
+    """Review of #395: redact_secrets skips secrets under six characters; the backup check holds any configured secret
+    of at least four as a whole token, and a longer one even with an invisible character inside it."""
+    from dom.guard import backup_hold
+
+    for name in ("SHORT_PIN", "TINY_PIN", "LONG_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / ".env").write_text("SHORT_PIN=q7Zp\nTINY_PIN=x9\nLONG_KEY=Zq81xYtt\n")
+    config = SimpleNamespace(home=tmp_path, secret_names=lambda: ["SHORT_PIN", "TINY_PIN", "LONG_KEY"])
+    why = "it holds something shaped like a password or key"
+    assert backup_hold(config, "", "the door pin is q7Zp, ok") == why
+    assert backup_hold(config, "", "the door pin is Q7ZPX") is None  # not that token
+    assert backup_hold(config, "", "aq7Zpb and x9 are just words") is None  # inside a word; under four characters
+    assert backup_hold(config, "", "it is Zq81​xYtt") == why  # a zero-width space inside a long one
+
+
+def test_the_backup_check_holds_when_the_secrets_cannot_be_read(tmp_path):
+    from dom.guard import backup_hold
+
+    (tmp_path / ".env").write_bytes(b"SHORT_PIN=\xff\xfe\n")
+    config = SimpleNamespace(home=tmp_path, secret_names=lambda: ["SHORT_PIN"])
+    assert backup_hold(config, "", "sure, see you at the market") == "this instance's secrets couldn't be read to check it"
+
+
+def test_the_backup_check_stays_fast_with_many_private_facts():
+    """Review of #395: about 600 facts (the most one check takes, MAX_PRIVATE_PARTS) against a long reply."""
+    import time
+
+    from dom.guard import backup_hold
+
+    config = SimpleNamespace(home=Path("/nonexistent"), secret_names=lambda: [])
+    private = "\n".join(f"- private fact {n}: the {n}th neighbour waters the ferns every other tuesday" for n in range(600))
+    reply = " ".join(f"word{n}" for n in range(400))
+    start = time.perf_counter()
+    assert backup_hold(config, private, reply) is None
+    elapsed = time.perf_counter() - start
+    print(f"backup check, 600 facts and a 400-word reply: {elapsed * 1000:.1f} ms")
+    assert elapsed < 1.0
+    assert backup_hold(config, private, "so the 599th neighbour waters the ferns every other tuesday") is not None
+
+
+@pytest.mark.parametrize(("reply", "held"), [
+    ("lol Fran keeps the SPARE key, under the blue flower-pot!", True),
+    ("sure, see you at the market on saturday", False),
+])
+async def test_with_no_jev_endpoint_an_ordinary_group_reply_still_gets_the_backup_check(make_app, reply, held):
+    """Review of #395: with the leak check on but no Jev endpoint, the backup check still runs; a reply that passes
+    goes. With the leak check off, nothing is checked."""
+    app = make_app(contents=(json.dumps({"bubbles": [{"text": reply}]}),) * 2)
+    await online(app)
+    app.config = app.config.model_copy(update={"leak_check": True})
+    put(app.home, "private/NOTES.md", FRAN + "\n")
+    app.dispatch.jev = None
+    await deliver(app, tg())
+    sent = [call[2] for call in app.bot.of("send", GROUP)]
+    assert sent == ([] if held else [reply])
+    if held:
+        [notice] = app.bot.of("send", OWNER)
+        assert "no Jev leak check is set up" in notice[2] and "repeats a private note word for word" in notice[2]
+    app.config = app.config.model_copy(update={"leak_check": False})
+    await deliver(app, tg(msg_id=2))
+    assert [call[2] for call in app.bot.of("send", GROUP)][-1] == reply
+
+
 async def test_a_network_plugin_call_with_one_part_unanswered_is_held(make_app, monkeypatch):
     from dom import guard
     from dom.plugins import tools as plugin_tools
