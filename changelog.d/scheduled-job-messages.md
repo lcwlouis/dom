@@ -1,0 +1,1 @@
+- **Scheduled jobs:** Previews and messages ask Dom to write the message itself. Each held run tells the owner why, and the dashboard and setup describe screen holds in plain language.

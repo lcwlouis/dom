@@ -178,11 +178,12 @@ def _scheduled_jobs(config: Config, home: Path) -> list[Check]:
     if needs_search and not search_ready(config):
         findings.append(Check("warn", "scheduled jobs", "jobs.search", "jobs", f"{needs_search} jobs need a configured web search route."))
     if failing := [(title, state, detail) for title, state, detail in latest if state in ("held", "failed", "missed")]:
+        from dom.scheduled import plain_job_reason
         title, state, detail = failing[0]
         findings.append(Check(
             "warn", "scheduled jobs", "jobs.runs", "jobs",
             f"The latest run of {len(failing)} of {len(latest)} jobs did not go out: {title} was {state}"
-            + (f" ({detail})" if detail else "") + ". See Today → Jobs.",
+            + (f" ({plain_job_reason(detail)})" if detail else "") + ". See Today → Jobs.",
         ))
     return findings
 

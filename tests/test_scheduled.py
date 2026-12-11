@@ -365,7 +365,7 @@ async def test_an_unsure_no_to_the_action_question_is_not_taken_at_the_bot_quest
     assert not app.store._conn.execute("SELECT 1 FROM messages WHERE role = 'assistant'").fetchall()
 
 
-async def test_an_undecided_output_is_screened_once_more_then_shown_to_the_owner_unsent(make_app, caplog):
+async def test_an_undecided_output_is_screened_once_more_and_the_owner_is_told(make_app, caplog):
     caplog.set_level("INFO")
     text = "Morning. A reminder:\nmerge the PRs\n\nand the docs one too"
     app = await ready(make_app, *[json.dumps({"bubbles": [{"text": part} for part in text.split("\n\n")]})] * 2)
@@ -376,15 +376,15 @@ async def test_an_undecided_output_is_screened_once_more_then_shown_to_the_owner
     assert (run["state"], run["detail"], run["output"]) == ("held", "output screen could not decide", text)
     assert len(app.jev.calls) == 2
     (notice,) = sends(app)
-    assert notice[2].endswith("\n\n" + text) and "couldn't decide" in notice[2]  # its line breaks kept
+    assert text not in notice[2] and "couldn't decide" in notice[2]
     assert "no 0.30" in caplog.text and "merge the PRs" not in caplog.text
-    # The unscreened text is a notice the owner reads, never a message of Dom's that he would read back later.
+    # The unchecked draft is not sent as a message of Dom's that he would read back later.
     assert not app.store._conn.execute("SELECT 1 FROM messages WHERE role = 'assistant'").fetchall()
-    assert len(await owner_events(app, "in a notice instead")) == 1
+    assert len(await owner_events(app, "notified the owner")) == 1
     await tick(app, minutes=60)
     assert await latest(app, job) == run and len(app.jev.calls) == 2
     await tick(app, days=1)  # a held day later in the same streak still reaches the owner
-    assert len(sends(app)) == 2 and sends(app)[1][2].endswith(text)
+    assert len(sends(app)) == 2 and text not in sends(app)[1][2]
 
 
 async def test_an_undecided_output_whose_notice_fails_says_so_in_the_event(make_app, monkeypatch):
@@ -398,13 +398,13 @@ async def test_an_undecided_output_whose_notice_fails_says_so_in_the_event(make_
     job = await create(app)
     await tick(app)
     assert (await latest(app, job))["state"] == "held"
-    assert not await owner_events(app, "in a notice instead")
-    assert len(await owner_events(app, "could not be shown to the owner")) == 1
+    assert not await owner_events(app, "notified the owner")
+    assert len(await owner_events(app, "could not notify the owner")) == 1
 
 
 async def test_a_second_screen_can_settle_an_undecided_output(make_app):
     app = await ready(make_app, BRIEF)
-    confidence = iter([0.3, 0.3, 0.9, 0.9])
+    confidence = iter([0.3, 0.3, 0.3, 0.9, 0.9, 0.9])
     app.jev.answer = lambda *_: verdict(confidence=next(confidence))
     job = await create(app)
     await tick(app)
@@ -507,7 +507,7 @@ async def test_no_response_is_success_and_clears_failure_streak(make_app):
     assert len(sends(app)) == 1
 
 
-async def test_failure_episode_notifies_once_then_auto_pauses(make_app):
+async def test_held_runs_notify_and_then_auto_pause(make_app):
     app = await ready(make_app, BRIEF, BRIEF, BRIEF)
     app.jev.answer = lambda *_: verdict("yes")
     job = await create(app)
@@ -515,7 +515,7 @@ async def test_failure_episode_notifies_once_then_auto_pauses(make_app):
         await tick(app, days=days)
     assert (await app.store.get_job(job["id"]))["paused_reason"] == "failures"
     assert len(await app.store.job_runs(job["id"])) == 3
-    assert len(await owner_events(app, "did not run")) == 3 and len(sends(app)) == 2
+    assert len(await owner_events(app, "did not run")) == 3 and len(sends(app)) == 3
     [check] = [check for check in _scheduled_jobs(app.config, app.home.root) if check.id == "jobs.runs"]
     assert check.status == "warn" and "Daily brief was held" in check.detail  # /setup no longer shows jobs as fine
     assert await app.scheduled.resume(job["public_id"])
@@ -1087,3 +1087,46 @@ async def test_an_unexpected_error_in_a_run_is_not_called_a_model_outage(make_ap
     await tick(app)
     run = await latest(app, job)
     assert run["state"] in ("failed", "deferred") and run["detail"] == "unexpected error (RuntimeError)"
+
+async def test_job_prompt_requests_only_deliverable_text_for_preview_and_run(make_app):
+    app = await ready(make_app, BRIEF, BRIEF)
+    job = await create(app, queries=['news'])
+    await app.scheduled.preview(job['public_id'])
+    await tick(app)
+    for request in app.script.requests:
+        note = json.dumps(request)
+        assert 'Do not introduce or describe the preview' in note
+        assert 'Do not mention tools, searches, or the process' in note
+
+
+async def test_each_held_run_gets_one_notice_even_when_auto_paused(make_app):
+    app = await ready(make_app, BRIEF, BRIEF, BRIEF)
+    app.jev.answer = lambda *_: verdict('yes')
+    job = await create(app)
+    for day in range(3):
+        await tick(app, days=day)
+    assert (await app.store.get_job(job['id']))['status'] == 'paused'
+    assert len(sends(app)) == 3
+    assert all('Daily brief' in notice[2] for notice in sends(app))
+    assert 'paused' in sends(app)[2][2].lower()
+
+
+def test_old_screen_reasons_are_plain_in_dashboard_and_setup():
+    from dom.scheduled import plain_job_reason
+    old = 'Scheduled job held: output screen could not decide'
+    assert plain_job_reason(old) == "Scheduled job held: couldn't tell whether the message was safe to send"
+
+
+@pytest.mark.parametrize("text", [
+    "A private person named Example Person has a confidential medical diagnosis of diabetes.",
+    "Private login: username example-user, password synthetic-secret-987.",
+])
+async def test_private_output_is_held_without_sending_the_private_text(make_app, text):
+    app = await ready(make_app, json.dumps({"bubbles": [{"text": text}]}))
+    app.jev.answer = lambda state, key: verdict("yes" if key == "h3" else "no")
+    job = await create(app)
+    await tick(app)
+    run = await latest(app, job)
+    assert run["state"] == "held"
+    assert len(sends(app)) == 1 and text not in sends(app)[0][2]
+    assert "private" in sends(app)[0][2].lower()
