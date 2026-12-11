@@ -660,12 +660,32 @@ NO_CARD = (
 )
 
 
+_WORD = re.compile(r"[^\W_]+(?:['\u2019][^\W_]+)*")
+
+
+def _substitutes_said_words(before: str, after: str, said: str) -> bool:
+    """Whether `after` is `before` with only some runs of words swapped for words from `said`: every other word stays,
+    in the same order, and every swapped-in word is one he said. Words moved, dropped or added beside his ("Cedar
+    invoices Maple" turned round as the day moves to Thursday, a "not" put in) make it something more."""
+    old, new = _WORD.findall(before.casefold()), _WORD.findall(after.casefold())
+    said_words, said_topics = set(_WORD.findall(said.casefold())), notes.topic_words(said)
+
+    def from_him(word: str) -> bool:
+        return word in said_words or bool(topics := notes.topic_words(word)) and topics <= said_topics
+
+    spans = [op for op in SequenceMatcher(None, old, new, autojunk=False).get_opcodes() if op[0] != "equal"]
+    return bool(spans) and all(
+        tag == "replace" and all(from_him(word) for word in new[j1:j2]) for tag, _, _, j1, j2 in spans
+    )
+
+
 def stated_by_owner(body: dict, texts: tuple[str, ...], op: object = None) -> bool:
     """Whether this edit only puts into a line the new words the owner just stated himself ("I moved to Tampines"), so
     the memory pass handles that same change and a card from the turn would ask twice (G-2). Only a replace is
-    refused (`op`: a fact's `correct`, a note's `replace`), and only when every word it adds is in what he said. A
-    typo fix on a line that merely mentions Tampines adds other words, a `set` or an addition or removal is his to
-    decide, and with a doubt the edit goes through as a card: a card is safe, a silent refusal leaves a wrong line."""
+    refused (`op`: a fact's `correct`, a note's `replace`), and only when it is a plain substitution of words he said
+    (`_substitutes_said_words`). A typo fix on a line that merely mentions Tampines adds other words, an edit that
+    also reorders or drops words changes more than he said, a `set` or an addition or removal is his to decide, and
+    with a doubt the edit goes through as a card: a card is safe, a silent refusal leaves a wrong line."""
     from dom.memory_pass import stated_changes
 
     if not (stated := stated_changes(texts)):
@@ -682,8 +702,7 @@ def stated_by_owner(body: dict, texts: tuple[str, ...], op: object = None) -> bo
         after = " ".join(line[1:] for line in lines if line[0] == "+")
         if not before or not after:
             return False
-    added = notes.topic_words(after) - notes.topic_words(before)
-    return bool(added) and added <= notes.topic_words(" ".join(stated))
+    return _substitutes_said_words(before, after, " ".join(stated))
 
 
 # One change, one approval item (R3-1): the owner correcting himself in his DM is the memory pass's to apply, once

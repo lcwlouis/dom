@@ -22,7 +22,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from dom import turn_log, webread
-from dom.actions import Actions
+from dom.actions import Actions, Bubble
 from dom.config import PLAN_TIME
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
 from dom.instruction_text import repeats_instruction
@@ -688,12 +688,14 @@ class ScheduledJobs:
     async def _run_claimed(self, job: dict, owner: int, run: dict, *, due: datetime | None) -> dict | None:
         app, store = self.app, self.app.store
         preview = due is None
-        saved_bubbles = None
+        saved_bubbles = candidate = None
         if not preview and run.get("draft_json"):
             payload = json.loads(run["draft_json"])
-            if (isinstance(payload, dict) and payload.get("stamp") == job["updated_at"]
-                    and payload.get("screen_version") == JOB_DRAFT_SCREEN_VERSION):
-                saved_bubbles = payload.get("bubbles") or None
+            if isinstance(payload, dict) and payload.get("stamp") == job["updated_at"]:
+                if payload.get("screen_version") == JOB_DRAFT_SCREEN_VERSION:
+                    saved_bubbles = payload.get("bubbles") or None
+                else:  # passed an older screen: screened again before it can go, and written afresh only if it fails
+                    candidate = payload.get("bubbles") or None
         trace = None if saved_bubbles is not None else turn_log.TurnTrace(label="scheduled job", job_run_id=run["id"])
         state, detail = "failed", ""
         output = None
@@ -730,7 +732,7 @@ class ScheduledJobs:
                         await check_model_allowed()
                     state, detail, output, draft = await self._pipeline(
                         job, owner, gate, in_window, begin_delivery, preview=preview, saved_bubbles=saved_bubbles,
-                        reserve_rewrite=lambda: store.reserve_job_rewrite(run),
+                        candidate=candidate, reserve_rewrite=lambda: store.reserve_job_rewrite(run),
                     )
                 except ModelCallSkipped:
                     state, detail = gate.denial or ("blocked", "spend cap or chat approval")
@@ -770,26 +772,13 @@ class ScheduledJobs:
     async def _pipeline(
         self, job: dict, owner: int, gate: _RunGate, still_wanted: webread.Allowed,
         before_delivery: Callable[[str], Awaitable[bool]], *, preview: bool,
-        saved_bubbles: list[str] | None = None, reserve_rewrite: webread.Allowed,
+        saved_bubbles: list[str] | None = None, candidate: list[str] | None = None, reserve_rewrite: webread.Allowed,
     ) -> tuple[str, str, str | None, list[str] | None]:
+        """`saved_bubbles` passed this version's screen and go as they are. A `candidate` (a draft an older screen
+        passed) goes only once `vet` passes it now, with no search or compose spent; otherwise the run starts afresh."""
         app = self.app
         now = self._now().astimezone(ZoneInfo(app.config.timezone))
         found = []
-        if saved_bubbles is None and job["queries"]:
-            queries = [query.replace("{today}", now.date().isoformat()) for query in job["queries"]]
-            found = await webread.gather(app, queries, owner, gate.allowed)
-            if not found:
-                return "failed", "search unavailable", None, None
-            keep = await webread.screen(
-                app, [f"{result.title}: {result.snippet}" for result in found], webread.STEERS_BOTS, "job", owner, gate.allowed,
-            )
-            if keep is None:
-                state, detail = gate.denial or ("failed", "screen unavailable")
-                return state, detail, None, None
-            found = [result for result, safe in zip(found, keep, strict=True) if safe]
-            if not found:
-                return "held", "the results looked like instructions", None, None
-
         output = "\n\n".join(saved_bubbles) if saved_bubbles is not None else None
         draft: list[str] | None = list(saved_bubbles) if saved_bubbles is not None else None
         reason = ""
@@ -833,6 +822,29 @@ class ScheduledJobs:
 
         async def begin_delivery() -> bool:
             return output is not None and await before_delivery(output)
+
+        if candidate is not None:
+            if await vet(Actions(bubbles=[Bubble(text=text) for text in candidate])) is None:
+                saved_bubbles = list(candidate)
+            elif gate.denial is not None:
+                return *gate.denial, None, None
+            else:
+                log.info("an older screen's draft did not pass this one; writing the job's message afresh")
+                output, draft = None, None
+        if saved_bubbles is None and job["queries"]:
+            queries = [query.replace("{today}", now.date().isoformat()) for query in job["queries"]]
+            found = await webread.gather(app, queries, owner, gate.allowed)
+            if not found:
+                return "failed", "search unavailable", None, None
+            keep = await webread.screen(
+                app, [f"{result.title}: {result.snippet}" for result in found], webread.STEERS_BOTS, "job", owner, gate.allowed,
+            )
+            if keep is None:
+                state, detail = gate.denial or ("failed", "screen unavailable")
+                return state, detail, None, None
+            found = [result for result, safe in zip(found, keep, strict=True) if safe]
+            if not found:
+                return "held", "the results looked like instructions", None, None
 
         state = await compose_and_deliver(
             app, "" if saved_bubbles is not None else _note(job, now, found, preview=preview), "scheduled job",
@@ -907,18 +919,17 @@ class ScheduledJobs:
             *(("Paused after 3 unsuccessful runs.",) if notice["paused"] else ()),
             job={"public_id": notice["job_public_id"]},
         )
-        if shown:
-            await self.app.store.mark_job_held_notice_delivered(run_id, owner)
-        elif notice["attempts"] >= 2:
+        if not shown and notice["attempts"] >= 2:
             log.warning("scheduled job held notice %s exhausted its two delivery attempts", run_id)
-        if notice["detail"] == UNDECIDED:
-            try:
-                await self.app.store.record_owner_event(
-                    f"Job #{notice['job_public_id']} ({notice['title']}) was held: {shown_detail(notice['detail'])}. "
-                    + ("Dom notified the owner." if shown else "Dom could not notify the owner; the run is on the dashboard."),
-                )
-            except Exception as exc:
-                log.info("could not record a held scheduled job's event (%s)", type(exc).__name__)
+
+        def event(delivered: bool) -> str:  # one line per run, at the outbox's end (see settle_job_held_notice)
+            if notice["detail"] != UNDECIDED:
+                return ""
+            return f"Job #{notice['job_public_id']} ({notice['title']}) was held: {shown_detail(notice['detail'])}. " + (
+                "Dom notified the owner." if delivered else "Dom could not notify the owner; the run is on the dashboard."
+            )
+
+        await self.app.store.settle_job_held_notice(run_id, owner, self._now().isoformat(), delivered=shown, event=event)
 
     async def _notice(self, owner: int, lead: str, *details: str, job: dict | None = None, **options) -> bool:
         """Whether the notice was sent."""
