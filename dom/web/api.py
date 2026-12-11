@@ -147,7 +147,7 @@ async def home(app: App) -> dict:
     desktop_tasks = (
         await app.store.desktop_tasks(app.owner_id, active=True) if app.desktop_worker is not None else []
     )
-    pending_noticings = await app.noticings.pending(limit=None)  # all: the count is true and "Show more" opens every one
+    pending_noticings = await app.noticings.pending(limit=None)  # all: the count is true and older nights fold open
     active_goals = await app.goals.active()
     proposals = await _proposals(app)
     desktop = {"brief": desktop_tasks[0]["brief"], "status": desktop_tasks[0]["status"]} if desktop_tasks else None
@@ -217,7 +217,7 @@ async def home(app: App) -> dict:
                     "id": item["public_id"], "kind": item["kind"], "title": item["title"],
                     "body": format_card(item), "source_label": item["source_label"], "created_at": item["created_at"],
                 }
-                for item in pending_noticings  # the card shows three and opens the rest
+                for item in pending_noticings  # newest first: the card shows the latest night and folds the rest
             ],
         },
         "goals": {"active_count": len(active_goals)},
