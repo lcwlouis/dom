@@ -317,14 +317,15 @@ def action_promise_request(sentence: str) -> str:
     )
 
 
-def completion_request(sentence: str, *, tools_available: bool) -> str:
+def completion_request(sentence: str, *, tools_available: bool, tools: Sequence[str] = ()) -> str:
     """What the model is told when a bubble claims a requested action done that no tool did this turn."""
     correction = (
         f'Your reply says it is done ("{sentence}"), but the tool that does it was not called successfully this turn. '
         "Only report what actually happened. "
     )
     if tools_available:
-        correction += "If the owner asked for it and your tool can do it, call it now. "
+        which = f" ({', '.join(tools)})" if tools else ""
+        correction += f"If the owner asked for it and your tool{which} can do it, call it now. "
     return correction + "If you can't do it, say what is still needed. Answer with ONLY the required JSON."
 
 
@@ -476,12 +477,19 @@ async def run_turn(
         nonlocal intent_resolved, tools_called
         if intent_resolved or intent is None:
             return
+        from dom import intent as intent_module  # not at the top: it imports this module's neighbours
+
         intent_resolved = True
         verdict = await intent()
         next_required = required_tool
         if verdict.reminders and "remind" in offered:
             suffix = f" {REMIND_SEVERAL}" if verdict.reminders > 1 else ""
             next_required = ("remind", f"{REMIND_REQUEST}{suffix}")
+        if (
+            next_required is None and "between_chats" in offered and ctx.owner_texts
+            and any(action.kind == "rule" for action in verdict.requested) and intent_module.called_off(ctx.owner_texts)
+        ):
+            next_required = ("between_chats", intent_module.CHECK_BACK_OFF_TASK)  # F-7: his words, and Jev says he asked
         apply(verdict.requested, next_required)
         tools_called = tools_called or (required_reminder and ledger.reminder_created())
 
@@ -606,7 +614,8 @@ async def run_turn(
                          reason_only="picture"):
             correction = picture_request(sentence)
         else:
-            correction = completion_request(sentence, tools_available=tools_available)
+            named = sorted({name for action in unbacked() for name in action.tools if name in offered})
+            correction = completion_request(sentence, tools_available=tools_available, tools=named)
         return [
             {"role": "assistant", "content": (reply or {}).get("content") or ""},
             {"role": "user", "content": correction},
@@ -729,6 +738,10 @@ async def run_turn(
             return not (ledger.reminder_created() if required_reminder else any(
                 item.facts.get("include_history") for item in ledger.match("remind", "list")
             ))
+        if name == "between_chats":  # a list or a refused call calls nothing off: it needs a drop or a rule saved
+            return not any(
+                item.tool == name and item.action in ("drop", "add") and item.outcome == "done" for item in ledger.entries
+            )
         return name not in repair_state.tools_succeeded and name not in called
 
     malformed_put_back = False
@@ -841,7 +854,18 @@ async def run_turn(
     refusals: Counter[tuple[str, str]] = Counter()  # (tool, refusal text) -> times seen this turn
     stuck = False
     for _ in range(max_steps):
-        reply = await complete(messages, schemas)
+        try:
+            reply = await complete(messages, schemas)
+        except (ModelCallSkipped, ChatBudgetExhausted):
+            raise
+        except Exception as exc:
+            if required_first is None:
+                raise
+            # The put-back for a required tool asked again about an answer that was whole: a call that fails or times
+            # out must not lose it (F-7). It goes through the usual checks, as any first answer does.
+            log.warning("required-tool retry failed in chat %s (%s)", ctx.chat_id, type(exc).__name__)
+            actions, reply = first_answer("a failed call")
+            return await settle(actions, reply, restyle=False)
         calls = reply.get("tool_calls")
         if calls and _well_formed(calls):
             trace.append("tools:" + ",".join(str((c.get("function") or {}).get("name")) for c in calls))

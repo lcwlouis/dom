@@ -56,14 +56,14 @@ _MUTATIONS = {
     "write_brief": {"run"},
     "propose_job": {"run"},
     "jobs": {"pause", "resume"},
-    "between_chats": {"add", "remove"},
+    "between_chats": {"add", "remove", "drop"},
 }
 _SUCCESS_PREFIX = {
     "calendar": ("created the calendar ", "added ", "moved ", "deleted "),
     "booking": ("booked ", "saved."),
     "files": ("ok:",),
     "gmail": ("saved a draft ", "sent "),
-    "between_chats": ("saved rule ", "removed rule "),
+    "between_chats": ("saved rule ", "removed rule ", "dropped the follow-up "),
 }
 _PENDING_PREFIX = ("asked the owner", "waiting for the owner's", "shown to the owner", "queued", "offer ")
 _REFUSED_PREFIX = ("error:", "tool not available", "search failed", "search unavailable", "not started", "not sent:", "couldn't ")

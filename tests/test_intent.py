@@ -406,3 +406,28 @@ def test_a_partial_state_never_lets_jevs_no_drop_a_regex_hit():
     whole = [UnreadText("thanks!", True, 1)]
     assert not intent.partial(whole)
     assert intent.merge(no, intent.regex_intent(whole, None, True)).reminders == 0
+@pytest.mark.parametrize("text", [
+    "you don't need to check back with me about the badminton, that was just an example",
+    "no need to check back on the lunch", "you can stop checking back about the juggling club", "no more follow-ups on that",
+    "Actually no need to check back about badminton", "No need to ask me again about badminton",
+])
+def test_words_that_nominate_a_call_off_of_a_check_in(text):
+    """Live F-7, and review of #403: the words only nominate the message, wherever they sit in it. Jev's answer then
+    decides whether the owner is the one calling it off."""
+    assert intent.called_off([text])
+
+
+@pytest.mark.parametrize("text", [
+    "don't forget to check back", "can you check back tomorrow?", "I'll check back later", "no need to check the oven",
+])
+def test_other_talk_of_checking_back_nominates_nothing(text):
+    assert not intent.called_off([text])
+
+
+def test_the_rule_question_leaves_out_checking_in_less_and_quoted_words():
+    """Review of #403: "Don't check in on me so much" and a quoted "No need to check back until Friday" pass the words
+    but are not the owner calling off a check-in. The question Jev answers says so."""
+    instructions = intent.QUESTIONS["rule"]["instructions"]
+    assert "check in on him less" in instructions and "quotes from someone else" in instructions
+    assert intent.called_off(["Don't check in on me so much"])  # nominated; Jev's "no" is what stops it
+    assert intent.called_off(['My coach said, "Take a break. No need to check back until Friday."'])

@@ -397,10 +397,10 @@ def _requested(kind: str, tools: set[str], request: str, verbs: str, acknowledge
         # "i've set it", "I just booked the table", "i sent it"
         rf"|i(?:'ve|\s+have)?\s+(?:just\s+|already\s+|now\s+)?(?:{verbs})\b"
         # "added it to your calendar", "booked for 7", "sent!"
-        rf"|(?:{verbs})(?:\s+(?:it|that|this|them|the|your|a|an|for|to|on|in|up)\b|\W*$)"
+        rf"|(?:already\s+)?(?:{verbs})(?:\s+(?:it|that|this|them|the|your|a|an|for|to|on|in|up)\b|\W*$)"
         # "reminder set for 9", "it's on your calendar", "the message is sent"
-        rf"|(?:(?:the|your)\s+)?(?:it|that|this|reminder|event|message|text|email|booking|goal|task|file)"
-        rf"(?:'s|\s+is|\s+has\s+been|'s\s+been)?\s+(?:now\s+)?(?:{verbs}|on\s+(?:the|your|my)\s+(?:calendar|list))\b"
+        rf"|(?:(?:the|your)\s+)?(?:it|that|this|reminder|event|message|text|email|booking|goal|task|file|(?:\w+\s+){{0,2}}follow[- ]?up)"
+        rf"(?:'s|\s+is|\s+has\s+been|'s\s+been)?\s+(?:now\s+|already\s+)?(?:{verbs}|on\s+(?:the|your|my)\s+(?:calendar|list))\b"
         r")"
     )
     return RequestedAction(
@@ -483,10 +483,12 @@ REQUESTED_ACTIONS = (
         r"(?:stop|quit|no\s+more|don'?t|do\s+not|never)\s+(?:\w+\s+){0,2}?(?:ping|alert|bug|bother)(?:ing|s)?\s+me\b"
         r"|(?:stop|don'?t|do\s+not|never)\s+(?:\w+\s+){0,2}?pass(?:ing)?\s+(?:\S+\s+){0,4}?(?:on|to)\b"
         r"|(?:it'?s\s+(?:fine|ok(?:ay)?)|you\s+can|feel\s+free)\s+to\s+(?:tell|pass|ping)\b"
-        # follow-ups: "stop checking in on Sam", "no more check-ins", "don't follow up on book club stuff"
-        r"|(?:stop|quit|no\s+more|don'?t|do\s+not|never)\s+(?!forget\b|remember\b)(?:\w+\s+){0,2}?"
+        # follow-ups: "stop checking in on Sam", "no more check-ins", "don't follow up on book club stuff", "no need to
+        # check back about the badminton" (F-7)
+        r"|(?:(?:you\s+)?(?:don'?t|do\s+not)\s+need\s+to|no\s+need\s+to|stop|quit|no\s+more|don'?t|do\s+not|never)"
+        r"\s+(?!forget\b|remember\b)(?:\w+\s+){0,2}?"
         r"(?:check(?:ing)?[\s-]+(?:in|back)|check-?ins?|follow(?:ing)?[\s-]+ups?)\b",
-        r"saved|stopped|turned\s+off|muted",
+        r"saved|stopped|turned\s+off|muted|dropped|closed|called\s+off",
         r"got\s+it|noted|will\s+do|understood|sure\s+thing|you\s+got\s+it|won'?t\s+happen\s+again"
         # saying he will stop is a claim too, and needs a saved rule behind it
         r"|i(?:'ll|\s+will)\s+stop\b[^.!?\n]*|i\s+won'?t\s+(?:\w+\s+)?(?:check|ask|ping|follow|bring|bother|pass)\b[^.!?\n]*"

@@ -1,0 +1,1 @@
+- **Waving off a check-in works.** Tell Dom you don't need him to check back about something ("that was just an example") and he closes that follow-up and confirms it. It was ignored before and stayed open. (Draft: the first version of this, to be redesigned; see the PR.)
