@@ -66,6 +66,7 @@ MEDIA_FIELD_SHAPES = {
     "sticker": '"sticker": "<one of the offered emoji>"',
     "gif": '"gif": "<a short search query>"',
 }
+NO_STICKER = "Don't have a sticker for that."  # said only when his pick still names none after one repair (R4-5)
 MEDIA_NAMES = {"image": "photo", "voice": "voice note", "video_note": "video note", "sticker": "sticker", "gif": "GIF"}
 _FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL)
 Rescue = Callable[[str | None], Awaitable[Salvaged | None]]  # plain prose in, bubbles out (dom.salvage), or None
@@ -473,12 +474,19 @@ async def run_turn(
         nonlocal intent_resolved, tools_called
         if intent_resolved or intent is None:
             return
+        from dom import intent as intent_module  # not at the top: it imports this module's neighbours
+
         intent_resolved = True
         verdict = await intent()
         next_required = required_tool
         if verdict.reminders and "remind" in offered:
             suffix = f" {REMIND_SEVERAL}" if verdict.reminders > 1 else ""
             next_required = ("remind", f"{REMIND_REQUEST}{suffix}")
+        if (
+            next_required is None and "between_chats" in offered and ctx.owner_texts
+            and any(action.kind == "rule" for action in verdict.requested) and intent_module.called_off(ctx.owner_texts)
+        ):
+            next_required = ("between_chats", intent_module.CHECK_BACK_OFF_TASK)  # F-7: his words, and Jev says he asked
         apply(verdict.requested, next_required)
         tools_called = tools_called or (required_reminder and ledger.reminder_created())
 
@@ -506,6 +514,14 @@ async def run_turn(
         unknown = actions.sticker if actions.sticker and resolve_sticker(stickers, actions.sticker) is None else None
         labels = [label for bubble in actions.bubbles for label in shown_labels(bubble.text, stickers)]
         return (actions.model_copy(update={"sticker": None}) if unknown else actions), unknown, labels
+
+    def cut_unknown(checked: Actions, unknown: str | None) -> Actions:
+        """`checked` (its unknown sticker pick already taken out) with every sentence that promises media nothing
+        carries cut out. A pick still unknown when a sticker was asked for is told plainly, beside whatever else the
+        reply says: the sticker is not coming, and the reader should not wait for it."""
+        if unknown and "sticker" in media_asked:
+            checked = checked.model_copy(update={"bubbles": [*checked.bubbles, Bubble(text=NO_STICKER)]})
+        return checked.without_unkept_media_promises(media_asked)
 
     async def succeed(actions: Actions) -> Actions:
         if stickers is not None and any(shown_labels(bubble.text, stickers) for bubble in actions.bubbles):
@@ -614,7 +630,7 @@ async def run_turn(
         if (unkept or labels or unknown) and (nudge_withdrawn or repair_state.put_back_used):
             if unkept or unknown:  # a pick he has no sticker for is never sent: it would go out as a bare emoji (R4-5)
                 turn_log.step("media promise cut")
-                actions = checked.without_unkept_media_promises(media_asked)
+                actions = cut_unknown(checked, unknown)
             unkept, labels, unknown = set(), [], None  # a label left goes out as its bare emoji (`succeed`)
         if not unkept and not labels and not unknown:
             actions = capped(actions)
@@ -639,11 +655,13 @@ async def run_turn(
         except Exception as exc:  # the promise is a lesser fault than losing the reply
             log.warning("media promise nudge failed in chat %s (%s)", ctx.chat_id, type(exc).__name__)
             fixed = None
-        result = capped(actions if fixed is None else fixed)
+        # A repair that answers nothing ("no_response", or no bubble and no media) leaves the draft's words standing.
+        usable = fixed is not None and not fixed.no_response and not fixed.says_nothing()
+        result = capped(fixed if usable else actions)
         checked, still_unknown, _ = sticker_faults(result)
         if still_unknown or checked.unkept_media_promises(media_asked):  # one repair only: what still stands is cut out, never sent
             turn_log.step("media promise cut")
-            result = checked.without_unkept_media_promises(media_asked)
+            result = cut_unknown(checked, still_unknown)
         return await succeed(result)
 
     async def restyled(actions: Actions, reply: dict | None, notes: list[str]) -> Actions:
@@ -702,6 +720,10 @@ async def run_turn(
             return not (ledger.reminder_created() if required_reminder else any(
                 item.facts.get("include_history") for item in ledger.match("remind", "list")
             ))
+        if name == "between_chats":  # a list or a refused call calls nothing off: it needs a drop or a rule saved
+            return not any(
+                item.tool == name and item.action in ("drop", "add") and item.outcome == "done" for item in ledger.entries
+            )
         return name not in repair_state.tools_succeeded and name not in called
 
     malformed_put_back = False
@@ -814,7 +836,18 @@ async def run_turn(
     refusals: Counter[tuple[str, str]] = Counter()  # (tool, refusal text) -> times seen this turn
     stuck = False
     for _ in range(max_steps):
-        reply = await complete(messages, schemas)
+        try:
+            reply = await complete(messages, schemas)
+        except (ModelCallSkipped, ChatBudgetExhausted):
+            raise
+        except Exception as exc:
+            if required_first is None:
+                raise
+            # The put-back for a required tool asked again about an answer that was whole: a call that fails or times
+            # out must not lose it (F-7). It goes through the usual checks, as any first answer does.
+            log.warning("required-tool retry failed in chat %s (%s)", ctx.chat_id, type(exc).__name__)
+            actions, reply = first_answer("a failed call")
+            return await settle(actions, reply, restyle=False)
         calls = reply.get("tool_calls")
         if calls and _well_formed(calls):
             trace.append("tools:" + ",".join(str((c.get("function") or {}).get("name")) for c in calls))

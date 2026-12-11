@@ -1777,3 +1777,132 @@ async def test_the_put_back_for_a_claimed_but_undone_request_names_the_tool_that
         ), keep_word=True, requested=requested_actions("you don't need to check back with me about the badminton"),
     )
     assert "(between_chats)" in script.requests[1]["messages"][-1]["content"]
+
+
+# ---- review of #403 --------------------------------------------------------------------------------------------------
+
+
+class SequenceClient:
+    """Answers with each item in turn: a reply dict, or an exception to raise (a timed-out call)."""
+
+    def __init__(self, *steps):
+        self.steps, self.requests = list(steps), []
+
+    async def complete(self, messages, tools):
+        self.requests.append([dict(message) for message in messages])
+        step = self.steps.pop(0)
+        if isinstance(step, Exception):
+            raise step
+        return step
+
+
+def said_text(text):
+    return {"role": "assistant", "content": json.dumps({"bubbles": [{"text": text}]})}
+
+
+def rule_intent(*, asked_rule):
+    from dom.actions import REQUESTED_ACTIONS
+    from dom.intent import TurnIntent
+
+    rule = next(a for a in REQUESTED_ACTIONS if a.kind == "rule")
+
+    async def verdict():
+        return TurnIntent(requested=(rule,) if asked_rule else (), reminders=0, source="jev")
+
+    return verdict
+
+
+def between_chats_tool(results):
+    async def handler(args, ctx):
+        results.append(args)
+        return ("error: No follow-up is waiting." if args.get("action") == "drop"
+                else 'Dropped the follow-up "x". You will not check back on it.' if args.get("action") == "add"
+                else "No rules.")
+    return Tool("between_chats", "d", {"type": "object", "properties": {}}, handler, {"owner_dm"})
+
+
+def owner_ctx_saying(env, *texts):
+    return dataclasses.replace(owner_ctx(env), owner_texts=texts)
+
+
+async def test_calling_off_a_check_in_needs_jev_to_say_the_owner_asked_for_it(env):
+    """Review of #403: "Don't check in on me so much" and a quoted "No need to check back until Friday" carry the
+    words, but only Jev's answer (a rule asked for, by the owner himself) makes the between_chats call required."""
+    text = 'My coach said, "Take a break. No need to check back until Friday."'
+    for asked_rule, requests in ((False, 1), (True, 2)):
+        script = Script(reply(said_text(text)["content"]), reply(said_text("ok")["content"]))
+        await run_turn(
+            make_client(script), [{"role": "user", "content": text}], [between_chats_tool([])],
+            owner_ctx_saying(env, text), keep_word=True, intent=rule_intent(asked_rule=asked_rule),
+        )
+        assert len(script.requests) == requests, asked_rule
+
+
+async def test_a_list_does_not_satisfy_a_required_between_chats_call_and_a_refusal_is_told(env):
+    """Review of #403: any between_chats call counted, so a "list" left the badminton open and the answer went out."""
+    from dom.intent import CHECK_BACK_OFF_TASK
+
+    text = "no need to check back about the badminton"
+    script = Script(
+        reply(tool_calls=[call("between_chats", {"action": "list"})]),
+        reply(said_text("done, dropped it")["content"]),
+        reply(tool_calls=[call("between_chats", {"action": "drop", "description": "badminton"}, "c2")]),
+        reply(said_text("nothing like that was open, so i dropped nothing")["content"]),
+    )
+    seen = []
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": text}], [between_chats_tool(seen)],
+        owner_ctx_saying(env, text), keep_word=True, intent=rule_intent(asked_rule=True),
+    )
+    assert [args["action"] for args in seen] == ["list", "drop"]
+    assert CHECK_BACK_OFF_TASK in script.requests[2]["messages"][-1]["content"]  # asked again after the list
+    assert "tells him what is missing" in CHECK_BACK_OFF_TASK or "what is missing" in CHECK_BACK_OFF_TASK
+    assert actions.bubbles[0].text == "nothing like that was open, so i dropped nothing"
+
+
+async def test_a_required_retry_that_fails_keeps_the_first_answer(env):
+    """Review of #403: the second call of the required-tool put-back timing out lost a whole first answer."""
+    text = "no need to check back about the badminton"
+    first = said_text("sure, i won't ask about the badminton again")
+    client = SequenceClient(first, httpx.ReadTimeout("slow"))
+    actions = await run_turn(
+        client, [{"role": "user", "content": text}], [between_chats_tool([])],
+        owner_ctx_saying(env, text), keep_word=True, intent=rule_intent(asked_rule=True),
+    )
+    assert len(client.requests) == 2
+    assert actions.bubbles  # the draft went through the usual checks and was not lost
+
+
+async def test_a_sticker_repair_that_answers_nothing_keeps_the_drafts_words(env):
+    """Review of #403: "Lunch is at two" beside a cat sticker he has none of lost the lunch answer when the repair
+    came back as no_response."""
+    draft = json.dumps({"bubbles": [{"text": "Lunch is at two"}], "sticker": "🐱"})
+    script = Script(reply(draft), reply(json.dumps({"no_response": True, "bubbles": []})))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "when's lunch? and send a cat sticker"}], [], ctx_for(env),
+        media_offered=frozenset({"sticker"}), media_asked=frozenset({"sticker"}), stickers=STICKERS,
+    )
+    texts = [bubble.text for bubble in actions.bubbles]
+    assert actions.sticker is None and texts[0] == "Lunch is at two"
+    assert "sticker" in texts[-1].lower()  # and the cat is told plainly to be missing
+
+
+async def test_a_sticker_repair_that_repeats_the_draft_says_the_sticker_is_not_coming(env):
+    draft = json.dumps({"bubbles": [{"text": "Lunch is at two"}], "sticker": "🐱"})
+    script = Script(reply(draft), reply(draft))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "when's lunch? and send a cat sticker"}], [], ctx_for(env),
+        media_offered=frozenset({"sticker"}), media_asked=frozenset({"sticker"}), stickers=STICKERS,
+    )
+    texts = [bubble.text for bubble in actions.bubbles]
+    assert actions.sticker is None and texts[0] == "Lunch is at two" and len(texts) == 2 and "sticker" in texts[1].lower()
+
+
+async def test_an_unasked_unknown_sticker_that_stands_is_dropped_without_a_word(env):
+    draft = json.dumps({"bubbles": [{"text": "Lunch is at two"}], "sticker": "🐱"})
+    script = Script(reply(draft), reply(draft))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "when's lunch?"}], [], ctx_for(env),
+        media_offered=frozenset({"sticker"}), media_asked=frozenset(), stickers=STICKERS,
+    )
+    assert actions.sticker is None and [bubble.text for bubble in actions.bubbles] == ["Lunch is at two"]

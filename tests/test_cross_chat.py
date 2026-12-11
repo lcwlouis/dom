@@ -50,6 +50,16 @@ async def test_message_chat_aimed_at_the_owners_own_chat_says_replies_here_carry
     assert "Choose a single approved chat" in other and "Book club" in other  # a wrong name still lists the chats
 
 
+async def test_a_group_titled_with_the_owners_id_is_reported_as_ambiguous_with_its_id(make_app):
+    """Review of #403: "this chat" was said before title matching, so an approved group whose title is the owner's
+    numeric id could never be reached by title. It is now named, with the ID that reaches it."""
+    app = make_app()
+    await approve_chat(app, GROUP, str(OWNER))
+    refused = await draft(app, chat=str(OWNER), text="hi")
+    assert refused.startswith("error:") and str(GROUP) in refused and "its ID" in refused
+    assert not (await draft(app, chat=str(GROUP), text="hi")).startswith("error:")  # its ID still reaches it
+
+
 async def test_cross_chat_voice_note_requires_approval_and_delivers_via_studio(make_app):
     from types import SimpleNamespace
 

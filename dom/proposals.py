@@ -27,7 +27,7 @@ from dom.memory import edits as fact_edits, migrate as memory_migrate, service a
 from dom.memory_edit import (
     CHAT_SOURCE, CLOSED, DOCTOR_SOURCE, PENDING_LIMIT, NoteFull, NoteUnreadable, overtaken, resolve_note_path,
     same_lines, apply_proposal as apply_memory_edit, card_text as memory_edit_card,
-    format_summary as memory_edit_summary, prepare_proposal as prepare_memory_edit,
+    format_summary as memory_edit_summary, prepare_proposal as prepare_memory_edit, stated_by_owner, NO_CARD,
 )
 from dom.owner_time import owner_today
 from dom.plugins import secrets as plugin_secrets
@@ -448,9 +448,10 @@ class Proposals:
 
     async def create(
         self, kind: str, title: str, body: dict, source: str, *, notify: bool = True, draft: bool = True,
-        replaced: list[dict] | None = None,
+        replaced: list[dict] | None = None, owner_texts: tuple[str, ...] = (),
     ) -> int:
-        """`draft=False` proposes a skill as written, without the drafting model's pass. A note edit of Dom's own
+        """`owner_texts` (a chat turn's: what the owner said that it answers): a note edit that only makes a change he
+        stated there is refused, for the memory pass applies it (G-2). `draft=False` proposes a skill as written, without the drafting model's pass. A note edit of Dom's own
         replaces whatever waits on the same lines; the rows it closed are added to `replaced`. A plugin is never
         drafted here: its body is the exact files a build checked (`build`, the plugin's hash on its receipt and what
         the review page shows of it), or, from Dom's own code, files to stage as they are."""
@@ -527,6 +528,8 @@ class Proposals:
                 body["drift"] = drift
         else:
             raise ValueError("unknown proposal kind")
+        if kind == "memory_edit" and source == CHAT_SOURCE and owner_texts and stated_by_owner(body, owner_texts):
+            raise ValueError(NO_CARD)
         older: list[dict] = []
         if kind == "memory_edit" and source == CHAT_SOURCE:
             older = await self._replaceable(body)

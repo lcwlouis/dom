@@ -1520,7 +1520,7 @@ BETWEEN_CHATS = Tool(
             "chat": {"type": "string", "description": "add: the one chat it is about, by title or ID"},
             "person": {"type": "string", "description": "add: the one person it is about, by name or handle"},
             "description": {"type": "string", "maxLength": 300, "description": "add: what kind of thing, in his words; drop: the follow-up he waves off, in his words"},
-            "id": {"type": "integer", "description": "remove: the rule's number"},
+            "id": {"type": "integer", "description": "remove: the rule's number; drop: the follow-up's number, when the tool listed several"},
         },
         "required": ["action"],
         "additionalProperties": False,

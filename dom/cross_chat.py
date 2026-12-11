@@ -260,6 +260,12 @@ class CrossChat:
         if key == str(self.app.owner_id):
             # Live G-6: aimed at the DM it was asked in, the list of other chats told Dom nothing, and he decided
             # stickers don't work here. A chat's own replies carry their media; no tool sends it.
+            if namesake := [(chat, title) for chat, title in chats if title.casefold() == key]:
+                chat, title = namesake[0]
+                raise ValueError(
+                    f'"{query}" is both this chat\'s ID and the title of the approved chat {title} ({chat}). To reach '
+                    f"that chat give its ID, {chat}. For this chat no tool is needed: its replies carry media themselves."
+                )
             raise ValueError(
                 "That is this chat: you are already talking in it, and message_chat only reaches other chats. Your "
                 'replies here carry stickers, GIFs and the rest themselves: put "sticker": "<one of the offered emoji>" '
@@ -284,7 +290,7 @@ class CrossChat:
             lines = [f"#{rule['id']}: {describe_rule(rule, await self._rule_names(rule))}" for rule in rules]
             return "\n".join(lines) or "No rules: Dom pings the owner and passes answers back as usual."
         if action == "drop":
-            return await self._drop_follow_up(args.get("description"))
+            return await self._drop_follow_up(args.get("description"), args.get("id"))
         if action == "remove":
             number = str(args.get("id", "")).strip().removeprefix("#")
             if not number.isdigit() or not await self.store.revoke_mind_rule(int(number), self.now()):
@@ -330,31 +336,63 @@ class CrossChat:
             saved += " It changes nothing about checking back or passing news on, which only a never rule stops."
         return saved
 
-    async def _drop_follow_up(self, words: object) -> str:
-        """The owner waving off one follow-up in his DM ("no need to check back about the badminton"), F-7: the open one
-        his words name, or the only one open, is closed as his call. It is his own chat's, said by him; a friend's or a
-        group's is not his to wave off from here."""
+    async def _drop_follow_up(self, words: object, number: object = None) -> str:
+        """The owner calling off one follow-up ("no need to check back about the badminton"), F-7. He names it by its
+        number or in words. Words are weighed against every open follow-up, whoever it is about: the topic and the
+        person both count, and the follow-up they fit best is closed only when it is the one best fit. A tie, or words
+        that fit nothing, are asked about by listing what is open, so another person's check-in is never closed for
+        sharing a word. With no words and no number, the one open in his own DM is meant."""
         at, owner = self.now(), self.app.owner_id
         open_ones = [
             item for item in await self.store.live_mind_items(at)
-            if item["kind"] == "follow_up" and item["source_chat_id"] == owner and item["state"] in ("open", "acting")
+            if item["kind"] == "follow_up" and item["state"] in ("open", "acting")
         ]
-        wanted = notes.topic_words(str(words or ""))
-        named = [item for item in open_ones if notes.shared_words(wanted, notes.topic_words(item["gist"]))]
-        chosen = named if wanted else open_ones
         if not open_ones:
-            raise ValueError("No follow-up is waiting here.")
+            raise ValueError("No follow-up is waiting.")
+
+        async def listed() -> str:
+            return "; ".join([f'#{item["id"]} "{item["gist"]}" ({await self._whose(item)})' for item in open_ones])
+
+        wanted = notes.topic_words(str(words or ""))
+        digits = str(number or "").strip().removeprefix("#")
+        if digits:
+            chosen = [item for item in open_ones if str(item["id"]) == digits]
+            if not chosen:
+                raise ValueError(f"No open follow-up has that number. Open: {await listed()}.")
+        elif wanted:
+            scored = []
+            for item in open_ones:
+                heard = notes.topic_words(f'{item["gist"]} {" ".join(await self._person_words(item))}')
+                if shared := notes.shared_words(wanted, heard):
+                    scored.append((len(shared), item))
+            best = max((score for score, _ in scored), default=0)
+            chosen = [item for score, item in scored if score == best]
+        else:
+            chosen = [item for item in open_ones if item["source_chat_id"] == owner]
         if len(chosen) != 1:
-            listed = "; ".join(f'"{item["gist"]}"' for item in open_ones)
             raise ValueError(
-                f"More than one fits. Say which one: {listed}." if chosen else
-                f"None of the follow-ups waiting here fits those words: {listed}."
+                (f"More than one fits, so nothing was dropped. Ask him which, then call again with its number: "
+                 if chosen else "None fits those words, so nothing was dropped. Ask him which he means, or tell him "
+                 "what you could not find, then call again with its number: ") + await listed() + "."
             )
         [item] = chosen
         await self.store.settle_follow_up(
             item["id"], at, state="dropped", why="the owner said not to check back", drop_reason="the owner said not to",
         )
         return f'Dropped the follow-up "{item["gist"]}". You will not check back on it.'
+
+    async def _person_words(self, item: dict) -> list[str]:
+        """What the owner might call the person a follow-up rests on (the words of their names)."""
+        if item["said_by"] is None or item["said_by"] == self.app.owner_id:
+            return []
+        return await self.store.person_labels(item["said_by"])
+
+    async def _whose(self, item: dict) -> str:
+        """Where a follow-up came from, for the owner to tell two apart: his DM, or the person or chat."""
+        if item["source_chat_id"] == self.app.owner_id:
+            return "from his own DM"
+        names = await self._person_words(item)
+        return f"from {names[0]}" if names else f'from "{item["source_title"]}"'
 
     async def _rule_names(self, rule: dict) -> dict:
         labels = await self.store.person_labels(rule["person_id"]) if rule["person_id"] is not None else []

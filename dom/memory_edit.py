@@ -16,6 +16,7 @@ from datetime import date
 from difflib import SequenceMatcher, unified_diff
 
 from dom import interests, notes
+from dom.memory.edits import is_fact_edit
 from dom.config import Config
 from dom.home import UNBOUNDED, Home, PrivateAccessError, content_version, has_room, limit_for, make_room
 from dom.style import DASHES, scrub_dashes
@@ -652,6 +653,35 @@ def card_text(heading: str, body: dict) -> tuple[str, int]:
     return head + "\n".join(rows), len(head)
 
 
+NO_CARD = (
+    "no card for this. The memory pass applies what he just told you himself after this chat, or asks him once on its "
+    "own card if it is unsure, so there is nothing for him to tap. Don't mention a card, and don't say it is saved: "
+    "answer him naturally."
+)
+
+
+def stated_by_owner(body: dict, texts: tuple[str, ...]) -> bool:
+    """Whether the change this edit makes (new words for a line or fact) is one the owner just stated himself, so the
+    memory pass handles that same line and a card from the turn would ask twice (G-2). Another line, however it
+    comes in the same turn (a typo fix beside "I moved to Tampines"), still gets its card: the pass has not been shown
+    it, and with layered memory it can only change a fact it was shown."""
+    from dom.memory_pass import stated_changes
+
+    if not (topics := stated_changes(texts)):
+        return False
+    if is_fact_edit(body):
+        if body.get("op") != "correct":
+            return False
+        changed = f"{body.get('old', '')} {body.get('new', '')}"
+    else:
+        lines = [line for line in _changed_lines(body)]
+        if not any(line[0] == "-" for line in lines) or not any(line[0] == "+" for line in lines):
+            return False  # a removal or an addition is his to decide
+        changed = " ".join(line[1:] for line in lines)
+    words = notes.topic_words(changed)
+    return any(not topic or notes.same_topic(words, topic) for topic in topics)
+
+
 # One change, one approval item (R3-1): the owner correcting himself in his DM is the memory pass's to apply, once
 # Jev says the correction is his own, or to ask about once as a Disputed card. A card from the turn too would ask
 # twice, and stay waiting on the old words after the pass had applied the change.
@@ -661,18 +691,12 @@ async def _propose_memory_edit(args: dict, ctx: TurnCtx) -> str:
         return "error: memory edits can only be proposed in the owner's DM"
     if not app.config.memory_self_edit:
         return "error: memory self-edit is turned off"
-    from dom.memory_pass import states_a_change  # not at the top: the pass imports the agent, which imports this module
-
-    if args.get("op") == "replace" and states_a_change(ctx.owner_texts or ()):  # a removal or an addition he still decides
-        return (
-            "error: no card for this. The memory pass applies what he just told you himself after this chat, or asks him "
-            "once on its own card if it is unsure, so there is nothing for him to tap. Don't mention a card, and don't say "
-            "it is saved: answer him naturally."
-        )
     payload = {key: args[key] for key in ("file", "op", "text", "old", "in_line", "fact", "reason") if key in args}
     replaced: list[dict] = []
     try:
-        proposal_id = await app.proposals.create("memory_edit", "", payload, CHAT_SOURCE, replaced=replaced)
+        proposal_id = await app.proposals.create(
+            "memory_edit", "", payload, CHAT_SOURCE, replaced=replaced, owner_texts=ctx.owner_texts or (),
+        )
     except (OSError, ValueError) as error:
         return f"error: {error}"
     answer = {"id": await app.store.public_id("p", proposal_id), "status": "waiting for the owner's approval"}
