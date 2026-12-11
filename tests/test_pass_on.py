@@ -11,6 +11,7 @@ import pytest
 
 from dom.config import BetweenChatsConfig
 from dom.mind import Mind, may_hear, news_flow
+from dom.jev import JevUnavailable
 from dom.pass_on import CARDS_A_DAY, KEPT_WHY, NEWS_NOTE, REWORD, judge, kept_here, own_words
 from dom.telegram.handlers import handle_message
 from test_cross_chat import approve_chat
@@ -24,9 +25,9 @@ NEWS = "Quiz night moved to Friday"
 class Jev:
     """Answers the news questions as told; `to` names the target by its chat id (as the question shows it)."""
 
-    def __init__(self, to=PAL, worth="yes", kept="no", care="plain", rule="no", confidence=0.9, failure=None):
+    def __init__(self, to=PAL, worth="yes", kept="no", care="plain", rule="no", confidence=0.9, failure=None, same="yes"):
         self.to, self.confidence, self.failure = to, confidence, failure
-        self.answers = {"worth": worth, "kept": kept, "care": care, "rule": rule}
+        self.answers = {"worth": worth, "kept": kept, "care": care, "rule": rule, "same": same}
         self.calls = []
 
     async def decide(self, state, questions):
@@ -281,7 +282,8 @@ def rewords(app):
 
 async def test_a_gist_that_quotes_the_message_is_reworded_once_and_noted(make_app):
     app = make_app()
-    await setup(app)
+    jev = Jev()
+    await setup(app, jev)
     await say(app, PIT, msg_id=5)
     app.script.contents = [json.dumps({"gist": "East Coast Park's pit 12 for Sundays at 4pm: booked by Nina"})]
     [item_id] = await notice(app, {"msg": 5, "gist": PIT_GIST})
@@ -289,6 +291,35 @@ async def test_a_gist_that_quotes_the_message_is_reworded_once_and_noted(make_ap
     assert item["state"] == "open" and item["gist"] == "East Coast Park's pit 12 for Sundays at 4pm: booked by Nina"
     [request] = rewords(app)
     assert request["messages"][1]["content"] == PIT_GIST and PIT not in json.dumps(request)  # only the gist goes
+    [(state, questions)] = jev.calls  # Jev compared the two: only the gist and the restatement, not the message
+    assert list(questions) == ["same"] and PIT_GIST in state and "booked by Nina" in state and PIT not in state
+
+
+# The word check alone took a swap of who did what to whom as a restatement (final review of 0.10.1): Jev must be
+# confident it says exactly the same thing, and no Jev or no answer leaves it refused as quoting.
+FINALS = "alice beat bob in the finals yesterday!!"
+FINALS_GIST = "Alice beat Bob in the finals yesterday"
+
+
+@pytest.mark.parametrize(("fresh", "jev", "kept"), [
+    ("Yesterday, in the finals, Alice beat Bob", Jev(same="yes"), True),
+    ("Bob beat Alice in the finals yesterday", Jev(same="no"), False),  # roles swapped: same words, other fact
+    ("Bob beat Alice in the finals yesterday", Jev(same="yes", confidence=0.7), False),  # not confident
+    ("Yesterday, in the finals, Alice beat Bob", None, False),  # no Jev
+    ("Yesterday, in the finals, Alice beat Bob", Jev(failure=JevUnavailable("down")), False),  # no answer
+])
+async def test_a_restatement_must_mean_the_same_to_jev(make_app, fresh, jev, kept):
+    assert own_words(fresh, FINALS_GIST)  # the word check alone lets every one of these through
+    app = make_app()
+    await setup(app, jev)
+    await say(app, FINALS, msg_id=5)
+    app.script.contents = [json.dumps({"gist": fresh})]
+    noted = await notice(app, {"msg": 5, "gist": FINALS_GIST})
+    [item] = items(app)
+    if kept:
+        assert noted and item["state"] == "open" and item["gist"] == fresh
+    else:
+        assert noted == [] and item["state"] == "dropped" and item["drop_reason"] == "the gist quotes the message"
 
 
 @pytest.mark.parametrize(("reworded", "reason"), [

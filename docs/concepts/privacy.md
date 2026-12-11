@@ -593,10 +593,10 @@ nothing is sent to an online service unchecked. Also held back: studio media out
 with a chat's activity lines. A message to another chat then waits on a card, and `/relay` refuses. A check that got an
 answer for some parts of long private notes and not for others is held on every path.
 
-With the leak check on but no Jev endpoint set up at all, the backup check still runs on every reply, studio media
-prompt and message to another chat outside your DM, and a message that passes it is sent. A reply composed with a
-chat's activity lines is held, and network plugin calls run unchecked, since there is no Jev check to wait for. With
-the leak check off, neither check runs.
+With the leak check on but no Jev endpoint set up at all, it is the same as Jev being down: an ordinary reply outside
+your DM gets the backup check and is sent if it passes, while network plugin calls, posts from a plugin page, studio
+media outside your DM, decided follow-ups and news, and a reply composed with a chat's activity lines are held. With the
+leak check off, neither check runs.
 
 ## Between chats
 

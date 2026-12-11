@@ -205,6 +205,18 @@ def test_a_count_must_sit_beside_the_same_word_in_its_source():
     assert shared_verb.back("you have 4 ideas") and shared_verb.back("you have 7 book")  # singular or plural
 
 
+def test_a_count_past_filler_words_and_a_spelled_small_number_are_checked_too():
+    """Final review of 0.10.1: "4 of your ideas" was backed by "4 books and 7 ideas", and "one"/"two" counted nothing."""
+    sources = noticings.Sources(["I have 4 books and 7 ideas"])
+    assert not sources.back("4 of your ideas worked") and sources.back("4 of your books")
+    assert not sources.back("you tried two ideas") and not sources.back("you have one book")
+    two = noticings.Sources(["I tried two ideas this week"])
+    assert two.back("you tried two ideas") and two.back("2 of your ideas") and not two.back("two books")
+    assert not two.back("you tried 3 ideas")
+    # a "one" or "two" that counts nothing is no number
+    assert sources.back("one more thing: no one minds a thing or two")
+
+
 @pytest.mark.parametrize(("card", "backed"), [
     ("you called it 'urgent'", False),  # re-check of #387: single quotes are quotes too
     ("you said ‘ship it’ twice", False),
@@ -751,3 +763,18 @@ async def test_lets_do_it_with_an_unknown_chat_falls_back_instead_of_sticking(ma
     }], now.isoformat())
     ok, outcome, row = await app.noticings.decide(item["id"], True, settle_telegram=False)
     assert ok and outcome == "Following up in your DM." and row["status"] == "accepted"
+
+
+async def test_for_you_counts_and_opens_every_waiting_card(make_app, browser):
+    """Final review of 0.10.1: Home capped the cards at 20 and counted only those, so "Show more" never reached the rest."""
+    app = make_app()
+    now = app.dispatch.now()
+    await app.store.create_noticings(now.date().isoformat(), [{
+        "kind": "idea", "title": f"Idea number {n}", "body": f"Want me to try idea {n}?", "action_kind": "chat",
+        "action_payload_json": "{}", "source_kind": "self_work", "source_chat_id": None, "source_msg_id": None,
+        "source_label": "Own work",
+    } for n in range(25)], now.isoformat(), daily_cap=None)
+    async with browser(app) as client:
+        for_you = (await client.get("/api/home")).json()["for_you"]
+        assert for_you["count"] == 25 and len(for_you["items"]) == 25
+        assert (await client.get("/api/noticings")).json()["pending_count"] == 25

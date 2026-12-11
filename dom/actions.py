@@ -646,6 +646,10 @@ class Actions(BaseModel):
         actions._inferred = inferred
         return actions
 
+    def says_nothing(self) -> bool:
+        """Whether these actions send nothing: no bubble and no media (a reaction alone answers nothing)."""
+        return not self.bubbles and not any(getattr(self, field) for field in MEDIA_FIELDS)
+
     def _handed_over(self, asked: frozenset[str]) -> frozenset[str]:
         """What a bare hand-over ("here you go") promises: the media asked for (`asked_media`) while the reply carries
         none at all. A GIF sent for a sticker asked for is still something handed over."""

@@ -376,12 +376,13 @@ _QUOTE_MARKS = str.maketrans({"“": '"', "”": '"', "„": '"', "‘": "'", "�
 def owner_named_day(texts: Sequence[str], day: date | None, today: date, *, tomorrow: date | None = None) -> bool:
     """Whether the owner's own words, outside anything he quotes, name `day`: as today or tomorrow (`tomorrow`: the day
     his "tomorrow" means now, `owner_time.tomorrow`; the next date when not given), by its weekday within the coming
-    week (never "last friday"), or by its date. Only such a day stands once a reminder was refused for a day that has
+    week (never "last friday"), or by its date (with its own year, if one is given). Only such a day stands once a reminder was refused for a day that has
     gone."""
     if day is None:
         return False
-    names = [day.isoformat(), rf"{day.day}(?:st|nd|rd|th)?\s+(?:of\s+)?{_MONTHS[day.month - 1]}\w*",
-             rf"{_MONTHS[day.month - 1]}\w*\s+{day.day}(?:st|nd|rd|th)?\b"]
+    other_year = rf"(?!,?\s*(?!{day.year}\b)\d{{4}}\b)"  # "12 Dec 2025" never names 12 Dec 2026
+    names = [day.isoformat(), rf"{day.day}(?:st|nd|rd|th)?\s+(?:of\s+)?{_MONTHS[day.month - 1]}\w*\b{other_year}",
+             rf"{_MONTHS[day.month - 1]}\w*\s+{day.day}(?:st|nd|rd|th)?\b{other_year}"]
     if day == today:
         names.append(r"today|tonight|this\s+(?:morning|afternoon|evening)")
     if day == (tomorrow or today + timedelta(days=1)):
@@ -452,8 +453,9 @@ REMIND_TOOL = Tool(
         "with an offset. For a clear clock time given without a date, use its next occurrence in the owner's time zone. "
         "A day that has already gone (yesterday, last Friday) is not that: ask when he wants it, never pick a day. "
         "The result gives the scheduled local time, reminder text and repeat setting. "
-        "goal_id is optional and almost always left out: pass it only to link the reminder to a goal whose id the "
-        "goals tool listed this turn, and never make one up. If propose_job is not offered, scheduled jobs are turned "
+        "goal_id links the reminder to a goal, so it moves when the goal's date moves: pass it for a goal's check-in "
+        "or step, with the goal's id exactly as the goals tool gave it this turn (create returns it), and leave it out "
+        "otherwise; never make one up. If propose_job is not offered, scheduled jobs are turned "
         "off: say so plainly rather than retrying, and offer a plain reminder only if one fits."
     ),
     schema={
@@ -467,7 +469,7 @@ REMIND_TOOL = Tool(
             "repeat": {"type": "string", "enum": ["", "daily", "weekdays", "weekly"], "default": ""},
             "repeat_phrase": {"type": "string", "description": "Quote the owner's exact words specifying the recurring cadence in their language."},
             "include_history": {"type": "boolean"},
-            "goal_id": {"type": "string", "description": "Optional. Omit it. Only an existing goal's id exactly as the goals tool listed it; never invent one, and never pass a placeholder such as auto, none or 0."},
+            "goal_id": {"type": "string", "description": "Optional: for a goal's check-in or step, that goal's id exactly as the goals tool gave it (create returns it); never invent one, and never pass a placeholder such as auto, none or 0."},
         },
         "required": ["action"],
     },
@@ -627,7 +629,8 @@ async def _goals(args: dict, ctx: TurnCtx) -> str:
         key for key, value in args.items() if key not in _GOAL_FIELDS[action] and not _placeholder(value)
     )):
         return (
-            f"error: {action} does not use {', '.join(unused)}, so nothing was saved. {action} takes "
+            f"error: {action} does not use {', '.join(unused)}, so nothing was saved. Call goals again with the same "
+            f"fields and without {' or '.join(unused)}: {action} takes "
             f"{', '.join(sorted(_GOAL_FIELDS[action] - {'action'}))}. To reword a goal, update with its full new text."
         )
     try:
@@ -649,9 +652,14 @@ async def _goals(args: dict, ctx: TurnCtx) -> str:
                 category=args.get("category", ""),
                 target_date=args.get("target_date"),
                 check_in_rhythm=args.get("check_in_rhythm", ""),
+                # A note sent with a new goal is its first progress note (F-2, live: three creates were refused over it).
+                note=None if _placeholder(note := args.get("note")) else note,
                 source="owner",
             )
-            return json.dumps({"id": goal["public_id"], "status": goal["status"]}, ensure_ascii=False)
+            created = {"id": goal["public_id"], "text": goal["text"], "status": goal["status"]}
+            if goal.get("progress_note"):
+                created["progress_note"] = goal["progress_note"]
+            return json.dumps(created, ensure_ascii=False)
         gid = await app.store.resolve("g", args.get("goal_id"))
         if gid is None:
             return "error: goal_id must be a goal's id, as the goals list shows it"
@@ -670,9 +678,19 @@ async def _goals(args: dict, ctx: TurnCtx) -> str:
                 "target_date": goal["target_date"], **_target_day(goal), "check_in_rhythm": goal["check_in_rhythm"],
                 "status": goal["status"],
             }
-            if linked := _linked_reminders(goal, app.config.timezone):
+            linked = _linked_reminders(goal, app.config.timezone)
+            if linked:
                 # Dom sees where each linked reminder now stands, and which moved with the date, to say so
                 result["reminders"] = linked
+            if target is not ...:
+                # Exactly which reminders moved, or none (F-1: with nothing linked, Dom said a check-in "slid along")
+                moved = [row["id"] for row in linked if row["moved_with_goal"]]
+                result["reminders_moved"] = moved
+                if not moved:
+                    result["note"] = (
+                        "No reminder moved with this goal" + ("" if linked else ": none is linked to it") + ". Don't "
+                        "say one did; to move one, use remind update."
+                    )
             return json.dumps(result, ensure_ascii=False)
         if action == "set_status":
             goal = await app.goals.set_status(gid, args.get("status"), note=args.get("note", ""), source="owner")
@@ -702,6 +720,7 @@ def _linked_reminders(goal: dict, tz: str) -> list[dict]:
     unmoved = {item["id"]: item["reason"] for item in goal.get("unmoved_reminders", ())}
     return [
         {"id": r["public_id"], "text": r["text"], "moved_with_goal": r["public_id"] in moved,
+         "when": datetime.fromisoformat(r["due_at"]).astimezone(ZoneInfo(tz)).isoformat(),
          "day": day_label(datetime.fromisoformat(r["due_at"]).astimezone(ZoneInfo(tz)), clock=True),
          **({"not_moved_because": unmoved[r["public_id"]]} if r["public_id"] in unmoved else {})}
         for r in goal.get("reminders", ()) if r["status"] == "active"
@@ -716,7 +735,7 @@ def _target_day(goal: dict) -> dict:
 # The fields each goals action reads: a call that sets any other one is refused rather than half applied.
 _GOAL_FIELDS = {
     "list": {"action", "status"},
-    "create": {"action", "text", "category", "target_date", "check_in_rhythm"},
+    "create": {"action", "text", "category", "target_date", "check_in_rhythm", "note"},
     "update": {"action", "goal_id", "text", "category", "target_date", "check_in_rhythm"},
     "set_status": {"action", "goal_id", "status", "note"},
     "note": {"action", "goal_id", "note"},
@@ -753,7 +772,8 @@ GOALS_TOOL = Tool(
                 "enum": ["", "daily", "every_few_days", "weekly", "biweekly", "monthly"],
             },
             "status": {"type": "string", "enum": ["active", "paused", "done", "dropped", "all"]},
-            "note": {"type": "string", "maxLength": 300, "description": "note and set_status: a progress note"},
+            "note": {"type": "string", "maxLength": 300,
+                     "description": "note, set_status and create: a progress note (create: the goal's first one)"},
             "reminder_id": {"type": "string"},
         },
         "required": ["action"],

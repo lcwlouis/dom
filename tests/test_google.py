@@ -2008,3 +2008,25 @@ async def test_f6_primary_and_an_email_cannot_name_a_calendar_and_ids_resolve_fi
     assert refused.startswith("error: Dom writes only to calendars he made")
     assert not await app.desktop_permissions.pending_requests()
     assert "Asked the owner" in await _calendar({"action": "add", "title": "x", "start": "2099-03-02T15:00", "calendar": "p1@h.example.org"}, ctx)
+
+
+def test_the_agenda_says_tomorrow_as_the_turn_note_does():
+    """Final review of 0.10.1: before 06:00 the agenda called the next calendar day "tomorrow", while the turn note
+    (`owner_time.tomorrow`) says "tomorrow" is today's date then."""
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from dom.google_tools import _span
+
+    zone = ZoneInfo("Asia/Singapore")
+
+    def when(now, day, hour):
+        start = datetime(2026, 12, day, hour, tzinfo=zone)
+        return _span(start, start + timedelta(hours=1), False, now)
+
+    small_hours = datetime(2026, 12, 12, 1, tzinfo=zone)
+    assert when(small_hours, 12, 10) == "tomorrow 10:00-11:00"
+    assert when(small_hours, 12, 3) == "tonight 03:00-04:00"
+    assert when(small_hours, 13, 10) == "Sun 13 Dec 10:00-11:00"
+    morning = datetime(2026, 12, 12, 9, tzinfo=zone)
+    assert when(morning, 12, 10) == "today 10:00-11:00" and when(morning, 13, 10) == "tomorrow 10:00-11:00"

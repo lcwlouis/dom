@@ -148,7 +148,12 @@ _NUMBER_WORDS = {
         "three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen "
         "nineteen twenty".split(), start=3,
     )
-}  # "one" and "two" are left out: "one more thing", "a thing or two"
+}
+# "one" and "two" are numbers only as a count of something ("two ideas", `_counted`), never on their own: "one more
+# thing", "a thing or two", "no one".
+_SMALL_COUNTS = {"one": 1, "two": 2}
+_NOT_A_COUNT_AFTER = frozenset("no any every each some which this that such a the".split())
+_COUNT_REACH = 3  # filler words a count may have before its noun ("4 of your ideas")
 _TOKEN_RE = re.compile(r"[\w'’-]+")
 _THOUSANDS_RE = re.compile(r"(?<=\d),(?=\d{3}\b)")  # "1,000" is "1000"
 _CLAUSE_RE = re.compile(r"[;!?\u2014\u2013]|[,.](?=\s|$)|\s(?:and|but|while|so|or)\s", re.IGNORECASE)
@@ -191,19 +196,26 @@ def _word(token: str) -> str:
 
 
 def _counted(text: str) -> list[tuple[int, str]]:
-    """Each number `text` states as a bare count ("4", "seven", not part of a date) with the noun it counts: the word
-    right after it, singular ("tried 4 ideas": (4, "idea")). A number followed by no such word ("4 of your …", "at
-    9") counts nothing in particular and is left out."""
+    """Each number `text` states as a bare count ("4", "seven", "two", not part of a date) with the noun it counts: the
+    first word after it past a few filler words, singular ("tried 4 ideas" and "4 of your ideas": (4, "idea")). A
+    number followed by no such word ("at 9", "4 of 7") counts nothing in particular and is left out; so is a "one" or
+    "two" that isn't right before its noun ("one more thing", "no one knows")."""
     tokens = [_word(token) for token in _TOKEN_RE.findall(_THOUSANDS_RE.sub("", text))]
     out = []
     for at, token in enumerate(tokens):
-        if not (token.isdigit() or token in _NUMBER_WORDS):
+        small = token in _SMALL_COUNTS
+        if not (token.isdigit() or token in _NUMBER_WORDS or small):
             continue
         before, after = tokens[at - 1] if at else "", tokens[at + 1] if at + 1 < len(tokens) else ""
-        if {before, after} & _CALENDAR_WORDS:
+        if {before, after} & _CALENDAR_WORDS or small and before in _NOT_A_COUNT_AFTER:
             continue
-        if len(after) >= 3 and after not in _NUMBER_FILLER and not after.isdigit():
-            out.append((int(token) if token.isdigit() else _NUMBER_WORDS[token], after))
+        for noun in tokens[at + 1:at + 2 if small else at + 2 + _COUNT_REACH]:
+            if noun.isdigit() or noun in _NUMBER_WORDS or noun in _SMALL_COUNTS:
+                break
+            if len(noun) >= 3 and noun not in _NUMBER_FILLER:
+                number = int(token) if token.isdigit() else _NUMBER_WORDS.get(token) or _SMALL_COUNTS[token]
+                out.append((number, noun))
+                break
     return out
 
 
@@ -211,7 +223,7 @@ class _Item:
     def __init__(self, text: str):
         self.normalized = _normalize(_THOUSANDS_RE.sub("", text))
         self.counts = set(_counted(text))
-        self.specifics = _specifics(text)
+        self.specifics = _specifics(text) | {f"#{number}" for number, _ in self.counts}  # "two ideas" backs "2"
         for token in list(self.specifics):  # "29 Dec" also backs "the 29th", "09:00" backs "9"
             if token.startswith("@d"):
                 self.specifics.add(f"#{int(token[-2:])}")
@@ -233,7 +245,8 @@ class Sources:
         self.items = [_Item(text) for text in texts if text and text.strip()]
 
     def _clause(self, clause: str) -> bool:
-        wanted, counts = _specifics(clause), _counted(clause)
+        counts = _counted(clause)
+        wanted = _specifics(clause) | {f"#{number}" for number, _ in counts}
         if not wanted:
             return True
         return any(
@@ -661,7 +674,7 @@ class Noticings:
             raise ValueError(f"kind must be one of: {', '.join(LISTED_KINDS)}")
         return await self.app.store.list_noticings(status=status, kind=kind, limit=limit)
 
-    async def pending(self, limit: int = 20) -> list[dict]:
+    async def pending(self, limit: int | None = 20) -> list[dict]:
         if self.app.owner_id is None:
             return []
         await self.tidy(self.app.dispatch.now())

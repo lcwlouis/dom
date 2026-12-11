@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from dom import allowances
+from dom import allowances, owner_time
 from dom.desktop.tools import OUTSIDE_RULE, untrusted
 from dom.desktop.permissions import CARD_LINE_LIMIT, CARD_LINES
 from dom.google import (
@@ -106,6 +106,16 @@ def _event_time(raw: dict, zone: ZoneInfo) -> tuple[datetime, bool]:
     return datetime.combine(date.fromisoformat(str(raw.get("date"))), dtime.min, zone), True
 
 
+def _day_word(start: datetime, now: datetime) -> str:
+    """The day of a timed event as the turn note words it (`owner_time.tomorrow`): before the owner's night ends,
+    "tomorrow" is today's date (and an event still in the night is "tonight"), so the agenda and the note agree."""
+    if start.date() == owner_time.tomorrow(now):
+        return "tonight" if start.date() == now.date() and start.time() < owner_time.NIGHT_ENDS else "tomorrow"
+    if start.date() == now.date():
+        return "today"
+    return start.strftime("%a %d %b")
+
+
 def _span(start: datetime, end: datetime, all_day: bool, now: datetime, *, tz: str = "") -> str:
     """When, in the owner's timezone; with `tz` the zone's name is written out, as an approval card needs."""
     suffix = f" ({tz})" if tz else ""
@@ -113,7 +123,7 @@ def _span(start: datetime, end: datetime, all_day: bool, now: datetime, *, tz: s
         last = end - timedelta(days=1)
         label = start.strftime("%a %d %b")
         return (label + " (all day)" if last.date() <= start.date() else f"{label} to {last.strftime('%a %d %b')} (all day)") + suffix
-    day = "today" if start.date() == now.date() else "tomorrow" if start.date() == now.date() + timedelta(days=1) else start.strftime("%a %d %b")
+    day = _day_word(start, now)
     tail = end.strftime("%H:%M") if end.date() == start.date() else end.strftime("%a %d %b %H:%M")
     return f"{day} {start.strftime('%H:%M')}-{tail}{suffix}"
 

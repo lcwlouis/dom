@@ -1187,6 +1187,27 @@ async def test_reminder_put_back_cuts_done_but_keeps_the_clarification(env, answ
     assert "reminder not set" in caplog.text
 
 
+@pytest.mark.parametrize("retry", [
+    reply(json.dumps({"no_response": True, "bubbles": []})),  # F-3, live: the retry said nothing
+    reply("not json at all"),  # a retry with no usable answer
+])
+async def test_an_empty_or_failed_required_tool_retry_sends_the_first_answer(env, retry):
+    from dom import turn_log
+    from dom.tools import REMIND_REQUEST
+
+    owner = "remind me yesterday at 5pm to buy bread"
+    first = "yesterday's 5pm is gone, i can't remind you of the past. tmrw 5pm instead?"
+    script = Script(reply(said(first)), retry, retry, retry)
+    trace = turn_log.TurnTrace()
+    with turn_log.track(trace):
+        actions = await run_turn(
+            make_client(script), [{"role": "user", "content": owner}], [a_tool("remind")],
+            owner_ctx(env), required_tool=("remind", REMIND_REQUEST), **asked(owner),
+        )
+    assert [bubble.text for bubble in actions.bubbles] == [first] and not actions.no_response
+    assert "Required tool retry gave nothing; the first answer goes out" in trace.steps
+
+
 async def test_calendar_claim_is_cut_after_the_shared_reminder_put_back(env):
     from dom import turn_log
     from dom.tools import REMIND_REQUEST

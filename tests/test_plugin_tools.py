@@ -587,10 +587,13 @@ async def test_network_plugin_arguments_are_leak_checked(make_app, browser, monk
     tool = await approved_tool(app, browser, monkeypatch, network)
     ran = []
     monkeypatch.setattr(app.plugin_runner, "run", lambda *a, **kw: ran.append(1) or "done")
-    assert "done" in await tool.handler({"q": "weather"}, ctx(app))  # no Jev client: nothing to check with
+    # No Jev endpoint is treated like Jev being down (final review of 0.10.1): held, to try again later.
+    app.jev = None
+    result = await tool.handler({"q": "weather"}, ctx(app))
+    assert result.startswith("error:") and "unavailable" in result and "try again later" in result and ran == []
     app.jev = FakeJev(3)
     result = await tool.handler({"q": "a private fact"}, ctx(app))
-    assert result.startswith("error:") and "held back" in result and ran == [1]
+    assert result.startswith("error:") and "held back" in result and ran == []
     state = app.jev.scored[0][0]
     assert "a private fact" in state and "<private_notes>" in state
     assert "<who_is_here>" not in state and "<recent_chat>" not in state  # an online service is no chat
@@ -604,10 +607,10 @@ async def test_network_plugin_arguments_are_leak_checked(make_app, browser, monk
     app.jev = FakeJev(JevUnavailable("down"))
     result = await tool.handler({"q": "weather"}, ctx(app))
     assert result.startswith("error:") and "unavailable" in result and "try again later" in result
-    assert ran == [1, 1]
+    assert ran == [1]
     app.jev = FakeJev(0)  # once it answers again, the same call runs
     assert "done" in await tool.handler({"q": "weather"}, ctx(app))
-    assert ran == [1, 1, 1]
+    assert ran == [1, 1]
     app.jev = FakeJev(3)
     app.config = app.config.model_copy(update={"leak_check": False})
     assert "done" in await tool.handler({"q": "weather"}, ctx(app))

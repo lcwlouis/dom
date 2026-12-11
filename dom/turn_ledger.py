@@ -69,7 +69,7 @@ _PENDING_PREFIX = ("asked the owner", "waiting for the owner's", "shown to the o
 _REFUSED_PREFIX = ("error:", "tool not available", "search failed", "search unavailable", "not started", "not sent:", "couldn't ")
 _RECEIPT_FIELDS = (
     "id", "when", "text", "repeat", "title", "status", "last_fired", "goal_id", "reason", "include_history", "unchecked_result",
-    "project", "checks",
+    "project", "checks", "moved_with_goal", "reminders_moved",
 )
 
 
@@ -179,6 +179,13 @@ class TurnLedger:
     def reminder_created(self) -> bool:
         return bool(self.match("remind", "create"))
 
+    def goal_moved_reminders(self) -> list[Receipt]:
+        """A receipt for each reminder a goal's date move moved (`goals update`: moved_with_goal), as if remind update
+        had moved it."""
+        return [Receipt("remind", "update", "done", {**row, "goal_id": item.facts.get("id")}, True)
+                for item in self.match("goals", "update")
+                for row in item.facts.get("reminders", ()) if row.get("moved_with_goal")]
+
     def job_proposed(self) -> bool:
         """A job card went up for the owner's approval: nothing runs yet, but the scheduling request has been handled."""
         return bool(self.match("propose_job", "run", outcome="pending"))
@@ -195,7 +202,10 @@ _USER_ACTION = re.compile(r"\b(?:you|they|he|she)\s+(?:(?:just|already)\s+)?(?:c
 _REMINDER = re.compile(r"\b(?:reminders?|pings?|nudges?|alarms?)\b", re.I)
 _DESKTOP = re.compile(r"\b(?:desktop|self-directed|browser task|own work)\b|#[ds][0-9a-f]{15}\b", re.I)
 _CANCEL = re.compile(r"\b(?:cancell?ed|cleared|killed|scrapped|binned|removed|deleted|stopped|gone|wiped)\b", re.I)
-_UPDATE = re.compile(r"\b(?:moved|changed|updated|shifted|rescheduled|pushed back)\b", re.I)
+_UPDATE = re.compile(
+    r"\b(?:moved|changed|updated|shifted|rescheduled|pushed back|slid|slides|bumped|(?:moves|went|came|followed) along)\b",
+    re.I,
+)
 _CREATE = re.compile(r"\b(?:set|added|scheduled|created|made)\b", re.I)
 _FINISHED = re.compile(r"\b(?:done|finished|completed|wrapped up|got the result|came back)\b", re.I)
 _STARTED = re.compile(r"\b(?:running|queued|started|launched|working on|checking now|pulled .* up)\b", re.I)
@@ -327,13 +337,22 @@ def clock_times(value: str) -> set[tuple[int, int]]:
     return times
 
 
+def _ids(text: str, kind: str) -> set[str]:
+    """The public ids of one kind (`r` reminders, `g` goals, as `_ID` reads them) a text names, lower-cased."""
+    return {ref.lower() for ref in _ID.findall(text) if ref.lower().startswith(kind)}
+
+
 def _reminder_claim(text: str, entries: list[Receipt], ctx) -> bool | None:
     """True when a receipt proves the stated schedule, False for a contradiction, None for ambiguous language."""
     if not entries:
         return False
     facts = [item.facts for item in entries]
     ids = {str(item.get("id", "")).lower() for item in facts}
-    if set(map(str.lower, _ID.findall(text))) - ids:
+    if _ids(text, "r") - ids:
+        return False
+    # A goal id is matched against the goals the receipts belong to, never against reminder ids (review of #399).
+    goals = {str(item["goal_id"]).lower() for item in facts if item.get("goal_id")}
+    if goals and _ids(text, "g") - goals:
         return False
     if (count := _PLURAL.search(text)) is not None:
         word = count.group().split()[0].lower()
@@ -341,7 +360,7 @@ def _reminder_claim(text: str, entries: list[Receipt], ctx) -> bool | None:
         if expected > len(ids):
             return False
     named = [item for item in facts if item.get("text") and item["text"].casefold() in text.casefold()]
-    stated_ids = set(map(str.lower, _ID.findall(text)))
+    stated_ids = _ids(text, "r")
     targeted = [item for item in facts if item.get("id") in stated_ids] if stated_ids else named
     times, days, local_dates = set(), set(), set()
     tomorrow_shift = 1
@@ -445,6 +464,8 @@ _LIST_REQUEST = re.compile(
     re.I,
 )
 _COUNT = re.compile(r"\b(no|zero|one|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(?:(?:active|pending|upcoming)\s+)?(?:reminders?|pings?|nudges?)\b", re.I)
+# A singular "no reminder" says one thing has none; only the plural ("no reminders") counts the owner's list (G-1).
+_NO_REMINDER_HERE = re.compile(r"\b(?:no|zero)\s+(?:reminder|ping|nudge)\b(?!s)[^,.;!?\n]*", re.I)
 _COUNT_WORDS = {word: i for i, word in enumerate("zero one two three four five six seven eight nine ten".split())}
 _CLAUSE = re.compile(r"[,;\u2014]|\b(?:but|and then)\b")
 _OTHER_CLAIMS = {
@@ -695,6 +716,21 @@ def backed(ledger: TurnLedger, action: RequestedAction, owner_text: str) -> bool
     )
 
 
+# A goal's check-in said to have moved: the check-in first, then a past move verb in the same clause ("the check-in slid
+# along with it", "your check-ins have moved to Sat"). How goals work ("your check-in slides along with the goal",
+# "it will move") and a check-in rhythm said in passing name no move done.
+_CHECK_IN_MOVE = re.compile(
+    r"\bcheck[- ]?ins?\b(?:\s+reminders?)?(?P<gap>[^.!?;\n]{0,60}?)\b(?:moved|shifted|rescheduled|pushed back|slid"
+    r"|bumped|(?:went|came|followed) along)\b",
+    re.IGNORECASE,
+)
+
+
+def _check_in_moved(clean: str) -> bool:
+    """Whether a sentence says a goal's check-in moved (not "the check-in hasn't moved")."""
+    return any(not _NEGATED.search(match["gap"]) for match in _CHECK_IN_MOVE.finditer(clean))
+
+
 def _named_reminder(clean: str, ctx, ledger: TurnLedger) -> bool:
     """Whether a sentence names a reminder: the word, a reminder id, or the text of one Dom knows about."""
     if _REMINDER.search(clean) or any(ref.lower().startswith("r") for ref in _ID.findall(clean)):
@@ -724,6 +760,8 @@ def _verdict(
     clean = _QUOTED.sub("", text.replace("’", "'")).strip()
     if clean.endswith("?"):
         return True, ""
+    # "no reminder on it", "no reminder unless you ask": about one goal or plan, not the owner's reminders (G-1)
+    clean = _NO_REMINDER_HERE.sub(" ", clean).strip()
     if _claimed(UNSUPPORTED_NAG, clean) or (
         "?" in owner_text and UNSUPPORTED_NAG.search(owner_text) and _AFFIRM.fullmatch(clean)
     ):
@@ -766,14 +804,22 @@ def _verdict(
     move_requested = bool(ctx.active_reminders and MOVE_REMINDER_REQUEST.search(owner_text) and not ledger.match("calendar", "move"))
     # Only a sentence about a reminder is held to the reminder receipts: "i sent you the link" is not a fired reminder.
     named = _named_reminder(clean, ctx, ledger)
+    # Only right after a goal's date moved this turn (F-1); a check-in move recalled from an earlier turn is history this
+    # turn's receipts can't check (G-5).
+    check_in_moved = _check_in_moved(clean) and any(
+        "reminders_moved" in item.facts for item in ledger.match("goals", "update")
+    )
     if _NO_CHANGE.search(clean) and _changed_reminders(clean, ledger, ctx):
         # "already at 6pm, nothing to change" after an update went through: the receipt wins over the draft.
         return False, "reminder"
-    if named or reminder_changes or move_requested:
+    if named or reminder_changes or move_requested or check_in_moved:
+        if check_in_moved and not named:  # "the check-in slid along with it": a reminder move, backed like one
+            entries = ledger.match("remind", "update") + ledger.goal_moved_reminders()
+            return _reminder_claim(text, entries, ctx), "reminder"
         if named and _claimed(_FIRED, clean):
             rows = [row for item in ledger.match("remind", "list") if item.facts.get("include_history")
                     for row in item.facts.get("reminders", ())]
-            ids = {ref.lower() for ref in _ID.findall(clean)}
+            ids = _ids(clean, "r")
             targets = [row for row in rows if row.get("id") in ids] if ids else [
                 row for row in rows if row.get("text") and row["text"].casefold() in clean.casefold()
             ] or rows
@@ -793,7 +839,10 @@ def _verdict(
                 continue
             if action == "create" and _BARE_DONE.fullmatch(clean) and not ledger.match("remind", "create"):
                 continue
-            return _reminder_claim(text, ledger.match("remind", action), ctx), "reminder"
+            entries = ledger.match("remind", action)
+            if action == "update":  # a goal's date move moves its linked reminders too: those rows back a move
+                entries += ledger.goal_moved_reminders()
+            return _reminder_claim(text, entries, ctx), "reminder"
         if move_requested and _BARE_DONE.search(clean):
             return bool(ledger.match("remind", "update")), "reminder"
 
@@ -885,6 +934,10 @@ async def _judge(uncertain: list[tuple[int, int, str, str]], ledger: TurnLedger,
     return blocked
 
 
+NOT_DONE = "nah, i haven't got that done."
+NOTHING_TO_BACK = "i can't say that for sure from what i've got here."
+
+
 def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> list[Bubble]:
     reminder_changes = ledger.match("remind", "create", "update", "cancel")
     if ledger.job_proposed() and reasons <= {"job", "reminder", "unset reminder"} and not reminder_changes:
@@ -896,6 +949,10 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> li
         changes = ledger.match("remind", "create", "update", "cancel")
         if changes:
             return [Bubble(text="\n".join(_receipt_line(item) for item in changes))]
+    if "reminder list" in reasons and draft and (done := [
+        _receipt_line(item) for item in ledger.entries if item.mutation and item.outcome == "done" and item.tool != "remind"
+    ]):
+        return [Bubble(text="\n".join(dict.fromkeys(done)))]  # what the owner asked for, not a list nobody asked for
     if "reminder list" in reasons:
         reminders = _active(ctx, ledger, "remind")
         if not reminders:
@@ -960,7 +1017,7 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> li
         lines.append("the job card is waiting on your ok. nothing runs until you approve it.")
     if lines:
         return [Bubble(text="\n".join(dict.fromkeys(lines)))]
-    return [Bubble(text="nah, i haven't got that done.")]
+    return [Bubble(text=NOT_DONE)]
 
 
 _REPEAT_WORDS = {"daily": ", every day", "weekdays": ", on weekdays", "weekly": ", every week"}
@@ -976,6 +1033,12 @@ def _receipt_line(item: Receipt) -> str:
         clock = day_label(item.facts["when"], clock=True, year=False)
         repeat = _REPEAT_WORDS.get(item.facts.get("repeat") or "", "")
         return f"moved {text} to {clock}{repeat}." if item.action == "update" else f"set {text} for {clock}{repeat}."
+    if item.tool == "goals" and item.facts.get("text"):
+        goal = f'"{shorten(item.facts["text"], 100)}"'
+        if item.action == "create":
+            return f"added your goal {goal}."
+        if item.action == "update":
+            return f"updated your goal {goal}."
     if result := item.facts.get("result"):
         line = shorten(" ".join(str(result).split()), 160)
         return line[:1].lower() + line[1:]
@@ -1064,4 +1127,8 @@ async def verify(actions: Actions, ledger: TurnLedger, requested: tuple[Requeste
         if kept and reason in bad.values() and not any(_WAITING.search(bubble.text) for bubble in kept):
             kept[-1] = kept[-1].model_copy(update={"text": f"{kept[-1].text}\n{line}"})
     draft = " ".join(bubble.text for bubble in actions.bubbles)
-    return actions.model_copy(update={"bubbles": kept or _fallback(ledger, set(bad.values()), ctx, draft)})
+    fallback = kept or _fallback(ledger, set(bad.values()), ctx, draft)
+    if not requested and not requested_actions(owner_text) and [bubble.text for bubble in fallback] == [NOT_DONE]:
+        # Nothing was asked for this turn (a question, G-5): no denial of an action nobody asked for
+        fallback = [Bubble(text=NOTHING_TO_BACK)]
+    return actions.model_copy(update={"bubbles": fallback})
