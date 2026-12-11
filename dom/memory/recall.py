@@ -128,7 +128,7 @@ def _check_state(conn: sqlite3.Connection) -> tuple[dict, dict[int, str]]:
 def stale_check(conn: sqlite3.Connection, now: datetime) -> dict | None:
     """The fact for the owner's DM turn note's `<memory_check>`: one important fact Dom may be out of date on (in
     Always in mind, on the owner's page, a fact or preference last heard over six months ago), for a casual check when
-    it fits; None when there is nothing to check. Offered until a reply goes out with it (`checked`): then a rest until
+    it fits; None when there is nothing to check. Offered until a reply that goes out asks it (`checked`): then a rest until
     `CHECK_REST`, and the same fact not again for `CHECK_AGAIN`. Read only, so a turn that is cancelled or sends
     nothing hasn't asked. A fact heard again (said, confirmed, reworded) drops out at once."""
     from dom.memory.demotion import importance
@@ -190,14 +190,25 @@ async def block_for_turn(
     )
 
 
-async def check_for_turn(app: App, chat_id: int, scope: str, views: Views | None) -> tuple[int, str] | None:
-    """In the owner's DM with layered memory on: the fact to check (`stale_check`) and its `<memory_check>` block.
-    The turn calls `checked_in_turn` once its reply goes out."""
+async def check_for_turn(
+    app: App, chat_id: int, scope: str, views: Views | None,
+) -> tuple[tuple[int, str], str] | None:
+    """In the owner's DM with layered memory on: the fact to check (`stale_check`), as its id and words, and its
+    `<memory_check>` block. The turn calls `checked_in_turn` with what its reply said once it goes out."""
     if views is None or scope != "owner_dm" or str(chat_id) != str(app.config.owner_id):
         return None
     fact = await app.store.pac_tx(stale_check, app.dispatch.now())
-    return (int(fact["id"]), _check_block(fact)) if fact is not None else None
+    return ((int(fact["id"]), str(fact["text"])), _check_block(fact)) if fact is not None else None
 
 
-async def checked_in_turn(app: App, fact_id: int) -> None:
-    await app.store.pac_tx(checked, fact_id, app.dispatch.now())
+def asked_in(fact_text: str, sent: list[str]) -> bool:
+    """Whether a reply brought the fact up: it names its subject (a topic word of the fact). "hey" doesn't."""
+    return bool(notes.shared_words(notes.topic_words(fact_text), _said(sent)))
+
+
+async def checked_in_turn(app: App, check: tuple[int, str], sent: list[str]) -> bool:
+    """Marks the check asked (`checked`) when the reply that went out brought it up; otherwise it stays offered."""
+    if not asked_in(check[1], sent):
+        return False
+    await app.store.pac_tx(checked, check[0], app.dispatch.now())
+    return True

@@ -113,21 +113,30 @@ def test_the_check_waits_for_a_reply_to_go_out_and_is_never_offered_twice(store)
     assert check(store, NOW + timedelta(days=30)) == ""  # nor after the rest, for weeks
 
 
-async def test_a_turn_that_sends_its_reply_uses_up_the_check(make_app):
+async def test_only_a_reply_that_asks_it_uses_up_the_check(make_app):
+    """Review #410 round 2, item 5: an unrelated reply ("hey") used up the question for 60 days. It stays offered until
+    a reply that goes out brings the fact up."""
     from test_memory_prompt import _turn, layered_app
     from tghelpers import FINAL, turn_requests
 
     from dom.presence import parse_habits
 
-    app = await layered_app(make_app, (FINAL, FINAL))
+    asks = json.dumps({"no_response": False, "react": None, "bubbles": [{"text": "still at the bakery these days?"}]})
+    app = await layered_app(make_app, (FINAL, asks, FINAL))
     add(app.store, "Works at the bakery", age=timedelta(days=300) + (NOW - app.dispatch.now()))  # the turn's clock
     await app.store.set_chat_auth_status(OWNER, "approved", title="Owner")
     await app.dispatch.presence.wake(OWNER, parse_habits(""))
     await _turn(app, OWNER, OWNER, 1, "hey", minutes=0)
     await _turn(app, OWNER, OWNER, 2, "how's it going")
+    await _turn(app, OWNER, OWNER, 3, "ok night")
     notes = [r["messages"][1]["content"] for r in turn_requests(app)]
-    assert len(notes) == 2
-    assert "<memory_check>" in notes[0] and "<memory_check>" not in notes[1]
+    assert len(notes) == 3
+    assert ["<memory_check>" in note for note in notes] == [True, True, False]
+
+
+def test_a_reply_asks_the_check_when_it_names_the_facts_subject():
+    assert recall.asked_in("Works at the bakery", ["still at the bakery?"])
+    assert not recall.asked_in("Works at the bakery", ["hey", "how was your day"])
 
 
 def test_a_fact_heard_again_is_no_longer_checked(store):
