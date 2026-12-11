@@ -321,3 +321,12 @@ def test_one_shared_word_is_not_a_use_and_old_uses_do_not_count(store):
     assert layer(store, old) == "warm"  # nine uses, but only one lately
     assert layer(store, lessons) == "hot"
 
+
+def test_a_standing_profile_rule_outranks_a_casual_note_and_stays_past_the_target(store):
+    rule = add(store, "Messages only between 06:30 and 21:30 " + "r" * 200, used=NOW - timedelta(days=60),
+               source="migration", excerpt="private/USER.md")
+    casual = add(store, "Had a nice walk " + "c" * 30, used=NOW - timedelta(days=1), uses=8, said_by_owner=True)
+    budget = math.ceil(tokens(row(store, rule)["text"]) / 0.9)  # the rule alone is past the target, under the budget
+    night(store, budget)
+    assert layer(store, rule) == "hot"  # the soft target yields to what the owner's profile says
+    assert layer(store, casual) == "warm"

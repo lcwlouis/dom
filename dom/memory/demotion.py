@@ -11,7 +11,8 @@ Once a night, in the reflection window:
    a. A fact nobody mentioned for `UNUSED` moves to Recalled when needed, even under budget, unless it is an
       owner-confirmed fact about the owner.
    b. Past the target (`TARGET_SHARE` of `[memory] always_in_mind_tokens`), the least important facts Dom may move
-      (`demote_policy = 'auto'`) move down until it fits (`importance`). The shared notes, all that groups and
+      (`demote_policy = 'auto'`) move down until it fits (`importance`), core facts (`_core`) last: the target
+      yields when they alone are past it. The shared notes, all that groups and
       friends keep in mind, are left alone while they fit their part (`SHARED_HOT_TOKENS`).
    c. Still past the whole budget, the stalest `ask` facts (the owner moved them back, or pinned them) get a card in
       the Inbox, at most three open at a time, and Always in mind stays over until the owner answers.
@@ -236,10 +237,13 @@ def tidy(
     day = now.astimezone(zone or timezone.utc).date().isoformat()
     ups = _ups_today(conn, day)
     before = ups
-    for fact in sorted([*pool, *candidates],
-                       key=lambda f: (-importance(f, now, owner_page, profile), f["layer"] != "hot", f["id"])):
+    # Core facts rank ahead of the rest, and the target is soft for them: one already in mind stays even when the
+    # core alone is past it (the whole budget still asks the owner).
+    for fact in sorted([*pool, *candidates], key=lambda f: (
+            not _core(f, profile), -importance(f, now, owner_page, profile), f["layer"] != "hot", f["id"])):
         coming = fact["layer"] != "hot"
-        if (size := tokens(fact["text"])) <= room and not (coming and ups >= MAX_UP):
+        size = tokens(fact["text"])
+        if (size <= room or (_core(fact, profile) and not coming)) and not (coming and ups >= MAX_UP):
             keep.add(fact["id"])
             room -= size
             ups += coming
