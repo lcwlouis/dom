@@ -428,6 +428,17 @@ class DispatchConfig(BaseModel):
             "a fixed reasoning effort uses it for both passes."
         ),
     )
+    first_beat: bool = Field(
+        True,
+        description=(
+            "Show he is there before a slow answer is ready: within about two seconds Dom reacts to your message "
+            "with the emoji that fits it or, sometimes in your DM, sends a tiny holding line like \"hmm\" or \"wait "
+            "lemme think\" from the home chat model. Never when the answer will be quick, never twice within 90 "
+            "seconds, and not on every slow turn. In groups it is a reaction only, and only to a message that "
+            "mentions or replies to him. A line is made only of filler words, so it never states a fact or promises "
+            "anything. Needs Jev."
+        ),
+    )
     sticker_cooldown_seconds: int = Field(
         180,
         ge=0,
