@@ -107,7 +107,7 @@ MIND_NOTE = (
     "themself, with a time it happens; never what someone said about another person, never banter, jokes or plans that "
     "are only maybe, never something the person asked not to be asked about, and nothing more than 14 days out. Each "
     'is {"msg": <the id of the message it rests on>, "gist": <one plain line of what to ask about, in your own words, '
-    'no quotes>, "due": <"YYYY-MM-DDTHH:MM", local time, when asking would be natural: after it has happened>}. '
+    'no quotes, naming the thing and not the person, like "how the Suntec lunch went": never he, she, his or her>, "due": <"YYYY-MM-DDTHH:MM", local time, when asking would be natural: after it has happened>}. '
     "Most messages have none: leave the key out."
 )
 

@@ -5,12 +5,19 @@
   import type { Fact } from "$lib/memory-api";
 
   // One fact as a row: its words, then who said it, where it can be seen, and its marks. The whole row opens the drawer.
-  let { fact, showPage = false, onopen }: { fact: Fact; showPage?: boolean; onopen: (fact: Fact) => void } = $props();
+  // What goes without saying stays off the line: your own page's name ("You"), and who can see a fact when it is its
+  // page's default (`pageDefault`), so "You · Only your DM" shows nothing and a fact shared wider still says so.
+  let {
+    fact,
+    showPage = false,
+    pageDefault,
+    onopen,
+  }: { fact: Fact; showPage?: boolean; pageDefault?: string; onopen: (fact: Fact) => void } = $props();
   // The marks under the words, in order, with a dot only between two that are there.
   const marks = $derived([
-    ...(showPage ? ["page"] : []),
+    ...(showPage && fact.page_kind !== "owner" ? ["page"] : []),
     ...(fact.voice === "inferred" ? ["inferred"] : fact.said_by ? ["said"] : fact.source_kind === "import" ? ["import"] : []),
-    "audience",
+    ...(fact.audience === pageDefault ? [] : ["audience"]),
     ...(fact.confirmed ? ["confirmed"] : []),
     ...(fact.status === "disputed" ? ["disputed"] : []),
   ]);
@@ -26,7 +33,7 @@
     <span class="text-[0.95rem] leading-snug [overflow-wrap:anywhere]">
       {fact.text}{#if fact.valid_until}{" "}<span class="text-muted-foreground">(until {fact.valid_until})</span>{/if}
     </span>
-    <span class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-meta text-muted-foreground [overflow-wrap:anywhere]">
+    {#if marks.length}<span class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-meta text-muted-foreground [overflow-wrap:anywhere]">
       {#each marks as mark, i (i)}
         {#if i > 0}<span aria-hidden="true">·</span>{/if}
         {#if mark === "page"}<span class="font-medium text-foreground/80">{fact.page_label}</span>
@@ -37,6 +44,6 @@
         {:else if mark === "confirmed"}<span class="inline-flex items-center gap-1 text-foreground/80"><Pin class="size-3" aria-hidden="true" />Confirmed</span>
         {:else if mark === "disputed"}<span class="rounded bg-coral-tint px-1.5 text-coral">Disputed</span>{/if}
       {/each}
-    </span>
+    </span>{/if}
   </button>
 </li>

@@ -10,7 +10,7 @@ from aiogram.exceptions import TelegramNetworkError
 from pydantic import ValidationError
 
 from dom.actions import Actions, Bubble
-from dom.media import MAX_BYTES, MediaDescriber, STICKER_PREVIEW_PROMPT
+from dom.media import MAX_BYTES, MediaDescriber, STICKER_CONTEXT_LEAD, STICKER_PREVIEW_PROMPT
 from dom.stickers import (
     DESCRIPTIONS_FILE, MAX_DESCRIPTIONS_PER_PASS, MAX_EMOJI, NOTE_PICKS, PERMANENT_SKIP, Stickers, resolve_sticker,
 )
@@ -948,7 +948,49 @@ def test_a_description_keeps_the_quoted_text_printed_on_the_sticker():
 
 
 def test_the_sticker_prompt_asks_for_text_characters_and_the_telling_detail():
-    assert "max 12 words" in STICKER_PREVIEW_PROMPT
+    assert "12 words" in STICKER_PREVIEW_PROMPT and "80 characters" in STICKER_PREVIEW_PROMPT
+    assert "one short sentence" in STICKER_PREVIEW_PROMPT and "and stop there" in STICKER_PREVIEW_PROMPT
     assert "Quote any text printed on it" in STICKER_PREVIEW_PROMPT
-    assert "well-known characters" in STICKER_PREVIEW_PROMPT and "tells it apart" in STICKER_PREVIEW_PROMPT
+    assert "tells it apart" in STICKER_PREVIEW_PROMPT
     assert "no quotes" not in STICKER_PREVIEW_PROMPT
+
+
+def test_the_sticker_prompt_names_only_who_it_is_sure_of_and_lets_given_names_win():
+    # A wrong name is worse than none: Dom picks stickers by these lines.
+    assert "only when you are sure" in STICKER_PREVIEW_PROMPT and "a wrong name is worse than none" in STICKER_PREVIEW_PROMPT
+    assert "name every character you know" in STICKER_PREVIEW_PROMPT  # a sidekick beside a named star too
+    # Who it shows is asked for before the telling detail, and a name given beside the picture comes first.
+    who, detail = STICKER_PREVIEW_PROMPT.index("Say who or what"), STICKER_PREVIEW_PROMPT.index("tells it apart")
+    assert who < detail
+    assert STICKER_PREVIEW_PROMPT.index("a name given for it below") < STICKER_PREVIEW_PROMPT.index("well-known")
+    assert "These names win" in STICKER_CONTEXT_LEAD
+    assert "every picture of that kind of animal or person in it is them" in STICKER_CONTEXT_LEAD
+    assert "before any character you recognise" in STICKER_CONTEXT_LEAD
+
+
+def test_a_description_over_the_cap_is_cut_at_a_whole_word():
+    from dom.stickers import MAX_DESCRIPTION_CHARS, _clean_description
+
+    text = "Maasyu the dog sits on the sofa while the rain pours down outside and the neighbours argue loudly"
+    cut = _clean_description(text)
+    assert len(cut) <= MAX_DESCRIPTION_CHARS and cut.endswith("…")
+    assert text.startswith(cut[:-1]) and text[len(cut) - 1] == " "  # the cut falls between words
+    assert cut == "Maasyu the dog sits on the sofa while the rain pours down outside and the…"
+    # A sentence stop left at the cut goes: "button.…" reads as a typo.
+    assert _clean_description("A man holds a very long sign above his head while he stands outside a big shop. He leaves.") == "A man holds a very long sign above his head while he stands outside a big shop…"
+    # One word too long to fit has no space to cut at.
+    assert _clean_description("x" * 200) == "x" * (MAX_DESCRIPTION_CHARS - 1) + "…"
+    # A line that fits is left alone, even at exactly the cap.
+    exact = "word " * 15 + "words"
+    assert len(exact) == MAX_DESCRIPTION_CHARS and _clean_description(exact) == exact
+
+
+def test_a_cut_never_leaves_a_quote_open():
+    from dom.stickers import MAX_DESCRIPTION_CHARS, _clean_description
+
+    text = 'Seated man captioned "Schrödinger\'s Immigrant" lazily collecting welfare yet taking the bus'
+    assert _clean_description(text) == 'Seated man captioned "Schrödinger\'s Immigrant" lazily collecting welfare yet…'
+    open_quote = 'Man points at a banner reading "this sentence is far too long to ever fit in one line of a description"'
+    cut = _clean_description(open_quote)
+    assert cut == "Man points at a banner reading…" and cut.count('"') % 2 == 0
+    assert len(cut) <= MAX_DESCRIPTION_CHARS

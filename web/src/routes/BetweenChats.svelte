@@ -142,7 +142,7 @@
               </span>
               <div class="min-w-0 flex-1">
                 <p class="font-medium break-words">
-                  {row.who ? `${row.who}: ` : ""}{row.what}
+                  {row.who && row.source_scope !== "owner_dm" ? `${row.who}: ` : ""}{row.what}
                 </p>
                 <p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
                   <span class="font-mono">{row.at}</span>

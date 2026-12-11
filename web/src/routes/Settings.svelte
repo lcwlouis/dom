@@ -4,6 +4,7 @@
   import ArrowDown from "@lucide/svelte/icons/arrow-down";
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
   import Brain from "@lucide/svelte/icons/brain";
+  import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import CalendarClock from "@lucide/svelte/icons/calendar-clock";
   import Clock from "@lucide/svelte/icons/clock";
   import Cloud from "@lucide/svelte/icons/cloud";
@@ -54,6 +55,7 @@
   import SttProvider from "$lib/components/settings/SttProvider.svelte";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import RestartBanner from "$lib/components/system/RestartBanner.svelte";
+  import { STATUS, type Status } from "$lib/components/kit/status";
   import EventDays from "$lib/components/settings/EventDays.svelte";
   import MediaLimits from "$lib/components/settings/MediaLimits.svelte";
   import { forgetLists } from "$lib/components/settings/modelLists.svelte";
@@ -411,6 +413,25 @@
   const keyState = (variable: string | null, set: boolean): KeyState => (!variable ? "none" : set ? "set" : "missing");
   const slotName = (settings: ModelSettings, view: ProviderView) =>
     view.model || settings.search_providers.find((item) => item.id === view.provider)?.label;
+
+  // Models → Jobs: one line per job; its routes, notes and actions open on a tap, or while it is being edited.
+  let openJobs = $state<SettingsRole[]>([]);
+  const jobOpen = (role: SettingsRole) => openJobs.includes(role) || isEditingRole(role);
+  function toggleJob(role: SettingsRole) {
+    openJobs = openJobs.includes(role) ? openJobs.filter((other) => other !== role) : [...openJobs, role];
+  }
+  /** A job's state on its line: a glyph in the status colours, with its words for screen readers and on hover. */
+  function jobState(settings: ModelSettings, role: SettingsRole): { status: Status; word: string } {
+    const route = settings.roles[role];
+    const outcome = tests[`${role}:${role === "search" ? null : 0}`];
+    if (outcome === "running") return { status: "running", word: "Testing" };
+    if (outcome && !outcome.ok) return { status: "failed", word: "Its last test failed" };
+    if (!route.primary) return role === "escalation" ? { status: "done", word: "Uses the drafting providers" } : { status: "cancelled", word: "Not set" };
+    if (route.primary.api_key_env && !route.primary.key_set) return { status: "failed", word: `${route.primary.api_key_env} is missing` };
+    const missing = route.fallbacks.find((item) => item.api_key_env && !item.key_set);
+    if (missing) return { status: "partial", word: `A fallback's ${missing.api_key_env} is missing` };
+    return { status: "done", word: "Ready" };
+  }
 </script>
 
 {#snippet keyBadge(state: KeyState)}
@@ -514,15 +535,120 @@
   </li>
 {/snippet}
 
-{#snippet roleCard(settings: ModelSettings, role: SettingsRole)}
+<!-- A role's routes: its primary, what it tries if that fails, its note and its test results. The Jobs list opens it
+     under a job's line; Search by meaning shows it in a card. -->
+{#snippet roleBody(settings: ModelSettings, role: SettingsRole)}
   {@const info = ROLE_INFO[role]}
   {@const route = settings.roles[role]}
+  {@const inherited = role === "escalation" && !route.primary}
+  {@const testKey = `${role}:${role === "search" ? null : 0}`}
+  {@const busy = editing !== null || reordering !== ""}
+  {#if route.primary}
+    {@const primary = route.primary}
+    <div class="rounded-xl border bg-raised/40 p-3.5">
+      <div class="flex items-start justify-between gap-2">
+        <p class="min-w-0 font-mono text-sm break-words text-signal-strong">{slotName(settings, primary)}</p>
+        <Badge variant={primary.kind === "local" ? "default" : "outline"}>{primary.kind === "local" ? "Local" : "Cloud"}</Badge>
+      </div>
+      {@render hostLine(primary.base_url, primary.reasoning_effort, "mt-1 text-sm")}
+      <RoutePrivacy url={primary.base_url} local={primary.kind === "local"} class="mt-2" />
+      {#if primary.api_key_env && !primary.key_set}
+        <p class="mt-2 text-sm text-coral">
+          Add {primary.api_key_env} to .env{role === "triage" ? ", then press Test. Until then triage and the leak check are off." : ""}
+        </p>
+      {/if}
+      {#if role === "search"}
+        <!-- The footer tests the whole chain; this tests the primary alone. -->
+        <div class="mt-2">{@render slotTest(role, 0, `${info.label} primary`)}</div>
+        {@render result(`${role}:0`)}
+      {/if}
+    </div>
+    <div>
+      <p class="kicker">If it fails</p>
+      {#if route.fallbacks.length}
+        <ol class="mt-1.5 grid gap-1">
+          {#each route.fallbacks as fallback, index (index)}
+            <li class="text-sm">
+              <div class="flex items-start gap-2">
+                <span class="font-mono text-xs text-muted-foreground">{String(index + 1).padStart(2, "0")}</span>
+                <div class="min-w-0 flex-1">
+                  <p class="font-mono break-words">{slotName(settings, fallback)}</p>
+                  {@render hostLine(fallback.base_url, fallback.reasoning_effort, "text-xs")}
+                </div>
+              </div>
+              <div class="ml-6 flex flex-wrap items-center gap-1">
+                {@render slotTest(role, index + 1, `${info.label} fallback ${index + 1}`)}
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onclick={() => moveUp(settings, role, index + 1)}
+                  disabled={busy}
+                  aria-describedby={editing !== null ? `${role}-wait` : undefined}
+                >
+                  <ArrowUp data-icon="inline-start" aria-hidden="true" /> Move up
+                  <span class="sr-only">{info.label} fallback {index + 1}{index === 0 ? ", making it the primary" : ""}</span>
+                </Button>
+              </div>
+              <RoutePrivacy url={fallback.base_url} local={fallback.kind === "local"} class="ml-6" />
+              {#if fallback.api_key_env && !fallback.key_set}<p class="ml-6 text-coral">Add {fallback.api_key_env} to .env</p>{/if}
+              <div class="ml-6">{@render result(`${role}:${index + 1}`)}</div>
+            </li>
+          {/each}
+        </ol>
+      {:else}
+        <div class="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+          <p class="text-sm text-muted-foreground">
+            {role === "drafting" ? "The chat route" : "No backup"}
+          </p>
+          <Button variant="ghost" size="xs" onclick={() => (editing = { role, adding: true })} disabled={busy}>
+            <Plus data-icon="inline-start" aria-hidden="true" /> Add backup <span class="sr-only">for {info.label}</span>
+          </Button>
+        </div>
+      {/if}
+    </div>
+  {:else}
+    <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed p-3.5">
+      <p class="text-sm text-muted-foreground">{inherited ? "Not set: uses the drafting providers." : "Not set."}</p>
+      {#if !settings.providers.some((item) => fitsRole(item, role))}
+        <Button variant="ghost" size="xs" onclick={() => { section = "providers"; editing = { provider: null }; }} disabled={busy}>
+          <Plus data-icon="inline-start" aria-hidden="true" /> Add provider <span class="sr-only">for {info.label}</span>
+        </Button>
+      {/if}
+    </div>
+  {/if}
+  {#if info.note}<p class="text-xs text-muted-foreground">{info.note}</p>{/if}
+  {#if reordering === role}
+    <p role="status" class="flex items-center gap-1.5 text-xs text-muted-foreground">
+      <LoaderCircle class="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" /> Saving…
+    </p>
+  {/if}
+  {@render result(testKey)}
+{/snippet}
+
+{#snippet roleActions(settings: ModelSettings, role: SettingsRole)}
+  {@const info = ROLE_INFO[role]}
+  {@const route = settings.roles[role]}
+  {@const inherited = role === "escalation" && !route.primary}
+  {@const testKey = `${role}:${role === "search" ? null : 0}`}
+  {@const busy = editing !== null || reordering !== ""}
+  <Button variant="secondary" onclick={() => (editing = { role })} disabled={busy} aria-describedby={editing !== null ? `${role}-wait` : undefined}>
+    <Pencil data-icon="inline-start" aria-hidden="true" /> {route.primary ? "Edit" : "Set up"}
+    <span class="sr-only">{info.label}</span>
+  </Button>
+  {#if route.primary || inherited}
+    <Button variant="ghost" onclick={() => test(role, role === "search" ? null : 0)} disabled={tests[testKey] === "running"}>
+      <Activity data-icon="inline-start" aria-hidden="true" /> {role === "search" ? "Test chain" : "Test"}
+      <span class="sr-only">{info.label}</span>
+    </Button>
+  {/if}
+  {@render waitNote(`${role}-wait`)}
+{/snippet}
+
+{#snippet roleCard(settings: ModelSettings, role: SettingsRole)}
+  {@const info = ROLE_INFO[role]}
   {#if isEditingRole(role)}
     <RoleEditor {role} {settings} {revision} adding={editing !== null && "role" in editing && editing.adding} onsaved={(result) => saved(result)} oncancel={() => (editing = null)} />
   {:else}
-    {@const inherited = role === "escalation" && !route.primary}
-    {@const testKey = `${role}:${role === "search" ? null : 0}`}
-    {@const busy = editing !== null || reordering !== ""}
     <Card.Root aria-labelledby={`${role}-title`}>
       <Card.Header>
         <Card.Title id={`${role}-title`} class="text-lg">{info.label}</Card.Title>
@@ -531,103 +657,54 @@
           <span class="grid size-9 place-items-center rounded-lg border bg-raised text-signal" aria-hidden="true"><info.icon class="size-4" /></span>
         </Card.Action>
       </Card.Header>
-      <Card.Content class="flex flex-1 flex-col gap-4">
-        {#if route.primary}
-          {@const primary = route.primary}
-          <div class="rounded-xl border bg-raised/40 p-3.5">
-            <div class="flex items-start justify-between gap-2">
-              <p class="min-w-0 font-mono text-sm break-words text-signal-strong">{slotName(settings, primary)}</p>
-              <Badge variant={primary.kind === "local" ? "default" : "outline"}>{primary.kind === "local" ? "Local" : "Cloud"}</Badge>
-            </div>
-            {@render hostLine(primary.base_url, primary.reasoning_effort, "mt-1 text-sm")}
-            <RoutePrivacy url={primary.base_url} local={primary.kind === "local"} class="mt-2" />
-            {#if primary.api_key_env && !primary.key_set}
-              <p class="mt-2 text-sm text-coral">
-                Add {primary.api_key_env} to .env{role === "triage" ? ", then press Test. Until then triage and the leak check are off." : ""}
-              </p>
-            {/if}
-            {#if role === "search"}
-              <!-- The footer tests the whole chain; this tests the primary alone. -->
-              <div class="mt-2">{@render slotTest(role, 0, `${info.label} primary`)}</div>
-              {@render result(`${role}:0`)}
-            {/if}
-          </div>
-          <div>
-            <p class="kicker">If it fails</p>
-            {#if route.fallbacks.length}
-              <ol class="mt-1.5 grid gap-1">
-                {#each route.fallbacks as fallback, index (index)}
-                  <li class="text-sm">
-                    <div class="flex items-start gap-2">
-                      <span class="font-mono text-xs text-muted-foreground">{String(index + 1).padStart(2, "0")}</span>
-                      <div class="min-w-0 flex-1">
-                        <p class="font-mono break-words">{slotName(settings, fallback)}</p>
-                        {@render hostLine(fallback.base_url, fallback.reasoning_effort, "text-xs")}
-                      </div>
-                    </div>
-                    <div class="ml-6 flex flex-wrap items-center gap-1">
-                      {@render slotTest(role, index + 1, `${info.label} fallback ${index + 1}`)}
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        onclick={() => moveUp(settings, role, index + 1)}
-                        disabled={busy}
-                        aria-describedby={editing !== null ? `${role}-wait` : undefined}
-                      >
-                        <ArrowUp data-icon="inline-start" aria-hidden="true" /> Move up
-                        <span class="sr-only">{info.label} fallback {index + 1}{index === 0 ? ", making it the primary" : ""}</span>
-                      </Button>
-                    </div>
-                    <RoutePrivacy url={fallback.base_url} local={fallback.kind === "local"} class="ml-6" />
-                    {#if fallback.api_key_env && !fallback.key_set}<p class="ml-6 text-coral">Add {fallback.api_key_env} to .env</p>{/if}
-                    <div class="ml-6">{@render result(`${role}:${index + 1}`)}</div>
-                  </li>
-                {/each}
-              </ol>
-            {:else}
-              <div class="mt-1.5 flex flex-wrap items-center justify-between gap-2">
-                <p class="text-sm text-muted-foreground">
-                  {role === "drafting" ? "The chat route" : "No backup"}
-                </p>
-                <Button variant="ghost" size="xs" onclick={() => (editing = { role, adding: true })} disabled={busy}>
-                  <Plus data-icon="inline-start" aria-hidden="true" /> Add backup <span class="sr-only">for {info.label}</span>
-                </Button>
-              </div>
-            {/if}
-          </div>
-        {:else}
-          <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed p-3.5">
-            <p class="text-sm text-muted-foreground">{inherited ? "Not set: uses the drafting providers." : "Not set."}</p>
-            {#if !settings.providers.some((item) => fitsRole(item, role))}
-              <Button variant="ghost" size="xs" onclick={() => { section = "providers"; editing = { provider: null }; }} disabled={busy}>
-                <Plus data-icon="inline-start" aria-hidden="true" /> Add provider <span class="sr-only">for {info.label}</span>
-              </Button>
-            {/if}
-          </div>
-        {/if}
-        {#if info.note}<p class="text-xs text-muted-foreground">{info.note}</p>{/if}
-        {#if reordering === role}
-          <p role="status" class="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <LoaderCircle class="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" /> Saving…
-          </p>
-        {/if}
-        {@render result(testKey)}
-      </Card.Content>
-      <Card.Footer class="flex-wrap gap-2">
-        <Button variant="secondary" onclick={() => (editing = { role })} disabled={busy} aria-describedby={editing !== null ? `${role}-wait` : undefined}>
-          <Pencil data-icon="inline-start" aria-hidden="true" /> {route.primary ? "Edit" : "Set up"}
-          <span class="sr-only">{info.label}</span>
-        </Button>
-        {#if route.primary || inherited}
-          <Button variant="ghost" onclick={() => test(role, role === "search" ? null : 0)} disabled={tests[testKey] === "running"}>
-            <Activity data-icon="inline-start" aria-hidden="true" /> {role === "search" ? "Test chain" : "Test"}
-            <span class="sr-only">{info.label}</span>
-          </Button>
-        {/if}
-        {@render waitNote(`${role}-wait`)}
-      </Card.Footer>
+      <Card.Content class="flex flex-1 flex-col gap-4">{@render roleBody(settings, role)}</Card.Content>
+      <Card.Footer class="flex-wrap gap-2">{@render roleActions(settings, role)}</Card.Footer>
     </Card.Root>
   {/if}
+{/snippet}
+
+<!-- One job on Models: its glyph, name, model and state on one line, a button that opens the rest beneath it. -->
+{#snippet jobRow(settings: ModelSettings, role: SettingsRole)}
+  {@const info = ROLE_INFO[role]}
+  {@const route = settings.roles[role]}
+  {@const open = jobOpen(role)}
+  {@const state = jobState(settings, role)}
+  {@const look = STATUS[state.status]}
+  {@const backups = route.fallbacks.length}
+  <li>
+    <button
+      type="button"
+      class="flex w-full items-center gap-3 px-4 py-3 text-left outline-none hover:bg-raised/50 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset"
+      aria-expanded={open}
+      aria-controls={`${role}-details`}
+      onclick={() => toggleJob(role)}
+    >
+      <span class="grid size-9 shrink-0 place-items-center rounded-lg border bg-raised text-signal" aria-hidden="true"><info.icon class="size-4" /></span>
+      <span class="min-w-0 flex-1">
+        <span id={`${role}-title`} class="block font-medium">{info.label}</span>
+        <span class="flex min-w-0 gap-1 text-xs text-muted-foreground">
+          <span class="min-w-0 truncate font-mono">{route.primary ? slotName(settings, route.primary) : role === "escalation" ? "Drafting's providers" : "Not set"}</span>
+          {#if backups}<span class="shrink-0">· {backups} fallback{backups === 1 ? "" : "s"}</span>{/if}
+        </span>
+      </span>
+      <span class={["shrink-0", look.tone]} title={state.word}>
+        <look.icon class={["size-4", state.status === "running" && "status-spin"]} aria-hidden="true" />
+        <span class="sr-only">{state.word}</span>
+      </span>
+      <ChevronDown class={["size-4 shrink-0 text-muted-foreground transition-transform duration-(--motion-quick)", open && "rotate-180"]} aria-hidden="true" />
+    </button>
+    <div id={`${role}-details`} hidden={!open} class="border-t bg-raised/20 px-4 py-4">
+      {#if isEditingRole(role)}
+        <RoleEditor {role} {settings} {revision} adding={editing !== null && "role" in editing && editing.adding} onsaved={(result) => saved(result)} oncancel={() => (editing = null)} />
+      {:else}
+        <div class="flex flex-col gap-4">
+          <p class="text-sm text-muted-foreground">{info.summary}</p>
+          {@render roleBody(settings, role)}
+          <div class="flex flex-wrap gap-2">{@render roleActions(settings, role)}</div>
+        </div>
+      {/if}
+    </div>
+  </li>
 {/snippet}
 
 {#snippet studioInUse(chainName: StudioChain)}
@@ -758,10 +835,12 @@
 
     <Tabs.Content value="models">
       <section aria-labelledby="routing-title" class="mb-8">
-        <SectionHeading id="routing-title" title="Jobs" kicker={`${String(JOBS.length).padStart(2, "0")} jobs / routing`} />
-        <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {#each JOBS as role (role)}{@render roleCard(settings, role)}{/each}
-        </div>
+        <SectionHeading id="routing-title" title="Jobs" />
+        <Card.Root class="py-0">
+          <ul class="divide-y" aria-labelledby="routing-title">
+            {#each JOBS as role (role)}{@render jobRow(settings, role)}{/each}
+          </ul>
+        </Card.Root>
       </section>
       {#if acpItems.length}
         <section aria-labelledby="acp-title" aria-describedby="acp-warning" class="mb-8">

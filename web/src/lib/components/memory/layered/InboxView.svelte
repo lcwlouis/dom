@@ -5,7 +5,7 @@
   import * as Card from "$lib/components/ui/card";
   import { Label } from "$lib/components/ui/label";
   import type { ReviewKind } from "$lib/components/waiting/review";
-  import { memory, when, type Fact, type Inbox, type InboxItem } from "$lib/memory-api";
+  import { memory, pageName, when, type Fact, type Inbox, type InboxItem } from "$lib/memory-api";
   import { toast } from "$lib/toast.svelte";
   import { cn } from "$lib/utils";
 
@@ -90,7 +90,7 @@
           <Card.Content class="grid gap-3">
             {#if item.fact}
               <button type="button" class="rounded-lg border bg-surface px-3 py-2 text-left text-sm hover:bg-raised" onclick={() => onopen(item.fact!)}>
-                <span class="block text-meta text-muted-foreground">Now on {item.fact.page_kind === "owner" ? "your" : `${item.fact.page_label}'s`} page{item.fact.confirmed ? ", confirmed by you" : ""}</span>
+                <span class="block text-meta text-muted-foreground">Now on {pageName(item.fact.page_kind, item.fact.page_label)}{item.fact.confirmed ? ", confirmed by you" : ""}</span>
                 {item.fact.text}
               </button>
             {/if}

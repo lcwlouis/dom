@@ -3,7 +3,7 @@
   import Undo2 from "@lucide/svelte/icons/undo-2";
   import * as AlertDialog from "$lib/components/ui/alert-dialog";
   import { Button, buttonVariants } from "$lib/components/ui/button";
-  import { memory, when, type Unit } from "$lib/memory-api";
+  import { memory, possessive, when, type Unit } from "$lib/memory-api";
   import { toast } from "$lib/toast.svelte";
 
   // Recent changes (spec §9.4): one row per change unit (a chat's pass, an import, the overnight tidy, your own edit),
@@ -66,7 +66,7 @@
                   <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">
                     <span class={change.undone ? "line-through opacity-60" : ""}>{change.summary}</span>
                     {#if change.page || change.reason}
-                      <span class="block text-meta text-muted-foreground">{[change.page && (change.page === "You" ? "Your page" : `${change.page}'s page`), change.reason].filter(Boolean).join(" · ")}</span>
+                      <span class="block text-meta text-muted-foreground">{[change.page && (change.page === "You" ? "Your page" : `${possessive(change.page)} page`), change.reason].filter(Boolean).join(" · ")}</span>
                     {/if}
                   </span>
                   {#if unit.actor === "auto_demote" && change.op === "demote" && !change.undone}

@@ -1,6 +1,8 @@
 <script lang="ts">
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
-  import Bell from "@lucide/svelte/icons/bell";
+  import Ban from "@lucide/svelte/icons/ban";
+  import RotateCcw from "@lucide/svelte/icons/rotate-ccw";
+  import Trash from "@lucide/svelte/icons/trash";
   import { onMount } from "svelte";
   import type { RemindersData, Reminder } from "$lib/api";
   import PageHeader from "$lib/components/PageHeader.svelte";
@@ -12,10 +14,12 @@
   import { Button } from "$lib/components/ui/button";
   import * as AlertDialog from "$lib/components/ui/alert-dialog";
   import * as Card from "$lib/components/ui/card";
+  import * as DropdownMenu from "$lib/components/ui/dropdown-menu";
+  import * as Tabs from "$lib/components/ui/tabs";
   import { Checkbox } from "$lib/components/ui/checkbox";
   import { Input } from "$lib/components/ui/input";
   import { Label } from "$lib/components/ui/label";
-  import SectionHeading from "$lib/components/kit/SectionHeading.svelte";
+  import RowMenu from "$lib/components/kit/RowMenu.svelte";
   import Confirm from "$lib/components/work/Confirm.svelte";
   import type { Destination, Tab } from "$lib/nav";
   import { WorkPage } from "$lib/work.svelte";
@@ -29,7 +33,10 @@
   let gone = $state(false);
   let cancelling = $state<Reminder | null>(null);
   let deleting = $state<Reminder | null>(null);
-  // Bulk: the selected ids, and which action waits on its one confirm.
+  // Which list shows: what is still to come (one-offs, then repeating), or what ended as done or cancelled.
+  let view = $state<"upcoming" | "done" | "cancelled">("upcoming");
+  // Bulk: off until "Select", then the selected ids in this list, and which action waits on its one confirm.
+  let selecting = $state(false);
   let selected = $state<string[]>([]);
   let bulk = $state<"cancel" | "reinstate" | "delete" | null>(null);
   // A done or cancelled one-off whose time has passed comes back only with a new time, asked for in its own dialog.
@@ -40,8 +47,11 @@
     await page.load(linked ? `?id=${linked}` : "");
     if (linked === null || page.data === null) return;
     if (page.data.linked) linked = page.data.linked;
-    if (page.data.reminders.some((row) => row.id === linked)) reveal(`reminder-row-${linked}`);
-    else gone = true;
+    const row = page.data.reminders.find((row) => row.id === linked);
+    if (row) {
+      view = row.status === "active" ? "upcoming" : row.status === "done" ? "done" : "cancelled";
+      reveal(`reminder-row-${linked}`);
+    } else gone = true;
   });
 
   const tone = (row: Reminder) => (row.status === "active" ? (row.undeliverable ? "destructive" : "secondary") : "outline");
@@ -51,33 +61,47 @@
   // Ended ones newest first, by when they were due.
   const newest = (list: Reminder[]) => [...list].sort((a, b) => (b.due_at ?? b.due).localeCompare(a.due_at ?? a.due));
   // What is coming, what comes round again, and what has ended: done (it was sent) and cancelled (it was not).
-  // Upcoming always shows, empty or not, so there is a place for what comes next.
-  const sections = $derived([
-    { id: "upcoming", title: "Upcoming", rows: rows.filter((row) => row.status === "active" && !row.repeat) },
-    { id: "repeating", title: "Repeating", rows: rows.filter((row) => row.status === "active" && row.repeat) },
-    { id: "done", title: "Done", rows: newest(rows.filter((row) => row.status === "done")) },
-    { id: "cancelled", title: "Cancelled", rows: newest(rows.filter((row) => row.status === "cancelled")) },
-  ].filter((section) => section.id === "upcoming" || section.rows.length > 0));
-  const thisYear = new Date().getFullYear();
-  // "Sat 5 Dec, 20:00" (with the year when it isn't this one); a server without `due_at` sends its own words.
+  const upcoming = $derived(rows.filter((row) => row.status === "active" && !row.repeat));
+  const repeating = $derived(rows.filter((row) => row.status === "active" && row.repeat));
+  const done = $derived(newest(rows.filter((row) => row.status === "done")));
+  const cancelled = $derived(newest(rows.filter((row) => row.status === "cancelled")));
+  const shown = $derived(view === "upcoming" ? [...upcoming, ...repeating] : view === "done" ? done : cancelled);
+  const views = $derived([
+    { value: "upcoming", label: "Upcoming", count: upcoming.length + repeating.length },
+    { value: "done", label: "Done", count: done.length },
+    { value: "cancelled", label: "Cancelled", count: cancelled.length },
+  ]);
+  // "Sat 5 Dec, 20:00", one shape for every row: the year only when the day is half a year or more away, where the
+  // month alone could mean two dates (G-3). A server without `due_at` sends its own words.
+  const parts = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  const HALF_YEAR = 182 * 86_400_000;
   function dueLabel(row: Reminder): string {
     if (!row.due_at) return row.due;
     const at = new Date(row.due_at);
-    return at.toLocaleString("en-GB", {
-      weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
-      ...(at.getFullYear() === thisYear ? {} : { year: "numeric" }),
-    });
+    const part = Object.fromEntries(parts.formatToParts(at).map((item) => [item.type, item.value]));
+    const year = Math.abs(at.getTime() - Date.now()) >= HALF_YEAR ? ` ${part.year}` : "";
+    return `${part.weekday} ${part.day} ${part.month}${year}, ${part.hour}:${part.minute}`;
   }
   // A reminder that left the list (deleted elsewhere) drops out of the selection.
   const chosen = $derived(rows.filter((row) => selected.includes(row.id)));
   const active = $derived(chosen.filter((row) => row.status === "active"));
   const settled = $derived(chosen.filter((row) => row.status !== "active"));
   const revivable = $derived(settled.filter((row) => !row.needs_time)); // the bulk action leaves a one-off past its time to its own dialog
-  const all = $derived(rows.length > 0 && chosen.length === rows.length);
+  const all = $derived(shown.length > 0 && shown.every((row) => selected.includes(row.id)));
   const plural = (count: number) => `${count} reminder${count === 1 ? "" : "s"}`;
 
   function toggle(id: string, on: boolean) {
     selected = on ? [...selected, id] : selected.filter((other) => other !== id);
+  }
+
+  // Selecting starts empty and ends with the list it was in.
+  function stopSelecting() {
+    selecting = false;
+    selected = [];
+  }
+  function show(value: string) {
+    view = value as typeof view;
+    selected = [];
   }
 
   async function runBulk(action: "cancel" | "reinstate" | "delete") {
@@ -110,80 +134,116 @@
 {:else if rows.length === 0}
   <StatusNote title="No reminders yet" detail="Ask Dom to remind you of something and it shows up here." />
 {:else}
-  <!-- Sticky on a phone, so the bulk actions stay in reach while picking from a long list. -->
-  <div
-    role="toolbar"
-    aria-label="Selected reminders"
-    class="sticky top-0 z-10 mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border bg-surface/95 px-4 py-2.5 backdrop-blur"
-  >
-    <label class="flex items-center gap-2 text-sm font-medium">
-      <Checkbox
-        checked={all}
-        indeterminate={chosen.length > 0 && !all}
-        onCheckedChange={(on) => (selected = on ? rows.map((row) => row.id) : [])}
-      />
-      Select all
-    </label>
-    <span class="text-sm text-muted-foreground" role="status">{chosen.length ? `${chosen.length} selected` : "None selected"}</span>
-    <div class="ml-auto flex flex-wrap gap-2">
-      <Button variant="outline" size="sm" disabled={page.busy || active.length === 0} aria-label={`Cancel ${plural(active.length)} selected`} onclick={() => (bulk = "cancel")}>
-        Cancel{active.length ? ` ${active.length}` : ""}
-      </Button>
-      <Button variant="outline" size="sm" disabled={page.busy || revivable.length === 0} aria-label={`Reinstate ${plural(revivable.length)} selected`} onclick={() => (bulk = "reinstate")}>
-        Reinstate{revivable.length ? ` ${revivable.length}` : ""}
-      </Button>
-      <Button variant="destructive" size="sm" disabled={page.busy || chosen.length === 0} aria-label={`Delete ${plural(chosen.length)} selected`} onclick={() => (bulk = "delete")}>
-        Delete{chosen.length ? ` ${chosen.length}` : ""}
+  <Tabs.Root bind:value={() => view, show}>
+    <div class="mb-3 flex items-center gap-2">
+      <Tabs.List aria-label="Reminders" class="h-9! min-w-0">
+        {#each views as item (item.value)}
+          <Tabs.Trigger value={item.value} class="gap-1 px-2 sm:gap-1.5 sm:px-3">
+            {item.label} <span class="font-mono text-xs text-muted-foreground">{item.count}</span>
+          </Tabs.Trigger>
+        {/each}
+      </Tabs.List>
+      <!-- A toggle: pressed while choosing; pressing it again ends selecting. -->
+      <Button variant={selecting ? "secondary" : "outline"} size="sm" class="ml-auto shrink-0" aria-pressed={selecting} onclick={() => (selecting ? stopSelecting() : (selecting = true))}>
+        Select
       </Button>
     </div>
-  </div>
-  {#each sections as section (section.id)}
-    <section class="mb-6" aria-labelledby={`reminders-${section.id}`}>
-      <SectionHeading id={`reminders-${section.id}`} title={section.title} kicker={plural(section.rows.length)} />
-      {#if section.rows.length === 0}
-        <p class="rounded-xl border border-dashed px-4 py-3 text-sm text-muted-foreground">Nothing coming up. Ask Dom in your DM to remind you of something.</p>
-      {:else}
-      <ul class="grid gap-3" aria-label={section.title}>
-        {#each section.rows as row (row.id)}
-          <li id={`reminder-row-${row.id}`} tabindex="-1" class={row.id === linked ? LINKED : "rounded-xl outline-none"}>
-            <Card.Root class={selected.includes(row.id) ? "border-signal/45" : ""}>
-              <Card.Content class="flex flex-wrap items-center gap-x-4 gap-y-3">
-                <Checkbox
-                  id={`reminder-${row.id}`}
-                  aria-label={`Select reminder ${row.text}`}
-                  checked={selected.includes(row.id)}
-                  onCheckedChange={(on) => toggle(row.id, on === true)}
-                />
-                <span class="hidden size-9 shrink-0 place-items-center rounded-lg border bg-raised text-signal sm:grid" aria-hidden="true"><Bell class="size-4" /></span>
-                <div class="min-w-0 flex-1">
-                  <p class="font-medium break-words">{row.text}</p>
-                  <p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
-                    <time datetime={row.due_at ?? row.due}>{dueLabel(row)}</time>
-                    {#if row.importance !== "normal" || row.repeat}<span>{[row.importance !== "normal" ? row.importance : "", row.repeat].filter(Boolean).join(", ")}</span>{/if}
-                    {#if row.status !== "active" || row.undeliverable}<Badge variant={tone(row)}>{label(row)}</Badge>{/if}
-                  </p>
-                </div>
-                <!-- On a phone the buttons take their own line, so the reminder's text keeps the width. -->
-                <div class="flex gap-2 max-sm:basis-full max-sm:justify-end">
-                  {#if row.status === "active"}
-                    <Button variant="outline" size="sm" disabled={page.busy} aria-label={`Cancel reminder ${row.text}`} onclick={() => (cancelling = row)}>Cancel</Button>
-                  {:else}
-                    <Button variant="outline" size="sm" disabled={page.busy} aria-label={`Reinstate reminder ${row.text}`} onclick={() => reinstate(row)}>Reinstate</Button>
-                  {/if}
-                  <Button variant="destructive" size="sm" disabled={page.busy} aria-label={`Delete reminder ${row.text}`} onclick={() => (deleting = row)}>Delete</Button>
-                </div>
-              </Card.Content>
-            </Card.Root>
-          </li>
-        {/each}
-      </ul>
-      {/if}
-    </section>
-  {/each}
-  {#if hidden}
-    <p class="text-sm text-muted-foreground">{plural(hidden)} older {hidden === 1 ? "isn't" : "aren't"} listed: the newest done and cancelled ones show here.</p>
-  {/if}
+    {#if selecting}
+      <!-- Sticky on a phone, so the bulk actions stay in reach while picking from a long list. -->
+      <div
+        role="toolbar"
+        aria-label="Selected reminders"
+        class="sticky top-0 z-10 mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border bg-surface/95 px-4 py-2.5 backdrop-blur"
+      >
+        <label class="flex items-center gap-2 text-sm font-medium">
+          <Checkbox
+            checked={all}
+            indeterminate={chosen.length > 0 && !all}
+            disabled={shown.length === 0}
+            onCheckedChange={(on) => (selected = on ? shown.map((row) => row.id) : [])}
+          />
+          Select all
+        </label>
+        <span class="text-sm text-muted-foreground" role="status">{chosen.length ? `${chosen.length} selected` : "None selected"}</span>
+        <div class="ml-auto flex flex-wrap gap-2">
+          {#if view === "upcoming"}
+            <Button variant="outline" size="sm" disabled={page.busy || active.length === 0} aria-label={`Cancel ${plural(active.length)} selected`} onclick={() => (bulk = "cancel")}>
+              Cancel{active.length ? ` ${active.length}` : ""}
+            </Button>
+          {:else}
+            <Button variant="outline" size="sm" disabled={page.busy || revivable.length === 0} aria-label={`Reinstate ${plural(revivable.length)} selected`} onclick={() => (bulk = "reinstate")}>
+              Reinstate{revivable.length ? ` ${revivable.length}` : ""}
+            </Button>
+          {/if}
+          <Button variant="destructive" size="sm" disabled={page.busy || chosen.length === 0} aria-label={`Delete ${plural(chosen.length)} selected`} onclick={() => (bulk = "delete")}>
+            Delete{chosen.length ? ` ${chosen.length}` : ""}
+          </Button>
+        </div>
+      </div>
+    {/if}
+    {#each views as item (item.value)}
+      <Tabs.Content value={item.value} class="text-base">
+        {#if item.value === "upcoming"}
+          {#if upcoming.length}{@render list("Upcoming", upcoming)}{/if}
+          {#if repeating.length}
+            <h2 id="reminders-repeating" class="mt-5 mb-2 text-sm font-semibold text-muted-foreground">Repeating</h2>
+            {@render list("Repeating", repeating)}
+          {/if}
+          {#if !upcoming.length && !repeating.length}
+            <p class="rounded-xl border border-dashed px-4 py-3 text-sm text-muted-foreground">Nothing coming up. Ask Dom in your DM to remind you of something.</p>
+          {/if}
+        {:else}
+          {@const list_ = item.value === "done" ? done : cancelled}
+          {#if list_.length}
+            {@render list(item.label, list_)}
+          {:else}
+            <p class="rounded-xl border border-dashed px-4 py-3 text-sm text-muted-foreground">None {item.label.toLowerCase()}.</p>
+          {/if}
+          {#if hidden}
+            <p class="mt-3 text-sm text-muted-foreground">{plural(hidden)} older {hidden === 1 ? "isn't" : "aren't"} listed: the newest done and cancelled ones show here.</p>
+          {/if}
+        {/if}
+      </Tabs.Content>
+    {/each}
+  </Tabs.Root>
 {/if}
+
+{#snippet list(name: string, items: Reminder[])}
+  <Card.Root class="py-0">
+    <ul class="divide-y" aria-label={name}>
+      {#each items as row (row.id)}
+        <li id={`reminder-row-${row.id}`} tabindex="-1" class={row.id === linked ? LINKED : "outline-none"}>
+          <div class={["flex items-center gap-3 px-4 py-3", selected.includes(row.id) && "bg-signal/8"]}>
+            {#if selecting}
+              <Checkbox
+                id={`reminder-${row.id}`}
+                aria-label={`Select reminder ${row.text}`}
+                checked={selected.includes(row.id)}
+                onCheckedChange={(on) => toggle(row.id, on === true)}
+              />
+            {/if}
+            <div class="min-w-0 flex-1">
+              <p class="font-medium break-words">{row.text}</p>
+              <p class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
+                <time datetime={row.due_at ?? row.due}>{dueLabel(row)}</time>
+                {#if row.importance !== "normal" || row.repeat}<span>{[row.importance !== "normal" ? row.importance : "", row.repeat].filter(Boolean).join(", ")}</span>{/if}
+                {#if row.undeliverable}<Badge variant={tone(row)}>{label(row)}</Badge>{/if}
+              </p>
+            </div>
+            <RowMenu label={`Actions for reminder ${row.text}`} disabled={page.busy}>
+              {#if row.status === "active"}
+                <DropdownMenu.Item onSelect={() => (cancelling = row)}><Ban aria-hidden="true" /> Cancel reminder</DropdownMenu.Item>
+              {:else}
+                <DropdownMenu.Item onSelect={() => reinstate(row)}><RotateCcw aria-hidden="true" /> Reinstate reminder</DropdownMenu.Item>
+              {/if}
+              <DropdownMenu.Item variant="destructive" onSelect={() => (deleting = row)}><Trash aria-hidden="true" /> Delete reminder</DropdownMenu.Item>
+            </RowMenu>
+          </div>
+        </li>
+      {/each}
+    </ul>
+  </Card.Root>
+{/snippet}
 
 <Confirm
   bind:open={() => cancelling !== null, (open) => !open && (cancelling = null)}

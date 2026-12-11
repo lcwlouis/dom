@@ -101,6 +101,16 @@ def test_oversized_notes_are_a_warning(home, capsys, relative, value):
     assert "warn memory:" in capsys.readouterr().out
 
 
+def test_memory_limits_ignore_tags_and_allow_room_note_growth(home):
+    chat = home / "memory/chats/100.md"
+    chat.parent.mkdir(parents=True, exist_ok=True)
+    chat.write_text("\n".join("- {chat 12345} " + "x" * 30 for _ in range(25)))
+    project = home / "memory/projects/example.md"
+    project.parent.mkdir(parents=True, exist_ok=True)
+    project.write_text("x" * 1500)
+    assert doctor._memory(doctor.Home(home, allow_private=True)).status == "ok"
+
+
 @pytest.mark.parametrize(("relative", "value", "label"), [
     ("SOUL.md", None, "SOUL.md"),
     ("SOUL.md", "x" * (MAX_SOUL + 1), "SOUL.md"),
@@ -534,13 +544,17 @@ def test_self_directed_work_reports_the_last_guard_verification(home, monkeypatc
     record(False, "the sandbox can reach 192.0.2.1:443 on the local network")
     main(["doctor", str(home)])
     out = capsys.readouterr().out
-    # Plain words: what is paused and how to fix it; the probe's reason stays on the Own work page
-    assert "warn self-directed work: Dom's own tasks are paused" in out and "sudo dom desktop-setup" in out
+    # Plain words: what was held and how to fix it; the probe's reason stays on the Own work page. The time is the
+    # last task's, which a restart doesn't change (R4-9): it says so, and that the next task checks again.
+    assert "warn self-directed work: Dom's last own task was held back" in out and "sudo dom desktop-setup" in out
+    assert "He checks again before each task." in out and "(checked" not in out
     assert "192.0.2.1:443" not in out
     assert "2026-01-01T12:00" not in out and " 1 Jan " in out  # the owner's local time, not a raw UTC stamp
     record(True, "verified")
     assert main(["doctor", str(home)]) == 0
-    assert "ok self-directed work: Dom's sandbox is cut off from your home network" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "ok self-directed work: Dom's sandbox was cut off from your home network at his last own task" in out
+    assert "He checks again before each task." in out
     change_config(home, "[self_work]\nenabled = true", "[self_work]\nenabled = false")
     main(["doctor", str(home)])
     assert "ok self-directed work: Off." in capsys.readouterr().out

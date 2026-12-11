@@ -63,10 +63,11 @@
     {#if data.guard}
       <p class="flex flex-wrap items-center gap-2 text-sm {data.guard.ok ? 'text-muted-foreground' : 'text-coral'}" role={data.guard.ok ? undefined : "alert"}>
         {#if data.guard.ok}<ShieldCheck class="size-4 text-signal" aria-hidden="true" />{:else}<ShieldAlert class="size-4" aria-hidden="true" />{/if}
-        {data.guard.ok ? "His sandbox is cut off from your home network" : "His tasks are paused: he couldn't confirm his sandbox is cut off from your home network"}
-        <span class="text-muted-foreground">(checked {data.guard.at})</span>
+        <!-- The last task's check: a restart doesn't run it, so it says when, and that the next task checks again (R4-9). -->
+        {data.guard.ok ? `His sandbox was cut off from your home network at his last task (${data.guard.at}).` : `His last task was held back (${data.guard.at}): he couldn't confirm his sandbox is cut off from your home network.`}
+        He checks again before each task.
         {#if !data.guard.ok}
-          <InfoGlyph label="Why his tasks are paused">The check from inside the sandbox said: {data.guard.detail}. To fix it, run sudo dom desktop-setup &lt;home&gt; --yes on the machine Dom runs on.</InfoGlyph>
+          <InfoGlyph label="Why his last task was held back">The check from inside the sandbox said: {data.guard.detail}. To fix it, run sudo dom desktop-setup &lt;home&gt; --yes on the machine Dom runs on.</InfoGlyph>
         {/if}
       </p>
     {:else if data.active}
