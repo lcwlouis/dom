@@ -29,13 +29,14 @@ def tx(store, fn):
 
 
 def add(store, text, *, used, layer="hot", policy="auto", voice="said", uses=0, confirmed=False, page="owner",
-        source="owner"):
+        source="owner", said_by_owner=False):
     def run(conn):
         unit = engine.open_unit(conn, "owner", "seed")
         entity = (db.owner_entity(conn, OWNER) if page == "owner"
                   else db.ensure_entity(conn, "topic", "general", "Shared notes", str(OWNER)) if page == "topic"
                   else db.ensure_entity(conn, "person", page, page.title(), str(OWNER)))
         fact_id = unit.add(entity, text, voice=voice, source_kind=source, layer=layer, policy=policy,
+                           said_by=db.owner_entity(conn, OWNER) if said_by_owner else None,
                            confirmed=confirmed, last_used_at=used.isoformat(), created_at=used.isoformat())
         conn.execute("UPDATE memory_facts SET use_count = ? WHERE id = ?", (uses, fact_id))
         return fact_id
@@ -147,6 +148,18 @@ def test_a_fact_dom_keeps_recalling_takes_the_place_of_one_nobody_uses(store):
     result = night(store, budget)
     assert (result["moved"], result["promoted"]) == (1, 1)
     assert (layer(store, idle), layer(store, often)) == ("warm", "hot")
+
+
+def test_a_few_move_up_a_night_and_recall_never_outweighs_the_owners_own(store):
+    mine = [add(store, f"My own fact {n} " + "m" * 40, used=NOW - timedelta(days=3), said_by_owner=True)
+            for n in range(4)]
+    loud = [add(store, f"Project note {n} " + "p" * 40, used=NOW - timedelta(days=1), uses=40, layer="warm",
+                page="42") for n in range(8)]
+    budget = math.ceil(hot_tokens(store) / demotion.TARGET_SHARE) * 3
+    result = night(store, budget)
+    assert result["promoted"] == demotion.MAX_UP
+    assert all(layer(store, f) == "hot" for f in mine)
+    assert sum(layer(store, f) == "hot" for f in loud) == demotion.MAX_UP
 
 
 def test_nothing_moves_up_without_room_under_the_target(store):

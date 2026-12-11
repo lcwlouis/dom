@@ -16,8 +16,8 @@ Once a night, in the reflection window:
    c. Still past the whole budget, the stalest `ask` facts (the owner moved them back, or pinned them) get a card in
       the Inbox, at most three open at a time, and Always in mind stays over until the owner answers.
    d. Facts Dom keeps recalling (`PROMOTE_USES` uses, the last within `PROMOTE_WITHIN`) move up, most important
-      first, while they fit under the target. (b) and (d) are one ranking, so a fact Dom keeps recalling can take
-      the place of one nobody uses.
+      first, while they fit under the target, at most `MAX_UP` a night. (b) and (d) are one ranking, so a fact Dom
+      keeps recalling can take the place of one nobody uses.
 
 Undoing a move (a single "Keep in mind", or the whole unit) puts the fact back and makes it an `ask` fact
 (`dom.memory.engine`), so Dom never moves it again on his own. `resort_once` runs the same selection once, on the
@@ -46,6 +46,7 @@ TARGET_SHARE = 0.65  # Always in mind is filled to about this share of its budge
 UNUSED = timedelta(days=21)
 PROMOTE_USES = 3
 PROMOTE_WITHIN = timedelta(days=14)
+MAX_UP = 5  # moves up a night: what Dom keeps in mind shifts a few facts at a time
 ROOM_REASON = "Made room for what matters more; still recalled when relevant"
 SINCE_KEY = "memory:in_mind_since"  # when mentions of loaded facts started counting as use (`resort_once`)
 _MONTH = re.compile(r"\d{4}-\d{2}")
@@ -132,7 +133,7 @@ def importance(fact: dict[str, Any], now: datetime, owner_page: int | None = Non
     """How much a fact matters to keep in mind: about the owner or in the shared notes (all that other chats keep in
     mind), confirmed by the owner (or at least said by them), and used, often and lately. Dom's own inferences count
     least."""
-    score = 2.0 if fact["entity_kind"] in ("owner", "topic") else 0.0
+    score = {"owner": 2.0, "topic": 2.0, "project": 1.0, "goal": 1.0}.get(fact["entity_kind"], 0.0)
     if fact["confirmed_by_owner"]:
         score += 3
     elif fact["source_kind"] == "owner" or (fact["said_by_entity_id"] is not None
@@ -140,7 +141,7 @@ def importance(fact: dict[str, Any], now: datetime, owner_page: int | None = Non
         score += 1
     if fact["voice"] == "inferred":
         score -= 1
-    score += min(int(fact["use_count"] or 0), 8) / 2
+    score += min(int(fact["use_count"] or 0), 8) / 4  # recall counts loosely: use adds up to 2, never outweighs who
     at = _when(fact["last_used_at"] or fact["created_at"])
     if at is not None:
         days = (now - at).days
@@ -210,11 +211,14 @@ def tidy(
     candidates = [f for f in db.facts(conn, layers=("warm",)) if f["demote_policy"] == "auto" and _recalled(f, now)]
     room = goal - (total - sum(tokens(f["text"]) for f in pool))
     keep: set[int] = set()
+    ups = 0
     for fact in sorted([*pool, *candidates],
                        key=lambda f: (-importance(f, now, owner_page), f["layer"] != "hot", f["id"])):
-        if (size := tokens(fact["text"])) <= room:
+        coming = fact["layer"] != "hot"
+        if (size := tokens(fact["text"])) <= room and not (coming and ups >= MAX_UP):
             keep.add(fact["id"])
             room -= size
+            ups += coming
     for fact in sorted((f for f in pool if f["id"] not in keep),
                        key=lambda f: (importance(f, now, owner_page), _staleness(f))):
         move_down(fact, ROOM_REASON)
