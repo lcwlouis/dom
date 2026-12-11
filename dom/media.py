@@ -7,7 +7,7 @@ import httpx
 import asyncio
 import base64
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, AsyncContextManager
 
@@ -100,8 +100,15 @@ async def download(
 
 
 class MediaDescriber:
-    def __init__(self, client: ChatClient | FallbackClient | None, bot, *, stt: SttClient | None = None):
+    def __init__(
+        self, client: ChatClient | FallbackClient | None, bot, *, stt: SttClient | None = None,
+        image_reader: Callable[[], Awaitable[ChatClient | None]] | None = None,
+    ):
         self.client, self.bot, self.stt = client, bot, stt
+        # The chat route's primary model when it takes images (dom.native_media.NativeMedia.image_reader). A picture
+        # (a photo, a sticker preview, a desktop screenshot) is described there first, and the media route (`client`)
+        # answers when it can't, fails or says nothing. Voice, audio and video never go to it.
+        self.image_reader = image_reader
         self._one_at_a_time = asyncio.Semaphore(1)  # one file in memory at once, across all chats
 
     async def describe(
@@ -126,7 +133,7 @@ class MediaDescriber:
             return await self._describe("sticker", media, request or nullcontext(), prompt, propagate_skip=True)
 
     async def describe_desktop(self, screenshot: bytes) -> str | None:
-        if self.client is None or not screenshot or len(screenshot) > MAX_BYTES["photo"]:
+        if not self._can_describe("image_url") or not screenshot or len(screenshot) > MAX_BYTES["photo"]:
             return None
         encoded = base64.b64encode(screenshot).decode("ascii")
         messages = [{"role": "user", "content": [
@@ -134,6 +141,10 @@ class MediaDescriber:
             {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{encoded}"}},
         ]}]
         async with self._one_at_a_time:
+            if (own := await self._on_chat_model(messages)) is not None:
+                return own
+            if not self._media_ready():
+                return None
             result = await self.client.complete(messages, [])
         description = result.get("content")
         return description.strip() if isinstance(description, str) else None
@@ -184,7 +195,7 @@ class MediaDescriber:
                 return None
             except Exception as exc:
                 log.warning("local STT failed for %s (%s); falling back to media model", kind, type(exc).__name__)
-        if self.client is None or not getattr(self.client, "available", True):
+        if not self._can_describe(part_type):
             return None
         async with factory():
             return await self._describe_with_client(part_type, mime, data, prompt)
@@ -202,11 +213,37 @@ class MediaDescriber:
                 return None
             except Exception as exc:
                 log.warning("local STT failed for %s (%s); falling back to media model", kind, type(exc).__name__)
-        if self.client is None or not getattr(self.client, "available", True):
+        if not self._can_describe(part_type):
             return None
         return await self._describe_with_client(part_type, mime, data, prompt)
 
-    async def _describe_with_client(self, part_type: str, mime: str, data: bytes, prompt: str) -> str:
+    def _media_ready(self) -> bool:
+        return self.client is not None and getattr(self.client, "available", True)
+
+    def _can_describe(self, part_type: str) -> bool:
+        return self._media_ready() or (part_type == "image_url" and self.image_reader is not None)
+
+    async def _on_chat_model(self, messages: list[dict]) -> str | None:
+        """The chat route's primary model's description of a picture, or None when it takes no images (or nothing
+        has told yet what it takes), fails or says nothing, so the media route is asked. Only that one provider is
+        tried, never the chat route's fallbacks. A call the spend rules refuse is not retried on the media route."""
+        if self.image_reader is None:
+            return None
+        try:
+            reader = await self.image_reader()
+            if reader is None:
+                return None
+            return _description(await reader.complete(messages, []))
+        except ModelCallSkipped:
+            raise
+        except Exception as exc:
+            detail = ""
+            if isinstance(exc, httpx.HTTPStatusError):
+                detail = f" {exc.response.status_code}"
+            log.warning("chat model could not describe a picture (%s)%s; asking the media model", type(exc).__name__, detail)
+            return None
+
+    async def _describe_with_client(self, part_type: str, mime: str, data: bytes, prompt: str) -> str | None:
         encoded = base64.b64encode(data).decode("ascii")
         if part_type == "input_audio":
             subtype = mime.partition("/")[2]
@@ -217,8 +254,15 @@ class MediaDescriber:
             {"type": "text", "text": prompt},
             {"type": part_type, part_type: part},
         ]}]
-        result = await self.client.complete(messages, [])
-        description = result.get("content")
-        if not isinstance(description, str) or not description.strip():
-            raise ValueError("no description returned")
-        return description.strip()
+        if part_type == "image_url" and (own := await self._on_chat_model(messages)) is not None:
+            return own
+        if not self._media_ready():
+            return None
+        return _description(await self.client.complete(messages, []))
+
+
+def _description(result: dict) -> str:
+    description = result.get("content")
+    if not isinstance(description, str) or not description.strip():
+        raise ValueError("no description returned")
+    return description.strip()
