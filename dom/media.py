@@ -31,8 +31,10 @@ PROMPT = (
     "Voice/audio: transcribe, then one line on tone. Max 80 words."
 )
 STICKER_PREVIEW_PROMPT = (
-    "Describe this Telegram sticker in one short line (max 12 words): "
-    "what it shows and its mood. Plain text, no quotes or bullets."
+    "Describe this Telegram sticker in one short line (max 12 words). Quote any text printed on it exactly, in double "
+    "quotes. Name well-known characters or people when you recognise them. Otherwise give the one detail that tells "
+    "it apart from other stickers in its set: the action or emotion. Add a mood word only when the mood is clearly the "
+    "point. Plain text, no bullets."
 )
 STICKER_CONTEXT_LEAD = (
     "What is known about it follows. When the picture fits a name there (a person or pet the owner named), use that "
