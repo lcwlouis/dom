@@ -894,8 +894,9 @@ def moved_day(day: str | None, old: str, new: str) -> str | None:
     without its year, "moved from Wed 13 Jan", is not a new one).
 
     The writer's own note on a change ("(corrected 11 Dec 2026 from Thu 7 Jan)", "(moved from …)") names no date of
-    the fact and is left out of both wordings (F-5). When the old wording names `day` itself, that is the date that
-    moves, whatever else it names ("Sat 16 Jan 2027 …; flying up Fri 15 Jan").
+    the fact and is left out of both wordings (F-5). When the old wording names `day` among other dates ("Sat 16 Jan
+    2027 …; flying up Fri 15 Jan"), `day` is the date that moves, and only once the new wording no longer names it: a
+    change to another of the dates leaves the fact's own where it was.
 
     It fails safe by staying as it was, the end the fact was filed with, whenever the move is not one sure pair: the old
     wording names more than one date and none is `day`, the new one more than one other, or either date has no year (a
@@ -906,7 +907,11 @@ def moved_day(day: str | None, old: str, new: str) -> str | None:
     old, new = _CHANGE_NOTE.sub("", old), _CHANGE_NOTE.sub("", new)
     before = set(fact_match.named_dates(old))
     filed = date.fromisoformat(day)
-    if (filed.month, filed.day, filed.year) in before:
+    if len(before) > 1 and (filed.month, filed.day, filed.year) in before:
+        # Another date in the text may change while the fact's own stays: only the filed day gone from the new wording,
+        # with or without its year, is evidence that it moved.
+        if any(named[:2] == (filed.month, filed.day) for named in fact_match.named_dates(new)):
+            return day
         before = {(filed.month, filed.day, filed.year)}
     if len(before) != 1:
         return day

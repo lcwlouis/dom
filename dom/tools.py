@@ -652,12 +652,13 @@ async def _goals(args: dict, ctx: TurnCtx) -> str:
                 category=args.get("category", ""),
                 target_date=args.get("target_date"),
                 check_in_rhythm=args.get("check_in_rhythm", ""),
+                # A note sent with a new goal is its first progress note (F-2, live: three creates were refused over it).
+                note=None if _placeholder(note := args.get("note")) else note,
                 source="owner",
             )
             created = {"id": goal["public_id"], "status": goal["status"]}
-            # A note sent with a new goal is its first progress note (F-2, live: three creates were refused over it).
-            if not _placeholder(note := args.get("note")):
-                created["progress_note"] = (await app.goals.add_progress(goal["id"], note, source="owner"))["progress_note"]
+            if goal.get("progress_note"):
+                created["progress_note"] = goal["progress_note"]
             return json.dumps(created, ensure_ascii=False)
         gid = await app.store.resolve("g", args.get("goal_id"))
         if gid is None:

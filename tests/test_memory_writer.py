@@ -658,6 +658,11 @@ def test_an_end_moves_only_with_one_sure_move_of_a_full_date(old, new, until):
      "Cousin Mei's wedding is Sun 17 Jan 2027 in Penang (corrected 11 Dec 2026 from Sat 16 Jan); his flight up is "
      "unconfirmed.", "2027-01-17"),
     ("2027-01-23", "Show on Sat 23 Jan 2027", "Show on Sun 24 Jan 2027 (was Sat 23 Jan 2027)", "2027-01-24"),
+    # review of #399: another date in the text moves while the fact's own stays, with or without its year
+    ("2027-01-16", "Wedding Sat 16 Jan 2027; flying Fri 15 Jan 2027", "Wedding Sat 16 Jan 2027; flying Thu 14 Jan 2027",
+     "2027-01-16"),
+    ("2027-01-16", "Wedding Sat 16 Jan 2027; flying Fri 15 Jan 2027", "Wedding Sat 16 Jan; flying Thu 14 Jan 2027",
+     "2027-01-16"),
     # a bracket that is no note of a change still counts
     ("2027-01-23", "Show on Sat 23 Jan 2027", "Show on Sun 24 Jan 2027 (doors 25 Jan 2027)", "2027-01-23"),
 ])

@@ -51,7 +51,9 @@ class GoalsMixin:
         limit: int,
         *,
         source: str = "owner",
+        progress_note: str = "",
     ) -> dict[str, Any] | None:
+        """A new active goal, with its first progress note when one is given, in one transaction; None at the limit."""
         def insert() -> dict[str, Any] | None:
             with self._tx() as conn:
                 active = conn.execute("SELECT COUNT(*) FROM goals WHERE status = 'active'").fetchone()[0]
@@ -68,6 +70,13 @@ class GoalsMixin:
                     "VALUES (?, 'created', 'active', ?, ?, ?)",
                     (gid, text[:300], source, at),
                 )
+                if progress_note:
+                    conn.execute("UPDATE goals SET progress_note = ? WHERE id = ?", (progress_note, gid))
+                    conn.execute(
+                        "INSERT INTO goal_history (goal_id, kind, note, source, created_at) "
+                        "VALUES (?, 'progress', ?, ?, ?)",
+                        (gid, progress_note, source, at),
+                    )
                 row = conn.execute("SELECT * FROM goals WHERE id = ?", (gid,)).fetchone()
                 return self._hydrate_goal(conn, row)
 

@@ -182,7 +182,8 @@ class TurnLedger:
     def goal_moved_reminders(self) -> list[Receipt]:
         """A receipt for each reminder a goal's date move moved (`goals update`: moved_with_goal), as if remind update
         had moved it."""
-        return [Receipt("remind", "update", "done", row, True) for item in self.match("goals", "update")
+        return [Receipt("remind", "update", "done", {**row, "goal_id": item.facts.get("id")}, True)
+                for item in self.match("goals", "update")
                 for row in item.facts.get("reminders", ()) if row.get("moved_with_goal")]
 
     def job_proposed(self) -> bool:
@@ -336,13 +337,22 @@ def clock_times(value: str) -> set[tuple[int, int]]:
     return times
 
 
+def _ids(text: str, kind: str) -> set[str]:
+    """The public ids of one kind (`r` reminders, `g` goals, as `_ID` reads them) a text names, lower-cased."""
+    return {ref.lower() for ref in _ID.findall(text) if ref.lower().startswith(kind)}
+
+
 def _reminder_claim(text: str, entries: list[Receipt], ctx) -> bool | None:
     """True when a receipt proves the stated schedule, False for a contradiction, None for ambiguous language."""
     if not entries:
         return False
     facts = [item.facts for item in entries]
     ids = {str(item.get("id", "")).lower() for item in facts}
-    if set(map(str.lower, _ID.findall(text))) - ids:
+    if _ids(text, "r") - ids:
+        return False
+    # A goal id is matched against the goals the receipts belong to, never against reminder ids (review of #399).
+    goals = {str(item["goal_id"]).lower() for item in facts if item.get("goal_id")}
+    if goals and _ids(text, "g") - goals:
         return False
     if (count := _PLURAL.search(text)) is not None:
         word = count.group().split()[0].lower()
@@ -350,7 +360,7 @@ def _reminder_claim(text: str, entries: list[Receipt], ctx) -> bool | None:
         if expected > len(ids):
             return False
     named = [item for item in facts if item.get("text") and item["text"].casefold() in text.casefold()]
-    stated_ids = set(map(str.lower, _ID.findall(text)))
+    stated_ids = _ids(text, "r")
     targeted = [item for item in facts if item.get("id") in stated_ids] if stated_ids else named
     times, days, local_dates = set(), set(), set()
     tomorrow_shift = 1
@@ -704,6 +714,20 @@ def backed(ledger: TurnLedger, action: RequestedAction, owner_text: str) -> bool
     )
 
 
+# A goal's check-in said to have moved: the check-in first, then a move verb in the same clause ("the check-in slid
+# along with it", "your check-ins moved to Sat"). A goal's check-in rhythm said in passing names no move.
+_CHECK_IN_MOVE = re.compile(
+    r"\bcheck[- ]?ins?\b(?:\s+reminders?)?(?P<gap>[^.!?;\n]{0,60}?)\b(?:moved|shifted|rescheduled|pushed back|slid|slides"
+    r"|bumped|(?:moves|went|came|followed) along)\b",
+    re.IGNORECASE,
+)
+
+
+def _check_in_moved(clean: str) -> bool:
+    """Whether a sentence says a goal's check-in moved (not "the check-in hasn't moved")."""
+    return any(not _NEGATED.search(match["gap"]) for match in _CHECK_IN_MOVE.finditer(clean))
+
+
 def _named_reminder(clean: str, ctx, ledger: TurnLedger) -> bool:
     """Whether a sentence names a reminder: the word, a reminder id, or the text of one Dom knows about."""
     if _REMINDER.search(clean) or any(ref.lower().startswith("r") for ref in _ID.findall(clean)):
@@ -775,14 +799,18 @@ def _verdict(
     move_requested = bool(ctx.active_reminders and MOVE_REMINDER_REQUEST.search(owner_text) and not ledger.match("calendar", "move"))
     # Only a sentence about a reminder is held to the reminder receipts: "i sent you the link" is not a fired reminder.
     named = _named_reminder(clean, ctx, ledger)
+    check_in_moved = _check_in_moved(clean)
     if _NO_CHANGE.search(clean) and _changed_reminders(clean, ledger, ctx):
         # "already at 6pm, nothing to change" after an update went through: the receipt wins over the draft.
         return False, "reminder"
-    if named or reminder_changes or move_requested:
+    if named or reminder_changes or move_requested or check_in_moved:
+        if check_in_moved and not named:  # "the check-in slid along with it": a reminder move, backed like one
+            entries = ledger.match("remind", "update") + ledger.goal_moved_reminders()
+            return _reminder_claim(text, entries, ctx), "reminder"
         if named and _claimed(_FIRED, clean):
             rows = [row for item in ledger.match("remind", "list") if item.facts.get("include_history")
                     for row in item.facts.get("reminders", ())]
-            ids = {ref.lower() for ref in _ID.findall(clean)}
+            ids = _ids(clean, "r")
             targets = [row for row in rows if row.get("id") in ids] if ids else [
                 row for row in rows if row.get("text") and row["text"].casefold() in clean.casefold()
             ] or rows

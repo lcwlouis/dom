@@ -199,8 +199,10 @@ class Goals:
         category: object = "",
         target_date: object = None,
         check_in_rhythm: object = "",
+        note: object = None,
         source: str = "owner",
     ) -> dict:
+        """A new active goal; with `note`, its first progress note, checked first and saved in the same transaction."""
         self._require_owner()
         cleaned = clean_text(text, MAX_TEXT)
         if not cleaned:
@@ -208,9 +210,12 @@ class Goals:
         cat = validate_category(category)
         due = validate_target_date(target_date)
         rhythm = validate_rhythm(check_in_rhythm)
+        progress = "" if note is None else clean_text(note, MAX_NOTE)
+        if note is not None and not progress:
+            raise ValueError("progress note must be non-empty")
         now = self._now().isoformat()
         row = await self.app.store.create_goal(
-            cleaned, cat, due, rhythm, now, MAX_ACTIVE, source=source,
+            cleaned, cat, due, rhythm, now, MAX_ACTIVE, source=source, progress_note=progress,
         )
         if row is None:
             raise ValueError(f"at most {MAX_ACTIVE} active goals")

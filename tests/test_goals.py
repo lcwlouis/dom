@@ -116,6 +116,11 @@ async def test_a_goal_created_with_a_note_keeps_it_as_its_first_progress_note(ma
     assert goal["progress_note"] == created["progress_note"]
     refused = await GOALS_TOOL.handler({"action": "create", "text": "Run 5k", "reminder_id": "r1"}, ctx)
     assert refused.startswith("error: create does not use reminder_id") and "without reminder_id" in refused
+    # Review of #399: a note that cleans to nothing is refused before the goal exists, so a retry makes no duplicate
+    empty = await GOALS_TOOL.handler({"action": "create", "text": "Run 5k", "note": 5}, ctx)
+    assert empty.startswith("error: progress note must be non-empty")
+    assert [g["text"] for g in json.loads(await GOALS_TOOL.handler({"action": "list"}, ctx))] == [
+        "Finish reading Paper Lanterns"]
 
 
 async def test_a_goal_update_refuses_a_field_it_would_ignore(make_app):
@@ -550,12 +555,15 @@ async def test_a_reminder_move_is_claimed_only_when_the_goal_move_moved_it(make_
     assert json.loads(unlinked)["reminders_moved"] == [] and "none is linked" in json.loads(unlinked)["note"]
     claim = "pushed it to Sun 27 Dec. the check-in reminder slid along with it, so it's Sat 26 Dec, 20:00 now."
 
-    async def checked(result):
+    async def checked(result, said=None):
         ledger = TurnLedger()
         ledger.record({"name": "goals", "arguments": json.dumps(args)}, result, ("goals", "update", 0))
-        return (await verify(Actions(bubbles=[Bubble(text=claim)]), ledger, (), ctx, False)).bubbles[0].text
+        return (await verify(Actions(bubbles=[Bubble(text=said or claim)]), ledger, (), ctx, False)).bubbles[0].text
 
     assert "slid along" not in await checked(unlinked)
+    # review of #399: a check-in is a goal's reminder, whatever the sentence calls it
+    assert "slid along" not in await checked(unlinked, "pushed it to Sun 27 Dec. the check-in slid along with it.")
+    assert "hasn't moved" in await checked(unlinked, "pushed it to Sun 27 Dec. the check-in hasn't moved.")
     # linked, as the remind tool now asks for a goal's check-in: the move moves it, and the same claim stands
     linked = json.loads(await REMIND_TOOL.handler(
         {"action": "create", "when": "2026-12-26T20:00", "text": "Paper Lanterns check-in", "goal_id": gid}, ctx))
@@ -564,3 +572,9 @@ async def test_a_reminder_move_is_claimed_only_when_the_goal_move_moved_it(make_
     assert json.loads(moved)["reminders_moved"] == [linked["id"]]
     claim = "pushed it to Sun 3 Jan. the check-in reminder slid along with it, so it's Sat 2 Jan, 20:00 now."
     assert "slid along" in await checked(moved)
+    assert "slid along" in await checked(moved, "pushed it to Sun 3 Jan. the check-in slid along to Sat 2 Jan, 20:00.")
+    # review of #399: a true claim naming both ids stands; each id is matched against its own kind
+    both = f"goal {gid} is on Sun 3 Jan now, and reminder {linked['id']} moved along to Sat 2 Jan, 20:00."
+    assert await checked(moved, both) == both
+    other_goal = both.replace(gid, "g" + "0" * 15)
+    assert await checked(moved, other_goal) != other_goal
