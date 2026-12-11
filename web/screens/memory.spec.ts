@@ -145,6 +145,49 @@ test.describe("layered memory", () => {
     await expect(page.getByRole("button", { name: "Show fewer" })).toHaveAttribute("aria-expanded", "true");
   });
 
+  test("the overview's explanations sit behind (i), and your own facts' default line goes unsaid", async ({ page }) => {
+    await page.goto("/app/memory");
+    const card = page.locator("[data-slot=card]").filter({ hasText: "Always in mind" }).first();
+    await expect(page.getByText("Read on every turn", { exact: false })).toBeHidden();
+    await page.getByRole("button", { name: "About Always in mind" }).click();
+    await expect(page.getByRole("tooltip").getByText("Read on every turn", { exact: false })).toBeVisible();
+    await page.keyboard.press("Escape");
+    for (const name of ["About Pages", "About Recent changes"]) await expect(page.getByRole("button", { name })).toBeVisible();
+    // "You · Only your DM" is every fact of yours: the row says nothing more. Another page's fact still names it.
+    await expect(card.getByRole("button", { name: "Likes long walks" })).toHaveText("Likes long walks");
+    await expect(card.getByRole("button", { name: /^Allergic to peanuts/ })).toContainText("Alex");
+    await page.goto("/app/memory/dom");
+    await expect(page.getByText("Dom's own diary.", { exact: false })).toBeHidden();
+    await expect(page.getByRole("button", { name: "About his journal" })).toBeVisible();
+  });
+
+  test("Pages fold empty and unnamed pages, and each kind's long list", async ({ page }) => {
+    const people = ["Ana", "Ben", "Cy", "Dee", "Eli", "Fay", "Gus"].map((label, i) => ({
+      id: 900 + i, kind: "person", label, default_visibility: "source_chat", facts: 2, always_in_mind: 0,
+    }));
+    await page.route("**/api/memory/layered", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.pages.push(...people, { id: 990, kind: "person", label: "Unnamed person 990", default_visibility: "source_chat", facts: 3, always_in_mind: 0 });
+      await route.fulfill({ response, json: data });
+    });
+    await page.goto("/app/memory");
+    const pages = page.getByRole("region", { name: "Pages" }).or(page.locator("section[aria-labelledby=memory-pages]"));
+    const peopleCard = pages.locator("[data-slot=card]").filter({ hasText: "People" });
+    await expect(peopleCard.getByRole("link")).toHaveCount(5);
+    await expect(pages.getByRole("link", { name: /^Unnamed person/ })).toHaveCount(0);
+    const more = peopleCard.getByRole("button", { name: /^\d+ more$/ });
+    await more.click();
+    await expect(peopleCard.getByRole("button", { name: "Show fewer" })).toHaveAttribute("aria-expanded", "true");
+    await expect(peopleCard.getByRole("link", { name: /^Gus/ })).toBeVisible();
+    await pages.getByRole("button", { name: /^Show \d+ empty or unnamed pages?$/ }).click();
+    await expect(pages.getByRole("link", { name: /^Unnamed person 990/ })).toBeVisible();
+    // A filter finds a folded page by its name.
+    await page.getByRole("button", { name: "Hide empty and unnamed pages" }).click();
+    await page.getByLabel("Filter pages by name").fill("unnamed");
+    await expect(pages.getByRole("link", { name: /^Unnamed person 990/ })).toBeVisible();
+  });
+
   test("a card Dom couldn't place picks no page for you", async ({ page }) => {
     await page.goto("/app/memory/inbox");
     const card = page.getByRole("group", { name: /^Not filed: Is learning the accordion/ });
