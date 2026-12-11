@@ -150,7 +150,7 @@ test.describe("layered memory", () => {
     const card = page.locator("[data-slot=card]").filter({ hasText: "Always in mind" }).first();
     await expect(page.getByText("Read on every turn", { exact: false })).toBeHidden();
     await page.getByRole("button", { name: "About Always in mind" }).click();
-    await expect(page.getByRole("tooltip").getByText("Read on every turn", { exact: false })).toBeVisible();
+    await expect(page.locator("[data-slot=tooltip-content]").filter({ hasText: "Read on every turn" })).toBeVisible();
     await page.keyboard.press("Escape");
     for (const name of ["About Pages", "About Recent changes"]) await expect(page.getByRole("button", { name })).toBeVisible();
     // "You · Only your DM" is every fact of yours: the row says nothing more. Another page's fact still names it.
