@@ -209,3 +209,30 @@ async def test_undoing_still_leaves_the_fact_as_old_as_it_was(make_app):
     row = fact(app.store, job)
     assert row["confirmed_by_owner"] == 0
     assert layered.doubts(row, {}, datetime.now(timezone.utc)) == ["last heard over a year ago"]
+
+
+async def test_undoing_one_still_keeps_the_fact_confirmed_while_another_stands(make_app):
+    """Review #410 round 2, item 4: two times the owner said a fact still holds; undoing the first cleared the
+    confirmation although the second stood."""
+    app, job = await _still_pass(make_app)
+    from dom.models import StoredMessage
+
+    app.script.contents.append(json.dumps({"ops": [{"op": "still", "fact": job, "msg": 2}]}))
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(OWNER), msg_id=2, sender_user_id=OWNER, authored=True, sender_name="Lou", role="user",
+        is_bot=False, visibility_scope=app.store.visibility_for(OWNER), text="yes still there",
+        created_at="2026-12-09T10:00:00+00:00",
+    ))
+    assert await MemoryPass(app).run(OWNER)
+    first = app.store._conn.execute(
+        "SELECT unit_id FROM memory_events WHERE fact_id = ? AND op = 'confirm' ORDER BY id LIMIT 1", (job,)).fetchone()[0]
+    with app.store._tx() as conn:
+        engine.undo_unit(conn, first)
+    assert fact(app.store, job)["confirmed_by_owner"] == 1
+    second = app.store._conn.execute(
+        "SELECT e.unit_id FROM memory_events e JOIN memory_change_units u ON u.id = e.unit_id WHERE e.fact_id = ? "
+        "AND e.op = 'confirm' AND u.actor = 'memory_pass' AND e.unit_id != ?", (job, first)).fetchone()
+    assert second is not None
+    with app.store._tx() as conn:
+        engine.undo_unit(conn, second[0])
+    assert fact(app.store, job)["confirmed_by_owner"] == 0
