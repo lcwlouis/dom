@@ -1445,6 +1445,32 @@ async def test_online_turn_that_stays_quiet_marks_the_newest_message_seen(setup_
     assert not app.bot.of("send")
 
 
+def last_outcome(app) -> str:
+    return app.store._conn.execute("SELECT outcome FROM turns ORDER BY id DESC LIMIT 1").fetchone()[0]
+
+
+async def test_an_owner_message_the_model_left_unanswered_says_so_in_the_turn_log(setup_dispatch):
+    """F-9: the owner asked, the model ran and nothing went out. The log says no answer, not a plain "marked seen"."""
+    app, _, _ = await online_with(setup_dispatch, QUIET, chat_id=OWNER)
+    await deliver(app, 42, chat_id=OWNER, sender=OWNER)
+    assert seen(app) == [(42, "👀")]
+    assert last_outcome(app) == "No answer: marked seen 👀"
+
+
+async def test_an_owner_message_left_unanswered_without_the_seen_reaction_still_says_no_answer(setup_dispatch):
+    app, _, _ = await online_with(setup_dispatch, QUIET, chat_id=OWNER)
+    app.config = app.config.model_copy(update={"presence": PresenceConfig(seen_reaction=False)})
+    await deliver(app, 42, chat_id=OWNER, sender=OWNER)
+    assert not app.bot.of("react")
+    assert last_outcome(app) == "No answer"
+
+
+async def test_a_friend_left_unanswered_is_only_marked_seen(setup_dispatch):
+    app, _, _ = await online_with(setup_dispatch, QUIET, chat_id=FRIEND)
+    await deliver(app, 42, chat_id=FRIEND, sender=FRIEND)
+    assert last_outcome(app) == "Marked seen 👀"
+
+
 async def test_triage_ignore_marks_the_newest_message_seen_without_a_model_call(setup_dispatch):
     app, _, _ = await online_with(setup_dispatch, jev=FakeJev("ignore", confidence=0.9), chat_id=FRIEND)
     await deliver(app, 7, chat_id=FRIEND, sender=FRIEND)

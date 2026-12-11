@@ -21,7 +21,7 @@
     kind: string;
     title: string;
     icon: Component;
-    /** The proposal's number, as Dom names it in Telegram ("#642"). */
+    /** The proposal's id: kept on the card for links, never shown (F-11). */
     id?: number | string;
     problem?: string;
     /** `urgent`: it holds up a task until it is answered. */
@@ -33,9 +33,9 @@
   const uid = $props.id();
 </script>
 
-<Card.Root role="group" aria-labelledby={`${uid}-title`} class={cn(tone === "urgent" && "ring-signal/45", className)}>
+<Card.Root role="group" aria-labelledby={`${uid}-title`} data-proposal={id} class={cn(tone === "urgent" && "ring-signal/45", className)}>
   <Card.Header>
-    <p class="kicker">{kind}{id !== undefined ? ` · #${id}` : ""}</p>
+    <p class="kicker">{kind}</p>
     <h3 id={`${uid}-title`} class="text-base leading-snug font-medium break-words">{title}</h3>
     <Card.Action>
       <span class="grid size-9 place-items-center rounded-lg border bg-raised text-signal" aria-hidden="true"><Icon class="size-4" /></span>

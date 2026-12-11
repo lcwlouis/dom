@@ -30,10 +30,11 @@
   const pageId = $derived(tab.id === "notes" && asked.get("page") ? Number(asked.get("page")) : null);
   const view = $derived(tab.id === "inbox" ? "inbox" : tab.id === "dom-life" ? "dom" : pageId ? "page" : "overview");
 
-  let overview = $state<Overview | null>(null);
-  let page = $state<PageView | null>(null);
-  let inbox = $state<Inbox | null>(null);
-  let life = $state<DomLife | null>(null);
+  // The last visit's, while a fresh read runs.
+  let overview = $state<Overview | null>(memory.last.overview());
+  let page = $state<PageView | null>(memory.last.page(untrack(() => pageId)));
+  let inbox = $state<Inbox | null>(memory.last.inbox());
+  let life = $state<DomLife | null>(memory.last.dom());
   let failed = $state("");
   let factId = $state<number | null>(null);
 

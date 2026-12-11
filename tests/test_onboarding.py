@@ -1392,3 +1392,14 @@ def test_setup_checklist_labels_models_and_explains_network_plugins(fresh):
     assert "technical reason" not in plugins["detail"]
     desktop = doctor.Check("warn", "self-directed work", "self-work", "desktop", "Run sudo dom desktop-setup <home> --yes")
     assert status.row(REGISTRY["desktop"], ctx, [desktop])["command"] == ""
+
+
+def test_dashboard_reached_through_a_public_address_says_where(fresh):
+    """F-11: /setup said "This machine only", then linked a tailnet address. With a public address and no Cloudflare
+    Access it names the address too."""
+    DASHBOARD.apply(ctx_for(fresh, first_run=True), {"mode": "local", "port": str(free_port())})
+    assert DASHBOARD.current(ctx_for(fresh)).detail == "This machine only"
+    ctx = ctx_for(fresh)
+    ctx = Context(fresh, ctx.config.model_copy(update={"web": ctx.config.web.model_copy(
+        update={"public_url": "https://dom.example.ts.net"})}), lambda _p: None)
+    assert DASHBOARD.current(ctx).detail == "This machine and dom.example.ts.net"

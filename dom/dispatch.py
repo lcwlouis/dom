@@ -2088,7 +2088,9 @@ class Dispatcher:
                 await self._persist_catch_up_pending(chat_id, topic_thread_id, True)
             return True, until, True
         if not answered:
-            await self._mark_seen(chat_id, newest)
+            # The owner wrote in his DM, the model ran and nothing went out: say so in the turn log (F-9), where a
+            # friend's quiet turn or a triage skip is only "marked seen".
+            await self._mark_seen(chat_id, newest, unanswered=scope == "owner_dm" and not newest.is_bot)
         if not attempt.read:
             await store.mark_chat_read(chat_id, newest.msg_id, thread_id=topic_thread_id)
         return True, until, False
@@ -2196,8 +2198,11 @@ class Dispatcher:
             return "no owner is set"
         return "it was a friend's turn"
 
-    async def _mark_seen(self, chat_id: int, newest: StoredMessage) -> None:
-        """Stand in for a read receipt: react 👀 to the newest message Dom read when he has nothing to say."""
+    async def _mark_seen(self, chat_id: int, newest: StoredMessage, *, unanswered: bool = False) -> None:
+        """Stand in for a read receipt: react 👀 to the newest message Dom read when he has nothing to say.
+        `unanswered`: the owner's message got no answer, which the turn log says whether or not the 👀 goes."""
+        if unanswered:
+            turn_log.outcome("No answer")
         if (
             not self.app.config.presence.seen_reaction or chat_id in self._reactions_off
             or chat_id < 0  # read receipts belong to DMs; 👀 on every quiet stretch of a group is noise
@@ -2206,7 +2211,7 @@ class Dispatcher:
             return
         reacted = await executor.react(self.app.bot, chat_id, newest.msg_id, SEEN, sleep=self.app.sleep)
         if reacted:
-            turn_log.outcome(f"Marked seen {SEEN}")
+            turn_log.outcome(f"No answer: marked seen {SEEN}" if unanswered else f"Marked seen {SEEN}")
         elif reacted is False:  # Telegram refused it for this chat; a network error (None) may pass
             self._reactions_off.add(chat_id)
 

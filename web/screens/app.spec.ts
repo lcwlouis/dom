@@ -3137,7 +3137,7 @@ test.describe("interactions under the CSP", () => {
     expect(all).toBe(ids.length);
     await expect(page.getByRole("button", { name: /^Approve all/ })).toHaveCount(1);
     // Its Reject is the destructive one, like every other Reject.
-    await expect(group.getByRole("button", { name: `Reject #${first}` })).toHaveClass(/\bbg-coral-tint\b/);
+    await expect(group.getByRole("button", { name: /^Reject: / }).first()).toHaveClass(/\bbg-coral-tint\b/);
     // It asks first, as the page-wide one does; Not yet leaves everything as it was.
     const approveNote = group.getByRole("button", { name: `Approve all ${ids.length} in this note (memory/MEMORY.md)` });
     await approveNote.click();

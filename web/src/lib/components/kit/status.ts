@@ -8,10 +8,11 @@ import CircleDashed from "@lucide/svelte/icons/circle-dashed";
 import CirclePause from "@lucide/svelte/icons/circle-pause";
 import CircleX from "@lucide/svelte/icons/circle-x";
 import Hourglass from "@lucide/svelte/icons/hourglass";
+import MessageCircleOff from "@lucide/svelte/icons/message-circle-off";
 import ShieldHalf from "@lucide/svelte/icons/shield-half";
 
 /** What a task, turn, message or reminder is doing. Each has a word, a glyph and a colour token. */
-export type Status = "done" | "partial" | "blocked" | "running" | "queued" | "waiting" | "failed" | "held" | "paused" | "cancelled";
+export type Status = "done" | "partial" | "blocked" | "running" | "queued" | "waiting" | "failed" | "held" | "paused" | "cancelled" | "unanswered";
 
 export const STATUS: Record<Status, { label: string; icon: Component; tone: string }> = {
   done: { label: "Done", icon: CircleCheck, tone: "text-status-done" },
@@ -24,6 +25,8 @@ export const STATUS: Record<Status, { label: string; icon: Component; tone: stri
   held: { label: "Held back", icon: ShieldHalf, tone: "text-status-held" },
   paused: { label: "Paused", icon: CirclePause, tone: "text-status-paused" },
   cancelled: { label: "Cancelled", icon: Ban, tone: "text-muted-foreground" },
+  /** A turn on the owner's message that sent him nothing (F-9). */
+  unanswered: { label: "Not answered", icon: MessageCircleOff, tone: "text-status-held" },
 };
 
 const units: [Intl.RelativeTimeFormatUnit, number][] = [

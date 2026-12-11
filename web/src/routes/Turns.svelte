@@ -41,13 +41,15 @@
   // A phone has no room for the chat's name beside the outcome: the strip takes a second line for it.
   const phone = new MediaQuery("max-width: 639.98px");
   type Row = Turn & { key: string; status: Status };
-  // A turn's status from what it did: held back (a guard, the budget, a scheduled job's screen), failed, paused, or done.
+  // A turn's status from what it did: held back (a guard, the budget, a scheduled job's screen), failed, paused, the
+  // owner's message left with no answer, or done.
   const HELD = /^(Held back|Held the |Scheduled job (held|blocked))/;
   const FAILED = /^(Failed:|Scheduled job (failed|missed))/;
   function statusOf(outcome: string): Status {
     if (HELD.test(outcome) || outcome === "Provider budget exhausted" || outcome === "Flood limited") return "held";
     if (outcome === "Turn failed" || outcome === "Reaction failed" || outcome === "Interrupted" || FAILED.test(outcome)) return "failed";
     if (outcome === "Paused") return "paused";
+    if (outcome.startsWith("No answer")) return "unanswered";
     return "done";
   }
   const rows = $derived<Row[]>((page.data?.turns ?? []).map((turn) => ({ ...turn, key: String(turn.id), status: statusOf(turn.outcome) })));

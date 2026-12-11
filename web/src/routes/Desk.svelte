@@ -236,8 +236,8 @@
     {#if own.data?.guard && !own.data.guard.ok}
       <!-- A warning the owner must act on stays as words. -->
       <p role="alert" class="flex items-center gap-2 text-sm text-coral">
-        <ShieldAlert class="size-4 shrink-0" aria-hidden="true" /> Dom's own tasks are paused: he couldn't confirm his sandbox is cut off from your home network.
-        <InfoGlyph label="Why Dom's own tasks are paused">The check from inside the sandbox said: {own.data.guard.detail}. To fix it, run sudo dom desktop-setup &lt;home&gt; --yes on the machine Dom runs on.</InfoGlyph>
+        <ShieldAlert class="size-4 shrink-0" aria-hidden="true" /> Dom's last own task was held back ({own.data.guard.at}): he couldn't confirm his sandbox is cut off from your home network. He checks again before each task.
+        <InfoGlyph label="Why Dom's last own task was held back">The check from inside the sandbox said: {own.data.guard.detail}. To fix it, run sudo dom desktop-setup &lt;home&gt; --yes on the machine Dom runs on.</InfoGlyph>
       </p>
     {/if}
     <StripList

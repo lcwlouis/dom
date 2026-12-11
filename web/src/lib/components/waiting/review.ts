@@ -74,7 +74,7 @@ export function approveAllMessage(result: ApproveAllResult): string {
 }
 
 export function outcomes(result: ApproveAllResult, titles: Map<string, string>): Outcome[] {
-  const title = (id: string) => titles.get(id) ?? `Proposal #${id}`;
+  const title = (id: string) => titles.get(id) ?? "A change that left the page";
   const rank = [...titles.keys()]; // the page's order, oldest first
   const place = (id: string) => (rank.includes(id) ? rank.indexOf(id) : rank.length);
   return [
