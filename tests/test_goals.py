@@ -620,3 +620,23 @@ async def test_a_goals_own_no_reminder_is_no_claim_about_the_reminder_list(make_
     whole = (await verify(Actions(bubbles=[Bubble(text="you have no reminders pending.")]), ledger, (), ctx,
                           True)).bubbles[0].text
     assert whole.startswith(f"{'added' if action == 'create' else 'updated'} your goal") and "pending:" not in whole
+
+
+async def test_a_check_in_move_recalled_in_a_later_turn_is_no_claim_to_check(make_app):
+    """G-5, live (turn 415): asked "does the jigsaw goal have a reminder?", Dom recalled the check-in that moved with the
+    goal earlier, and the reply was replaced by "nah, i haven't got that done"."""
+    from dom.actions import Actions, Bubble, requested_actions
+    from dom.turn_ledger import NOTHING_TO_BACK, TurnLedger, verify
+
+    app = make_app()
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, reminders=app.dispatch.reminders, app=app,
+                  owner_texts=("does the jigsaw goal have a reminder?",))
+    recap = "yep, check-in Sun 27 Dec 7pm, shifted to Tue 29 Dec when you moved the goal to Thu 31 Dec"
+    requested = requested_actions("does the jigsaw goal have a reminder?")
+    assert requested == ()
+    answer = await verify(Actions(bubbles=[Bubble(text=recap)]), TurnLedger(), requested, ctx, True)
+    assert answer.bubbles[0].text == recap
+    # a question's reply cut whole for another reason is no denial of an action nobody asked for
+    claim = "i moved the reminder to 9pm."
+    answer = await verify(Actions(bubbles=[Bubble(text=claim)]), TurnLedger(), requested, ctx, True)
+    assert [bubble.text for bubble in answer.bubbles] == [NOTHING_TO_BACK]

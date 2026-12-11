@@ -69,7 +69,7 @@ _PENDING_PREFIX = ("asked the owner", "waiting for the owner's", "shown to the o
 _REFUSED_PREFIX = ("error:", "tool not available", "search failed", "search unavailable", "not started", "not sent:", "couldn't ")
 _RECEIPT_FIELDS = (
     "id", "when", "text", "repeat", "title", "status", "last_fired", "goal_id", "reason", "include_history", "unchecked_result",
-    "project", "checks", "moved_with_goal",
+    "project", "checks", "moved_with_goal", "reminders_moved",
 )
 
 
@@ -804,7 +804,11 @@ def _verdict(
     move_requested = bool(ctx.active_reminders and MOVE_REMINDER_REQUEST.search(owner_text) and not ledger.match("calendar", "move"))
     # Only a sentence about a reminder is held to the reminder receipts: "i sent you the link" is not a fired reminder.
     named = _named_reminder(clean, ctx, ledger)
-    check_in_moved = _check_in_moved(clean)
+    # Only right after a goal's date moved this turn (F-1); a check-in move recalled from an earlier turn is history this
+    # turn's receipts can't check (G-5).
+    check_in_moved = _check_in_moved(clean) and any(
+        "reminders_moved" in item.facts for item in ledger.match("goals", "update")
+    )
     if _NO_CHANGE.search(clean) and _changed_reminders(clean, ledger, ctx):
         # "already at 6pm, nothing to change" after an update went through: the receipt wins over the draft.
         return False, "reminder"
@@ -930,6 +934,10 @@ async def _judge(uncertain: list[tuple[int, int, str, str]], ledger: TurnLedger,
     return blocked
 
 
+NOT_DONE = "nah, i haven't got that done."
+NOTHING_TO_BACK = "i can't say that for sure from what i've got here."
+
+
 def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> list[Bubble]:
     reminder_changes = ledger.match("remind", "create", "update", "cancel")
     if ledger.job_proposed() and reasons <= {"job", "reminder", "unset reminder"} and not reminder_changes:
@@ -1009,7 +1017,7 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> li
         lines.append("the job card is waiting on your ok. nothing runs until you approve it.")
     if lines:
         return [Bubble(text="\n".join(dict.fromkeys(lines)))]
-    return [Bubble(text="nah, i haven't got that done.")]
+    return [Bubble(text=NOT_DONE)]
 
 
 _REPEAT_WORDS = {"daily": ", every day", "weekdays": ", on weekdays", "weekly": ", every week"}
@@ -1119,4 +1127,8 @@ async def verify(actions: Actions, ledger: TurnLedger, requested: tuple[Requeste
         if kept and reason in bad.values() and not any(_WAITING.search(bubble.text) for bubble in kept):
             kept[-1] = kept[-1].model_copy(update={"text": f"{kept[-1].text}\n{line}"})
     draft = " ".join(bubble.text for bubble in actions.bubbles)
-    return actions.model_copy(update={"bubbles": kept or _fallback(ledger, set(bad.values()), ctx, draft)})
+    fallback = kept or _fallback(ledger, set(bad.values()), ctx, draft)
+    if not requested and not requested_actions(owner_text) and [bubble.text for bubble in fallback] == [NOT_DONE]:
+        # Nothing was asked for this turn (a question, G-5): no denial of an action nobody asked for
+        fallback = [Bubble(text=NOTHING_TO_BACK)]
+    return actions.model_copy(update={"bubbles": fallback})
