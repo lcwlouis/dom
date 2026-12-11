@@ -160,3 +160,32 @@ async def test_the_owner_saying_it_still_holds_refreshes_it(make_app):
     assert row["confirmed_by_owner"] == 1 and row["text"] == "Works at the bakery"
     assert layered.doubts(row, {}, datetime.now(timezone.utc)) == []
 
+
+async def _still_pass(make_app, *, forwarded=False):
+    """A memory pass in the owner's DM that reads "still" on an old fact from message 1. Returns (app, fact id)."""
+    app = make_app(contents=())
+    app.config = app.config.model_copy(update={"memory": app.config.memory.model_copy(update={"layered": True})})
+    from dom.memory import service
+    from dom.models import StoredMessage
+
+    await service.start(app)
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "owner", "seed")
+        job = unit.add(db.owner_entity(conn, OWNER), "Works at the bakery", voice="said", source_kind="owner",
+                       created_at="2025-01-01T00:00:00+00:00")
+    app.script.contents.append(json.dumps({"ops": [{"op": "still", "fact": job, "msg": 1}]}))
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(OWNER), msg_id=1, sender_user_id=OWNER, authored=not forwarded, forwarded=forwarded,
+        sender_name="Lou", role="user", is_bot=False, visibility_scope=app.store.visibility_for(OWNER),
+        text="yep, still at the bakery", created_at="2026-12-08T10:00:00+00:00",
+    ))
+    assert await MemoryPass(app).run(OWNER)
+    return app, job
+
+
+async def test_a_forward_is_not_the_owners_word_that_a_fact_still_holds(make_app):
+    app, job = await _still_pass(make_app, forwarded=True)
+    row = fact(app.store, job)
+    assert row["confirmed_by_owner"] == 0
+    assert layered.doubts(row, {}, datetime.now(timezone.utc)) == ["last heard over a year ago"]
+

@@ -218,6 +218,9 @@ class Window:
     said: str | None = None  # what the people in the window wrote (never Dom): what a said fact may hold (`said_only`)
     # (fact text, reason) for each reason words can't back that Jev says was said (`confirmed_reasons`)
     said_reasons: frozenset[tuple[str, str]] = frozenset()
+    # msg ids that aren't their sender's own words (forwarded, or the owner's not authored): never the owner's word,
+    # and never anyone's word that a fact still holds
+    relayed: frozenset[int] = frozenset()
 
 
 def apply(
@@ -281,8 +284,11 @@ def _one(
         return "a statused window may only change this chat's own page"
     if op["op"] != "dispute" and (row is None or sender is None):
         return "a change needs a message a person wrote here"
-    owners_word = scope == "owner_dm" and sender == owner_id
+    own = msg not in window.relayed
+    owners_word = scope == "owner_dm" and sender == owner_id and own
     if op["op"] == "still":
+        if not own:
+            return "a forwarded message is not its sender's word that a fact still holds"
         return _still(conn, unit, owner_id, fact, row, sender, owners_word)
     if op["op"] == "dispute" or (fact["confirmed_by_owner"] and not owners_word):
         why = ("Someone said something different about a fact you confirmed" if op["op"] != "dispute"
@@ -628,6 +634,8 @@ async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
         {m.msg_id: words for m, words in request_topics(messages, owner_id, corrections) if m.msg_id is not None}
         if scope == "owner_dm" else {},
         "\n".join(m.text or "" for m in messages if m.role == "user" and not m.is_bot),
+        relayed=frozenset(m.msg_id for m in messages if m.msg_id is not None and (
+            m.forwarded or (m.sender_user_id == owner_id and not m.authored))),
     )
     ops = _parse(reply)
     if ops is None and not memory_pass.let_go and await memory_pass.unreadable(chat_id, reply, messages):
