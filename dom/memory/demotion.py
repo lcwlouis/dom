@@ -44,6 +44,7 @@ TARGET_SHARE = 0.65  # Always in mind is filled to about this share of its budge
 UNUSED = timedelta(days=21)
 PROMOTE_USES = 3
 PROMOTE_WITHIN = timedelta(days=14)
+ROOM_REASON = "Made room for what matters more; still recalled when relevant"
 SINCE_KEY = "memory:in_mind_since"  # when mentions of loaded facts started counting as use (`resort_once`)
 _MONTH = re.compile(r"\d{4}-\d{2}")
 ASK_REASON = "Always in mind is over its budget; Dom would like to move this to Recalled when needed"
@@ -126,9 +127,10 @@ def target(budget: int) -> int:
 
 
 def importance(fact: dict[str, Any], now: datetime, owner_page: int | None = None) -> float:
-    """How much a fact matters to keep in mind: about the owner, confirmed by the owner (or at least said by them),
-    and used, often and lately. Dom's own inferences count least."""
-    score = 2.0 if fact["entity_kind"] == "owner" else 0.0
+    """How much a fact matters to keep in mind: about the owner or in the shared notes (all that other chats keep in
+    mind), confirmed by the owner (or at least said by them), and used, often and lately. Dom's own inferences count
+    least."""
+    score = 2.0 if fact["entity_kind"] in ("owner", "topic") else 0.0
     if fact["confirmed_by_owner"]:
         score += 3
     elif fact["source_kind"] == "owner" or (fact["said_by_entity_id"] is not None
@@ -189,20 +191,20 @@ def tidy(
     movable = [f for f in facts if f["demote_policy"] == "auto"]
     moved: set[int] = set()
 
-    def move_down(fact: dict[str, Any]) -> None:
+    def move_down(fact: dict[str, Any], reason: str) -> None:
         nonlocal total
-        the_unit().set_layer(fact["id"], "warm", reason=_since(fact, now, zone))
+        the_unit().set_layer(fact["id"], "warm", reason=reason)
         total -= tokens(fact["text"])
         moved.add(fact["id"])
 
     for fact in sorted(movable, key=_staleness):
         if not _core(fact) and _unused(fact, now, start):
-            move_down(fact)
+            move_down(fact, _since(fact, now, zone))
     rest = [f for f in movable if f["id"] not in moved]
     for fact in sorted(rest, key=lambda f: (importance(f, now, owner_page), _staleness(f))):
         if total <= goal:
             break
-        move_down(fact)
+        move_down(fact, ROOM_REASON)
     asked = 0
     if total > budget:
         asked = _ask(conn, [f for f in facts if f["demote_policy"] == "ask"], now, the_unit)

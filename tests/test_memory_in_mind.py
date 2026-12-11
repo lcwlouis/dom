@@ -32,8 +32,9 @@ def add(store, text, *, used, layer="hot", policy="auto", voice="said", uses=0, 
         source="owner"):
     def run(conn):
         unit = engine.open_unit(conn, "owner", "seed")
-        entity = db.owner_entity(conn, OWNER) if page == "owner" else db.ensure_entity(
-            conn, "person", page, page.title(), str(OWNER))
+        entity = (db.owner_entity(conn, OWNER) if page == "owner"
+                  else db.ensure_entity(conn, "topic", "general", "Shared notes", str(OWNER)) if page == "topic"
+                  else db.ensure_entity(conn, "person", page, page.title(), str(OWNER)))
         fact_id = unit.add(entity, text, voice=voice, source_kind=source, layer=layer, policy=policy,
                            confirmed=confirmed, last_used_at=used.isoformat(), created_at=used.isoformat())
         conn.execute("UPDATE memory_facts SET use_count = ? WHERE id = ?", (uses, fact_id))
@@ -67,9 +68,12 @@ def test_importance_puts_the_owners_confirmed_and_used_facts_first(store):
     inferred = add(store, "Seems tired on Mondays", used=NOW - timedelta(days=40), voice="inferred",
                    source="migration")
     friend = add(store, "Mei likes jazz", used=NOW - timedelta(days=40), page="42", source="migration")
+    shared = add(store, "The climbing group meets Thursdays", used=NOW - timedelta(days=40), page="topic",
+                 source="migration")
     facts = {f["id"]: f for f in db.facts(store._conn, layers=("hot",))}
     rank = sorted(facts, key=lambda i: demotion.importance(facts[i], NOW), reverse=True)
     assert rank.index(core) < rank.index(inferred) and rank.index(used) < rank.index(inferred)
+    assert rank.index(shared) < rank.index(friend)  # the shared notes are all other chats keep in mind
     assert rank[-1] in (inferred, friend)
 
 
@@ -87,6 +91,8 @@ def test_over_the_target_the_least_important_move_down_until_it_fits(store):
     units = store._conn.execute("SELECT label, reason FROM memory_change_units WHERE actor = 'auto_demote'").fetchall()
     assert len(units) == 1
     assert f"aiming for about {demotion.target(budget)}" in units[0][1]
+    reasons = {r[0] for r in store._conn.execute("SELECT reason FROM memory_events WHERE op = 'demote'")}
+    assert reasons == {demotion.ROOM_REASON}
 
 
 def test_unmentioned_for_three_weeks_moves_down_even_under_budget_but_confirmed_core_stays(store):
