@@ -41,6 +41,13 @@ const OWN_LIVE = new Set(["planned", "running"]);
 const WORDS: Record<string, string> = { waiting_owner: "waiting for you", partial: "partly done" };
 const word = (status: string) => WORDS[status] ?? status.replaceAll("_", " ");
 
+/** A task's error as the owner reads it: the network guard's probe detail stays on Own work, behind its glyph (F-11). */
+export function shownError(error: string | null | undefined): string {
+  return error?.startsWith("network guard not verified")
+    ? "Couldn't confirm the sandbox is cut off from your home network, so it didn't start."
+    : (error ?? "");
+}
+
 /** The desk's task now (if any), its history and Dom's own tasks, newest first. */
 export function workItems(current: DeskTask | null, history: DeskHistory[], own: OwnTask[]): WorkItem[] {
   const items: WorkItem[] = [];
@@ -52,14 +59,14 @@ export function workItems(current: DeskTask | null, history: DeskHistory[], own:
     items.push({
       key: deskKey(task.id), kind: "desk", live: DESK_LIVE.has(task.status), status: DESK[task.status] ?? "paused",
       word: word(task.status), title: shortTitle(task.brief), brief: task.brief,
-      outcome: firstLine((task as Partial<DeskHistory>).result) || firstLine(task.error), at, task,
+      outcome: firstLine((task as Partial<DeskHistory>).result) || firstLine(shownError(task.error)), at, task,
     });
   }
   for (const task of own) {
     items.push({
       key: ownKey(task.id), kind: "own", live: OWN_LIVE.has(task.status), status: OWN[task.status] ?? "paused",
       word: word(task.status), title: shortTitle(task.goal), brief: task.goal,
-      outcome: firstLine(task.result) || firstLine(task.error), at: task.finished_at || task.announced_at, task,
+      outcome: firstLine(task.result) || firstLine(shownError(task.error)), at: task.finished_at || task.announced_at, task,
     });
   }
   // Newest first, by the time each ended (or began, while it runs).

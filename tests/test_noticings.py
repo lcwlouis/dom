@@ -287,6 +287,43 @@ async def test_a_failed_noticings_call_is_not_swallowed_so_the_night_is_tried_ag
     assert await app.store.kv_get(noticings.NOTICINGS_LAST_END_KEY) is None
 
 
+async def test_the_night_sees_the_cards_still_waiting_and_the_goals_just_closed(make_app):
+    """R3-4 live: an idea about the coaster batch came the night after its goal was dropped, and "8am job died twice"
+    came while "8am headline job is flaky" still waited. The tidy never guesses which card a new one repeats, so the
+    reflection is shown both, and asked for no card that repeats one waiting or is about a goal the owner closed."""
+    app = make_app()
+    now = app.dispatch.now()
+    dropped = await app.goals.create("Finish the test coaster batch")
+    await app.goals.set_status(dropped["id"], "dropped")
+    old = await app.goals.create("Learn the ukulele")
+    await app.goals.set_status(old["id"], "done")
+    app.store._conn.execute("UPDATE goals SET closed_at = ? WHERE id = ?", ((now - timedelta(days=30)).isoformat(), old["id"]))
+    await app.goals.create("Run a 10k")
+    [waiting] = await app.store.create_noticings((now - timedelta(days=1)).date().isoformat(), [{
+        "kind": "followup", "title": "8am headline job is flaky", "body": "", "action_kind": "chat",
+        "action_payload_json": "{}", "source_kind": "owner_dm", "source_chat_id": str(OWNER), "source_msg_id": None,
+        "source_label": "Your DM",
+    }], (now - timedelta(days=1)).isoformat())
+    await add_msg(app, OWNER, "the coaster batch and the 8am job, ugh", msg_id=101)
+    seen = {}
+
+    async def respond(request):
+        body = json.loads(request.content)
+        seen["frame"], seen["context"] = body["messages"][0]["content"], body["messages"][1]["content"]
+        return completion(json.dumps({"goal_updates": [], "noticings": []}), {"cost": 0.001})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        app.client = chat(http, app)
+        await app.noticings.reflect()
+    context = seen["context"]
+    assert f'<card kind="followup">{waiting["title"]}</card>' in context
+    assert "<closed_goals>" in context and "Finish the test coaster batch (dropped)" in context
+    assert "Learn the ukulele" not in context  # closed a month ago: no longer news
+    assert "Run a 10k" not in context.split("<closed_goals>")[1]
+    assert "never one that says again what a card in <waiting_cards> says" in seen["frame"]
+    assert "nothing about a goal in <closed_goals>" in seen["frame"]
+
+
 async def test_a_noticing_nobody_answered_in_a_week_expires_but_is_no_dislike(make_app):
     app = make_app(contents=(json.dumps({"goal_updates": [], "noticings": []}),))
     now = app.dispatch.now()

@@ -575,6 +575,134 @@ async def test_a_failing_organizer_call_charges_no_fact_an_attempt(make_app):
     assert (await app.memory_import.waiting())["retrying"] == 1
 
 
+async def test_organizer_failure_reaches_dom_once_until_a_success(make_app):
+    app = make_app()
+    now = await downtime(app)
+    await stage_all(app, "Likes tea")
+    app.script.contents = ["not json"]
+    await app.memory_import.tick()
+    app.dispatch.now.at = now + timedelta(seconds=RETRY_BACKOFF_SECONDS + 1)
+    app.script.contents = ["not json"]
+    await app.memory_import.tick()
+    recorded = await events(app)
+    assert len([event for event in recorded if "organizer failed" in str(event)]) == 1
+    app.dispatch.now.at = now + timedelta(seconds=3 * RETRY_BACKOFF_SECONDS + 2)
+    app.script.contents = [json.dumps({"notes_add": [{"text": "Likes tea", "facts": [1]}]})]
+    await app.memory_import.tick()
+    await stage_all(app, "Likes coffee")
+    app.script.contents = ["not json"]
+    await app.memory_import.tick()
+    assert len([event for event in await events(app) if "organizer failed" in str(event)]) == 2
+
+
+async def test_organizer_backoff_grows_across_different_failing_batches(make_app):
+    app = make_app()
+    now = await downtime(app)
+    await stage_all(app, *[f"Owns gadget number {n}" for n in range(21)])
+    app.script.contents = ["not json"]
+    await app.memory_import.tick()
+    now += timedelta(seconds=RETRY_BACKOFF_SECONDS + 1)
+    app.dispatch.now.at = now
+    app.script.contents = ["not json"]
+    await app.memory_import.tick()
+    assert app.memory_import._retry_after == now + timedelta(seconds=2 * RETRY_BACKOFF_SECONDS)
+    app.memory_import._retry_after = None  # restart loses the in-memory deadline
+    app.dispatch.now.at = now + timedelta(seconds=RETRY_BACKOFF_SECONDS + 1)
+    await app.memory_import.tick()
+    assert len(app.script.requests) == 2
+
+
+async def test_layered_import_does_not_wait_for_legacy_organizer_backoff(make_app, monkeypatch):
+    from dom.memory import importer, service
+
+    app = make_app()
+    await downtime(app)
+    await stage_all(app, "Likes tea")
+    app.script.contents = ["not json"]
+    await app.memory_import.tick()
+    called = []
+    async def ready(_):
+        return True
+    async def organize(_):
+        called.append(True)
+        return {"placed": 1, "remaining": 0, "full": {}, "stuck": 0}
+    monkeypatch.setattr(service, "ready", ready)
+    monkeypatch.setattr(importer, "organize", organize)
+    await app.memory_import.tick()
+    assert called == [True]
+
+
+async def test_organizer_failure_notice_is_not_duplicated_after_recording_it(make_app, monkeypatch):
+    app = make_app()
+    now = await downtime(app)
+    await stage_all(app, "Likes tea")
+    original = app.store.record_owner_event_once
+    ordinary = app.store.record_owner_event
+    async def interrupted(*args, **kwargs):
+        await original(*args, **kwargs)
+        raise OSError("interrupted after recording the event")
+    monkeypatch.setattr(app.store, "record_owner_event_once", interrupted)
+    async def interrupted_ordinary(*args, **kwargs):
+        await ordinary(*args, **kwargs)
+        raise OSError("interrupted after recording the event")
+    monkeypatch.setattr(app.store, "record_owner_event", interrupted_ordinary)
+    app.script.contents = ["not json"]
+    await app.memory_import.tick()
+    monkeypatch.setattr(app.store, "record_owner_event_once", original)
+    monkeypatch.setattr(app.store, "record_owner_event", ordinary)
+    app.dispatch.now.at = now + timedelta(seconds=RETRY_BACKOFF_SECONDS + 1)
+    app.script.contents = ["not json"]
+    await app.memory_import.tick()
+    assert len([event for event in await events(app) if "organizer failed" in str(event)]) == 1
+
+
+@pytest.mark.parametrize("content", ["", "{invalid", "{}"])
+async def test_bad_organizer_plan_logs_only_model_metadata(make_app, caplog, content):
+    import httpx
+    from dom.config import ModelEndpoint
+    from dom.llm import ChatClient
+
+    reasoning = "private reasoning marker"
+    def reply(request):
+        return httpx.Response(200, json={"choices": [{"finish_reason": "length", "message": {
+            "role": "assistant", "content": content, "reasoning_content": reasoning,
+        }}]})
+    app = make_app()
+    await downtime(app)
+    await stage_all(app, "Likes tea")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+        app.draft_client = ChatClient(ModelEndpoint(base_url="https://example.test/v1", model="test"), None, http)
+        await app.memory_import.tick()
+    assert "finish_reason=length" in caplog.text
+    assert f"content_length={len(content)}" in caplog.text
+    assert f"reasoning_length={len(reasoning)}" in caplog.text
+    assert "batch_size=1" in caplog.text
+    assert reasoning not in caplog.text and (not content or content not in caplog.text)
+
+
+def test_model_metadata_counts_native_thinking_without_exposing_it():
+    from dom.llm import _capture_response_metadata, response_metadata
+
+    with response_metadata() as metadata:
+        _capture_response_metadata({"stop_reason": "max_tokens", "content": [
+            {"type": "thinking", "thinking": "private thought"}, {"type": "text", "text": "answer"},
+        ]})
+    assert metadata == {"finish_reason": "length", "content_length": 6, "reasoning_length": 15}
+
+
+async def test_organizer_logs_lengths_when_client_has_no_transport_metadata(make_app, monkeypatch, caplog):
+    class Client:
+        async def complete(self, *args, **kwargs):
+            return {"content": "{invalid", "reasoning_content": "private thought"}
+    app = make_app()
+    await downtime(app)
+    await stage_all(app, "Likes tea")
+    monkeypatch.setattr(app.memory_import, "_model_client", lambda: Client())
+    await app.memory_import.tick()
+    assert "finish_reason=unknown content_length=8 reasoning_length=15 batch_size=1" in caplog.text
+    assert "private thought" not in caplog.text and "{invalid" not in caplog.text
+
+
 async def test_fifteen_minutes_of_bad_replies_does_not_strand_a_batch(make_app):
     from dom.memory_import import MAX_ERRORS
 

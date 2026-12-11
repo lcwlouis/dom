@@ -17,6 +17,17 @@ permissions:
   contents: read
 
 jobs:
+  plugin-image-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run pinned plugin image on arm64
+        run: |
+          image=$(python3 -c 'import ast; m = ast.parse(open("dom/plugins/container_runner.py").read()); print(next(n.value.value for n in m.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "IMAGE" for t in n.targets)))')
+          test "$(docker run --rm "$image" python -c 'print(1)')" = 1
+
   tests:
     runs-on: ubuntu-latest
     steps:

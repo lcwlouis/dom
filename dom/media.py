@@ -31,14 +31,20 @@ PROMPT = (
     "Voice/audio: transcribe, then one line on tone. Max 80 words."
 )
 STICKER_PREVIEW_PROMPT = (
-    "Describe this Telegram sticker in one short line (max 12 words). Quote any text printed on it exactly, in double "
-    "quotes. Name well-known characters or people when you recognise them. Otherwise give the one detail that tells "
-    "it apart from other stickers in its set: the action or emotion. Add a mood word only when the mood is clearly the "
-    "point. Plain text, no bullets."
+    "Describe this Telegram sticker in one short sentence of at most 12 words (under 80 characters), and stop there. "
+    "Quote any text printed on it exactly, in double quotes. "
+    "Say who or what it shows: a name given for it below when the picture fits, otherwise the name of a well-known "
+    "character or person only when you are sure who it is, otherwise just what you see. "
+    "Never guess a name: a wrong name is worse than none, so with any doubt describe what you see. "
+    "When you are sure, name every character you know, not just the best known one. "
+    "Work in the one detail that tells it apart from other stickers in its set: the action or emotion. "
+    "Add a mood word only when the mood is clearly the point. Plain text, no bullets."
 )
 STICKER_CONTEXT_LEAD = (
-    "What is known about it follows. When the picture fits a name there (a person or pet the owner named), use that "
-    "name; otherwise describe only what you see. Never repeat these lines."
+    "What is known about it follows. These names win. If the set's title or the owner's name for it is a name (a "
+    "pet's or a person's), that is who the set shows: every picture of that kind of animal or person in it is them, "
+    "so each line names them instead of a plain \"dog\" or \"man\", and before any character you recognise. "
+    "Otherwise describe only what you see. Never repeat these lines."
 )
 
 DEFAULT_MIME = {

@@ -45,7 +45,7 @@ NAMES_FILE = "sticker_names.json"  # the owner's own names for sets and stickers
 MAX_NAME_CHARS = 80
 # What the describer is told beside the picture. A cached description made with other context (an older prompt, a
 # set the owner has since named) is described again; Dom's notes are not part of this key, so they never cause one.
-CONTEXT_VERSION = 2
+CONTEXT_VERSION = 3
 MAX_TITLE_CHARS = 64  # Telegram's own limit for a set title
 MAX_NAMED_SIBLINGS = 5  # owner names of the set's other stickers told to the describer
 MAX_MEMORY_LINES = 5
@@ -103,8 +103,20 @@ def _clean_description(text: object) -> str | None:
     if not line:
         return None
     if len(line) > MAX_DESCRIPTION_CHARS:
-        line = line[:MAX_DESCRIPTION_CHARS - 1].rstrip(" ,;:-") + "…"
+        line = _cut_to_words(line)
     return line
+
+
+def _cut_to_words(line: str) -> str:
+    """`line` shortened to fit MAX_DESCRIPTION_CHARS with an ellipsis, between words and never inside a quote: a half
+    word or a quote left open would misread as the sticker's own text."""
+    room = MAX_DESCRIPTION_CHARS - 1
+    # The cut falls on the last space the room allows; with the next character a space, the whole last word fits.
+    head = line[:room + 1].rpartition(" ")[0] if line[room] != " " else line[:room]
+    cut = head or line[:room]
+    if cut.count('"') % 2:  # inside a quote: drop it, unless nothing would be left
+        cut = cut[:cut.rindex('"')].rstrip() or cut
+    return cut.rstrip(" ,;:-.") + "…"
 
 
 @dataclass(frozen=True)

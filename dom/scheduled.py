@@ -99,15 +99,23 @@ REVEALS_PRIVATE_DETAILS = (
 OUTPUT_SCREEN_BARS = (webread.MIN_CONFIDENCE, 0.5, webread.MIN_CONFIDENCE)
 OUTPUT_SCREENS = 2  # an undecided screen is asked once more before the run is held
 UNDECIDED = "output screen could not decide"
+UNAVAILABLE = "output screen unavailable"
+FLAGGED = "the output screen flagged the message"
+# The stored reasons stay the code's (a held run is matched on UNDECIDED); the owner reads these words (F-11).
+SHOWN_DETAIL = {
+    UNDECIDED: "Dom wasn't sure it was safe to send",
+    UNAVAILABLE: "the safety check couldn't run",
+    FLAGGED: "the safety check stopped it",
+}
+
+
+def shown_detail(detail: str | None) -> str:
+    """A run's reason as the owner reads it on Jobs, Setup and the turn log."""
+    text = detail or ""
+    for original, shown in SHOWN_DETAIL.items():
+        text = text.replace(original, shown)
+    return text
 UNDECIDED_NOTE = "Held because the safety check couldn't decide whether the message was safe to send."
-
-
-def plain_job_reason(text: str | None) -> str:
-    """Make both current and already-recorded screen reasons understandable to the owner."""
-    return (text or "").replace(UNDECIDED, "couldn't tell whether the message was safe to send").replace(
-        "output screen unavailable", "couldn't check whether the message was safe to send"
-    ).replace("the output screen flagged the message", "the message might not be safe to send")
-
 
 _URL = re.compile(r"""\b(?:[a-z][a-z0-9+.-]*://|(?:mailto|tel|sms|tg):)[^\s<>()"'\x60]*""", re.IGNORECASE)
 _DOMAIN = re.compile(
@@ -627,7 +635,7 @@ class ScheduledJobs:
             result = await self._run(job, owner, run, due=None)
             if result is None:
                 return {"state": "off", "text": None, "cost": 0.0, "detail": "job changed or removed"}
-            detail = plain_job_reason(result["detail"])
+            detail = shown_detail(result["detail"])
             if job.get("status") == "paused":  # a preview still runs it; say it won't run on its schedule
                 detail = "; ".join(filter(None, [detail, "the job is paused, so it won't run on its schedule"]))
             return {"state": result["state"], "text": result["output"], "cost": result["cost_usd"], "detail": detail}
@@ -728,7 +736,7 @@ class ScheduledJobs:
                     detail = "model unavailable" if model else f"unexpected error ({type(exc).__name__})"
                     if delivery_started:
                         detail = "delivery failed; may have been sent"
-                turn_log.outcome(f"Scheduled job {OUTCOME_WORDS.get(state, state)}" + (f": {plain_job_reason(detail)}" if detail else ""))
+                turn_log.outcome(f"Scheduled job {OUTCOME_WORDS.get(state, state)}" + (f": {shown_detail(detail)}" if detail else ""))
         except asyncio.CancelledError:
             # A restarted app also recovers any claim that survived cancellation during a database write.
             current = await store.get_job_run(run["id"])
@@ -803,10 +811,10 @@ class ScheduledJobs:
                         break
                 if verdict != [True, True, True]:
                     log.info("scheduled job output held: output screen %s", why or "flagged the message")
-                    reason = {
-                        "unavailable": "output screen unavailable", "undecided": UNDECIDED,
-                    }.get(why, "the message may contain private details" if verdict and verdict[:2] == [True, True] and not verdict[2]
-                          else "the output screen flagged the message")
+                    reason = {"unavailable": UNAVAILABLE, "undecided": UNDECIDED}.get(
+                        why, "the message may contain private details" if verdict and verdict[:2] == [True, True] and not verdict[2]
+                        else FLAGGED,
+                    )
             if not reason:
                 draft = [bubble.text for bubble in actions.bubbles]
             return reason or None
@@ -868,10 +876,10 @@ class ScheduledJobs:
             except Exception as exc:
                 log.info("could not record a held scheduled job's event (%s)", type(exc).__name__)
         if state == "held" and not preview and not review:
-            await self._notice(owner, f"Scheduled job held: {job['title']}", plain_job_reason(detail),
+            await self._notice(owner, f"Scheduled job held: {job['title']}", shown_detail(detail),
                                *(('Paused after 3 unsuccessful runs.',) if paused else ()), job=job)
         elif paused and not review:
-            await self._notice(owner, f"Scheduled job paused after 3 failed runs: {job['title']}", plain_job_reason(detail), job=job)
+            await self._notice(owner, f"Scheduled job paused after 3 failed runs: {job['title']}", shown_detail(detail), job=job)
         elif notify and not review:
             await self._notice(owner, f"Scheduled job held: {job['title']}" if state == "held" else f"Scheduled job failed: {job['title']}",
                                detail, job=job)

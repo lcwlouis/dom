@@ -7,7 +7,7 @@
   import IconButton from "$lib/components/kit/IconButton.svelte";
   import PresenceBody from "./PresenceBody.svelte";
   import PresenceTab from "./PresenceTab.svelte";
-  import { brief, kinds, linkFor } from "./presence";
+  import { brief, kinds, linkFor, sentence } from "./presence";
 
   let { items }: { items: PresenceItem[] } = $props();
   const dwell = 10_000;
@@ -140,7 +140,7 @@
 
     <div class="sr-only" aria-live={playing ? "off" : "polite"} aria-atomic="true">
       {#if !playing}
-        {kinds[active.id].label}, {index + 1} of {items.length}. {brief(active).head}. {brief(active).meta}
+        {kinds[active.id].label}, {index + 1} of {items.length}. {sentence(brief(active).head)} {brief(active).meta}
       {/if}
     </div>
 

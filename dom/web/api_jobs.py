@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from dom.deletion import STALE_MESSAGE
 from dom.presence import Habits, read_habits
-from dom.scheduled import JobSpec, plain_job_reason
+from dom.scheduled import JobSpec, shown_detail
 from dom.scheduled_send import WINDOW, scheduled
 from dom.telegram import owner
 from dom.web.model_settings import _input
@@ -83,7 +83,7 @@ def _run_view(run: dict, tz: ZoneInfo) -> dict:
         "slot": run["slot"],
         "is_preview": run["slot"].startswith("preview:"),
         "state": run["state"],
-        "detail": plain_job_reason(run["detail"]),
+        "detail": shown_detail(run["detail"]),
         "output": run["output"],
         "turn_id": run["turn_id"],
         "cost_usd": round(float(run["cost_usd"] or 0.0), 6),
@@ -370,6 +370,6 @@ async def preview_job(request: Request) -> dict:
         "state": result["state"],
         "text": result["text"],
         "cost": round(float(result["cost"] or 0.0), 6),
-        "detail": result["detail"],
+        "detail": shown_detail(result["detail"]),
         **await _jobs_page(app),
     }
