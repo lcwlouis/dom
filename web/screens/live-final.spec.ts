@@ -63,12 +63,12 @@ test("R4-9: the network guard line says it is the last task's check, not a statu
 test("F-11: a task held by the network guard says so in plain words", async ({ page }) => {
   type Own = { tasks: Record<string, unknown>[]; guard: Record<string, unknown> | null };
   await patch<Own>(page, "/api/work/own", (data) => {
-    data.guard = { ok: false, at: "Sat 21 Nov 18:02", detail: "172.30.0.1:22 does not answer" };
-    Object.assign(data.tasks[0], { status: "refused", result: "", error: "network guard not verified: 172.30.0.1:22 does not answer from the Docker host either, so its timeout proves nothing" });
+    data.guard = { ok: false, at: "Sat 21 Nov 18:02", detail: "192.0.2.1:22 does not answer" };
+    Object.assign(data.tasks[0], { status: "refused", result: "", error: "network guard not verified: 192.0.2.1:22 does not answer from the Docker host either, so its timeout proves nothing" });
   });
   await page.goto("/app/work");
   await expect(main(page).getByText("Couldn't confirm the sandbox is cut off from your home network").first()).toBeVisible();
-  await expect(main(page)).not.toContainText("172.30.0.1");
+  await expect(main(page)).not.toContainText("192.0.2.1");
   await expect(main(page)).not.toContainText("network guard not verified");
 });
 

@@ -1401,5 +1401,5 @@ def test_dashboard_reached_through_a_public_address_says_where(fresh):
     assert DASHBOARD.current(ctx_for(fresh)).detail == "This machine only"
     ctx = ctx_for(fresh)
     ctx = Context(fresh, ctx.config.model_copy(update={"web": ctx.config.web.model_copy(
-        update={"public_url": "https://dom.example.ts.net"})}), lambda _p: None)
-    assert DASHBOARD.current(ctx).detail == "This machine and dom.example.ts.net"
+        update={"public_url": "https://dom.example.com"})}), lambda _p: None)
+    assert DASHBOARD.current(ctx).detail == "This machine and dom.example.com"
