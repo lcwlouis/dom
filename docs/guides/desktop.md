@@ -54,7 +54,7 @@ the first one missing on its `network plugins` line.
    otherwise idle. A running Dom notices it within five minutes; `dom doctor` sees it at once:
 
    ```sh
-   docker pull python:3.12-slim-trixie@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
+   docker pull python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
    ```
 
 2. `sudo dom desktop-setup <home> --yes` has made the `dom-plugins` bridge and its `DOM-PLUGINS` chain.

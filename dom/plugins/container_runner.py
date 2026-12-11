@@ -63,8 +63,8 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-# python:3.12-slim-trixie (3.12.16), the multi-arch index, by digest: the same bytes on every host.
-IMAGE = "python:3.12-slim-trixie@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b"
+# python:3.12-slim-trixie, the multi-arch index, by digest: the same bytes on every host.
+IMAGE = "python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
 USER = "65534:65534"
 PROCESSES = 8  # the plugin is one process and seccomp refuses more; this bounds anything that slips past
 START_SECONDS = 5  # the container's own start, on top of the manifest's timeout
