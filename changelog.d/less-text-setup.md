@@ -1,0 +1,1 @@
+- **Setup shows what needs you.** Parts that are set up, optional or not on this machine are one line: a glyph, the name and a short note, with Check and Change beside it. Tap the name for the full note, the command to run and *What this means*. Parts that need you (required or recommended ones not set up yet, and anything needing attention) stay open with their words.

@@ -45,6 +45,29 @@ test("the checklist groups the parts by how much they matter and never shows a k
   expect(await page.content()).not.toMatch(/sk-or-v1-[A-Za-z0-9]{16}/);
 });
 
+test("set-up and optional parts are one line that opens on a tap; parts that need you stay open", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/app/system/setup");
+  const main = page.getByRole("main");
+  // Time and place is set up: one line, its detail folded behind its name.
+  const time = main.getByRole("button", { name: /^Time and place/ });
+  await expect(time).toHaveAttribute("aria-expanded", "false");
+  await expect(main.getByRole("link", { name: "Change Time and place" })).toBeVisible();
+  // Telegram is required and not set up: open, with the command to run.
+  await expect(main.getByText("dom setup <home> telegram")).toBeVisible();
+  await expect(main.getByRole("button", { name: /^Telegram/ })).toHaveCount(0);
+  // Plugins need attention: open, with What this means.
+  await expect(main.getByRole("link", { name: "What this means for Plugins" })).toBeVisible();
+  // Desktop is optional: its command opens with its name.
+  const desktop = main.getByRole("button", { name: /^Desktop/ });
+  await expect(main.getByText("sudo dom desktop-setup <home> --yes")).toBeHidden();
+  await desktop.click();
+  await expect(desktop).toHaveAttribute("aria-expanded", "true");
+  await expect(main.getByText("sudo dom desktop-setup <home> --yes")).toBeVisible();
+  // Check stays on the line, named for its part.
+  await expect(main.getByRole("button", { name: "Check Spend" })).toBeVisible();
+});
+
 test("setup mode's page walks the steps, then Start shows the claim line", async ({ page }) => {
   // A required step with nothing saved has no Next: it is saved first (the server's answer canned).
   await page.route("**/api/onboarding/apply", async (route) => {
