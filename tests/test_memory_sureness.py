@@ -236,3 +236,28 @@ async def test_undoing_one_still_keeps_the_fact_confirmed_while_another_stands(m
     with app.store._tx() as conn:
         engine.undo_unit(conn, second[0])
     assert fact(app.store, job)["confirmed_by_owner"] == 0
+
+
+async def test_a_forward_backing_a_fact_is_not_hearing_it_again(make_app):
+    """Review #408/#410 round 2, item 3: a forwarded message saying an old fact made it look heard lately."""
+    app = make_app(contents=())
+    app.config = app.config.model_copy(update={"memory": app.config.memory.model_copy(update={"layered": True})})
+    from dom.memory import service
+    from dom.models import StoredMessage
+
+    await service.start(app)
+    with app.store._tx() as conn:
+        job = engine.open_unit(conn, "owner", "seed").add(
+            db.owner_entity(conn, OWNER), "Works at the bakery", voice="said", source_kind="owner",
+            created_at="2025-01-01T00:00:00+00:00")
+    app.script.contents.append(json.dumps({"ops": [{"op": "add", "about": "owner", "text": "Works at the bakery",
+                                                    "voice": "said", "msg": 1}]}))
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(OWNER), msg_id=1, sender_user_id=OWNER, authored=False, forwarded=True, sender_name="Lou",
+        role="user", is_bot=False, visibility_scope=app.store.visibility_for(OWNER),
+        text="Works at the bakery", created_at="2026-12-08T10:00:00+00:00",
+    ))
+    assert await MemoryPass(app).run(OWNER)
+    row = fact(app.store, job)
+    assert len([s for s in db.sources(app.store._conn, job) if s["message_id"]]) == 1  # backed, but not heard
+    assert layered.doubts(row, {}, datetime.now(timezone.utc)) == ["last heard over a year ago"]
