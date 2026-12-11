@@ -485,9 +485,8 @@ def _still(
         return "only the owner or the page's own person can say a fact still holds"
     if fact["status"] != "current":
         return "not a current fact"
-    unit.add_source(fact["id"], message_ids=[row])
-    if owners_word and not fact["confirmed_by_owner"]:
-        unit.confirm(fact["id"], reason="You said it still holds")
+    unit.heard_again(fact["id"], [row], confirm=owners_word,
+                     reason="You said it still holds" if owners_word else "Said again that it still holds")
     return ""
 
 

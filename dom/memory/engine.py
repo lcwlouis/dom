@@ -174,6 +174,25 @@ class Unit:
             _check(db.human_message(self.conn, message_id), "not_a_human_message")
         self._add_sources(fact_id, message_ids, import_batch_id, excerpt)
 
+    def heard_again(self, fact_id: int, message_ids: Iterable[int], *, confirm: bool = False, reason: str = "") -> None:
+        """Someone says a known fact still holds: the message becomes a source, so Dom has heard it lately
+        (`db.HEARD_AT`), and the owner's word confirms it. One `confirm` event, so Undo takes the source back with the
+        confirmation and the fact is no fresher than before."""
+        before = self._fact_state(fact_id)
+        message_ids = tuple(int(m) for m in message_ids)
+        for message_id in message_ids:
+            _check(db.human_message(self.conn, message_id), "not_a_human_message")
+        self._add_sources(fact_id, message_ids, None, "")
+        confirming = confirm and not before["confirmed_by_owner"]
+        if confirming:  # confirming is using it: upkeep won't move it tonight
+            stamp = db.now()
+            self.conn.execute("UPDATE memory_facts SET confirmed_by_owner = 1, last_used_at = ?, updated_at = ? "
+                              "WHERE id = ?", (stamp, stamp, fact_id))
+        after = self._fact_state(fact_id)
+        if confirming or after["_sources"] != before["_sources"]:
+            self.log("confirm", f"{'Confirmed' if confirming else 'Heard again'}: {after['text']}", fact_id=fact_id,
+                     before=before, after=after, reason=reason)
+
     def correct(self, fact_id: int, text: str, *, reason: str = "", confirmed: bool | None = None) -> None:
         """New wording for the same fact; History keeps the old. A day it moves moves its end with it (`moved_day`)."""
         text = _text(text)

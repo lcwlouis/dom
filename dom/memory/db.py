@@ -268,13 +268,14 @@ def _chat_title(conn: sqlite3.Connection, chat_id: int | str) -> str:
 
 
 # When Dom last heard a fact was so: written, said again in a message a person wrote, confirmed or reworded. A note
-# line moved over or an import batch is not hearing it again.
+# line moved over or an import batch is not hearing it again, and neither is an undo (it logs the same op back).
 HEARD_AT = (
     "MAX(f.created_at, "
     "COALESCE((SELECT MAX(s.noted_at) FROM memory_fact_sources s WHERE s.fact_id = f.id "
     "AND s.message_id IS NOT NULL), ''), "
-    "COALESCE((SELECT MAX(ev.created_at) FROM memory_events ev WHERE ev.fact_id = f.id "
-    "AND ev.op IN ('confirm', 'correct') AND ev.undone_by_unit_id IS NULL), ''))"
+    "COALESCE((SELECT MAX(ev.created_at) FROM memory_events ev JOIN memory_change_units u ON u.id = ev.unit_id "
+    "WHERE ev.fact_id = f.id AND ev.op IN ('confirm', 'correct') AND ev.undone_by_unit_id IS NULL "
+    "AND u.actor != 'undo'), ''))"
 )
 
 

@@ -189,3 +189,14 @@ async def test_a_forward_is_not_the_owners_word_that_a_fact_still_holds(make_app
     assert row["confirmed_by_owner"] == 0
     assert layered.doubts(row, {}, datetime.now(timezone.utc)) == ["last heard over a year ago"]
 
+
+async def test_undoing_still_leaves_the_fact_as_old_as_it_was(make_app):
+    app, job = await _still_pass(make_app)
+    assert layered.doubts(fact(app.store, job), {}, datetime.now(timezone.utc)) == []
+    unit_id = app.store._conn.execute(
+        "SELECT unit_id FROM memory_events WHERE fact_id = ? AND op = 'confirm'", (job,)).fetchone()[0]
+    with app.store._tx() as conn:
+        engine.undo_unit(conn, unit_id)
+    row = fact(app.store, job)
+    assert row["confirmed_by_owner"] == 0
+    assert layered.doubts(row, {}, datetime.now(timezone.utc)) == ["last heard over a year ago"]
