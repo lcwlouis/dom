@@ -614,6 +614,29 @@ async def test_network_plugin_arguments_are_leak_checked(make_app, browser, monk
     assert app.jev.scored == []
 
 
+async def test_a_network_plugin_call_the_spend_rules_kept_from_the_check_says_to_try_again(make_app, browser, monkeypatch):
+    """Review of #395: when the spend rules stop the leak check, the call is held with the same error as when Jev is
+    down, not "plugin call skipped"."""
+    from dom.plugins import tools as plugin_tools
+    from dom.usage import ModelCallSkipped
+
+    app = make_app()
+    app.config = app.config.model_copy(update={"leak_check": True})
+    network = MANIFEST.replace('version = "1"', 'version = "1"\nnetwork = true')
+    tool = await approved_tool(app, browser, monkeypatch, network)
+    ran = []
+    monkeypatch.setattr(app.plugin_runner, "run", lambda *a, **kw: ran.append(1) or "done")
+    app.jev = FakeJev(0)
+
+    async def paused():
+        raise ModelCallSkipped
+
+    monkeypatch.setattr(plugin_tools, "check_model_allowed", paused)
+    result = await tool.handler({"q": "weather"}, ctx(app))
+    assert result.startswith("error:") and "unavailable" in result and "try again later" in result
+    assert "skipped" not in result and ran == [] and app.jev.scored == []
+
+
 async def test_offline_plugin_arguments_are_not_leak_checked(make_app, browser, monkeypatch):
     app = make_app()
     app.config = app.config.model_copy(update={"leak_check": True})

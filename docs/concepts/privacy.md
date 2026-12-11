@@ -578,17 +578,25 @@ When Jev gives no score (it is down, gives no usable answer, or the spend rules 
 reply in a group or a friend's DM is still sent, but only after a local backup check, which holds it, and tells you why,
 when it:
 
-- copies six or more words in a row from one line of the private notes or facts the Jev check would have read, case,
-  punctuation and spacing aside; or
-- holds something shaped like a credential (`dom/secret_patterns.py`), or one of this instance's own secrets.
+- copies six or more words in a row from one line of the private notes or facts the Jev check would have read. Case,
+  punctuation, spacing, accents, invisible characters (such as zero-width spaces), markdown marks inside a word and
+  common lookalike letters (Cyrillic or Greek letters that look Latin, full-width or styled letters) don't hide a copy;
+- holds something shaped like a credential (`dom/secret_patterns.py`), or one of this instance's own secrets: any of
+  four characters or more, a short one as a whole word; or
+- can't be checked, because the private notes or this instance's `.env` couldn't be read.
 
-The backup check is cheap and runs on this computer; it catches a copied note, not a fact said in other words.
+The backup check is cheap and runs on this computer (a few milliseconds even with the most private facts one check
+takes); it catches a copied note, not a fact said in other words.
 
 A network plugin call is held instead, and the plugin is told the privacy check is unavailable and to try again later:
 nothing is sent to an online service unchecked. Also held back: studio media outside your DM, and a reply composed
 with a chat's activity lines. A message to another chat then waits on a card, and `/relay` refuses. A check that got an
-answer for some parts of long private notes and not for others is held on every path. With no Jev endpoint set up at
-all, the Jev check doesn't run and neither does the backup.
+answer for some parts of long private notes and not for others is held on every path.
+
+With the leak check on but no Jev endpoint set up at all, the backup check still runs on every reply, studio media
+prompt and message to another chat outside your DM, and a message that passes it is sent. A reply composed with a
+chat's activity lines is held, and network plugin calls run unchecked, since there is no Jev check to wait for. With
+the leak check off, neither check runs.
 
 ## Between chats
 

@@ -237,8 +237,9 @@ async def run_tool(app: App, plugin: Plugin, tool: ToolManifest, args: dict, ctx
         try:
             if why := await _held_by_leak_check(app, ctx, plugin, args):
                 return "dom", why
-        except ModelCallSkipped:
-            return "dom", "plugin call skipped"
+        except ModelCallSkipped:  # the spend rules kept the check from Jev: held, as when Jev is down
+            log.warning("leak check skipped by the spend rules for plugin %s; held, to try again later", plugin.manifest.name)
+            return "dom", CHECK_UNAVAILABLE
         # The registry lock covers only the approval check. The runner pins the hash again and refuses
         # to queue behind another plugin, so a slow plugin never stalls approvals or scans.
         with app.plugin_runner.active(plugin.manifest.name):
