@@ -42,6 +42,7 @@ def latest_slot(now: datetime, clock: str, tz: ZoneInfo, days: int = 127) -> tup
 
 # What a vet returns, instead of a reason to hold, when the composed text says there is nothing to send.
 NOTHING_TO_SEND = "nothing to send"
+RECOMPOSE = "rewrite the message without the research process"
 
 
 class _SendDeferred(Exception):
@@ -91,35 +92,43 @@ async def compose_and_deliver(
             if saved_bubbles is not None:
                 actions = Actions(bubbles=[Bubble(text=text) for text in saved_bubbles])
             else:
-                with model_request(kind, owner, allowed):
-                    await check_model_allowed()
-                    actions = await dispatch._compose_turn(
-                        owner, "owner_dm", None, None, window, until, 0, False, habits, extra_note=note, tool_free=True,
-                    )
-                if is_job:
-                    # The model may only supply text, with no reply target, deletion timer or other action.
-                    actions = Actions(no_response=actions.no_response, bubbles=[Bubble(text=b.text) for b in actions.bubbles])
-                else:
-                    actions = actions.model_copy(update={
-                        "react": None, "sticker": None, "gif": None, "voice": None, "video_note": None, "image": None,
-                        "image_place": None, "outfit": None, "elsewhere": None, "side_summary": None,
-                        "private": False,
-                    })
-                if is_job and not await still_wanted():
-                    return "off"
-                if actions.no_response or not actions.bubbles:
-                    turn_log.outcome(f"Nothing to say in the {label}")
-                    return "nothing"
-                if vet is not None:
-                    reason = await vet(actions)
+                for attempt in range(2 if is_job and vet is not None else 1):
+                    retry_note = ("\nWrite only the message for the owner. Do not describe searching, results, "
+                                  "listings, tools or how you selected the story.") if attempt else ""
+                    with model_request(kind, owner, allowed):
+                        await check_model_allowed()
+                        actions = await dispatch._compose_turn(
+                            owner, "owner_dm", None, None, window, until, 0, False, habits,
+                            extra_note=note + retry_note, tool_free=True,
+                        )
+                    if is_job:
+                        # The model may only supply text, with no reply target, deletion timer or other action.
+                        actions = Actions(no_response=actions.no_response, bubbles=[Bubble(text=b.text) for b in actions.bubbles])
+                    else:
+                        actions = actions.model_copy(update={
+                            "react": None, "sticker": None, "gif": None, "voice": None, "video_note": None, "image": None,
+                            "image_place": None, "outfit": None, "elsewhere": None, "side_summary": None,
+                            "private": False,
+                        })
+                    if is_job and not await still_wanted():
+                        return "off"
+                    if actions.no_response or not actions.bubbles:
+                        turn_log.outcome(f"Nothing to say in the {label}")
+                        return "nothing"
+                    reason = await vet(actions) if vet is not None else None
                     if is_job and not await still_wanted():
                         return "off"
                     if reason == NOTHING_TO_SEND:
                         turn_log.outcome(f"Nothing to say in the {label}")
                         return "nothing"
+                    if reason == RECOMPOSE and attempt == 0:
+                        if not preview and (interrupted := await interruption(latest)):
+                            return interrupted
+                        continue
                     if reason:
                         turn_log.outcome(f"Held the {label}: {reason}")
                         return "held"
+                    break
                 if preview:
                     return "preview" if await still_wanted() else "off"
                 if reason := await interruption(latest):

@@ -28,7 +28,7 @@ from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_m
 from dom.instruction_text import repeats_instruction
 from dom.notice import send_notice
 from dom.presence import read_habits
-from dom.scheduled_send import NOTHING_TO_SEND, WINDOW, compose_and_deliver, latest_slot, scheduled
+from dom.scheduled_send import NOTHING_TO_SEND, RECOMPOSE, WINDOW, compose_and_deliver, latest_slot, scheduled
 from dom.telegram.format import format_text
 from dom.turn_ledger import job_claim
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
@@ -52,6 +52,13 @@ _NOTHING_TO_SEND = re.compile(
     re.IGNORECASE,
 )
 NOTHING_MAX = 200
+_PROCESS_TALK = re.compile(
+    r"\b(?:what i (?:pulled|found|searched|looked (?:up|at))|my (?:web )?search|"
+    r"(?:the )?search (?:only |just )?(?:gave|returned|found)|(?:index|listing|search result) pages|"
+    r"i (?:only |just )?got (?:the )?(?:headline |search )?(?:listing|results?)|"
+    r"(?:it(?:'d| would) read|draft of what (?:this|that|the) job))\b",
+    re.IGNORECASE,
+)
 
 
 def nothing_detail(results: int | None) -> str:
@@ -789,6 +796,7 @@ class ScheduledJobs:
 
         async def vet(actions: Actions) -> str | None:
             nonlocal output, reason, draft
+            reason = ""
             output = "\n\n".join(bubble.text for bubble in actions.bubbles)
             if says_nothing_to_send(output):
                 return NOTHING_TO_SEND  # the job has nothing to deliver today, which is not a screen's doing
@@ -801,6 +809,8 @@ class ScheduledJobs:
                 reason = "the message repeated the job's instruction instead of carrying it out"
             elif any(job_claim(bubble.text) for bubble in actions.bubbles):
                 reason = "the message claimed an action Dom did not take"
+            elif _PROCESS_TALK.search(output):
+                reason = RECOMPOSE
             else:
                 for _ in range(OUTPUT_SCREENS):
                     verdict, why = await webread.screen_why(
@@ -830,6 +840,8 @@ class ScheduledJobs:
         )
         if gate.denial is not None:
             state, reason = gate.denial
+        if reason == RECOMPOSE:
+            reason = "the message described how it was prepared"
         if state == "failed":
             reason = "Telegram could not deliver the message"
         elif state == "off":

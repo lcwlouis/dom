@@ -1,1 +1,1 @@
-- **Scheduled jobs:** Previews and messages ask Dom to write the message itself. Each held run tells the owner why, and the dashboard and setup describe screen holds in plain language.
+- **Scheduled jobs:** Drafts that describe the search are rewritten once before delivery. Held runs tell the owner why, and the dashboard and setup describe screen holds in plain language.
