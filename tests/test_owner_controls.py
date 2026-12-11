@@ -83,6 +83,7 @@ async def two_approved_one_pending(make_app):
         chat_id=str(FRIEND_GROUP), msg_id=1, sender_user_id=333, sender_name="Bo", is_bot=False,
         visibility_scope=f"chat:{FRIEND_GROUP}", text="newer", created_at="2099-01-01T00:00:00+00:00",
     ))
+    app.script.requests.clear()  # "hi" got its answer: what the tests count starts here
     return app
 
 

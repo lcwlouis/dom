@@ -405,10 +405,10 @@ async def test_executor_keeps_typing_alive_and_scales_up_to_the_cap(store, monke
 
 
 @pytest.mark.parametrize(("length", "thinking", "before", "after"), [
-    (300, 5.0, 20.0, 4.0),  # an information answer the model already wrote: 37.5 s of "typing" was cut to 20, now 4
-    (1200, 0.0, 20.0, 4.0),
-    (16, 0.0, 2.0, 2.0),  # a short reply keeps its human pace
-    (40, 2.0, 3.0, 3.0),
+    (300, 5.0, 20.0, 1.5),  # an information answer the model already wrote: 37.5 s of "typing" was cut to 20, then 4, now 1.5
+    (1200, 0.0, 20.0, 1.5),
+    (16, 0.0, 2.0, 0.8),  # a short reply still types for its length, at 40% of it
+    (40, 2.0, 3.0, 1.2),
 ])
 async def test_a_long_answer_is_not_held_back_for_typing(store, length, thinking, before, after):
     """Live LD9: simulated typing held information answers 20-22 s after the model had written them."""
@@ -443,16 +443,16 @@ async def test_time_spent_thinking_counts_against_the_reply_typing_budget(store)
 
     actions = Actions(bubbles=[Bubble(text="a" * 100), Bubble(text="b" * 16), Bubble(text="c" * 16)])
     await executor.perform(bot, store, GROUP, 9, actions, typing_cps=8.0, sleep=sleep, typed_already=10.0)
-    # 10 s of thinking leaves 2 s of the budget: the first bubble takes it, the others wait only the 1 s gap
-    assert sleeps == [2.0, 1.0, 1.0]
+    # 10 s of thinking leaves 2 s of the budget: the first bubble takes 40% of it, the others wait only the 1 s gap
+    assert sleeps == [0.8, 1.0, 1.0]
 
 
 @pytest.mark.parametrize(("chat", "length", "thinking", "pace", "expected", "later"), [
-    (OWNER, 80, 1, executor.TYPING_CPS, (4.0, 4.0), 120),  # 10 s to type, 1 s already shown: capped; then 120 characters
+    (OWNER, 80, 1, executor.TYPING_CPS, (1.5, 4.0), 120),  # 9 s left to type: the first bubble's 40%, capped at 1.5 s; then 120 characters
     (OWNER, 80, 17, executor.TYPING_CPS, (0.0, 3.0), 120),  # a slow generation adds nothing; the budget is spent
-    (OWNER, 20, 1, executor.TYPING_CPS, (1.5, 4.0), 120),  # a short first bubble types for its length
-    (OWNER, 80, 1, executor.ASSISTANT_TYPING_CPS, (4.0, 4.0), 120),
-    (GROUP, 24, 0, executor.TYPING_CPS, (0.6, 4.0), 120),  # a short group quip goes out fast
+    (OWNER, 20, 1, executor.TYPING_CPS, (0.6, 4.0), 120),  # a short first bubble types for 40% of its length
+    (OWNER, 80, 1, executor.ASSISTANT_TYPING_CPS, (1.5, 4.0), 120),
+    (GROUP, 24, 0, executor.TYPING_CPS, (0.24, 4.0), 120),  # a short group quip goes out fast
     (OWNER, 400, 29, executor.TYPING_CPS, (0.0, 3.0), 120),  # the reply cap is spent: 120 characters at double pace, capped
     (OWNER, 400, 29, executor.ASSISTANT_TYPING_CPS, (0.0, 3.0), 120),  # 120 characters at 32 a second, capped
     (OWNER, 400, 29, executor.TYPING_CPS, (0.0, 1.0), 12),  # a short later bubble still waits the 1 s gap

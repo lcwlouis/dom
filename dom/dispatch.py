@@ -21,7 +21,7 @@ import httpx
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramMigrateToChat
 
 from dom import (
-    answers, asked_send, guard, intent, news, notice, preferred_name, projects, room_style, salvage, secret_guard,
+    answers, asked_send, first_beat, guard, intent, news, notice, preferred_name, projects, room_style, salvage, secret_guard,
     side_threads, turn_log, workspace,
 )
 from dom.secrets import redact_secrets  # noqa: F401  read from here by dom.desktop.reports, so patches here reach it
@@ -80,7 +80,9 @@ from dom.triage import (
     Triage, chat_state, persona_card, triage_for_owner, triage_new_ask, triage_offline, triage_online, triage_stay,
     triage_urgency,
 )
-from dom.usage import ModelCallSkipped, Usage, check_model_allowed, local_hosts, model_request, request_kind, task_cost_pause
+from dom.usage import (
+    ModelCallSkipped, Usage, check_model_allowed, local_hosts, model_request, request_kind, task_cost_pause,
+)
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -98,7 +100,6 @@ ORPHAN_AGE = timedelta(seconds=10)  # an online chat's unread message this old l
 # message tries at once, so a top-up is noticed as soon as someone writes).
 PROVIDER_BUDGET_RETRY = timedelta(minutes=10)
 TRIAGE_WINDOW = 15
-OFFLINE_URGENCY = 1.5
 ASLEEP_URGENCY = 2.5
 URGENT_WAKE_MINUTES = 15
 MEDIA_CAP = 10  # descriptions per chat within MEDIA_CAP_WINDOW
@@ -167,6 +168,8 @@ class Arrival:
     typing: executor.TypingIndicator | None = None
     feedback: bool = True
     owner_call: Triage | None = None  # Jev's verdict on whether this arrival is someone trying to reach the owner
+    beat: asyncio.Task | None = None  # the first beat on its way (dom.first_beat); the reply settles it before it sends
+    beat_closed: bool = False  # the arrival was dropped or the reply is going out: nothing more of the beat is sent
 
     def note_owner_call(self, verdict: Triage) -> None:
         self.owner_call = verdict
@@ -175,6 +178,12 @@ class Arrival:
         if self.typing is not None:
             self.typing.stop()
             self.typing = None
+
+    def close_beat(self) -> None:
+        """No more of the beat: one still on its way is cancelled, which also ends its flood-wait retries."""
+        self.beat_closed = True
+        if self.beat is not None and not self.beat.done():
+            self.beat.cancel()
 
 
 @dataclass
@@ -302,6 +311,8 @@ class Dispatcher:
         self._failures: dict[tuple[int, int], int] = {}
         self._budget_retry_at: datetime | None = None  # background turns wait for this after a provider budget refusal
         self._last_sticker: dict[int, datetime] = {}
+        self._last_beat: dict[int, datetime] = {}  # when each chat last got a first beat (dom.first_beat)
+        self._beat_reactions: dict[int, int] = {}  # chat -> the message its beat reacted to: nothing else reacts to it
         self._media_times: dict[int, deque[datetime]] = {}
         self._bot_replies: dict[tuple[int, int], datetime] = {}  # (chat_id, bot_id) -> last reply
         self._bots_in_flight: set[tuple[int, int]] = set()
@@ -498,15 +509,18 @@ class Dispatcher:
             if self._latest.get(chat_id) is not msg:
                 return  # a newer message took over before this request started
             arrival.state = state
+            # The owner's DM answers an offline Dom after the debounce, whatever the urgency, so it is judged as if he were
+            # online: the same one Jev call, which now ends the debounce early and picks the effort, as it does online.
+            judged = state == "online" or (state == "offline" and scope == "owner_dm")
             card, xml = persona_card(self.app.home), self._triage_xml(chat_id, rows)
-            skills = await self._skill_choices() if state == "online" else []
+            skills = await self._skill_choices() if judged else []
             with turn_log.track(arrival.trace), model_request("triage", chat_id, partial(self.model_allowed, chat_id)):
                 turn_log.event(
                     "arrival", stage="triage", msg_id=msg.msg_id, state=state, scope=scope, unread=count,
                     skills=[name for name, _ in skills],
                 )
                 await check_model_allowed()
-                if state == "online":
+                if judged:
                     arrival.verdict = await triage_online(
                         self.jev, card, xml, owner_dm=scope == "owner_dm", skills=skills,
                         min_confidence=self.app.config.dispatch.triage_confidence, owner=owner, lessons=lessons,
@@ -529,7 +543,7 @@ class Dispatcher:
             return
 
         verdict = arrival.verdict
-        if verdict is None or state != "online" or self._latest.get(chat_id) is not msg or self._closing:
+        if verdict is None or not judged or self._latest.get(chat_id) is not msg or self._closing:
             return
         pending = self._arrivals.get(chat_id, {})
         if pending.get(msg.msg_id) is not arrival or not arrival.feedback:
@@ -537,15 +551,84 @@ class Dispatcher:
         attempt = self._active.get(chat_id)
         followups = self._followups.get(chat_id, {}).get(msg.thread_id)
         if (attempt is None or attempt.msg_id == msg.msg_id) and not followups:
-            if verdict.confident and verdict.action == "react" and verdict.emoji:
+            if state == "online" and verdict.confident and verdict.action == "react" and verdict.emoji:
                 arrival.reaction = self._spawn(self._perform_reaction(chat_id, msg.msg_id, verdict.emoji))
-            elif verdict.action == "reply" or not verdict.confident:
+            elif state == "offline" or verdict.action == "reply" or not verdict.confident:  # an offline Dom wakes to answer
                 if self.attention.can_type(chat_id, scope):
                     arrival.typing = executor.TypingIndicator(self.app.bot, chat_id, msg.thread_id, monotonic)
-        if verdict.ready and (timer := self._debounces.pop(chat_id, None)) is not None:
+                if self.app.config.dispatch.first_beat and first_beat.choose(
+                    verdict, scope=scope, reactions=chat_id not in self._reactions_off, rng=self.presence.rng,
+                    last=self._last_beat.get(chat_id), now=self.now(),
+                ):
+                    earlier = self._last_beat.get(chat_id)
+                    self._last_beat[chat_id] = self.now()  # held while it is on its way; set again when it lands
+                    arrival.beat = self._spawn(self._first_beat(arrival, verdict.emoji, earlier))
+        # The owner's DM answers an offline Dom after its whole 2-4 s wait, as it did when only urgency was asked, so a
+        # burst of messages is one turn; online, Jev's "done" ends the wait early.
+        if verdict.ready and not (state == "offline" and scope == "owner_dm") \
+                and (timer := self._debounces.pop(chat_id, None)) is not None:
             timer.cancel()
             first = self._first_notify.pop(chat_id)
             self._spawn(self._decide(chat_id, debounce_started=first, early=True))
+
+    async def _beat_open(self, arrival: Arrival) -> bool:
+        """Whether the beat may still go out: Dom is running, the chat is still approved and he is not asleep, the
+        message is still the one he is answering, and nothing of its reply has been sent."""
+        msg = arrival.msg
+        chat_id = msg.chat_id
+        if self._closing or arrival.beat_closed or self._latest.get(chat_id) is not msg:
+            return False
+        attempt = self._active.get(chat_id)
+        if attempt is not None and attempt.committed:
+            return False
+        if not await self._approved(chat_id):
+            return False
+        state, _ = self.presence.peek(await self.app.store.get_presence(chat_id), self._habits())
+        return state != "asleep" and not arrival.beat_closed and self._latest.get(chat_id) is msg
+
+    async def _first_beat(self, arrival: Arrival, emoji: str, earlier: datetime | None) -> None:
+        """React to the arrival's message with the emoji Jev picked (dom.first_beat). One attempt, never retried: a flood
+        wait would only land the reaction after the reply, and a retry would skip the checks of `_beat_open`. The whole
+        beat has `first_beat.DEADLINE`. Telegram taking the reaction is the delivery, the moment it returns: the chat's
+        gap runs from then, and nothing else reacts to that message. A beat that did not land gives its slot back."""
+        msg, started = arrival.msg, monotonic()
+        chat_id = msg.chat_id
+        landed = False
+        try:
+            async with asyncio.timeout(first_beat.DEADLINE):
+                if await self._beat_open(arrival):
+                    accepted = await executor.react(
+                        self.app.bot, chat_id, msg.msg_id, emoji, sleep=self.app.sleep,
+                        budget=executor.FloodBudget(remaining=0.0),  # a flood wait drops the beat; it is not waited out
+                    )
+                    if accepted:
+                        landed = True
+                        self._beat_reactions[chat_id] = msg.msg_id
+                        self._last_beat[chat_id] = self.now()  # the gap runs from the delivery
+                        arrival.trace.steps.append("First beat: reaction")
+                        log.info(
+                            "first beat in chat %s, %d ms after the verdict", chat_id, round((monotonic() - started) * 1000),
+                        )
+                    elif accepted is False:
+                        self._reactions_off.add(chat_id)
+        except TimeoutError:
+            log.info("first beat in chat %s ran past its %.0f s and was dropped", chat_id, first_beat.DEADLINE)
+        except Exception:
+            log.exception("could not send the first beat in chat %s", chat_id)
+        finally:
+            if not landed:
+                if earlier is None:
+                    self._last_beat.pop(chat_id, None)
+                else:
+                    self._last_beat[chat_id] = earlier
+    async def _settle_beat(self, arrival: Arrival | None) -> None:
+        """Before a reply is screened and sent: give a beat on its way `first_beat.SETTLE` to land, then close it, so
+        nothing of it lands after the reply's first message. A beat not known to have landed is dropped, not awaited."""
+        if arrival is None:
+            return
+        if arrival.beat is not None and not arrival.beat.done():
+            await asyncio.wait([arrival.beat], timeout=first_beat.SETTLE)
+        arrival.close_beat()
 
     async def _perform_reaction(self, chat_id: int, msg_id: int, emoji: str) -> executor.PerformResult:
         return await executor.perform(
@@ -932,7 +1015,7 @@ class Dispatcher:
         except Exception:
             log.exception("could not check presence for the sender wait in chat %s", chat_id)
             online = False
-        delay = self.presence.rng.uniform(2, 4 if online else 6)
+        delay = self.presence.rng.uniform(2, 4 if online or chat_id == self.app.owner_id else 6)
         deadline = min(cap, received + timedelta(seconds=delay))
         await self.sleep(max(0.0, (deadline - self.now()).total_seconds()))
         # A new message may cancel the timer, but must never cancel a turn in progress.
@@ -1182,6 +1265,7 @@ class Dispatcher:
         self._memory_asked.discard(old_chat_id)
         for arrival in self._arrivals.pop(old_chat_id, {}).values():
             arrival.stop_typing()
+            arrival.close_beat()
             if arrival.task is not None:
                 arrival.task.cancel()
         for task in self._media_tasks.pop(old_chat_id, ()):
@@ -1846,7 +1930,8 @@ class Dispatcher:
     ) -> None:
         """A dispatch that will not answer: its arrivals are done, and an interrupted attempt must not leak into the
         next, unrelated turn or count against its restart cap."""
-        self._take_arrivals(chat_id, through, thread_id=thread_id, filter_thread=filter_thread)
+        for arrival in self._take_arrivals(chat_id, through, thread_id=thread_id, filter_thread=filter_thread):
+            arrival.close_beat()
         if filter_thread:
             self._discard_topic_interrupted(chat_id, thread_id)
         else:
@@ -1929,7 +2014,7 @@ class Dispatcher:
         count_wakes = state == "offline" and total_unread >= habits.wake_after_messages
         resume_wake = resumed and catch_up
         if (state == "offline" and not background and not count_wakes and not resume_wake
-                and (scope == "friend_dm" or self.jev is None)):
+                and (scope == "friend_dm" or (self.jev is None and scope != "owner_dm"))):
             return False, until, False
         await check_model_allowed()
 
@@ -1949,7 +2034,7 @@ class Dispatcher:
         triage = None
         picked: str | None = None  # the skill Jev chose for this conversation, for the turn note
         urgency = None
-        if (state != "online" and scope == "owner_dm" and not background and not count_wakes and not resume_wake
+        if (state == "asleep" and scope == "owner_dm" and not background and not count_wakes and not resume_wake
                 and self.jev is not None):
             if use_arrival:
                 urgency = arrival.urgency
@@ -1963,9 +2048,9 @@ class Dispatcher:
             if not resume_wake and (urgency is None or urgency < ASLEEP_URGENCY):
                 return False, until, False
         elif state == "offline":
-            wake = resume_wake or background or count_wakes or (
-                urgency is not None and urgency >= OFFLINE_URGENCY
-            )
+            wake = resume_wake or background or count_wakes or scope == "owner_dm"  # away waits at most the debounce
+            if scope == "owner_dm" and use_arrival and arrival.verdict is not None:
+                triage, picked = arrival.verdict, arrival.verdict.skill  # its effort and skill count; a react or ignore does not
             if not wake and scope == "group" and self.jev is not None:
                 if use_arrival:
                     triage = arrival.verdict
@@ -2207,6 +2292,7 @@ class Dispatcher:
             not self.app.config.presence.seen_reaction or chat_id in self._reactions_off
             or chat_id < 0  # read receipts belong to DMs; 👀 on every quiet stretch of a group is noise
             or newest.is_bot or newest.msg_id is None
+            or self._beat_reactions.get(chat_id) == newest.msg_id  # the first beat already reacted to it
         ):
             return
         reacted = await executor.react(self.app.bot, chat_id, newest.msg_id, SEEN, sleep=self.app.sleep)
@@ -2324,6 +2410,7 @@ class Dispatcher:
                                 chat_id, scope, newest, live, window, until, away_count, final_bot_turn, habits,
                                 extra_note=note, attempt=attempt, skill=skill, pac=pac,
                             )
+                            await self._settle_beat(arrival)  # before the screening below: it sees what the reply sees
                             if await self._hold_for_leak_check(
                                 chat_id, scope, actions, title, attempt.pac_turn, thread_id=newest.thread_id,
                             ):
@@ -2381,6 +2468,8 @@ class Dispatcher:
                         follow_ups=weaves(actions),
                     )
 
+            if self._beat_reactions.get(chat_id) == newest.msg_id and actions.react:
+                actions = actions.model_copy(update={"react": None})  # one reaction on the message: the beat's
             queue_studio = None
             if actions.voice or actions.video_note or actions.image:
                 def queue_studio() -> None:
@@ -2925,6 +3014,7 @@ class Dispatcher:
         goal check-in): a good moment for media when `studio.proactive` is on (dom.studio.moments). `allow_media=False`
         withholds studio media for this turn (for example, any opener while `studio.proactive` is off)."""
         app = self.app
+        prompt_started = monotonic()
         now = self.now().astimezone(self.presence.tz)
         minutes = max(0, (until - now).total_seconds() / 60)
         title = live.chat_title if live else ""
@@ -3256,6 +3346,7 @@ class Dispatcher:
         # Started right before the try whose finally cancels it, so no await in between can leak the Jev task.
         if in_owner_dm and keep_word:
             turn_intent = self._turn_intent(chat_id, scope, window, unread, newest, "remind" in offered, repair_state)
+        turn_log.event("prompt_built", ms=round((monotonic() - prompt_started) * 1000))  # the note and the messages
         try:
             if attempt is None:
                 actions = await run_turn(
