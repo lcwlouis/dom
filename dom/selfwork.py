@@ -642,6 +642,21 @@ class SelfWork:
             return "the desktop is busy"
         return None
 
+    async def quiet_reason(self) -> str | None:
+        """Why Dom's own background checks (the nightly self-test, dom.selftest) must wait, or None: nobody is talking
+        to him, and neither a desktop task nor a task of his own (a build night included) is running. Unlike
+        `wait_reason` it doesn't ask that he is asleep or has a desktop."""
+        app = self.app
+        states = await self._presence()
+        if "online" in states.values() or app.dispatch.turn_running() or await self._owner_talking():
+            return "in a conversation"
+        if self.busy():
+            return "a task of his own is running"
+        fleet = app.desktop_worker
+        if fleet is not None and any(lane.worker.busy() for lane in fleet.lanes.values()):
+            return "the desktop is busy"
+        return None
+
     async def _presence(self) -> dict[int, str]:
         """Dom's presence in the owner's DM and every approved chat."""
         app = self.app

@@ -19,7 +19,7 @@ from pathlib import Path
 import httpx
 from aiogram import Bot, Dispatcher
 
-from dom import doctor, habits, journal_archive, lifecycle, reflection, release, service, setup, tracer
+from dom import doctor, habits, journal_archive, lifecycle, reflection, release, selftest, service, setup, tracer
 from dom.backup import backup, backup_before, restore
 from dom._version import VERSION
 from dom.claim import write_claim_code
@@ -42,7 +42,7 @@ from dom.llm import FallbackClient, routed_client
 from dom.media import MediaDescriber
 from dom.memory import service as memory_service
 from dom.memory_import import BATCH_SIZE, requeue_import
-from dom.stt import SttClient
+from dom.stt import stt_client
 from dom.search import SearchRouter, routed_search_client
 from dom.store import Store
 from dom.store.store import OutdatedDatabase
@@ -354,12 +354,7 @@ async def run(home: Path, *, carried_session: str | None = None) -> bool:
             client = chat_client(config, http, usage)
             jev = decisions_client(config, http, usage)
             media = routed_client(config, "media", http, usage)
-            stt_cfg = config.stt
-            stt_key = config.secret(stt_cfg.api_key_env) if stt_cfg.configured and stt_cfg.api_key_env else None
-            stt = (
-                SttClient(http, stt_cfg.base_url, stt_cfg.model, stt_key, stt_cfg.language, usage=usage)
-                if stt_cfg.configured else None
-            )
+            stt = stt_client(config, http, usage)
             studio = config.studio
             studio_token = config.secret(studio.token_env) if studio.enabled and studio.base_url else None
             app = App(
@@ -399,6 +394,7 @@ async def run(home: Path, *, carried_session: str | None = None) -> bool:
             app.dispatch.jobs.register("self-work", reflection.due, app.self_work.plan)
             # Noticings and goal progress run once nightly in the same reflection window (at most one small call).
             app.dispatch.jobs.register("noticings", reflection.due, app.noticings.reflect)
+            app.dispatch.jobs.register("selftest", selftest.due, partial(selftest.run_night, app))  # while Dom sleeps, when it's quiet
             app.dispatch.jobs.register("memory-upkeep", journal_archive.due, partial(journal_archive.run, app))
             app.dispatch.jobs.register("guest-artifacts", journal_archive.due, app.guest_desktop.prune_artifacts)
             app.dispatch._spawn(app.knowledge.run_background())
@@ -573,6 +569,10 @@ def main(argv: list[str] | None = None) -> int:
     backup_cmd.add_argument("home", type=Path)
     backup_cmd.add_argument("--keep", type=int, default=7)
     backup_cmd.add_argument("--to", type=Path)
+    selftest_cmd = sub.add_parser(
+        "selftest", help="try every route and feature that is on, with made-up data, and print what works (what Dom does nightly)",
+    )
+    selftest_cmd.add_argument("home", type=Path)
     doctor_cmd = sub.add_parser("doctor", help="check instance configuration and health")
     doctor_cmd.add_argument("home", type=Path)
     doctor_cmd.add_argument("--online", action="store_true", help="also contact Telegram and model providers")
@@ -707,6 +707,12 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.command == "doctor":
         return doctor.run(args.home, online=args.online)
+    if args.command == "selftest":
+        try:
+            return selftest.command(args.home, running=_running_bot_pid(args.home) is not None)
+        except (OSError, ValueError) as exc:
+            print(f"selftest failed: {exc}")
+            return 1
     if args.command == "memory":
         if args.memory_command == "migrate":
             return cmd_memory_migrate(args.home, apply=args.apply)

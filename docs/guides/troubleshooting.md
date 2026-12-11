@@ -297,6 +297,25 @@ variable's name in `config.toml`.
 The network guard for self-directed work wasn't verified from inside the sandbox, so tasks are refused. Install the
 desktop firewall with `sudo dom desktop-setup <home> --yes`. [Desktop](desktop.md#network-guard).
 
+<a id="selftest"></a>
+
+## selftest
+
+Dom tests himself once a night, while he sleeps and nobody is talking to him (and `dom selftest <home>` does it on
+demand), and tells you in your DM only when something is newly broken. He tries every route and feature that is on,
+for real, with made-up data: `dom doctor`'s checks (including the plugin sandbox and the plugin network), the chat
+model and each fallback, Jev, embeddings, a web search, a made-up picture described, a bundled voice clip
+transcribed, a harmless text through the scheduled jobs' output screen, a reminder scheduled and removed, a made-up
+fact recalled from layered memory (these two on a throwaway copy, never your real reminders or memory), the dashboard
+answering, and the sandbox's network guard. A check that fails is tried once more before it counts. A run stops
+paid checks at about five cents and everything at eight minutes; what it didn't get to shows as skipped.
+
+The latest run is one line in **Settings → Setup** (tap it for each check that failed or was skipped) and in
+`dom doctor`. The detail names what failed: fix it as that check's own section here says (`models.chat`, `models.triage`,
+`plugin.sandbox`, `self-work` and the rest), then run `dom selftest <home>` to see it pass. Once it passes you hear
+nothing; if it breaks again later you are told again. Dom also knows what is broken, so he doesn't promise anything
+that depends on it. Turn it off with `[selftest] enabled = false`.
+
 <a id="service.oom-policy"></a>
 
 ## service.oom-policy

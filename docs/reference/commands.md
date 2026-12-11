@@ -77,6 +77,7 @@ Run commands in the Dom app environment. Here `<home>` is the path to your home 
 | `dom init <home>` | Create a home and claim code. Use `--timezone` to set the time zone. |
 | `dom run <home>` | Run the Telegram bot. |
 | `dom doctor <home>` | Check configuration and health. Add `--online` to contact Telegram and model providers. |
+| `dom selftest <home>` | Try every route and feature that is on with made-up data, print each result and store the run (Dom does the same every night, and tells you only about something newly broken). Spends a few cents; exits 1 when something failed. See [troubleshooting](../guides/troubleshooting.md#selftest). |
 | `dom setup <home> [module]` | [Guided setup](#dom-setup), in the terminal or with `--web` in your browser. Add a module name to configure one part, such as `studio` for [where the studio runs](../guides/studio.md#choose-where-the-studio-runs). |
 | `dom dashboard-link <home>` | Print a one-time sign-in link for the dashboard on this machine ([details](#dom-dashboard-link)). |
 | `dom install-service <home>` | Preview systemd user units. Add `--yes` to install and start them. |

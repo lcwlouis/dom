@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 import time
 
-from dom import doctor
+from dom import doctor, selftest
 from dom.onboarding.engine import Context, safe_text
 from dom.onboarding.modules import REGISTRY, Module, module_status
 
@@ -77,7 +77,10 @@ def rows(ctx: Context) -> dict:
     """Offline status for every module this release has, in the order the checklist shows them."""
     checks = _checks(ctx)
     items = [row(module, ctx, checks) for module in REGISTRY.values() if module_status(module, ctx, checks) != "hidden"]
-    return {"rows": items, "required_failing": sum(item["tier"] == "required" and item["status"] == "attention" for item in items)}
+    return {
+        "rows": items, "required_failing": sum(item["tier"] == "required" and item["status"] == "attention" for item in items),
+        "selftest": selftest.summary(ctx.home, ctx.config),  # the last nightly self-test, one line; None until one has run
+    }
 
 
 def online(ctx: Context, module_id: str) -> list[dict]:

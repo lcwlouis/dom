@@ -1741,6 +1741,28 @@ class DesktopWorker:
         search and open the sites its own results name. `refusal` checks what it types into a search box or puts in an
         address's query; `interrupted` ends it early. Raises GuardRefused when the guard is not verified, and
         Interrupted when it was ended early (`progress` then holds what the wrap-up reported)."""
+        async with self._own_container() as client:
+            if reason := await guard(client):
+                raise GuardRefused(reason)
+            # The time budget is working time: it starts once the container is up and the guard has passed.
+            deadline = asyncio.get_running_loop().time() + row["minutes"] * 60
+            own = OwnRun(tuple(json.loads(row["sites_json"])), search=search, refusal=refusal)
+            # Only self-directed tools, whatever an older plan row lists (shell and Python are never offered).
+            names = frozenset(json.loads(row["tools_json"])) & frozenset(tools.OWN) | {"finish"}
+            if search is not None:
+                names |= {tools.SEARCH}
+            run = Run(
+                row["id"], owner, row["started_at"], OWN_SYSTEM_PROMPT, brief, names, row["steps_budget"], deadline,
+                step=lambda steps, until: step(steps), tool=partial(self._own_tool, own), is_own=True,
+                work_seconds=row["minutes"] * 60, interrupted=interrupted,
+            )
+            result, files, _ = await self._loop(client, run, progress)
+            return result, files
+
+    @contextlib.asynccontextmanager
+    async def _own_container(self):
+        """Dom's own local container, started with an emptied browser profile and held as this worker's job, and
+        removed again on the way out. Raises SandboxError when this isn't a local container or is already busy."""
         reset = getattr(self.sandbox, "reset_profile", None)
         if reset is None:
             raise SandboxError("self-directed work needs a local desktop container")
@@ -1751,26 +1773,16 @@ class DesktopWorker:
         try:
             with self.sandbox.in_use():
                 await reset()
-                client = await self.sandbox.ensure_running()  # bounded by the sandbox's own start timeout
-                if reason := await guard(client):
-                    raise GuardRefused(reason)
-                # The time budget is working time: it starts once the container is up and the guard has passed.
-                deadline = asyncio.get_running_loop().time() + row["minutes"] * 60
-                own = OwnRun(tuple(json.loads(row["sites_json"])), search=search, refusal=refusal)
-                # Only self-directed tools, whatever an older plan row lists (shell and Python are never offered).
-                names = frozenset(json.loads(row["tools_json"])) & frozenset(tools.OWN) | {"finish"}
-                if search is not None:
-                    names |= {tools.SEARCH}
-                run = Run(
-                    row["id"], owner, row["started_at"], OWN_SYSTEM_PROMPT, brief, names, row["steps_budget"], deadline,
-                    step=lambda steps, until: step(steps), tool=partial(self._own_tool, own), is_own=True,
-                    work_seconds=row["minutes"] * 60, interrupted=interrupted,
-                )
-                result, files, _ = await self._loop(client, run, progress)
-                return result, files
+                yield await self.sandbox.ensure_running()  # bounded by the sandbox's own start timeout
         finally:
             self._job = None
             await self._stop_sandbox()
+
+    async def verify_guard(self, guard: Callable[[SandboxClient], Awaitable[str | None]]) -> str | None:
+        """Start Dom's own container as a self-directed task does, run `guard` from inside it, and remove it again,
+        with no task: why the network guard is not verified, or None (the nightly self-test, dom.selftest)."""
+        async with self._own_container() as client:
+            return await guard(client)
 
     async def work_own_build(
         self, row: dict, build_row: dict, brief: str, owner: int, step: Callable[[int], Awaitable[None]],

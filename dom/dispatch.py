@@ -22,7 +22,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, Teleg
 
 from dom import (
     answers, asked_send, guard, intent, news, notice, preferred_name, projects, room_style, salvage, secret_guard,
-    side_threads, turn_log, workspace,
+    selftest, side_threads, turn_log, workspace,
 )
 from dom.secrets import redact_secrets  # noqa: F401  read from here by dom.desktop.reports, so patches here reach it
 from dom import window as chat_window
@@ -2994,6 +2994,7 @@ class Dispatcher:
                 recent_builds = await self._recent_builds(chat_id)
                 note += f"\n{self._active_work_note(active_reminders, active_desktop_tasks)}"
             briefing.append(await app.goals.turn_note(scope, chat_id))
+            briefing.append(selftest.turn_note(app))  # what his last self-test found broken, so he promises none of it
             if not scheduled_job:
                 briefing.append(await app.google.turn_note(scope, chat_id))
             if newest is not None:
