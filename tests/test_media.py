@@ -436,7 +436,7 @@ class Reader:
     def __init__(self, client=None):
         self.client, self.asked = client, 0
 
-    async def __call__(self):
+    async def __call__(self, size=None):
         self.asked += 1
         return self.client
 

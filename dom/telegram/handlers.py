@@ -221,9 +221,9 @@ class App:
         if self.cloud_studio is not None and self.cloud_studio.running_chat_keys is None:
             self.cloud_studio.running_chat_keys = self.running_chat_keys
 
-    async def _image_reader(self) -> ChatClient | None:
+    async def _image_reader(self, size: int | None = None) -> ChatClient | None:
         """The chat route's primary model when it takes images (dom.native_media), for the media describer."""
-        return await self.dispatch.native.image_reader()
+        return await self.dispatch.native.image_reader(size)
 
     def _primary_client(self) -> ChatClient:
         return self.client.primary if isinstance(self.client, FallbackClient) else self.client

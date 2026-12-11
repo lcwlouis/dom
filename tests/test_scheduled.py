@@ -423,8 +423,34 @@ async def test_an_undecided_output_whose_notice_fails_says_so_in_the_event(make_
     job = await create(app)
     await tick(app)
     assert (await latest(app, job))["state"] == "held"
+    assert not await owner_events(app, "notify the owner")  # an attempt is left: the run has no ending yet
+    await tick(app, minutes=1)  # the second and last attempt fails too
     assert not await owner_events(app, "notified the owner")
     assert len(await owner_events(app, "could not notify the owner")) == 1
+    await tick(app, minutes=2)
+    assert len(await owner_events(app, "could not notify the owner")) == 1
+
+
+async def test_a_held_notice_sent_on_its_second_attempt_leaves_one_event_saying_so(make_app, monkeypatch):
+    """Integration P3-7: the first send failed and the second went, and the owner's history held both "could not
+    notify" and "notified" for the one run. The event is written once, with the outbox's end."""
+    app = await ready(make_app, BRIEF)
+    app.jev.answer = lambda *_: verdict(confidence=0.3)
+    send = app.bot.send_message
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("telegram down")
+
+    monkeypatch.setattr(app.bot, "send_message", down)
+    job = await create(app)
+    await tick(app)
+    monkeypatch.setattr(app.bot, "send_message", send)
+    await tick(app, minutes=1)
+    run = await latest(app, job)
+    assert run["state"] == "held" and (await held_notice_state(app, run["id"]))["delivered"]
+    assert len(sends(app)) == 1
+    assert not await owner_events(app, "could not notify the owner")
+    assert len(await owner_events(app, "notified the owner")) == 1
 
 
 async def test_a_second_screen_can_settle_an_undecided_output(make_app):
@@ -1223,6 +1249,27 @@ async def test_old_deferred_draft_is_discarded_before_privacy_screen_upgrade(mak
     assert (await latest(app, job))['output'] == clean
     assert [message[2] for message in sends(app)] == [clean]
     assert all(private not in message[2] for message in sends(app))
+
+
+@pytest.mark.parametrize('screen_version', [None, 2])
+async def test_old_deferred_draft_that_passes_the_new_screen_is_sent_without_searching_or_writing_again(
+    make_app, screen_version,
+):
+    """Integration P2-4: an upgrade dropped a deferred draft whose run had nearly spent its cap, and the search
+    repeated for it was refused, losing the slot. The draft is screened again instead and goes when it passes."""
+    kept = 'Stocks rose today, led by chip makers.'
+    app = await ready(make_app)
+    job = await create(app, queries=['market news'])
+    await app.store.defer_job_slot(job, NOW.date().isoformat(), NOW.isoformat(), 'busy')
+    payload = {'stamp': job['updated_at'], 'bubbles': [kept]}
+    if screen_version is not None:
+        payload['screen_version'] = screen_version
+    app.store._conn.execute('UPDATE job_runs SET draft_json = ? WHERE job_id = ?', (json.dumps(payload), job['id']))
+    await tick(app)
+    assert (await latest(app, job))['state'] == 'sent'
+    assert [message[2] for message in sends(app)] == [kept]
+    assert not app.search_client.calls and not app.script.requests  # nothing searched or written again
+    assert any(kept in state for state, _ in app.jev.calls)  # the v3 screen read it before it went
 
 
 @pytest.mark.parametrize('failure', ['telegram', 'crash'])

@@ -8,9 +8,10 @@ def test_a_numbered_pick_sends_that_sticker_and_stores_the_bare_emoji():
     assert resolve_sticker(TABLE, " 📚 ") == (["a", "b"], "📚")
 
 
-def test_an_unknown_number_falls_back_to_any_sticker_of_the_emoji():
-    for raw in ("📚9", "📚0", "📚 3", "📚1"):
-        assert resolve_sticker(TABLE, raw) == (["a", "b"], "📚")
+def test_an_unknown_number_is_an_unknown_pick_never_another_sticker_of_the_emoji():
+    """Integration P3-6: 📚9 with only 📚 and 📚2 on offer sent a random 📚 sticker. A number names one sticker."""
+    for raw in ("📚9", "📚0", "📚 3", "📚1", "🍵1"):
+        assert resolve_sticker(TABLE, raw) is None
 
 
 def test_words_or_unknown_emoji_resolve_to_nothing():

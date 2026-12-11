@@ -20,7 +20,9 @@ from dom import modalities, turn_log
 from dom.acp import AcpError, acp_clients
 from dom.adapters import ListedModel, WireRequest, adapter_for, openrouter_host  # noqa: F401  (openrouter_host: other modules import it from here)
 from dom.config import ACP_ROLES, AUTO_EFFORT, Config, ModelRole, ProviderEndpoint
-from dom.usage import Kind, UsageRecorder, check_model_allowed, is_local_url, provider_address, request_kind
+from dom.usage import (
+    Kind, UsageRecorder, check_model_allowed, count_attempt, is_local_url, provider_address, request_kind,
+)
 
 if TYPE_CHECKING:
     from dom.effort import TurnEffort
@@ -339,6 +341,7 @@ class ChatClient:
             await check_model_allowed()
             if not self.available:
                 raise MissingProviderKey("Set the provider's API key in .env.")
+            count_attempt()
             try:
                 with turn_log.model_call(
                     self.endpoint.model, kind, messages, tools, fallback=fallback, host=self.address, body=body, url=url,
