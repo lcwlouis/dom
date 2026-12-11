@@ -692,7 +692,7 @@ DOM_PLACE_REASON = "Dom's own place: its note stays on his life page, not your p
 _UNTOUCHED_MOVED = (
     "SELECT f.id FROM memory_facts f WHERE f.about_entity_id = ? AND f.source_kind = 'migration' "
     "AND NOT EXISTS (SELECT 1 FROM memory_events e JOIN memory_change_units u ON u.id = e.unit_id "
-    "  WHERE e.fact_id = f.id AND u.actor != 'migration') "
+    "  WHERE e.fact_id = f.id AND u.actor NOT IN ('migration', 'auto_demote', 'date_age')) "  # upkeep isn't a touch
     "AND NOT EXISTS (SELECT 1 FROM memory_fact_sources s WHERE s.fact_id = f.id AND s.message_id IS NOT NULL) "
     "AND NOT EXISTS (SELECT 1 FROM memory_inbox i WHERE i.target_fact_id = f.id) "
     "AND NOT EXISTS (SELECT 1 FROM memory_facts g WHERE g.superseded_by_fact_id = f.id) "
