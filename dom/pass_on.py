@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape, quoteattr
 from zoneinfo import ZoneInfo
 
-from dom import guard, turn_log
+from dom import guard, secret_guard, turn_log
 from dom.active_context.words import sensitive_kind, stem
 from dom.agent import model_id, unfence
 from dom.attention import filter_fact
@@ -733,7 +733,8 @@ class PassOn:
         labels = await store.person_labels(item["said_by"]) if item["said_by"] is not None else []
         state = decision_state(
             item["gist"], labels[0] if labels else "someone", message.text, _local(message.created_at, self.tz),
-            store.format_chat_window_xml(str(chat_id), since, self.tz) if since else "(nothing yet)",
+            store.format_chat_window_xml(str(chat_id), since, self.tz, mask=await secret_guard.masker(self.app))
+            if since else "(nothing yet)",
             _local(self.now().isoformat(), self.tz), f'"{item["source_title"]}"',
         )
         targets = {

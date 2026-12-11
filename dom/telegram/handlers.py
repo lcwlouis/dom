@@ -35,7 +35,7 @@ from dom.config import MODEL_ROLES, Config, load_config
 from dom.deletion import STALE_MESSAGE, hash_matches, stamp_matches, stamp_token
 from dom.public_id import OUT_OF_DATE
 from dom.dispatch import Dispatcher
-from dom.tracer import TraceWriter
+from dom.tracer import TraceWriter, instance_secrets
 from dom import release, secret_guard, workspace
 from dom.desktop import files as desktop_files
 from dom.desktop.fleet import DesktopFleet
@@ -182,6 +182,7 @@ class App:
             spawn=lambda coro: self.dispatch._spawn(coro),
             request_context=lambda: self.dispatch.sticker_media_request(),
             notes_in_files=lambda: not memory_service.layered(self),
+            secrets=lambda: instance_secrets(self.config),
         )
         self.memory_import = MemoryImport(self)
         self.memory_doctor = MemoryDoctor(self)

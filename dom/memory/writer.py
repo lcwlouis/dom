@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
-from dom import fact_match, notes
+from dom import fact_match, notes, secret_guard
 from dom.agent import model_id, unfence
 from dom.capabilities import NO_CAPABILITY_NOTES, states_own_capability
 from dom.interests import NOT_A_SEED
@@ -618,7 +618,9 @@ async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
              + (" " + STATUS_RULE if status is not None else "")},
             {"role": "user", "content": "\n\n".join([
                 context_text(shown), pages_note(scope, chat_id, known),
-                store.format_chat_window_xml(str(chat_id), batch, ZoneInfo(app.config.timezone)), FORMAT_NOTE,
+                store.format_chat_window_xml(
+                    str(chat_id), batch, ZoneInfo(app.config.timezone), mask=await secret_guard.masker(app),
+                ), FORMAT_NOTE,
                 *memory_pass.mind_note(scope),
             ])},
         ]

@@ -3289,7 +3289,9 @@ class Dispatcher:
                 attachments, media_notes = await self.native.prepare(chat_id, window)
             except Exception:
                 log.exception("could not attach media to the prompt in chat %s", chat_id)
-        rendered = app.store.render_chat_window(chat_id, window, self.presence.tz, media_notes)
+        rendered = app.store.render_chat_window(
+            chat_id, window, self.presence.tz, media_notes, mask=await secret_guard.masker(app),
+        )
         messages = build_messages(
             app.home, scope, chat_id, participants, rendered.xml, note,
             sliders=sliders, preset=preset, memory_text=snap.memory_text, notes_blocks=snap.notes_blocks,

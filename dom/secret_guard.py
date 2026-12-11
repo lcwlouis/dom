@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from dom.models import IncomingMessage
@@ -59,14 +60,25 @@ def mask(text: str, secrets: Secrets) -> tuple[str, int]:
     text, found = mask_shapes(text)
     return text, count + found
 
-async def masked(app: App, text: str) -> tuple[str, int]:
-    """`mask` with this instance's own secrets, for a caller that has only text. Reads `.env`, off the event loop."""
+async def _secrets(app: App) -> Secrets:
+    """This instance's secrets. Reads `.env`, off the event loop."""
     try:
-        secrets = await asyncio.to_thread(instance_secrets, app.config)
+        return await asyncio.to_thread(instance_secrets, app.config)
     except Exception as exc:  # an unreadable .env must not lose the message: the shapes are still masked
         log.warning("could not read this instance's secrets for masking: %s", type(exc).__name__)
-        secrets = Secrets()
-    return mask(text, secrets)
+        return Secrets()
+
+
+async def masked(app: App, text: str) -> tuple[str, int]:
+    """`mask` with this instance's own secrets, for a caller that has only text."""
+    return mask(text, await _secrets(app))
+
+
+async def masker(app: App) -> Callable[[str], str]:
+    """`mask` with this instance's own secrets read once, for a caller that masks many texts: the media descriptions
+    of a chat window rendered into a prompt (`dom.store.store.render_chat_window`)."""
+    secrets = await _secrets(app)
+    return lambda text: mask(text, secrets)[0]
 
 
 async def screen(app: App, msg: IncomingMessage) -> IncomingMessage:
