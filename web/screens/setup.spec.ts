@@ -50,7 +50,12 @@ test("set-up and optional parts are one line that opens on a tap; parts that nee
   // Whether Plugins can run depends on the machine (bubblewrap on Linux), so the test fixes it as needing attention.
   await page.route("**/api/setup", async (route) => {
     const data = await (await route.fetch()).json();
-    for (const row of data.rows) if (row.id === "plugins") row.status = "attention";
+    for (const row of data.rows) {
+      if (row.id !== "plugins") continue;
+      row.status = "attention";
+      row.detail ||= "Plugins that need internet are off because their network is not ready.";
+      row.docs ||= "docs/guides/troubleshooting.md#plugin.sandbox";
+    }
     await route.fulfill({ json: data });
   });
   await page.goto("/app/system/setup");
