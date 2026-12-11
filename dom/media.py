@@ -132,8 +132,12 @@ class MediaDescriber:
         async with self._one_at_a_time:
             return await self._describe("sticker", media, request or nullcontext(), prompt, propagate_skip=True)
 
+    async def sees_images(self) -> bool:
+        """Whether a picture can be described now: by the media route, or by a chat model known to take images."""
+        return self._media_ready() or (self.image_reader is not None and await self.image_reader() is not None)
+
     async def describe_desktop(self, screenshot: bytes) -> str | None:
-        if not self._can_describe("image_url") or not screenshot or len(screenshot) > MAX_BYTES["photo"]:
+        if not screenshot or len(screenshot) > MAX_BYTES["photo"] or not await self.sees_images():
             return None
         encoded = base64.b64encode(screenshot).decode("ascii")
         messages = [{"role": "user", "content": [
@@ -155,8 +159,8 @@ class MediaDescriber:
     ) -> str | None:
         try:
             part_type = _PART_TYPES.get(kind)
-            if part_type is None:
-                return None
+            if part_type is None or not await self._has_route(part_type):
+                return None  # nothing could describe it: not downloaded
             mime, data = await download(self.bot, media)
             # A callable factory (not an AsyncContextManager instance, since an asynccontextmanager-decorated function is also callable as
             # a ContextDecorator) yields a fresh context per attempt; an AsyncContextManager instance is entered once
@@ -222,6 +226,11 @@ class MediaDescriber:
 
     def _can_describe(self, part_type: str) -> bool:
         return self._media_ready() or (part_type == "image_url" and self.image_reader is not None)
+
+    async def _has_route(self, part_type: str) -> bool:
+        if part_type == "image_url":
+            return await self.sees_images()
+        return self._media_ready() or (part_type == "input_audio" and self.stt is not None)
 
     async def _on_chat_model(self, messages: list[dict]) -> str | None:
         """The chat route's primary model's description of a picture, or None when it takes no images (or nothing

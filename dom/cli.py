@@ -365,7 +365,7 @@ async def run(home: Path, *, carried_session: str | None = None) -> bool:
             app = App(
                 config=config, home=Home(home), store=store, client=client,
                 bot=bot, bot_username=me.username or "", jev=jev, bot_id=me.id, bot_topics=bool(getattr(me, "has_topics_enabled", False)),
-                media_describer=MediaDescriber(media if media.available else None, bot, stt=stt) if (media.available or stt is not None) else None,
+                media_describer=MediaDescriber(media if media.available else None, bot, stt=stt),
                 stt=stt,
                 search_client=search_client(config, http, usage), gifs=gif_search(config, http),
                 studio=StudioClient(studio, studio_token, studio_http) if studio_token else None,

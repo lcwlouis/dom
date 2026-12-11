@@ -1146,8 +1146,8 @@ async def name_sticker(app: App, set_name: str, index: int | None, name: str) ->
 
 
 async def refresh_sticker_descriptions(app: App) -> str:
-    if app.media_describer is None:
-        return "Sticker descriptions unavailable: media model is not configured."
+    if app.media_describer is None or not await app.media_describer.sees_images():
+        return "Sticker descriptions unavailable: no media model, and the chat model isn't known to take images."
     try:
         pending = await app.stickers.refresh_descriptions()
     except (OSError, ValueError) as error:

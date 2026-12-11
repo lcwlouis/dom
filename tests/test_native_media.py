@@ -927,6 +927,34 @@ async def test_an_unknown_chat_model_leaves_pictures_to_the_media_model_and_is_l
     assert (await app.dispatch.native.image_reader()).kind == "media"
 
 
+async def test_a_chat_only_setup_still_describes_stickers_on_the_chat_model(make_app):
+    """No media model and no STT: the describer still exists at start-up, after a routes save and with STT off, and a
+    sticker preview goes to the chat model when it takes images."""
+    app = make_app(contents=("A grinning cat.", "A sleepy cat.", "A waving cat."))
+    sticker = {"kind": "sticker", "file_id": "s1", "file_size": 100, "mime": "image/webp"}
+
+    async def described():
+        app.media_describer.bot = FakeDownload()
+        return await app.media_describer.describe_sticker(sticker)
+
+    assert app.media_describer is not None and app.media_describer.client is None  # start-up
+    assert await described() is None and not app.script.requests  # a text-only chat model: nothing is downloaded
+    see(app)
+    assert await described() == "A grinning cat."
+    media = ModelEndpoint(base_url="https://media.test/v1", model="eyes", api_key_env="NO_MEDIA_KEY")  # no key set
+    seeing = endpoint(input=SEEING)
+    saved = app.config.model_copy(update={"models": {"chat": seeing, "media": media, "drafting": seeing}})
+    app.use_model_routes(app.model_routes(saved))
+    assert app.media_describer is not None and app.media_describer.client is None
+    assert await described() == "A sleepy cat."
+    app.refresh_stt()  # STT is off
+    assert app.media_describer is not None and app.media_describer.stt is None
+    assert await described() == "A waving cat."
+    images = [part for request in app.script.requests for message in request["messages"]
+              for part in (message["content"] if isinstance(message["content"], list) else ()) if part["type"] == "image_url"]
+    assert len(images) == 3
+
+
 async def test_the_app_wires_the_image_reader_into_the_media_describer(make_app):
     app = make_app()
     media = ModelEndpoint(base_url="https://media.test/v1", model="eyes", api_key_env=None)

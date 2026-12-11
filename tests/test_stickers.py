@@ -301,6 +301,7 @@ async def test_reply_turn_never_runs_or_waits_for_media_descriptions(make_app):
     describer, downloads, calls = make_describer({"file-a": "Owl perched on stacked books, studious"})
     put(app.home, "stickers.toml", f"sets = [{json.dumps(SET)}]")
     # Load the set without a media describer, then attach one right before the turn.
+    app.media_describer = None
     await app.stickers.refresh()
     app.media_describer = describer
 
