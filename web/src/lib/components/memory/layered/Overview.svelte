@@ -17,7 +17,9 @@
     ["You", ["owner"]], ["People", ["person"]], ["Groups", ["group"]], ["Places, projects and goals", ["place", "project", "goal"]],
     ["Topics", ["topic"]],
   ];
-  const share = $derived(Math.min(100, Math.round((data.used / Math.max(1, data.budget)) * 100)));
+  // How much Dom keeps in mind, as one line; the tokens on tap, how upkeep works behind (i) (less always-on text).
+  const count = $derived(data.always_in_mind.length);
+  const over = $derived(data.used > data.budget);
   // Always in mind shows its first few until asked: all of it pushed Pages, the way to a person, off the first screen.
   const FIRST = 5;
   let everything = $state(false);
@@ -46,19 +48,20 @@
     <Card.Header>
       <div class="flex items-center gap-1.5">
         <Card.Title class="flex items-center gap-2 text-lg"><Brain class="size-5" aria-hidden="true" />Always in mind</Card.Title>
-        <InfoGlyph label="About Always in mind">Read on every turn, in the chats each fact may be seen in. Past the budget, Dom moves the least-used facts to Recalled when needed overnight and tells you why.</InfoGlyph>
+        <InfoGlyph label="About Always in mind">Read on every turn, in the chats each fact may be seen in. Overnight Dom moves down what nobody mentioned for three weeks and moves up what he keeps recalling, and says why in Recent changes.</InfoGlyph>
       </div>
     </Card.Header>
     <Card.Content class="grid gap-3">
-      <div>
-        <div class="mb-1 flex justify-between text-meta text-muted-foreground">
-          <span>About {data.used.toLocaleString()} of {data.budget.toLocaleString()} tokens</span>
-          <span>{data.always_in_mind.length} fact{data.always_in_mind.length === 1 ? "" : "s"}</span>
-        </div>
-        <div class="h-2 overflow-hidden rounded-full bg-raised" role="meter" aria-label="Always in mind budget used" aria-valuemin={0} aria-valuemax={data.budget} aria-valuenow={data.used}>
-          <div class={share >= 100 ? "h-full bg-coral" : "h-full bg-signal"} style={`width: ${share}%`}></div>
-        </div>
-      </div>
+      <details class="group -mx-1">
+        <summary class="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-md px-1 text-sm text-muted-foreground hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none [&::-webkit-details-marker]:hidden">
+          <span>Dom keeps {count} thing{count === 1 ? "" : "s"} in mind{#if over}<span class="text-coral"> · over its budget</span>{/if}</span>
+          <ChevronRight class="size-3.5 transition-transform group-open:rotate-90" aria-hidden="true" />
+        </summary>
+        <p class="mt-2 px-1 text-meta text-muted-foreground">
+          About {data.used.toLocaleString()} of {data.budget.toLocaleString()} tokens; he keeps it near {data.target.toLocaleString()} so
+          there's room for new things.
+        </p>
+      </details>
       {#if data.always_in_mind.length}
         <ul class="-mx-3 grid gap-0.5">
           {#each shown as fact (fact.id)}<FactRow {fact} showPage pageDefault={defaults.get(fact.page_id)} {onopen} />{/each}

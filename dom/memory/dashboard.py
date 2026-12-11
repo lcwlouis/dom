@@ -118,7 +118,8 @@ def overview(conn: sqlite3.Connection, owner_id: int, budget: int) -> dict[str, 
                       "default_visibility": row[3], "facts": row[4] or 0, "always_in_mind": row[5] or 0})
     inbox = conn.execute("SELECT COUNT(*) FROM memory_inbox WHERE state IN ('needs_owner', 'waiting')").fetchone()[0]
     return {
-        "budget": budget, "used": sum(tokens(f["text"]) for f in hot), "always_in_mind": _facts(conn, owner_id, hot),
+        "budget": budget, "target": demotion.target(budget), "used": sum(tokens(f["text"]) for f in hot),
+        "always_in_mind": _facts(conn, owner_id, hot),
         "pages": pages, "inbox": inbox, "recent": _units(conn),
     }
 

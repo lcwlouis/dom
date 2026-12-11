@@ -1,0 +1,1 @@
+- **No more always-full memory bar.** The Memory page now says in one line how many things Dom keeps in mind; tap it for the token count and the room he leaves; its (i) says how overnight upkeep works.
