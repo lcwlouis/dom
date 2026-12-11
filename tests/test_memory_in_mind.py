@@ -29,7 +29,7 @@ def tx(store, fn):
 
 
 def add(store, text, *, used, layer="hot", policy="auto", voice="said", uses=0, confirmed=False, page="owner",
-        source="owner", said_by_owner=False):
+        source="owner", said_by_owner=False, excerpt=""):
     def run(conn):
         unit = engine.open_unit(conn, "owner", "seed")
         entity = (db.owner_entity(conn, OWNER) if page == "owner"
@@ -37,6 +37,7 @@ def add(store, text, *, used, layer="hot", policy="auto", voice="said", uses=0, 
                   else db.ensure_entity(conn, "person", page, page.title(), str(OWNER)))
         fact_id = unit.add(entity, text, voice=voice, source_kind=source, layer=layer, policy=policy,
                            said_by=db.owner_entity(conn, OWNER) if said_by_owner else None,
+                           excerpt=excerpt,
                            confirmed=confirmed, last_used_at=used.isoformat(), created_at=used.isoformat())
         conn.execute("UPDATE memory_facts SET use_count = ? WHERE id = ?", (uses, fact_id))
         return fact_id
@@ -117,6 +118,21 @@ def test_unmentioned_for_three_weeks_moves_down_even_under_budget_but_confirmed_
     assert layer(store, quiet) == "warm" and layer(store, recent) == "hot" and layer(store, core) == "hot"
     reason = store._conn.execute("SELECT reason FROM memory_events WHERE op = 'demote'").fetchone()[0]
     assert reason.startswith("Not mentioned since 9 November")
+
+
+def test_the_owners_profile_is_core_like_what_they_confirmed(store):
+    rule = add(store, "Messages only between 06:30 and 21:30 " + "r" * 30, used=NOW - timedelta(days=60),
+               source="migration", excerpt="private/USER.md")
+    headed = add(store, "Prefers plain replies " + "h" * 30, used=NOW - timedelta(days=60), source="migration",
+                 excerpt="private/USER.md › Style")
+    noted = add(store, "Background note " + "n" * 30, used=NOW - timedelta(days=2), source="migration",
+                excerpt="private/NOTES.md › Background")
+    busy = add(store, "Busy project note " + "b" * 30, used=NOW - timedelta(days=1), uses=30, layer="warm", page="42")
+    budget = math.ceil((tokens(row(store, rule)["text"]) + tokens(row(store, headed)["text"]) + 1)
+                       / demotion.TARGET_SHARE)
+    night(store, budget)
+    assert (layer(store, rule), layer(store, headed)) == ("hot", "hot")  # never for disuse, last to make room
+    assert (layer(store, noted), layer(store, busy)) == ("warm", "warm")
 
 
 def test_the_three_week_clock_starts_at_the_re_sort(store):

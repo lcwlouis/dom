@@ -48,7 +48,8 @@ PROMOTE_USES = 3
 PROMOTE_WITHIN = timedelta(days=14)
 MAX_UP = 5  # moves up a night: what Dom keeps in mind shifts a few facts at a time
 ROOM_REASON = "Made room for what matters more; still recalled when relevant"
-SINCE_KEY = "memory:in_mind_since"  # when mentions of loaded facts started counting as use (`resort_once`)
+SINCE_KEY = "memory:in_mind_since"
+PROFILE = "private/USER.md"  # when mentions of loaded facts started counting as use (`resort_once`)
 _MONTH = re.compile(r"\d{4}-\d{2}")
 ASK_REASON = "Always in mind is over its budget; Dom would like to move this to Recalled when needed"
 
@@ -129,12 +130,23 @@ def target(budget: int) -> int:
     return int(budget * TARGET_SHARE)
 
 
-def importance(fact: dict[str, Any], now: datetime, owner_page: int | None = None) -> float:
+def profile_facts(conn: sqlite3.Connection) -> frozenset[int]:
+    """Facts moved over from the owner's profile (`private/USER.md`), which was read on every turn: core, like a
+    fact the owner confirmed."""
+    return frozenset(row[0] for row in conn.execute(
+        "SELECT DISTINCT fact_id FROM memory_fact_sources WHERE excerpt = ? OR excerpt LIKE ?",
+        (PROFILE, f"{PROFILE} %"),
+    ))
+
+
+def importance(
+    fact: dict[str, Any], now: datetime, owner_page: int | None = None, profile: frozenset[int] = frozenset(),
+) -> float:
     """How much a fact matters to keep in mind: about the owner or in the shared notes (all that other chats keep in
-    mind), confirmed by the owner (or at least said by them), and used, often and lately. Dom's own inferences count
-    least."""
+    mind), confirmed by the owner or from their profile (or at least said by them), and used, often and lately.
+    Dom's own inferences count least."""
     score = {"owner": 2.0, "topic": 2.0, "project": 1.0, "goal": 1.0}.get(fact["entity_kind"], 0.0)
-    if fact["confirmed_by_owner"]:
+    if fact["confirmed_by_owner"] or fact["id"] in profile:
         score += 3
     elif fact["source_kind"] == "owner" or (fact["said_by_entity_id"] is not None
                                             and fact["said_by_entity_id"] == owner_page):
@@ -149,9 +161,9 @@ def importance(fact: dict[str, Any], now: datetime, owner_page: int | None = Non
     return score
 
 
-def _core(fact: dict[str, Any]) -> bool:
-    """What the owner confirmed about themselves: kept in mind even when nobody mentions it."""
-    return bool(fact["confirmed_by_owner"]) and fact["entity_kind"] == "owner"
+def _core(fact: dict[str, Any], profile: frozenset[int]) -> bool:
+    """What the owner confirmed about themselves, or their profile said: kept in mind even when nobody mentions it."""
+    return (bool(fact["confirmed_by_owner"]) or fact["id"] in profile) and fact["entity_kind"] == "owner"
 
 
 def _since_start(conn: sqlite3.Connection) -> datetime | None:
@@ -178,6 +190,7 @@ def tidy(
     facts = hot_facts(conn)
     owner = db.find_entity(conn, "owner", "owner")
     owner_page = int(owner["id"]) if owner else None
+    profile = profile_facts(conn)
     total = sum(tokens(f["text"]) for f in facts)
     goal = target(budget)
     unit: engine.Unit | None = None
@@ -201,7 +214,7 @@ def tidy(
         moved.add(fact["id"])
 
     for fact in sorted(movable, key=_staleness):
-        if not _core(fact) and _unused(fact, now, start):
+        if not _core(fact, profile) and _unused(fact, now, start):
             move_down(fact, _since(fact, now, zone))
     # What stays and what comes up is one ranking: the most important fill the target, the facts already in mind
     # winning ties, and a fact Dom keeps recalling can take the place of one nobody uses. The shared notes are all
@@ -213,21 +226,21 @@ def tidy(
     keep: set[int] = set()
     ups = 0
     for fact in sorted([*pool, *candidates],
-                       key=lambda f: (-importance(f, now, owner_page), f["layer"] != "hot", f["id"])):
+                       key=lambda f: (-importance(f, now, owner_page, profile), f["layer"] != "hot", f["id"])):
         coming = fact["layer"] != "hot"
         if (size := tokens(fact["text"])) <= room and not (coming and ups >= MAX_UP):
             keep.add(fact["id"])
             room -= size
             ups += coming
     for fact in sorted((f for f in pool if f["id"] not in keep),
-                       key=lambda f: (importance(f, now, owner_page), _staleness(f))):
+                       key=lambda f: (importance(f, now, owner_page, profile), _staleness(f))):
         move_down(fact, ROOM_REASON)
     asked = 0
     if total > budget:
         asked = _ask(conn, [f for f in facts if f["demote_policy"] == "ask"], now, the_unit)
     promoted = 0
     for fact in sorted((f for f in candidates if f["id"] in keep),
-                       key=lambda f: (-importance(f, now, owner_page), f["id"])):
+                       key=lambda f: (-importance(f, now, owner_page, profile), f["id"])):
         the_unit().set_layer(fact["id"], "hot",
                              reason=f"Recalled {fact['use_count']} times lately, so Dom keeps it in mind")
         total += tokens(fact["text"])
