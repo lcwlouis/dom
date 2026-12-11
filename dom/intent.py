@@ -103,7 +103,10 @@ QUESTIONS: dict[str, dict] = {
             "Do the owner's new messages tell Dom to stop, or that it is fine, to ping him when people in his other "
             "chats ask for him, to pass things between his chats, or to check back with people on things they told "
             "him (\"stop pinging me from the book club\", \"don't ping me about memes\", \"never pass work stuff to the "
-            "family group\", \"stop checking in on Sam\", \"no more follow-ups in the climbing group\")?" + _NOT_A_REQUEST
+            "family group\", \"stop checking in on Sam\", \"no more follow-ups in the climbing group\"), or tell Dom he "
+            "need not check back, or ask him again, about one thing he mentioned (\"no need to check back about the "
+            "badminton\")? Not this: asking Dom to check in on him less in general (\"don't check in on me so much\"), "
+            "or words he quotes from someone else." + _NOT_A_REQUEST
         ),
     },
     "goal": {
@@ -216,6 +219,29 @@ _REMINDER_HISTORY = re.compile(
     r"|\b(?:reminder|ping|nudge)\b[^.!?\n]{0,55}\b(?:fired|gone off|sent|delivered)\b)",
     re.I,
 )
+
+
+# The owner calling off a check-in ("you don't need to check back about the badminton", "no need to ask me again about
+# that"): the chat model answers "noted" without the tool call that closes it (F-7), so the call is required. These
+# words only nominate a message, anywhere in it; Jev's "rule" answer decides whether the owner himself is calling it
+# off (not a quote, not "don't check in on me so much"), and `called_off` joins the two.
+_CHECK_BACK_WORDS = re.compile(
+    r"\b(?:no\s+need|(?:don'?t|do\s+not)\s+need|stop|quit|no\s+more|don'?t|do\s+not|never)\b(?!\s+(?:forget|remember)\b)[^.!?\n]{0,50}?"
+    r"\b(?:check(?:ing)?[\s-]+(?:in|back)|check-?ins?|follow(?:ing)?[\s-]+ups?|ask(?:ing)?\b[^.!?\n]{0,20}\bagain)\b",
+    re.I,
+)
+CHECK_BACK_OFF_TASK = (
+    "The owner called off checking back. If he means one thing you were going to ask about (the badminton), call "
+    "between_chats with action=drop and description=that thing in his words; if he means a person or a chat, save a "
+    "never rule with about=follow_ups. If nothing fits, or the tool refuses, tell him what is missing instead of saying "
+    "it is done. Call it now."
+)
+
+
+def called_off(texts: Sequence[str]) -> bool:
+    """Whether any of the owner's words nominate a call-off of a check-in. Only a nomination: the caller also needs the
+    intent answer to say he asked for a rule about checking back."""
+    return any(_CHECK_BACK_WORDS.search(text.replace("\u2019", "'")) for text in texts)
 
 
 def required_lookup(unread: Sequence[UnreadText], offered: Collection[str]) -> tuple[str, str] | None:

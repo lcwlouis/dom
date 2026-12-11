@@ -1341,6 +1341,10 @@ async def test_a_turn_that_read_outside_content_cannot_change_rules(make_app):
     call = {"function": {"name": "between_chats", "arguments": json.dumps({"action": "add", "effect": "free"})}}
     refused = await execute_tool_call(call, offered, ctx)
     assert refused.startswith("error: Not changed") and rules(app) == []
+    # Calling off one check-in only does less, so reading outside content does not hold it back (live F-7 re-check:
+    # a window that carried outside content refused the owner's own "no need to check back").
+    drop = {"function": {"name": "between_chats", "arguments": json.dumps({"action": "drop"})}}
+    assert not (await execute_tool_call(drop, offered, ctx)).startswith("error: Not changed")
 
 
 # ---- 1e, cross-family review: rules hold for every send and for mentions -------------------------------------------
@@ -1700,3 +1704,16 @@ def test_an_answer_counts_from_the_shared_cut_off():
 
     assert _chosen({"type": "choice", "choice": "7", "confidence": 0.7}, {"7"}) == 7
     assert _chosen({"type": "choice", "choice": "7", "confidence": 0.6}, {"7"}) is None
+
+
+@pytest.mark.parametrize("claim", [
+    "ok dropped the pottery follow-up too", "dropped the badminton follow-up", "closed it", "already dropped that one bruh", "dentist follow-up's already dropped",
+])
+def test_saying_a_follow_up_is_dropped_needs_the_call_behind_it(claim):
+    """Live F-7 re-check: after the required-tool put-back the model wrote "ok dropped the pottery follow-up too" with no
+    call, and nothing cut it: "dropped" was no claim of a rule."""
+    from dom.actions import Actions, requested_actions
+
+    unbacked = tuple(a for a in requested_actions("no need to check back about the pottery") if a.kind == "rule")
+    assert Actions(bubbles=[{"text": claim}]).completion_claim(unbacked) == claim
+    assert Actions(bubbles=[{"text": "which pottery one, the class or the workshop?"}]).completion_claim(unbacked) is None

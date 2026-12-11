@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramMigrateToChat
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions
 
-from dom import asked_send, guard, pings
+from dom import asked_send, guard, notes, pings
 from dom.active_context import db as pac_db
 from dom.actions import Actions, Bubble, VideoNote
 from dom.mind import CODE_ASK, ask_gist, asks_first, describe_rule, message_chat, ping_lessons, switch_for
@@ -288,14 +288,23 @@ class CrossChat:
         if action == "list":
             rules = await self.store.mind_rules()
             lines = [f"#{rule['id']}: {describe_rule(rule, await self._rule_names(rule))}" for rule in rules]
+            waiting = [
+                f'#{item["id"]} "{item["gist"]}" ({await self._whose(item)})'
+                for item in await self.store.live_mind_items(self.now())
+                if item["kind"] == "follow_up" and item["state"] in ("open", "acting")
+            ]
+            if waiting:  # what drop can close, by number
+                lines += ["Follow-ups waiting (close one with action=drop and its number): " + "; ".join(waiting)]
             return "\n".join(lines) or "No rules: Dom pings the owner and passes answers back as usual."
+        if action == "drop":
+            return await self._drop_follow_up(args.get("description"), args.get("id"))
         if action == "remove":
             number = str(args.get("id", "")).strip().removeprefix("#")
             if not number.isdigit() or not await self.store.revoke_mind_rule(int(number), self.now()):
                 raise ValueError("There is no such rule in force. List them first.")
             return f"Removed rule #{number}."
         if action != "add":
-            raise ValueError("Say add, list or remove.")
+            raise ValueError("Say add, list, remove or drop.")
         effect = args.get("effect")
         if effect not in ("never", "ask", "free"):
             raise ValueError("Say never, ask or free.")
@@ -333,6 +342,64 @@ class CrossChat:
         if about == "everything" and effect != "never":
             saved += " It changes nothing about checking back or passing news on, which only a never rule stops."
         return saved
+
+    async def _drop_follow_up(self, words: object, number: object = None) -> str:
+        """The owner calling off one follow-up ("no need to check back about the badminton"), F-7. He names it by its
+        number or in words. Words are weighed against every open follow-up, whoever it is about: the topic and the
+        person both count, and the follow-up they fit best is closed only when it is the one best fit. A tie, or words
+        that fit nothing, are asked about by listing what is open, so another person's check-in is never closed for
+        sharing a word. With no words and no number, the one open in his own DM is meant."""
+        at, owner = self.now(), self.app.owner_id
+        open_ones = [
+            item for item in await self.store.live_mind_items(at)
+            if item["kind"] == "follow_up" and item["state"] in ("open", "acting")
+        ]
+        if not open_ones:
+            raise ValueError("No follow-up is waiting.")
+
+        async def listed() -> str:
+            return "; ".join([f'#{item["id"]} "{item["gist"]}" ({await self._whose(item)})' for item in open_ones])
+
+        wanted = notes.topic_words(str(words or ""))
+        digits = str(number or "").strip().removeprefix("#")
+        if digits:
+            chosen = [item for item in open_ones if str(item["id"]) == digits]
+            if not chosen:
+                raise ValueError(f"No open follow-up has that number. Open: {await listed()}.")
+        elif wanted:
+            scored = []
+            for item in open_ones:
+                heard = notes.topic_words(f'{item["gist"]} {" ".join(await self._person_words(item))}')
+                if shared := notes.shared_words(wanted, heard):
+                    scored.append((len(shared), item))
+            best = max((score for score, _ in scored), default=0)
+            chosen = [item for score, item in scored if score == best]
+        else:
+            chosen = [item for item in open_ones if item["source_chat_id"] == owner]
+        if len(chosen) != 1:
+            raise ValueError(
+                (f"More than one fits, so nothing was dropped. Ask him which, then call again with its number: "
+                 if chosen else "None fits those words, so nothing was dropped. Ask him which he means, or tell him "
+                 "what you could not find, then call again with its number: ") + await listed() + "."
+            )
+        [item] = chosen
+        await self.store.settle_follow_up(
+            item["id"], at, state="dropped", why="the owner said not to check back", drop_reason="the owner said not to",
+        )
+        return f'Dropped the follow-up "{item["gist"]}". You will not check back on it.'
+
+    async def _person_words(self, item: dict) -> list[str]:
+        """What the owner might call the person a follow-up rests on (the words of their names)."""
+        if item["said_by"] is None or item["said_by"] == self.app.owner_id:
+            return []
+        return await self.store.person_labels(item["said_by"])
+
+    async def _whose(self, item: dict) -> str:
+        """Where a follow-up came from, for the owner to tell two apart: his DM, or the person or chat."""
+        if item["source_chat_id"] == self.app.owner_id:
+            return "from his own DM"
+        names = await self._person_words(item)
+        return f"from {names[0]}" if names else f'from "{item["source_title"]}"'
 
     async def _rule_names(self, rule: dict) -> dict:
         labels = await self.store.person_labels(rule["person_id"]) if rule["person_id"] is not None else []
