@@ -47,6 +47,12 @@ test("the checklist groups the parts by how much they matter and never shows a k
 
 test("set-up and optional parts are one line that opens on a tap; parts that need you stay open", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
+  // Whether Plugins can run depends on the machine (bubblewrap on Linux), so the test fixes it as needing attention.
+  await page.route("**/api/setup", async (route) => {
+    const data = await (await route.fetch()).json();
+    for (const row of data.rows) if (row.id === "plugins") row.status = "attention";
+    await route.fulfill({ json: data });
+  });
   await page.goto("/app/system/setup");
   const main = page.getByRole("main");
   // Time and place is set up: one line, its detail folded behind its name.
