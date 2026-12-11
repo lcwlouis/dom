@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, NamedTuple, TypeVar
 from xml.sax.saxutils import escape, quoteattr
 
+from dom.secret_patterns import mask_shapes
 from dom.style import Line
 from dom.models import (
     VISIBILITY_OWNER_PRIVATE,
@@ -576,13 +577,13 @@ class RenderedWindow:
 
 def render_chat_window(
     chat_id: str, messages: list[StoredMessage], tz: tzinfo | None = None, *, owner_id: int | None = None,
-    media_notes: dict[int, str] | None = None,
+    media_notes: dict[int, str] | None = None, mask: Callable[[str], str] | None = None,
 ) -> RenderedWindow:
     """The window as the prompt carries it: messages flagged `prompt_hidden` (dom.window) are left out, and a reply to
     one of them quotes its start. `format_chat_window_xml` keeps them, for readers other than the chat model."""
     hidden = {m.msg_id: m for m in messages if m.prompt_hidden and m.msg_id is not None}
     shown = [m for m in messages if not m.prompt_hidden]
-    lines = _chat_window_lines(chat_id, shown, tz, owner_id=owner_id, media_notes=media_notes, hidden=hidden)
+    lines = _chat_window_lines(chat_id, shown, tz, owner_id=owner_id, media_notes=media_notes, hidden=hidden, mask=mask)
     cuts, end = [], -1
     for line in lines[:-1]:  # all but the closing tag
         end += len(line) + 1
@@ -592,20 +593,28 @@ def render_chat_window(
 
 def format_chat_window_xml(
     chat_id: str, messages: list[StoredMessage], tz: tzinfo | None = None, *, owner_id: int | None = None,
-    media_notes: dict[int, str] | None = None,
+    media_notes: dict[int, str] | None = None, mask: Callable[[str], str] | None = None,
 ) -> str:
-    return "\n".join(_chat_window_lines(chat_id, messages, tz, owner_id=owner_id, media_notes=media_notes))
+    return "\n".join(_chat_window_lines(chat_id, messages, tz, owner_id=owner_id, media_notes=media_notes, mask=mask))
+
+
+def _shapes(text: str) -> str:
+    return mask_shapes(text)[0]
 
 
 def _chat_window_lines(
     chat_id: str, messages: list[StoredMessage], tz: tzinfo | None = None, *, owner_id: int | None = None,
     media_notes: dict[int, str] | None = None, hidden: dict[int, StoredMessage] | None = None,
+    mask: Callable[[str], str] | None = None,
 ) -> list[str]:
     """Render messages as ``<chat_window>`` XML, one line each. ``previous_seen_text`` is shown only when
     Dom actually saw the original before it was edited. With ``tz``, times are local. With ``owner_id``, the
     owner's own messages carry ``owner="true"``, so Dom knows him in a group without his private profile.
     ``media_notes`` (msg id to text) fills the ``<media>`` tag of a message that has no description yet. ``hidden``
-    (msg id to message) are Dom's messages left out of this rendering; a reply to one carries ``<replying_to>``."""
+    (msg id to message) are Dom's messages left out of this rendering; a reply to one carries ``<replying_to>``.
+    A media description is masked as it is rendered (``mask``: `dom.secret_guard.masker`, this instance's secrets and
+    the credential shapes; the shapes alone without it), so one saved before its text was masked, such as a sticker's
+    printed text, never reaches a prompt as it was kept."""
     attr = _xml_attr
     out = [f"<chat_window chat_id={attr(str(chat_id))}>"]
     for m in messages:
@@ -637,7 +646,7 @@ def _chat_window_lines(
                 sticker_attrs += f" set={attr(set_name)}"
             if not isinstance(description, str) and media_notes:
                 description = media_notes.get(m.msg_id)
-            description = escape(description) if isinstance(description, str) else ""
+            description = escape((mask or _shapes)(description)) if isinstance(description, str) else ""
             # Media Dom sent says so, so a photo that is no longer attached is not taken for someone else's, and
             # theirs not for his. A user's media is told by the msg's own from and name.
             by_attr = ' by="you"' if m.role == "assistant" else ""

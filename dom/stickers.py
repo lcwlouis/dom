@@ -25,7 +25,8 @@ from PIL import Image
 from dom import notes
 from dom.home import Home
 from dom.media import MAX_BYTES, PermanentMediaSkip, download
-from dom.secret_patterns import mask_shapes
+from dom.secret_guard import mask
+from dom.tracer import Secrets
 from dom.usage import ModelCallSkipped, counted_attempts
 
 if TYPE_CHECKING:
@@ -93,7 +94,7 @@ def _set_words(name: str) -> str:
     return re.sub(r"_by_[A-Za-z0-9_]+$", "", name).replace("_", " ")
 
 
-def _clean_description(text: object) -> str | None:
+def _clean_description(text: object, secrets: Secrets = Secrets()) -> str | None:
     if not isinstance(text, str):
         return None
     line = " ".join(text.split()).strip(" `-•*")
@@ -103,9 +104,10 @@ def _clean_description(text: object) -> str | None:
         line = line[1:-1].strip(" `-•*")
     if not line:
         return None
-    # The describer quotes a sticker's printed text, and a description reaches every chat's prompt: a credential in it
-    # is masked as a pasted one is (dom.secret_guard), both before it is cached and as an older cache is read.
-    line = mask_shapes(line)[0]
+    # The describer quotes a sticker's printed text, and a description reaches every chat's prompt: a credential in it,
+    # or one of this instance's own `secrets`, is masked as a pasted one is (dom.secret_guard), both before it is
+    # cached and as an older cache is read.
+    line = mask(line, secrets)[0]
     if len(line) > MAX_DESCRIPTION_CHARS:
         line = _cut_to_words(line)
     return line
@@ -226,6 +228,7 @@ class Stickers:
         spawn: Callable[[Coroutine[Any, Any, None]], asyncio.Task] | None = None,
         request_context: Callable[[], AsyncContextManager[None]] | None = None,
         notes_in_files: Callable[[], bool] = lambda: True,
+        secrets: Callable[[], Secrets] = Secrets,
     ):
         self.home, self.bot, self._now = home.scoped(allow_private=False), bot, now
         self._describer = describer
@@ -234,6 +237,7 @@ class Stickers:
         # Off under layered memory: the facts live in its tables, and a note file may still hold a line the owner has
         # since narrowed there, so the describer reads no notes at all.
         self._notes_in_files = notes_in_files
+        self._secrets = secrets  # this instance's own (dom.tracer.instance_secrets): reads `.env`
         self._retry_at: dict[str, datetime] = {}
         self._desc_retry_at: dict[str, datetime] = {}
         self._describer_retry_at: datetime | None = None
@@ -279,20 +283,28 @@ class Stickers:
             data = {}
         loaded: dict[str, str] = {}
         contexts: dict[str, str] = {}
+        secrets = self._instance_secrets()
         for key, value in data.items():
             if not isinstance(key, str):
                 continue
             if value == PERMANENT_SKIP:
                 loaded[key] = PERMANENT_SKIP
             elif isinstance(value, dict):
-                if (desc := _clean_description(value.get("text"))):
+                if (desc := _clean_description(value.get("text"), secrets)):
                     loaded[key] = desc
                     if isinstance(context := value.get("context"), str):
                         contexts[key] = context
-            elif (desc := _clean_description(value)):
+            elif (desc := _clean_description(value, secrets)):
                 loaded[key] = desc  # made by an older prompt: kept in use until it is described again
         self._descriptions, self._contexts = loaded, contexts
         self._load_labels()
+
+    def _instance_secrets(self) -> Secrets:
+        try:
+            return self._secrets()
+        except Exception as exc:  # an unreadable .env must not lose the descriptions: the shapes are still masked
+            log.warning("could not read this instance's secrets for sticker descriptions: %s", type(exc).__name__)
+            return Secrets()
 
     def _load_labels(self) -> None:
         try:
@@ -666,6 +678,7 @@ class Stickers:
         calls = 0
         dirty = False
         memory: list[tuple[str, frozenset[str]]] | None = None  # read once a pass, when there is a sticker to describe
+        secrets: Secrets | None = None  # likewise
         try:
             while calls < MAX_DESCRIPTIONS_PER_PASS:
                 describer = self._describer() if self._describer is not None else None
@@ -691,6 +704,8 @@ class Stickers:
                 raw: str | None = None
                 if memory is None:
                     memory = await asyncio.to_thread(self._shared_memory)
+                if secrets is None:
+                    secrets = await asyncio.to_thread(self._instance_secrets)
                 async with self._lock:
                     context, context_key = self._describe_context(item, memory), self._context_key(item)
                 with counted_attempts() as attempts:
@@ -710,7 +725,7 @@ class Stickers:
                     log.info("stopping sticker description pass: spend cap reached")
                     return
 
-                desc = _clean_description(raw)
+                desc = _clean_description(raw, secrets)
                 async with self._lock:
                     now = self._now()
                     if permanent_skip:

@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 from xml.sax.saxutils import escape
 
-from dom import notes, turn_log, word_diff
+from dom import notes, secret_guard, turn_log, word_diff
 from dom.agent import malformed_shape, unfence
 from dom.capabilities import NO_CAPABILITY_NOTES, states_own_capability
 from dom.interests import NOT_A_SEED
@@ -558,13 +558,14 @@ class MemoryPass:
             # With the doctor off the pass writes as it always did; a plan his own request is about may change.
             # Only a message whose words read as a correction is asked about (rarely), so the lock waits on Jev rarely.
             corrections = await owners_corrections(app, chat_id, messages, chat_id) if scope == "owner_dm" else frozenset()
+            mask = await secret_guard.masker(app)
             held = _PlanHold.of(messages, chat_id, corrections) if scope == "owner_dm" and app.memory_doctor.enabled else None
             request = [
                 {"role": "system", "content": SYSTEM_PROMPT + (" " + GROUP_RULES if scope == "group" else "")
                  + (" " + STATUS_RULE if status is not None else "")
                  + (" " + DATED_PLAN_RULE if held else "")},
                 {"role": "user", "content": "\n\n".join([
-                    *self._files(home, offered, scope, chat_id), store.format_chat_window_xml(str(chat_id), batch, ZoneInfo(app.config.timezone)),
+                    *self._files(home, offered, scope, chat_id), store.format_chat_window_xml(str(chat_id), batch, ZoneInfo(app.config.timezone), mask=mask),
                     FORMAT_NOTE + (" " + DATED_QUESTION_FORMAT if held else ""), self._core_note(),
                     *(_note_requests(messages, chat_id, corrections) if scope == "owner_dm" else ()), *self.mind_note(scope),
                 ])},
