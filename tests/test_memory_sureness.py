@@ -1,0 +1,132 @@
+"""Memory knows how sure it is (approved idea #100, v0.11.0): facts carry age and confidence, the prompt marks old or
+unconfirmed ones so Dom hedges, one stale important fact at a time gets a casual check in the owner's DM, and the
+owner saying it still holds refreshes it."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from tghelpers import FRIEND, OWNER
+
+from dom.memory import db, engine, recall
+from dom.memory import prompt as layered
+from dom.memory_pass import MemoryPass
+from dom.prompt import FRAME_LAYERED
+from dom.store import Store
+
+NOW = datetime.now(timezone.utc)  # the prompt reads the clock: ages here are relative to it
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = Store(tmp_path, owner_id=OWNER)
+    yield s
+    s.close()
+
+
+def tx(store, fn):
+    with store._tx() as conn:
+        return fn(conn)
+
+
+def add(store, text, *, page="owner", source="owner", said_by=None, confirmed=False, age=timedelta(days=1),
+        layer="hot", kind="fact"):
+    def run(conn):
+        unit = engine.open_unit(conn, "owner", "seed")
+        owner = db.owner_entity(conn, OWNER)
+        friend = db.person_entity(conn, OWNER, FRIEND, "Fran")
+        about = owner if page == "owner" else friend
+        speaker = {"friend": friend, "owner": owner, None: None}[said_by]
+        return unit.add(about, text, voice="said", source_kind=source, said_by=speaker, confirmed=confirmed,
+                        layer=layer, kind=kind, created_at=(NOW - age).isoformat())
+    return tx(store, run)
+
+
+def fact(store, fact_id):
+    return db.facts(store._conn, ids=[fact_id], layers=db.LAYERS, statuses=db.STATUSES)[0]
+
+
+def doubts(store, fact_id):
+    row = fact(store, fact_id)
+    return layered.doubts(row, layered._speakers(store._conn, [row]), NOW)
+
+
+def test_how_sure_dom_is_comes_from_who_said_it_and_when(store):
+    assert doubts(store, add(store, "Likes tea", said_by="owner")) == []
+    assert doubts(store, add(store, "Likes jazz", source="import")) == ["imported"]
+    assert doubts(store, add(store, "Likes opera", source="import", confirmed=True)) == []
+    assert doubts(store, add(store, "Is learning Dutch", source="migration", said_by="friend")) == ["second-hand"]
+    assert doubts(store, add(store, "Fran bakes", page="friend", source="migration", said_by="owner")) == []
+    assert doubts(store, add(store, "Works at the bakery", age=timedelta(days=200))) == [
+        "last heard over 6 months ago"]
+    assert doubts(store, add(store, "Lives by the sea", age=timedelta(days=400), source="import")) == [
+        "imported", "last heard over a year ago"]
+
+
+def test_confirming_an_old_fact_makes_it_fresh_again(store):
+    old = add(store, "Works at the bakery", age=timedelta(days=200))
+    tx(store, lambda c: engine.open_unit(c, "owner", "yes").confirm(old))
+    assert doubts(store, old) == []
+
+
+def test_the_prompt_marks_what_dom_is_not_sure_of(store):
+    add(store, "Likes jazz", source="import")
+    add(store, "Likes tea")
+    text = tx(store, lambda c: layered.render(c, OWNER, "owner_dm", OWNER, [OWNER])).notes[layered.CHAT_KEY]
+    assert "- Likes jazz (not sure: imported)" in text
+    assert "- Likes tea\n" in text + "\n"
+    assert "(not sure: …)" in FRAME_LAYERED and "<memory_check>" in FRAME_LAYERED
+
+
+def check(store, now):
+    return tx(store, lambda c: recall.stale_check(c, OWNER, now))
+
+
+def test_one_stale_important_fact_at_a_time_gets_a_casual_check(store):
+    job = add(store, "Works at the bakery", age=timedelta(days=300))
+    flat = add(store, "Rents a flat in town", age=timedelta(days=250))
+    add(store, "Fresh fact", age=timedelta(days=2))
+    add(store, "Old trip", age=timedelta(days=300), kind="plan")  # a plan is not asked about
+    add(store, "Old warm fact", age=timedelta(days=300), layer="warm")  # only what Dom keeps in mind
+    first = check(store, NOW)
+    assert first.startswith("<memory_check>")
+    assert ("Works at the bakery" in first) != ("Rents a flat in town" in first)  # one at a time
+    picked = job if "Works at the bakery" in first else flat
+    assert check(store, NOW + timedelta(days=1)) == first  # the same one, for a day or two
+    assert check(store, NOW + timedelta(days=3)) == ""  # then a rest
+    later = check(store, NOW + timedelta(days=8))
+    other = flat if picked == job else job
+    assert fact(store, other)["text"] in later  # a different fact next time
+
+
+def test_a_fact_heard_again_is_no_longer_checked(store):
+    job = add(store, "Works at the bakery", age=timedelta(days=300))
+    assert "Works at the bakery" in check(store, NOW)
+    tx(store, lambda c: engine.open_unit(c, "owner", "yes").confirm(job))
+    assert check(store, NOW + timedelta(days=1)) == ""
+
+
+async def test_the_owner_saying_it_still_holds_refreshes_it(make_app):
+    app = make_app(contents=())
+    app.config = app.config.model_copy(update={"memory": app.config.memory.model_copy(update={"layered": True})})
+    from dom.memory import service
+
+    await service.start(app)
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "owner", "seed")
+        job = unit.add(db.owner_entity(conn, OWNER), "Works at the bakery", voice="said", source_kind="owner",
+                       created_at="2025-01-01T00:00:00+00:00")
+    app.script.contents.append(json.dumps({"ops": [{"op": "still", "fact": job, "msg": 1}]}))
+    from dom.models import StoredMessage
+
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(OWNER), msg_id=1, sender_user_id=OWNER, authored=True, sender_name="Lou", role="user",
+        is_bot=False, visibility_scope=app.store.visibility_for(OWNER), text="yep, still at the bakery",
+        created_at="2026-12-08T10:00:00+00:00",
+    ))
+    assert await MemoryPass(app).run(OWNER)
+    row = fact(app.store, job)
+    assert row["confirmed_by_owner"] == 1 and row["text"] == "Works at the bakery"
+    assert layered.doubts(row, {}, datetime.now(timezone.utc)) == []

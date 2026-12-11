@@ -9,20 +9,26 @@ A plain word match over the facts' full-text index, no model call and no embeddi
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Iterable
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 from dom import notes
 from dom.memory import db
 from dom.memory import visibility as vis
-from dom.memory.prompt import Views, fact_line, _speakers
+from dom.memory.prompt import OLD, Views, fact_line, heard, _speakers
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
 
 LIMIT = 8
 _MAX_WORDS = 24
+CHECK_KEY = "memory:stale_check"
+CHECK_SHOWN = timedelta(days=2)  # one check stays in the owner's turn note this long
+CHECK_REST = timedelta(days=7)  # from one check to the next
+CHECK_AGAIN = timedelta(days=60)  # before the same fact is checked again
 
 
 def query_words(texts: Iterable[str]) -> list[str]:
@@ -105,12 +111,77 @@ def _recall_and_touch(
     )
 
 
+def _stale(fact: dict, now: datetime) -> bool:
+    at = heard(fact)
+    return at is not None and now - at >= OLD
+
+
+def stale_check(conn: sqlite3.Connection, owner_id: int, now: datetime) -> str:
+    """The owner's DM turn note's `<memory_check>`: one important fact Dom may be out of date on (in Always in mind,
+    on the owner's page, a fact or preference last heard over six months ago), for a casual check when it fits. One
+    at a time: shown for `CHECK_SHOWN`, then a rest until `CHECK_REST` from its start; the same fact not again for
+    `CHECK_AGAIN`. A fact heard again (said, confirmed, reworded) drops out at once. "" when there is nothing to
+    check."""
+    from dom.memory.demotion import importance
+
+    try:
+        state = json.loads((conn.execute("SELECT value FROM kv WHERE key = ?", (CHECK_KEY,)).fetchone() or ["{}"])[0])
+    except ValueError:
+        state = {}
+    state = state if isinstance(state, dict) else {}
+    asked = {int(k): v for k, v in (state.get("asked") or {}).items() if str(k).isdigit() and isinstance(v, str)}
+    owner = db.find_entity(conn, "owner", "owner")
+    waiting = db.waiting_changes(conn)
+    facts = [f for f in db.facts(conn, layers=("hot",)) if f["entity_kind"] == "owner"
+             and f["kind"] in ("fact", "preference") and f["id"] not in waiting and _stale(f, now)]
+    since = _at(state.get("since"))
+    if since is not None and now - since < CHECK_REST:
+        shown = next((f for f in facts if f["id"] == state.get("fact")), None)
+        return _check_block(shown) if shown is not None and now - since < CHECK_SHOWN else ""
+    due = [f for f in facts if (at := _at(asked.get(f["id"]))) is None or now - at >= CHECK_AGAIN]
+    if not due:
+        return ""
+    owner_page = int(owner["id"]) if owner else None
+    chosen = max(due, key=lambda f: (importance(f, now, owner_page), -f["id"]))
+    asked[chosen["id"]] = now.isoformat()
+    value = json.dumps({"fact": chosen["id"], "since": now.isoformat(),
+                        "asked": {str(k): v for k, v in asked.items() if (a := _at(v)) and now - a < CHECK_AGAIN}})
+    conn.execute(
+        "INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, "
+        "updated_at = excluded.updated_at", (CHECK_KEY, value, db.now()),
+    )
+    return _check_block(chosen)
+
+
+def _at(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        at = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return at if at.tzinfo is not None else at.replace(tzinfo=timezone.utc)
+
+
+def _check_block(fact: dict) -> str:
+    at = heard(fact)
+    when = f" (last heard {at:%B %Y})" if at is not None else ""
+    return (
+        f"<memory_check>\nYou may be out of date on this{when}: {fact['text']}\n"
+        "If it fits what you're talking about, check it once, casually; otherwise leave it.\n</memory_check>"
+    )
+
+
 async def block_for_turn(
     app: App, chat_id: int, scope: str, participant_ids: list[int], texts: list[str], views: Views | None,
 ) -> str:
-    """The turn note's `<recalled_memory>` block, or "" (layered memory off, nothing said, nothing found)."""
+    """The turn note's `<recalled_memory>` block and, in the owner's DM, its `<memory_check>` (`stale_check`), or ""
+    (layered memory off, nothing said, nothing found)."""
     if views is None or not any(t.strip() for t in texts):
         return ""
-    return await app.store.pac_tx(
-        _recall_and_touch, int(app.config.owner_id), scope, chat_id, list(participant_ids), texts, views.loaded,
-    )
+    owner = int(app.config.owner_id)
+    found = await app.store.pac_tx(_recall_and_touch, owner, scope, chat_id, list(participant_ids), texts, views.loaded)
+    if scope == "owner_dm" and str(chat_id) == str(owner):
+        if check := await app.store.pac_tx(stale_check, owner, app.dispatch.now()):
+            found = f"{found}\n{check}" if found else check
+    return found
