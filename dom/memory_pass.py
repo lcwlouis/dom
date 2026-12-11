@@ -32,7 +32,7 @@ from dom.home import PrivateAccessError, limit_for
 from dom.models import Scope, StoredMessage
 from dom.llm import ProviderBudgetError, fallback_worthy
 from dom.notice import send_notice, shorten
-from dom.turn_ledger import UNSUPPORTED_NAG, note_request
+from dom.turn_ledger import UNSUPPORTED_NAG, correction, note_request
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
 if TYPE_CHECKING:
@@ -362,6 +362,12 @@ def _asks_for_a_change(text: str) -> bool:
     return bool(_CHANGE_REQUEST.search(text)) or (note_request(text) == "keep" and not _NOT_A_NOTE.search(text))
 
 
+def stated_changes(texts: tuple[str, ...]) -> list[str]:
+    """The owner's messages that state a change of his own ("the quiz night moved to Thu", "correction: ...", "note
+    that ..."): the pass applies it after the chat, or asks about it once as a Disputed card."""
+    return [text for text in texts if _asks_for_a_change(text) or correction(text)]
+
+
 def change_requests(
     messages: list[StoredMessage], owner_id: int, corrections: frozenset[int] = frozenset(),
 ) -> list[StoredMessage]:
@@ -397,7 +403,6 @@ async def owners_corrections(app: Any, chat_id: int, messages: list[StoredMessag
     words only nominate a message (`turn_ledger.correction`); Jev says whose correction it is, and only a confident
     "his own" (its chosen answer at CORRECTION_CONFIDENT or over) counts. With no answer nothing counts, so a plan it touches still waits for him as a Disputed card."""
     from dom.jev import JevUnavailable, confident
-    from dom.turn_ledger import correction
 
     jev = getattr(app.dispatch, "jev", None)
     candidates = [

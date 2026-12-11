@@ -1,6 +1,8 @@
 """Task mode: in the owner's DM only, Dom wears the assistant preset for an important task."""
 
 import json
+
+import pytest
 from datetime import timedelta
 
 from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg, turn_requests
@@ -169,7 +171,8 @@ async def test_task_mode_uses_the_faster_typing_pace(make_app, monkeypatch):
     await go(app)
     await handlers.handle_message(app, tg(chat_id=OWNER, sender=OWNER, msg_id=2))
     await drain_dispatch(app.dispatch)
-    assert pauses == [24 / executor.TYPING_CPS, 24 / executor.ASSISTANT_TYPING_CPS]
+    first_bubble = executor.FIRST_BUBBLE_TYPING_SCALE  # the first bubble types for a share of its time
+    assert pauses == pytest.approx([first_bubble * 24 / executor.TYPING_CPS, first_bubble * 24 / executor.ASSISTANT_TYPING_CPS])
 
 
 async def test_self_inspect_and_the_dashboard_show_task_mode(make_app, browser):  # noqa: F811

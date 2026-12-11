@@ -51,6 +51,10 @@ log = logging.getLogger("dom.executor")
 # and a long one is not held back for it: at 20 s, an answer the model had written waited 20 s more (live LD9).
 MAX_TYPING_SECONDS = 4
 MAX_REPLY_TYPING_SECONDS = 12  # all of one reply's typing, the time already shown while thinking included
+# A reply someone waits for starts sooner: its first bubble types for this share of the time it would take (after the time
+# already shown while thinking is taken off), and for at most this long. The wait for the model is already in it.
+FIRST_BUBBLE_TYPING_SCALE = 0.4
+MAX_FIRST_BUBBLE_TYPING_SECONDS = 1.5
 BUBBLE_GAP_SECONDS = 1.0  # the shortest pause before a later bubble
 # Once the reply's typing budget is spent, a later bubble still takes time for its length, typed twice as fast
 # (up to 3 s): a flat short pause made a long answer arrive several long bubbles a second apart.
@@ -568,7 +572,9 @@ async def perform(
             # Reply time counts even when the indicator was late or failed. It overlaps visible typing.
             human_time = max(0.0, human_time - max(typed_already, reply_elapsed))
         seconds = min(human_time, MAX_TYPING_SECONDS, budget)
-        budget -= seconds
+        budget -= seconds  # the later bubbles keep their pace: only the first one is hurried
+        if index == 0 and typed_already is not None:
+            seconds = min(seconds * FIRST_BUBBLE_TYPING_SCALE, MAX_FIRST_BUBBLE_TYPING_SECONDS)
         if index > 0:
             seconds = max(seconds, min(human_time / TAIL_SPEEDUP, MAX_TAIL_SECONDS), BUBBLE_GAP_SECONDS)
         if seconds > 0:

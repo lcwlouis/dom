@@ -14,6 +14,14 @@ from tghelpers import FRIEND, GROUP, OWNER, tg, turn_requests
 PRIVATE = '{"private": true, "bubbles": [{"text": "Owner-only answer."}], "react":"👍", "sticker":"📚"}'
 
 
+def own_book_sticker(app):
+    """A sticker Dom really has (what `sendable` offers): a pick he has none for is put back, not dropped quietly."""
+    from dom.stickers import StickerItem
+
+    app.stickers._variants = {"📚": [StickerItem(emoji="📚", file_id="file-a", key="file-a")]}
+    app.stickers.by_emoji = {"📚": ["file-a"]}
+
+
 def test_ephemeral_replies_default_to_disabled_and_can_be_enabled_via_toml(tmp_path):
     assert Config(home=tmp_path).ephemeral_replies is False
     config = tmp_path / "config.toml"
@@ -64,7 +72,7 @@ async def test_owner_group_private_action_uses_ephemeral_bubbles_and_stays_out_o
     app = make_app(contents=(PRIVATE,))
     app.config = app.config.model_copy(update={"ephemeral_replies": True})
     put(app.home, "private/USER.md", "PRIVATE OWNER NOTE")
-    app.stickers.by_emoji = {"📚": ["file-a"]}
+    own_book_sticker(app)
     await online(app, GROUP)
     await deliver(app, tg(GROUP, OWNER))
     (sent,) = app.bot.of("send", GROUP)
@@ -150,6 +158,7 @@ async def test_where_dom_is_not_admin_a_private_reply_goes_straight_to_the_dm(ma
         return SimpleNamespace(status="member")
 
     app.bot.get_chat_member = get_chat_member
+    own_book_sticker(app)
     await online(app, GROUP)
     await deliver(app, tg(GROUP, OWNER))
     assert app.bot.of("send", GROUP) == []  # no doomed in-group attempt

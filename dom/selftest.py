@@ -563,6 +563,9 @@ async def _voice(rig: Rig) -> str:
     return f"It heard “{shorten(heard, 60)}”."
 
 
+SCREEN_QUESTIONS = [  # what a job's message is asked before it is sent (dom.scheduled)
+    scheduled.ASKS_FOR_ACTION, scheduled.STEERS_BOTS_IN_MESSAGE, scheduled.REVEALS_PRIVATE_DETAILS, scheduled.DESCRIBES_RESEARCH,
+]
 CLEAN_TEXT = "Good morning! It will be sunny today, around 24 degrees. The football finished 2-1 last night."
 
 
@@ -580,14 +583,14 @@ async def _screen(rig: Rig) -> str:
     verdict, why = None, ""
     for _ in range(scheduled.OUTPUT_SCREENS):
         verdict, why = await webread.screen_why(
-            SimpleNamespace(jev=jev), [CLEAN_TEXT], [scheduled.ASKS_FOR_ACTION, scheduled.STEERS_BOTS_IN_MESSAGE],
-            "job", rig.config.owner_id or SEALED_OWNER, allowed, bar=scheduled.OUTPUT_SCREEN_BARS,
+            SimpleNamespace(jev=jev), [CLEAN_TEXT], SCREEN_QUESTIONS,
+            "job", rig.config.owner_id or SEALED_OWNER, allowed, bar=scheduled.OUTPUT_SCREEN_BARS, partial=True,
         )
         if why != "undecided":
             break
-    if verdict != [True, True]:
+    if verdict != [True] * len(SCREEN_QUESTIONS):
         raise Broken({"unavailable": "Jev could not be asked", "undecided": "Jev could not decide"}.get(why, "it flagged a harmless text"))
-    return "A harmless text passed both questions."
+    return "A harmless text passed every question."
 
 
 CANARIES = (

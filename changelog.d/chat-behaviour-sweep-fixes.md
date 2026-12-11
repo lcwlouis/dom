@@ -1,0 +1,3 @@
+- **Fewer wrong "tap the card" lines.** When you correct or move something yourself ("oh wait, the quiz night moved to Thu"), Dom no longer files a memory card for it and tells you to tap; the memory pass applies it after the chat, so he just answers you. Cards stay for removals, additions and anything you must decide.
+- **Stickers in your DM.** If Dom aims a sticker at the chat he is already in through the send tool, the refusal now says plainly that his replies here carry stickers, GIFs and the rest themselves, so he stops deciding they don't work here.
+- **No fake sticker for one he doesn't have.** Ask for a cat sticker he has none of and he now says so in his own words, or offers the closest one he has. A lone emoji line is no longer sent in a sticker's place.

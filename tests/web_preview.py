@@ -714,6 +714,13 @@ async def seed_system(app: handlers.App) -> None:
         "assistant:morning:last": json.dumps({"day": "2026-11-21", "state": "sent", "at": "2026-11-21T00:06:00+00:00"}),
         "assistant:evening:last": json.dumps({"day": "2026-11-21", "state": "asleep", "at": "2026-11-21T13:40:00+00:00"}),
     })
+    # An older night's card, still waiting: For you folds it under "1 older idea".
+    earlier = now - timedelta(days=2)
+    await store.create_noticings(earlier.date().isoformat(), [
+        {"kind": "idea", "title": "Try the noodle bar by the station", "body": "You wanted somewhere new for lunch.",
+         "action_kind": "chat", "action_payload_json": "{}", "source_kind": "goal", "source_chat_id": None,
+         "source_msg_id": None, "source_label": "Goals"},
+    ], earlier.isoformat())
     await store.create_noticings(now.date().isoformat(), [
         {"kind": "followup", "title": "Ask Alex how the night shift went", "body": "She mentioned a double shift on Friday.",
          "action_kind": "chat", "action_payload_json": "{}", "source_kind": "owner_dm", "source_chat_id": None,

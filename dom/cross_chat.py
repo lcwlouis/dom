@@ -257,6 +257,20 @@ class CrossChat:
             for row in await self.store.list_approved_chats() if int(row["chat_id"]) != self.app.owner_id
         ]
         key = str(query).strip().casefold()
+        if key == str(self.app.owner_id):
+            # Live G-6: aimed at the DM it was asked in, the list of other chats told Dom nothing, and he decided
+            # stickers don't work here. A chat's own replies carry their media; no tool sends it.
+            if namesake := [(chat, title) for chat, title in chats if title.casefold() == key]:
+                named = "; ".join(f"{title} ({chat})" for chat, title in namesake)
+                raise ValueError(
+                    f'"{query}" is both this chat\'s ID and the title of the approved chat(s) {named}. To reach one of '
+                    "them give its ID. For this chat no tool is needed: its replies carry media themselves."
+                )
+            raise ValueError(
+                "That is this chat: you are already talking in it, and message_chat only reaches other chats. Your "
+                'replies here carry stickers, GIFs and the rest themselves: put "sticker": "<one of the offered emoji>" '
+                '(or "gif", "image", "voice") in your final answer, no tool. If it is not on offer this turn, say so.'
+            )
         for chat, title in chats:
             if key == str(chat):
                 return chat, title

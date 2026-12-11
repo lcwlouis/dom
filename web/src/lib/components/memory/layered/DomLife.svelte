@@ -5,6 +5,7 @@
   import Sparkles from "@lucide/svelte/icons/sparkles";
   import Trash from "@lucide/svelte/icons/trash-2";
   import IconButton from "$lib/components/kit/IconButton.svelte";
+  import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import { Button } from "$lib/components/ui/button";
   import * as Card from "$lib/components/ui/card";
   import { Label } from "$lib/components/ui/label";
@@ -57,8 +58,10 @@
 <div class="grid gap-6">
   <Card.Root>
     <Card.Header>
-      <Card.Title class="flex items-center gap-2 text-lg"><Heart class="size-5" aria-hidden="true" />How Dom feels about people</Card.Title>
-      <Card.Description>His own feelings, from his journal. They stay here: never on anyone's page, never told as facts.</Card.Description>
+      <div class="flex items-center gap-1.5">
+        <Card.Title class="flex items-center gap-2 text-lg"><Heart class="size-5" aria-hidden="true" />How Dom feels about people</Card.Title>
+        <InfoGlyph label="About his feelings">His own feelings, from his journal. They stay here: never on anyone's page, never told as facts.</InfoGlyph>
+      </div>
     </Card.Header>
     <Card.Content>
       {#if data.reflections.length}
@@ -78,8 +81,10 @@
 
   <Card.Root>
     <Card.Header>
-      <Card.Title class="flex items-center gap-2 text-lg"><Sparkles class="size-5" aria-hidden="true" />His interests</Card.Title>
-      <Card.Description>What Dom is into, from his own reading, chats and journal. He keeps this list himself; you can only remove a line, and it won't come back.</Card.Description>
+      <div class="flex items-center gap-1.5">
+        <Card.Title class="flex items-center gap-2 text-lg"><Sparkles class="size-5" aria-hidden="true" />His interests</Card.Title>
+        <InfoGlyph label="About his interests">What Dom is into, from his own reading, chats and journal. He keeps this list himself; you can only remove a line, and it won't come back.</InfoGlyph>
+      </div>
     </Card.Header>
     <Card.Content>
       {#if data.interests.length}
@@ -103,8 +108,10 @@
 
   <Card.Root>
     <Card.Header>
-      <Card.Title class="flex items-center gap-2 text-lg"><NotebookPen class="size-5" aria-hidden="true" />His journal</Card.Title>
-      <Card.Description>Dom's own diary. Nothing in it becomes a fact about you unless you copy it to your page.</Card.Description>
+      <div class="flex items-center gap-1.5">
+        <Card.Title class="flex items-center gap-2 text-lg"><NotebookPen class="size-5" aria-hidden="true" />His journal</Card.Title>
+        <InfoGlyph label="About his journal">Dom's own diary. Nothing in it becomes a fact about you unless you copy it to your page.</InfoGlyph>
+      </div>
     </Card.Header>
     <Card.Content>
       {#if data.journal.length}

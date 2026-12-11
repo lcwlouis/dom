@@ -16,6 +16,7 @@ from datetime import date
 from difflib import SequenceMatcher, unified_diff
 
 from dom import interests, notes
+from dom.memory.edits import is_fact_edit
 from dom.config import Config
 from dom.home import UNBOUNDED, Home, PrivateAccessError, content_version, has_room, limit_for, make_room
 from dom.style import DASHES, scrub_dashes
@@ -652,6 +653,39 @@ def card_text(heading: str, body: dict) -> tuple[str, int]:
     return head + "\n".join(rows), len(head)
 
 
+NO_CARD = (
+    "no card for this. The memory pass applies what he just told you himself after this chat, or asks him once on its "
+    "own card if it is unsure, so there is nothing for him to tap. Don't mention a card, and don't say it is saved: "
+    "answer him naturally."
+)
+
+
+def stated_by_owner(body: dict, texts: tuple[str, ...], op: object = None) -> bool:
+    """Whether this edit only puts into a line the new words the owner just stated himself ("I moved to Tampines"), so
+    the memory pass handles that same change and a card from the turn would ask twice (G-2). Only a replace is
+    refused (`op`: a fact's `correct`, a note's `replace`), and only when every word it adds is in what he said. A
+    typo fix on a line that merely mentions Tampines adds other words, a `set` or an addition or removal is his to
+    decide, and with a doubt the edit goes through as a card: a card is safe, a silent refusal leaves a wrong line."""
+    from dom.memory_pass import stated_changes
+
+    if not (stated := stated_changes(texts)):
+        return False
+    if is_fact_edit(body):
+        if body.get("op") != "correct":
+            return False
+        before, after = str(body.get("old", "")), str(body.get("new", ""))
+    else:
+        if op != "replace":
+            return False
+        lines = _changed_lines(body)
+        before = " ".join(line[1:] for line in lines if line[0] == "-")
+        after = " ".join(line[1:] for line in lines if line[0] == "+")
+        if not before or not after:
+            return False
+    added = notes.topic_words(after) - notes.topic_words(before)
+    return bool(added) and added <= notes.topic_words(" ".join(stated))
+
+
 # One change, one approval item (R3-1): the owner correcting himself in his DM is the memory pass's to apply, once
 # Jev says the correction is his own, or to ask about once as a Disputed card. A card from the turn too would ask
 # twice, and stay waiting on the old words after the pass had applied the change.
@@ -664,7 +698,9 @@ async def _propose_memory_edit(args: dict, ctx: TurnCtx) -> str:
     payload = {key: args[key] for key in ("file", "op", "text", "old", "in_line", "fact", "reason") if key in args}
     replaced: list[dict] = []
     try:
-        proposal_id = await app.proposals.create("memory_edit", "", payload, CHAT_SOURCE, replaced=replaced)
+        proposal_id = await app.proposals.create(
+            "memory_edit", "", payload, CHAT_SOURCE, replaced=replaced, owner_texts=ctx.owner_texts or (),
+        )
     except (OSError, ValueError) as error:
         return f"error: {error}"
     answer = {"id": await app.store.public_id("p", proposal_id), "status": "waiting for the owner's approval"}

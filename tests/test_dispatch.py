@@ -227,18 +227,16 @@ async def test_offline_wakes_after_n_messages(setup_dispatch):
     assert len(app.script.requests) == 1 and not jev.calls
 
 
-@pytest.mark.parametrize(("hour", "score", "wakes"), [
-    (12, 0, False),   # offline, casual
-    (12, 1.5, True),  # offline, needs an answer
-    (2, 2, False),    # asleep, task can wait
-    (2, 2.5, True),   # asleep, urgent enough to wake
-    (2, 3, True),     # asleep, emergency
-    (2, None, False), # refused
+@pytest.mark.parametrize(("score", "wakes"), [
+    (2, False),    # asleep, task can wait
+    (2.5, True),   # asleep, urgent enough to wake
+    (3, True),     # asleep, emergency
+    (None, False), # refused
 ])
-async def test_owner_urgency_wakes_only_above_the_state_threshold(setup_dispatch, hour, score, wakes):
+async def test_owner_urgency_wakes_a_sleeping_dom_only_above_the_threshold(setup_dispatch, score, wakes):
     jev = FakeJev(urgency=score)
     app, dispatch, clock = await setup_dispatch(jev, chat_id=OWNER)
-    clock.at = clock.at.replace(hour=hour)
+    clock.at = clock.at.replace(hour=2)
     await deliver(app, chat_id=OWNER, sender=OWNER, text="Please check this.")
 
     (state, questions), = [c for c in jev.calls if "reminder" not in c[1]]
@@ -252,35 +250,38 @@ async def test_owner_urgency_wakes_only_above_the_state_threshold(setup_dispatch
     assert len(turn_requests(app)) == int(wakes)
     assert (await app.store.get_unread(OWNER))[0] == int(not wakes)
     presence, until = await dispatch.presence.state(OWNER, parse_habits(""))
-    assert presence == ("online" if wakes else "asleep" if hour == 2 else "offline")
-    if hour == 2 and wakes:
+    assert presence == ("online" if wakes else "asleep")
+    if wakes:
         assert until == clock() + timedelta(minutes=15)
-    if hour == 2 and not wakes:
+    else:
         await dispatch.tick()
         assert len([c for c in jev.calls if "reminder" not in c[1]]) == 1
 
 
-async def test_owner_urgency_is_not_asked_when_the_message_count_already_wakes_dom(setup_dispatch):
-    jev = FakeJev(urgency=0)
-    app, _, _ = await setup_dispatch(jev, chat_id=OWNER)
-    for msg_id in range(1, 6):
-        await deliver(app, msg_id, chat_id=OWNER, sender=OWNER)
-    assert len([c for c in jev.calls if "reminder" not in c[1]]) == 4
-    assert len(turn_requests(app)) == 1
+@pytest.mark.parametrize("jev", [FakeJev(urgency=0), FakeJev(failure=JevUnavailable("unavailable")), None])
+async def test_the_owner_dm_wakes_an_offline_dom_after_the_debounce_whatever_the_urgency(setup_dispatch, jev):
+    """The away wait in the owner's DM is capped at the debounce: no urgency is asked, and Jev down changes nothing."""
+    waits = []
 
+    async def sleep(seconds):
+        waits.append(seconds)
 
-async def test_jev_down_does_not_wake_owner_early_but_count_rule_still_works(setup_dispatch):
-    jev = FakeJev(failure=JevUnavailable("unavailable"))
-    app, dispatch, _ = await setup_dispatch(jev, chat_id=OWNER)
-    for msg_id in range(1, 5):
-        await deliver(app, msg_id, chat_id=OWNER, sender=OWNER)
-    assert len([c for c in jev.calls if "reminder" not in c[1]]) == 4 and not turn_requests(app)
+    app, dispatch, clock = await setup_dispatch(jev, chat_id=OWNER, sleep=sleep)
+    clock.at = clock.at.replace(hour=12)
     assert (await dispatch.presence.state(OWNER, parse_habits("")))[0] == "offline"
+    await deliver(app, chat_id=OWNER, sender=OWNER, text="what's a good name for a cat")
 
-    await deliver(app, 5, chat_id=OWNER, sender=OWNER)
-    assert len([c for c in jev.calls if "reminder" not in c[1]]) == 4  # the count rule already wakes Dom: no urgency call
-    assert len(turn_requests(app)) == 1
-    assert (await app.store.get_unread(OWNER))[0] == 0
+    assert len(turn_requests(app)) == 1 and (await app.store.get_unread(OWNER))[0] == 0
+    assert (await dispatch.presence.state(OWNER, parse_habits("")))[0] == "online"
+    assert not [c for c in (jev.calls if jev is not None else []) if "urgency" in c[1]]
+    assert waits and max(waits) <= 4  # the debounce, at most 4 s in the owner's DM (a group's goes to 6)
+
+
+async def test_a_groups_offline_wait_is_not_capped(setup_dispatch):
+    jev = FakeJev(kapoh=0)
+    app, dispatch, _ = await setup_dispatch(jev)
+    await deliver(app)
+    assert turn_requests(app) == [] and (await dispatch.presence.state(GROUP, parse_habits("")))[0] == "offline"
 
 
 @pytest.mark.parametrize("hour", [2, 12])
@@ -821,7 +822,7 @@ async def test_restarted_reply_keeps_the_earlier_attempts_stage_times(setup_disp
     assert len([item for item in trace if item.startswith("model@")]) == len(models) >= 1
 
 
-@pytest.mark.parametrize(("reply_time", "first_pause"), [(0.5, [1.5]), (2.0, []), (3.0, [])])
+@pytest.mark.parametrize(("reply_time", "first_pause"), [(0.5, [0.6]), (2.0, []), (3.0, [])])  # the first bubble types 40% of the 1.5 s left
 async def test_first_bubble_uses_elapsed_reply_time_when_indicator_fails(
     setup_dispatch, monkeypatch, reply_time, first_pause,
 ):
@@ -849,7 +850,7 @@ async def test_first_bubble_uses_elapsed_reply_time_when_indicator_fails(
     monkeypatch.setattr(app, "sleep", sleep)
     await deliver(app, chat_id=OWNER, sender=OWNER)
 
-    assert pauses == [(0, seconds) for seconds in first_pause] + [(1, 2.0)]
+    assert [(sent, round(seconds, 6)) for sent, seconds in pauses] == [(0, seconds) for seconds in first_pause] + [(1, 2.0)]
     assert [call[2] for call in app.bot.of("send", OWNER)] == ["x" * 16, "y" * 16]
 
 
@@ -2078,7 +2079,8 @@ async def test_8_dev_3_wake_catchup_burst_with_earlier_dom_reply_and_several_rem
     from tghelpers import NOW
 
     jev = FakeJev(urgency=0, intent=_intent_answers(reminder="several"))
-    app, _, _ = await setup_dispatch(jev, chat_id=OWNER)
+    app, _, clock = await setup_dispatch(jev, chat_id=OWNER)
+    clock.at = clock.at.replace(hour=2)  # asleep: an offline Dom now answers the owner's DM at once
     await app.store.record_new_message(StoredMessage(
         chat_id=str(OWNER), msg_id=1, role="assistant", sender_user_id=None,
         visibility_scope=app.store.visibility_for(OWNER), text="set, 8:15 walk the dog ⏰", created_at=NOW.isoformat(),
@@ -2087,7 +2089,7 @@ async def test_8_dev_3_wake_catchup_burst_with_earlier_dom_reply_and_several_rem
 
     await deliver(app, 2, chat_id=OWNER, sender=OWNER, text="send me another reminder for 845 to walk the dog")
     await deliver(app, 3, chat_id=OWNER, sender=OWNER, text="send another at 9")
-    assert turn_requests(app) == []  # stayed offline
+    assert turn_requests(app) == []  # stayed asleep
     jev.calls.clear()
 
     app.script.contents[:] = [said("9am dog walk, noted"), said("What days for both reminders?")]

@@ -549,6 +549,10 @@ def fold_bubbles(value: object, limit: int) -> object:
     return value
 
 
+# What stands in for a reply whose every sentence promised media nothing carries.
+NOTHING_LEFT = "Can't send that right now."
+
+
 class Actions(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -701,7 +705,7 @@ class Actions(BaseModel):
                 bubbles.append(bubble.model_copy(update={"text": text.strip()}))
         actions = self.model_copy(update={"bubbles": bubbles})
         if not bubbles and not any((self.react, self.sticker, self.gif, self.voice, self.video_note, self.image)):
-            actions.bubbles = [Bubble(text="Can't send that right now.")]
+            actions.bubbles = [Bubble(text=NOTHING_LEFT)]
         return actions
 
     def without_inferred_media(self) -> Actions:

@@ -56,6 +56,7 @@ async def app(make_app):
     await app.store.set_chat_auth_status(str(FRIEND), "approved", title="Sam")
     await say(app, GROUP, FRIEND, "yo", 1)  # pending group "The Group"
     app.bot.calls.clear()
+    app.script.requests.clear()  # "hi" got its answer; what the tests count starts here
     return app
 
 
@@ -72,7 +73,7 @@ async def test_window_renders_events_as_event_elements_and_they_count_toward_the
     window = await app.store.get_recent_chat_window(OWNER, 35)
     xml = format_chat_window_xml(str(OWNER), window)
     assert '<event time="' in xml and ">Fran ran /status &lt;b&gt;</event>" in xml
-    assert xml.count("<msg ") == 1  # only "hi"
+    assert xml.count("<msg ") == 2  # only "hi" and Dom's answer
     assert [m.role for m in await app.store.get_recent_chat_window(OWNER, 1)] == ["event"]
 
 
@@ -221,4 +222,4 @@ async def test_events_do_not_wake_dom_or_count_toward_wake_after_messages(app):
         await app.store.record_owner_event("Fran ran /status")
     await drain_dispatch(app.dispatch)
     assert app.script.requests == []
-    assert (await app.store.get_unread(OWNER))[0] == 1  # just "hi"
+    assert (await app.store.get_unread(OWNER))[0] == 0  # "hi" was answered, and the events add none

@@ -15,7 +15,12 @@ has the details; this one shows how the parts fit.
    Dom should reply, only react or stay quiet, and in a group or a friend's DM whether someone there is trying to
    reach you ([When someone asks for you](../guides/groups-and-friends.md#when-someone-asks-for-you)). When someone
    speaks to him directly, his share of the talk and your "keep quiet here" don't hold him back, so he nearly always
-   answers.
+   answers. In your DM an offline Dom answers after the short wait before his turn, not when his offline stretch
+   ends. When the answer will take a while, `[dispatch] first_beat` lets him show he is there first: a reaction on
+   your message with the emoji that fits it, never twice within 90 seconds and never on a quick answer. Only DMs get
+   one: a group's reply is checked for leaks first, so nothing public goes out before it. The reaction is dropped if the
+   chat is no longer approved, Dom has gone to sleep, a newer message came, or Telegram has not taken it within a
+   second of the reply being ready.
 3. **Compose.** The chat model writes the reply from the persona and the chat's preset, the chat's recent messages
    (its *window*) and the memory that chat may see ([Memory](memory.md)). In a side thread, the window is the thread's
    own short history plus the main chat's latest lines ([Side threads](../guides/side-threads.md)). By default the owner's DM has a lane of its own

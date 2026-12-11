@@ -1547,7 +1547,8 @@ MESSAGE_CHAT = Tool(
         "read outside content (web, mail, files, other people's messages) and his own message did not ask you to send "
         "it to that chat, it waits on an approval card. "
         "The result says which. Never tell him it is sent until it is. "
-        "Write as you would text or speak to that chat yourself. Only say the owner asked if he wants that said."
+        "Write as you would text or speak to that chat yourself. Only say the owner asked if he wants that said. "
+        "Never aim it at the chat you are answering in: a sticker, GIF or picture for this chat goes in your own answer."
     ),
     schema={
         "type": "object",

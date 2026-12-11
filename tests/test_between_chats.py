@@ -500,7 +500,7 @@ async def test_three_asks_in_a_minute_arrive_as_one_message_in_doms_words(make_a
 
 
 async def test_the_ping_writer_sees_only_the_asking_chat(make_app):
-    app = make_app(contents=[VOICE, VOICE])  # the owner's DM turn and the ping, in either order
+    app = make_app(contents=[VOICE, VOICE, VOICE])  # the owner's DM turn (and its put-back) and the ping, in either order
     await setup(app)
     from aiogram.types import User
 

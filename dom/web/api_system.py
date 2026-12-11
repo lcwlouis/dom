@@ -29,6 +29,7 @@ from dom.plugins import pages, secrets as plugin_secrets, surfaces, uploads
 from dom.plugins.manifest import NETWORK_NOTICE, SECRET_NETWORK_NOTICE, validate_name
 from dom.plugins.registry import LIVE_TRIES, update_note
 from dom.plugins.trial import STORAGE_NOTICE, test_run_detail
+from dom.scheduled import shown_detail
 from dom.telegram import owner
 from dom.web.model_settings import _input
 from dom.web.shared import _plugin_panels, _title, _turns, _usage, owner_app
@@ -442,7 +443,7 @@ async def read_turns(request: Request, chat: str = "") -> dict:
         "turns": [{
             "id": row["id"], "chat_id": row["chat_id"], "has_trace": row["id"] in traced,
             "at": row["at"], "time": f"{row['time']:%H:%M}", "full_time": f"{row['time']:%Y-%m-%d %H:%M %Z}",
-            "title": row["title"], "outcome": row["outcome"], "first_bubble_ms": row["first_bubble_ms"],
+            "title": row["title"], "outcome": shown_detail(row["outcome"]), "first_bubble_ms": row["first_bubble_ms"],
             "last_bubble_ms": row["last_bubble_ms"], "duration_ms": row["duration_ms"], "model": row["model"],
             "fallback": bool(row["fallback"]), "calls": row["calls"], "steps": row["steps"],
             "reaction_rejected": row["reaction_rejected"], "reaction_reasons": row["reaction_reasons"], "lane": row["lane"], "queue_wait_ms": row["queue_wait_ms"],
