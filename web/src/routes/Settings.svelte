@@ -682,8 +682,9 @@
       <span class="grid size-9 shrink-0 place-items-center rounded-lg border bg-raised text-signal" aria-hidden="true"><info.icon class="size-4" /></span>
       <span class="min-w-0 flex-1">
         <span id={`${role}-title`} class="block font-medium">{info.label}</span>
-        <span class="block truncate font-mono text-xs text-muted-foreground">
-          {route.primary ? slotName(settings, route.primary) : role === "escalation" ? "Drafting's providers" : "Not set"}{backups ? ` · ${backups} fallback${backups === 1 ? "" : "s"}` : ""}
+        <span class="flex min-w-0 gap-1 text-xs text-muted-foreground">
+          <span class="min-w-0 truncate font-mono">{route.primary ? slotName(settings, route.primary) : role === "escalation" ? "Drafting's providers" : "Not set"}</span>
+          {#if backups}<span class="shrink-0">· {backups} fallback{backups === 1 ? "" : "s"}</span>{/if}
         </span>
       </span>
       <span class={["shrink-0", look.tone]} title={state.word}>
