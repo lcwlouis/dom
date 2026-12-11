@@ -575,6 +575,67 @@ async def test_a_failing_organizer_call_charges_no_fact_an_attempt(make_app):
     assert (await app.memory_import.waiting())["retrying"] == 1
 
 
+async def test_organizer_failure_reaches_dom_once_until_a_success(make_app):
+    app = make_app()
+    now = await downtime(app)
+    await stage_all(app, "Likes tea")
+    app.script.contents = ["not json"]
+    await app.memory_import.tick()
+    app.dispatch.now.at = now + timedelta(seconds=RETRY_BACKOFF_SECONDS + 1)
+    app.script.contents = ["not json"]
+    await app.memory_import.tick()
+    recorded = await events(app)
+    assert len([event for event in recorded if "organizer failed" in str(event)]) == 1
+    app.dispatch.now.at = now + timedelta(seconds=3 * RETRY_BACKOFF_SECONDS + 2)
+    app.script.contents = [json.dumps({"notes_add": [{"text": "Likes tea", "facts": [1]}]})]
+    await app.memory_import.tick()
+    await stage_all(app, "Likes coffee")
+    app.script.contents = ["not json"]
+    await app.memory_import.tick()
+    assert len([event for event in await events(app) if "organizer failed" in str(event)]) == 2
+
+
+async def test_organizer_backoff_grows_across_different_failing_batches(make_app):
+    app = make_app()
+    now = await downtime(app)
+    await stage_all(app, *[f"Owns gadget number {n}" for n in range(21)])
+    app.script.contents = ["not json"]
+    await app.memory_import.tick()
+    now += timedelta(seconds=RETRY_BACKOFF_SECONDS + 1)
+    app.dispatch.now.at = now
+    app.script.contents = ["not json"]
+    await app.memory_import.tick()
+    assert app.memory_import._retry_after == now + timedelta(seconds=2 * RETRY_BACKOFF_SECONDS)
+    app.memory_import._retry_after = None  # restart loses the in-memory deadline
+    app.dispatch.now.at = now + timedelta(seconds=RETRY_BACKOFF_SECONDS + 1)
+    await app.memory_import.tick()
+    assert len(app.script.requests) == 2
+
+
+async def test_organizer_failure_notice_is_not_duplicated_after_recording_it(make_app, monkeypatch):
+    app = make_app()
+    now = await downtime(app)
+    await stage_all(app, "Likes tea")
+    original = app.store.record_owner_event_once
+    ordinary = app.store.record_owner_event
+    async def interrupted(*args, **kwargs):
+        await original(*args, **kwargs)
+        raise OSError("interrupted after recording the event")
+    monkeypatch.setattr(app.store, "record_owner_event_once", interrupted)
+    async def interrupted_ordinary(*args, **kwargs):
+        await ordinary(*args, **kwargs)
+        raise OSError("interrupted after recording the event")
+    monkeypatch.setattr(app.store, "record_owner_event", interrupted_ordinary)
+    app.script.contents = ["not json"]
+    await app.memory_import.tick()
+    monkeypatch.setattr(app.store, "record_owner_event_once", original)
+    monkeypatch.setattr(app.store, "record_owner_event", ordinary)
+    app.dispatch.now.at = now + timedelta(seconds=RETRY_BACKOFF_SECONDS + 1)
+    app.script.contents = ["not json"]
+    await app.memory_import.tick()
+    assert len([event for event in await events(app) if "organizer failed" in str(event)]) == 1
+
+
 async def test_fifteen_minutes_of_bad_replies_does_not_strand_a_batch(make_app):
     from dom.memory_import import MAX_ERRORS
 

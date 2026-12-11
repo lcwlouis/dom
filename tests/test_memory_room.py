@@ -385,6 +385,22 @@ async def test_a_nearly_full_notes_md_gets_tidy_up_proposals_once_per_version(ma
     ]
 
 
+async def test_an_oversized_chat_note_gets_a_safe_tidy_proposal(make_app):
+    app = doctor_app(make_app)
+    rel = f"memory/chats/{GROUP}.md"
+    text = "- Really prefers a window seat on any of the long-haul flights to Europe\n" + "\n".join(
+        f"- Filler {n}: " + " ".join(f"w{n}k{k}" for k in range(14)) for n in range(18)
+    )
+    put_old_note(app.home, rel, text)
+    app.script.contents = [json.dumps({"edits": [{"lines": [1], "new": "Prefers a window seat on long-haul flights to Europe"}]})]
+    await app.memory_doctor.run()
+    rows = [row for row in await doctor_rows(app) if body(row)["file"] == rel and "Tidy-up" in body(row)["reason"]]
+    assert len(rows) == 1
+    assert app.home.scoped(True).read(rel) == text  # owner approval is still required
+    assert await app.proposals.decide(rows[0]["id"], True) == "Approved"
+    assert len(app.home.scoped(True).read(rel)) < len(text)
+
+
 async def test_the_doctor_leaves_recently_written_notes_out_of_tidy_up(make_app):
     app = doctor_app(make_app)
     text = tight_notes()

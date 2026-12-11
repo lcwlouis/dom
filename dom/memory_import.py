@@ -49,6 +49,7 @@ STAGED_KEY = "import:staged"
 # them again.
 DONE_KEY = "import:done"
 REPORT_KEY = "import:report"  # what the organizer did since the owner's last "organized" notice
+FAILURE_BACKOFF_KEY = "import:organizer-backoff"
 # Once per release that changes how facts are routed, the queue is looked at again by itself (`MemoryImport._rejudge`).
 # REJUDGE_KEY holds the release whose look ran, so it runs once per upgrade, never in a loop.
 REJUDGE_KEY = "import:rejudged"
@@ -998,6 +999,7 @@ class MemoryImport:
                 _fresh_try(item)
             await self._save_staged(items)
             self._retry_after = None
+            await self.app.store.kv_set(FAILURE_BACKOFF_KEY, "")
             return retried
 
     async def is_downtime(self) -> bool:
@@ -1016,6 +1018,12 @@ class MemoryImport:
         now = self.app.dispatch.now()
         if self._retry_after is not None and now < self._retry_after:
             return
+        try:
+            backoff = json.loads(await self.app.store.kv_get(FAILURE_BACKOFF_KEY) or "{}")
+            if backoff.get("until") and now < datetime.fromisoformat(backoff["until"]):
+                return
+        except (ValueError, TypeError, AttributeError):
+            pass
         if not (await self._rejudge_due() or await self.ready()) or not await self.is_downtime():
             return
         async with self._organize_lock:
@@ -1070,11 +1078,30 @@ class MemoryImport:
                 break
             except Exception:
                 log.exception("downtime memory import organizer failed")
-                self._retry_after = self.app.dispatch.now() + timedelta(seconds=RETRY_BACKOFF_SECONDS)
+                try:
+                    previous = json.loads(await self.app.store.kv_get(FAILURE_BACKOFF_KEY) or "{}")
+                    errors = max(0, int(previous.get("errors", 0))) + 1
+                    episode = previous.get("episode") or self.app.dispatch.now().isoformat()
+                except (ValueError, TypeError, AttributeError):
+                    errors = 1
+                    episode = self.app.dispatch.now().isoformat()
+                wait = min(RETRY_BACKOFF_SECONDS * 2 ** min(errors - 1, 30), MAX_ERROR_BACKOFF_SECONDS)
+                self._retry_after = self.app.dispatch.now() + timedelta(seconds=wait)
+                await self.app.store.kv_set(FAILURE_BACKOFF_KEY, json.dumps({
+                    "errors": errors, "until": self._retry_after.isoformat(), "episode": episode,
+                }))
                 await self._settle(batch, _Outcome(errored=dict.fromkeys(range(len(batch)), ORGANIZER_FAILED)))
+                try:
+                    await self.app.store.record_owner_event_once(
+                        f"import-organizer:{episode}",
+                        "The memory import organizer failed; approved facts remain queued and will be retried.",
+                    )
+                except Exception:
+                    log.exception("could not record the import organizer failure")
                 break
             self._retry_after = None
             await self._settle(batch, outcome)
+            await self.app.store.kv_set(FAILURE_BACKOFF_KEY, "")
             placed += len(outcome.placed)
         if not await self.ready():
             await self._notify_done()
