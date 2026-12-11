@@ -607,8 +607,10 @@ class MemoryConfig(BaseModel):
         2000, ge=200, le=20000,
         description=(
             "Soft budget for *Always in mind*, the facts read on every turn, in tokens (about four characters each). "
-            "Never a hard cap: past it, Dom moves the least-used facts to *Recalled when needed* overnight, logging "
-            "each move with its reason, and a fact you moved back stays until you say otherwise."
+            "Never a hard cap: overnight Dom keeps it to about two thirds of this, the facts that matter most (yours, "
+            "confirmed, used often) first. He moves facts nobody mentioned for three weeks to *Recalled when needed*, "
+            "and facts he keeps recalling up, logging each move with its reason; a fact you moved yourself stays "
+            "until you say otherwise."
         ),
     )
 

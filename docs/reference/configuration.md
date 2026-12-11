@@ -367,7 +367,7 @@ Results are sorted strictly by score. Each meaning hit carries its score and a c
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `memory.layered` | `false` | Layered memory: facts live in the database with who said them, where and when, the prompt reads *Always in mind* and the pages of the people in the chat, and every change can be undone from the Memory page. On the first start with this on, Dom backs up every note file under `memory/_pre_redesign_backup/` and moves the notes over once (`dom memory migrate --dry-run` shows the counts first). Off: the Markdown notes as before. |
-| `memory.always_in_mind_tokens` | `2000` | Soft budget for *Always in mind*, the facts read on every turn, in tokens (about four characters each). Never a hard cap: past it, Dom moves the least-used facts to *Recalled when needed* overnight, logging each move with its reason, and a fact you moved back stays until you say otherwise. |
+| `memory.always_in_mind_tokens` | `2000` | Soft budget for *Always in mind*, the facts read on every turn, in tokens (about four characters each). Never a hard cap: overnight Dom keeps it to about two thirds of this, the facts that matter most (yours, confirmed, used often) first. He moves facts nobody mentioned for three weeks to *Recalled when needed*, and facts he keeps recalling up, logging each move with its reason; a fact you moved yourself stays until you say otherwise. |
 
 See [Memory](../concepts/memory.md). Changes apply at the next start.
 

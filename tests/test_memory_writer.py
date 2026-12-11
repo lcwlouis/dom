@@ -1244,3 +1244,45 @@ async def test_a_correction_never_widens_a_fact_the_owner_kept_to_one_group(make
     assert db.audience(new, str(OWNER)) == f"chat:{GROUP}"
     assert new["visibility_override"] == f"chat:{GROUP}"  # explicit, so the page default never takes over
 
+
+
+async def test_a_correction_survives_upkeep_moving_the_fact_while_the_model_thinks(make_app):
+    """Review #408 P1: upkeep moved the fact to Recalled mid-pass, the layer move bumped `updated_at`, and the writer
+    dropped the owner's correction while the cursor moved past it. A move is not a change to what the fact says."""
+    app = await layered(make_app, ops({"op": "update", "fact": 1, "text": "Works at the library", "msg": 1}))
+    fact = seed(app, "owner", "Works at the bakery")
+    with app.store._tx() as conn:
+        conn.execute("UPDATE memory_facts SET layer = 'hot' WHERE id = ?", (fact,))
+    await put(app, OWNER, 1, "I work at the library now", sender=OWNER, name="Lou")
+    original = app.client.complete
+
+    async def upkeep_moves_it_meanwhile(messages, tools):
+        with app.store._tx() as conn:
+            engine.open_unit(conn, "auto_demote", "night").set_layer(fact, "warm", reason="made room")
+        return await original(messages, tools)
+
+    app.client.complete = upkeep_moves_it_meanwhile
+    assert await MemoryPass(app).run(OWNER)
+    f = facts(app)
+    assert f["Works at the bakery"]["status"] == "replaced"
+    assert (f["Works at the library"]["status"], f["Works at the library"]["layer"]) == ("current", "warm")
+
+
+@pytest.mark.parametrize("forwarded", [False, True])
+async def test_one_message_saying_a_fact_again_and_again_is_one_use_and_a_forward_none(make_app, forwarded):
+    """Review #408 round 2, item 3: three identical adds against one message stored one source but three uses, enough
+    to move an old fact up. A message counts once per fact, and a forward (someone else's words) not at all."""
+    app = await layered(make_app)
+    fact = seed(app, "owner", "Allergic to peanuts")
+    app.script.contents.append(ops(*[{"op": "add", "about": "owner", "text": "Allergic to peanuts", "voice": "said",
+                                      "msg": 1}] * 3))
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(OWNER), msg_id=1, sender_user_id=OWNER, authored=not forwarded, forwarded=forwarded,
+        sender_name="Lou", role="user", is_bot=False, visibility_scope=app.store.visibility_for(OWNER),
+        text="Allergic to peanuts, remember", created_at=LONG_AGO.format(1),
+    ))
+    assert await MemoryPass(app).run(OWNER)
+    conn = app.store._conn
+    assert len([s for s in db.sources(conn, fact) if s["message_id"] is not None]) == 1
+    uses = conn.execute("SELECT COUNT(*) FROM memory_fact_uses WHERE fact_id = ?", (fact,)).fetchone()[0]
+    assert uses == (0 if forwarded else 1)

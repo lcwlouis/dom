@@ -370,8 +370,9 @@ def act(conn: sqlite3.Connection, owner_id: int, fact_id: int, action: str, valu
         unit.correct(fact_id, value, confirmed=True)
     elif action == "layer":
         unit.set_layer(fact_id, str(value), reason="You moved it")
-        if value == "hot" and fact["demote_policy"] == "auto":
-            unit.set_policy(fact_id, "ask", reason="You put it in mind; Dom asks before moving it")
+        if value != fact["layer"] and fact["demote_policy"] == "auto":  # where the owner put it, it stays
+            unit.set_policy(fact_id, "ask", reason="You put it in mind; Dom asks before moving it" if value == "hot"
+                            else "You chose where it sits; Dom won't move it up on his own")
     elif action == "visibility":
         unit.set_visibility(fact_id, None if value in (None, "") else str(value), reason="You changed who can see it")
     elif action == "confirm":

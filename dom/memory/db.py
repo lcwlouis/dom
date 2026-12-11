@@ -123,6 +123,19 @@ def links(conn: sqlite3.Connection, fact_id: int) -> list[int]:
     )]
 
 
+# What a fact says and who may see it: what a change made elsewhere must leave as it was for the memory pass's change
+# to go ahead. Where it sits (layer, how Dom may move it) and how much it is used are left out, so overnight upkeep
+# moving a fact while the model thinks never costs the owner's correction.
+REVISION_COLUMNS = (
+    "about_entity_id", "text", "voice", "said_by_entity_id", "kind", "status", "visibility_override",
+    "confirmed_by_owner", "valid_from", "valid_until", "event_date", "superseded_by_fact_id",
+)
+
+
+def revision(fact: dict[str, Any]) -> str:
+    return json.dumps([fact.get(column) for column in REVISION_COLUMNS], ensure_ascii=False)
+
+
 def fact_state(conn: sqlite3.Connection, fact_id: int) -> dict[str, Any] | None:
     """A fact with its sources and links: what an audit event snapshots, so Undo puts back all of it."""
     row = fact_row(conn, fact_id)
@@ -145,6 +158,22 @@ def loads(value: str | None) -> dict[str, Any] | None:
     except ValueError:
         return None
     return out if isinstance(out, dict) else None
+
+
+def used(conn: sqlite3.Connection, fact_ids: Iterable[int], stamp: str | None = None) -> None:
+    """Dom used these facts: they count toward staying in mind (`use_count`, `last_used_at`) and toward moving up
+    (`memory_fact_uses`). Not an event: what they say doesn't change."""
+    stamp = stamp or now()
+    for fact_id in dict.fromkeys(fact_ids):
+        conn.execute("UPDATE memory_facts SET last_used_at = ?, use_count = use_count + 1 WHERE id = ?", (stamp, fact_id))
+        conn.execute("INSERT INTO memory_fact_uses (fact_id, used_at) VALUES (?, ?)", (fact_id, stamp))
+
+
+def recent_uses(conn: sqlite3.Connection, since: str) -> dict[int, int]:
+    """Fact id -> how often Dom used it since `since`."""
+    return {int(r[0]): int(r[1]) for r in conn.execute(
+        "SELECT fact_id, COUNT(*) FROM memory_fact_uses WHERE used_at >= ? GROUP BY fact_id", (since,),
+    )}
 
 
 # ---- pages ---------------------------------------------------------------
@@ -314,6 +343,12 @@ def human_message(conn: sqlite3.Connection, message_id: int) -> bool:
         "SELECT role, is_bot, is_deleted, pac_seen FROM messages WHERE id = ?", (int(message_id),),
     ).fetchone()
     return row is not None and row[0] == "user" and not row[1] and not row[2] and not row[3]
+
+
+def forwarded(conn: sqlite3.Connection, message_id: int) -> bool:
+    """Whether `messages.id` was forwarded (or quotes another chat): not its sender's own words (migration 0074)."""
+    row = conn.execute("SELECT forwarded FROM messages WHERE id = ?", (int(message_id),)).fetchone()
+    return bool(row and row[0])
 
 
 def _marks(values: Sequence[Any]) -> str:

@@ -28,7 +28,8 @@ from dom.memory import visibility as vis
 ACTORS = ("memory_pass", "import", "auto_demote", "date_age", "owner", "doctor", "migration", "undo")
 FORGOTTEN = "Forgotten fact"
 KEEP_IN_MIND_REASON = "You moved it back to Always in mind; Dom will ask before moving it down again"
-_VOLATILE = frozenset({"updated_at", "last_used_at", "use_count", "_sources", "_links"})
+LEAVE_OUT_REASON = "You took it back out of Always in mind; Dom won't move it up on his own"
+_VOLATILE = frozenset({"updated_at", "last_used_at", "use_count", "_sources", "_links", "_uses"})
 _OWNERISH = ("owner", "undo", "migration")  # actors that may widen who sees a fact past where it was said
 _INVERSE = {"add": "remove", "remove": "add", "demote": "promote", "promote": "demote", "link": "unlink", "unlink": "link"}
 
@@ -136,11 +137,11 @@ class Unit:
                 (entity["id"], digest),
             ).fetchone()
             if same is not None:
-                self._add_sources(same[0], message_ids, import_batch_id, excerpt)
-                self.conn.execute(
-                    "UPDATE memory_facts SET use_count = use_count + 1, last_used_at = ? WHERE id = ?",
-                    (db.now(), same[0]),
-                )
+                new = self._add_sources(same[0], message_ids, import_batch_id, excerpt)
+                # A use once per message that backs it anew, and never a forward: one message (or someone else's
+                # words passed on) can't make a fact look much used.
+                if not message_ids or any(not db.forwarded(self.conn, m) for m in new):
+                    db.used(self.conn, [int(same[0])])
                 self.corroborated.append(int(same[0]))
                 return int(same[0])
         stamp = db.now()
@@ -276,17 +277,15 @@ class Unit:
         own place note, which stays on his life page). The whole row, sources and links, stays in the event, so Undo
         puts it back under its own id. Never the owner's Forget (`forget_fact`), which keeps no words."""
         before = self._fact_state(fact_id)
+        before["_uses"] = [row[0] for row in self.conn.execute(  # the table's cascade would lose them for Undo
+            "SELECT used_at FROM memory_fact_uses WHERE fact_id = ? ORDER BY used_at", (fact_id,))]
         self.conn.execute("DELETE FROM memory_facts WHERE id = ?", (fact_id,))
         _drop_from_index(self.conn, fact_id, before["content_hash"])
         self.log("remove", summary.format(text=before["text"]), fact_id=fact_id, before=before, reason=reason)
 
     def touch(self, fact_ids: Iterable[int], at: str | None = None) -> None:
         """Recalled or corroborated: counts toward staying in mind. Not an event (no content changes)."""
-        stamp = at or db.now()
-        for fact_id in fact_ids:
-            self.conn.execute(
-                "UPDATE memory_facts SET last_used_at = ?, use_count = use_count + 1 WHERE id = ?", (stamp, fact_id),
-            )
+        db.used(self.conn, fact_ids, at)
 
     # ---- pages ------------------------------------------------------------
 
@@ -456,11 +455,15 @@ class Unit:
 
     def _add_sources(
         self, fact_id: int, message_ids: Sequence[int], import_batch_id: str | None, excerpt: str,
-    ) -> None:
+    ) -> list[int]:
+        """The messages (and the batch or excerpt) as sources of the fact. Returns the messages that were new."""
         stamp = db.now()
         existing = {s["message_id"] for s in db.sources(self.conn, fact_id) if s["message_id"] is not None}
+        new = []
         for message_id in message_ids:
             if message_id not in existing:
+                new.append(message_id)
+                existing.add(message_id)
                 self.conn.execute(
                     "INSERT INTO memory_fact_sources (fact_id, message_id, excerpt, noted_at) VALUES (?, ?, '', ?)",
                     (fact_id, message_id, stamp),
@@ -470,6 +473,7 @@ class Unit:
                 "INSERT INTO memory_fact_sources (fact_id, import_batch_id, excerpt, noted_at) VALUES (?, ?, ?, ?)",
                 (fact_id, import_batch_id, excerpt[:300], stamp),
             )
+        return new
 
 
 def page_in_use(conn: sqlite3.Connection, entity_id: int) -> bool:
@@ -597,6 +601,8 @@ def _clean(conn: sqlite3.Connection, event: dict[str, Any], undone_with: frozens
             return False
         return _same(current, after)
     change = _change(before, after)
+    if "layer" in change.fields and current.get("superseded_by_fact_id") != after.get("superseded_by_fact_id"):
+        return False  # reworded since: its successor took the layer, so moving only the old row back undoes nothing
     links = set(current.get("_links", []))
     sources = {s["id"] for s in current.get("_sources", [])}
     return (all(current.get(k) == after.get(k) for k in change.fields)
@@ -614,8 +620,8 @@ def undoable(conn: sqlite3.Connection, unit_id: int) -> bool:
 def undo_unit(conn: sqlite3.Connection, unit_id: int, *, partial: bool = False, label: str = "") -> int:
     """Reverse a whole unit in one new `undo` unit, newest op first. If any fact changed since in a way the unit's
     ops touched (a later edit of the same field, or a Forget), nothing is undone and `UndoConflict` names those facts,
-    unless `partial`, which undoes the untouched ops only. Undoing Dom's move of a fact out of Always in mind also
-    makes Dom ask before moving it again (M3)."""
+    unless `partial`, which undoes the untouched ops only. Undoing Dom's move of a fact out of (or into) Always in mind
+    also makes Dom ask before moving it again (M3)."""
     unit = conn.execute("SELECT actor, undone_by_unit_id, label FROM memory_change_units WHERE id = ?",
                         (unit_id,)).fetchone()
     if unit is None:
@@ -637,10 +643,11 @@ def undo_unit(conn: sqlite3.Connection, unit_id: int, *, partial: bool = False, 
         if event["id"] in dirty:
             continue
         _reverse(undo, event)
-        if event["op"] == "demote" and actor not in ("owner", "undo") and event["fact_id"] is not None:
+        if event["op"] in ("demote", "promote") and actor not in ("owner", "undo") and event["fact_id"] is not None:
             fact = db.fact_row(conn, event["fact_id"])
             if fact is not None and fact["demote_policy"] != "locked":  # never lower a lock
-                undo.set_policy(event["fact_id"], "ask", reason=KEEP_IN_MIND_REASON)
+                undo.set_policy(event["fact_id"], "ask",
+                                reason=KEEP_IN_MIND_REASON if event["op"] == "demote" else LEAVE_OUT_REASON)
     if not dirty:
         conn.execute("UPDATE memory_change_units SET undone_by_unit_id = ? WHERE id = ?", (undo.id, unit_id))
     return undo.id
@@ -723,6 +730,8 @@ def _insert(conn: sqlite3.Connection, table: str, row: dict[str, Any]) -> None:
     if table == "memory_facts":
         for source in row.get("_sources", []):
             _insert_source(conn, row["id"], source)
+        conn.executemany("INSERT INTO memory_fact_uses (fact_id, used_at) VALUES (?, ?)",
+                         [(row["id"], at) for at in row.get("_uses", [])])
         for entity_id in row.get("_links", []):
             if db.entity_row(conn, entity_id) is not None:
                 conn.execute("INSERT OR IGNORE INTO memory_fact_links (fact_id, entity_id) VALUES (?, ?)",

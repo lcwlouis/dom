@@ -1,4 +1,4 @@
-"""Overnight upkeep of Always in mind (spec §6.2; owner decisions M2, M3).
+"""Overnight upkeep of Always in mind (spec §6.2; owner decisions M2, M3; v0.11.0 "in mind by importance").
 
 Once a night, in the reflection window:
 
@@ -6,36 +6,55 @@ Once a night, in the reflection window:
    place notes goes to his life page, where the note is (`migrate.move_dom_places`).
 1. **Dated plans age out.** A plan whose `valid_until` day has passed becomes Past and leaves Always in mind: one
    `date_age` unit.
-2. **Always in mind stays near its budget.** While its facts add up to more than `[memory] always_in_mind_tokens`
-   (about 2,000 tokens), Dom moves the least-used facts he may move (`demote_policy = 'auto'`) to Recalled when
-   needed, as one `auto_demote` unit the owner can review and undo. Each move is logged with a plain reason. Nothing is
-   deleted, shortened or reworded.
-3. **Facts the owner kept are asked about, never moved.** If it is still over, the stalest `ask` facts (the owner
-   moved them back, or pinned them) get a card in the Inbox, at most three open at a time, and Always in mind stays
-   over budget until the owner answers.
+2. **Always in mind keeps what matters, with room to spare** (`tidy`), as one `auto_demote` unit the owner can review
+   and undo, each move logged with a plain reason. Nothing is deleted, shortened or reworded.
+   a. A fact nobody mentioned for `UNUSED` moves to Recalled when needed, even under budget, unless it is an
+      owner-confirmed fact about the owner.
+   b. Past the target (`TARGET_SHARE` of `[memory] always_in_mind_tokens`), the least important facts Dom may move
+      (`demote_policy = 'auto'`) move down until it fits (`importance`), core facts (`_core`) last: the target
+      yields when they alone are past it. The shared notes, all that groups and
+      friends keep in mind, are left alone while they fit their part (`SHARED_HOT_TOKENS`).
+   c. Still past the whole budget, the stalest `ask` facts (the owner moved them back, or pinned them) get a card in
+      the Inbox, at most three open at a time, and Always in mind stays over until the owner answers.
+   d. Facts Dom keeps recalling (`PROMOTE_USES` good matches within `PROMOTE_WITHIN`) move up, most important
+      first, while they fit under the target, at most `MAX_UP` a night. (b) and (d) are one ranking, so a fact Dom
+      keeps recalling can take the place of one nobody uses.
 
 Undoing a move (a single "Keep in mind", or the whole unit) puts the fact back and makes it an `ask` fact
-(`dom.memory.engine`), so Dom never moves it again on his own.
+(`dom.memory.engine`), so Dom never moves it again on his own. `resort_once` runs the same selection once, on the
+first start with this release, and starts the clock for (a) then.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import sqlite3
 import calendar
 import re
 from datetime import date, datetime, timedelta, timezone, tzinfo
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from dom.memory import db, engine
-from dom.memory.migrate import dom_places, move_dom_places, tokens
+from dom.memory.migrate import SHARED_HOT_TOKENS, dom_place_lines, dom_places, move_dom_places, tokens
+from dom.memory.prompt import shared_fact
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
 
 log = logging.getLogger(__name__)
 MAX_ASKS = 3
+TARGET_SHARE = 0.65  # Always in mind is filled to about this share of its budget, never to the brim
+UNUSED = timedelta(days=21)
+PROMOTE_USES = 3
+PROMOTE_WITHIN = timedelta(days=14)
+MAX_UP = 5  # moves up a night: what Dom keeps in mind shifts a few facts at a time
+UPS_KEY = "memory:in_mind_ups"  # {"day": the owner's day, "count": moves up made that day}, so a restart never adds more
+ROOM_REASON = "Made room for what matters more; still recalled when relevant"
+SINCE_KEY = "memory:in_mind_since"
+PROFILE = "private/USER.md"  # when mentions of loaded facts started counting as use (`resort_once`)
 _MONTH = re.compile(r"\d{4}-\d{2}")
 ASK_REASON = "Always in mind is over its budget; Dom would like to move this to Recalled when needed"
 
@@ -111,34 +130,172 @@ def _since(fact: dict[str, Any], now: datetime, zone: tzinfo | None = None) -> s
     return f"Not mentioned since {day}; still recalled when relevant"
 
 
-def demote(conn: sqlite3.Connection, budget: int, now: datetime, zone: tzinfo | None = None) -> tuple[int, int]:
-    """Bring Always in mind under `budget`: moves of `auto` facts, then cards for `ask` facts, all in one
-    `auto_demote` unit the owner reviews and undoes as one. Returns (moved, asked)."""
+def target(budget: int) -> int:
+    """How full Always in mind is kept: room to spare for what the day brings."""
+    return int(budget * TARGET_SHARE)
+
+
+def profile_facts(conn: sqlite3.Connection) -> frozenset[int]:
+    """Facts moved over from the owner's profile (`private/USER.md`), which was read on every turn: core, like a
+    fact the owner confirmed. A fact that replaced one (reworded in a chat, or merged) is one too: the rule still
+    stands, in new words."""
+    return frozenset(row[0] for row in conn.execute(
+        "WITH RECURSIVE profile(id) AS ("
+        "  SELECT fact_id FROM memory_fact_sources WHERE excerpt = ? OR excerpt LIKE ? "
+        "  UNION SELECT f.superseded_by_fact_id FROM memory_facts f JOIN profile p ON f.id = p.id "
+        "  WHERE f.superseded_by_fact_id IS NOT NULL"
+        ") SELECT id FROM profile",
+        (PROFILE, f"{PROFILE} %"),
+    ))
+
+
+def importance(
+    fact: dict[str, Any], now: datetime, owner_page: int | None = None, profile: frozenset[int] = frozenset(),
+) -> float:
+    """How much a fact matters to keep in mind: about the owner or in the shared notes (all that other chats keep in
+    mind), confirmed by the owner or from their profile (or at least said by them), and used, often and lately.
+    Dom's own inferences count least."""
+    score = {"owner": 2.0, "topic": 2.0, "project": 1.0, "goal": 1.0}.get(fact["entity_kind"], 0.0)
+    if fact["confirmed_by_owner"] or fact["id"] in profile:
+        score += 3
+    elif fact["source_kind"] == "owner" or (fact["said_by_entity_id"] is not None
+                                            and fact["said_by_entity_id"] == owner_page):
+        score += 1
+    if fact["voice"] == "inferred":
+        score -= 1
+    score += min(int(fact["use_count"] or 0), 8) / 4  # recall counts loosely: use adds up to 2, never outweighs who
+    at = _when(fact["last_used_at"] or fact["created_at"])
+    if at is not None:
+        days = (now - at).days
+        score += 2 if days <= 7 else 1 if days <= 30 else 0
+    return score
+
+
+def _core(fact: dict[str, Any], profile: frozenset[int]) -> bool:
+    """What the owner confirmed about themselves, or their profile said: kept in mind even when nobody mentions it."""
+    return (bool(fact["confirmed_by_owner"]) or fact["id"] in profile) and fact["entity_kind"] == "owner"
+
+
+def _since_start(conn: sqlite3.Connection) -> datetime | None:
+    row = conn.execute("SELECT value FROM kv WHERE key = ?", (SINCE_KEY,)).fetchone()
+    return _when(row[0]) if row else None
+
+
+def _unused(fact: dict[str, Any], now: datetime, start: datetime | None) -> bool:
+    at = _when(fact["last_used_at"] or fact["created_at"])
+    if at is None:
+        return False
+    if start is not None and start > at:
+        at = start
+    return now - at >= UNUSED
+
+
+def tidy(
+    conn: sqlite3.Connection, budget: int, now: datetime, zone: tzinfo | None = None, *,
+    label: str = "Overnight: kept Always in mind to what matters",
+) -> tuple[int, int, int]:
+    """Keep Always in mind to what matters, under `target(budget)`: moves down and up of `auto` facts, then cards for
+    `ask` facts past the whole budget, all in one `auto_demote` unit the owner reviews and undoes as one. Returns
+    (moved down, asked, moved up)."""
     facts = hot_facts(conn)
+    owner = db.find_entity(conn, "owner", "owner")
+    owner_page = int(owner["id"]) if owner else None
+    profile = profile_facts(conn)
     total = sum(tokens(f["text"]) for f in facts)
+    goal = target(budget)
     unit: engine.Unit | None = None
 
     def the_unit() -> engine.Unit:
         nonlocal unit
         if unit is None:
-            unit = engine.open_unit(conn, "auto_demote", "Overnight: kept Always in mind short",
-                                    reason=f"Always in mind was {total} of {budget} tokens")
+            unit = engine.open_unit(conn, "auto_demote", label,
+                                    reason=f"Always in mind was {total} of {budget} tokens; aiming for about {goal}")
         return unit
 
     _close_stale_cards(conn, the_unit)
-    if total <= budget:
-        return 0, 0
-    moved = 0
-    for fact in sorted((f for f in facts if f["demote_policy"] == "auto"), key=_staleness):
-        if total <= budget:
-            break
-        the_unit().set_layer(fact["id"], "warm", reason=_since(fact, now, zone))
+    start = _since_start(conn)
+    movable = [f for f in facts if f["demote_policy"] == "auto"]
+    moved: set[int] = set()
+
+    def move_down(fact: dict[str, Any], reason: str) -> None:
+        nonlocal total
+        the_unit().set_layer(fact["id"], "warm", reason=reason)
         total -= tokens(fact["text"])
-        moved += 1
+        moved.add(fact["id"])
+
+    for fact in sorted(movable, key=_staleness):
+        if not _core(fact, profile) and _unused(fact, now, start):
+            move_down(fact, _since(fact, now, zone))
+    # What stays and what comes up is one ranking: the most important fill the target, the facts already in mind
+    # winning ties, and a fact Dom keeps recalling can take the place of one nobody uses. The shared notes are all
+    # that groups and friends keep in mind: room is made elsewhere while they fit their part.
+    owner_chat = str(owner["telegram_user_id"]) if owner and owner["telegram_user_id"] is not None else ""
+    in_block = {f["id"] for f in facts if f["id"] not in moved and shared_fact(f, owner_chat)}
+    shared = sum(tokens(f["text"]) for f in facts if f["id"] in in_block)
+    pool = [f for f in movable if f["id"] not in moved and (f["id"] not in in_block or shared > SHARED_HOT_TOKENS)]
+    window = (now - PROMOTE_WITHIN).astimezone(timezone.utc).isoformat()
+    conn.execute("DELETE FROM memory_fact_uses WHERE used_at < ?", (window,))
+    recent = db.recent_uses(conn, window)
+    candidates = [f for f in db.facts(conn, layers=("warm",))
+                  if f["demote_policy"] == "auto" and recent.get(f["id"], 0) >= PROMOTE_USES]
+    room = goal - (total - sum(tokens(f["text"]) for f in pool))
+    keep: set[int] = set()
+    day = now.astimezone(zone or timezone.utc).date().isoformat()
+    ups = _ups_today(conn, day)
+    before = ups
+    # Core facts rank ahead of the rest, and the target is soft for them: one already in mind stays even when the
+    # core alone is past it (the whole budget still asks the owner).
+    for fact in sorted([*pool, *candidates], key=lambda f: (
+            not _core(f, profile), -importance(f, now, owner_page, profile), f["layer"] != "hot", f["id"])):
+        coming = fact["layer"] != "hot"
+        size = tokens(fact["text"])
+        if (size <= room or (_core(fact, profile) and not coming)) and not (coming and ups >= MAX_UP):
+            keep.add(fact["id"])
+            room -= size
+            ups += coming
+    for fact in sorted((f for f in pool if f["id"] not in keep),
+                       key=lambda f: (importance(f, now, owner_page, profile), _staleness(f))):
+        move_down(fact, ROOM_REASON)
     asked = 0
     if total > budget:
         asked = _ask(conn, [f for f in facts if f["demote_policy"] == "ask"], now, the_unit)
-    return moved, asked
+    promoted = 0
+    for fact in sorted((f for f in candidates if f["id"] in keep),
+                       key=lambda f: (-importance(f, now, owner_page, profile), f["id"])):
+        the_unit().set_layer(fact["id"], "hot",
+                             reason=f"Recalled {recent[fact['id']]} times lately, so Dom keeps it in mind")
+        total += tokens(fact["text"])
+        promoted += 1
+    if ups != before:
+        conn.execute(
+            "INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET "
+            "value = excluded.value, updated_at = excluded.updated_at",
+            (UPS_KEY, json.dumps({"day": day, "count": ups}), db.now()),
+        )
+    return len(moved), asked, promoted
+
+
+def _ups_today(conn: sqlite3.Connection, day: str) -> int:
+    row = conn.execute("SELECT value FROM kv WHERE key = ?", (UPS_KEY,)).fetchone()
+    try:
+        stored = json.loads(row[0]) if row else {}
+    except ValueError:
+        stored = {}
+    return int(stored.get("count") or 0) if isinstance(stored, dict) and stored.get("day") == day else 0
+
+
+def resort_once(
+    conn: sqlite3.Connection, budget: int, now: datetime, zone: tzinfo | None = None,
+) -> dict[str, int] | None:
+    """The one-time re-sort on the first start with this release: the nightly selection, as one undoable unit, and
+    the start of the clock for facts nobody mentions (old dates from the move must not empty Always in mind on the
+    first night). None when it has run before."""
+    if conn.execute("SELECT 1 FROM kv WHERE key = ?", (SINCE_KEY,)).fetchone():
+        return None
+    conn.execute("INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?)", (SINCE_KEY, now.isoformat(), db.now()))
+    moved, asked, promoted = tidy(conn, budget, now, zone,
+                                  label="One-time re-sort: Always in mind keeps what matters most")
+    return {"moved": moved, "asked": asked, "promoted": promoted}
 
 
 def _open_cards(conn: sqlite3.Connection) -> list[tuple[int, int | None]]:
@@ -204,13 +361,14 @@ def answer_ask(conn: sqlite3.Connection, inbox_id: int, move: bool, now: datetim
 
 def upkeep(
     conn: sqlite3.Connection, today: date, budget: int, now: datetime, zone: tzinfo | None = None,
-    dom_places: frozenset[str] = frozenset(),
+    dom_places: Mapping[str, frozenset[str]] | None = None,
 ) -> dict[str, int]:
-    """The night's steps. `dom_places`: Dom's own places (`migrate.dom_places`), taken off the owner's pages first."""
-    places = move_dom_places(conn, dom_places)
+    """The night's steps. `dom_places`: Dom's own places and what their notes hold (`migrate.dom_place_lines`), taken
+    off the owner's pages first."""
+    places = move_dom_places(conn, dom_places or {})
     aged = age_plans(conn, today)
-    moved, asked = demote(conn, budget, now, zone)
-    return {"aged": aged, "moved": moved, "asked": asked, "places": places}
+    moved, asked, promoted = tidy(conn, budget, now, zone)
+    return {"aged": aged, "moved": moved, "asked": asked, "places": places, "promoted": promoted}
 
 
 async def run(app: App) -> None:
@@ -220,11 +378,11 @@ async def run(app: App) -> None:
 
     if not await ready(app):
         return
-    own = await asyncio.to_thread(dom_places, app.home.root)
+    own = await asyncio.to_thread(lambda: dom_place_lines(app.home.root, dom_places(app.home.root)))
     result = await app.store.pac_tx(
         upkeep, owner_today(app), app.config.memory.always_in_mind_tokens, app.dispatch.now(),
         owner_zone(app.config), own,
     )
     if any(result.values()):
         log.info("layered memory upkeep: %(places)d of Dom's places moved to his page, %(aged)d plans aged, "
-                 "%(moved)d moved down, %(asked)d asked", result)
+                 "%(moved)d moved down, %(promoted)d moved up, %(asked)d asked", result)

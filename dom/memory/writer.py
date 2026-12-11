@@ -207,7 +207,7 @@ class Outcome:
 class Window:
     """What the pass knows about the messages it read: telegram msg id -> (messages.id, sender user id)."""
     messages: dict[int, tuple[int, int | None]]
-    shown: dict[int, str]  # fact id -> its revision (`updated_at`) as the model was shown it
+    shown: dict[int, str]  # fact id -> its revision (`db.revision`) as the model was shown it
     status: frozenset[str] | None
     people: frozenset[str] = frozenset()  # person page ids the model was told about
     # msg id -> plan words, for the owner's own requests in his DM to change or note something (`request_topics`)
@@ -272,7 +272,7 @@ def _one(
     fact = db.fact_row(conn, fact_id)
     if fact is None or fact["status"] not in ("current", "disputed"):
         return "no such current fact"
-    if fact["updated_at"] != window.shown[fact_id]:
+    if db.revision(fact) != window.shown[fact_id]:
         return "changed since the model saw it (the newer change wins)"
     if window.status is not None and _page_key(conn, fact["about_entity_id"]) != _own_page(scope, chat_id):
         return "a statused window may only change this chat's own page"
@@ -603,7 +603,7 @@ async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
     window = Window(
         {m.msg_id: (m.id, m.sender_user_id if m.role == "user" and not m.is_bot else None)
          for m in messages if m.msg_id is not None and m.id is not None},
-        {f["id"]: f["updated_at"] for f in shown}, status, frozenset(known),
+        {f["id"]: db.revision(f) for f in shown}, status, frozenset(known),
         {m.msg_id: words for m, words in request_topics(messages, owner_id, corrections) if m.msg_id is not None}
         if scope == "owner_dm" else {},
         "\n".join(m.text or "" for m in messages if m.role == "user" and not m.is_bot),
