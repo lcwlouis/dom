@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from dom.memory import db, demotion, engine
+from dom.memory import db, demotion, engine, migrate
 from dom.memory.migrate import tokens
 from dom.store import Store
 
@@ -240,6 +240,10 @@ def test_one_night_is_one_reviewable_unit(store):
 # ---- Dom's own places (owner decision F, 9 Dec) ------------------------------------------------------------
 
 
+# What the bakery's note holds now (`migrate.dom_place_lines`): the line, and the old one in its former note.
+BAKERY = {"the-bakery": frozenset(migrate.note_words(t) for t in ("Open from six", "Sold rye on Sundays"))}
+
+
 def _seed_dom_place(store):
     """What the first move left before it knew: Dom's bakery as one of the owner's pages, its note's lines on it, a
     friend's fact linking to it, and an Inbox card for a prose line from its note."""
@@ -265,7 +269,7 @@ def _seed_dom_place(store):
 
 def test_upkeep_moves_dom_places_off_your_pages_as_one_undoable_unit(store):
     bakery, gym, ids, card = _seed_dom_place(store)
-    result = tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW, dom_places=frozenset({"the-bakery"})))
+    result = tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW, dom_places=BAKERY))
     assert result["places"] == 1
     assert db.entity_row(store._conn, bakery) is None
     assert row(store, ids["open"]) is None and row(store, ids["rye"]) is None
@@ -276,7 +280,7 @@ def test_upkeep_moves_dom_places_off_your_pages_as_one_undoable_unit(store):
         "SELECT id, actor, label FROM memory_change_units ORDER BY id DESC LIMIT 1").fetchone()
     assert actor == "doctor" and "Dom's own places" in label
     # Nothing to do the next night.
-    assert tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW, dom_places=frozenset({"the-bakery"})))["places"] == 0
+    assert tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW, dom_places=BAKERY))["places"] == 0
 
     # Undo puts the page, its facts (with their sources), the link and the card back exactly.
     tx(store, lambda c: engine.undo_unit(c, unit_id))
@@ -297,7 +301,7 @@ def test_upkeep_keeps_a_dom_place_page_that_holds_what_people_said(store):
         return engine.open_unit(conn, "owner", "seed").add(bakery, "You met Mei there", voice="said",
                                                             source_kind="owner")
     kept = tx(store, said)
-    tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW, dom_places=frozenset({"the-bakery"})))
+    tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW, dom_places=BAKERY))
     assert db.entity_row(store._conn, bakery) is not None
     assert row(store, kept) is not None and row(store, ids["open"]) is None
 
@@ -307,7 +311,7 @@ def test_upkeep_keeps_a_moved_line_someone_touched_since(store):
     stay."""
     bakery, _, ids, _ = _seed_dom_place(store)
     tx(store, lambda c: engine.open_unit(c, "owner", "Corrected").correct(ids["open"], "Open from seven"))
-    tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW, dom_places=frozenset({"the-bakery"})))
+    tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW, dom_places=BAKERY))
     assert row(store, ids["open"])["text"] == "Open from seven"
     assert row(store, ids["rye"]) is None
     assert db.entity_row(store._conn, bakery) is not None
@@ -315,10 +319,10 @@ def test_upkeep_keeps_a_moved_line_someone_touched_since(store):
 
 def test_upkeep_never_moves_a_dom_place_again_once_the_owner_undid_it(store):
     bakery, _, ids, _ = _seed_dom_place(store)
-    tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW, dom_places=frozenset({"the-bakery"})))
+    tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW, dom_places=BAKERY))
     unit_id = store._conn.execute("SELECT max(id) FROM memory_change_units").fetchone()[0]
     tx(store, lambda c: engine.undo_unit(c, unit_id))
-    assert tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW, dom_places=frozenset({"the-bakery"})))["places"] == 0
+    assert tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW, dom_places=BAKERY))["places"] == 0
     assert db.entity_row(store._conn, bakery) is not None
     assert row(store, ids["open"]) is not None and db.links(store._conn, ids["bread"]) == [bakery]
 
@@ -327,7 +331,7 @@ def test_undo_never_puts_moved_lines_on_a_page_that_took_the_old_id(store):
     """Page ids can be reused. If another page took the removed page's id, Undo refuses rather than filing Dom's lines
     on it, and a partial Undo leaves them off."""
     bakery, _, ids, _ = _seed_dom_place(store)
-    tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW, dom_places=frozenset({"the-bakery"})))
+    tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW, dom_places=BAKERY))
     unit_id = store._conn.execute("SELECT max(id) FROM memory_change_units").fetchone()[0]
     tx(store, lambda c: c.execute(
         "INSERT INTO memory_entities (id, kind, entity_key, label, default_visibility, created_at, updated_at) "
@@ -353,5 +357,41 @@ def test_a_dom_place_line_upkeep_moved_still_leaves_the_owners_pages(store):
     store._conn.execute("UPDATE memory_facts SET layer = 'hot', visibility_override = NULL WHERE id = ?", (ids["open"],))
     assert tx(store, lambda c: demotion.resort_once(c, 10, NOW))["moved"] >= 1
     assert row(store, ids["open"])["layer"] == "warm"
-    assert tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW, dom_places=frozenset({"the-bakery"})))["places"] == 1
+    assert tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW, dom_places=BAKERY))["places"] == 1
     assert row(store, ids["open"]) is None and db.entity_row(store._conn, bakery) is None
+
+
+def test_a_dom_place_line_its_note_no_longer_has_stays_on_the_owners_pages(store):
+    """Review #408 round 2, item 1: a moved line leaves only while the note still holds it, or its words are gone."""
+    bakery, _, ids, _ = _seed_dom_place(store)
+    lost = {"the-bakery": frozenset({migrate.note_words("Sold rye on Sundays")})}
+    assert tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW, dom_places=lost))["places"] == 1
+    assert row(store, ids["open"])["about_entity_id"] == bakery  # the note lost it: kept, and so is the page
+    assert row(store, ids["rye"]) is None
+    assert db.entity_row(store._conn, bakery) is not None
+    gone = {"the-bakery": frozenset()}  # the note itself is missing
+    tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW, dom_places=gone))
+    assert row(store, ids["open"]) is not None
+
+
+def test_undoing_the_place_move_puts_back_each_lines_use_history(store):
+    _, _, ids, _ = _seed_dom_place(store)
+    uses = ["2026-12-08T10:00:00+00:00", "2026-12-09T10:00:00+00:00"]
+    store._conn.executemany("INSERT INTO memory_fact_uses (fact_id, used_at) VALUES (?, ?)",
+                            [(ids["open"], at) for at in uses])
+    tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW, dom_places=BAKERY))
+    history = "SELECT used_at FROM memory_fact_uses WHERE fact_id = ? ORDER BY used_at"
+    assert store._conn.execute(history, (ids["open"],)).fetchall() == []
+    unit_id = store._conn.execute("SELECT max(id) FROM memory_change_units WHERE actor = 'doctor'").fetchone()[0]
+    tx(store, lambda c: engine.undo_unit(c, unit_id))
+    assert [r[0] for r in store._conn.execute(history, (ids["open"],))] == uses
+
+
+def test_dom_place_lines_reads_the_note_and_its_former_note(tmp_path):
+    places = tmp_path / "memory" / "places"
+    places.mkdir(parents=True)
+    (places / "the-bakery.md").write_text("# The bakery\n- Open from  Six\n")
+    (places / "the-bakery.former.md").write_text("- Sold rye on Sundays [former 2026-10-01: removed]\n")
+    (places / "boulder-gym.md").write_text("- Open till 11pm\n")
+    found = migrate.dom_place_lines(tmp_path, frozenset({"the-bakery", "the-pier"}))
+    assert found == {"the-bakery": BAKERY["the-bakery"], "the-pier": frozenset()}

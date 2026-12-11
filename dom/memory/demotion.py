@@ -34,10 +34,11 @@ import sqlite3
 import calendar
 import re
 from datetime import date, datetime, timedelta, timezone, tzinfo
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from dom.memory import db, engine
-from dom.memory.migrate import SHARED_HOT_TOKENS, dom_places, move_dom_places, tokens
+from dom.memory.migrate import SHARED_HOT_TOKENS, dom_place_lines, dom_places, move_dom_places, tokens
 from dom.memory.prompt import shared_fact
 
 if TYPE_CHECKING:
@@ -355,10 +356,11 @@ def answer_ask(conn: sqlite3.Connection, inbox_id: int, move: bool, now: datetim
 
 def upkeep(
     conn: sqlite3.Connection, today: date, budget: int, now: datetime, zone: tzinfo | None = None,
-    dom_places: frozenset[str] = frozenset(),
+    dom_places: Mapping[str, frozenset[str]] | None = None,
 ) -> dict[str, int]:
-    """The night's steps. `dom_places`: Dom's own places (`migrate.dom_places`), taken off the owner's pages first."""
-    places = move_dom_places(conn, dom_places)
+    """The night's steps. `dom_places`: Dom's own places and what their notes hold (`migrate.dom_place_lines`), taken
+    off the owner's pages first."""
+    places = move_dom_places(conn, dom_places or {})
     aged = age_plans(conn, today)
     moved, asked, promoted = tidy(conn, budget, now, zone)
     return {"aged": aged, "moved": moved, "asked": asked, "places": places, "promoted": promoted}
@@ -371,7 +373,7 @@ async def run(app: App) -> None:
 
     if not await ready(app):
         return
-    own = await asyncio.to_thread(dom_places, app.home.root)
+    own = await asyncio.to_thread(lambda: dom_place_lines(app.home.root, dom_places(app.home.root)))
     result = await app.store.pac_tx(
         upkeep, owner_today(app), app.config.memory.always_in_mind_tokens, app.dispatch.now(),
         owner_zone(app.config), own,

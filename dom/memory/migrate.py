@@ -43,6 +43,7 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from datetime import date, datetime, timezone
 from pathlib import Path
+from collections.abc import Mapping
 from typing import Any
 
 from dom import notes
@@ -214,6 +215,29 @@ def dom_places(home: Path) -> frozenset[str]:
     if photos.is_dir() and not photos.is_symlink():
         found.update(path.stem for path in photos.glob("*.jpg") if _readable(path))
     return frozenset(_slug(slug) for slug in found if slug)
+
+
+def note_words(text: str) -> str:
+    """A note line's words or a fact's, compared without case or spacing (`dom_place_lines`)."""
+    return db.normalise_text(text).casefold()
+
+
+def dom_place_lines(home: Path, own: frozenset[str], today: date | None = None) -> dict[str, frozenset[str]]:
+    """What each of Dom's own place notes (`dom_places`) holds now, its note and former note, as `note_words`: a line
+    the move filed on the owner's pages leaves them only while its note still has it (`move_dom_places`)."""
+    today = today or date.today()
+    found: dict[str, set[str]] = {slug: set() for slug in own}
+    folder = home / "memory" / "places"
+    if folder.is_dir() and not folder.is_symlink():
+        for path in sorted(folder.glob("*.md")):
+            rel = f"memory/places/{path.name}"
+            slug = _slug(notes.live_rel(rel).split("/")[2].removesuffix(".md"))
+            if slug not in found or not _readable(path):
+                continue
+            for raw in path.read_text(encoding="utf-8", errors="replace").split("\n"):
+                if (parsed := _parse(rel, raw, today)) is not None:
+                    found[slug].add(note_words(parsed[1]))
+    return {slug: frozenset(words) for slug, words in found.items()}
 
 
 def _dom_place_note(rel: str, own: frozenset[str]) -> bool:
@@ -690,7 +714,7 @@ DOM_PLACE_REASON = "Dom's own place: its note stays on his life page, not your p
 # Lines the move filed on a page and nothing touched since: no later change, no chat said them again, no Inbox card
 # or newer fact points at them. Anything else is the owner's memory now, so it stays (and keeps its page).
 _UNTOUCHED_MOVED = (
-    "SELECT f.id FROM memory_facts f WHERE f.about_entity_id = ? AND f.source_kind = 'migration' "
+    "SELECT f.id, f.text FROM memory_facts f WHERE f.about_entity_id = ? AND f.source_kind = 'migration' "
     "AND NOT EXISTS (SELECT 1 FROM memory_events e JOIN memory_change_units u ON u.id = e.unit_id "
     "  WHERE e.fact_id = f.id AND u.actor NOT IN ('migration', 'auto_demote', 'date_age')) "  # upkeep isn't a touch
     "AND NOT EXISTS (SELECT 1 FROM memory_fact_sources s WHERE s.fact_id = f.id AND s.message_id IS NOT NULL) "
@@ -710,10 +734,10 @@ def _kept_by_owner(conn: sqlite3.Connection, page: int) -> bool:
     ).fetchone() is not None
 
 
-def move_dom_places(conn: sqlite3.Connection, own: frozenset[str]) -> int:
+def move_dom_places(conn: sqlite3.Connection, own: Mapping[str, frozenset[str]]) -> int:
     """Dom's own places that an earlier move filed as the owner's pages, before it knew better (owner decision F):
-    the lines that came from each place's note leave the owner's pages (the note still holds them, on Dom's life
-    page), facts elsewhere stop linking to it, Inbox cards for lines of its note close, and the page goes once nothing
+    `own` maps each to what its note holds now (`dom_place_lines`). The lines that came from each place's note leave
+    the owner's pages while the note still holds them, on Dom's life page (a line the note lost stays where it is), facts elsewhere stop linking to it, Inbox cards for lines of its note close, and the page goes once nothing
     else is on it. A fact a chat or the owner put on the page since, or a moved line someone touched since, is the
     owner's memory, so it and its page stay; so does a page whose earlier move the owner undid. One `doctor` unit, undone whole from Recent changes. Returns how many pages it touched."""
     if not own:
@@ -734,7 +758,9 @@ def move_dom_places(conn: sqlite3.Connection, own: frozenset[str]) -> int:
         logged = unit.seq
         if _kept_by_owner(conn, page):
             continue
-        for (fact_id,) in conn.execute(_UNTOUCHED_MOVED, (page,)).fetchall():
+        for fact_id, text in conn.execute(_UNTOUCHED_MOVED, (page,)).fetchall():
+            if note_words(text) not in own[entity["entity_key"]]:
+                continue  # the note no longer has it: its only copy is here, so it stays
             unit.drop(fact_id, summary=f"Moved to Dom's life page ({entity['label']}): {{text}}", reason=DOM_PLACE_REASON)
         for (fact_id,) in conn.execute(
             "SELECT fact_id FROM memory_fact_links WHERE entity_id = ? ORDER BY fact_id", (page,),

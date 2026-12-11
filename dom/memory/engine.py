@@ -29,7 +29,7 @@ ACTORS = ("memory_pass", "import", "auto_demote", "date_age", "owner", "doctor",
 FORGOTTEN = "Forgotten fact"
 KEEP_IN_MIND_REASON = "You moved it back to Always in mind; Dom will ask before moving it down again"
 LEAVE_OUT_REASON = "You took it back out of Always in mind; Dom won't move it up on his own"
-_VOLATILE = frozenset({"updated_at", "last_used_at", "use_count", "_sources", "_links"})
+_VOLATILE = frozenset({"updated_at", "last_used_at", "use_count", "_sources", "_links", "_uses"})
 _OWNERISH = ("owner", "undo", "migration")  # actors that may widen who sees a fact past where it was said
 _INVERSE = {"add": "remove", "remove": "add", "demote": "promote", "promote": "demote", "link": "unlink", "unlink": "link"}
 
@@ -274,6 +274,8 @@ class Unit:
         own place note, which stays on his life page). The whole row, sources and links, stays in the event, so Undo
         puts it back under its own id. Never the owner's Forget (`forget_fact`), which keeps no words."""
         before = self._fact_state(fact_id)
+        before["_uses"] = [row[0] for row in self.conn.execute(  # the table's cascade would lose them for Undo
+            "SELECT used_at FROM memory_fact_uses WHERE fact_id = ? ORDER BY used_at", (fact_id,))]
         self.conn.execute("DELETE FROM memory_facts WHERE id = ?", (fact_id,))
         _drop_from_index(self.conn, fact_id, before["content_hash"])
         self.log("remove", summary.format(text=before["text"]), fact_id=fact_id, before=before, reason=reason)
@@ -720,6 +722,8 @@ def _insert(conn: sqlite3.Connection, table: str, row: dict[str, Any]) -> None:
     if table == "memory_facts":
         for source in row.get("_sources", []):
             _insert_source(conn, row["id"], source)
+        conn.executemany("INSERT INTO memory_fact_uses (fact_id, used_at) VALUES (?, ?)",
+                         [(row["id"], at) for at in row.get("_uses", [])])
         for entity_id in row.get("_links", []):
             if db.entity_row(conn, entity_id) is not None:
                 conn.execute("INSERT OR IGNORE INTO memory_fact_links (fact_id, entity_id) VALUES (?, ?)",
