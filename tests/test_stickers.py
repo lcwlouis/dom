@@ -1073,10 +1073,83 @@ async def test_a_rate_limited_chat_model_is_rested_and_every_provider_attempt_co
     await app.stickers.change("add", SET)
     await drain_dispatch(app.dispatch)
 
-    assert hits["chat"] == 3  # one sticker's tries, then the chat model rests for the rest of the pass
+    assert hits["chat"] == 1  # asked once (never retried), then the chat model rests for the rest of the pass
     assert hits["chat"] + hits["media"] == MAX_DESCRIPTIONS_PER_PASS
     described = texts(json.loads(app.home.read(DESCRIPTIONS_FILE)))
-    assert len(described) == MAX_DESCRIPTIONS_PER_PASS - 3
+    assert len(described) == MAX_DESCRIPTIONS_PER_PASS - 1
+
+
+async def test_a_429_the_chat_model_would_have_answered_on_a_retry_still_rests_it(make_app):
+    """Re-check of #420: a 429 followed by a good retry set no rest, so the pass kept asking a rate-limited model
+    (about 41 requests). The chat model is asked once, so any 429 rests it."""
+    import httpx
+
+    from dom.config import ModelEndpoint
+    from dom.llm import ChatClient
+    from tghelpers import no_sleep
+
+    app = make_app()
+    sticker_bot(app, {SET: [(chr(0x1F680 + i), f"file-{i}") for i in range(45)]})
+    hits = {"chat": 0, "media": 0}
+    ok = {"choices": [{"message": {"role": "assistant", "content": "A cozy sticker"}}]}
+
+    def respond(request):
+        route = "chat" if request.url.host == "chat.example.com" else "media"
+        hits[route] += 1
+        if route == "chat" and hits["chat"] == 1:
+            return httpx.Response(429, json={"error": {"message": "slow down"}})  # the retry would have answered 200
+        return httpx.Response(200, json=ok)
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+
+    def client(host):
+        return ChatClient(ModelEndpoint(base_url=f"https://{host}/v1", model="m", api_key_env=None), None, http,
+                          sleep=no_sleep, kind="media")
+
+    chat = client("chat.example.com")
+
+    async def reader(size=None):
+        return chat
+
+    app.media_describer = MediaDescriber(client("media.example.com"), make_describer({})[0].bot, image_reader=reader)
+    await app.stickers.change("add", SET)
+    await drain_dispatch(app.dispatch)
+
+    assert hits["chat"] == 1 and hits["media"] == MAX_DESCRIPTIONS_PER_PASS - 1  # no second try at the chat model
+    assert len(texts(json.loads(app.home.read(DESCRIPTIONS_FILE)))) == MAX_DESCRIPTIONS_PER_PASS - 1  # the 429 counted as a try
+
+
+@pytest.mark.parametrize("has_media_route", [True, False])
+async def test_the_chat_model_is_asked_once_only_when_the_media_route_can_answer_a_failure(has_media_route):
+    """Review of #438: without a media route the chat model is the only way to read a picture, so a passing 5xx or
+    429 is still retried there; with one, it is asked once and the media route answers any failure."""
+    asked = []
+
+    class Reader:
+        async def complete(self, messages, tools, *, once=False):
+            asked.append(once)
+            return {"content": "A cozy sticker"}
+
+    async def reader(size=None):
+        return Reader()
+
+    media = make_describer({})[0]
+    describer = MediaDescriber(media.client if has_media_route else None, media.bot, image_reader=reader)
+    assert await describer._on_chat_model([{"role": "user", "content": "x"}], 10) == "A cozy sticker"
+    assert asked == [has_media_route]
+
+
+@pytest.mark.parametrize("value, seconds", [
+    ("NaN", 600), ("nan", 600), ("inf", 600), ("-inf", 600), ("-30", 600), ("garbage", 600), ("", 600),
+    ("0", 600), ("120", 600), ("900", 900), ("86400", 3600), ("Wed, 21 Oct 2099 07:28:00 GMT", 3600),
+    ("Wed, 21 Oct 1999 07:28:00 GMT", 600),
+])
+def test_retry_after_that_is_not_a_sane_number_falls_back_to_the_default_rest(value, seconds):
+    import httpx
+
+    from dom.media import _rest_seconds
+
+    assert _rest_seconds(httpx.Response(429, headers={"Retry-After": value})) == seconds
 
 
 INSTANCE_SECRET = "hunter-maple-7"  # synthetic: a `.env` password with no credential shape of its own

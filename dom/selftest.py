@@ -510,7 +510,7 @@ class Single:
     def available(self) -> bool:
         return self.client.available
 
-    async def complete(self, messages: list[dict], tools: list[dict]) -> dict:
+    async def complete(self, messages: list[dict], tools: list[dict], *, once: bool = True) -> dict:  # always once
         return await self.client.complete(messages, tools, once=True, max_tokens=PICTURE_TOKENS)
 
 

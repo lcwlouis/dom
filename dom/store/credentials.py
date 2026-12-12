@@ -14,7 +14,7 @@ class PolicyNever(Exception):
     """The request's kind (or its site) is set to Never now: an approval is refused inside the claim, nothing written."""
 
 
-def _policy_rows(conn: sqlite3.Connection, action: str, site: str | None) -> tuple[str | None, str | None]:
+def policy_rows(conn: sqlite3.Connection, action: str, site: str | None) -> tuple[str | None, str | None]:
     stored = conn.execute("SELECT policy FROM desktop_action_policies WHERE action = ?", (action,)).fetchone()
     rule = conn.execute(
         "SELECT policy FROM desktop_site_permissions WHERE site = ? AND action = ?", (site, action),
@@ -324,7 +324,7 @@ class CredentialsMixin:
     async def desktop_policy(self, action: str, site: str | None) -> tuple[str | None, str | None]:
         """The stored global policy of `action` and, with a `site`, that site's rule for it: what `effective_policy`
         (dom/desktop/permissions.py) resolves."""
-        return await self._run(lambda: _policy_rows(self._conn, action, site))
+        return await self._run(lambda: policy_rows(self._conn, action, site))
 
     async def decide_desktop_permission_request(
         self, request_id: int, status: str, decided_via: str, decided_at: str, *, revision: str | None = None,
@@ -346,7 +346,7 @@ class CredentialsMixin:
                 ).fetchone()
                 if revision is not None and current is not None:
                     require(revision, permission_revision(current))
-                if never is not None and current is not None and never(*_policy_rows(conn, current["action"], rule_site)):
+                if never is not None and current is not None and never(*policy_rows(conn, current["action"], rule_site)):
                     raise PolicyNever()
                 if save_allow and current is not None:
                     if rule_site:

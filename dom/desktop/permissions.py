@@ -22,7 +22,7 @@ from dom.desktop import tools as desktop_tools
 from dom.desktop.sandbox import DEFAULT
 from dom.notice import REVIEW_LABEL, link_button, send_notice
 from dom.secrets import SECRET_VALUE_LIMIT, mask_username
-from dom.store.credentials import PolicyNever
+from dom.store.credentials import PolicyNever, policy_rows
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -822,6 +822,9 @@ class DesktopPermissions:
         except PolicyNever:
             await self._cancel_request(request_id, NEVER_LABEL)
             return False, SET_TO_NEVER
+        except ValueError:  # the allowance it would make is malformed: the claim rolled back, so the card still waits
+            log.warning("could not decide request %s: its allowance is malformed", request_id)
+            return False, "the allowance for this one is not valid, so nothing was saved"
         if updated is None:
             return False, "already handled"
         # The decision is committed: wake whatever waits on it now, before any further network work, so a timeout in
@@ -951,23 +954,27 @@ class DesktopPermissions:
     ) -> None:
         """Write the card's invite allowances once its change has run. Disconnecting Google clears them, so the guard is
         checked again first: a disconnect while the change ran writes nothing, and neither does setting the action to
-        Never meanwhile."""
+        Never meanwhile: that is read inside the write's own transaction, so a Never set at any moment before it
+        commits leaves nothing behind."""
         if (problem := await guard()) is not None:
             await self.app.store.record_owner_event(f"Invites were not allowed: {problem.removeprefix('error: ')}"[:400])
             return
-        if await self.resolve(action) == "never":
-            label = ACTION_META[action]["label"]
-            await self.app.store.record_owner_event(f"Invites were not allowed: {label} is set to Never now.")
-            return
 
-        def write(conn) -> None:
+        def write(conn) -> bool:
+            if effective_policy(action, *policy_rows(conn, action, None)) == "never":
+                return False
             for address in invitees:
                 allowances.add(conn, "calendar_invite", "", address, via="card")
+            return True
 
         try:
-            await self.app.store.pac_tx(write)
+            written = await self.app.store.pac_tx(write)
         except ValueError:
             log.warning("could not allow invites: an address was malformed")
+            return
+        if not written:
+            label = ACTION_META[action]["label"]
+            await self.app.store.record_owner_event(f"Invites were not allowed: {label} is set to Never now.")
             return
         await self.app.store.record_owner_event(
             "Allowed invites from now on to: " + desktop_tools.untrusted(", ".join(a.lower() for a in invitees), limit=600)

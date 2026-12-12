@@ -101,12 +101,9 @@ async def status(app: App, waiting: int, automatic: int = 0) -> dict:
     elif pose == "job":
         line, tone, href = f"running a job · {_preview(job or '', 60)}", "live", "/app/work/jobs"
     elif waiting:
-        line = f"{waiting} thing{'s' * (waiting != 1)} need{'s' * (waiting == 1)} you"
-        if automatic:  # sends that go by themselves are not asking for anything
-            line += f", {automatic} {owner_queue.plural(automatic, 'message', 'messages')} sending by itself"
-        tone, href = "waiting", "/app/waiting"
+        line, tone, href = owner_queue.describe(waiting, automatic), "waiting", "/app/waiting"  # a send that goes by itself asks for nothing
     elif automatic:
-        line, tone, href = f"{automatic} {owner_queue.plural(automatic, 'message', 'messages')} sending by itself", "idle", "/app/waiting"
+        line, tone, href = owner_queue.describe(0, automatic), "idle", "/app/waiting"
     else:
         # The same chat presence_line names: the first one online, else the soonest to wake or come back.
         timed = [row for row in rows if row["state"] == state and row["until"]]
