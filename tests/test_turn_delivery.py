@@ -7,20 +7,28 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
-from datetime import timedelta
+from datetime import datetime, timedelta
+from errno import ENETUNREACH
+from types import SimpleNamespace
 
 import pytest
-from aiogram.exceptions import TelegramNetworkError, TelegramRetryAfter
+from aiogram.exceptions import TelegramBadRequest, TelegramMigrateToChat, TelegramNetworkError, TelegramRetryAfter
 from aiogram.methods import SendMessage
+from aiohttp import ClientConnectorError
 
+import dom.dispatch as dispatch_module
 from dom.actions import Actions, Bubble
+from dom.active_context.service import PacTurn, View
 from dom.dispatch import Dispatcher
+from dom.escalation import RetryTask
 from dom.models import StoredMessage
 from dom.presence import Presence
 from dom.telegram import executor, handlers
 from dom.turn_result import AfterTurn, TurnResult, after_turn, pending_followups, rest_wait_as_catch_up
 from dom.telegram.owner import set_global_preset
 from test_studio import connect, studio_server  # noqa: F401  studio_server is a fixture
+from test_active_context_service import pac, screened_turn  # noqa: F401  pac is a fixture
+from test_ephemeral import PRIVATE
 from test_owner_events import events
 from test_traits import put
 from test_usage import online
@@ -535,25 +543,42 @@ async def test_a_reply_cut_off_more_than_ten_minutes_ago_is_not_resent_and_the_o
     assert "cut off" in told["text"] and "11 minutes old" in told["text"]
 
 
-async def test_a_resend_cut_off_too_is_given_up_on_and_the_owner_told(make_app, monkeypatch):
+async def test_a_resend_that_fails_too_is_given_up_on_and_the_owner_told(make_app, monkeypatch):
     app = make_app(contents=(reply("first try"), reply("never composed")))
     await online(app, OWNER)
     dies = DiesRecording(app, monkeypatch, 1, 2)  # the reply, then its resend
     await handlers.handle_message(app, owner_message(app, 1, "question"))
     await drain_dispatch(app.dispatch)
-    restart(app, minutes=1)
-    await app.dispatch.tick()  # the resend reaches Telegram and dies before its record too
-    assert sent_texts(app) == ["first try", "first try"]
     before = len(await events(app))
+    restart(app, minutes=1)
+    await app.dispatch.tick()  # the resend reaches Telegram and fails before its record too: given up at once
+    assert sent_texts(app) == ["first try", "first try"]
+    assert await app.store.pending_sends(OWNER) == []
+    assert await app.store.get_unread(OWNER) == (0, None)
+    [told] = (await events(app))[before:]
+    assert "sending it again failed too" in told["text"]
 
     monkeypatch.setattr(app.store, "record_new_message", dies.real)
     restart(app, minutes=1)
     await app.dispatch.tick()
     assert sent_texts(app) == ["first try", "first try"]  # never a third time
     assert len(turn_requests(app)) == 1
-    assert await app.store.get_unread(OWNER) == (0, None)
+
+
+async def test_a_resend_cut_off_by_a_crash_is_given_up_on_at_the_next_dispatch(make_app, monkeypatch):
+    app = make_app(contents=(reply("first try"),))
+    await online(app, OWNER)
+    DiesRecording(app, monkeypatch, 1)
+    await handlers.handle_message(app, owner_message(app, 1, "question"))
+    await drain_dispatch(app.dispatch)
+    await app.store.mark_resent(OWNER, None)  # as a process that died mid-resend leaves it
+    before = len(await events(app))
+    restart(app, minutes=1)
+    await app.dispatch.tick()
+    assert sent_texts(app) == ["first try"]
+    assert await app.store.pending_sends(OWNER) == []
     [told] = (await events(app))[before:]
-    assert "sending it again was cut off too" in told["text"]
+    assert "sending it again failed too" in told["text"]
 
 
 async def test_a_cut_off_reply_in_one_topic_is_finished_there_before_another_topics_turn(make_app, monkeypatch):
@@ -617,3 +642,401 @@ async def test_a_reply_cut_off_by_a_flood_wait_is_read_logged_and_not_replayed(m
     app.dispatch.now.advance(minutes=1)
     await app.dispatch.tick()
     assert sent_texts(app) == ["part one"]
+
+
+# ---- connect failures: a short outage never loses a reply, nor answers it twice -----------------------------------
+
+
+def connect_failure(chat_id, text) -> TelegramNetworkError:
+    """The connection itself failed: no request left, so Telegram certainly took nothing."""
+    error = TelegramNetworkError(method=SendMessage(chat_id=chat_id, text=text), message="Cannot connect")
+    error.__cause__ = ClientConnectorError(
+        SimpleNamespace(host="api.telegram.org", port=443, ssl=True, is_ssl=True),
+        OSError(ENETUNREACH, "Network is unreachable"),
+    )
+    return error
+
+
+def timed_out(chat_id, text) -> TelegramNetworkError:
+    return TelegramNetworkError(method=SendMessage(chat_id=chat_id, text=text), message="request timed out")
+
+
+@pytest.mark.parametrize(("exc", "uncertain"), [
+    (connect_failure(OWNER, "x"), False),  # never reached Telegram
+    (timed_out(OWNER, "x"), True),  # may have
+    (sqlite3.OperationalError("disk I/O error"), True),  # Telegram took it, the record failed
+    (asyncio.CancelledError(), False),
+    (RuntimeError("a bug"), False),
+])
+def test_which_send_failures_leave_a_reply_to_finish(exc, uncertain):
+    assert dispatch_module._send_uncertain(exc) is uncertain
+
+
+async def test_a_connect_failure_before_anything_went_out_is_retried_as_a_turn_not_resent(make_app):
+    app = make_app(contents=(reply("the answer"), reply("the answer, composed again")))
+    await online(app, OWNER)
+    real_send, down = app.bot.send_message, {"on": True}
+
+    async def unreachable(chat_id, text, **kw):
+        if down["on"]:
+            raise connect_failure(chat_id, text)
+        return await real_send(chat_id, text, **kw)
+
+    app.bot.send_message = unreachable
+    await handlers.handle_message(app, owner_message(app, 1, "question"))
+    await drain_dispatch(app.dispatch)
+    assert sent_texts(app) == []
+    assert await app.store.pending_sends(OWNER) == []  # nothing can be in the chat: nothing to finish
+    assert (await app.store.get_unread(OWNER))[0] == 1
+
+    down["on"] = False
+    app.dispatch.now.advance(minutes=1)
+    await app.dispatch.tick()
+    assert sent_texts(app) == ["the answer, composed again"]  # today's retry: the turn runs again
+    assert len(turn_requests(app)) == 2
+    assert await app.store.get_unread(OWNER) == (0, None)
+
+
+async def test_a_connect_failure_after_bubble_one_keeps_the_rest_through_the_outage(make_app):
+    app = make_app(contents=(two_bubbles(), reply("and about the second")))
+    await online(app, OWNER)
+    real_send, net = app.bot.send_message, {"down": False, "dropped": False}
+
+    async def drops_at_two(chat_id, text, **kw):
+        if text == "two" and not net["dropped"]:
+            net["dropped"] = net["down"] = True  # the connection goes as bubble two leaves, and stays down
+        if net["down"]:
+            raise connect_failure(chat_id, text)
+        return await real_send(chat_id, text, **kw)
+
+    app.bot.send_message = drops_at_two
+    await handlers.handle_message(app, owner_message(app, 1, "tell me a story"))
+    await drain_dispatch(app.dispatch)
+    assert sent_texts(app) == ["one"]
+    [row] = await app.store.pending_sends(OWNER)  # part went out: a turn run again would answer in other words
+    assert (row["sent"], row["resent"]) == (1, 0)
+    before = len(await events(app))
+
+    # Still down: the resend fails to connect, which doesn't use it up, and the new message waits behind it.
+    await handlers.handle_message(app, owner_message(app, 2, "you there?"))
+    await drain_dispatch(app.dispatch)
+    await app.dispatch.tick()
+    assert sent_texts(app) == ["one"]
+    assert len(turn_requests(app)) == 1
+    [row] = await app.store.pending_sends(OWNER)
+    assert (row["sent"], row["resent"]) == (1, 0)
+
+    net["down"] = False
+    app.dispatch.now.advance(minutes=2)  # past a fresh message's debounce: the tick owns the waiting message now
+    await app.dispatch.tick()
+    assert sent_texts(app) == ["one", "two", "and about the second"]
+    assert len(turn_requests(app)) == 2
+    assert await app.store.pending_sends(OWNER) == []
+    assert await app.store.get_unread(OWNER) == (0, None)
+    assert len(await events(app)) == before  # finished, so nothing to tell
+
+
+async def test_a_resend_cut_by_a_connect_failure_goes_on_from_what_it_sent(make_app):
+    app = make_app(contents=(two_bubbles(),))
+    await online(app, OWNER)
+    real_send, calls = app.bot.send_message, {"n": 0}
+
+    async def flaky(chat_id, text, **kw):
+        calls["n"] += 1
+        if calls["n"] == 3:  # the resend's second message: the connection fails
+            raise connect_failure(chat_id, text)
+        sent = await real_send(chat_id, text, **kw)
+        if calls["n"] == 1:  # Telegram took it, and the answer timed out
+            raise timed_out(chat_id, text)
+        return sent
+
+    app.bot.send_message = flaky
+    await handlers.handle_message(app, owner_message(app, 1, "tell me a story"))
+    await drain_dispatch(app.dispatch)
+    app.dispatch.now.advance(minutes=1)
+    await app.dispatch.tick()  # "one" again, then "two" can't connect
+    assert sent_texts(app) == ["one", "one"]
+    [row] = await app.store.pending_sends(OWNER)
+    assert (row["sent"], row["resent"]) == (1, 0)  # the resend's own progress is recorded
+    await app.dispatch.tick()
+    assert sent_texts(app) == ["one", "one", "two"]
+    assert await app.store.pending_sends(OWNER) == []
+
+
+async def test_a_network_error_before_the_send_boundary_leaves_nothing_to_finish(make_app, monkeypatch):
+    app = make_app(contents=(
+        reply("never sent: long enough that typing it takes a moment"), reply("answered on the retry"),
+    ))
+    await online(app, OWNER)
+    noted, begin_send = [], app.store.begin_send
+
+    async def spy(*args, **kwargs):
+        noted.append(args)
+        return await begin_send(*args, **kwargs)
+
+    async def typing_fails(_seconds):  # the typing pause comes before the send boundary
+        raise timed_out(OWNER, "")
+
+    monkeypatch.setattr(app.store, "begin_send", spy)
+    monkeypatch.setattr(app, "sleep", typing_fails)
+    await handlers.handle_message(app, owner_message(app, 1, "question"))
+    await drain_dispatch(app.dispatch)
+    assert len(noted) == 1  # the reply was noted, and its send never committed
+    assert sent_texts(app) == [] and await app.store.pending_sends(OWNER) == []
+
+    monkeypatch.setattr(app, "sleep", no_sleep)
+    app.dispatch.now.advance(minutes=1)
+    await app.dispatch.tick()
+    assert sent_texts(app) == ["answered on the retry"]
+
+
+async def test_a_private_group_reply_is_never_noted_for_a_resend(make_app, monkeypatch):
+    app = make_app(contents=(PRIVATE, PRIVATE))
+    app.config = app.config.model_copy(update={"ephemeral_replies": True})
+    await online(app, GROUP)
+    noted, begin_send = [], app.store.begin_send
+
+    async def spy(*args, **kwargs):
+        noted.append(args)
+        return await begin_send(*args, **kwargs)
+
+    monkeypatch.setattr(app.store, "begin_send", spy)
+    await handlers.handle_message(app, tg(GROUP, OWNER))
+    await drain_dispatch(app.dispatch)
+    [sent] = app.bot.of("send", GROUP)
+    assert sent[2] == "Owner-only answer." and sent[3]["ephemeral_message_parameters"] is not None
+    assert noted == []  # its chat event is its record (see test_ephemeral): a resend could repeat it in the group
+
+
+# ---- the owner-status re-check -------------------------------------------------------------------------------------
+
+
+async def user_message(app, chat_id, msg_id, text="where is he?"):
+    store = app.store
+    await store.record_new_message(StoredMessage(
+        chat_id=str(chat_id), msg_id=msg_id, role="user", sender_user_id=OWNER if chat_id == OWNER else FRIEND,
+        visibility_scope=store.visibility_for(chat_id) if chat_id == OWNER else f"chat:{chat_id}", text=text,
+        created_at=app.dispatch.now().isoformat(),
+    ))
+
+
+async def cut_off(app, chat_id, trigger, actions, *, pac_turn=None, follow_ups=(), memory_check=None):
+    """A reply noted before its send and never settled, as a crash right after `begin_send` leaves it."""
+    await app.store.begin_send(chat_id, None, trigger, at=app.dispatch.now(), reply_json=dispatch_module._reply_json(
+        actions, pac_turn=pac_turn, follow_ups=list(follow_ups), memory_check=memory_check,
+    ))
+
+
+def told_cut_off(rows) -> list[str]:
+    return [row["text"] for row in rows if "cut off" in row["text"]]
+
+
+async def test_a_reply_cut_off_under_a_status_withdrawn_since_is_not_resent(pac, monkeypatch):
+    import httpx
+
+    from dom.jev import JevClient
+
+    app = pac()
+    turn = await screened_turn(app)  # the group hears the owner is out
+    app.script.contents[:] = [reply("not this afternoon")]
+
+    def respond(request):
+        questions = json.loads(request.content)["questions"]
+        if "leak" in questions:
+            return httpx.Response(200, json={"answers": {"leak": {"type": "score", "score": 0}}})
+        return httpx.Response(200, json={"answers": {"action": {"type": "choice", "choice": "reply", "confidence": 1}}})
+
+    app.dispatch.jev = JevClient(httpx.AsyncClient(transport=httpx.MockTransport(respond)), "fake", "guard")
+    await online(app, GROUP)
+    DiesRecording(app, monkeypatch, 1)
+    await handlers.handle_message(app, tg(text="where is he?", msg_id=11))
+    await drain_dispatch(app.dispatch)
+    assert sent_texts(app, GROUP) == ["not this afternoon"]
+    [row] = await app.store.pending_sends(GROUP)
+    noted = dispatch_module._cut_off(GROUP, row["reply_json"]).pac
+    assert noted is not None and noted.withdrawn_mark == turn.withdrawn_mark
+    assert json.dumps(list(noted.view.lines)) == json.dumps(list(turn.view.lines)) != "[]"
+
+    await app.active_context.notes.callback("pause", None)  # the owner takes it back
+    before = len(await events(app))
+    app.dispatch.now.advance(minutes=1)
+    await app.dispatch.tick()
+    assert sent_texts(app, GROUP) == ["not this afternoon"]  # not repeated to a chat that may no longer hear it
+    assert await app.store.pending_sends(GROUP) == []
+    assert (await app.store.get_unread(GROUP))[0] == 0
+    [told] = told_cut_off((await events(app))[before:])
+    assert "what this chat may know about you changed" in told and "status" not in told
+
+
+async def test_a_reply_cut_off_under_a_status_still_in_view_is_resent_and_linked_to_it(pac):
+    app = pac()
+    turn = await screened_turn(app)
+    await online(app, GROUP)
+    await user_message(app, GROUP, 11)
+    await cut_off(app, GROUP, 11, Actions(bubbles=[Bubble(text="not this afternoon")]), pac_turn=turn)
+    await app.dispatch.tick()
+    assert sent_texts(app, GROUP) == ["not this afternoon"]
+    links = app.store._conn.execute("SELECT COUNT(*) FROM pac_reply_heard").fetchone()[0]
+    assert links == len(turn.view.heard) > 0  # linked to what the chat heard, as a first send is (PAC §6.5)
+
+
+async def test_a_reply_cut_off_under_directives_only_is_resent_and_never_called_a_shared_status(pac):
+    app = pac()
+    await online(app, GROUP)
+    await user_message(app, GROUP, 11)
+    directives = PacTurn(GROUP, View(GROUP, directives=("No stickers here.",)), 0, "")  # 0: nothing withdrawn
+    assert directives.screened  # screened at compose time, yet no status of his was in it
+    before = len(await events(app))
+    await cut_off(app, GROUP, 11, Actions(bubbles=[Bubble(text="sure thing")]), pac_turn=directives)
+    await app.dispatch.tick()
+    assert sent_texts(app, GROUP) == ["sure thing"]
+    assert told_cut_off((await events(app))[before:]) == []
+
+
+# ---- what a resend settles, and every path settling a cut-off reply first -----------------------------------------
+
+
+async def test_a_resend_settles_the_follow_up_and_memory_check_its_reply_carried(make_app, monkeypatch):
+    app = make_app()
+    await online(app, OWNER)
+    await user_message(app, OWNER, 1, "question")
+    await cut_off(app, OWNER, 1, Actions(bubbles=[Bubble(text="did you ask your sister?")]),
+                  follow_ups=[7], memory_check=(3, "the owner's sister"))
+    woven, checked = [], []
+
+    async def weave(chat_id, texts, offered):
+        woven.append((chat_id, texts, offered))
+
+    async def check(app_, fact, texts):
+        checked.append((fact, texts))
+        return True
+
+    monkeypatch.setattr(app.dispatch.follow_ups, "woven", weave)
+    monkeypatch.setattr(dispatch_module.memory_recall, "checked_in_turn", check)
+    await app.dispatch.tick()
+    assert sent_texts(app) == ["did you ask your sister?"]
+    assert woven == [(OWNER, ["did you ask your sister?"], [7])]
+    assert checked == [((3, "the owner's sister"), ["did you ask your sister?"])]
+
+
+async def test_a_cut_off_voice_note_is_named_to_the_owner_when_only_the_words_are_resent(make_app):
+    app = make_app()
+    await online(app, OWNER)
+    await user_message(app, OWNER, 1, "sing me something")
+    before = len(await events(app))
+    await cut_off(app, OWNER, 1, Actions(bubbles=[Bubble(text="ok here goes")], voice="la la la"))
+    await app.dispatch.tick()
+    assert sent_texts(app) == ["ok here goes"]
+    [told] = told_cut_off((await events(app))[before:])
+    assert "not its voice note" in told
+
+
+@pytest.mark.parametrize("path", ["late_document", "escalation_retry"])
+async def test_every_path_into_a_turn_finishes_a_cut_off_reply_first(make_app, monkeypatch, path):
+    app = make_app()
+    await online(app, OWNER)
+    await user_message(app, OWNER, 1, "read this")
+    await cut_off(app, OWNER, 1, Actions(bubbles=[Bubble(text="the rest")]))
+    seen = []
+
+    async def turn(chat_id, *args, **kwargs):
+        seen.append((sent_texts(app), await app.store.pending_sends(OWNER)))
+        return dispatch_module.TopicResult(online=True, until=None)
+
+    monkeypatch.setattr(app.dispatch, "_dispatch", turn)
+    if path == "late_document":
+        app.dispatch._landing_missed.add((OWNER, 1))
+        await app.dispatch._late_document(
+            SimpleNamespace(chat_id=OWNER, msg_id=1, thread_id=None), {"name": "a.pdf", "saved": "files/a.pdf"},
+        )
+    else:
+        row = await app.store.get_message(OWNER, 1)
+        await app.dispatch.retry_escalation(RetryTask(
+            provider=None, chat_id=OWNER, msg_id=1, row_id=row.id, tool_results={}, away_count=0, skill=None,
+        ))
+    assert seen == [(["the rest"], [])]  # settled before the turn, never replaced by its note
+
+
+async def test_a_note_that_would_replace_an_unsettled_one_tells_the_owner(make_app):
+    app = make_app()
+    first = await app.store.begin_send(OWNER, None, 1, '{"bubbles": []}', at=app.dispatch.now())
+    second = await app.store.begin_send(OWNER, None, 2, '{"bubbles": []}', at=app.dispatch.now())
+    assert first is None and second["trigger_msg_id"] == 1
+    assert [row["trigger_msg_id"] for row in await app.store.pending_sends(OWNER)] == [2]
+
+
+async def test_a_refused_resend_is_given_up_on_and_the_new_message_still_answered(make_app):
+    app = make_app(contents=(reply("about the new one"),))
+    await online(app, OWNER)
+    await user_message(app, OWNER, 1, "question")
+    await cut_off(app, OWNER, 1, Actions(bubbles=[Bubble(text="the rest")]))
+    real_send = app.bot.send_message
+
+    async def refuses_the_rest(chat_id, text, **kw):
+        if text == "the rest":
+            raise TelegramBadRequest(method=SendMessage(chat_id=chat_id, text=text), message="Bad Request: no")
+        return await real_send(chat_id, text, **kw)
+
+    app.bot.send_message = refuses_the_rest
+    before = len(await events(app))
+    await handlers.handle_message(app, owner_message(app, 2, "and another thing"))
+    await drain_dispatch(app.dispatch)
+    assert sent_texts(app) == ["about the new one"]  # not held up behind it
+    assert await app.store.pending_sends(OWNER) == []
+    assert await app.store.get_unread(OWNER) == (0, None)
+    [told] = told_cut_off((await events(app))[before:])
+    assert "sending it again failed too" in told
+
+
+async def test_a_chat_that_migrates_during_a_resend_is_moved_and_the_owner_told(make_app):
+    old, new = -4242, -1004242
+    app = make_app()
+    await online(app, old)
+    await user_message(app, old, 1)
+    await cut_off(app, old, 1, Actions(bubbles=[Bubble(text="the rest")]))
+
+    async def migrates(chat_id, text, **kw):
+        raise TelegramMigrateToChat(method=SendMessage(chat_id=chat_id, text=text), message="upgraded",
+                                    migrate_to_chat_id=new)
+
+    app.bot.send_message = migrates
+    before = len(await events(app))
+    await app.dispatch.tick()
+    assert await app.store.resolve_chat_id(old) == str(new)
+    assert await app.store.pending_sends(old) == [] and await app.store.pending_sends(new) == []
+    [told] = told_cut_off((await events(app))[before:])
+    assert "supergroup" in told
+
+
+@pytest.mark.parametrize(("after_wake", "resent"), [(5, True), (11, False)])
+async def test_a_cut_off_reply_waits_while_dom_sleeps_and_its_cutoff_counts_from_his_wake(make_app, after_wake, resent):
+    app = make_app()
+    app.dispatch.now.at = app.dispatch.now.at.replace(hour=2)
+    await user_message(app, OWNER, 1, "question")
+    await cut_off(app, OWNER, 1, Actions(bubbles=[Bubble(text="the rest")]))
+    await app.dispatch.tick()
+    assert sent_texts(app) == []  # never sent while he sleeps
+    [row] = await app.store.pending_sends(OWNER)
+    woke = datetime.fromisoformat(row["held_until"])
+
+    before = len(await events(app))
+    app.dispatch.now.at = woke + timedelta(minutes=after_wake)  # hours after it was written
+    await app.dispatch.tick()
+    assert ("the rest" in sent_texts(app)) is resent
+    assert await app.store.pending_sends(OWNER) == []
+    told = told_cut_off((await events(app))[before:])
+    assert told == [] if resent else "11 minutes after I woke up" in told[0]
+
+
+async def test_a_forgotten_chat_or_a_bot_change_takes_its_cut_off_replies_with_it(make_app):
+    app = make_app()
+    store = app.store
+    await store.set_chat_auth_status(GROUP, "left")
+    await store.begin_send(GROUP, None, 1, '{"bubbles": []}', at=app.dispatch.now())
+    assert await store.forget_chat(GROUP)
+    assert await store.pending_sends(GROUP) == []
+
+    await store.adopt_bot(1001)
+    await store.begin_send(OWNER, None, 1, '{"bubbles": []}', at=app.dispatch.now())
+    await store.adopt_bot(2002)  # the new bot numbers its messages afresh: the old trigger id means nothing now
+    assert await store.pending_sends(OWNER) == []

@@ -447,6 +447,12 @@ def _strip_reply_to(bubbles: Sequence[Bubble]) -> list[Bubble]:
     return [b.model_copy(update={"reply_to": None}) for b in bubbles]
 
 
+def never_reached(exc: BaseException) -> bool:
+    """Whether a failed send certainly never reached Telegram: the connection itself failed (refused, no route, DNS,
+    TLS), before any request went out. Any other network error leaves open whether Telegram took the message."""
+    return isinstance(exc, TelegramNetworkError) and isinstance(exc.__cause__, ClientConnectorError)
+
+
 def unsent(actions: Actions, sent: int, *, sticker_sent: bool, gif_sent: bool) -> Actions:
     """What `perform` had not confirmed of `actions`, for resending a reply whose send was cut off: the delivery chunks
     after the first `sent` (a long bubble goes as several messages), then a sticker and a GIF not yet sent. More text

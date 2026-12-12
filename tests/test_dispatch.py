@@ -1796,7 +1796,9 @@ async def test_a_turn_recomposed_after_an_activity_change_gets_no_second_style_p
     long = json.dumps({"bubbles": [{"text": "so the thing about that is a very long story about the market " * 3}]})
     short = json.dumps({"bubbles": [{"text": "all good"}]})
     app, _, _ = await online_with(setup_dispatch, long, short, long, short, chat_id=FRIEND)
-    pac_turn = SimpleNamespace(block="", screened=False, chat_id=FRIEND)
+    from dom.active_context.service import PacTurn, View
+
+    pac_turn = PacTurn(FRIEND, View(FRIEND), 0, "")
 
     async def recipient_turn(chat_id):
         return pac_turn

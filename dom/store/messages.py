@@ -556,21 +556,39 @@ class MessagesMixin:
     # ---- replies on their way (pending_sends; see dom.dispatch._reconcile_sends) -------------------------------
 
     async def begin_send(
-        self, chat_id: int | str, thread_id: int | None, trigger_msg_id: int, reply_json: str, *, screened: bool,
-        at: datetime,
-    ) -> None:
-        """Note a reply about to go to Telegram, before its first send. One per chat and topic: a newer reply's
-        replaces it (a turn runs only once the one before it in the chat has settled its send)."""
+        self, chat_id: int | str, thread_id: int | None, trigger_msg_id: int, reply_json: str, *, at: datetime,
+    ) -> dict[str, Any] | None:
+        """Note a reply about to go to Telegram, before its first send. One per chat and topic: a dispatch settles the
+        one before (`Dispatch._reconcile_sends`) before it answers anything, so one still there is returned as it was
+        replaced, for the owner to hear about rather than lose silently."""
+        return await self._run(self._begin_send, str(chat_id), _topic_key(thread_id), trigger_msg_id, reply_json, at)
+
+    def _begin_send(
+        self, chat_id: str, topic: int, trigger_msg_id: int, reply_json: str, at: datetime,
+    ) -> dict[str, Any] | None:
+        with self._tx() as conn:
+            old = conn.execute(
+                "SELECT * FROM pending_sends WHERE chat_id = ? AND topic = ?", (chat_id, topic),
+            ).fetchone()
+            conn.execute(
+                "INSERT OR REPLACE INTO pending_sends (chat_id, topic, trigger_msg_id, reply_json, started_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (chat_id, topic, trigger_msg_id, reply_json, at.isoformat()),
+            )
+        return None if old is None else {**dict(old), "thread_id": old["topic"] or None}
+
+    async def mark_resent(self, chat_id: int | str, thread_id: int | None, resent: bool = True) -> None:
+        """The pending reply's unsent rest is being sent again: if that is cut off too, it is given up on. Unmarked
+        when the resend certainly never reached Telegram, so a short outage doesn't use it up."""
         await self._run(lambda: self._conn.execute(
-            "INSERT OR REPLACE INTO pending_sends (chat_id, topic, trigger_msg_id, reply_json, screened, started_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (str(chat_id), _topic_key(thread_id), trigger_msg_id, reply_json, int(screened), at.isoformat()),
+            "UPDATE pending_sends SET resent = ? WHERE chat_id = ? AND topic = ?",
+            (int(resent), str(chat_id), _topic_key(thread_id)),
         ))
 
-    async def mark_resent(self, chat_id: int | str, thread_id: int | None) -> None:
-        """The pending reply's unsent rest is being sent again: if that is cut off too, it is given up on."""
+    async def hold_sends(self, chat_id: int | str, until: datetime) -> None:
+        """Dom is asleep until `until`: the chat's pending replies wait, and their resend cutoff counts from then."""
         await self._run(lambda: self._conn.execute(
-            "UPDATE pending_sends SET resent = 1 WHERE chat_id = ? AND topic = ?", (str(chat_id), _topic_key(thread_id)),
+            "UPDATE pending_sends SET held_until = ? WHERE chat_id = ?", (until.isoformat(), str(chat_id)),
         ))
 
     def send_progress(self, chat_id: int | str, thread_id: int | None) -> RecordHook:
@@ -586,7 +604,7 @@ class MessagesMixin:
 
     async def pending_sends(self, chat_id: int | str) -> list[dict[str, Any]]:
         """The chat's replies whose send never settled: `thread_id` (None for General), `trigger_msg_id`,
-        `reply_json`, `screened`, `sent`, `sticker_sent`, `gif_sent`, `resent` and `started_at`."""
+        `reply_json`, `sent`, `sticker_sent`, `gif_sent`, `resent`, `started_at` and `held_until`."""
         rows = await self._run(lambda: self._conn.execute(
             "SELECT * FROM pending_sends WHERE chat_id = ? ORDER BY topic", (str(chat_id),),
         ).fetchall())
