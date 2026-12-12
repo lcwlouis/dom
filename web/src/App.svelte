@@ -95,11 +95,21 @@
   onMount(() => void (isOnboarding || shell.refreshCarried()));
   $effect(() => {
     if (isOnboarding) return;
-    const timer = setInterval(() => document.visibilityState === "visible" && shell.refresh(), 10_000);
-    return () => clearInterval(timer);
+    const poll = () => document.visibilityState === "visible" && shell.refresh();
+    const timer = setInterval(poll, 10_000);
+    // A tab that was hidden finds out at once, not up to ten seconds after it shows (a lapsed sign-in clears the page).
+    document.addEventListener("visibilitychange", poll);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", poll);
+    };
   });
 
   $effect(() => {
+    if (shell.expired) {
+      document.title = "Dom";
+      return;
+    }
     if (isOnboarding) {
       document.title = "Set up · Dom";
       return;
@@ -111,7 +121,14 @@
 
 <svelte:document onclick={interceptLinks} />
 
-{#if isOnboarding}
+{#if shell.expired}
+  <!-- The sign-in ran out: the page, its dialogs and its caches are gone, and only this is left (api.ts, shell.svelte.ts). -->
+  <main class="mx-auto max-w-lg px-4 py-24 outline-none">
+    <StatusNote tone="error" title="Dashboard access expired" detail="Reload to sign in. Anything you had typed and not sent is lost.">
+      <Button onclick={() => location.reload()}>Reload to sign in</Button>
+    </StatusNote>
+  </main>
+{:else if isOnboarding}
   <Onboarding />
   <Toaster />
 {:else}
@@ -148,12 +165,6 @@
           fill && "max-lg:flex max-lg:min-h-0 max-lg:w-full max-lg:flex-1 max-lg:flex-col max-lg:pb-3",
         )}
       >
-        {#if shell.expired}
-          <p role="alert" class="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-coral/45 bg-coral-tint px-4 py-2.5 text-sm">
-            <span class="min-w-0 flex-1">Dashboard access expired. What you see stopped updating.</span>
-            <Button variant="outline" size="sm" onclick={() => location.reload()}>Reload to sign in</Button>
-          </p>
-        {/if}
         {#if isGallery}
           <Gallery />
         {:else if isWaiting}
