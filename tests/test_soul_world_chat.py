@@ -8,7 +8,9 @@ import pytest
 from dom import notes
 from dom.home import limit_for
 from dom.proposals import Refused, apply_world_edit, soul_edit_lines, world_edit_problem
+from dom.review import SERVER
 from test_web_auth import ORIGIN
+from tghelpers import rev
 
 JSON = {"Origin": ORIGIN, "Content-Type": "application/json"}
 WORLD = "memory/WORLD.md"
@@ -56,7 +58,7 @@ async def test_the_conversation_reads_both_files_and_files_a_world_edit(make_app
     assert events == [f"Dom proposed a world edit (#{data['proposal']['id']}) from the dashboard"]
 
     async with browser(app) as client:
-        decided = await client.post("/api/memory/proposal", headers=JSON, json={"id": data["proposal"]["id"], "decision": "approve"})
+        decided = await client.post("/api/memory/proposal", headers=JSON, json={"id": data["proposal"]["id"], "decision": "approve", "revision": edit["revision"]})
         assert decided.status_code == 200 and decided.json()["message"] == "Approved"
     sheet = app.home.read(WORLD)
     assert "- Thursday evening: usually swimming" in sheet and "usually gym" not in sheet
@@ -69,7 +71,9 @@ async def test_a_soul_edit_still_needs_no_file_and_lands_in_soul(make_app, brows
     async with browser(app) as client:
         data = (await client.post("/api/memory/soul", headers=JSON, json=said("Rewrite it"))).json()
         assert data["proposal"]["file"] == "SOUL.md" and data["edits"][0]["label"] == "Soul edit, asked for in the dashboard"
-        await client.post("/api/memory/proposal", headers=JSON, json={"id": data["proposal"]["id"], "decision": "approve"})
+        await client.post("/api/memory/proposal", headers=JSON, json={
+            "id": data["proposal"]["id"], "decision": "approve", "revision": data["edits"][0]["revision"],
+        })
     assert app.home.read("SOUL.md") == "A new line" and app.home.read(WORLD) == SHEET
 
 
@@ -100,7 +104,7 @@ async def test_a_world_line_is_added_and_removed(make_app, browser):
         assert added["diff"] == ["+Sunday morning: kopi at the market"]
         assert removed["diff"] == ["-- Works at a small design studio\n"]
         for proposal in (added, removed):
-            await client.post("/api/memory/proposal", headers=JSON, json={"id": proposal["id"], "decision": "approve"})
+            await client.post("/api/memory/proposal", headers=JSON, json={"id": proposal["id"], "decision": "approve", "revision": rev(app, proposal["id"])})
     sheet = app.home.read(WORLD)
     assert "- Sunday morning: kopi at the market" in sheet and "design studio" not in sheet
     assert "{core owner 2026-11-01}" in sheet
@@ -128,7 +132,7 @@ async def test_approval_refuses_a_line_pinned_since_the_proposal(make_app):
         "dashboard", notify=False,
     )
     app.home._write_regular(WORLD, SHEET.replace("usually gym", "usually gym {core owner 2026-11-20}"))
-    message = await app.proposals.decide(proposal, True)
+    message = await app.proposals.decide(proposal, True, revision=SERVER)
     assert "pinned" in message
     assert [row["id"] for row in await app.proposals.pending()] == [proposal]
     assert "usually gym {core owner 2026-11-20}" in app.home.read(WORLD)
@@ -167,7 +171,7 @@ async def test_an_approved_world_edit_is_the_owners_call_not_dom_weekly_change(m
     proposal = await app.proposals.create(
         "soul_edit", "Kopi", {"file": WORLD, "old": "", "new": "Sunday morning: kopi at the market"}, "dashboard", notify=False,
     )
-    assert await app.proposals.decide(proposal, True) == "Approved"
+    assert await app.proposals.decide(proposal, True, revision=SERVER) == "Approved"
     added = [line for line in app.home.read(WORLD).splitlines() if "kopi at the market" in line]
     assert added == ["- Sunday morning: kopi at the market"]  # Dom's line: no {core owner ...} pin
     assert app.home.read(world_change.MARKER) == marker

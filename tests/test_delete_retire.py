@@ -24,6 +24,7 @@ from dom.skills import Skill, is_retired, prompt_block, skill_hash, skill_view, 
 from dom.telegram import handlers, owner
 from dom.telegram.owner import OWNER_COMMANDS
 from dom.tools import SKILL_VIEW_TOOL, SKILLS_LIST_TOOL, TurnCtx
+from dom.review import SERVER
 from test_owner_events import events, press
 from test_plugin_surfaces import SURFACES, approve as approve_surface_plugin
 from test_plugin_tools import MANIFEST, draft as draft_plugin, status as plugin_status
@@ -100,7 +101,7 @@ async def test_skill_retire_survives_approved_edit_restore_and_delete(make_app, 
         proposal_id = await app.proposals.create(
             "skill", "Skill: notes", {"name": "notes", "description": "Take structured notes", "body": BODY + " v2"}, "chat",
         )
-        assert await app.proposals.decide(proposal_id, True) == "Approved"
+        assert await app.proposals.decide(proposal_id, True, revision=SERVER) == "Approved"
         assert is_retired(app.home, "notes")
         assert skills_list(app.home) == []
         assert skill_view(app.home, "notes") is None
@@ -498,7 +499,7 @@ async def test_proposals_delete_settled_only_and_stale_refusal(make_app, browser
     app.home._write_regular("SOUL.md", "Old line")
     pending_id = await app.proposals.create("soul_edit", "Pending edit", {"old": "Old line", "new": "New line"}, "reflection")
     settled_id = await app.proposals.create("memory_fact", "Likes tea", {"file": "USER.md", "text": "Likes tea"}, "chat")
-    assert await app.proposals.decide(settled_id, False) == "Rejected"
+    assert await app.proposals.decide(settled_id, False, revision=SERVER) == "Rejected"
     pending_row = await app.store.get_proposal(pending_id)
     settled_row = await app.store.get_proposal(settled_id)
 

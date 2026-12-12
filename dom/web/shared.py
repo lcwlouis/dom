@@ -53,6 +53,8 @@ def _in_range(value: str) -> str:
 PublicRef = Annotated[
     str, BeforeValidator(_as_text), StringConstraints(pattern=r"^([a-z][0-9a-f]{15}|[1-9][0-9]{0,18})$"), AfterValidator(_in_range),
 ]
+# The revision a decision brings back: the one the page showed with the item (dom/review.py).
+ReviewRef = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
 KINDS = {
     "chat": "Replies", "triage": "Triage", "media": "Photos and voice", "memory": "Memory",
     "search": "Web search", "reflection": "Reflection", "guard": "Leak check", "desktop": "Desktop",
@@ -531,32 +533,38 @@ async def _turns(app: App, chat: str = "") -> dict:
 
 
 
-async def decide_import_batch(app: App, proposal_ref: str, decision: str, selected_refs: list[str]) -> tuple[str, bool]:
-    """Approve (the selected facts or all) or reject one import's pending facts through the proposals store.
-    Returns the owner's message and whether the whole batch is now settled."""
+async def decide_import_batch(
+    app: App, proposal_ref: str, decision: str, selected_refs: list[str], revisions: dict[str, str],
+) -> tuple[str, bool, list[str]]:
+    """Approve (the selected facts or all) or reject one import's pending facts through the proposals store, each only
+    as the version the page showed (`revisions`: public id to revision). Returns the owner's message, whether the whole
+    batch is now settled, and the public ids of the facts that changed since (or that the page did not show with a
+    revision): those are left pending for a fresh review, never decided."""
     proposal_id = await ref_key(app, "p", proposal_ref)
     selected = {await ref_key(app, "p", ref) for ref in selected_refs}
+    shown = {await ref_key(app, "p", ref): revision for ref, revision in revisions.items()}
     rows = [_proposal_body(row) for row in await app.proposals.pending()]
     anchor = next((row for row in rows if row["id"] == proposal_id), None)
     if anchor is None or (key := _import_key(anchor)) is None:
-        return "Already handled.", False
+        return "Already handled.", False, []
     if decision not in ("selected", "all", "reject"):
         raise HTTPException(400, "Choose an import action.")
-    results = [
-        await app.proposals.decide(row["id"], decision != "reject")
-        for row in rows if _import_key(row) == key and (decision != "selected" or row["id"] in selected)
-    ]
-    label = "Rejected" if decision == "reject" else "Approved"
-    errors = [result for result in results if result not in (label, "already handled")]
-    approved = results.count(label)
-    message = f"{label} {approved}."
-    if label == "Approved" and approved and not errors and anchor["body"].get("import_batch"):
+    targets = [row for row in rows if _import_key(row) == key and (decision != "selected" or row["id"] in selected)]
+    results = [await app.proposals.decide(row["id"], decision != "reject", revision=shown.get(row["id"])) for row in targets]
+    label, done = ("Rejected", "rejected") if decision == "reject" else ("Approved", "approved")
+    changed = [row["public_id"] for row, result in zip(targets, results) if result.approval == "changed"]
+    errors = [result.message for result in results if result.approval not in (done, "handled", "changed")]
+    decided = sum(result.approval == done for result in results)
+    message = f"{label} {decided}."
+    if label == "Approved" and decided and not errors and anchor["body"].get("import_batch"):
         message += " Dom will organize them into your notes during his downtime."
+    if changed:
+        message += (" 1 changed since you looked and was not decided: review it again." if len(changed) == 1 else
+                    f" {len(changed)} changed since you looked and were not decided: review them again.")
     if errors:
         message += f" {len(errors)} still pending. {errors[0]}"
-    return message, len(results) == sum(_import_key(row) == key for row in rows) and not errors
-
-
+    settled = len(results) == sum(_import_key(row) == key for row in rows) and not errors and not changed
+    return message, settled, changed
 
 
 async def _plugin_panels(app: App) -> list[tuple[str, object]]:

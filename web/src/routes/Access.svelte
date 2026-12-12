@@ -266,16 +266,16 @@
               {#if req.dashboard_only}<p class="text-xs text-coral">Too long for the Telegram card: approve it here.</p>{/if}
             </div>
             <div class="flex flex-wrap gap-2">
-              <Button size="sm" disabled={busy} onclick={() => post("/api/access/decide", { id: req.id, decision: "once" })}>{req.can_allow_session ? "Allow for today" : "Allow once"}</Button>
+              <Button size="sm" disabled={busy} onclick={() => post("/api/access/decide", { id: req.id, decision: "once", revision: req.revision })}>{req.can_allow_session ? "Allow for today" : "Allow once"}</Button>
               {#if req.can_allow_session}
-                <Button size="sm" variant="secondary" disabled={busy} onclick={() => post("/api/access/decide", { id: req.id, decision: "session" })}>Today + {req.session_hours ?? 3}h screenshots</Button>
+                <Button size="sm" variant="secondary" disabled={busy} onclick={() => post("/api/access/decide", { id: req.id, decision: "session", revision: req.revision })}>Today + {req.session_hours ?? 3}h screenshots</Button>
               {:else if req.action !== "guest_desktop" && req.can_allow_always !== false}
-                <Button size="sm" variant="secondary" disabled={busy} onclick={() => post("/api/access/decide", { id: req.id, decision: "always" })}>Allow always</Button>
+                <Button size="sm" variant="secondary" disabled={busy} onclick={() => post("/api/access/decide", { id: req.id, decision: "always", revision: req.revision })}>Allow always</Button>
               {/if}
               {#if req.invitees?.length}
-                <Button size="sm" variant="secondary" disabled={busy} onclick={() => post("/api/access/decide", { id: req.id, decision: "invites" }).then(() => loadAllowances())}>{invitesLabel(req.invitees.length)}</Button>
+                <Button size="sm" variant="secondary" disabled={busy} onclick={() => post("/api/access/decide", { id: req.id, decision: "invites", revision: req.revision }).then(() => loadAllowances())}>{invitesLabel(req.invitees.length)}</Button>
               {/if}
-              <Button size="sm" variant="destructive" disabled={busy} onclick={() => post("/api/access/decide", { id: req.id, decision: "reject" })}>Reject</Button>
+              <Button size="sm" variant="destructive" disabled={busy} onclick={() => post("/api/access/decide", { id: req.id, decision: "reject", revision: req.revision })}>Reject</Button>
             </div>
           </div>
         {/each}

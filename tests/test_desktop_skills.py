@@ -2,11 +2,12 @@ import httpx
 import pytest
 
 from dom.skills import Skill, skills_list, skill_view
+from dom.review import SERVER
 from test_desktop_worker import call, wait_task, worker_for
 from test_owner_events import press
 from test_web_auth import ORIGIN, POST_HEADERS, TOKEN
 from test_web_desktop import dashboard
-from tghelpers import FRIEND, OWNER, ref
+from tghelpers import FRIEND, OWNER, ref, rev
 
 
 @pytest.mark.parametrize("name", ["../private", "a/b", r"a\b", ".", "-start", "UPPER", "a" * 65])
@@ -65,9 +66,9 @@ async def test_approval_from_owner_dm_writes_skill(make_app):
     assert not target.exists()
     sent = app.bot.of("send", OWNER)[0][2]
     assert "New skill" in sent and "Use the text view." in app.bot.of("document", OWNER)[0][2][1]
-    await press(app, f"prop:yes:{ref(app, 'p', proposal_id)}", FRIEND)
+    await press(app, f"prop:yes:{ref(app, 'p', proposal_id)}:{rev(app, proposal_id)}", FRIEND)
     assert not target.exists()
-    await press(app, f"prop:yes:{ref(app, 'p', proposal_id)}")
+    await press(app, f"prop:yes:{ref(app, 'p', proposal_id)}:{rev(app, proposal_id)}")
     assert target.read_text().startswith("---\nname: browse\n")
     assert skills_list(app.home) == [{"name": "browse", "description": 'Read "text" safely'}]
     assert skill_view(app.home, "browse") == "Use the text view."
@@ -75,7 +76,7 @@ async def test_approval_from_owner_dm_writes_skill(make_app):
 
 async def test_dashboard_skill_edit_shows_full_text_and_diff_then_applies(make_app, monkeypatch):
     app = make_app()
-    await app.proposals.decide(await propose(app, "Use the old tool."), True)
+    await app.proposals.decide(await propose(app, "Use the old tool."), True, revision=SERVER)
     proposal_id = await propose(app, "Use the new tool.\n<example>")
     dm = "\n".join(item[2] for item in app.bot.of("send", OWNER))
     assert "Updates the existing skill" in dm and "Use the new tool." in app.bot.of("document", OWNER)[-1][2][1]
@@ -89,7 +90,7 @@ async def test_dashboard_skill_edit_shows_full_text_and_diff_then_applies(make_a
         assert "+Use the new tool." in card["diff"]
         assert "<example>" in card["text"]
         assert (await client.post(
-            "/api/waiting/decide", json={"id": ref(app, 'p', proposal_id), "decision": "approve"}, headers=auth | POST_HEADERS,
+            "/api/waiting/decide", json={"id": ref(app, 'p', proposal_id), "decision": "approve", "revision": card["revision"]}, headers=auth | POST_HEADERS,
         )).json()["message"] == "Approved"
     assert skill_view(app.home, "browse") == "Use the new tool.\n<example>"
 
@@ -106,14 +107,14 @@ async def test_a_stale_edit_does_not_overwrite_an_approved_skill(make_app):
     app = make_app()
     old = await propose(app, "Old")
     fresh = await propose(app, "New")
-    assert await app.proposals.decide(fresh, True) == "Approved"
-    assert "changed" in await app.proposals.decide(old, True)
+    assert await app.proposals.decide(fresh, True, revision=SERVER) == "Approved"
+    assert "changed" in await app.proposals.decide(old, True, revision=SERVER)
     assert skill_view(app.home, "browse") == "New"
 
 
 async def test_worker_sees_metadata_until_it_views_skill_and_proposes_once(make_app):
     app = make_app()
-    await app.proposals.decide(await propose(app, "APPROVED-BODY-MARKER", "Approved description"), True)
+    await app.proposals.decide(await propose(app, "APPROVED-BODY-MARKER", "Approved description"), True, revision=SERVER)
     worker = await worker_for(
         app, call("skill_view", name="browse"),
         call("propose_skill", name="first", description="First", body="A public procedure."),

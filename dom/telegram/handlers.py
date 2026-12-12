@@ -921,7 +921,7 @@ async def _toast(app: App, query: CallbackQuery, text: str | None = None) -> Non
 
 
 SETTLED = {"Expired": "Expired", "Approved": "✅ Approved", "Rejected": "❌ Rejected", "Cancelled": "Cancelled", "already handled": "Already handled"}
-_PROPOSAL_BUTTON = re.compile(r"^prop:(?:yes|no|preview|job):([a-z0-9]+)$")
+_PROPOSAL_BUTTON = re.compile(r"^prop:(?:yes|no|preview|job):([a-z0-9]+)(?::[A-Za-z0-9_-]+)?$")  # then the revision
 _REMINDER_BUTTON = re.compile(r"^rem:cancel:([a-z0-9]+)$")
 
 
@@ -1328,12 +1328,15 @@ async def _make_reminder_job(app: App, proposal_id: int) -> None:
 async def _handle_proposal(app: App, query: CallbackQuery, data: str) -> None:
     action, _, payload = data.partition(":")
     if action == "all":
-        first, _, last = payload.partition(":")
-        first_id, last_id = await app.store.resolve("p", first), await app.store.resolve("p", last)
-        if first_id is None or last_id is None:
+        # A list from before revisions names an id range; a list too old for its revisions to be kept names nothing.
+        # Either way nothing is approved: the owner gets the list as it stands now.
+        issued = await owner.issued_page(app, payload) if ":" not in payload else None
+        if issued is None:
             await _toast(app, query, OUT_OF_DATE)
+            await _clear_buttons(app, query)
+            await owner.show_proposals(app)
             return
-        outcome = await owner.approve_proposal_page(app, first_id, last_id)
+        outcome = await owner.approve_proposal_page(app, issued)
         await _toast(app, query, outcome)
         await _settle_button(app, query, "already handled")
         return
@@ -1342,10 +1345,16 @@ async def _handle_proposal(app: App, query: CallbackQuery, data: str) -> None:
     if proposal_id is None:
         await _toast(app, query, OUT_OF_DATE)
         return
-    if action in ("yes", "no") and not token:
-        outcome = await app.proposals.decide(proposal_id, action == "yes")
-        await _toast(app, query, outcome)
-        await _settle_button(app, query, outcome)
+    if action in ("yes", "no"):
+        # `token` is the revision the card was sent with; a card from before revisions has none and is reviewed again.
+        outcome = await app.proposals.decide(proposal_id, action == "yes", revision=token or None)
+        await _toast(app, query, outcome.message)
+        if outcome.approval == "changed":  # nothing was decided: the current version, with buttons that name it
+            if (row := await app.store.get_proposal(proposal_id)) is not None and row["status"] == "pending":
+                await app.proposals.send(row, full=True)
+            return
+        settled = {"approved": "Approved", "rejected": "Rejected", "handled": "already handled", "expired": "Expired"}
+        await _settle_button(app, query, settled.get(outcome.approval, outcome.message))
     elif action == "job" and not token:
         row = await app.store.get_proposal(proposal_id)
         if row is None or row["status"] != "pending" or row["kind"] != "reminder":

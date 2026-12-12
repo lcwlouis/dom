@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from dom.deletion import stamp_matches
+from dom.review import SERVER, Revision, check_proposal, proposal_revision
 from dom.store.store import (
     ANSWER_PASSED,
     AUTO_SENT_SOURCE,
@@ -740,9 +741,13 @@ class ProposalsMixin:
 
         await self._run(update)
 
+    def _reviewable(self, row: sqlite3.Row) -> dict[str, Any]:
+        """A proposal row with the revision a decision on it must bring back (dom/review.py)."""
+        return {**dict(row), "revision": proposal_revision(self._conn, row)}
+
     async def pending_proposals(self) -> list[dict[str, Any]]:
         return await self._run(lambda: [
-            dict(row) for row in self._conn.execute("SELECT * FROM proposals WHERE status = 'pending' ORDER BY id")
+            self._reviewable(row) for row in self._conn.execute("SELECT * FROM proposals WHERE status = 'pending' ORDER BY id")
         ])
 
     async def rejected_import_facts(self) -> list[str]:
@@ -808,13 +813,16 @@ class ProposalsMixin:
 
     async def decide_proposal(
         self, proposal_id: int, status: str, at: str, apply: Callable[[str, dict], None],
-        *, kv: tuple[str, Callable[[str | None], str]] | None = None,
+        *, kv: tuple[str, Callable[[str | None], str]] | None = None, revision: Revision = SERVER,
     ) -> bool:
         """Decide a pending proposal. With `kv` (a key and how to change its value), an approval also rewrites that kv
-        row in the same transaction, so the two happen together or not at all."""
+        row in the same transaction, so the two happen together or not at all. `revision` is the version the owner
+        reviewed: compared with the proposal inside the claim's transaction, so a proposal that changed since raises
+        `ReviewChanged` and nothing is written."""
         def decide() -> bool:
-            # The claim and the decision share a transaction. A refused file edit rolls back the claim.
+            # The check, the claim and the decision share a transaction. A refused file edit rolls back the claim.
             with self._tx() as conn:
+                check_proposal(conn, proposal_id, revision)
                 row = conn.execute(
                     "UPDATE proposals SET status = ?, decided_at = ? WHERE id = ? AND status = 'pending' "
                     "RETURNING kind, body_json",
@@ -845,7 +853,7 @@ class ProposalsMixin:
     async def get_proposal(self, proposal_id: int) -> dict[str, Any] | None:
         def select() -> dict[str, Any] | None:
             row = self._conn.execute("SELECT * FROM proposals WHERE id = ?", (proposal_id,)).fetchone()
-            return dict(row) if row is not None else None
+            return self._reviewable(row) if row is not None else None
 
         return await self._run(select)
 
@@ -989,7 +997,7 @@ class ProposalsMixin:
 
     async def release_held_reminder(
         self, proposal_id: int, chat_id: int, reminder_id: int, due_at: str, at: str, limit: int,
-        *, kv: tuple[str, Callable[[str | None], str]] | None,
+        *, kv: tuple[str, Callable[[str | None], str]] | None, revision: Revision = SERVER,
     ) -> bool:
         """Approve a held reminder's card: the same reminder (id and goal link) is active again."""
         def release(kind: str, body: dict) -> None:
@@ -1007,11 +1015,11 @@ class ProposalsMixin:
             ).rowcount != 1:
                 raise ValueError("That reminder is gone. Dismiss this card.")
 
-        return await self.decide_proposal(proposal_id, "approved", at, release, kv=kv)
+        return await self.decide_proposal(proposal_id, "approved", at, release, kv=kv, revision=revision)
 
     async def approve_import_reminder(
         self, proposal_id: int, chat_id: int, due_at: str, at: str, limit: int, matches: Callable[[sqlite3.Row], bool],
-        *, kv: tuple[str, Callable[[str | None], str]] | None = None,
+        *, kv: tuple[str, Callable[[str | None], str]] | None = None, revision: Revision = SERVER,
     ) -> bool:
         """Schedule and settle in the same transaction, even when two approvals arrive together."""
         def schedule(kind: str, body: dict) -> None:
@@ -1026,7 +1034,7 @@ class ProposalsMixin:
                                      at, limit, body["source"]) is None:
                 raise ValueError(f"There are already {limit} active reminders.")
 
-        return await self.decide_proposal(proposal_id, "approved", at, schedule, kv=kv)
+        return await self.decide_proposal(proposal_id, "approved", at, schedule, kv=kv, revision=revision)
 
     async def active_reminders(self, chat_id: int) -> list[dict[str, Any]]:
         return await self._run(lambda: [

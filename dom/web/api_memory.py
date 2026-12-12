@@ -42,6 +42,7 @@ from dom.web.shared import (
     decide_import_batch,
     entity_labels,
     PublicRef,
+    ReviewRef,
     owner_app,
     ref_key,
     soul_chat,
@@ -105,11 +106,13 @@ class ImportReview(Strict):
     id: PublicRef
     decision: Literal["selected", "all", "reject"]
     selected: list[PublicRef] = Field(default_factory=list, max_length=1000)
+    revisions: dict[PublicRef, ReviewRef] = Field(default_factory=dict, max_length=1000)  # each fact's, as shown
 
 
 class ProposalDecision(Strict):
     id: PublicRef
     decision: Literal["approve", "reject"]
+    revision: ReviewRef | None = None  # the version shown; none (a page from before revisions) means review again
 
 
 class IndexAction(Strict):
@@ -134,7 +137,8 @@ async def _waiting(app) -> dict:
     """The memory proposals pending: imports grouped by batch, and soul and note edits with their diff."""
     cards = (await _proposals(app))["cards"]
     imports = [
-        {"id": card["id"], "service": card["service"], "facts": [{"id": fact["public_id"], "text": fact["body"]["text"]} for fact in card["facts"]]}
+        {"id": card["id"], "service": card["service"],
+         "facts": [{"id": fact["public_id"], "text": fact["body"]["text"], "revision": fact["revision"]} for fact in card["facts"]]}
         for card in cards if "facts" in card
     ]
     edits = []
@@ -142,14 +146,14 @@ async def _waiting(app) -> dict:
     for card in cards:
         if card.get("kind") == "soul_edit":
             edits.append({"id": card["public_id"], "kind": "soul_edit", "label": card["label"], "title": card["title"],
-                          "diff": soul_edit_lines(card["body"])})
+                          "revision": card["revision"], "diff": soul_edit_lines(card["body"])})
         elif card.get("kind") == "memory_edit":
             edits.append({"id": card["public_id"], "kind": "memory_edit", "label": card["label"], "title": card["title"],
-                          "file": card["body"]["file"], "diff": card["changes"]})
+                          "revision": card["revision"], "file": card["body"]["file"], "diff": card["changes"]})
         elif card.get("kind") == "reminder":
             reminders.append({
                 "id": card["public_id"], "kind": "reminder", "label": card["label"], "title": card["title"],
-                **reminder_proposal_view(card["body"], jobs_enabled=app.config.jobs.enabled),
+                "revision": card["revision"], **reminder_proposal_view(card["body"], jobs_enabled=app.config.jobs.enabled),
             })
     # Approved imported facts wait here until Dom's downtime organizes them into the notes: some for room in a full
     # note (named), some for the owner's Try again after failing too often, and some for the owner's answer when Dom
@@ -299,6 +303,7 @@ async def soul_conversation(request: Request) -> dict:
         raise HTTPException(422, str(exc)) from None
     proposal = None if edit is None else {
         "id": await app.store.public_id("p", proposal_id), "file": edit["file"],
+        "revision": (await app.store.get_proposal(proposal_id))["revision"],  # sent back with the owner's decision
         "diff": soul_edit_lines({"old": edit["old"], "new": edit["new"], **({"file": WORLD} if edit["file"] == "WORLD.md" else {})}),
     }
     return {"reply": reply, "proposal": proposal, **await _waiting(app)}
@@ -344,8 +349,8 @@ async def import_document(request: Request) -> dict:
 async def review_import(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, ImportReview)
-    message, settled = await decide_import_batch(app, update.id, update.decision, update.selected)
-    return {"message": message, "settled": settled, **await _waiting(app)}
+    message, settled, changed = await decide_import_batch(app, update.id, update.decision, update.selected, update.revisions)
+    return {"message": message, "settled": settled, "changed": changed, **await _waiting(app)}
 
 
 @router.post(PREFIX + "/organize-retry")
@@ -397,10 +402,16 @@ async def decide_memory_proposal(request: Request) -> dict:
     row = next((row for row in await app.proposals.pending() if row["id"] == key), None)
     if row is None or row["kind"] not in EDIT_KINDS:
         raise HTTPException(404, "Already handled.")
-    message = await app.proposals.decide(key, update.decision == "approve")
-    if message not in ("Approved", "Rejected"):
-        raise HTTPException(409, message)
-    return {"message": message, **await _waiting(app)}
+    outcome = await app.proposals.decide(key, update.decision == "approve", revision=update.revision)
+    if outcome.approval == "changed":  # the re-review path: the current version comes back with the fresh data
+        waiting = await _waiting(app)
+        current = next((edit for edit in (*waiting["edits"], *waiting["reminders"]) if edit["id"] == update.id), None)
+        return {"ok": False, "message": outcome.message, "approval": outcome.approval, "delivery": None,
+                "current": current, **waiting}
+    if outcome.approval not in ("approved", "rejected"):
+        raise HTTPException(409, outcome.message)
+    return {"ok": True, "message": outcome.message, "approval": outcome.approval, "delivery": outcome.delivery,
+            **await _waiting(app)}
 
 
 @router.get(PREFIX + "/export")

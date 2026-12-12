@@ -390,14 +390,16 @@ export type StudioEventDays = { events: StudioEventDay[]; ceiling: number; per_w
 
 /** GET /api/memory, GET /api/memory/file and the memory writes (dom/web/api_memory.py). */
 /** A row that is Dom's to hand out is named by an opaque public id (a kind letter and 15 hex characters), never a number: ids are strings, and lists are ordered by their dates. */
-export type MemoryImportCard = { id: string; service: string; facts: { id: string; text: string }[] };
+/** `revision` (on every proposal and fact): the version shown, sent back with a decision on it (dom/review.py). A decision on
+ * a version that is no longer current decides nothing: the answer has `approval: "changed"` and the current data. */
+export type MemoryImportCard = { id: string; service: string; facts: { id: string; text: string; revision: string }[] };
 /** `file`: the note a memory edit changes (a soul edit has none), so several edits to one note show as one group. */
-export type MemoryEdit = { id: string; kind: "soul_edit" | "memory_edit"; label: string; title: string; file?: string; diff: DiffRow[] };
+export type MemoryEdit = { id: string; kind: "soul_edit" | "memory_edit"; label: string; title: string; revision: string; file?: string; diff: DiffRow[] };
 /** A row of a proposed change (dom/word_diff.py): a diff line as it is, or a removed and an added line that read as one
  * line edited, as runs of text kept ("="), dropped ("-") or written ("+"), in reading order. */
 export type DiffRow = string | { words: ["=" | "-" | "+", string][] };
 /** An imported routine proposed as a reminder (plain reminder to approve, or assistant work flagged as not schedulable yet). */
-export type MemoryReminder = { id: string; kind: "reminder"; label: string; title: string; text: string; can_approve: boolean; unavailable?: string; held?: string; can_make_job?: boolean };
+export type MemoryReminder = { id: string; kind: "reminder"; label: string; title: string; revision: string; text: string; can_approve: boolean; unavailable?: string; held?: string; can_make_job?: boolean };
 /**
  * `organizing`: approved imported facts still waiting for Dom's downtime to organize them into the notes. Of those,
  * `organizing_full` wait for room in a full note (by note, until it changes) and `organizing_stuck` failed too often
@@ -789,8 +791,8 @@ export type BriefsData = { briefs: Brief[] };
 /** GET /api/waiting and its writes (dom/web/api_waiting.py). Every write answers { ok, message, ...WaitingData }. */
 export type Trial = { label: string; elapsed_ms: number; failed: boolean; detail: string };
 export type WaitingCard =
-  | { type: "import"; id: string; service: string; facts: { id: string; text: string }[] }
-  | ({ type: "proposal"; id: string; kind: string; label: string; title: string } & {
+  | { type: "import"; id: string; service: string; facts: { id: string; text: string; revision: string }[] }
+  | ({ type: "proposal"; id: string; kind: string; label: string; title: string; revision: string } & {
       /** The note a memory edit or fact changes, as a path (private/NOTES.md). */
       file?: string;
       diff?: DiffRow[];
@@ -872,6 +874,7 @@ export type DesktopActionItem = {
 export type SiteRule = { site: string; action: "visit_site" | "fill_login" | "download" | "upload"; policy: PermissionPolicy; updated_at: string };
 export type PendingPermission = {
   id: number;
+  revision?: string;
   action: DesktopAction;
   action_label: string;
   google: boolean;
@@ -951,7 +954,8 @@ export type AccessData = {
 export type ApproveAllResult = {
   approved: string[];
   failed: { id: string; message: string }[];
-  skipped: { id: string; reason: string }[];
+  /** `changed`: not the version the page showed (or sent without its revision), so never approved: review it again. */
+  skipped: { id: string; reason: string; changed?: boolean }[];
 };
 /** A message Dom drafted for another chat that goes out by itself at its time: POST /api/waiting/cancel-send { id } stops it. */
 export type PendingSend = {
@@ -1292,6 +1296,7 @@ export type GoalsData = { goals: Goal[]; categories: string[]; rhythms: string[]
 /** GET /api/noticings and its writes (dom/web/api_noticings.py), and Home's `for_you`. */
 export type Noticing = {
   id: string;
+  revision?: string;
   day: string;
   kind: "deadline" | "help" | "followup" | "idea";
   title: string;
@@ -1303,7 +1308,7 @@ export type Noticing = {
   created_at: string;
 };
 export type NoticingsData = { noticings: Noticing[]; pending_count: number; kinds: string[]; statuses: string[] };
-export type ForYou = { count: number; items: { id: string; kind: string; title: string; body: string; source_label: string; created_at: string }[] };
+export type ForYou = { count: number; items: { id: string; kind: string; title: string; revision?: string; body: string; source_label: string; created_at: string }[] };
 
 /** GET /api/media/files, /api/media/usage and /api/media/inputs (dom/web/api_media.py). */
 export type MediaFile = {

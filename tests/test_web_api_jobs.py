@@ -10,6 +10,7 @@ import pytest
 from dom.config import JobsConfig
 from dom.deletion import deleted_root
 from dom.scheduled import JobSpec
+from dom.review import SERVER
 from test_scheduled import BRIEF, NOW, ready, tick
 from test_web_api_memory_chats import JSON as BASE_JSON
 from tghelpers import OWNER
@@ -259,7 +260,7 @@ async def test_a_job_made_from_outside_words_keeps_its_mark_on_the_tab_after_app
     app.dispatch.now.at = datetime(2026, 1, 5, 7, 50, tzinfo=timezone.utc)
     assert await app.proposals.propose_import_job("2026-01-05T08:00", "Send headlines", "daily", source="import:chatgpt") == "proposed"
     (card,) = await app.proposals.pending()
-    assert await app.proposals.decide(card["id"], True) == "Approved"
+    assert await app.proposals.decide(card["id"], True, revision=SERVER) == "Approved"
     own = await app.scheduled.create(
         JobSpec(title="Mine", instruction="Send a note", queries=[], days=31, at="08:00"), source="dashboard",
     )

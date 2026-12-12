@@ -176,13 +176,13 @@ async def test_executor_paces_chunks_and_keeps_original_markdown(make_app):
 async def test_a_long_skill_proposal_is_a_short_card_with_the_procedure_attached(make_app):
     app = make_app()
     row = {
-        "id": 12, "public_id": "p00000000000000c", "kind": "skill", "title": "Desktop navigation",
+        "id": 12, "public_id": "p00000000000000c", "kind": "skill", "title": "Desktop navigation", "revision": "R" * 16,
         "body_json": json.dumps({"name": "desktop-navigation", "description": "Drive the browser", "old": "", "new": LONG_SKILL}),
     }
     await app.proposals.send(row)
     (_, _, card, options), = app.bot.of("send", OWNER)
     assert "Drive the browser" in card and "The full procedure is attached." in card and "xdotool" not in card
-    assert options["reply_markup"].inline_keyboard[0][0].callback_data == "prop:yes:p00000000000000c"
+    assert options["reply_markup"].inline_keyboard[0][0].callback_data == "prop:yes:p00000000000000c:" + "R" * 16
     assert json.loads(await app.store.kv_get(CARDS_KEY)) == {"12": [5001]}
     (_, _, (filename, attached), _), = app.bot.of("document", OWNER)
     assert filename == "desktop-navigation.md" and attached == LONG_SKILL

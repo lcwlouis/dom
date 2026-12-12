@@ -4,7 +4,7 @@
   export type SoulTurn = {
     role: "owner" | "dom";
     text: string;
-    proposal?: { id: string; diff: DiffRow[]; file?: SoulFile } | null;
+    proposal?: { id: string; revision: string; diff: DiffRow[]; file?: SoulFile } | null;
     failed?: string;
   };
   export type SoulFile = "SOUL.md" | "WORLD.md";
@@ -137,13 +137,17 @@
     }
   }
 
-  async function decide(id: string, decision: "approve" | "reject", which: SoulFile) {
+  async function decide(id: string, revision: string, decision: "approve" | "reject", which: SoulFile) {
     if (deciding) return;
     deciding = true;
     try {
-      const result = await send<MemoryWaiting & { message: string }>("/api/memory/proposal", { id, decision });
-      decided[id] = result.message;
+      const result = await send<MemoryWaiting & { ok?: boolean; message: string }>("/api/memory/proposal", { id, decision, revision });
       onwaiting(result);
+      if (result.ok === false) {
+        toast.show("error", result.message); // it changed since it was shown: nothing was decided
+        return;
+      }
+      decided[id] = result.message;
       toast.show("ok", decision === "approve" ? `${which} updated.` : "Proposal rejected.");
       if (decision === "approve") {
         shown = which;
@@ -238,6 +242,7 @@
             <div class="max-w-[92%] rounded-2xl rounded-bl-md border bg-raised px-3.5 py-2.5"><Markdown text={turn.text} class="text-sm" /></div>
             {#if turn.proposal}
               {@const id = turn.proposal.id}
+              {@const revision = turn.proposal.revision}
               {@const target = turn.proposal.file ?? "SOUL.md"}
               {@const outcome = decided[id] ?? (pending.has(id) ? "" : "Handled")}
               <div class="grid w-full max-w-[92%] gap-3 rounded-xl border border-signal/35 bg-canvas/50 p-3">
@@ -247,8 +252,8 @@
                   <p class="text-sm text-muted-foreground">{outcome === "Handled" ? "Already decided." : `${outcome}.`}</p>
                 {:else}
                   <div class="flex flex-wrap gap-2">
-                    <Button size="sm" disabled={deciding} onclick={() => decide(id, "approve", target)}>Approve</Button>
-                    <Button size="sm" variant="outline" disabled={deciding} onclick={() => decide(id, "reject", target)}>Reject</Button>
+                    <Button size="sm" disabled={deciding} onclick={() => decide(id, revision, "approve", target)}>Approve</Button>
+                    <Button size="sm" variant="outline" disabled={deciding} onclick={() => decide(id, revision, "reject", target)}>Reject</Button>
                   </div>
                 {/if}
               </div>

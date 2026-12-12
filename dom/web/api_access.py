@@ -24,9 +24,10 @@ from dom.desktop.permissions import (
     DesktopAction,
     PermissionPolicy,
 )
+from dom.review import CHANGED
 from dom.secrets import SECRET_VALUE_LIMIT, SecretStoreError
 from dom.web.model_settings import _input
-from dom.web.shared import PublicRef, owner_app, ref_key
+from dom.web.shared import PublicRef, ReviewRef, owner_app, ref_key
 
 router = APIRouter()
 PREFIX = "/api/access"
@@ -101,6 +102,7 @@ class ClearSiteAllowsInput(Strict):
 class DecidePermissionInput(Strict):
     id: int = ID
     decision: ApprovalDecision
+    revision: ReviewRef | None = None  # the request as shown (dom/review.py); one is never rewritten, so none is fine
 
 
 class SecretLookupInput(Strict):
@@ -297,8 +299,8 @@ async def clear_site_allows(request: Request) -> dict:
 async def decide_permission(request: Request) -> dict:
     app = owner_app(request)
     body = await _input(request, DecidePermissionInput)
-    ok, label = await app.desktop_permissions.decide(body.id, body.decision, via="dashboard")
-    return {"ok": ok, "message": label, **await _access_view(app)}
+    ok, label = await app.desktop_permissions.decide(body.id, body.decision, via="dashboard", revision=body.revision)
+    return {"ok": ok, "message": label, "changed": label == CHANGED, **await _access_view(app)}
 
 
 # ---- E101: One-time secret entry form endpoints ------------------------------------------------------------------

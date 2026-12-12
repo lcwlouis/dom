@@ -11,9 +11,10 @@ from dom.presence import parse_habits
 from dom.telegram import owner
 from dom.telegram.handlers import handle_callback, handle_message
 from dom.tools import TurnCtx, enabled_tools
+from dom.review import SERVER
 from test_owner_controls import callback
 from test_web_auth import POST_HEADERS
-from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg, ref
+from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg, ref, rev
 
 
 async def approve_chat(app, chat, title=None):
@@ -102,7 +103,7 @@ async def test_cross_chat_voice_note_requires_approval_and_delivers_via_studio(m
     assert json.loads(proposal["body_json"])["voice"] is True
 
     # Approve and deliver through CrossChat worker.
-    assert await app.proposals.decide(proposal["id"], True) == "Approved"
+    assert await app.proposals.decide(proposal["id"], True, revision=SERVER) == "Approved"
     await process_ready(app)
     assert len(sent_voices) == 1 and sent_voices[0][0] == GROUP and sent_voices[0][2] == b"OggS-fake-voice-bytes"
     [item] = await app.store.cross_chat_items()
@@ -155,7 +156,7 @@ async def test_cross_chat_video_note_requires_approval_and_delivers_via_studio(m
     body = json.loads(proposal["body_json"])
     assert body["video_note"] is True and body["scene"] == "coffee shop"
 
-    assert await app.proposals.decide(proposal["id"], True) == "Approved"
+    assert await app.proposals.decide(proposal["id"], True, revision=SERVER) == "Approved"
     await process_ready(app)
     assert len(sent_videos) == 1 and sent_videos[0][0] == GROUP and sent_videos[0][2] == b"fake-mp4-video-note"
     [item] = await app.store.cross_chat_items()
@@ -315,7 +316,7 @@ async def test_card_has_exact_text_telegram_approval_sends_once_and_the_api_reje
     assert text in notice[2] and "Book Club" in notice[2] and "Expires in 2 h" in notice[2]
     assert "Leak check unavailable" in notice[2]
     assert not app.bot.of("send", GROUP)
-    query = callback(app, OWNER, f"prop:yes:{ref(app, 'p', card['id'])}")
+    query = callback(app, OWNER, f"prop:yes:{ref(app, 'p', card['id'])}:{rev(app, card['id'])}")
     await handle_callback(app, query)
     await handle_callback(app, query)
     await process_ready(app)
@@ -332,7 +333,7 @@ async def test_card_has_exact_text_telegram_approval_sends_once_and_the_api_reje
         waiting = (await client.get("/api/waiting")).json()
         card, = waiting["cards"]
         assert card["kind"] == "cross_chat" and "coordinating the plan" in card["text"] and "Confirm the plan" in card["reason"]
-        denied = await client.post("/api/waiting/decide", json={"id": pending["public_id"], "decision": "reject"}, headers=POST_HEADERS)
+        denied = await client.post("/api/waiting/decide", json={"id": pending["public_id"], "decision": "reject", "revision": card["revision"]}, headers=POST_HEADERS)
         assert denied.status_code == 200 and denied.json()["ok"] is True
         log = (await client.get("/api/system/turns")).json()
         assert any("coordinating the plan" in item["text"] for item in log["cross_chat"])
@@ -346,11 +347,11 @@ async def test_approve_all_skips_cross_chat_and_card_expires(make_app):
     await approve_chat(app, GROUP, "Book Club")
     await draft(app)
     [card] = await app.proposals.pending()
-    assert "own approval" in await owner.approve_proposal_page(app, card["id"], card["id"])
+    assert "own approval" in await owner.approve_proposal_page(app, {card["id"]: card["revision"]})
     await owner.show_proposals(app)
     [listing] = app.bot.of("send", OWNER)
     controls = listing[3]["reply_markup"].inline_keyboard
-    assert not any(b.callback_data == f"prop:yes:{ref(app, 'p', card['id'])}" for row in controls for b in row)
+    assert not any(b.callback_data == f"prop:yes:{ref(app, 'p', card['id'])}:{rev(app, card['id'])}" for row in controls for b in row)
     await process_ready(app)
     app.dispatch.now.advance(hours=2)
     await process_ready(app)
@@ -371,11 +372,11 @@ async def test_pending_and_daily_limits_and_approved_chat_resolution(make_app):
         assert (await draft(app)).startswith("Waiting")
     assert "already three" in await draft(app)
     for card in await app.proposals.pending():
-        await app.proposals.decide(card["id"], False)
+        await app.proposals.decide(card["id"], False, revision=SERVER)
     for _ in range(10):
         assert (await draft(app)).startswith("Waiting")
         [card] = await app.proposals.pending()
-        await app.proposals.decide(card["id"], True)
+        await app.proposals.decide(card["id"], True, revision=SERVER)
         await process_ready(app)
     assert len(app.bot.of("send", GROUP)) == 10
     assert "daily limit" in await draft(app)
@@ -420,7 +421,7 @@ async def test_worker_waits_for_target_and_source_turn_takes_no_other_slot(make_
         assert (await draft(app)).startswith("Waiting")
         assert set(slots.values()) == {OWNER}
     [card] = await app.proposals.pending()
-    await app.proposals.decide(card["id"], True)
+    await app.proposals.decide(card["id"], True, revision=SERVER)
 
     async with dispatch.chat_slot(GROUP):
         task = asyncio.create_task(dispatch.cross_chat.process_one())

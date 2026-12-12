@@ -15,6 +15,7 @@ from dom.store.store import CARD_AFTER_UNDO_SOURCE, UNDO_SENT_SOURCE
 from dom.telegram.handlers import handle_callback, handle_message
 from dom.tools import TurnCtx, enabled_tools
 from dom.usage import UsageRecorder
+from dom.review import SERVER
 from test_cross_chat import approve_chat, process_ready
 from test_owner_controls import buttons, callback
 from test_owner_events import events
@@ -123,7 +124,7 @@ async def test_a_turn_that_runs_on_does_not_use_up_the_window_nor_hold_up_other_
     await app.dispatch.cross_chat.message_chat(OWNER, "Sam", "hello Sam", "Dom noticed")  # an ordinary card
     await process_ready(app)  # the card reaches the owner
     [card] = await app.proposals.pending()
-    await app.proposals.decide(card["id"], True)
+    await app.proposals.decide(card["id"], True, revision=SERVER)
     await draft(app)
     async with app.dispatch._turn_slot(OWNER):  # the drafting turn is still going
         await asyncio.wait_for(process_ready(app), 2)  # the worker is not stuck waiting for the owner's slot
@@ -381,7 +382,7 @@ async def test_a_send_that_fell_due_while_dom_was_down_becomes_a_card(make_app, 
     await process_ready(restarted)
     assert restarted.bot.of("send", GROUP) == []  # nothing goes out blind
     assert any("not sent by itself" in row["text"] for row in await events(restarted))
-    await restarted.proposals.decide(card["id"], True)  # the owner's OK still sends it
+    await restarted.proposals.decide(card["id"], True, revision=SERVER)  # the owner's OK still sends it
     await process_ready(restarted)
     assert len(restarted.bot.of("send", GROUP)) == 1
     [settled] = await restarted.proposals.settled()
@@ -397,7 +398,7 @@ async def test_a_card_filed_after_a_long_outage_can_still_be_approved_and_sent(m
     restarted = await restart(app, make_app)
     await restarted.dispatch.cross_chat.reconcile()
     [card] = await restarted.proposals.pending()
-    await restarted.proposals.decide(card["id"], True)
+    await restarted.proposals.decide(card["id"], True, revision=SERVER)
     await process_ready(restarted)
     assert len(restarted.bot.of("send", GROUP)) == 1
     assert (await only_item(restarted))["status"] == "sent"

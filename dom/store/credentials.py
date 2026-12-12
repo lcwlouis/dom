@@ -7,6 +7,8 @@ import sqlite3
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
+from dom.review import permission_revision, require
+
 
 class CredentialsMixin:
     # ---- encrypted secrets (v0.8.5 W3, shared with W4) -----------------------------------------------------------
@@ -300,10 +302,17 @@ class CredentialsMixin:
         return await self._run(select)
 
     async def decide_desktop_permission_request(
-        self, request_id: int, status: str, decided_via: str, decided_at: str,
+        self, request_id: int, status: str, decided_via: str, decided_at: str, *, revision: str | None = None,
     ) -> dict[str, Any] | None:
+        """Settle a pending request. `revision`, when the decision brings one, must still be the request's
+        (`ReviewChanged` otherwise, with nothing written); without one, its id names it, since what it asks is never
+        rewritten once filed (dom/review.py)."""
         def update() -> dict[str, Any] | None:
             with self._tx() as conn:
+                if revision is not None and (current := conn.execute(
+                    "SELECT * FROM desktop_permission_history WHERE id = ? AND status = 'pending'", (request_id,),
+                ).fetchone()) is not None:
+                    require(revision, permission_revision(current))
                 cur = conn.execute(
                     "UPDATE desktop_permission_history SET status = ?, decided_via = ?, decided_at = ? "
                     "WHERE id = ? AND status = 'pending'",

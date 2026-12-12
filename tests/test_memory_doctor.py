@@ -16,6 +16,7 @@ from dom.memory_edit import PROPOSE_MEMORY_EDIT_TOOL, NoteUnreadable, resolve_no
 from dom.models import StoredMessage
 from dom.telegram.handlers import handle_callback
 from dom.usage import ModelCallSkipped, check_model_allowed
+from dom.review import SERVER
 from test_memory_edit import _ctx
 from test_owner_controls import callback
 from test_traits import put
@@ -136,7 +137,7 @@ async def test_a_fix_is_filed_once_and_a_rejected_one_never_again(make_app):
     (row,) = await doctor_rows(app)
     await app.memory_doctor.run()
     assert len(await doctor_rows(app)) == 1
-    await app.proposals.decide(row["id"], False)
+    await app.proposals.decide(row["id"], False, revision=SERVER)
     await app.store.kv_set(STATE_KEY, "{}")  # forget what was checked: the note is looked at afresh
     await app.memory_doctor.run()
     assert await doctor_rows(app) == []
@@ -147,7 +148,7 @@ async def test_an_approved_fix_edits_the_note_through_the_proposal(make_app):
     put(app.home, "memory/projects/garden.md", "- Grows basil\n- - Waters the herbs\n")
     await app.memory_doctor.run()
     (row,) = await doctor_rows(app)
-    assert await app.proposals.decide(row["id"], True) == "Approved"
+    assert await app.proposals.decide(row["id"], True, revision=SERVER) == "Approved"
     assert app.home.read("memory/projects/garden.md") == "- Grows basil\n- Waters the herbs\n"
 
 
@@ -454,12 +455,12 @@ async def test_dated_plan_answer_mid_answer_change_never_overwrites_or_resurrect
     real_decide = app.proposals.decide
     replaced_text = "- Sample meetup moved to 12 Dec (until 2026-12-12)\n"
 
-    async def change_before_decide(proposal_id, approve):
+    async def change_before_decide(proposal_id, approve, *, revision):
         if mid_change == "deleted":
             (app.home.root / "private/NOTES.md").unlink()
         else:
             put(app.home, "private/NOTES.md", replaced_text)
-        return await real_decide(proposal_id, approve)
+        return await real_decide(proposal_id, approve, revision=revision)
 
     monkeypatch.setattr(app.proposals, "decide", change_before_decide)
     outcome = await app.memory_doctor.answer(finding["id"], "second", app.bot._next_id)
@@ -966,7 +967,7 @@ async def test_a_decided_fix_is_settled_and_its_text_forgotten_after_30_days(mak
     put(app.home, "private/NOTES.md", "- - Walks the dog\n")
     await app.memory_doctor.run()
     (row,) = await doctor_rows(app)
-    await app.proposals.decide(row["id"], False)
+    await app.proposals.decide(row["id"], False, revision=SERVER)
     await app.memory_doctor.run()
     (finding,) = await app.store.doctor_findings(("rejected",))
     assert finding["settled_at"] and finding["line"] == "- - Walks the dog"
@@ -1061,7 +1062,7 @@ async def test_fixes_past_the_days_cap_are_filed_the_next_day(make_app):
         put(app.home, f"memory/projects/p{n}.md", f"- - Line number {n}\n")
     await app.memory_doctor.run()
     for row in await doctor_rows(app):
-        await app.proposals.decide(row["id"], True)
+        await app.proposals.decide(row["id"], True, revision=SERVER)
     app.dispatch.now.at = NOW + timedelta(days=1)
     await app.memory_doctor.run()
     assert len(await doctor_rows(app)) == 3
@@ -1104,7 +1105,7 @@ async def test_a_joke_saved_as_a_fact_is_offered_for_removal_and_the_note_is_unt
     (row,) = await doctor_rows(app)
     assert body(row)["new"] == "- Plays badminton on Fridays\n" and "joke or dig" in body(row)["reason"]
     assert app.home.read(CHAT_NOTE) == note  # offered, never done
-    assert await app.proposals.decide(row["id"], True) == "Approved"
+    assert await app.proposals.decide(row["id"], True, revision=SERVER) == "Approved"
     assert JOKE not in app.home.read(CHAT_NOTE)
     assert JOKE in app.home.read(CHAT_NOTE.replace(".md", ".former.md"))
 
@@ -1160,7 +1161,7 @@ async def test_notes_checked_before_get_the_joke_check_and_a_rejected_fix_stays_
     await app.store.kv_set(STATE_KEY, json.dumps({"notes": {CHAT_NOTE: memory_doctor.content_version(note)}}))
     await app.memory_doctor.run()
     (row,) = await doctor_rows(app)
-    await app.proposals.decide(row["id"], False)
+    await app.proposals.decide(row["id"], False, revision=SERVER)
     jev.jokes_asked.clear()
     await app.memory_doctor.run()
     assert await doctor_rows(app) == [] and jev.jokes_asked == []  # judged once, and never proposed again
@@ -1188,7 +1189,7 @@ async def test_a_question_about_a_line_whose_joke_card_was_rejected_is_still_ask
     put(app.home, "private/USER.md", f"- {BIRTHDAY_A}\n- {BIRTHDAY_B}\n")
     assert (await app.memory_doctor.run())["questions"] == 0  # waits while the joke card is open
     (row,) = await doctor_rows(app)
-    await app.proposals.decide(row["id"], False)  # the owner keeps the line
+    await app.proposals.decide(row["id"], False, revision=SERVER)  # the owner keeps the line
     assert (await app.memory_doctor.run())["questions"] == 1
     assert await doctor_rows(app) == []
 

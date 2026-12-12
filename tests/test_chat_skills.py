@@ -5,9 +5,10 @@ import pytest
 from dom.prompt import build_messages
 from dom.skills import skill_view
 from dom.tools import SKILL_MANAGE_TOOL, SKILL_PENDING_LIMIT, SKILL_VIEW_TOOL, SKILLS_LIST_TOOL, TurnCtx, enabled_tools
+from dom.review import SERVER
 from test_owner_events import press
 from test_usage import deliver, online
-from tghelpers import FRIEND, GROUP, OWNER, tg
+from tghelpers import FRIEND, GROUP, OWNER, rev, tg
 
 SCOPES = ("owner_dm", "friend_dm", "group")
 BODY = "Open the page, read the table, report the totals."
@@ -21,7 +22,7 @@ async def approved(app, name="report", description="Summarise a web table", body
     proposal_id = await app.proposals.create(
         "skill", f"Skill: {name}", {"name": name, "description": description, "body": body}, "chat",
     )
-    assert await app.proposals.decide(proposal_id, True) == "Approved"
+    assert await app.proposals.decide(proposal_id, True, revision=SERVER) == "Approved"
 
 
 @pytest.mark.parametrize("scope", SCOPES)
@@ -79,7 +80,7 @@ async def test_manage_creates_a_proposal_the_owner_must_approve(make_app, scope,
     assert skill_view(app.home, "report") is None
     (_, _, (filename, attached), _), = app.bot.of("document", OWNER)  # the card is short; the procedure is a file
     assert filename == "report.md" and BODY in attached and BODY not in app.bot.of("send", OWNER)[-1][2]
-    await press(app, f"prop:yes:{proposal['public_id']}")
+    await press(app, f"prop:yes:{proposal['public_id']}:{proposal['revision']}")
     assert skill_view(app.home, "report") == BODY
     # the card now says so, and its Approve and Reject buttons are gone
     (button,), = app.bot.of("markup")[-1][3].inline_keyboard
@@ -95,7 +96,7 @@ async def test_a_second_proposal_for_the_same_skill_waits_for_the_owner_to_decid
     again = await SKILL_MANAGE_TOOL.handler({**args, "name": " Report ", "body": BODY + " Revised."}, owner)
     assert again.startswith(f"error: proposal #{first['id']} for this skill already waits")
     assert [row["public_id"] for row in await app.proposals.pending()] == [first["id"]]
-    await press(app, f"prop:no:{first['id']}")
+    await press(app, f"prop:no:{first['id']}:{rev(app, first['id'])}")
     assert "id" in json.loads(await SKILL_MANAGE_TOOL.handler(args, owner))  # after the decision a revision is fine
 
 
@@ -187,11 +188,11 @@ async def test_two_quick_taps_on_a_proposals_list_settle_both_rows(make_app):
     ids = [json.loads(await SKILL_MANAGE_TOOL.handler({"name": f"s{n}", "description": "D", "body": BODY}, owner))["id"]
            for n in range(2)]
     stale = InlineKeyboardMarkup(inline_keyboard=[
-        *(buttons(pid, number=number) for number, pid in enumerate(ids, 1)),
+        *(buttons(pid, rev(app, pid), number=number) for number, pid in enumerate(ids, 1)),
         [InlineKeyboardButton(text="Approve all on this page", callback_data=f"prop:all:{ids[0]}:{ids[1]}")],
     ])
-    await press(app, f"prop:no:{ids[0]}", markup=stale)
-    await press(app, f"prop:no:{ids[1]}", markup=stale)  # still the keyboard from before the first edit
+    await press(app, f"prop:no:{ids[0]}:{rev(app, ids[0])}", markup=stale)
+    await press(app, f"prop:no:{ids[1]}:{rev(app, ids[1])}", markup=stale)  # still the keyboard from before the first edit
     rows = app.bot.of("markup")[-1][3].inline_keyboard
     assert [[(b.text, b.callback_data) for b in row] for row in rows] == [
         [("❌ Rejected 1", "noop")], [("❌ Rejected 2", "noop")],

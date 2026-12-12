@@ -12,7 +12,7 @@ from dom.presence import read_habits
 from dom.telegram import owner
 from dom.telegram.handlers import handle_callback
 
-from tghelpers import FRIEND, GROUP, OWNER, ref, tg
+from tghelpers import FRIEND, GROUP, OWNER, ref, rev, tg
 from test_owner_controls import callback
 from test_web_auth import POST_HEADERS
 
@@ -55,14 +55,15 @@ async def test_the_api_decides_through_proposals_including_selected_imports(make
     async with browser(app) as client:
         response = await client.post(
             "/api/waiting/import", headers=POST_HEADERS,
-            json={"id": first["public_id"], "decision": "selected", "selected": [first["public_id"], third["public_id"]]},
+            json={"id": first["public_id"], "decision": "selected", "selected": [first["public_id"], third["public_id"]],
+                  "revisions": {row["public_id"]: row["revision"] for row in (first, second, third)}},
         )
         assert response.status_code == 200
-        decide.assert_awaited_once_with(first["id"], True)
+        decide.assert_awaited_once_with(first["id"], True, revision=first["revision"])
         assert [p["id"] for p in await app.proposals.pending()] == [second["id"], third["id"]]
-        response = await client.post("/api/waiting/decide", headers=POST_HEADERS, json={"id": second["public_id"], "decision": "reject"})
+        response = await client.post("/api/waiting/decide", headers=POST_HEADERS, json={"id": second["public_id"], "decision": "reject", "revision": second["revision"]})
         assert response.status_code == 200
-        decide.assert_awaited_with(second["id"], False)
+        decide.assert_awaited_with(second["id"], False, revision=second["revision"])
 
 
 async def test_deciding_on_the_dashboard_settles_the_telegram_card(make_app, browser):
@@ -72,7 +73,7 @@ async def test_deciding_on_the_dashboard_settles_the_telegram_card(make_app, bro
     proposal_id = await app.proposals.create("skill", "Skill: report", skill, "chat")
     card_id = app.bot._next_id - 1  # the card, then the skill's procedure attached as a file
     async with browser(app) as client:
-        response = await client.post("/api/waiting/decide", headers=POST_HEADERS, json={"id": ref(app, "p", proposal_id), "decision": "approve"})
+        response = await client.post("/api/waiting/decide", headers=POST_HEADERS, json={"id": ref(app, "p", proposal_id), "decision": "approve", "revision": rev(app, proposal_id)})
     assert response.status_code == 200
     _, chat_id, message_id, markup = app.bot.of("markup")[-1]
     assert (chat_id, message_id) == (OWNER, card_id)

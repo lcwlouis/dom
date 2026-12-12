@@ -13,7 +13,7 @@ import pytest
 from dom import public_id
 from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, TARGET_VERSION, migrate_database
 from test_owner_events import press
-from tghelpers import OWNER, ref, update_happened
+from tghelpers import OWNER, ref, rev, update_happened
 
 TABLES = public_id.KINDS  # letter -> table
 FORMAT = re.compile(r"^[pdsrgnk][0-9a-f]{15}$")
@@ -237,16 +237,24 @@ async def test_buttons_sent_for_new_rows_carry_public_ids_that_their_handlers_pa
     ref = await app.store.public_id("p", proposal)
     (sent,) = [call for call in app.bot.of("send") if call[1] == OWNER and call[3].get("reply_markup")]
     data = [button.callback_data for row in sent[3]["reply_markup"].inline_keyboard for button in row]
-    assert data == [f"prop:yes:{ref}", f"prop:no:{ref}"] and all(len(item.encode()) <= 64 for item in data)
-    await press(app, f"prop:yes:{ref}")
+    revision = rev(app, proposal)
+    assert data == [f"prop:yes:{ref}:{revision}", f"prop:no:{ref}:{revision}"] and all(len(item.encode()) <= 64 for item in data)
+    await press(app, f"prop:yes:{ref}:{revision}")
     assert (await app.store.get_proposal(proposal))["status"] == "approved"
 
 
-async def test_an_old_integer_button_still_works_for_a_row_from_before_the_update(make_app):
+async def test_an_old_integer_button_still_names_a_row_from_before_the_update(make_app):
     app = make_app()
     proposal = await app.proposals.create("skill", "Skill: x", {"name": "x", "description": "d", "body": "b", "old": "", "new": "b"}, "chat", draft=False)
     app.store._conn.execute("UPDATE id_cutover SET max_id = ? WHERE tbl = 'proposals'", (proposal,))
+    app.bot.calls.clear()
+    # It names the row, but carries no revision: the owner gets the card again, with buttons that name this version.
     await press(app, f"prop:yes:{proposal}")
+    assert (await app.store.get_proposal(proposal))["status"] == "pending"
+    (sent,) = [call for call in app.bot.of("send") if call[1] == OWNER and call[3].get("reply_markup")]
+    approve = sent[3]["reply_markup"].inline_keyboard[0][0].callback_data
+    assert approve == f"prop:yes:{await app.store.public_id('p', proposal)}:{rev(app, proposal)}"
+    await press(app, approve)
     assert (await app.store.get_proposal(proposal))["status"] == "approved"
 
 
@@ -698,7 +706,7 @@ async def test_settling_an_old_integer_keyboard_hides_its_ids(make_app):
         [InlineKeyboardButton(text="Approve #2", callback_data=f"prop:yes:{second}")],
         [InlineKeyboardButton(text="Cancel", callback_data=f"rem:cancel:{reminder}")],
     ])
-    await press(app, f"prop:yes:{first}", markup=old)
+    await press(app, f"prop:yes:{first}:{rev(app, first)}", markup=old)
     await press(app, f"rem:cancel:{reminder}", markup=old)
     _, _, _, edited = app.bot.of("markup")[-1]
     labels = [button.text for row in edited.inline_keyboard for button in row]

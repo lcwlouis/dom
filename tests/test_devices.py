@@ -10,6 +10,7 @@ from dom import devices
 from dom.config import DesktopConfig, load_config, mdns_name, replace_host
 from dom.desktop import network
 from dom.tools import TurnCtx, enabled_tools
+from dom.review import SERVER
 from tghelpers import FRIEND, OWNER
 
 LOCAL = ".local"  # kept apart so the public-data check does not read these as real host names
@@ -150,7 +151,7 @@ async def test_a_moved_host_becomes_a_proposal_and_approval_rewrites_only_its_ad
     assert path.read_text().count(OLD) == 2  # nothing changes before approval
     assert any(call[0] == "send" and NEW in call[2] for call in app.bot.calls)
 
-    assert await app.proposals.decide(proposal["id"], True) == "Approved"
+    assert await app.proposals.decide(proposal["id"], True, revision=SERVER) == "Approved"
     text = path.read_text()
     assert OLD not in text and "# keep this comment" in text and "# probes" in text
     config = load_config(app.home.root)
@@ -168,7 +169,7 @@ async def test_an_approval_is_refused_once_the_config_no_longer_uses_the_old_add
     await devices.find(app)
     [proposal] = await app.proposals.pending()
     path.write_text(path.read_text().replace(OLD, OTHER))
-    assert await app.proposals.decide(proposal["id"], True) != "Approved"
+    assert await app.proposals.decide(proposal["id"], True, revision=SERVER) != "Approved"
     assert len(await app.proposals.pending()) == 1
 
 

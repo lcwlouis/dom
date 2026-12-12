@@ -2791,7 +2791,7 @@ test.describe("interactions under the CSP", () => {
     });
     await page.goto("/app/today");
     const forYou = page.getByRole("region", { name: "For you" }).or(page.locator('[aria-labelledby="for-you-title"]'));
-    const ids = (await (await page.request.get("/api/noticings")).json()).noticings.map((item: { id: number; title: string }) => item);
+    const ids = (await (await page.request.get("/api/noticings")).json()).noticings.map((item: { id: number; title: string; revision: string }) => item);
     const train = ids.find((item: { title: string }) => item.title.startsWith("Saturday"));
     const alex = ids.find((item: { title: string }) => item.title.startsWith("Ask Alex"));
     // Each card is its title: the body, the buttons and where it came from open on a tap, one card at a time.
@@ -2819,7 +2819,7 @@ test.describe("interactions under the CSP", () => {
     await alexCard.click();
     await forYou.getByRole("button", { name: /^Not now\s*: Ask Alex/ }).click();
     await expect(forYou.getByText("Ask Alex how the night shift went")).toHaveCount(0);
-    expect(decided).toEqual([{ id: train.id, decision: "accept" }, { id: alex.id, decision: "dismiss" }]);
+    expect(decided).toEqual([{ id: train.id, decision: "accept", revision: train.revision }, { id: alex.id, decision: "dismiss", revision: alex.revision }]);
     // With the latest night done, the older card is the latest: on show, with nothing left to fold.
     await expect(forYou.getByRole("button", { name: "Try the noodle bar by the station", exact: true })).toBeVisible();
     await expect(forYou.getByRole("button", { name: /older idea/ })).toHaveCount(0);

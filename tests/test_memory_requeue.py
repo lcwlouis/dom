@@ -5,6 +5,7 @@ import json
 
 from dom.cli import main as cli_main
 from dom.memory_import import STAGED_KEY, requeue_import
+from dom.review import SERVER
 from test_traits import put
 from tghelpers import OWNER
 
@@ -23,7 +24,7 @@ async def approved_home(app):
     """Every fact of FACTS imported and approved, then the queue emptied but for one, as the organizer left the Pi."""
     await app.memory_import.run("claude", "\n".join(f"- {fact}" for fact in FACTS.values()))
     for row in await app.proposals.pending():
-        assert await app.proposals.decide(row["id"], True) == "Approved"
+        assert await app.proposals.decide(row["id"], True, revision=SERVER) == "Approved"
     items = [item for item in await app.memory_import.staged() if item["text"] == FACTS["queued"]]
     await app.store.kv_set(STAGED_KEY, json.dumps(items))
     put(app.home, "private/USER.md", "- Coffee: black")
@@ -68,7 +69,7 @@ async def test_a_fact_an_organize_placed_or_confirmed_is_never_queued_again(make
     await downtime(app)
     await app.memory_import.run("claude", "- Likes tea\n- Has a dog named Rex\n- Plays chess\n")
     for row in await app.proposals.pending():
-        assert await app.proposals.decide(row["id"], True) == "Approved"
+        assert await app.proposals.decide(row["id"], True, revision=SERVER) == "Approved"
     put(app.home, "private/NOTES.md", "- Has a dog")
     app.script.contents = [json.dumps({
         "notes_add": [{"text": "Likes tea", "facts": [1]}], "known": [{"fact": 2, "line": "- Has a dog"}],
@@ -188,15 +189,15 @@ async def test_approving_an_imported_fact_stages_it_in_the_same_transaction(make
 
     monkeypatch.setattr(app.store, "_write_kv", failing)
     try:
-        await app.proposals.decide(first, True)
+        await app.proposals.decide(first, True, revision=SERVER)
     except OSError:
         pass  # a crash at that point
     row = await app.store.get_proposal(first)
     assert row["status"] == "pending" and await app.memory_import.staged() == []
     monkeypatch.setattr(app.store, "_write_kv", real)
-    assert await app.proposals.decide(first, True) == "Approved"
-    assert await app.proposals.decide(second, True) == "Approved"
+    assert await app.proposals.decide(first, True, revision=SERVER) == "Approved"
+    assert await app.proposals.decide(second, True, revision=SERVER) == "Approved"
     assert [item["text"] for item in await app.memory_import.staged()] == ["Likes tea", "Plays chess"]
     assert (await app.store.get_proposal(first))["status"] == "approved"
-    assert await app.proposals.decide(first, True) == "already handled"
+    assert await app.proposals.decide(first, True, revision=SERVER) == "already handled"
     assert len(await app.memory_import.staged()) == 2

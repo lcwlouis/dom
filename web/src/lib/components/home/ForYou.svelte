@@ -54,10 +54,10 @@
   const sourceIcon = (label: string) => SOURCE.find(([match]) => match.test(label))?.[1] ?? Users;
 
   // A plugin pitch: "Build it" starts the build (its plugin card still waits for your review); "Not that" means never.
-  async function decide(id: string, decision: "accept" | "dismiss" | "decline") {
+  async function decide(id: string, decision: "accept" | "dismiss" | "decline", revision?: string) {
     deciding = id;
     try {
-      const result = await send<NoticingsData & { ok: boolean; message: string; noticing: { status: string } | null }>("/api/noticings/decide", { id, decision });
+      const result = await send<NoticingsData & { ok: boolean; message: string; noticing: { status: string } | null }>("/api/noticings/decide", { id, decision, revision });
       if (result.noticing?.status !== "pending") gone = [...gone, id]; // a build that couldn't start yet stays
       toast.show(result.ok ? "ok" : "error", result.message || (decision === "accept" ? "Dom's on it." : "Let go."));
       onchange?.();
@@ -89,15 +89,15 @@
     <div id="for-you-{item.id}" hidden={!expanded} class="grid gap-2 pb-3 pl-10">
       {#if item.body}<p class="text-sm text-muted-foreground">{item.body}</p>{/if}
       <div class="flex flex-wrap items-center gap-2">
-        <Button size="sm" onclick={() => decide(item.id, "accept")} disabled={deciding !== null}>
+        <Button size="sm" onclick={() => decide(item.id, "accept", item.revision)} disabled={deciding !== null}>
           {#if deciding === item.id}<LoaderCircle class="animate-spin motion-reduce:animate-none" aria-hidden="true" />{/if}
           {item.kind === "plugin" ? "Build it" : "Let's do it"} <span class="sr-only">: {item.title}</span>
         </Button>
-        <Button size="sm" variant="ghost" onclick={() => decide(item.id, "dismiss")} disabled={deciding !== null}>
+        <Button size="sm" variant="ghost" onclick={() => decide(item.id, "dismiss", item.revision)} disabled={deciding !== null}>
           Not now <span class="sr-only">: {item.title}</span>
         </Button>
         {#if item.kind === "plugin"}
-          <Button size="sm" variant="ghost" onclick={() => decide(item.id, "decline")} disabled={deciding !== null}>
+          <Button size="sm" variant="ghost" onclick={() => decide(item.id, "decline", item.revision)} disabled={deciding !== null}>
             Not that <span class="sr-only">: {item.title}</span>
           </Button>
         {/if}

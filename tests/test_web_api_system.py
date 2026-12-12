@@ -6,10 +6,12 @@ from datetime import timedelta
 
 import pytest
 
+from dom.review import SERVER
+
 from test_plugin_surfaces import SURFACES, fake_runner
 from test_plugin_tools import draft, status
 from test_web_api_memory_chats import JSON
-from tghelpers import GROUP, OWNER, ref
+from tghelpers import GROUP, OWNER, ref, rev
 
 HASH = "a" * 64
 WRITES = [
@@ -81,12 +83,14 @@ async def test_deciding_a_proposal_writes_through_and_keeps_the_filter(make_app,
     async with browser(app) as client:
         for bad in ({"id": 0, "decision": "approve"}, {"id": 2**63, "decision": "approve"}, {"id": 1, "decision": "maybe"}, {"id": 1, "decision": "approve", "x": 1}):
             assert (await client.post("/api/waiting/decide", headers=JSON, json=bad)).status_code == 422
-        done = (await client.post("/api/waiting/decide", headers=JSON, json={"id": ref(app, "p", first), "decision": "approve", "kind": "lan_address"})).json()
+        done = (await client.post("/api/waiting/decide", headers=JSON, json={
+            "id": ref(app, "p", first), "decision": "approve", "kind": "lan_address", "revision": rev(app, first),
+        })).json()
         assert done["ok"] is True and done["message"] == "Approved" and done["kind"] == "lan_address"
         assert [card["kind"] for card in done["cards"]] == ["lan_address"]
         assert [row["id"] for row in await app.proposals.pending()] != [first]
         assert app.home.read_memory_file("SOUL.md") == "New line"
-        again = (await client.post("/api/waiting/decide", headers=JSON, json={"id": ref(app, "p", first), "decision": "approve"})).json()
+        again = (await client.post("/api/waiting/decide", headers=JSON, json={"id": ref(app, "p", first), "decision": "approve", "revision": "x"})).json()
         assert again["ok"] is False and again["message"] == "already handled"
 
 
@@ -113,9 +117,12 @@ async def test_an_import_is_approved_by_selection_or_rejected_whole(make_app, br
     async with browser(app) as client:
         card, = (await client.get("/api/waiting")).json()["cards"]
         first, second, third = (fact["id"] for fact in card["facts"])
-        part = (await client.post("/api/waiting/import", headers=JSON, json={"id": card["id"], "decision": "selected", "selected": [first]})).json()
+        shown = {fact["id"]: fact["revision"] for fact in card["facts"]}
+        part = (await client.post("/api/waiting/import", headers=JSON, json={
+            "id": card["id"], "decision": "selected", "selected": [first], "revisions": shown,
+        })).json()
         assert part["ok"] is True and part["message"] == "Approved 1." and len(part["cards"][0]["facts"]) == 2
-        rejected = (await client.post("/api/waiting/import", headers=JSON, json={"id": part["cards"][0]["id"], "decision": "reject"})).json()
+        rejected = (await client.post("/api/waiting/import", headers=JSON, json={"id": part["cards"][0]["id"], "decision": "reject", "revisions": shown})).json()
         assert rejected["ok"] is True and rejected["message"] == "Rejected 2." and rejected["cards"] == []
         gone = (await client.post("/api/waiting/import", headers=JSON, json={"id": card["id"], "decision": "all"})).json()
         assert gone["ok"] is False and gone["message"] == "Already handled."
@@ -127,7 +134,7 @@ async def test_a_settled_proposal_is_deleted_only_with_its_stamp(make_app, brows
     app = make_app()
     app.home._write_regular("SOUL.md", "One old line")
     proposal = await app.proposals.create("soul_edit", "A change", {"old": "One old line", "new": "New"}, "reflection")
-    await app.proposals.decide(proposal, False)
+    await app.proposals.decide(proposal, False, revision=SERVER)
     async with browser(app) as client:
         settled, = (await client.get("/api/waiting")).json()["settled"]
         assert settled["status"] == "rejected" and settled["label"].startswith("Soul edit")
@@ -143,10 +150,10 @@ async def test_a_settled_proposal_is_deleted_only_with_its_stamp(make_app, brows
 async def test_a_link_brings_an_older_settled_proposal_beyond_the_latest(make_app, browser):
     app = make_app()
     old = await app.proposals.create("memory_fact", "Old fact", {"file": "NOTES.md", "text": "old"}, "reflection")
-    await app.proposals.decide(old, False)
+    await app.proposals.decide(old, False, revision=SERVER)
     for number in range(51):
         later = await app.proposals.create("memory_fact", f"Fact {number}", {"file": "NOTES.md", "text": str(number)}, "reflection")
-        await app.proposals.decide(later, False)
+        await app.proposals.decide(later, False, revision=SERVER)
     pending = await app.proposals.create("memory_fact", "Still open", {"file": "NOTES.md", "text": "open"}, "reflection")
     async with browser(app) as client:
         latest = (await client.get("/api/waiting")).json()["settled"]

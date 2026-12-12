@@ -12,6 +12,7 @@ from dom.reminders import HELD_TEXT, reminder_proposal_view
 from dom.scheduled import JobSpec
 from dom.turn_ledger import TurnLedger, verify
 from dom.tools import JOBS_TOOL, PROPOSE_JOB_TOOL, REMIND_TOOL
+from dom.review import SERVER
 from test_owner_events import press
 from test_usage import online
 from test_scheduled_cards import _ctx, jobs_app
@@ -146,7 +147,7 @@ async def test_send_as_written_revives_the_same_reminder_and_keeps_sending(make_
     await app.dispatch.reminders.tick()
     ((card, _),) = await pending(app)
 
-    assert await app.proposals.decide(card["id"], True) == "Approved"
+    assert await app.proposals.decide(card["id"], True, revision=SERVER) == "Approved"
     await app.dispatch.reminders.tick()
 
     row = await app.store.get_reminder(OWNER, reminder_id)
@@ -160,7 +161,7 @@ async def test_dismissing_a_held_reminder_sends_nothing(make_app):
     await saved_before_the_rule(app)
     await app.dispatch.reminders.tick()
     ((card, _),) = await pending(app)
-    assert await app.proposals.decide(card["id"], False) == "Rejected"
+    assert await app.proposals.decide(card["id"], False, revision=SERVER) == "Rejected"
     app.dispatch.now.at = NOW + timedelta(days=2)
     await app.dispatch.reminders.tick()
     assert len(sent_texts(app)) == 1 and await app.dispatch.reminders.active() == []
@@ -290,7 +291,7 @@ async def test_approving_a_flagged_import_card_sends_the_words_as_written(make_a
         "2026-01-06T08:00", BRIEF_TASK, "normal", "", source="import:chatgpt", assistant_task=False,
     )
     ((card, _),) = await pending(app)
-    assert await app.proposals.decide(card["id"], True) == "Approved"
+    assert await app.proposals.decide(card["id"], True, revision=SERVER) == "Approved"
     app.dispatch.now.at = datetime(2026, 1, 6, 8, tzinfo=timezone.utc)
     await app.dispatch.reminders.tick()
     assert sent_texts(app)[-1] == f"⏰ {BRIEF_TASK}" and await pending(app) == []

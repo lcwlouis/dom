@@ -22,7 +22,7 @@ from dom.stickers import (
 from test_stickers import SET, sticker_bot
 from test_traits import put
 from test_web_auth import ORIGIN
-from tghelpers import FRIEND, GROUP, OWNER, ref
+from tghelpers import FRIEND, GROUP, OWNER, ref, rev
 
 JSON = {"Origin": ORIGIN, "Content-Type": "application/json"}
 
@@ -252,7 +252,7 @@ async def test_deciding_a_soul_edit_goes_through_the_proposals_store(make_app, b
     edit = await app.proposals.create("soul_edit", "Tea", {"old": "An old line", "new": "Tea"}, "reflection", notify=False)
     async with browser(app) as client:
         assert (await client.post("/api/memory/proposal", headers=JSON, json={"id": 999, "decision": "approve"})).status_code == 404
-        response = await client.post("/api/memory/proposal", headers=JSON, json={"id": ref(app, "p", edit), "decision": "approve"})
+        response = await client.post("/api/memory/proposal", headers=JSON, json={"id": ref(app, "p", edit), "decision": "approve", "revision": rev(app, edit)})
         assert response.status_code == 200 and response.json()["message"] == "Approved" and response.json()["edits"] == []
         assert app.home.read("SOUL.md") == "Tea"
         assert (await client.post("/api/memory/proposal", headers=JSON, json={"id": ref(app, "p", edit), "decision": "reject"})).status_code == 404
@@ -302,11 +302,14 @@ async def test_import_uses_the_shared_pipeline_and_limits_then_review_decides_in
 
         first = body["imports"][0]
         chosen = first["facts"][0]["id"]
-        part = await client.post("/api/memory/import-review", headers=JSON, json={"id": first["id"], "decision": "selected", "selected": [chosen]})
+        shown = {fact["id"]: fact["revision"] for item in body["imports"] for fact in item["facts"]}
+        part = await client.post("/api/memory/import-review", headers=JSON, json={
+            "id": first["id"], "decision": "selected", "selected": [chosen], "revisions": shown,
+        })
         assert part.json()["message"] == "Approved 1. Dom will organize them into your notes during his downtime." and part.json()["settled"] is False
         assert [fact["text"] for fact in part.json()["imports"][0]["facts"]] == ["Likes book clubs"]
         assert [item["text"] for item in await app.memory_import.staged()] == ["Owns a kettle"]
-        rest = await client.post("/api/memory/import-review", headers=JSON, json={"id": part.json()["imports"][0]["id"], "decision": "reject"})
+        rest = await client.post("/api/memory/import-review", headers=JSON, json={"id": part.json()["imports"][0]["id"], "decision": "reject", "revisions": shown})
         assert rest.json()["message"] == "Rejected 1." and rest.json()["settled"] is True and rest.json()["imports"] == []
         # "Other" covers any assistant that ran the export prompt, which the page serves for copying.
         other = await send("other", "notes.txt", b"- Walks on Sundays\n")
@@ -344,7 +347,9 @@ async def test_import_preview_files_nothing_and_the_import_reports_what_it_filed
         assert done["result"] == preview.json() and done["count"] == 1
         assert [fact["text"] for fact in done["imports"][0]["facts"]] == ["Owns a kettle"]
         # Rejected in the review, the same answer previews (and imports) that fact as rejected before, not new.
-        rejected = await client.post("/api/memory/import-review", headers=JSON, json={"id": done["imports"][0]["id"], "decision": "reject"})
+        rejected = await client.post("/api/memory/import-review", headers=JSON, json={
+            "id": done["imports"][0]["id"], "decision": "reject", "revisions": {fact["id"]: fact["revision"] for fact in done["imports"][0]["facts"]},
+        })
         assert rejected.json()["message"] == "Rejected 1."
         again = (await client.post("/api/memory/import-preview", headers=JSON, json={"filename": "pasted.txt", "data": encoded(raw)})).json()
         assert (again["facts"], again["rejected"], again["duplicates"]) == ([], 1, 1)

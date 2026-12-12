@@ -21,7 +21,7 @@ from test_guard import FakeJev
 from test_owner_events import events, press
 from test_plugins import MANIFEST
 from test_web_auth import ORIGIN
-from tghelpers import FRIEND, GROUP, OWNER, tg, ref
+from tghelpers import FRIEND, GROUP, OWNER, tg, ref, rev
 
 
 def ctx(app, scope="owner_dm", chat=OWNER):
@@ -93,7 +93,7 @@ async def test_draft_proposal_and_review_gate(make_app, browser, monkeypatch):
     assert any(button.url == f"https://example.org{route}" for buttons in sent[3]["reply_markup"].inline_keyboard
                for button in buttons)
 
-    await press(app, f"prop:yes:{ref(app, 'p', proposal)}")
+    await press(app, f"prop:yes:{ref(app, 'p', proposal)}:{rev(app, proposal)}")
     assert "Open the dashboard" in app.bot.of("answer")[-1][2]
     assert (await status(app))["status"] == "pending"
     async with browser(app) as client:
@@ -105,7 +105,7 @@ async def test_draft_proposal_and_review_gate(make_app, browser, monkeypatch):
         assert (await decide(client, row, headers={})).status_code == 403
     # Opening the page is not reading it: nothing is recorded until the button is pressed.
     assert not any("Reviewed plugin" in row["text"] for row in await events(app))
-    await press(app, f"prop:yes:{ref(app, 'p', proposal)}")
+    await press(app, f"prop:yes:{ref(app, 'p', proposal)}:{rev(app, proposal)}")
     assert "Open the dashboard" in app.bot.of("answer")[-1][2]
     assert (await status(app))["status"] == "pending"
     async with browser(app) as client:
@@ -114,13 +114,13 @@ async def test_draft_proposal_and_review_gate(make_app, browser, monkeypatch):
         assert recorded.status_code == 200 and recorded.json()["review"]["reviewed"] is True
         assert (await mark_reviewed(client, {"name": "convert", "hash": "0" * 64})).status_code == 404
 
-    await press(app, f"prop:yes:{ref(app, 'p', proposal)}", FRIEND)
+    await press(app, f"prop:yes:{ref(app, 'p', proposal)}:{rev(app, proposal)}", FRIEND)
     assert (await status(app))["status"] == "pending"
-    await press(app, f"prop:yes:{ref(app, 'p', proposal)}")
+    await press(app, f"prop:yes:{ref(app, 'p', proposal)}:{rev(app, proposal)}")
     assert app.bot.of("answer")[-1][2] == LIVE_FIRST  # a network plugin: reviewed is not enough
     monkeypatch.setattr(app.plugin_runner, "trial", lambda *_, **__: {"output": "online", "self_test": True})
     assert (await app.plugins.live_check("convert", row["hash"]))["passed"] is True
-    await press(app, f"prop:yes:{ref(app, 'p', proposal)}")
+    await press(app, f"prop:yes:{ref(app, 'p', proposal)}:{rev(app, proposal)}")
     assert (await status(app))["approved_hash"] == row["hash"]
     assert app.bot.of("answer")[-1][2] == "Approved"
     assert any("Reviewed plugin" in row["text"] for row in await events(app))
@@ -153,7 +153,7 @@ async def test_failed_trial_and_storage_are_visible_without_blocking_approval(ma
             assert "https://example.test/path" not in trial_run["detail"]
         assert listed["storage"] is True
         await review_code(client, row)
-    await press(app, f"prop:yes:{ref(app, 'p', proposal)}")
+    await press(app, f"prop:yes:{ref(app, 'p', proposal)}:{rev(app, proposal)}")
     assert (await status(app))["status"] == "approved"
     assert trials == [(row["hash"], {"tool": "length", "args": {}})]
 
@@ -374,21 +374,21 @@ async def test_changed_code_needs_fresh_review_and_displays_diff(make_app, brows
         new = await status(app)
         assert new["hash"] != old["hash"] and new["status"] == "pending"
         assert await app.plugins.approved_tools("owner_dm") == []
-        await press(app, f"prop:yes:{ref(app, 'p', old_id)}")
-        await press(app, f"prop:yes:{ref(app, 'p', new_id)}")
+        await press(app, f"prop:yes:{ref(app, 'p', old_id)}:{rev(app, old_id)}")
+        await press(app, f"prop:yes:{ref(app, 'p', new_id)}:{rev(app, new_id)}")
         assert "Open the dashboard" in app.bot.of("answer")[-1][2]
         assert (await read_review(client, old)).status_code == 404
         changes = (await read_review(client, new)).json()["documents"][0]["changes"]
         assert "-print('<tag>')" in changes and "+print('<next>')" in changes
         assert (await mark_reviewed(client, new)).status_code == 200
-    await press(app, f"prop:yes:{ref(app, 'p', new_id)}")
+    await press(app, f"prop:yes:{ref(app, 'p', new_id)}:{rev(app, new_id)}")
     assert (await status(app))["approved_hash"] == new["hash"]
 
 
 async def test_reject_and_disable_from_owner_dm_keep_files(make_app, browser):
     app = make_app()
     proposal = await draft(app)
-    await press(app, f"prop:no:{ref(app, 'p', proposal)}")
+    await press(app, f"prop:no:{ref(app, 'p', proposal)}:{rev(app, proposal)}")
     assert (await status(app))["status"] == "disabled"
     assert app.home.read("plugins/convert/main.py")
     assert await app.proposals.pending() == []

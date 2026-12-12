@@ -10,9 +10,10 @@ from test_cross_chat import approve_chat, process_ready
 from test_desktop_fleet import fleet_for
 from test_proposals import soul_edit
 from dom.selfwork import parse_task
+from dom.review import SERVER
 from test_selfwork import NOTES, TASK, plan_reply, self_app
 from test_web_auth import POST_HEADERS
-from tghelpers import GROUP, OWNER, ref, tg
+from tghelpers import GROUP, OWNER, ref, tg, rev
 
 
 def with_url(app, url="https://example.org"):
@@ -113,9 +114,9 @@ def keyboard(kwargs):
     return [[(b.text, b.callback_data or b.url) for b in row] for row in kwargs["reply_markup"].inline_keyboard]
 
 
-def card_keyboard(ref_):
+def card_keyboard(ref_, revision=""):
     return [
-        [("Approve", f"prop:yes:{ref_}"), ("Reject", f"prop:no:{ref_}")],
+        [("Approve", f"prop:yes:{ref_}:{revision}"), ("Reject", f"prop:no:{ref_}:{revision}")],
         [("Review on dashboard", f"https://example.org/app/waiting?proposal={ref_}")],
     ]
 
@@ -127,7 +128,7 @@ async def test_a_short_proposal_is_a_full_card_with_buttons_and_a_dashboard_link
     [(_, _, text, kwargs)] = app.bot.of("send", OWNER)
     ref_ = ref(app, "p", proposal_id)
     assert "curious" in text and "thoughtful" in text and kwargs["disable_notification"] is True
-    assert keyboard(kwargs) == card_keyboard(ref_) and kwargs["link_preview_options"].is_disabled
+    assert keyboard(kwargs) == card_keyboard(ref_, rev(app, proposal_id)) and kwargs["link_preview_options"].is_disabled
 
 
 async def test_a_cross_chat_card_reaches_telegram_with_buttons_and_the_dashboard_link(make_app, browser):
@@ -140,11 +141,11 @@ async def test_a_cross_chat_card_reaches_telegram_with_buttons_and_the_dashboard
     [(_, _, text, kwargs)] = app.bot.of("send", OWNER)
     [proposal] = await app.proposals.pending()
     assert words in text  # the exact draft, its link's destination included
-    assert keyboard(kwargs) == card_keyboard(proposal["public_id"])
+    assert keyboard(kwargs) == card_keyboard(proposal["public_id"], proposal["revision"])
 
     async with browser(app) as client:
         decided = await client.post(
-            "/api/waiting/decide", headers=POST_HEADERS, json={"id": proposal["public_id"], "decision": "reject"},
+            "/api/waiting/decide", headers=POST_HEADERS, json={"id": proposal["public_id"], "decision": "reject", "revision": proposal["revision"]},
         )
     assert decided.status_code == 200
     [(_, _, _, markup)] = app.bot.of("markup", OWNER)  # no stale Approve once the dashboard decided it
@@ -158,8 +159,8 @@ async def test_a_desktop_task_card_reaches_telegram_with_buttons_and_the_dashboa
     brief = "check the opening hours. " * 70  # a long brief still fits one message
     proposal_id = await app.proposals.create("desktop_task", "Start a desktop task", {"brief": brief}, "start_desktop_task")
     [(_, _, text, kwargs)] = app.bot.of("send", OWNER)
-    assert brief.strip() in text and keyboard(kwargs) == card_keyboard(ref(app, "p", proposal_id))
-    await app.proposals.decide(proposal_id, False)
+    assert brief.strip() in text and keyboard(kwargs) == card_keyboard(ref(app, "p", proposal_id), rev(app, proposal_id))
+    await app.proposals.decide(proposal_id, False, revision=SERVER)
     [(_, _, _, markup)] = app.bot.of("markup", OWNER)
     assert [[b.text for b in row] for row in markup.inline_keyboard] == [["❌ Rejected"]]
 
@@ -177,7 +178,7 @@ async def test_a_card_too_long_for_one_message_stays_a_notice_with_a_link(make_a
     app.bot.calls.clear()
     await app.proposals.send((await app.proposals.pending())[0], full=True)
     sent = app.bot.of("send", OWNER)
-    assert len(sent) > 1 and keyboard(sent[-1][3]) == card_keyboard(ref_)
+    assert len(sent) > 1 and keyboard(sent[-1][3]) == card_keyboard(ref_, rev(app, proposal_id))
 
 
 async def test_a_skill_stays_a_notice_since_its_procedure_is_not_in_the_card(make_app):
@@ -195,7 +196,7 @@ async def test_without_a_public_url_a_proposal_keeps_its_full_card(make_app):
     app = make_app()
     proposal_id = await soul_edit(app)
     [(_, _, text, kwargs)] = app.bot.of("send", OWNER)
-    assert "curious" in text and kwargs["reply_markup"].inline_keyboard[0][0].callback_data == f"prop:yes:{ref(app, 'p', proposal_id)}"
+    assert "curious" in text and kwargs["reply_markup"].inline_keyboard[0][0].callback_data == f"prop:yes:{ref(app, 'p', proposal_id)}:{rev(app, proposal_id)}"
 
 
 def test_a_body_is_quoted_as_it_is_after_the_details_and_before_the_tag():

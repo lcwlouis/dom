@@ -23,7 +23,7 @@ from dom.reminders import reminder_proposal_view
 from dom.scheduled import in_sleep_hours, schedule_label
 from dom.telegram import owner
 from dom.web.model_settings import _input
-from dom.web.shared import WHO, PublicRef, _proposals, decide_import_batch, linked_ref, owner_app, ref_key, source_label
+from dom.web.shared import WHO, PublicRef, ReviewRef, _proposals, decide_import_batch, linked_ref, owner_app, ref_key, source_label
 
 router = APIRouter()
 PREFIX = "/api/waiting"
@@ -50,10 +50,12 @@ class Filtered(Strict):
 class Decide(Filtered):
     id: PublicRef
     decision: Literal["approve", "reject"]
+    revision: ReviewRef | None = None  # the card's, as shown; none (a page from before revisions) means review again
 
 
 class ApproveAll(Filtered):
     ids: list[PublicRef] = Field(min_length=1, max_length=APPROVE_ALL_MAX)  # the proposals on screen; anything newer is left alone
+    revisions: dict[PublicRef, ReviewRef] = Field(default_factory=dict, max_length=APPROVE_ALL_MAX)  # each one's, as shown
 
 
 class ChatDecision(Filtered):
@@ -65,6 +67,7 @@ class ImportDecision(Filtered):
     id: PublicRef
     decision: Literal["selected", "all", "reject"]
     selected: list[PublicRef] = Field(default_factory=list, max_length=1000)
+    revisions: dict[PublicRef, ReviewRef] = Field(default_factory=dict, max_length=1000)  # each fact's, as shown
 
 
 class CancelSend(Filtered):
@@ -105,7 +108,10 @@ def _trial(result: dict | None) -> dict | None:
 def _card(app, row: dict, *, sleep_start, sleep_end) -> dict:
     """One pending proposal: its label and title, and the part of its body that kind shows."""
     body, kind = row["body"], row["kind"]
-    card = {"type": "proposal", "id": row["public_id"], "kind": kind, "label": row["label"], "title": row["title"]}
+    card = {
+        "type": "proposal", "id": row["public_id"], "kind": kind, "label": row["label"], "title": row["title"],
+        "revision": row["revision"],  # sent back with a decision, so only this version can be approved
+    }
     if kind == "soul_edit":
         card["diff"] = soul_edit_lines(body)
     elif kind == "skill":
@@ -174,7 +180,8 @@ async def _view(app, kind: str = "", source: str = "", linked: int | None = None
     habits = read_habits(app.home)
     sleep_start, sleep_end = habits.sleep_start, habits.sleep_end
     cards = [
-        {"type": "import", "id": card["id"], "service": card["service"], "facts": [{"id": fact["public_id"], "text": fact["body"]["text"]} for fact in card["facts"]]}
+        {"type": "import", "id": card["id"], "service": card["service"],
+         "facts": [{"id": fact["public_id"], "text": fact["body"]["text"], "revision": fact["revision"]} for fact in card["facts"]]}
         if "facts" in card else _card(app, card, sleep_start=sleep_start, sleep_end=sleep_end)
         for card in data["cards"]
     ]
@@ -212,10 +219,19 @@ async def read_waiting(
 
 @router.post(PREFIX + "/decide")
 async def decide(request: Request) -> dict:
+    """Approve or reject the version of a proposal the page showed (`revision`). `approval` says what the decision did
+    and `delivery` what carrying it out did, apart from it (dom/proposals.py `Decision`): an approved message that
+    could not be queued is approved, with a failed delivery. `approval: "changed"` decided nothing: `current` is the
+    proposal as it stands now, for a fresh review (None once it is no longer pending)."""
     app = owner_app(request)
     update = await _input(request, Decide)
-    message = await app.proposals.decide(await ref_key(app, "p", update.id), update.decision == "approve")
-    return {"ok": message in ("Approved", "Rejected"), "message": message, **await _view(app, update.kind, update.source)}
+    outcome = await app.proposals.decide(await ref_key(app, "p", update.id), update.decision == "approve", revision=update.revision)
+    view = await _view(app, update.kind, update.source)
+    current = next((card for card in view["cards"] if card["id"] == update.id), None) if outcome.approval == "changed" else None
+    return {
+        "ok": outcome.approval in ("approved", "rejected"), "message": outcome.message,
+        "approval": outcome.approval, "delivery": outcome.delivery, "current": current, **view,
+    }
 
 
 @router.post(PREFIX + "/approve-all")
@@ -225,7 +241,9 @@ async def approve_all(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, ApproveAll)
     resolved = {ref: await app.store.resolve("p", ref) for ref in update.ids}
-    result = await app.proposals.approve_batch([key for key in resolved.values() if key is not None])
+    # Each proposal is approved only as the version the page showed; one without its revision is reviewed again.
+    revisions = {key: update.revisions.get(ref) for ref, key in resolved.items() if key is not None}
+    result = await app.proposals.approve_batch([key for key in resolved.values() if key is not None], revisions)
     refs = await app.store.public_ids("p", [*result["approved"], *(item["id"] for item in (*result["failed"], *result["skipped"]))])
     result = {
         "approved": [refs.get(key, GONE) for key in result["approved"]],
@@ -237,6 +255,8 @@ async def approve_all(request: Request) -> dict:
     message = f"Approved {len(result['approved'])}."
     if result["skipped"]:
         message += f" {len(result['skipped'])} skipped."
+    if changed := sum(bool(item.get("changed")) for item in result["skipped"]):
+        message += f" {changed} changed since you looked: review {'it' if changed == 1 else 'them'} again."
     if result["failed"]:
         message += f" {len(result['failed'])} still pending: {result['failed'][0]['message']}"
     return {"ok": not result["failed"], "message": message, **result, **await _view(app, update.kind, update.source)}
@@ -255,9 +275,9 @@ async def decide_chat(request: Request) -> dict:
 async def decide_import(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, ImportDecision)
-    message, _ = await decide_import_batch(app, update.id, update.decision, update.selected)
+    message, _, changed = await decide_import_batch(app, update.id, update.decision, update.selected, update.revisions)
     ok = message != "Already handled." and "still pending" not in message
-    return {"ok": ok, "message": message, **await _view(app, update.kind, update.source)}
+    return {"ok": ok, "message": message, "changed": changed, **await _view(app, update.kind, update.source)}
 
 
 @router.post(PREFIX + "/cancel-send")

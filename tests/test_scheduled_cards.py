@@ -10,11 +10,12 @@ from dom.models import StoredMessage
 from dom.reminders import IMPORT_TASK_JOBS_OFF, IMPORT_TASK_UNAVAILABLE, IMPORT_TASK_UNVERIFIED
 from dom.scheduled import JobSpec, schedule_label
 from dom.tools import JOBS_TOOL, PROPOSE_JOB_TOOL, REMIND_TOOL, TurnCtx, enabled_tools
+from dom.review import SERVER
 from test_memory_import import downtime, private, stage_all
 from test_owner_events import press
 from test_scheduled import BRIEF, Screen, Search
 from test_web_api_memory_chats import JSON
-from tghelpers import FRIEND, GROUP, OWNER, ref
+from tghelpers import FRIEND, GROUP, OWNER, ref, rev
 
 
 def jobs_app(make_app, *contents, enabled=True, with_jev=True, with_search=True, **settings):
@@ -62,7 +63,7 @@ async def test_job_proposal_summary_approval_and_nothing_runs_before_approve(mak
     assert app.bot.of("send", OWNER) == [call for call in app.bot.of("send", OWNER) if "Here is the morning brief." not in call[2]]
 
     # Concurrent approvals create only one job.
-    results = await asyncio.gather(*(app.proposals.decide(proposal_id, True) for _ in range(2)))
+    results = await asyncio.gather(*(app.proposals.decide(proposal_id, True, revision=SERVER) for _ in range(2)))
     assert sorted(results) == ["Approved", "already handled"]
     (job,) = await app.store.list_jobs()
     assert job["title"] == "Tech brief" and job["days"] == 31 and job["at"] == "08:00"
@@ -92,11 +93,12 @@ async def test_telegram_job_card_arrives_whole_with_buttons_and_a_review_link(ma
     (card,) = app.bot.of("send", OWNER)
     assert card[2].startswith("Tech brief\n") and "Top headlines." in card[2] and prop_ref not in card[2]
     kb = card[3]["reply_markup"].inline_keyboard
-    assert [b.callback_data for b in kb[0]] == [f"prop:yes:{prop_ref}", f"prop:no:{prop_ref}", f"prop:preview:{prop_ref}"]
+    revision = rev(app, proposal_id)
+    assert [b.callback_data for b in kb[0]] == [f"prop:yes:{prop_ref}:{revision}", f"prop:no:{prop_ref}:{revision}", f"prop:preview:{prop_ref}"]
     assert len(kb) == 2 and kb[1][0].url == f"https://dom.example/app/waiting?proposal={prop_ref}"
 
     # Tapping Approve on the card settles its buttons cleanly.
-    await press(app, f"prop:yes:{prop_ref}")
+    await press(app, f"prop:yes:{prop_ref}:{rev(app, proposal_id)}")
     assert (await app.store.get_proposal(proposal_id))["status"] == "approved"
     assert app.bot.of("markup")[-1][3].inline_keyboard[0][0].text == "✅ Approved"
 
@@ -106,7 +108,7 @@ async def test_job_proposal_reject_creates_no_job(make_app):
     proposal_id = await app.proposals.create(
         "job", "FX check", {"title": "FX check", "instruction": "Check SGD/USD.", "queries": [], "days": 127, "at": "09:00"}, "dm",
     )
-    assert await app.proposals.decide(proposal_id, False) == "Rejected"
+    assert await app.proposals.decide(proposal_id, False, revision=SERVER) == "Rejected"
     assert await app.store.list_jobs() == []
 
 
@@ -122,7 +124,8 @@ async def test_telegram_job_card_buttons_and_preview_callback_never_records_hist
     card_msg = [call for call in app.bot.of("send", OWNER) if call[3].get("reply_markup")][-1]
     card_id = card_msg[0].message_id if hasattr(card_msg[0], "message_id") else None
     buttons = [b.callback_data for row in card_msg[3]["reply_markup"].inline_keyboard for b in row]
-    assert buttons == [f"prop:yes:{prop_ref}", f"prop:no:{prop_ref}", f"prop:preview:{prop_ref}"]
+    revision = rev(app, proposal_id)
+    assert buttons == [f"prop:yes:{prop_ref}:{revision}", f"prop:no:{prop_ref}:{revision}", f"prop:preview:{prop_ref}"]
 
     history_before = app.store._conn.execute("SELECT COUNT(*) FROM messages WHERE role IN ('user', 'assistant')").fetchone()[0]
     await press(app, f"prop:preview:{prop_ref}")
@@ -231,7 +234,7 @@ async def test_propose_job_and_jobs_tools_are_owner_dm_only(make_app):
     assert res["status"] == "proposed" and res["schedule"] == "Weekdays 09:00"
     assert await app.store.list_jobs() == []
     pid = await app.store.resolve("p", res["id"])
-    assert await app.proposals.decide(pid, True) == "Approved"
+    assert await app.proposals.decide(pid, True, revision=SERVER) == "Approved"
 
     listed = json.loads(await JOBS_TOOL.handler({"action": "list"}, _ctx(app)))
     assert len(listed) == 1 and listed[0]["status"] == "active"
@@ -300,7 +303,7 @@ async def test_import_with_jobs_on_creates_job_card_handles_unsupported_cadence_
         assert "Pick at least one day" in monthly["unavailable"]
 
         # Unsupported cadence cannot be approved until days are picked.
-        refused = await client.post("/api/waiting/decide", headers=JSON, json={"id": monthly["id"], "decision": "approve"})
+        refused = await client.post("/api/waiting/decide", headers=JSON, json={"id": monthly["id"], "decision": "approve", "revision": monthly["revision"]})
         assert refused.json()["ok"] is False
 
         # Pick Mondays and approve.
@@ -309,7 +312,13 @@ async def test_import_with_jobs_on_creates_job_card_handles_unsupported_cadence_
             "queries": monthly["queries"], "days": 1, "at": "09:00",
         })
         assert edited.json()["cards"][1]["can_approve"] is True
-        approved = await client.post("/api/waiting/decide", headers=JSON, json={"id": monthly["id"], "decision": "approve"})
+        # The edit made a new version: the page's new revision approves it, the one from before the edit does not.
+        stale = await client.post("/api/waiting/decide", headers=JSON, json={"id": monthly["id"], "decision": "approve", "revision": monthly["revision"]})
+        assert stale.json()["ok"] is False and stale.json()["approval"] == "changed"
+        assert stale.json()["current"]["days"] == 1
+        approved = await client.post("/api/waiting/decide", headers=JSON, json={
+            "id": monthly["id"], "decision": "approve", "revision": edited.json()["cards"][1]["revision"],
+        })
         assert approved.json()["ok"] is True
 
     assert len(await app.store.list_jobs()) == 1
@@ -373,7 +382,7 @@ async def test_existing_assistant_task_reminder_converts_to_job_card_without_los
 
     # Rejecting the job card still leaves the imported fact filed in NOTES.md.
     job_pid = await app.store.resolve("p", job_card["id"])
-    assert await app.proposals.decide(job_pid, False) == "Rejected"
+    assert await app.proposals.decide(job_pid, False, revision=SERVER) == "Rejected"
     assert fact in private(app).read("private/NOTES.md")
 
 
@@ -416,7 +425,7 @@ async def test_approve_job_reads_committed_body_across_concurrent_edit_and_reval
 
     app.store.get_proposal = edit_after_read
     try:
-        assert await app.proposals.decide(pid, True) == "Approved"
+        assert await app.proposals.decide(pid, True, revision=SERVER) == "Approved"
     finally:
         app.store.get_proposal = real_get
 
@@ -449,7 +458,7 @@ async def test_approve_job_reads_committed_body_across_concurrent_edit_and_reval
 
     app.store.get_proposal = clear_days_after_read
     try:
-        assert await app.proposals.decide(pid2, True) == "Pick at least one day before approving."
+        assert await app.proposals.decide(pid2, True, revision=SERVER) == "Pick at least one day before approving."
     finally:
         app.store.get_proposal = real_get
     assert (await app.store.get_proposal(pid2))["status"] == "pending"
@@ -480,7 +489,7 @@ async def test_edit_job_refreshes_telegram_card_or_settles_and_resends_when_uned
     assert "New check." in edits[0][3]
     assert "fx {today}" in edits[0][3]
     assert [b.callback_data for b in app.bot.edit_markups[-1].inline_keyboard[0]] == [
-        f"prop:yes:{prop_ref}", f"prop:no:{prop_ref}", f"prop:preview:{prop_ref}",
+        f"prop:yes:{prop_ref}:{rev(app, pid)}", f"prop:no:{prop_ref}:{rev(app, pid)}", f"prop:preview:{prop_ref}",
     ]
 
     # When editing fails in Telegram, settle old card as stale and send a fresh one.
@@ -500,7 +509,7 @@ async def test_edit_job_refreshes_telegram_card_or_settles_and_resends_when_uned
     new_sends = app.bot.of("send", OWNER)[sends_before:]
     assert len(new_sends) == 1 and "Fresh card" in new_sends[0][2] and "Pick days · 10:00" in new_sends[0][2]
     assert [b.callback_data for b in new_sends[0][3]["reply_markup"].inline_keyboard[0]] == [
-        f"prop:no:{prop_ref}", f"prop:preview:{prop_ref}",
+        f"prop:no:{prop_ref}:{rev(app, pid)}", f"prop:preview:{prop_ref}",
     ]
     new_card_ids = json.loads(await app.store.kv_get(proposals.CARDS_KEY) or "{}")[str(pid)]
     assert new_card_ids != card_ids and len(new_card_ids) == 1
@@ -518,7 +527,7 @@ async def test_reimporting_task_with_active_approved_or_converted_job_skips_dupl
         source="import:chatgpt", assistant_task=True,
     ) == "proposed"
     (prop_a,) = await app.proposals.pending()
-    assert await app.proposals.decide(prop_a["id"], True) == "Approved"
+    assert await app.proposals.decide(prop_a["id"], True, revision=SERVER) == "Approved"
     assert len(await app.store.list_jobs()) == 1
 
     assert await app.dispatch.reminders.propose_import(
@@ -551,7 +560,7 @@ async def test_reimporting_task_with_active_approved_or_converted_job_skips_dupl
         "2026-12-01T09:00", "FX check", "normal", "weekdays",
         source="import:claude", assistant_task=True,
     ) == "existing"
-    assert await app2.proposals.decide(job_pid, True) == "Approved"
+    assert await app2.proposals.decide(job_pid, True, revision=SERVER) == "Approved"
     assert await app2.dispatch.reminders.propose_import(
         "2026-12-01T09:00", "FX check", "normal", "weekdays",
         source="import:claude", assistant_task=True,
@@ -569,7 +578,7 @@ async def test_failed_job_approve_shows_short_human_message_without_pydantic_noi
     bad = {"title": "Bad time", "instruction": "Check.", "queries": [], "days": 31, "at": "99:99"}
     app.store._conn.execute("UPDATE proposals SET body_json = ? WHERE id = ?", (json.dumps(bad), pid))
 
-    outcome = await app.proposals.decide(pid, True)
+    outcome = await app.proposals.decide(pid, True, revision=SERVER)
     assert outcome == "Use a local time such as 08:00."
     assert "validation error" not in outcome.lower()
     assert "pydantic" not in outcome.lower()
@@ -607,14 +616,14 @@ async def test_an_imported_job_never_runs_or_exists_before_the_owner_approves_it
     with pytest.raises(ValueError, match="approv"):
         await app.scheduled.create(spec, source="import:chatgpt", proposal_id=card["id"])
     # Bulk approval leaves it, and its time passing runs nothing.
-    assert (await app.proposals.approve_batch([card["id"]]))["approved"] == []
+    assert (await app.proposals.approve_batch([card["id"]], {card["id"]: SERVER}))["approved"] == []
     drafted = len(app.script.requests)
     app.dispatch.now.at = datetime(2026, 1, 5, 8, 5, tzinfo=timezone.utc)
     await app.scheduled.tick(app.dispatch.now())
     assert await app.store.list_jobs() == []
     assert len(app.script.requests) == drafted and app.search_client.calls == []
 
-    assert await app.proposals.decide(card["id"], True) == "Approved"
+    assert await app.proposals.decide(card["id"], True, revision=SERVER) == "Approved"
     (job,) = await app.store.list_jobs()
     assert job["source"] == "import:chatgpt" and job["proposal_id"] == card["id"]
     # An approved card is spent: no second job, with words the owner never saw, can borrow it.
@@ -660,7 +669,7 @@ async def test_a_reminder_card_turned_into_a_job_card_settles_as_such_and_shows_
     await app.proposals.send(row)
     card = app.bot.of("send", OWNER)[-1]
     assert card[2].startswith("Drafted title\n") and "Imported from Claude" in card[2] and job_ref not in card[2]
-    assert card[3]["reply_markup"].inline_keyboard[0][0].callback_data == f"prop:yes:{job_ref}"
+    assert card[3]["reply_markup"].inline_keyboard[0][0].callback_data == f"prop:yes:{job_ref}:{row['revision']}"
 
 
 async def test_drafting_a_job_card_counts_toward_the_daily_job_budget_and_waits_when_it_is_spent(make_app):
@@ -735,7 +744,7 @@ async def test_imported_and_converted_job_cards_say_their_words_came_from_outsid
     assert "imported assistant task, not from you" in proposals.summary(card)
     await app.proposals.edit_job(card["id"], {"title": "Market brief", "instruction": "Send headlines.", "queries": [], "days": 127, "at": "08:00"})
     assert "imported assistant task" in proposals.summary(await app.store.get_proposal(card["id"]))
-    assert await app.proposals.decide(card["id"], True) == "Approved"
+    assert await app.proposals.decide(card["id"], True, revision=SERVER) == "Approved"
     (job,) = await app.store.list_jobs()
     kept = json.loads((await app.store.get_proposal(job["proposal_id"]))["body_json"])
     assert kept["outside_content"] == "imported"

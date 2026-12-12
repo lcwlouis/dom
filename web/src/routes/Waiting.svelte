@@ -144,9 +144,12 @@
   const soleGroup = $derived(memory.length === 1 && memory[0].group && memory[0].items.length === everyApprovable.length);
   const urgent = $derived((page.data?.desktop_permissions?.length ?? 0) + (page.data?.secret_requests?.length ?? 0));
 
+  /** The revision each proposal on the page was shown with: a decision names that version (dom/review.py). */
+  const revisionOf = (id: string) => proposals.find((card) => card.id === id)?.revision;
+
   function decide(id: string, approve: boolean) {
     if (editingJob === id) editingJob = null;
-    page.write("/api/waiting/decide", { id, decision: approve ? "approve" : "reject", ...filter() });
+    page.write("/api/waiting/decide", { id, decision: approve ? "approve" : "reject", revision: revisionOf(id), ...filter() });
   }
 
   async function saveJob(id: string, fields: { title: string; instruction: string; queries: string[]; days: number; at: string }) {
@@ -175,7 +178,7 @@
     const titles = new Map(proposals.map((card) => [card.id, card.title]));
     const cap = page.data?.approve_all_max ?? ids.length;
     const answer = await page.batch((write) =>
-      approveInBatches(ids, cap, (chunk) => write<ApproveAllResult>("/api/waiting/approve-all", { ids: chunk, ...filter() })),
+      approveInBatches(ids, cap, (chunk) => write<ApproveAllResult>("/api/waiting/approve-all", { ids: chunk, revisions: Object.fromEntries(chunk.map((id) => [id, revisionOf(id)])), ...filter() })),
     );
     if (!answer) return;
     toast.show(answer.failed.length ? "error" : "ok", approveAllMessage(answer));
@@ -196,7 +199,8 @@
 
   async function decideDesktopPermission(id: number, decision: "once" | "always" | "session" | "invites" | "reject") {
     try {
-      const res = await send<{ ok?: boolean; message: string }>("/api/access/decide", { id, decision });
+      const revision = page.data?.desktop_permissions?.find((request) => request.id === id)?.revision;
+      const res = await send<{ ok?: boolean; message: string }>("/api/access/decide", { id, decision, revision });
       // A refused decision (expired, already handled, always asked) comes back as ok: false.
       toast.show(res.ok === false ? "error" : "ok", res.message || "Saved.");
       await Promise.all([reload(), shell.refresh()]);
@@ -520,7 +524,7 @@
                   <ImportReview
                     {card}
                     busy={page.busy}
-                    ondecide={(decision, selected) => page.write("/api/waiting/import", { id: card.id, decision, selected, ...filter() })}
+                    ondecide={(decision, selected) => page.write("/api/waiting/import", { id: card.id, decision, selected, revisions: Object.fromEntries(card.facts.map((fact) => [fact.id, fact.revision])), ...filter() })}
                   />
                 </li>
               {/each}

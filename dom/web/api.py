@@ -26,6 +26,7 @@ from dom.presence import parse_habits
 from dom.web import APP_INDEX, NOT_BUILT
 from dom.web.home_presence import home_habits, preview as _preview, surfacing, upcoming_row, when as _when
 from dom.noticings import format_card
+from dom.review import noticing_revision
 from dom.web.shared import _chats, _proposals, owner_app, presence_line, presence_rows
 
 if TYPE_CHECKING:
@@ -214,7 +215,7 @@ async def home(app: App) -> dict:
             "count": len(pending_noticings),
             "items": [
                 {
-                    "id": item["public_id"], "kind": item["kind"], "title": item["title"],
+                    "id": item["public_id"], "kind": item["kind"], "title": item["title"], "revision": noticing_revision(item),
                     "body": format_card(item), "source_label": item["source_label"], "created_at": item["created_at"],
                 }
                 for item in pending_noticings  # newest first: the card shows the latest night and folds the rest

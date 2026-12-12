@@ -10,6 +10,7 @@ from dom.memory import prompt as layered_prompt
 from dom.memory_checkup import MEMORY_CHECKUP_TOOL
 from dom.memory_edit import CHAT_SOURCE, PROPOSE_MEMORY_EDIT_TOOL
 from dom.telegram.handlers import handle_callback
+from dom.review import SERVER
 from test_memory_doctor import DoctorJev, body, doctor_app, doctor_rows, online_and_quiet, private, question_cards
 from test_memory_edit import _ctx
 from test_owner_controls import callback
@@ -64,7 +65,7 @@ async def test_an_approved_doctor_fix_takes_the_fact_out_of_the_prompt_and_searc
     (notice,) = [call for call in app.bot.of("send", OWNER) if "Memory check" in call[2]]
     assert "Your page: 1" in notice[2]
 
-    assert await app.proposals.decide(row["id"], True) == "Approved"
+    assert await app.proposals.decide(row["id"], True, revision=SERVER) == "Approved"
     gone = facts(app, statuses=db.STATUSES)[CAPABILITY]
     assert (gone["status"], gone["layer"]) == ("past", "cold")  # out of use, kept in Archive only with its History
     assert CAPABILITY not in owner_prompt(app) and "Likes green tea" in owner_prompt(app)
@@ -89,7 +90,7 @@ async def test_a_copy_merges_into_the_fact_that_says_it_all(make_app):
     (row,) = await doctor_rows(app)
     kept, copy = facts(app)[second], facts(app)[first]
     assert (body(row)["op"], body(row)["fact"], body(row)["into"]) == ("merge", copy["id"], kept["id"])
-    assert await app.proposals.decide(row["id"], True) == "Approved"
+    assert await app.proposals.decide(row["id"], True, revision=SERVER) == "Approved"
     merged = facts(app, statuses=db.STATUSES)[first]
     assert merged["status"] == "replaced" and merged["superseded_by_fact_id"] == kept["id"]
     assert first not in owner_prompt(app) and second in owner_prompt(app)
@@ -103,7 +104,7 @@ async def test_a_plan_whose_day_passed_moves_to_the_past(make_app):
     await app.memory_doctor.run()
     (row,) = await doctor_rows(app)
     assert body(row)["op"] == "age_out"
-    assert await app.proposals.decide(row["id"], True) == "Approved"
+    assert await app.proposals.decide(row["id"], True, revision=SERVER) == "Approved"
     assert facts(app, statuses=db.STATUSES)[plan]["status"] == "past" and plan not in owner_prompt(app)
 
 
@@ -209,7 +210,7 @@ async def test_note_edits_waiting_from_before_the_move_are_closed_as_moved(make_
     events = [row[0] for row in app.store._conn.execute("SELECT text FROM messages WHERE role = 'event'")]
     assert sum("the note moved to layered memory" in text for text in events) == 2
     assert private(app).read("private/USER.md") == "- Likes tea\n- - Walks the dog\n"
-    assert await app.proposals.decide(left["id"], True) == "Approved"
+    assert await app.proposals.decide(left["id"], True, revision=SERVER) == "Approved"
 
 
 async def test_approving_a_note_edit_after_the_move_closes_it_and_changes_nothing(make_app, monkeypatch):
@@ -225,7 +226,7 @@ async def test_approving_a_note_edit_after_the_move_closes_it_and_changes_nothin
 
     monkeypatch.setattr(app.proposals, "close_stale", kept)
     await layered(app)
-    outcome = await app.proposals.decide(row["id"], True)
+    outcome = await app.proposals.decide(row["id"], True, revision=SERVER)
     assert outcome.startswith("Closed, not applied") and "layered memory" in outcome
     assert private(app).read("private/USER.md") == "- Likes tea\n"
     assert "Likes tea" in facts(app) and "Likes coffee" not in facts(app)
@@ -254,7 +255,7 @@ async def test_doms_own_edits_change_facts(make_app):
     assert body(rows["correct"])["new"] == "Likes black coffee"
     assert all(row["source"] == CHAT_SOURCE for row in rows.values())
     for row in rows.values():
-        assert await app.proposals.decide(row["id"], True) == "Approved"
+        assert await app.proposals.decide(row["id"], True, revision=SERVER) == "Approved"
     now = facts(app)
     assert "Likes black coffee" in now and "Likes green tea" not in now and "Walks the dog daily" not in now
     assert now["Allergic to peanuts"]["about_entity_id"] == db.owner_entity(app.store._conn, OWNER)

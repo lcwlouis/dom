@@ -27,6 +27,7 @@ from dom.telegram.handlers import handle_message
 from dom.tools import DESKTOP_TASK_CONTROL, SEARCH_TOOL, START_DESKTOP_TASK, TurnCtx, enabled_tools
 from dom.turn_ledger import HELD_RESULT, HELD_TASK_RESULT, WAITING_LINE, WAITING_TASK_LINE, TurnLedger, verify
 from dom.actions import Actions, Bubble
+from dom.review import SERVER
 from test_agent import Script, call, reply, said
 from test_booking import friend_ctx, inserts, make, offer_id
 from test_cross_chat import approve_chat, process_ready
@@ -111,7 +112,7 @@ async def test_a_turn_that_read_the_web_asks_on_a_card_and_never_sends_by_itself
     await process_ready(app)
     assert app.bot.of("send", GROUP) == []  # no tap, no send
 
-    await tap(app, f"prop:yes:{proposal['public_id']}")
+    await tap(app, f"prop:yes:{proposal['public_id']}:{proposal['revision']}")
     await process_ready(app)
     assert [c[2] for c in app.bot.of("send", GROUP)] == ["lunch is at 2"]
 
@@ -277,18 +278,18 @@ async def test_a_desktop_task_asked_for_after_outside_content_waits_on_a_card(ma
     events = [row[0] for row in app.store._conn.execute("SELECT text FROM messages WHERE role = 'event'")]
     assert events and not any("lunch menu" in text for text in events)  # the history never carries the held brief
 
-    await tap(app, f"prop:yes:{proposal['public_id']}")
+    await tap(app, f"prop:yes:{proposal['public_id']}:{proposal['revision']}")
     [row] = (await active(app)).values()
     assert (row["container"], row["brief"]) == ("shop", BRIEF["brief"])
     assert await app.proposals.pending() == []
-    assert await app.proposals.decide(proposal["id"], True) == "already handled"
+    assert await app.proposals.decide(proposal["id"], True, revision=SERVER) == "already handled"
     await settle(app, fleet)
 
 
 async def test_a_rejected_desktop_task_never_starts(make_app):
     app, fleet, _ = await held_task(make_app)
     [proposal] = await app.proposals.pending()
-    await tap(app, f"prop:no:{proposal['public_id']}")
+    await tap(app, f"prop:no:{proposal['public_id']}:{proposal['revision']}")
     assert await app.store.desktop_tasks(OWNER) == []
     assert (await app.store.get_proposal(proposal["id"]))["status"] == "rejected"
 
@@ -297,10 +298,10 @@ async def test_an_approval_while_the_desktop_is_busy_keeps_the_card(make_app):
     app, fleet, _ = await held_task(make_app)
     [proposal] = await app.proposals.pending()
     await fleet.enqueue(OWNER, "something else", "shop")
-    assert (await app.proposals.decide(proposal["id"], True)).startswith("Still pending, not started: I'm already on something")
+    assert (await app.proposals.decide(proposal["id"], True, revision=SERVER)).startswith("Still pending, not started: I'm already on something")
     assert (await app.store.get_proposal(proposal["id"]))["status"] == "pending"
     await settle(app, fleet)
-    assert await app.proposals.decide(proposal["id"], True) == "Approved"
+    assert await app.proposals.decide(proposal["id"], True, revision=SERVER) == "Approved"
     await settle(app, fleet)
     assert sorted(row["brief"] for row in await app.store.desktop_tasks(OWNER)) == [BRIEF["brief"], "something else"]
 
@@ -309,7 +310,7 @@ async def test_a_held_desktop_task_card_expires_after_two_hours(make_app):
     app, fleet, _ = await held_task(make_app)
     [proposal] = await app.proposals.pending()
     app.store._conn.execute("UPDATE proposals SET created_at = ? WHERE id = ?", ("2000-01-01T00:00:00+00:00", proposal["id"]))
-    assert await app.proposals.decide(proposal["id"], True) == "Expired"
+    assert await app.proposals.decide(proposal["id"], True, revision=SERVER) == "Expired"
     assert (await app.store.get_proposal(proposal["id"]))["status"] == "expired"
     assert await app.store.desktop_tasks(OWNER) == []
 
