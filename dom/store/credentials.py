@@ -209,16 +209,20 @@ class CredentialsMixin:
             for row in self._conn.execute("SELECT action, policy FROM desktop_action_policies")
         })
 
-    async def set_desktop_action_policy(self, action: str, policy: str, now: str, *, keep_never: bool = False) -> bool:
-        """Store `action`'s policy. With `keep_never`, a stored Never stays as it is (False is returned): an approval
-        saved after its action ran never overwrites a Never set meanwhile."""
+    async def set_desktop_action_policy(
+        self, action: str, policy: str, now: str, *, unchanged_since: str | None = None,
+    ) -> bool:
+        """Store `action`'s policy. With `unchanged_since`, only if the stored policy is not Never and was last set no
+        later than then (False is returned otherwise): an approval saved after its action ran never overwrites what
+        the owner set meanwhile."""
         def upsert() -> bool:
             with self._tx() as conn:
+                guard = " WHERE desktop_action_policies.policy <> 'never' AND desktop_action_policies.updated_at <= ?"
                 cur = conn.execute(
                     "INSERT INTO desktop_action_policies (action, policy, updated_at) VALUES (?, ?, ?) "
                     "ON CONFLICT(action) DO UPDATE SET policy = excluded.policy, updated_at = excluded.updated_at"
-                    + (" WHERE desktop_action_policies.policy <> 'never'" if keep_never else ""),
-                    (action, policy, now),
+                    + (guard if unchanged_since is not None else ""),
+                    (action, policy, now, *(() if unchanged_since is None else (unchanged_since,))),
                 )
                 return cur.rowcount > 0
 
@@ -325,7 +329,7 @@ class CredentialsMixin:
     async def decide_desktop_permission_request(
         self, request_id: int, status: str, decided_via: str, decided_at: str, *, revision: str | None = None,
         never: Callable[[str | None, str | None], bool] | None = None, rule_site: str | None = None,
-        save_allow: bool = False,
+        save_allow: bool = False, then: Callable[[sqlite3.Connection], Any] | None = None,
     ) -> dict[str, Any] | None:
         """Settle a pending request. `revision`, when the decision brings one, must still be the request's
         (`ReviewChanged` otherwise, with nothing written); without one, its id names it, since what it asks is never
@@ -334,7 +338,7 @@ class CredentialsMixin:
         `never(stored, rule)`, for an approval, is asked of the request's stored policy and `rule_site`'s rule as they
         are inside this transaction: true raises `PolicyNever`, with nothing written, so a Never set while the card
         waited always wins. `save_allow` writes Allow always's rule in the same transaction: `rule_site`'s rule, or
-        the global policy without one."""
+        the global policy without one. `then(conn)` writes anything else the decision makes (an allowance), there too."""
         def update() -> dict[str, Any] | None:
             with self._tx() as conn:
                 current = conn.execute(
@@ -357,6 +361,8 @@ class CredentialsMixin:
                             "ON CONFLICT(action) DO UPDATE SET policy = excluded.policy, updated_at = excluded.updated_at",
                             (current["action"], decided_at),
                         )
+                if then is not None and current is not None:
+                    then(conn)
                 cur = conn.execute(
                     "UPDATE desktop_permission_history SET status = ?, decided_via = ?, decided_at = ? "
                     "WHERE id = ? AND status = 'pending'",

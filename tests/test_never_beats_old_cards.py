@@ -7,6 +7,9 @@ once more right before it runs; and the cards a restart expires are summed up in
 import asyncio
 import json
 
+import pytest
+
+from dom import allowances
 from dom.desktop.permissions import NEVER_LABEL, SET_TO_NEVER
 from dom.google_tools import _calendar
 from dom.telegram.handlers import handle_callback
@@ -283,3 +286,170 @@ async def test_cards_a_restart_expires_are_summed_up_in_one_owner_event(make_app
     assert added == ["2 permission requests expired when Dom restarted; nothing they asked was done."]
     assert await app.desktop_permissions.expire_pending() == 0  # nothing left: no line at all
     assert (await owner_events(app))[len(before):] == added
+
+
+# ---- review follow-ups: nothing saved after the action overrides what the owner set meanwhile -------------------------
+
+
+async def governed(app, action, perform, **options):
+    """Run `action` under Ask at the gate with an always-passing guard, and return its pending request."""
+    async def guard() -> None:
+        return None
+
+    out = await app.desktop_permissions.run_governed(
+        action, detail="Notes", lines=["Notes"], perform=perform, guard=guard, **options,
+    )
+    assert "Asked the owner" in out
+    return await _wait_for_pending_perm(app)
+
+
+async def finish(app) -> None:
+    await asyncio.gather(*list(app.dispatch._tasks), return_exceptions=True)
+
+
+@pytest.mark.parametrize("meanwhile", ["never", "ask"])
+async def test_allow_always_saved_after_running_never_overwrites_what_the_owner_set_while_it_ran(make_app, meanwhile):
+    app = make_app()
+    perms = app.desktop_permissions
+
+    async def perform(background: bool) -> str:
+        app.dispatch.now.advance(seconds=1)  # the owner changes it a moment after the tap, while it runs
+        await perms.set_policy("doc_create", meanwhile)
+        return "done"
+
+    row = await governed(app, "doc_create", perform)
+    assert (await perms.decide(row["id"], "always", via="dashboard"))[0] is True
+    await finish(app)
+    assert (await perms.get_policies())["doc_create"] == meanwhile
+
+
+async def test_allow_always_saved_after_running_still_sticks_when_nothing_changed(make_app):
+    app = make_app()
+    perms = app.desktop_permissions
+    await perms.set_policy("doc_create", "ask")
+
+    async def perform(background: bool) -> str:
+        return "done"
+
+    row = await governed(app, "doc_create", perform)
+    app.dispatch.now.advance(seconds=5)
+    assert (await perms.decide(row["id"], "always", via="dashboard"))[0] is True
+    await finish(app)
+    assert (await perms.get_policies())["doc_create"] == "allow"
+
+
+async def test_invites_chosen_on_the_card_are_not_allowed_when_the_action_became_never_while_it_ran(make_app):
+    app = make_app()
+    perms = app.desktop_permissions
+
+    async def perform(background: bool) -> str:
+        await app.store.set_desktop_action_policy("calendar_add", "never", "2099-01-01T00:00:00+00:00")
+        return "added"
+
+    row = await governed(app, "calendar_add", perform, always_ask=True, invitees=["pat@example.org"])
+    assert (await perms.decide(row["id"], "invites", via="dashboard"))[0] is True
+    await finish(app)
+    assert not await app.store.pac_read(allowances.allowed, "calendar_invite", "", "pat@example.org")
+    assert "Invites were not allowed: Add a calendar event is set to Never now." in await owner_events(app)
+
+
+async def test_a_type_secret_allowance_is_refused_with_its_claim_under_never(make_app):
+    app = make_app()
+    perms = app.desktop_permissions
+    waiting = asyncio.create_task(perms.request_approval(
+        action="type_secret", site="keys.example.org", detail="openai", allowance=("openai", "keys.example.org"),
+    ))
+    row = await _wait_for_pending_perm(app)
+    await app.store.set_desktop_action_policy("type_secret", "never", "2099-01-01T00:00:00+00:00")
+    assert await perms.decide(row["id"], "always", via="dashboard") == (False, SET_TO_NEVER)
+    assert await asyncio.wait_for(waiting, 2) == "cancelled"
+    assert not await app.store.pac_read(allowances.allowed, "site_secret", "openai", "keys.example.org")
+
+
+async def test_a_type_secret_allowance_is_made_with_its_claim(make_app):
+    app = make_app()
+    perms = app.desktop_permissions
+    waiting = asyncio.create_task(perms.request_approval(
+        action="type_secret", site="keys.example.org", detail="openai", allowance=("openai", "keys.example.org"),
+    ))
+    row = await _wait_for_pending_perm(app)
+    assert (await perms.decide(row["id"], "always", via="dashboard"))[0] is True
+    assert await asyncio.wait_for(waiting, 2) == "allowed_always"
+    assert await app.store.pac_read(allowances.allowed, "site_secret", "openai", "keys.example.org")
+
+
+async def test_a_telegram_tap_refused_for_never_says_so(setup):
+    app, fake, _ = await ready(setup, "calendar_write")
+    await _calendar({"action": "add", "title": "Dentist", "start": "2099-03-02T15:00"}, owner_ctx(app))
+    await pending(app)
+    card = app.bot.of("send", OWNER)[-1]
+    once = next(b.callback_data for r in card[3]["reply_markup"].inline_keyboard for b in r if ":once:" in (b.callback_data or ""))
+    await app.store.set_desktop_action_policy("calendar_add", "never", "2099-01-01T00:00:00+00:00")
+    await handle_callback(app, callback(once))
+    await settle(app)
+    assert [c[2] for c in app.bot.calls if c[0] == "answer"][-1] == "It is set to Never now"
+    assert not fake.sent("POST", "/events")
+
+
+# ---- review follow-ups: wording, the guest day pass, clearing site allows, no owner ------------------------------------
+
+
+async def test_a_desktop_step_whose_card_never_closed_tells_the_worker_it_was_cancelled(make_app):
+    app = make_app()
+    await app.desktop_permissions.set_policy("download", "ask")
+    worker = await worker_for(
+        app,
+        call("finish", result="Here is the file", files=["/tmp/report.pdf"]),
+        call("finish", result="Could not download."),
+        {"content": '{"bubbles":[{"text":"ok"}]}'},
+    )
+    worker.sandbox.url = "https://files.example.org/doc"
+    await worker.enqueue(OWNER, "Get PDF")
+    row = await _wait_for_pending_perm(app)
+    await app.desktop_permissions.set_policy("download", "never")
+    await wait_task(worker)
+    assert await request_status(app, row["id"]) == "cancelled"
+    sent = json.dumps(app.client.requests)
+    assert "Permission request for download was cancelled." in sent and "Owner rejected" not in sent
+
+
+async def test_a_self_task_whose_card_never_closed_says_approval_was_cancelled(make_app):
+    app = self_app(make_app, call("finish", result="Done"))
+    await app.desktop_permissions.set_policy("background_work", "ask")
+    [task] = await planned(app, NOTES)
+    await app.self_work.tick()
+    await _wait_for_pending_perm(app)
+    await app.desktop_permissions.set_policy("background_work", "never")
+    await asyncio.wait_for(app.self_work._job, 2)
+    row = await status(app, task["id"])
+    assert (row["status"], row["error"]) == ("refused", "Approval was cancelled.")
+
+
+async def test_no_day_pass_is_granted_while_guest_desktop_is_never(make_app):
+    app = guest_app(make_app)
+    await app.desktop_permissions.set_policy("guest_desktop", "never")
+    assert await app.guest_desktop.grant_day_pass(GROUP) is None
+    assert await app.guest_desktop.session_grant(GROUP) is None
+    await app.desktop_permissions.set_policy("guest_desktop", "ask")
+    assert await app.guest_desktop.grant_day_pass(GROUP) is not None
+
+
+async def test_clearing_site_allows_closes_the_cards_a_global_never_now_governs(make_app):
+    app = make_app()
+    perms = app.desktop_permissions
+    await perms.set_site_rule("files.example.org", "download", "allow")
+    waiting, row = await ask(app, "download", "files.example.org")
+    await perms.set_policy("download", "never")
+    assert await request_status(app, row["id"]) == "pending"  # its own Allow still governs it
+    assert await perms.clear_site_allows("download") == 1
+    assert await asyncio.wait_for(waiting, 2) == "cancelled"
+    assert settled_labels(app)[-1] == NEVER_LABEL
+
+
+async def test_a_restart_with_no_owner_yet_expires_cards_without_an_owner_event(make_app):
+    app = make_app()
+    await app.desktop_permissions.open_request(action="download", site="a.example.org", detail="x")
+    app.store.owner_id = None  # "No owner yet" (dom/cli.py)
+    before = await owner_events(app)
+    assert await app.desktop_permissions.expire_pending() == 1
+    assert await owner_events(app) == before

@@ -186,7 +186,11 @@ _DECISION_STATUS = {
     "invites": "allowed_once",  # this change once, and from now on invites to the card's guests (an allowance)
     "reject": "rejected",
 }
-SET_TO_NEVER = "it is set to Never now"
+class Refusal(str):
+    """A refusal `decide` returns that the owner should see as it is (on a card's toast), not as "already handled"."""
+
+
+SET_TO_NEVER = Refusal("It is set to Never now")
 NEVER_LABEL = "Cancelled: set to Never"  # a card the owner's Never closed while it waited
 _SETTLED_LABELS = {
     "allowed_once": "✅ Allowed once",
@@ -371,6 +375,7 @@ class DesktopPermissions:
         removed = await self.app.store.clear_desktop_site_allows(action)
         if removed:
             await self.app.store.record_owner_event(f"Cleared {removed} per-site Allow rule(s) for {action}")
+            await self.cancel_pending([action], if_never=True)  # a site the global Never now governs closes its cards
         return removed
 
     async def resolve(self, action: DesktopAction, site: str | None = None) -> PermissionPolicy:
@@ -794,14 +799,19 @@ class DesktopPermissions:
         )
         status = "allowed_once" if downgraded_always else _DECISION_STATUS[decision]
         now = self._now()
-        # Allow always of a global kind or a site rule is saved in the claim's own transaction, after its Never check;
-        # an allowance, and a Google kind once it has run, are saved below.
+        # Allow always of a global kind, a site rule or an allowance is saved in the claim's own transaction, after its
+        # Never check; a Google kind's is saved once it has run (`_ask_then_perform`).
         save_allow = decision == "always" and not downgraded_always and action not in GOOGLE_ACTIONS and allowance is None and (
             action in GLOBAL_ACTIONS or (action in SITE_SCOPED_ACTIONS and canonical is not None)
         )
+        make_allowance = None
+        if decision == "always" and not downgraded_always and allowance is not None:
+            kind, made_via = ALLOWANCE_ACTIONS[action], "card" if via == "telegram" else via
+            make_allowance = lambda conn: allowances.add(conn, kind, *allowance, via=made_via)  # noqa: E731
         try:
             updated = await self.app.store.decide_desktop_permission_request(
                 request_id, status, via, now, revision=revision, rule_site=canonical, save_allow=save_allow,
+                then=make_allowance,
                 # An approval re-reads the policy as it is now: a Never set while the card waited refuses it.
                 never=None if decision == "reject" else (
                     lambda stored, rule: effective_policy(action, stored, rule) == "never"
@@ -820,11 +830,6 @@ class DesktopPermissions:
         if waiter is not None and not waiter[1].done():
             waiter[1].set_result(status)
 
-        # A Google action saves its Allow always itself, once it has actually run.
-        if decision == "always" and not downgraded_always and allowance is not None:
-            await self.app.store.pac_tx(
-                allowances.add, ALLOWANCE_ACTIONS[action], *allowance, via="card" if via == "telegram" else via,
-            )
 
         label = "✅ Allowed once (no site rule saved)" if downgraded_always else _SETTLED_LABELS[status]
         if decision == "invites":
@@ -922,16 +927,18 @@ class DesktopPermissions:
         if await self.still_allowed(action, detail=detail) is not None:  # set to Never after the tap
             await self._declined(declined, action)
             return
+        claimed = await store.get_desktop_permission_request(request.id)
+        claimed_at = (claimed or {}).get("decided_at") or self._now()
         try:
             result = await perform(True)
         except Exception:
             log.exception("approved %s failed", action)
             result = "error: it failed unexpectedly"
         failed = result.startswith(("error", "uncertain"))
-        if outcome == "allowed_always" and not failed:  # a Never set while it ran stays Never
-            await self.app.store.set_desktop_action_policy(action, "allow", self._now(), keep_never=True)
+        if outcome == "allowed_always" and not failed:  # what the owner set while it ran stays as they set it
+            await self.app.store.set_desktop_action_policy(action, "allow", self._now(), unchanged_since=claimed_at)
         if chosen and invitees and not failed:
-            await self._allow_invites(invitees, guard)
+            await self._allow_invites(action, invitees, guard)
         await store.record_owner_event(f"{label} approved. " + desktop_tools.untrusted(result, limit=600))
         if failed:
             try:
@@ -939,11 +946,18 @@ class DesktopPermissions:
             except Exception:
                 log.warning("could not tell the owner that %s failed", action)
 
-    async def _allow_invites(self, invitees: Sequence[str], guard: Callable[[], Awaitable[str | None]]) -> None:
+    async def _allow_invites(
+        self, action: DesktopAction, invitees: Sequence[str], guard: Callable[[], Awaitable[str | None]],
+    ) -> None:
         """Write the card's invite allowances once its change has run. Disconnecting Google clears them, so the guard is
-        checked again first: a disconnect while the change ran writes nothing."""
+        checked again first: a disconnect while the change ran writes nothing, and neither does setting the action to
+        Never meanwhile."""
         if (problem := await guard()) is not None:
             await self.app.store.record_owner_event(f"Invites were not allowed: {problem.removeprefix('error: ')}"[:400])
+            return
+        if await self.resolve(action) == "never":
+            label = ACTION_META[action]["label"]
+            await self.app.store.record_owner_event(f"Invites were not allowed: {label} is set to Never now.")
             return
 
         def write(conn) -> None:
@@ -1056,7 +1070,7 @@ class DesktopPermissions:
             waiter = self._waiters.pop(row["id"], None)
             if waiter is not None and not waiter[1].done():
                 waiter[1].set_result("expired")
-        if expired:
+        if expired and self.app.owner_id is not None:  # with no owner yet there is no DM history to write to
             n = len(expired)
             await self.app.store.record_owner_event(
                 f"{n} permission request{'' if n == 1 else 's'} expired when Dom restarted; nothing they asked was done."

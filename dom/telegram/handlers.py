@@ -39,7 +39,7 @@ from dom.tracer import TraceWriter, instance_secrets
 from dom import release, secret_guard, workspace
 from dom.desktop import files as desktop_files
 from dom.desktop.fleet import DesktopFleet
-from dom.desktop.permissions import SET_TO_NEVER, DesktopPermissions
+from dom.desktop.permissions import DesktopPermissions, Refusal
 from dom.booking import Booking
 from dom.google import GoogleIntegration
 from dom.secrets import SecretRequests, SecretStore
@@ -1528,7 +1528,7 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
         request_id = _item_id(raw_id)
         if request_id is not None and decision in ("once", "always", "session", "invites", "reject") and token:
             ok, label = await app.desktop_permissions.decide(request_id, decision, via="telegram", token=token)
-            await _toast(app, query, label if ok or label == SET_TO_NEVER else "already handled")
+            await _toast(app, query, label if ok or isinstance(label, Refusal) else "already handled")
         return
     if action == REVOKE_CALLBACK:  # Revoke day pass, on a notice in the owner DM
         if (
