@@ -822,6 +822,9 @@ class DesktopPermissions:
         except PolicyNever:
             await self._cancel_request(request_id, NEVER_LABEL)
             return False, SET_TO_NEVER
+        except ValueError:  # the allowance it would make is malformed: the claim rolled back, so the card still waits
+            log.warning("could not decide request %s: its allowance is malformed", request_id)
+            return False, "the allowance for this one is not valid, so nothing was saved"
         if updated is None:
             return False, "already handled"
         # The decision is committed: wake whatever waits on it now, before any further network work, so a timeout in

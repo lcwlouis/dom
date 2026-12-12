@@ -373,6 +373,21 @@ async def test_invite_allowances_are_not_written_when_never_is_set_between_the_c
     assert "Invites were not allowed: Add a calendar event is set to Never now." in await owner_events(app)
 
 
+async def test_a_malformed_allowance_address_refuses_the_approval_and_leaves_the_card_pending(make_app):
+    app = make_app()
+    perms = app.desktop_permissions
+    waiting = asyncio.create_task(perms.request_approval(
+        action="type_secret", site="keys.example.org", detail="openai", allowance=("openai", "keys.example.org"),
+    ))
+    row = await _wait_for_pending_perm(app)
+    perms._allowances[row["id"]] = ("", "keys.example.org")  # an allowance that cannot be made
+    approved, message = await perms.decide(row["id"], "always", via="dashboard")
+    assert approved is False and message == "the allowance for this one is not valid, so nothing was saved"
+    assert await request_status(app, row["id"]) == "pending" and not waiting.done()
+    assert await perms.decide(row["id"], "reject", via="dashboard") == (True, "❌ Rejected")  # still decidable
+    assert await asyncio.wait_for(waiting, 2) == "rejected"
+
+
 async def test_a_type_secret_allowance_is_refused_with_its_claim_under_never(make_app):
     app = make_app()
     perms = app.desktop_permissions
