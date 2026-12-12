@@ -10,26 +10,34 @@ This is board item i129. It comes from the redesign release plan (dom-notes
 offer three values per capability, **Off**, **Ask first** and **Allow**, and wants "Ask first" to have real server
 enforcement before the option is shown. It builds on G1 (approval integrity, `dom/review.py`), which is merged.
 
+Revised after a fact-check of every file:line reference. PR 1 (the desktop and Google hardening, §5 and §9.2) is
+already being built, on `t3/never-beats-old-cards`. This doc states the behaviour that PR has to deliver; the
+implementation details belong to that PR.
+
 ## Owner summary (one page)
 
 **What you get.** Settings shows one control per capability, with only the values that capability really supports.
 "Ask first" means Dom stops before acting and sends you a card in your DM. The card shows exactly what he will do.
 Nothing happens unless you tap Approve, and an approval covers only that one action, as shown.
 
-**Most of this already exists.** Dom already asks first in two ways:
+**Most of this already exists.** Dom already asks first in four ways. K2 builds on the first two:
 
 - **Desktop and Google actions.** Each of 19 kinds (calendar changes, Gmail drafts, Docs and Sheets, bookings, site
   visits, logins, downloads, uploads, background desktop work, build nights, guest desktops, typing a saved secret)
   is already Ask, Allow or Never on the Access page.
 - **Durable approval cards.** Memory edits, messages to other chats, held desktop tasks and new jobs already wait
   on an Approve card that survives a restart.
+- **Secret requests.** A one-time link to a form, so the value never passes through a chat (`dom/secrets.py`).
+- **T3 send confirmations.** A Send or Cancel card before Dom posts into a coding thread (`dom/t3/tools.py:206-233`).
+
+The last two aren't Settings capabilities, and K2 leaves them as they are (§9.3).
 
 K2 puts those under the new Settings control, closes four gaps in them, and adds one new Ask first:
 
 | # | Change | Example |
 |---|---|---|
-| 1 | **Openers in groups and friends' DMs get Ask first.** Dom drafts his first message and sends you a card. It goes out only if you approve within 2 hours and nobody has written there since. | "Board game night" has been quiet for 5 hours. You get a card: *Start a conversation in "Board game night": "did anyone finish that campaign?"* You tap Approve and it goes out. If someone writes there first, it doesn't. |
-| 2 | **Setting a desktop or Google kind to Never cancels its open cards.** | A "Create a Doc" card is open. You set Docs to Never in Settings. The card turns to Cancelled and the Doc is never made. Today the card still works. |
+| 1 | **Openers in groups and friends' DMs get Ask first.** Dom drafts his first message and sends you a card. It goes out only if you approve within 2 hours and nobody has written there since. Each card uses up that chat's opener for the day, and opener cards never take the places your own drafts for other chats need. | "Board game night" has been quiet for 5 hours. You get a card: *Start a conversation in "Board game night": "did anyone finish that campaign?"* You tap Approve and it goes out. If someone writes there first, it doesn't. |
+| 2 | **Setting a desktop or Google kind to Never cancels its open cards** (PR 1, in progress). | A "Create a Doc" card is open. You set Docs to Never in Settings. The card turns to Cancelled and the Doc is never made. Today the card still works. |
 | 3 | **An approval can't beat a Never by a few milliseconds.** The claim and the Never check happen in one transaction. | |
 | 4 | **Dom tells you when a restart expired your cards.** | "Dom restarted, so 2 approval cards expired before you answered. Nothing ran." Today the cards say Expired, but nothing appears in your DM's history. |
 | 5 | **Settings writes are revisioned**, like today's switches. | Two tabs open: the second save is refused with "changed since you looked" instead of overwriting. |
@@ -38,8 +46,8 @@ K2 puts those under the new Settings control, closes four gaps in them, and adds
 jobs, plugins and model routes get no Ask first (§1 says why). The flag is off by default: until it is turned on,
 Settings shows only Off and Allow for openers.
 
-**Nothing new in the database.** No migration. Rolling back to 0.11.x turns an "Ask first" opener into "Off", never
-"Allow" (§7.2).
+**Nothing new in the database.** No migration. Rolling back to an earlier release (the release after 0.11.0, or
+0.11.0 itself) turns an "Ask first" opener into "Off", never "Allow" (§7.2).
 
 ## 1. Which capabilities support Ask first
 
@@ -67,7 +75,7 @@ A capability supports Ask first only when all four of these hold:
 | Background desktop work (`background_work`) | Off, Ask first, Allow | `request_approval` (`permissions.py:553`) from `dom/selfwork.py:809` | Dom's own work, not yours |
 | Build nights (`build_night`) | Off, Ask first | same | Always asked (owner decision, 6 Dec) |
 | Guest desktop (`guest_desktop`) | Off, Ask first | `request_approval` from `dom/guest_desktop.py:388` | Always asked |
-| Site visits, saved logins, downloads, uploads (`visit_site`, `fill_login`, `download`, `upload`) | Off, Ask first, Allow, plus per-site rules on Access | `_check_permission` (`dom/desktop/worker.py:2202`) | Steps of a running desktop task |
+| Site visits, saved logins, downloads, uploads (`visit_site`, `fill_login`, `download`, `upload`) | Off, Ask first, Allow, plus per-site rules on Access | `_check_permission` (`dom/desktop/worker.py:2202`) | Steps of a running desktop task. In a task for a group or a friend, Ask first works as Off: you aren't there to answer, so no card is sent and the step is refused (`worker.py:2220-2221`). |
 | Type a saved secret (`type_secret`) | Off, Ask first | same, plus allowances (`dom/allowances.py`) | Its lasting yes is one secret on one site, never a policy |
 
 **Mapped, no new enforcement.** Each of these boolean switches already means one of the three values. Settings
@@ -76,7 +84,7 @@ shows the right word for it.
 | Capability | Values | Why |
 |---|---|---|
 | Let Dom edit his own memory (`memory_self_edit`, `model_settings.py:1030`) | Off, Ask first | On already means "proposes each change; nothing changes until you approve". There is no Allow: an unreviewed write to his notes is not offered. |
-| Messages to other chats (`cross_chat_auto_send`, `model_settings.py:1032`) | Ask first, Allow | Off (`false`) already means every message waits for your Approve, so it is Ask first. On is Allow: a short undo window, then it goes out. There is no Off here. The between-chats modes and `mind_rules` keep their own controls (`dom/mind.py:117`). |
+| Messages to other chats (`cross_chat_auto_send`, `model_settings.py:1032`) | Ask first, "Undo window" | Off (`false`) means every message waits for your Approve, and `/relay` is refused (`cross_chat.py:529-530`), so it is Ask first. On is not a plain Allow, so Settings doesn't call it that: a draft Dom writes while answering you in your DM goes out after an undo window, and `/relay` works, but a card is still needed after outside content was read, when the leak score is raised or missing, and for drafts Dom starts elsewhere (`config.py:1556`). There is no Off here. The between-chats modes and `mind_rules` keep their own controls (`dom/mind.py:117`). |
 
 **New in K2.**
 
@@ -99,6 +107,10 @@ shows the right word for it.
 | Plugin tool calls | Inside the reply. Each plugin version is already approved by hash, and a network plugin's arguments are leak-checked (`dom/plugins/tools.py:184`). Deferred (§10, Q4). |
 | Subscription agents (`acp_*`) | Model routes, not actions |
 | Desktop tasks you ask for (`start_desktop_task`) | You just asked for it. A task asked for after outside content was read already waits on a card (`_hold_desktop_task`, `dom/tools.py:893`). |
+| Plugin page posts (`_post`, `dom/web/plugin_pages.py:506`, sends at `:517`) | A person in that chat taps Post on a page you approved and shared, and the photo or file goes into their own chat. It is their action, not Dom's, and a card would hold their tap for minutes. Each post is already recorded in your activity (`:524`). |
+| Sharing a plugin page (`share_plugin_page`, `_share_page` at `dom/plugins/tools.py:122`, posts at `:145`) | Posts an Open button in the chat Dom is answering, as part of that reply, for a plugin you already approved |
+| T3 Code (`dom/t3/`) | Your DM only, and every send into a coding thread already waits on its own Send card (`dom/t3/tools.py:206-233`) |
+| The `files` tool (`OWNER_FILES_TOOL`, `dom/files_tools.py:96`) | Your DM only. It works on the shared workspace and sends nothing to anyone else. |
 
 ## 2. What an approval covers
 
@@ -124,8 +136,10 @@ Each is recorded as its own owner event, exactly as today. K2's new cards offer 
 
 ### 2.2 Opener asks (the durable engine)
 
-- **The card.** The composed opener is filed as a cross-chat item awaiting approval (`CrossChat._file`,
-  `dom/cross_chat.py:461`). It gets a `cross_chat` proposal card.
+- **The card.** The composed opener is filed as a cross-chat item awaiting approval, through a new
+  `CrossChat.file_opener` beside `_file` (`dom/cross_chat.py:461`). It gets a `cross_chat` proposal card. Its
+  `source_chat_id` is the owner's chat, because the store files a card only from the owner's chat, or for a
+  follow-up (`store/proposals.py:262-271`). In effect, Dom brings the draft to you.
 - **The revision.** `proposal_revision` (`review.py:56-76`) already hashes the proposal's kind, title and body, and
   the queued delivery itself: kind, source chat, target chat and the exact text.
 - **The claim.** Approve carries that revision on the button (`prop:yes:<public id>:<revision>`,
@@ -148,30 +162,85 @@ Each of these ends an ask, and none of them runs the action.
 | **Expiry** | `APPROVAL_TIMEOUT` is 15 minutes (`permissions.py:67`). A desktop step waits for the task's handoff time. Self work waits until the task's own expiry (`selfwork.py:806`). After the wait, `_expire_or_committed` (`:625`) expires the row unless a decision committed first. A committed decision stands: the waiter is woken before any network work (`:771-775`). |
 | **Rejection** | Status `rejected`, card settled. Google records "…was rejected; nothing changed" in the DM history (`:870-874`). |
 | **Revocation, switch** | A Google switch turned off cancels its open cards (`google.py:282-289`). |
-| **Revocation, policy (new, §5)** | Setting a kind to Never cancels its open cards, and the claim refuses under Never. |
-| **While waiting** | Google and bookings return at once with "Asked the owner to approve: … Nothing has happened yet" (`:851-855`). The wait runs in a spawned task, so the reply is never held. A desktop task shows `waiting_owner`, and its step limit pauses (`worker.py:2240-2263`). That is the desktop worker's own task, not the chat path. |
+| **Revocation, policy (PR 1, in progress; §5)** | When the effective policy for a card becomes Never, the card is cancelled, and the claim refuses under Never. |
+| **While waiting** | Google and bookings return at once with "Asked the owner to approve: … Nothing has happened yet" (`:851-855`). The wait runs in a spawned task, so the reply is never held. A desktop task for you shows `waiting_owner`, and its step limit pauses (`worker.py:2240-2263`). That is the desktop worker's own task, not the chat path. A task for a group or a friend never waits: there Ask first is refused at once, as Off. |
 
 ### 3.2 Opener asks (new)
 
 | Event | What happens |
 |---|---|
-| **Expiry** | The cross-chat card lifetime, 2 hours (`CARD_LIFETIME`, `cross_chat.py:37`). It is enforced at approve time (`proposals.py:1292`) and at delivery (`expired()`, `cross_chat.py:603`). |
+| **Expiry** | The cross-chat card lifetime, 2 hours (`CARD_LIFETIME`, `cross_chat.py:37`). Approval checks `proposals.created_at` (`proposals.py:1292`). Delivery checks `card_created_at or created_at` (`expired()`, `cross_chat.py:603-605`), where `card_created_at` is that same proposal's `created_at` (`store/proposals.py:465`, `:504`). The card and the item are written in one transaction (`create_cross_chat_card`, `store/proposals.py:248`), so both clocks start at filing. **The effective lifetime is 2 hours from filing, for approval and for delivery.** An approval in the last seconds whose delivery runs after the 2 hours is reported as approved, then "Not sent: expired". |
 | **Rejection** | The item is dropped with reason `refused` (`cross_chat.py:567`). Nothing is sent. |
 | **The chat moved on (new)** | At delivery, `authorize_message` (`cross_chat.py:1052`) refuses when the target's latest message is not the anchor. Outcome: "Not sent: the chat moved on". |
 | **Revocation (new)** | `authorize_message` also refuses when `access.level(config, cap)` is no longer `ask` or `allow`. The switch's write also drops waiting items (§5). |
 | **While waiting** | Nothing is said in the group or the friend's DM, since nothing was sent there. Your DM gets the card and nothing else. Dom does not mention it in chat. |
-| **One at a time** | At most one opener ask per chat can wait. Filing one counts as that chat's opener attempt for the day (`mark_attempt`, `openers.py:129`). So does a rejected or expired ask, which stops Dom re-asking every tick. The daily cap (`openers.max_per_day`) and the between-chats budget still apply. |
+| **Throttles** | See §3.4. |
 
 ### 3.3 Locks and the reply path
 
 - **No store transaction spans a network call.** Each claim is a short SQLite transaction: compare, then update.
   The action runs after the claim commits. Approval and delivery are reported separately, as G1 requires.
-- **The leak check runs before the chat's slot.** An opener under Ask first runs it inside `_file` before taking the
-  chat's dispatch slot, as `_hold_for_leak_check` does today (`openers.py:287`). It then returns without entering
-  `_dispatch_slot` (`:291`): nothing is sent to that chat.
+- **One leak check, before the chat's slot.** The opener's leak check stays where it is: `dispatch._hold_for_leak_check`
+  in `_maybe` (`openers.py:287`), for groups and friends' DMs alike, outside the dispatch slot. If it holds, nothing is
+  filed, as today.
+  - `_file` scores only groups, relays, undo sends and news (`cross_chat.py:474-475`), so it would skip a friend's DM.
+    For a group, it would call Jev a second time on the same words.
+  - `file_opener` therefore never scores. It runs only the local private-text check
+    (`check_local_private_text`, as `_file` does at `cross_chat.py:472`), and records `leak_checked: true` in the body.
+  - The card's line says "Leak check passed" rather than a score, because `_hold_for_leak_check` answers held or not
+    held, not a number.
+
+  After filing, `_maybe` returns without entering `_dispatch_slot` (`:291`): nothing is sent to that chat.
 - **One existing slot is held over a network call.** The cross-chat worker holds the owner's chat slot only while it
   sends the card itself (`cross_chat.py:1016-1024`), as it does for every cross-chat card today. K2 adds no lock of
   its own.
+
+### 3.4 Opener throttles and their own budget
+
+**Today's throttles count a send, not an ask.** Under Allow, the opener throttles are:
+
+| Throttle | Where |
+|---|---|
+| `LAST_ATTEMPT`, one attempt per chat per 3 h (`ATTEMPT_SPACING`) | `openers.py:27`, checked at `:188-189`, written at `:202` |
+| The message-key guard: no new opener until someone writes after Dom's last one | `openers.py:195` |
+| `SENT_COUNT` against `openers.max_per_day` | `on_sent`, `openers.py:331-342` |
+| `STARTED` against `between_chats.daily_budget` | `on_sent`, `openers.py:331-342` |
+
+`mark_attempt` (`openers.py:129`) only sets a local flag for the scan loop. Under Ask first nothing is sent, so
+`on_sent` never runs. With today's code, only `LAST_ATTEMPT` would advance, and a dead chat would get a new card every
+3 hours.
+
+**Under Ask first, filing a card writes the counters itself.** In one `kv_set_many`, right after the card is filed,
+before `_maybe` returns:
+
+- the message key, set to the anchor message, so there is no new ask for that chat until someone writes there;
+- `SENT_COUNT` + 1 for that chat's day;
+- `STARTED` + 1 for the day.
+
+So a card uses up the opener and the budget whether you approve it or not. That is the conservative choice: a
+rejected or expired card must not free a slot for another one the same day. Delivery after your Approve writes
+nothing more, so nothing is counted twice.
+
+**Opener cards don't crowd out your drafts.** The store allows 3 waiting cross-chat cards and 10 sends a day, shared
+by every cross-chat card (`_card_limit`, `store/proposals.py:233-242`). An opener card would take places your own
+drafts need. So opener cards get their own budget:
+
+- **At most one opener card waits at a time, across all chats.** `file_opener` checks this in the transaction that
+  files it.
+- **`_card_limit` and `_cross_chat_send_count` leave opener items out.** They are told apart by the `opener` key in their
+  proposal's body (`json_extract(body_json, '$.opener') IS NULL`; the send count joins `cross_chat` to its proposal). No schema change is needed. Openers keep their own
+  limits (`max_per_day`, `between_chats.daily_budget`).
+- **Yield.** If your drafts already fill the 3 places, `file_opener` doesn't file, and records the attempt.
+
+**When filing fails, nothing is sent and the attempt still counts.**
+
+| Failure | Result |
+|---|---|
+| `CrossChatFull` (`store/proposals.py:277`), the yield above | Logged to the turn log; nothing is sent |
+| `ValueError` from the private-text check (`cross_chat.py:472`) | Logged to the turn log; nothing is sent |
+| The chat is no longer approved (`store/proposals.py:274`) | Logged to the turn log; nothing is sent |
+
+In every case `LAST_ATTEMPT` was already written (`:202`). None of these counts against the day's budget.
 
 ## 4. Restart safety
 
@@ -182,9 +251,15 @@ running desktop step, dies with it.
   pending row and settles its card as Expired. `decide` refuses a Google approval that has no live waiter
   (`permissions.py:751-757`). The desktop worker fails in-flight tasks at recovery (`worker.py:864`). A self-work
   task with no stored approval asks again on its next tick (`selfwork.py:804`, approval key `:823`).
-- **New: tell the owner.** `expire_pending` writes one owner event when it expired anything: "Dom restarted, so
+- **New: tell the owner** (PR 1, in progress). At start, one owner event counts what expired: "Dom restarted, so
   N approval cards expired before you answered. Nothing ran." It reaches both your DM history and Dom's context.
   Today the Google path only records outcomes from its spawned task, which the restart killed.
+  - **Desktop and Google cards** (`expire_pending`, `cli.py:386`) are counted.
+  - **Secret requests** (`secret_requests.expire_pending`, `cli.py:387`) are counted too: their links stop working at
+    the same moment.
+  - **T3 send confirmations are not counted.** They live only in memory (`self.pending`, `dom/t3/tools.py:214`), so
+    there is nothing to count at start. A tap after a restart already answers "That confirmation is no longer
+    valid; ask Dom again" and is audited as stale (`:326-332`). Nothing runs.
 
 **Durable asks** (openers, and every other proposal card) survive a restart. A restart never approves anything.
 
@@ -205,7 +280,7 @@ what is waiting, and execution re-checks in case one was missed.
 
 | Capability | On the write | At execution |
 |---|---|---|
-| Desktop or Google kind set to Never (new) | `set_policy` calls `cancel_pending([action])`, the same call the Google switch uses (`permissions.py:927`). A site rule set to Never cancels that kind's open cards for that site. | The claim refuses an allowed status when that kind's policy row, or the matching site rule, says `never`. That check is added to the `WHERE` of the `UPDATE` in `decide_desktop_permission_request`, so it is atomic with the claim. A reject still settles. `_ask_then_perform` re-reads the policy just before `perform` (`permissions.py:882`): this closes the gap between the claim and the run, as the Google ticket guard does for switches. |
+| Desktop or Google kind, or a site rule, set to Never (PR 1, in progress) | Every open card whose **effective** policy is now Never is cancelled. Effective means what `resolve()` answers (`permissions.py:355-366`): for a site-scoped kind with a site, a site rule decides first, and the kind's policy applies only when that site has no rule. So setting `visit_site` to Never doesn't cancel a card for a site whose rule says Allow or Ask, and a site rule set to Never cancels only that site's cards. Today `cancel_pending` (`permissions.py:927`) filters by kind only. It needs a filter that keeps only the cards whose effective policy is Never, which is how PR 1 is scoped. | The claim refuses an allowed status when the effective policy is Never, with the same precedence, inside the `UPDATE`'s transaction in `decide_desktop_permission_request`, so it is atomic with the claim. A reject still settles. `_ask_then_perform` asks `resolve()` again just before `perform` (`permissions.py:882`). This closes the gap between the claim and the run, as the Google ticket guard does for switches. |
 | Opener switch set to Off (new) | The level write's `after` hook drops that scope's waiting opener items (`awaiting_approval → dropped`, reason `switched off`) and settles their cards. | `authorize_message` refuses (§3.2). |
 | Memory self-edit Off | Cards stay pending | `_apply` refuses while it is off, and the same card works again once it's back on (`proposals.py:1409-1410`). Existing behaviour. |
 | Google switch off | `google.py:282-289` | `permits(ticket)` (`google.py:590`). Existing behaviour. |
@@ -246,7 +321,7 @@ them change to `access.level`:
 | `dom/openers.py:90` (`_enabled`) | Whether this chat's openers are on. Read before composing and before each bubble, through `_still_on` (`:76`). |
 | `dom/openers.py:97`, `:104` (`maybe`) | Whether to scan groups and friends at all |
 | `dom/openers.py:108` (`opener_candidates(groups=…, friends=…)`) | Which chats to scan |
-| `dom/openers.py:287` → `:291` (`_maybe`) | The branch point. Under `ask`, file through `cross_chat._file(...)` and return. Under `allow`, the leak check and send happen as today. |
+| `dom/openers.py:287` → `:291` (`_maybe`) | The branch point. The leak check at `:287` runs for both levels. After it, under `ask`, file through `cross_chat.file_opener(...)`, write the throttles (§3.4) and return. Under `allow`, the send happens as today. |
 
 Other paths that message a group or a friend unprompted were checked and are governed elsewhere. K2 changes none of
 them:
@@ -256,8 +331,12 @@ them:
 - bookings (`booking_confirm`);
 - guest desktop reports (`guest_desktop`).
 
-That leaves nothing else to gate: `grep -rn "executor.perform(\|executor.send_text(\|bot.send_message("` lists 14
-files, and each one either messages only your DM or falls under one of those mechanisms.
+The search that found them, `grep -rln "executor.perform(\|executor.send_text(\|bot.send_message("`, lists 13
+files besides `dom/telegram/executor.py`. Direct media senders (`bot.send_photo`, `bot.send_document` and the like)
+add `dom/web/plugin_pages.py`, `dom/proposals.py`, `dom/selfwork.py`, `dom/telegram/owner.py`, `dom/tools.py`,
+`dom/guest_desktop.py`, `dom/lifecycle.py` and `dom/talk.py`. Each of those either messages only your DM, answers in
+the chat being replied to, or is listed under "Not supported" (§1.1). That is a manual review of a grep, not a proof.
+The tests in §6.3 guard only the opener switches and the governed desktop and Google actions.
 
 **Desktop and Google governed sites** (unchanged, listed for the test):
 
@@ -287,8 +366,11 @@ files, and each one either messages only your DM or falls under one of those mec
 
    A new reader fails the test and has to choose the gate.
 3. **`tests/test_governed_actions.py`:**
-   - pins the list in §6.2 as `(file, function, action)` triples, found by scanning for `run_governed(`,
-     `request_approval(`, `_check_permission(` and `.resolve(`;
+   - pins the list in §6.2 as `(file, function, action)` triples;
+   - scans only calls to `run_governed`, `request_approval` and `resolve` whose receiver is `desktop_permissions`
+     (`app.desktop_permissions.…`, `self.app.desktop_permissions.…`) or a local `perms` assigned from it, plus
+     `self._check_permission` in `dom/desktop/worker.py`. This excludes the chat-approval gate's own
+     `request_approval` (`dom/telegram/handlers.py:867`, `:1846`) and every `Path.resolve` or `store.resolve`;
    - fails on a call site that isn't listed;
    - checks that every `DesktopAction` (`permissions.py:31`) has at least one governed site.
 
@@ -322,12 +404,35 @@ openers_friends = false
 **The model.** A new `AskFirstConfig` with `enabled: bool = False` and one `bool = False` per `AskFirst` id. Like
 `OpenersConfig` (`dom/config.py:207`), `Config` ignores unknown keys (`:1490`, no `extra="forbid"`).
 
-**Rolling back to 0.11.x.** `[ask_first]` is ignored and `groups = false` reads as Off: an Ask first opener becomes
-Off, never Allow. A 0.11.x dashboard save keeps the table, because `tomlkit` preserves it. If you turn groups on in
-0.11.x and then roll forward, `groups = true` wins and you get Allow, which is what you chose there.
+**Rolling back to an earlier release** (the release after 0.11.0, or 0.11.0 itself).
 
-**Opener cards that are waiting at rollback.** 0.11.x can still approve them, and it delivers the exact text shown.
-It skips only the moved-on check. That is acceptable, because it needs your tap on exactly those words.
+- **The level.** `[ask_first]` is ignored and `groups = false` reads as Off: an Ask first opener becomes Off, never
+  Allow.
+- **Saves.** The older dashboard's saves keep the table, because `tomlkit` preserves it.
+- **The doctor.** In the older release, `dom doctor` warns "Unknown keys in config.toml: ask_first.enabled,
+  ask_first.openers_groups" (`_unknown_config_keys`, `dom/doctor.py:423`, `:762-765`). The warning is harmless.
+  Deleting the table there is safe too: it only means Off.
+
+**Opener cards that are waiting at rollback.** The older release can still approve them, and it delivers the exact
+text shown. It skips the moved-on check, and it counts the send against its shared 10-a-day limit. That is
+acceptable, because it needs your tap on exactly those words.
+
+**Rolling forward again.**
+
+- **If you turn groups on in the older release**, `groups = true` wins, and you get Allow, which is what you chose
+  there.
+- **The edge.** If you turn groups on and then off again in the older release, the file ends with `groups = false`
+  and `openers_groups = true`. Read naively, that revives Ask first, although your last choice was Off.
+- **The fix: Ask first doesn't survive a config write K2 didn't make.**
+  - After each config write it makes (every `_save_now`), and at each start, K2 stores the `config.toml` revision it
+    last saw in the kv table (`ask_first:config_seen`).
+  - At start, if the file's revision differs and any `[ask_first]` key is set, Dom removes those keys in one config
+    write. Those openers become Off, which is a fail-closed reset. Dom also records an owner event: "Ask first for
+    Start conversations in groups was reset to Off, because config.toml changed while this version wasn't running.
+    Set it again in Settings."
+  - A hand edit or an older release's save both trigger it. That is acceptable: the reset only ever lands on Off.
+  - The rejected alternative was a version stamp. An older release can't write one, so a stamp can't see that it
+    ran.
 
 **Each level is one `config.toml` write**, through `_save_now` (`model_settings.py:1330`). `_save_setting` (`:1470`)
 gains a variant that sets several paths in one document, under the same revision check:
@@ -347,6 +452,8 @@ One file replace, so a crash can't leave a half-state.
 - **Each `PermissionView`** (`:1100`) gets:
   - `level`;
   - `levels`, the values this control supports, so the UI renders only those (§1.1);
+  - for `cross_chat_auto_send`, `levels` is `[ask, allow]`, and the UI labels `allow` as "Undo window", never "Allow"
+    (§1.1, §8);
   - `level_revision`, which for a config-backed item is the snapshot revision, so it equals today's `revision`.
 - **A new `actions: list[ActionLevelView]`** lists the desktop and Google kinds. Each has:
   - `id: DesktopAction`, `label`, `description`;
@@ -374,7 +481,7 @@ One file replace, so a crash can't leave a half-state.
   old page can never leave a hidden Ask first.
 - `POST /api/access/policy` (`api_access.py:253`) stays for the Access page, unrevisioned. It follows the G1
   transition rule for old pages: it can set a policy, but it never approves anything.
-- Both apply the §5 cancellation.
+- Both apply the §5 cancellation, once PR 1 lands.
 
 ### 7.4 Telegram cards
 
@@ -399,6 +506,16 @@ One file replace, so a crash can't leave a half-state.
 - **Ask first:** "Dom asks you in your DM each time, and does it only if you approve."
 - **Allow:** "Dom does this without asking."
 
+**Exceptions to these lines:**
+
+- **Desktop steps (site visits, logins, downloads, uploads), Ask first:** "In tasks for you, Dom asks you in your DM
+  each time. In a task for a group or a friend, nobody can answer, so Ask first works like Off."
+- **Messages to other chats.**
+  - Ask first: "Every message Dom drafts for another chat waits for your Approve. /relay is off."
+  - Undo window: "A message Dom drafts while answering you in your DM goes out after a short undo window, and
+    /relay sends your own text at once. A card is still needed when Dom read outside content first, when the leak
+    check is unsure, or when Dom starts the draft elsewhere."
+
 **Openers, Ask first detail:** "Dom drafts his first message and sends you a card. It goes out only if you approve
 within 2 hours and nobody has written there since. Text only."
 
@@ -410,7 +527,7 @@ within 2 hours and nobody has written there since. Text only."
 did anyone actually finish that campaign? i need to know how it ended
 
 Quiet there for 5 h
-Leak score 0/3 · Expires in 2 h
+Leak check passed · Expires in 2 h
 Goes out only if nobody writes there first.
 
 [Approve] [Reject]
@@ -447,6 +564,8 @@ still want them."
 **The level API**
 
 - Each transition writes the §7.2 table in one file replace.
+- Start with a changed `config.toml` and an `[ask_first]` key set: the key is removed, the opener reads as Off, and
+  one owner event is recorded. Start with an unchanged file: the key is kept.
 - A stale revision gives 409, and `config.toml` is byte-identical afterwards.
 - `ask` while the flag is off gives 409.
 - The old `enabled` write clears the key.
@@ -459,7 +578,14 @@ still want them."
 - Under `ask`, `executor.perform` is never called. One `cross_chat` item is filed, with `body.opener` and the text
   shown on the card.
 - Media, stickers and GIFs are dropped, and bubbles are joined with blank lines.
-- A second tick with one waiting files nothing, and the attempt is counted.
+- Filing writes the message key, `SENT_COUNT` and `STARTED` in one `kv_set_many`. A later tick in that chat files
+  nothing until someone writes there. Reject and expiry free nothing for the day.
+- Delivery after Approve doesn't count the opener again.
+- One opener card waits at most, across chats. With 3 of your drafts waiting, no opener card is filed. With an opener
+  card waiting, your draft still files: `_card_limit` leaves it out.
+- `CrossChatFull`, a private-text `ValueError` and a chat no longer approved each file nothing, send nothing, and
+  leave `LAST_ATTEMPT` written.
+- Exactly one Jev call per opener, for a group and for a friend's DM.
 - Approve with the card's revision delivers exactly that text, once, to that chat.
 - A stale revision gives `CHANGED`, and nothing is queued.
 - Reject drops it, and nothing is sent.
@@ -483,7 +609,11 @@ still want them."
 - A site rule Never cancels only that site.
 - Barrier test: Never commits before the claim, so an allowed claim returns None and a reject still settles.
 - `_ask_then_perform` with Never set after the claim does not run, and records an owner event.
-- `expire_pending` at start records one owner event with the count, and none when nothing expired.
+- At start, one owner event counts the desktop, Google and secret requests that expired, and none is recorded when
+  nothing expired.
+- Never on `visit_site` leaves a card for a site whose rule says Allow open. A site rule set to Never cancels only that
+  site's cards.
+- A guest task's step under Ask first is refused with no card.
 
 **Call sites**
 
@@ -498,8 +628,12 @@ still want them."
 
 ### 9.2 Rollout
 
-1. **PR 1, desktop and Google hardening.** The §5 cancellation, the atomic Never in the claim, the re-check before
-   `perform`, the restart owner event, and the per-action revisioned write. It needs no flag: it only tightens.
+1. **PR 1, desktop and Google hardening.**
+   - Status: in progress on `t3/never-beats-old-cards`.
+   - Contents: the §5 cancellation by effective policy, the atomic Never in the claim, the re-check before
+     `perform`, and the restart owner event. The per-action revisioned write goes with whichever PR adds the level
+     API.
+   - It needs no flag: it only tightens.
 2. **PR 2, Ask first for openers.**
    - Contents: `dom/access.py`, `[ask_first]` with `enabled = false`, the level API, and the opener path through
      `cross_chat`.
@@ -519,7 +653,9 @@ model different from the author.
 
 ### 9.3 Do the desktop permission requests fold into this design?
 
-**No. They stay a separate engine; K2 reuses both engines as they are.** The two differ in what waits:
+**No. They stay a separate engine.** K2 reuses two of Dom's four ask engines as they are. The other two, secret
+requests and T3 send confirmations, are outside Settings: one collects a value, not a decision, and the other is part
+of the T3 integration. The two that K2 uses differ in what waits:
 
 - **A desktop or Google ask has a live waiter.** A running desktop step, or a closure holding a Google ticket, waits
   for the answer. Those can't survive a restart, so the right restart behaviour is to expire them.
