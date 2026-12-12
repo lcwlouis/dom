@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramMigrateToChat
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions
 
-from dom import asked_send, guard, pings
+from dom import access, asked_send, guard, pings
 from dom.active_context import db as pac_db
 from dom.actions import Actions, Bubble, VideoNote
 from dom.review import SERVER
@@ -59,7 +59,7 @@ def _title_pattern(title: str) -> re.Pattern[str]:
 CHAT_GONE = re.compile(r"chat not found|kicked|not a member|not enough rights|have no rights", re.IGNORECASE)
 
 
-def _chat_name(row: dict) -> str:
+def chat_name(row: dict) -> str:
     """What to call an approved chat. A group with no name is never called after whoever spoke in it last."""
     if row["title"]:
         return row["title"]
@@ -254,7 +254,7 @@ class CrossChat:
         if not isinstance(query, str) and type(query) is not int:
             raise ValueError("Give a chat title or ID.")
         chats = [
-            (int(row["chat_id"]), _chat_name(row))
+            (int(row["chat_id"]), chat_name(row))
             for row in await self.store.list_approved_chats() if int(row["chat_id"]) != self.app.owner_id
         ]
         key = str(query).strip().casefold()
@@ -522,6 +522,38 @@ class CrossChat:
         )
         self._wake.set()
         return undo is not None
+
+    async def file_opener(
+        self, target: int, title: str, text: str, *, scope: str, anchor_msg_id: int, quiet_hours: int,
+        leak_checked: bool, kv: dict[str, str],
+    ) -> None:
+        """File an opener Dom composed for a group or a friend's DM under Ask first (K2 design §2.2): a card in the
+        owner's DM, from the owner's chat, that goes out only once approved, within the card's lifetime and while
+        `anchor_msg_id` is still the chat's latest message. The opener's leak check ran before this
+        (`Dispatcher._hold_for_leak_check`, `leak_checked` says whether one was on), so only the local private-text
+        check runs here: no second Jev call. `kv` (the opener's throttles) is written with the card, in its
+        transaction. Raises ValueError (private text, a chat no longer approved) or CrossChatFull (one opener card
+        waits already, or the owner's drafts fill their places), and then nothing is filed."""
+        owner = self.app.owner_id
+        if owner is None:
+            raise ValueError("There is no owner to ask.")
+        text, reason = validate_text(text, "Dom wants to start a conversation there")
+        await asyncio.to_thread(guard.check_local_private_text, self.app.config, self.app.home, [text])
+        at = self.now()
+        body = {
+            "source_chat_id": owner, "target_chat_id": target, "target_title": title[:128], "text": text,
+            "reason": reason, "leak_score": None, "leak_checked": leak_checked,
+            "opener": {"scope": scope, "anchor_msg_id": anchor_msg_id, "quiet_hours": quiet_hours},
+        }
+        await self.store.create_cross_chat_card(body, at.isoformat(), self.day_start(at), kv=kv)
+        self._wake.set()
+
+    async def drop_waiting_openers(self, scope: str) -> int:
+        """An opener switch turned off: its waiting cards are dropped and settled, so none can be approved."""
+        dropped = await self.store.drop_waiting_openers(scope, self.now().isoformat(), "switched off")
+        if dropped:
+            await self.app.proposals.settle_cards()
+        return dropped
 
     async def relay(self, source: int, args: str) -> str:
         """The owner's `/relay <chat> <text>`: his typed text, verbatim, to an approved group named by its exact title,
@@ -1048,12 +1080,26 @@ class CrossChat:
                 item = await self.store.mind_item(row["mind_id"]) if row.get("mind_id") is not None else None
                 follow_up = row["kind"] == "message" and item is not None and item["kind"] == "follow_up"
                 news = row["kind"] == "message" and item is not None and item["kind"] == "news"  # by its item, not its body
+                body = {}
+                if row.get("proposal_body_json"):
+                    try:
+                        body = json.loads(row["proposal_body_json"])
+                    except ValueError:
+                        body = {}
+                opener = body.get("opener") if row["kind"] == "message" and isinstance(body.get("opener"), dict) else None
 
                 async def authorize_message() -> None:
                     if self.expired(row):
                         raise DeliveryRefused("expired")
                     if not await self.store.is_chat_approved(target):
                         raise DeliveryRefused("chat gone")
+                    if opener is not None:  # an opener the owner approved (K2 §3.2): still wanted, still its moment
+                        capability = "openers_groups" if opener.get("scope") == "group" else "openers_friends"
+                        if access.level(self.app.config, capability) == "off":
+                            raise DeliveryRefused("switched off")
+                        latest = await self.store.latest_chat_message(target)
+                        if (latest[0] if latest else None) != opener.get("anchor_msg_id"):
+                            raise DeliveryRefused("the chat moved on")
                     if follow_up:  # checked again as a follow-up: still live, still allowed, still its moment
                         refusal, wait = await self.dispatch.follow_ups.still_wanted(row["mind_id"])
                         if refusal is not None:
@@ -1075,12 +1121,6 @@ class CrossChat:
 
                 try:
                     silent = row["kind"] != "message" and self.dispatch.presence._sleep_end(at, self.dispatch._habits()) is not None
-                    body = {}
-                    if row.get("proposal_body_json"):
-                        try:
-                            body = json.loads(row["proposal_body_json"])
-                        except ValueError:
-                            body = {}
                     if row["kind"] == "message" and (body.get("voice") or body.get("video_note")):
                         await authorize_message()
                         scope = "group" if target < 0 else "friend_dm"
@@ -1115,12 +1155,14 @@ class CrossChat:
                     else:
                         # the owner's /relay goes out exactly as he typed it; Dom's own drafts read Markdown as his replies do
                         bubbles = executor.literal_bubbles(row["text"]) if body.get("relay") else [Bubble(text=row["text"])]
+                        on_sent = partial(self.dispatch.follow_ups.delivered, item) if follow_up else None
+                        if opener is not None:
+                            on_sent = partial(self.dispatch.openers.delivered, target)
                         sent = await executor.perform(
                             self.app.bot, self.store, target, None, Actions(bubbles=bubbles),
                             sleep=self.app.sleep, now=self.now, record=row["kind"] != "alert",
                             disable_notification=silent, link_previews=False, retry_refused=True,
-                            authorize_message=authorize_message,
-                            on_sent=partial(self.dispatch.follow_ups.delivered, item) if follow_up else None,
+                            authorize_message=authorize_message, on_sent=on_sent,
                         )
                 except TelegramMigrateToChat as error:
                     # An explicit migration rejection means Telegram never accepted this send.

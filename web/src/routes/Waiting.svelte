@@ -310,7 +310,11 @@
         <pre class="max-h-64 overflow-auto rounded-lg border bg-raised/50 p-3 font-mono text-[0.8rem] break-words whitespace-pre-wrap">{card.text}</pre>
         <p>{card.reason}</p>
         <p class="text-muted-foreground">
-          {card.leak_score == null ? "Leak check unavailable" : `Leak score ${card.leak_score}/3`} · Expires in 2 h
+          {#if card.opener}
+            {card.opener.leak_checked ? "Leak check passed" : "Leak check off"} · Expires in 2 h · Goes out only if nobody writes there first
+          {:else}
+            {card.leak_score == null ? "Leak check unavailable" : `Leak score ${card.leak_score}/3`} · Expires in 2 h
+          {/if}
         </p>
       {:else if card.kind === "activity_draft"}
         <p class="break-words font-medium">{card.text}.</p>

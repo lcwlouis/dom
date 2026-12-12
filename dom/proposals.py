@@ -60,6 +60,7 @@ SETTLED_LABELS = {
     # A note edit closed without a decision (dom.memory_edit.CLOSED).
     "superseded": "Superseded", "done": "Already in the note", "failed": "Not applied", "moved": "Note moved to facts",
     "became_job": "Became a job card",
+    "switched_off": "Cancelled: switched off",  # an opener card whose switch was turned off while it waited
 }
 CLOSED_PREFIX = "Closed, not applied: "  # what an approval that can't succeed answers
 
@@ -432,6 +433,14 @@ def summary(row: dict, *, number: int | None = None) -> str:
         return "\n\n".join(lines)
     if row["kind"] in ACTIVITY_KINDS:
         return heading
+    if row["kind"] == "cross_chat" and isinstance(opener := body.get("opener"), dict):  # an opener Dom asks about (K2)
+        hours = opener.get("quiet_hours")
+        quiet = f"Quiet there for {hours} h\n" if type(hours) is int and hours > 0 else ""
+        leak = "Leak check passed" if body.get("leak_checked") else "Leak check off"
+        return (
+            f"{prefix}💬 {row['title']}\n\n{body['text']}\n\n{quiet}{leak} · Expires in 2 h\n"
+            "Goes out only if nobody writes there first."
+        )
     if row["kind"] == "cross_chat":
         score = body["leak_score"]
         if score is not None:

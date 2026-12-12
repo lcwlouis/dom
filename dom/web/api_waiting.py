@@ -128,6 +128,8 @@ def _card(app, row: dict, *, sleep_start, sleep_end) -> dict:
         }
     elif kind == "cross_chat":
         card |= {"text": body["text"], "reason": body["reason"], "leak_score": body.get("leak_score")}
+        if isinstance(body.get("opener"), dict):  # an opener Dom asks about (K2): it was leak-checked when written
+            card["opener"] = {"leak_checked": bool(body.get("leak_checked"))}
     elif kind == "desktop_task":
         card["text"] = desktop_task_detail(body)
     elif kind == "memory_edit":

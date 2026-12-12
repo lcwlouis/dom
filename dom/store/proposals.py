@@ -25,6 +25,8 @@ from dom.store.store import (
 )
 
 
+# An opener Dom asks the owner about (K2): its proposal's body has an `opener` object. No column tells it apart.
+OPENER_BODY = "(CASE WHEN json_valid(body_json) THEN json_extract(body_json, '$.opener') IS NOT NULL ELSE 0 END)"
 REMINDER_KEY_PREFIX = "reminder_create:"  # + a client's key: the kv row that makes a repeated creation return the first
 REMINDER_KEY_LIFE = timedelta(days=7)
 
@@ -48,8 +50,9 @@ class ProposalsMixin:
             if row["proposal_id"] is not None:
                 conn.execute(
                     "UPDATE proposals SET body_json = json_set(body_json, '$.target_chat_id', ?, '$.target_title', ?), "
-                    "title = ? WHERE id = ?",
-                    (new, title[:128], f'Send a message to "{title[:128]}"', row["proposal_id"]),
+                    f"title = CASE WHEN {OPENER_BODY} THEN ? ELSE ? END WHERE id = ?",
+                    (new, title[:128], f'Start a conversation in "{title[:128]}"', f'Send a message to "{title[:128]}"',
+                     row["proposal_id"]),
                 )
 
     async def rekey_outstanding_cross_chat(self) -> None:
@@ -231,22 +234,42 @@ class ProposalsMixin:
         return row[0] if row is not None else "not sent: you were already told about this message"
 
     def _cross_chat_send_count(self, day_start: str) -> int:
+        """Messages to other chats sent today, against the day's ten. An opener Dom asked the owner about is left out:
+        openers keep their own limits (`openers.max_per_day`, `between_chats.daily_budget`)."""
         return self._conn.execute(
             "SELECT COUNT(*) FROM cross_chat WHERE kind = 'message' AND "
             "((status = 'sent' AND updated_at >= ?) OR "
-            "(status = 'dropped' AND drop_reason = 'may not have been sent' AND sending_at >= ?))",
+            "(status = 'dropped' AND drop_reason = 'may not have been sent' AND sending_at >= ?)) "
+            f"AND NOT EXISTS (SELECT 1 FROM proposals p WHERE p.id = cross_chat.proposal_id AND {OPENER_BODY})",
             (day_start, day_start),
         ).fetchone()[0]
 
     def _card_limit(self, at: str, day_start: str) -> str | None:
+        """Why the owner's own drafts for other chats may file no card now. Opener cards are not counted: they have
+        their own budget (`_opener_limit`), so they never take the places the owner's drafts need."""
         pending = self._conn.execute(
             "SELECT COUNT(*) FROM proposals WHERE kind = 'cross_chat' AND status = 'pending' "
-            "AND julianday(created_at) > julianday(?) - 2.0 / 24", (at,),
+            f"AND julianday(created_at) > julianday(?) - 2.0 / 24 AND NOT {OPENER_BODY}", (at,),
         ).fetchone()[0]
         if pending >= 3:
             return "There are already three messages waiting for the owner's OK."
         if self._cross_chat_send_count(day_start) >= 10:
             return "The daily limit for messages to other chats has been reached."
+        return None
+
+    def _opener_limit(self, at: str) -> str | None:
+        """Why no opener card may be filed now: one waits already (one at a time, across chats), or the owner's own
+        drafts fill their three places, and an opener yields to them."""
+        if self._conn.execute(
+            "SELECT 1 FROM proposals WHERE kind = 'cross_chat' AND status = 'pending' "
+            f"AND julianday(created_at) > julianday(?) - 2.0 / 24 AND {OPENER_BODY}", (at,),
+        ).fetchone():
+            return "An opener card is already waiting for the owner."
+        if self._conn.execute(
+            "SELECT COUNT(*) FROM proposals WHERE kind = 'cross_chat' AND status = 'pending' "
+            f"AND julianday(created_at) > julianday(?) - 2.0 / 24 AND NOT {OPENER_BODY}", (at,),
+        ).fetchone()[0] >= 3:
+            return "The owner's own messages fill the waiting places."
         return None
 
     async def card_limit(self, at: str, day_start: str) -> str | None:
@@ -255,7 +278,7 @@ class ProposalsMixin:
 
     async def create_cross_chat_card(
         self, body: dict, at: str, day_start: str, *, auto_approved: bool = False, undo_seconds: int | None = None,
-        mind_id: int | None = None,
+        mind_id: int | None = None, kv: dict[str, str] | None = None,
     ) -> None:
         """File a message for another chat with the owner. `auto_approved` files it already approved and queued, with
         its own source so the Waiting page shows it went out without a card (the owner asked, and the checks were clean).
@@ -263,7 +286,9 @@ class ProposalsMixin:
         only the delivery worker's `sent` transition says it reached the chat. `mind_id` links it to the `ask` it
         answers (dom.mind), at most once per chat while an earlier answer is pending or sent; or to the `follow_up` it
         carries from a group to that person's own DM (dom.follow_ups), the one thing Dom files from a chat that is not
-        the owner's. That item waits on this delivery (`_follow_delivery`)."""
+        the owner's. That item waits on this delivery (`_follow_delivery`). A body with `opener` is an opener Dom
+        asks the owner about (K2): it has its own budget (`_opener_limit`), and `kv` (its throttles) is written in the
+        same transaction, so a card filed always uses up the opener it is."""
         def create() -> None:
             source, target = body["source_chat_id"], body["target_chat_id"]
             with self._tx() as conn:
@@ -281,7 +306,10 @@ class ProposalsMixin:
                     raise ValueError("Choose a group or a friend's chat.")
                 if self._resolve_chat_id(str(target)) != str(target) or not self._is_chat_approved(str(target)):
                     raise ValueError("That chat is no longer available. Choose it again.")
-                if (full := self._card_limit(at, day_start)) is not None:
+                opener = "opener" in body
+                if opener and (auto_approved or mind_id is not None):
+                    raise ValueError("An opener waits for the owner's card.")
+                if (full := self._opener_limit(at) if opener else self._card_limit(at, day_start)) is not None:
                     raise CrossChatFull(full)
                 if undo_seconds is not None and conn.execute(
                     "SELECT COUNT(*) FROM cross_chat WHERE status = 'queued' AND send_after IS NOT NULL",
@@ -303,7 +331,10 @@ class ProposalsMixin:
                     (source, target, body["text"], body["reason"], status, at, at, send_after, mind_id, status, at),
                 ).fetchone()[0]
                 kind_label = "video note" if body.get("video_note") else "voice note" if body.get("voice") else "message"
-                title = f'Send a {kind_label} to "{body["target_title"]}"'
+                title = (
+                    f'Start a conversation in "{body["target_title"]}"' if opener
+                    else f'Send a {kind_label} to "{body["target_title"]}"'
+                )
                 proposal_source = UNDO_SENT_SOURCE if undo_seconds is not None else AUTO_SENT_SOURCE if auto_approved else "message_chat"
                 proposal_row = conn.execute(
                     "INSERT INTO proposals (kind, title, body_json, source, created_at, status, decided_at) "
@@ -331,9 +362,44 @@ class ProposalsMixin:
                 else:
                     event = f"Proposed #{proposal_ref}: {title}"
                 self._insert_owner_event(conn, event, at)
+                if kv:
+                    self._write_kv(conn, kv)
             self._append_owner_event_transcript(event, at)
 
         await self._run(create)
+
+    async def drop_waiting_openers(self, scope: str, at: str, why: str) -> int:
+        """Drop the opener cards for `scope` (group or friend_dm) still waiting for the owner, and close their cards
+        with `why` (an opener switched off). Nothing goes out for them; their approval is refused as not pending."""
+        def drop() -> int:
+            events = []
+            with self._tx() as conn:
+                rows = conn.execute(
+                    "SELECT c.id, c.proposal_id, c.text, c.target_chat_id, json_extract(p.body_json, '$.target_title') "
+                    "AS title FROM cross_chat c JOIN proposals p ON p.id = c.proposal_id "
+                    "WHERE c.status = 'awaiting_approval' AND p.status = 'pending' "
+                    f"AND {OPENER_BODY} AND json_extract(p.body_json, '$.opener.scope') = ?", (scope,),
+                ).fetchall()
+                for row in rows:
+                    conn.execute(
+                        "UPDATE cross_chat SET status = 'dropped', drop_reason = ?, updated_at = ?, "
+                        "status_history = json_insert(status_history, '$[#]', json_object('status', 'dropped', 'at', ?)) "
+                        "WHERE id = ?", (why, at, at, row["id"]),
+                    )
+                    conn.execute(
+                        "UPDATE proposals SET status = 'expired', decided_at = ?, "
+                        "body_json = json_set(body_json, '$.closed', ?) WHERE id = ? AND status = 'pending'",
+                        (at, why, row["proposal_id"]),
+                    )
+                    title = row["title"] or str(row["target_chat_id"])
+                    events.append(f'Delivery to "{title}" dropped ({why}): {" ".join(row["text"].split())[:80]}')
+                for event in events:
+                    self._insert_owner_event(conn, event, at)
+            for event in events:
+                self._append_owner_event_transcript(event, at)
+            return len(rows)
+
+        return await self._run(drop)
 
     async def pending_cross_chat_sends(self) -> list[dict[str, Any]]:
         """Messages waiting out their undo window, soonest first."""
@@ -510,6 +576,7 @@ class ProposalsMixin:
             with self._tx() as conn:
                 row = conn.execute(
                     "SELECT c.*, p.status AS approval_status, p.created_at AS card_created_at, "
+                    f"COALESCE({OPENER_BODY}, 0) AS opener, "
                     "(SELECT title FROM chats WHERE chat_id = CAST(c.target_chat_id AS TEXT)) AS target_title "
                     "FROM cross_chat c LEFT JOIN proposals p ON c.proposal_id = p.id WHERE c.id = ? AND c.status = ?",
                     (item_id, before),
@@ -533,7 +600,7 @@ class ProposalsMixin:
                             row["card_created_at"] or row["created_at"]
                         ) >= timedelta(hours=2):
                             status, why = "dropped", "expired"
-                        elif day_start is not None and self._cross_chat_send_count(day_start) >= 10:
+                        elif day_start is not None and not row["opener"] and self._cross_chat_send_count(day_start) >= 10:
                             status, why = "dropped", "daily limit"
                 if status == "dropped":
                     title = row["target_title"] or str(row["target_chat_id"])
@@ -798,6 +865,9 @@ class ProposalsMixin:
                 # A note edit closed without a decision answers why (`close_proposal`) rather than "expired".
                 "SELECT id, CASE WHEN status = 'expired' AND kind = 'memory_edit' AND json_valid(body_json) "
                 "THEN COALESCE(json_extract(body_json, '$.closed'), status) "
+                # An opener card whose switch was turned off while it waited (`drop_waiting_openers`).
+                "WHEN status = 'expired' AND kind = 'cross_chat' AND json_valid(body_json) "
+                "AND json_extract(body_json, '$.closed') = 'switched off' THEN 'switched_off' "
                 # A reminder card turned into a job card was not turned down.
                 "WHEN status = 'rejected' AND kind = 'reminder' AND json_valid(body_json) "
                 "AND json_extract(body_json, '$.became_job') IS NOT NULL THEN 'became_job' ELSE status END AS status "

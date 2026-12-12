@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from aiogram.exceptions import TelegramAPIError
 
 from dom import access, plugin_pitches, turn_log
+from dom.cross_chat import chat_name
 from dom.goals import checkin_opener_note
 from dom.models import Scope, StoredMessage
 from dom.noticings import card_markup, format_card
@@ -76,9 +77,12 @@ class Openers:
     def _still_on(self, chat_id: int, scope: Scope, card: dict | None = None) -> bool:
         """Whether the switch that let this opener start is still on, read right before each thing it sends (a switch
         turned off while Dom came online, between bubbles or while media was made stops the rest): openers in this
-        chat, or for a plugin pitch `card` in the owner's DM, pitches."""
+        chat, or for a plugin pitch `card` in the owner's DM, pitches. Outside the owner's DM only Allow sends by
+        itself: under Ask first an opener goes out from its card (dom.cross_chat), never from here."""
         if scope == "owner_dm" and not self.app.config.openers.enabled:
             return card is not None and card["kind"] == plugin_pitches.KIND and self._enabled(chat_id, scope)
+        if scope != "owner_dm" and self._level(scope) != "allow":
+            return False
         return self._enabled(chat_id, scope)
 
     def _level(self, scope: Scope) -> access.Level:
@@ -86,8 +90,8 @@ class Openers:
         return access.level(self.app.config, "openers_groups" if scope == "group" else "openers_friends")
 
     def _scan(self) -> tuple[bool, bool]:
-        """Whether to look at groups, and at friends' DMs, for an opener."""
-        return self._level("group") == "allow", self._level("friend_dm") == "allow"
+        """Whether to look at groups, and at friends' DMs, for an opener: under Allow, or Ask first."""
+        return self._level("group") != "off", self._level("friend_dm") != "off"
 
     def _enabled(self, chat_id: int, scope: Scope) -> bool:
         config = self.app.config.openers
@@ -95,7 +99,12 @@ class Openers:
             return (config.enabled or self._pitch_only()) and chat_id == self.app.owner_id
         if self.app.owner_id is None or chat_id == self.app.owner_id:
             return False
-        return self._level(scope) == "allow"
+        return self._level(scope) != "off"
+
+    async def delivered(self, chat_id: int, msg_id: int) -> None:
+        """An opener the owner approved went out (dom.cross_chat): no new one there until someone answers it, as
+        `on_sent` keeps it under Allow. Its counts were written when its card was filed."""
+        await self.app.store.kv_set(f"{LAST_MESSAGE}:{chat_id}", str(msg_id))
 
     async def maybe(self, now: datetime) -> None:
         app = self.app
@@ -268,6 +277,9 @@ class Openers:
             return await dispatch.turn_allowed(chat_id, scope)
 
         opener_note = checkin_opener_note(goal_checkin) if (owner_dm and goal_checkin is not None) else NOTE
+        # Under Ask first the card shows exactly what goes, so the opener is text only (K2 §10, Q2).
+        level = None if owner_dm else self._level(scope)
+        proactive = app.config.studio.proactive and level != "ask"
         with model_request("chat", chat_id, allowed, unprompted=True):
             await check_model_allowed()
             if scope == "group" and not await self._group_can_send(chat_id):
@@ -278,10 +290,12 @@ class Openers:
             # goal check-in is about the owner's goal, not Dom's day. With proactive media off, openers stay text.
             actions = await dispatch._compose_turn(
                 chat_id, scope, None, None, window, until, 0, False, habits, extra_note=opener_note,
-                opener=goal_checkin is None, allow_media=app.config.studio.proactive,
+                opener=goal_checkin is None, allow_media=proactive,
             )
-        if not app.config.studio.proactive:
+        if not proactive:
             actions = actions.model_copy(update={"voice": None, "video_note": None, "image": None, "image_place": None})
+        if level == "ask":  # nor a sticker or a GIF: the card shows text
+            actions = actions.model_copy(update={"sticker": None, "gif": None})
         # Media goes through the same screen as a reply's: kind switches, private text, the leak check.
         actions = await dispatch._screen_studio(chat_id, scope, actions, "")
         if actions.no_response or not (
@@ -294,6 +308,11 @@ class Openers:
         if not owner_dm and await dispatch._hold_for_leak_check(chat_id, scope, actions, ""):
             turn_log.outcome("Held back: possible leak")
             return
+        if not owner_dm and self._level(scope) != level:  # switched while it was written: not this time
+            return
+        if level == "ask":
+            await self._ask_owner(chat_id, scope, latest, actions, count_key, message_key)
+            return
 
         async with dispatch._dispatch_slot(chat_id, wait_media=False):
             present, _ = await self._presence(chat_id, scope, read_habits(app.home))
@@ -301,7 +320,7 @@ class Openers:
                 return
             day = self._day(dispatch.now())
             sent = await self._sent_today(day, count_key)
-            if not self._enabled(chat_id, scope) or sent >= app.config.openers.max_per_day:
+            if not self._still_on(chat_id, scope) or sent >= app.config.openers.max_per_day:
                 return
             if owner_dm and not app.config.openers.enabled:  # turned off since: a composed opener needs them on
                 return
@@ -354,7 +373,7 @@ class Openers:
                 # Media is made after the dispatch slot is released: before each send it is checked again like a
                 # bubble (the group can still be written to, Dom is still around, nobody wrote meanwhile), and the
                 # chat's openers and proactive media must still be on.
-                if not self._enabled(chat_id, scope) or not app.config.studio.proactive:
+                if not self._still_on(chat_id, scope) or not app.config.studio.proactive:
                     return False
                 try:
                     await authorize_message()
@@ -387,3 +406,40 @@ class Openers:
                 turn_log.outcome("Texted first")
             elif queued and not sent_ids:
                 turn_log.outcome("Queued media to send first")  # booked when it lands (on_sent), not now
+
+    async def _ask_owner(
+        self, chat_id: int, scope: Scope, latest: tuple[int, str], actions, count_key: str, message_key: str,
+    ) -> None:
+        """Ask first (K2 design §2.2, §3.4): bring the composed opener to the owner as a card instead of sending it.
+        Filing the card uses up the opener: the message key (no new ask there until someone writes), the chat's count
+        for the day and the day's budget are written with the card, in its transaction, whether it is approved or
+        not. When it cannot be filed (an opener card already waits, the owner's drafts fill the places, private text,
+        a chat no longer approved), nothing is sent and only the attempt counts."""
+        app, store, dispatch = self.app, self.app.store, self.app.dispatch
+        if await store.latest_chat_message(chat_id) != latest:  # someone wrote while it was being written
+            return
+        now = dispatch.now()
+        day = self._day(now)
+        sent = await self._sent_today(day, count_key)
+        if sent >= app.config.openers.max_per_day or await self._budget_spent(now):
+            return
+        text = "\n\n".join(bubble.text for bubble in actions.bubbles)
+        title = next(
+            (chat_name(row) for row in await store.list_approved_chats() if str(row["chat_id"]) == str(chat_id)),
+            str(chat_id),
+        )
+        kv = {
+            message_key: str(latest[0]),
+            count_key: f"{day}/{sent + 1}",
+            STARTED: f"{day}/{await self._sent_today(day, STARTED) + 1}",
+        }
+        try:
+            await dispatch.cross_chat.file_opener(
+                chat_id, title, text, scope=scope, anchor_msg_id=latest[0],
+                quiet_hours=int((now - _timestamp(latest[1])).total_seconds() // 3600),
+                leak_checked=app.config.leak_cutoff is not None, kv=kv,
+            )
+        except ValueError as error:  # CrossChatFull too: nothing filed, nothing sent
+            turn_log.outcome(f"Opener card not filed: {error}")
+            return
+        turn_log.outcome("Asked the owner to approve an opener")
