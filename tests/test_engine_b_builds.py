@@ -108,6 +108,8 @@ async def test_every_subscription_build_waits_on_a_card_with_its_brief_and_limit
     body = json.loads(card["body_json"])
     assert card["title"] == "Build on your subscription"
     assert body["build"]["engine"] == "subscription" and body["build"]["limits"] == {"minutes": 15, "steps": 40}
+    assert body["build"]["policy"] == app.config.desktop.builds.subscription.policy()
+    assert body["build"]["policy"]["agent"] == "claude"
     sent = str(app.bot.calls)
     assert "up to 15 minutes and 40 tool calls" in sent and "Make the app print hi" in sent
     assert "every run waits for your OK" in sent and "outside content" not in sent
@@ -127,7 +129,8 @@ async def test_the_web_card_says_it_is_a_subscription_build(make_app, tmp_path):
     await start_tool(app).handler(dict(ARGS), owner_ctx(app))
     [card] = (await _proposals(app, "desktop_task"))["cards"]
     assert card["label"] == "Build on your subscription, asked for every run"
-    assert "Engine: your subscription coding agent" in desktop_task_detail(card["body"])
+    assert "Engine: Claude Code on your subscription" in desktop_task_detail(card["body"])
+    assert "reaching only api.anthropic.com" in desktop_task_detail(card["body"])
 
 
 async def test_subscription_builds_are_off_by_default(make_app):
@@ -161,10 +164,19 @@ class Usage:
         self.rows.append((kind, model, host, usage, chat_id))
 
 
-async def engine_b_build(make_app, tmp_path, agent_mode="build", mode="ok", **settings):
+RECORDED = object()
+
+
+async def engine_b_build(make_app, tmp_path, agent_mode="build", mode="ok", policy=RECORDED, **settings):
+    """A whole build from the owner's tap. `policy` is the agent and rules the tap approved: by default the ones
+    configured, as a card records them; None for a task from before they were recorded."""
     app = make_app()
     sbx_log, agent_log = switch(app, tmp_path, mode, agent_mode, **settings)
     spec = projects.build_spec({**ARGS, "limits": LIMITS})
+    if policy is RECORDED:
+        spec["policy"] = app.config.desktop.builds.subscription.policy()
+    elif policy is not None:
+        spec["policy"] = policy
     projects.prepare(app.home.root, spec)
     (projects.projects_dir(app.home.root) / "owner" / "hello" / "test_app.py").write_text(TEST)
     box = LocalBox(projects.stage(app.home.root, "default"))
@@ -242,6 +254,140 @@ async def test_a_build_switched_off_after_its_tap_never_starts_a_sandbox(make_ap
     row, receipt, app, sbx_log, _ = await engine_b_build(make_app, tmp_path)
     assert row["status"] == "failed" and "turned off" in row["error"]
     assert not any(args[0] == "create" for args in calls(sbx_log))
+
+
+# ---- the agent the owner approved is the one that runs -----------------------------------------------------------------
+
+
+def reconfigure(app, **update):
+    """The owner changes [desktop.builds.subscription] (the settings page, or an edit and a restart)."""
+    builds = app.config.desktop.builds
+    sub = builds.subscription.model_copy(update=update)
+    app.config = app.config.model_copy(update={"desktop": app.config.desktop.model_copy(
+        update={"builds": builds.model_copy(update={"subscription": sub})})})
+
+
+def to_codex(app):
+    reconfigure(app, agent="codex")
+
+
+async def card_app(make_app, tmp_path):
+    """Engine B on, a desktop that can run it, and a card waiting for the owner's tap."""
+    app = make_app()
+    sbx_log, _ = switch(app, tmp_path)
+    box = LocalBox(projects.stage(app.home.root, "default"))
+    app.sandbox = box
+    worker = adopt(app, DesktopWorker(app, box))
+    app.client.usage = Usage()
+    assert await start_tool(app).handler(dict(ARGS), owner_ctx(app)) == HELD_SUBSCRIPTION_RESULT
+    [card] = await app.proposals.pending()
+    return app, worker, card, sbx_log
+
+
+def status_of(app, proposal_id):
+    return app.store._conn.execute("SELECT status, body_json FROM proposals WHERE id = ?", (proposal_id,)).fetchone()
+
+
+async def asked_again(app, old_id, agent):
+    """The old card closed as superseded and one fresh card waits, under the agent configured now."""
+    old = status_of(app, old_id)
+    assert old[0] == "expired" and json.loads(old[1])["closed"] == "superseded"
+    [fresh] = await app.proposals.pending()
+    body = json.loads(fresh["body_json"])
+    assert fresh["id"] != old_id and fresh["title"] == "Build on your subscription"
+    assert body["brief"] == ARGS["brief"] and body["build"]["name"] == "hello"
+    assert body["build"]["policy"] == app.config.desktop.builds.subscription.policy()
+    assert body["build"]["policy"]["agent"] == agent
+    return fresh
+
+
+async def test_an_agent_changed_between_card_and_tap_starts_nothing_and_asks_again(make_app, tmp_path):
+    app, worker, card, sbx_log = await card_app(make_app, tmp_path)
+    to_codex(app)
+    outcome = await app.proposals.decide(card["id"], True, revision=card["revision"])
+    assert outcome.approval == "closed"
+    assert "The coding agent changed since you approved this (Claude Code → Codex)" in outcome.message
+    assert "approve again" in outcome.message and "A fresh card is waiting" in outcome.message
+    assert await app.store.desktop_tasks(OWNER) == [] and worker.busy() is False  # nothing claimed, nothing queued
+    assert not sbx_log.exists() or not any(args[0] == "create" for args in calls(sbx_log))
+    fresh = await asked_again(app, card["id"], "codex")
+    assert "Engine: Codex on your subscription" in str(app.bot.calls)
+    assert any("(Claude Code → Codex)" in event for event in owner_events(app, "did not start"))
+    assert fresh["revision"] != card["revision"]
+
+
+async def test_a_card_from_before_the_agent_was_recorded_asks_again_on_its_tap(make_app, tmp_path):
+    app, worker, card, _ = await card_app(make_app, tmp_path)
+    body = json.loads(card["body_json"])
+    del body["build"]["policy"]  # filed by a Dom that did not record the agent
+    app.store._conn.execute("UPDATE proposals SET body_json = ? WHERE id = ?", (json.dumps(body), card["id"]))
+    [card] = await app.proposals.pending()
+    outcome = await app.proposals.decide(card["id"], True, revision=card["revision"])
+    assert outcome.approval == "closed" and "before Dom recorded which coding agent" in outcome.message
+    assert await app.store.desktop_tasks(OWNER) == []
+    await asked_again(app, card["id"], "claude")
+
+
+async def test_other_rules_changed_since_the_card_also_ask_again(make_app, tmp_path):
+    app, _, card, _ = await card_app(make_app, tmp_path)
+    reconfigure(app, hosts=["api.anthropic.com", "example.com"])
+    outcome = await app.proposals.decide(card["id"], True, revision=card["revision"])
+    assert outcome.approval == "closed" and "Claude Code settings changed" in outcome.message
+    assert "hosts it may reach" in outcome.message
+    assert await app.store.desktop_tasks(OWNER) == []
+
+
+async def test_an_unchanged_agent_runs_from_the_tap_as_before(make_app, tmp_path):
+    app, worker, card, sbx_log = await card_app(make_app, tmp_path)
+    (projects.projects_dir(app.home.root) / "owner").mkdir(parents=True, exist_ok=True)
+    outcome = await app.proposals.decide(card["id"], True, revision=card["revision"])
+    assert (outcome.approval, outcome.delivery) == ("approved", "started")
+    await asyncio.wait_for(asyncio.shield(worker._job), 120)
+    [task] = await app.store.desktop_tasks(OWNER)
+    assert json.loads(task["build_json"])["policy"] == app.config.desktop.builds.subscription.policy()
+    assert any(args[0] == "create" for args in calls(sbx_log))  # the sandbox ran the approved agent
+    assert task["status"] in ("done", "failed") and "approve again" not in (task["error"] or "")
+    assert await app.proposals.pending() == []
+
+
+async def test_an_agent_changed_between_tap_and_run_never_runs_and_asks_again(make_app, tmp_path, monkeypatch):
+    original = DesktopWorker._engine_b
+
+    async def changed_meanwhile(self, client, row, build, progress):
+        to_codex(self.app)  # a reload or a restart between the tap and the run
+        return await original(self, client, row, build, progress)
+
+    monkeypatch.setattr(DesktopWorker, "_engine_b", changed_meanwhile)
+    row, receipt, app, sbx_log, agent_log = await engine_b_build(make_app, tmp_path)
+    assert row["status"] == "failed"
+    assert "The coding agent changed since you approved this (Claude Code → Codex)" in row["error"]
+    assert "A fresh card is waiting for your OK" in row["error"]
+    assert not any(args[0] == "create" for args in calls(sbx_log)) and not lines(agent_log)
+    assert app.client.usage.rows == []
+    assert (app.home.root / "projects" / "owner" / "hello").exists()  # the project came back home
+    [fresh] = await app.proposals.pending()
+    body = json.loads(fresh["body_json"])
+    assert body["build"]["policy"]["agent"] == "codex" and body["build"]["create"] is None
+    assert body["build"]["shown"]["test"] == ARGS["test_command"] and body["brief"] == ARGS["brief"]
+
+
+async def test_a_task_from_before_the_agent_was_recorded_never_runs(make_app, tmp_path):
+    row, receipt, app, sbx_log, agent_log = await engine_b_build(make_app, tmp_path, policy=None)
+    assert row["status"] == "failed" and "before Dom recorded which coding agent" in row["error"]
+    assert not any(args[0] == "create" for args in calls(sbx_log)) and not lines(agent_log)
+    [fresh] = await app.proposals.pending()
+    assert json.loads(fresh["body_json"])["build"]["policy"]["agent"] == "claude"
+
+
+def test_a_policy_change_names_what_changed():
+    claude = {"agent": "claude", "command": ["a"], "template": "", "hosts": ["api.anthropic.com"], "sbx": "sbx"}
+    assert projects.policy_change(claude, dict(claude)) is None
+    assert "(Claude Code → Codex)" in projects.policy_change(claude, {**claude, "agent": "codex"})
+    assert "sandbox template" in projects.policy_change(claude, {**claude, "template": "other"})
+    assert "before Dom recorded" in projects.policy_change(None, claude)
+    with pytest.raises(projects.ProjectError):
+        projects.check_policy({**claude, "agent": "gemini"})
+    assert projects.check_policy(claude) == claude
 
 
 # ---- security review fixes (9 Dec) -------------------------------------------------------------------------------------
@@ -434,7 +580,7 @@ async def test_a_cancel_while_the_sandbox_is_being_removed_never_sends_the_proje
     monkeypatch.setattr(subscription, "discard", slow)
     app = make_app()
     switch(app, tmp_path)
-    spec = projects.build_spec({**ARGS, "limits": LIMITS})
+    spec = projects.build_spec({**ARGS, "limits": LIMITS, "policy": app.config.desktop.builds.subscription.policy()})
     projects.prepare(app.home.root, spec)
     box = LocalBox(projects.stage(app.home.root, "default"))
     app.sandbox = box

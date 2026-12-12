@@ -780,6 +780,7 @@ SUBSCRIPTION_HOSTS: dict[str, tuple[str, ...]] = {  # the vendor endpoints each 
     # talks to api.openai.com.
     "codex": ("api.openai.com", "chatgpt.com", "auth.openai.com"),
 }
+SUBSCRIPTION_LABELS: dict[str, str] = {"claude": "Claude Code", "codex": "Codex"}
 _HOST = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 
 
@@ -792,7 +793,8 @@ class SubscriptionBuildsConfig(BaseModel):
     enabled: bool = Field(
         False,
         description="Let Dom offer a build typed by your subscription coding agent (engine B). Every run asks you first, "
-        "on a card with the brief and its limits. It runs in a Docker Sandboxes microVM (the `sbx` CLI) that holds "
+        "on a card with the brief, its limits and the agent that runs it; if the agent or its rules change before it "
+        "runs, it asks again. It runs in a Docker Sandboxes microVM (the `sbx` CLI) that holds "
         "only that project, reaches only the agent's vendor, and never sees Dom's home, keys or your login. Off: "
         "start_desktop_task refuses engine = subscription, and a card tapped later does not start one.",
     )
@@ -844,6 +846,13 @@ class SubscriptionBuildsConfig(BaseModel):
             return list(self.command)
         default, args = ACP_COMMANDS[self.agent]
         return [default, *args]
+
+    def policy(self) -> dict:
+        """What decides who receives a build's project and under which rules: the agent, the adapter it runs as, the
+        sandbox's image and CLI, and the only hosts it may reach. A build's card shows it and its snapshot binds it
+        (dom.projects.policy_change): a run under any other policy waits for the owner's OK again."""
+        return {"agent": self.agent, "command": self.adapter(), "template": self.template,
+                "hosts": sorted(self.allowed_hosts()), "sbx": self.sbx}  # sorted: reordering is no change
 
 
 class BuildsConfig(BaseModel):

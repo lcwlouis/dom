@@ -870,8 +870,9 @@ async def _start_desktop_task(args: dict, ctx: TurnCtx) -> str:
         if settings is None or not settings.enabled:
             return ("error: Not started and not queued: builds on the subscription are turned off "
                     "([desktop.builds.subscription] enabled = false). Tell the owner.")
-        # Every run asks the owner first (owner decision, 2026-12-06), on a card with the brief and these limits.
-        build["limits"] = {"minutes": settings.minutes, "steps": settings.max_steps}
+        # Every run asks the owner first (owner decision, 2026-12-06), on a card with the brief, these limits and the
+        # agent and rules it runs under, which its tap and its run compare with the settings then.
+        build = projects.held_to(build, settings)
         return await _hold_desktop_task(args, ctx, build, held=HELD_SUBSCRIPTION_RESULT, outside=ctx.tainted)
     if ctx.tainted:  # outside content may have asked for this task: it waits for the owner's Approve
         return await _hold_desktop_task(args, ctx, build)
@@ -911,7 +912,7 @@ async def _hold_desktop_task(
                 build = {**build, "shown": approved.as_dict()}
         body["build"] = build
     try:
-        title = "Build on your subscription" if build is not None and build.get("engine") else "Start a desktop task"
+        title = projects.SUBSCRIPTION_TITLE if build is not None and build.get("engine") else "Start a desktop task"
         await ctx.app.proposals.create("desktop_task", title, body, "start_desktop_task")
     except ValueError as exc:
         return f"error: Not started and not queued: {exc}. Tell the owner it did not start."
