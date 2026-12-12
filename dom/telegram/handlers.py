@@ -672,10 +672,16 @@ async def _execute_core_owner_command(
     if command == "/pending":
         waiting, sent_count = await gate.resend_pending(app.bot, app.store, app.owner_id, sleep=app.sleep)
         await owner.record_event(app, f"{who} ran /pending: {await owner.pending_summary(app)}")
-        if not waiting:
-            await _send(app, msg.chat_id, "No chats waiting for approval.")
-        elif not sent_count:
+        if waiting and not sent_count:
             await _send(app, msg.chat_id, "Couldn't resend the pending approval prompts in Telegram.")
+        # The dashboard's own count of what waits for the owner (chat approvals are only one kind of it).
+        from dom.web import owner_queue
+
+        queue = await owner_queue.read(app)
+        line = (owner_queue.describe(queue["decisions"], queue["automatic_sends"]) or "Nothing is waiting for you") + "."
+        if queue["decisions"] > waiting:
+            line += " The rest are on the dashboard's Waiting page." if waiting else " They're on the dashboard's Waiting page."
+        await _send(app, msg.chat_id, line)
         return
     if command == "/status":
         await owner.show_view(app, msg.chat_id, await owner.render_status(app))

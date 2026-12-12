@@ -26,7 +26,7 @@ class FakeMediaClient:
         self.error = error
         self.content = content
 
-    async def complete(self, messages, tools):
+    async def complete(self, messages, tools, *, once=False):
         self.calls.append((messages, tools))
         if self.error:
             raise self.error

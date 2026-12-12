@@ -657,10 +657,39 @@ async def test_pending_command_resends_prompts_for_pending_chats(make_app):
     await handlers.handle_message(app, tg(chat_id=-2002, sender=333, text="hey"))  # another pending group
     app.bot.calls.clear()
     await handlers.handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="/pending", msg_id=9))
-    prompts = app.bot.of("send", OWNER)
+    prompts = [p for p in app.bot.of("send", OWNER) if "reply_markup" in p[3]]  # the approval prompts, not the count line
     callbacks = sorted(b.callback_data for p in prompts for b in p[3]["reply_markup"].inline_keyboard[0])
     assert callbacks == sorted([f"approve:{GROUP}", f"ignore:{GROUP}", "approve:-2002", "ignore:-2002"])
     assert app.script.requests == []  # a command, not a model turn
+
+
+async def test_pending_command_counts_the_whole_owner_queue_as_the_dashboard_does(make_app):
+    from dom.web import owner_queue
+
+    app = make_app()
+    await handlers.handle_message(app, tg())  # one pending group: a chat approval
+    now = app.dispatch.now()
+    await app.store.create_desktop_permission_request(
+        action="download", site="example.org", detail="x", token_hash="desktop", created_at=now.isoformat(),
+    )
+    queue = await owner_queue.read(app)
+    assert (queue["decisions"], queue["automatic_sends"]) == (2, 0)  # the chat approval and the permission
+    app.bot.calls.clear()
+    await handlers.handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="/pending", msg_id=9))
+    texts = [call[2] for call in app.bot.of("send", OWNER) if isinstance(call[2], str)]
+    assert texts[-1] == "2 things need you. The rest are on the dashboard's Waiting page."
+    assert texts[-1].startswith(owner_queue.describe(queue["decisions"], queue["automatic_sends"]) + ".")
+
+
+async def test_pending_command_with_no_chat_waiting_points_at_the_dashboard_for_all_of_it(make_app):
+    app = make_app()
+    await app.store.create_desktop_permission_request(
+        action="download", site="example.org", detail="x", token_hash="desktop", created_at=app.dispatch.now().isoformat(),
+    )
+    app.bot.calls.clear()
+    await handlers.handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="/pending", msg_id=9))
+    texts = [call[2] for call in app.bot.of("send", OWNER) if isinstance(call[2], str)]
+    assert texts[-1] == "1 thing needs you. They're on the dashboard's Waiting page."
 
 
 async def test_pending_command_is_owner_only(make_app):
