@@ -569,8 +569,10 @@ async def test_a_reminder_made_here_fires_through_the_normal_scheduler(make_app,
 async def test_the_same_key_never_makes_two_and_a_retry_after_a_lost_response_finds_the_first(make_app, browser):
     app = make_app()
     async with browser(app) as client:
-        twice = await asyncio.gather(*(client.post(CREATE, headers=JSON, json=form()) for _ in range(2)))
-        assert [r.status_code for r in twice] == [200, 200]
+        three = await asyncio.gather(*(client.post(CREATE, headers=JSON, json=form()) for _ in range(3)))
+        assert [r.status_code for r in three] == [200, 200, 200]
+        assert sorted(r.json()["created"] for r in three) == [False, False, True]  # one made it; the others say so
+        assert len({r.json()["reminder"]["id"] for r in three}) == 1
         assert len(await app.dispatch.reminders.active()) == 1
         # The response never reached the form. The clock has moved past the time; the retry still gives the reminder back.
         app.dispatch.now.advance(days=3)
@@ -638,9 +640,10 @@ async def test_repeat_forms_and_the_limits_the_remind_tool_has(make_app, browser
             assert made["reminder"]["repeat"] == repeat
         assert [r["repeat"] for r in await app.dispatch.reminders.active()] == ["", "daily", "weekdays", "weekly"]
         foreign = await client.post(CREATE, headers=JSON, json=form(9, repeat="daily", timezone="Asia/Singapore"))
-        assert foreign.status_code == 422 and "follows your own time zone, UTC" in foreign.json()["detail"]
+        assert foreign.status_code == 422 and foreign.json()["detail"] == "Repeating reminders use your own time zone (UTC). Clear the time zone or make it a one-off."
         for bad in ({"repeat": "monthly"}, {"importance": "urgent"}, {"text": ""}, {"text": "x" * 1001}, {"time": "25:00"},
-                    {"date": "tomorrow"}, {"key": "has space in it......"}, {"extra": 1}):
+                    {"date": "tomorrow"}, {"date": "2026-02-30"}, {"date": 20260102}, {"time": "09:30:45+05:00"}, {"time": 3600},
+                    {"time": "9:30"}, {"time": "09:30:00"}, {"key": "has space in it......"}, {"extra": 1}):
             assert (await client.post(CREATE, headers=JSON, json={**form(9), **bad})).status_code == 422, bad
         assert (await client.post(CREATE, headers=JSON, json={**FORM})).status_code == 422  # saving needs a key
         assert (await client.post(CREATE, headers=JSON, json={**form(9), "key": "short"})).status_code == 422
@@ -664,3 +667,20 @@ async def test_creating_needs_a_claimed_owner(make_app, browser):
     app.store.owner_id = None
     async with browser(app) as client:
         assert (await client.post(CREATE, headers=JSON, json=form())).status_code == 409
+
+
+async def test_a_key_used_for_a_different_reminder_is_refused_not_answered_with_the_old_one(make_app, browser):
+    app = make_app()
+    async with browser(app) as client:
+        first = (await client.post(CREATE, headers=JSON, json=form())).json()
+        for other in ({"text": "Call the bank"}, {"time": "18:00"}, {"date": "2026-01-03"}, {"repeat": "daily"},
+                      {"importance": "critical"}, {"timezone": "Asia/Singapore"}):
+            clash = await client.post(CREATE, headers=JSON, json=form(**other))
+            assert clash.status_code == 409 and clash.json()["detail"] == "This form was already used for a different reminder. Start a new one.", other
+        same = await client.post(CREATE, headers=JSON, json={**form(), "text": "  Water the plants "})  # the text is compared trimmed
+        assert same.json()["created"] is False and same.json()["reminder"]["id"] == first["reminder"]["id"]
+        # The check is also inside the save, for two submits that race past the early lookup.
+        from dom.store.proposals import ReminderKeyReused
+        with pytest.raises(ReminderKeyReused):
+            await app.dispatch.reminders.place("2026-01-02T10:00", "Something else", "normal", "", key=form()["key"])
+    assert len(await app.dispatch.reminders.list_all()) == 1

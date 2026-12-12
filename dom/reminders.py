@@ -9,6 +9,7 @@ until one delivery clears the mark."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -89,6 +90,10 @@ def _after_gap(wall: datetime, tz: ZoneInfo) -> datetime | None:
 
 
 WHEN_FORMAT = "when must be an ISO-8601 local date and time such as 2026-12-10T21:30"
+
+
+class TooManyReminders(ValueError):
+    """MAX_ACTIVE reminders are active already."""
 
 
 class NoSuchLocalTime(ValueError):
@@ -405,7 +410,8 @@ class Reminders:
             raise ValueError("invalid importance or repeat")
         tz = self.zone(zone)
         if repeat and tz != self._tz:
-            raise ValueError(f"a repeating reminder follows your own time zone, {self.app.config.timezone}")
+            raise ValueError(f"Repeating reminders use your own time zone ({self.app.config.timezone}). "
+                             "Clear the time zone or make it a one-off.")
         due = _parse_when(when, tz)
         now = self._now()
         if due <= now:
@@ -424,21 +430,40 @@ class Reminders:
     async def schedule(
         self, when: str, text: str, importance: str, repeat: str, *, source: str = "", zone: str = "", key: str = "",
     ) -> tuple[int, datetime]:
-        """Schedule a reminder and return its id and first due time in the configured timezone. A client `key` makes a
-        repeated call return the first one's reminder (see `Store.create_reminder`)."""
+        """Schedule a reminder and return its id and first due time in the configured timezone."""
+        reminder_id, due, _ = await self.place(when, text, importance, repeat, source=source, zone=zone, key=key)
+        return reminder_id, due
+
+    @staticmethod
+    def _key_digest(when: str, text: str, importance: str, repeat: str, zone: str) -> str:
+        """What a client key was used for: the same key with another reminder is a mistake, not a retry."""
+        return hashlib.sha256(json.dumps([text.strip(), when, zone, repeat, importance]).encode()).hexdigest()
+
+    async def made_with(self, key: str, when: str, text: str, importance: str, repeat: str, zone: str = "") -> int | None:
+        """The id of the reminder `key` already made for this same reminder (None if it made none, or it has expired);
+        ReminderKeyReused when it made a different one."""
+        return await self.app.store.reminder_for_key(key, self._key_digest(when, text, importance, repeat, zone))
+
+    async def place(
+        self, when: str, text: str, importance: str, repeat: str, *, source: str = "", zone: str = "", key: str = "",
+    ) -> tuple[int, datetime, bool]:
+        """`schedule`, also saying whether this call made the reminder. A client `key` makes a repeated call return
+        the first one's reminder and False (see `Store.create_reminder`); a key used for a different reminder raises
+        ReminderKeyReused."""
         app = self.app
         text, due, tz = self.plan(when, text, importance, repeat, zone)
         reminder_id, created = await app.store.create_reminder(
             app.owner_id, text, due.isoformat(), importance, repeat, self._now().isoformat(), MAX_ACTIVE, source, key,
+            self._key_digest(when, text, importance, repeat, zone),
         )
         if reminder_id is None:
-            raise ValueError(f"at most {MAX_ACTIVE} active reminders")
+            raise TooManyReminders(f"at most {MAX_ACTIVE} active reminders")
         if not created:
-            log.info("reminder #%s already holds this text and time; not created again", reminder_id)
+            log.info("reminder #%s already holds this text and time or key; not created again", reminder_id)
         else:
             await app.store.record_owner_event(
                 f"Scheduled {importance} reminder #{await app.store.public_id('r', reminder_id)} for {due.isoformat()}")
-        return reminder_id, due.astimezone(tz)
+        return reminder_id, due.astimezone(tz), created
 
     async def propose_import(self, when: str, text: str, importance: str, repeat: str, *, source: str,
                              assistant_task: bool | None) -> str:

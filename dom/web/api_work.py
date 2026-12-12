@@ -10,16 +10,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import date as Date, datetime, time as Time
+from datetime import date as Date, datetime
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from dom import skills
 from dom.briefs import list_briefs, markdown_blocks
 from dom.owner_time import day_label
-from dom.reminders import IMPORTANCE, NoSuchLocalTime, PastReminderTime, REPEATS
+from dom.reminders import IMPORTANCE, REPEATS, NoSuchLocalTime, PastReminderTime, TooManyReminders
+from dom.store.proposals import ReminderKeyReused
 from dom.telegram import owner
 from dom.desktop.receipts import shown_status
 from dom.desktop.worker import ACTIVE as DESKTOP_ACTIVE
@@ -73,13 +74,19 @@ class NewReminder(Strict):
     """A reminder as the dashboard's form describes it. `preview` checks it and shows the first time it will fire,
     saving nothing; saving needs `key`, which the form makes once and repeats on every retry of the same submit."""
     text: str = Field(min_length=1, max_length=MAX_REMINDER_TEXT)
-    date: Date
-    time: Time
+    date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")  # YYYY-MM-DD, exactly: nothing is read as a date that was not typed as one
+    time: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")  # HH:MM, exactly: no seconds and no offset to drop
     timezone: str = Field(default="", max_length=64)  # an IANA name; empty is the owner's own
     repeat: Literal[*REPEATS] = ""
     importance: Literal[*IMPORTANCE] = "normal"
     key: str = Field(default="", max_length=64, pattern=r"^[A-Za-z0-9_-]*$")
     preview: bool = False
+
+    @field_validator("date")
+    @classmethod
+    def _real_date(cls, value: str) -> str:
+        Date.fromisoformat(value)
+        return value
 
 
 class Bulk(Strict):
@@ -320,9 +327,9 @@ def _refused(exc: ValueError, new: NewReminder, zone: str) -> HTTPException:
         return HTTPException(422, "That day has already gone. Pick today or a later date." if exc.earlier_day
                              else "That time has already passed. Pick a time later than now.")
     if isinstance(exc, NoSuchLocalTime):
-        return HTTPException(422, f"{new.time:%H:%M} doesn't exist on {new.date:%d %b %Y} in {zone}: the clocks skip it. "
+        return HTTPException(422, f"{new.time} doesn't exist on {Date.fromisoformat(new.date):%d %b %Y} in {zone}: the clocks skip it. "
                                   "Pick a time just before or after.")
-    return HTTPException(409 if str(exc).startswith("at most") else 422, str(exc))
+    return HTTPException(409 if isinstance(exc, TooManyReminders) else 422, str(exc))
 
 
 @router.post(PREFIX + "/reminders/create")
@@ -334,10 +341,12 @@ async def create_reminder(request: Request) -> dict:
     reminders = app.dispatch.reminders
     if not new.preview and len(new.key) < MIN_KEY:
         raise HTTPException(422, "A key of at least 16 characters is needed to save a reminder.")
-    when, zone, tz = f"{new.date.isoformat()}T{new.time:%H:%M}", new.timezone, None
+    when, zone, tz = f"{new.date}T{new.time}", new.timezone, None
     try:
         tz = reminders.zone(zone)
-        if not new.preview and (made := await app.store.reminder_for_key(new.key)) is not None:
+        if not new.preview and (
+            made := await reminders.made_with(new.key, when, new.text, new.importance, new.repeat, zone)
+        ) is not None:
             return await _made(app, made, tz, created=False)  # a retry, whatever the clock says now
         if await reminders.holds(new.text):
             raise HTTPException(422, "This reads like an instruction for Dom, and a reminder is sent word for word. "
@@ -345,12 +354,14 @@ async def create_reminder(request: Request) -> dict:
         if new.preview:
             _, due, _ = reminders.plan(when, new.text, new.importance, new.repeat, zone)
         else:
-            made, due = await reminders.schedule(
+            made, due, created = await reminders.place(
                 when, new.text, new.importance, new.repeat, zone=zone, key=new.key)
+    except ReminderKeyReused:
+        raise HTTPException(409, "This form was already used for a different reminder. Start a new one.") from None
     except ValueError as exc:
         raise _refused(exc, new, getattr(tz, "key", zone)) from None
     if not new.preview:
-        return await _made(app, made, tz, created=True)
+        return await _made(app, made, tz, created=created)
     local = due.astimezone(tz)
     notes = ["That time happens twice when the clocks go back. Dom will use the first."] if reminders.is_ambiguous(when, tz) else []
     return {
