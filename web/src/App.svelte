@@ -6,6 +6,7 @@
   import Toaster from "$lib/components/Toaster.svelte";
   import { Button } from "$lib/components/ui/button";
   import * as Tooltip from "$lib/components/ui/tooltip";
+  import { onWrite } from "$lib/api";
   import { forwarded, gallery, locate, onboarding, search, secretEntry, setupWizard, waiting } from "$lib/nav";
   import { interceptLinks, navigate, route } from "$lib/router.svelte";
   import { shell } from "$lib/shell.svelte";
@@ -99,7 +100,10 @@
     const timer = setInterval(poll, 10_000);
     // A tab that was hidden finds out at once, not up to ten seconds after it shows (a lapsed sign-in clears the page).
     document.addEventListener("visibilitychange", poll);
+    // Every write may change the counts and Dom's status: ask again once it is over, whichever page wrote.
+    const wrote = onWrite(() => void shell.refresh());
     return () => {
+      wrote();
       clearInterval(timer);
       document.removeEventListener("visibilitychange", poll);
     };

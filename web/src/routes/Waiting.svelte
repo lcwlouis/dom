@@ -17,7 +17,7 @@
   import WandSparkles from "@lucide/svelte/icons/wand-sparkles";
   import ListFilter from "@lucide/svelte/icons/list-filter";
   import { Popover } from "bits-ui";
-  import { onMount, type Component, type Snippet } from "svelte";
+  import { onMount, tick, type Component, type Snippet } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
   import { invitesLabel, send, type ApproveAllResult, type WaitingCard, type WaitingData } from "$lib/api";
   import Code from "$lib/components/code/Code.svelte";
@@ -148,9 +148,53 @@
   /** The revision each proposal on the page was shown with: a decision names that version (dom/review.py). */
   const revisionOf = (id: string) => proposals.find((card) => card.id === id)?.revision;
 
-  function decide(id: string, approve: boolean) {
+  /** Focus is nowhere in particular: on the page's body, as when the focused button left with its card. */
+  const unplaced = () => document.activeElement === null || document.activeElement === document.body;
+  /** Focus is in this card, or nowhere in particular. */
+  const ours = (card: string) => unplaced() || !!document.getElementById(card)?.contains(document.activeElement);
+
+  /** Before a decision on `card` is sent: the cards after it, in reading order, then those before it (nearest first),
+   * for where focus goes once it leaves; and whether focus is the owner's to move (it is in this card, or nowhere). */
+  function aim(card: string): { card: string; next: string[]; owned: boolean } {
+    const cards = [...document.querySelectorAll<HTMLElement>("li[id^='waiting-']")].map((element) => element.id);
+    const at = cards.indexOf(card);
+    return { card, next: at < 0 ? cards : [...cards.slice(at + 1), ...cards.slice(0, at).reverse()], owned: ours(card) };
+  }
+
+  /**
+   * Focus once a decision on a card is answered, so a keyboard or screen reader is never left on the page's body: the
+   * card itself while it still waits (focus inside it stays put, unless it changed and needs reading again), its line
+   * under Settled when it was settled some other way (in Telegram, or by a write whose answer was lost), else the card
+   * that took its place, else the page's heading. Only when focus was in that card when it was sent and still is (or
+   * left with it): an owner who moved on to something else while the answer was on its way keeps their place.
+   */
+  async function land({ card, next, owned }: ReturnType<typeof aim>, { settled = null, again = false }: { settled?: string | null; again?: boolean } = {}) {
+    await tick();
+    if (!owned || !ours(card)) return;
+    const still = document.getElementById(card);
+    if (still) return again || unplaced() ? reveal(card) : undefined;
+    if (settled && page.data?.settled.some((row) => row.id === settled)) {
+      settledOpen = true;
+      return reveal(`settled-${settled}`);
+    }
+    const target = next.find((id) => document.getElementById(id));
+    if (target) return reveal(target);
+    document.querySelector<HTMLElement>("main h1")?.focus();
+  }
+
+  /**
+   * Approve or reject the version on screen. Only the answer's records say what happened: `changed` decided nothing and
+   * shows the current version, which needs its own review; one settled elsewhere shows how it was settled; a lost
+   * answer reads the list again (WorkPage) rather than asking twice.
+   */
+  async function decide(id: string, approve: boolean) {
     if (editingJob === id) editingJob = null;
-    page.write("/api/waiting/decide", { id, decision: approve ? "approve" : "reject", revision: revisionOf(id), ...filter() });
+    const aimed = aim(`waiting-proposal-${id}`);
+    const answer = await page.answer<{ approval?: string }>("/api/waiting/decide", { id, decision: approve ? "approve" : "reject", revision: revisionOf(id), ...filter() });
+    const changed = answer?.approval === "changed";
+    if (changed) pending[id] = "it changed since you looked. Review this version, then decide again.";
+    else delete pending[id];
+    await land(aimed, { settled: answer?.ok ? null : id, again: changed });
   }
 
   async function saveJob(id: string, fields: { title: string; instruction: string; queries: string[]; days: number; at: string }) {
@@ -193,9 +237,11 @@
     pending = {};
   }
 
+  /** Cancel a send. Only the answer says it was cancelled: one that went out meanwhile says so, and leaves the list. */
   async function cancelSend(id: number) {
+    const aimed = aim(`waiting-send-${id}`);
     await page.write("/api/waiting/cancel-send", { id, ...filter() });
-    shell.refresh();
+    await land(aimed);
   }
 
   async function decideDesktopPermission(id: number, decision: "once" | "always" | "session" | "invites" | "reject") {
@@ -415,7 +461,7 @@
           {@render heading("waiting-sending", "Sending soon", data.sending.length, data.sending.length === 1 ? "message" : "messages", sendingInfo)}
           <ul class="grid gap-4" aria-labelledby="waiting-sending">
             {#each data.sending as item (item.id)}
-              <li><PendingSend {item} busy={page.busy} oncancel={cancelSend} ondue={reload} /></li>
+              <li id={`waiting-send-${item.id}`} tabindex="-1" class="rounded-xl outline-none"><PendingSend {item} busy={page.busy} oncancel={cancelSend} ondue={reload} /></li>
             {/each}
           </ul>
         </section>

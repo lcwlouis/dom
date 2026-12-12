@@ -1,4 +1,4 @@
-import type { ApproveAllResult, MemoryIndex } from "$lib/api";
+import { ApiError, type ApproveAllResult, type MemoryIndex } from "$lib/api";
 
 /**
  * What waits for the owner, laid out for review (the Waiting page and Library → Review). Several approvable
@@ -40,7 +40,9 @@ export type Outcome = { id: string; title: string; status: "approved" | "failed"
 
 /** Approve all for any number of ids: oldest first, in requests of at most `cap` (the server's limit), merged into one
  * answer. `post` sends one request and throws when it is refused (send() has toasted why): the ids not yet sent are
- * then reported as still pending. Null when the first request is refused, so nothing was decided. */
+ * then reported as still pending. Null when the first request is refused, so nothing was decided. A request whose
+ * answer was lost may have been carried out: its ids are reported as unknown, never as not sent, and the page reads
+ * the list again (WorkPage.batch) to show what became of them. */
 export async function approveInBatches(
   ids: string[],
   cap: number,
@@ -53,9 +55,11 @@ export async function approveInBatches(
     let answer: ApproveAllResult;
     try {
       answer = await post(order.slice(at, at + size));
-    } catch {
-      if (at === 0) return null;
-      merged.failed.push(...order.slice(at).map((id) => ({ id, message: "Not sent: the request failed. Try Approve all again." })));
+    } catch (error) {
+      const lost = error instanceof ApiError && error.lost;
+      if (at === 0 && !lost) return null;
+      const message = lost ? "No answer came back. The list shows whether it was approved." : "Not sent: the request failed. Try Approve all again.";
+      merged.failed.push(...order.slice(at).map((id) => ({ id, message })));
       break;
     }
     merged.approved.push(...answer.approved);

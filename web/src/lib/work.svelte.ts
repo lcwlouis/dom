@@ -1,4 +1,4 @@
-import { getJSON, remembered, send } from "$lib/api";
+import { ApiError, getJSON, remembered, send } from "$lib/api";
 import { toast } from "$lib/toast.svelte";
 
 /**
@@ -6,6 +6,10 @@ import { toast } from "$lib/toast.svelte";
  * its last load read (`remembered`), shown while the fresh load runs.
  * A write answers { ok, message, ...fresh data }; `ok: false` is a refusal Dom explains (shown as an error toast).
  * A refused request (4xx) toasts its reason through send() and leaves the data as it was.
+ *
+ * Only the newest load is shown: one begun before another (a filter changed, a link named another item) is dropped
+ * when it answers, and getJSON never answers with a list from before a write (api.ts). A write whose answer is lost
+ * (the connection dropped) may or may not have happened, so the page reads again to show what Dom has: never a retry.
  */
 export class WorkPage<T extends object> {
   data = $state<T | null>(null);
@@ -16,13 +20,29 @@ export class WorkPage<T extends object> {
     this.data = remembered<T>(path);
   }
 
-  async load(query = ""): Promise<void> {
+  #loads = 0;
+  #query = "";
+
+  /** Read the page (with `query`, its filter). False when the read failed. */
+  async load(query = ""): Promise<boolean> {
+    const mine = ++this.#loads;
+    this.#query = query;
     try {
-      this.data = await getJSON<T>(this.path + query, undefined, { keep: !query });
+      const data = await getJSON<T>(this.path + query, undefined, { keep: !query });
+      if (mine !== this.#loads) return true; // a later load has the say
+      this.data = data;
       this.failed = "";
+      return true;
     } catch (error) {
-      this.failed = error instanceof Error ? error.message : "Unknown error";
+      if (mine === this.#loads) this.failed = error instanceof Error ? error.message : "Unknown error";
+      return false;
     }
+  }
+
+  /** After a write whose answer was lost (`ApiError.lost`): read the page again, with its filter, to show what happened. */
+  async #reconcile(): Promise<void> {
+    const read = await this.load(this.#query);
+    toast.show("error", read ? "No answer came back from Dom, so the page now shows where things stand." : "No answer came back from Dom, and the page couldn't confirm what happened. Reload to check.");
   }
 
   async write(path: string, body: object): Promise<boolean> {
@@ -37,14 +57,21 @@ export class WorkPage<T extends object> {
   async batch<A>(work: (write: <R extends object>(path: string, body: object) => Promise<{ ok: boolean; message: string } & T & R>) => Promise<A>): Promise<A | null> {
     if (this.busy) return null;
     this.busy = true;
+    let lost = false;
     try {
       return await work(async <R extends object>(path: string, body: object) => {
-        const answer = await send<{ ok: boolean; message: string } & T & R>(path, body);
-        const { message: _message, ok: _ok, ...fresh } = answer;
-        this.data = fresh as unknown as T;
-        return answer;
+        try {
+          const answer = await send<{ ok: boolean; message: string } & T & R>(path, body);
+          const { message: _message, ok: _ok, ...fresh } = answer;
+          this.data = fresh as unknown as T;
+          return answer;
+        } catch (error) {
+          lost ||= error instanceof ApiError && error.lost;
+          throw error;
+        }
       });
     } finally {
+      if (lost) await this.load(this.#query);
       this.busy = false;
     }
   }
@@ -54,12 +81,15 @@ export class WorkPage<T extends object> {
     if (this.busy) return null;
     this.busy = true;
     try {
-      const answer = await send<{ ok: boolean; message: string } & T & R>(path, body);
+      // quiet: a lost answer's toast says what the page found once it has read again, rather than stacking on send()'s
+      const answer = await send<{ ok: boolean; message: string } & T & R>(path, body, { quiet: true });
       const { message, ok, ...fresh } = answer;
       this.data = fresh as unknown as T;
       toast.show(ok ? "ok" : "error", message);
       return answer;
-    } catch {
+    } catch (error) {
+      if (error instanceof ApiError && error.lost) await this.#reconcile();
+      else toast.show("error", error instanceof Error ? error.message : "Unknown error");
       return null; // the toast says why
     } finally {
       this.busy = false;

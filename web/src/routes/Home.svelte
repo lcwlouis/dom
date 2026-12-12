@@ -7,7 +7,7 @@
   import Send from "@lucide/svelte/icons/send";
   import Sparkles from "@lucide/svelte/icons/sparkles";
   import { onMount } from "svelte";
-  import { getJSON, remembered, send, type HomeData, type Upcoming } from "$lib/api";
+  import { getJSON, onWrite, remembered, send, type HomeData, type Upcoming } from "$lib/api";
   import EstimateMark from "$lib/components/kit/EstimateMark.svelte";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import HourlyBars from "$lib/components/HourlyBars.svelte";
@@ -69,7 +69,10 @@
     const timer = setInterval(() => document.visibilityState === "visible" && load(), REFRESH_MS);
     const onVisible = () => document.visibilityState === "visible" && load();
     document.addEventListener("visibilitychange", onVisible);
+    // A decision made here (For you, Goals) or anywhere else changes what Today shows: read it again once it is over.
+    const wrote = onWrite(load);
     return () => {
+      wrote();
       calendarRequest.abort();
       clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
