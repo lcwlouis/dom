@@ -585,10 +585,11 @@ class MessagesMixin:
             (int(resent), str(chat_id), _topic_key(thread_id)),
         ))
 
-    async def hold_sends(self, chat_id: int | str, until: datetime) -> None:
-        """Dom is asleep until `until`: the chat's pending replies wait, and their resend cutoff counts from then."""
+    async def hold_send(self, chat_id: int | str, thread_id: int | None, until: datetime) -> None:
+        """The pending reply waits until `until` (Dom's wake), and its resend cutoff counts from then."""
         await self._run(lambda: self._conn.execute(
-            "UPDATE pending_sends SET held_until = ? WHERE chat_id = ?", (until.isoformat(), str(chat_id)),
+            "UPDATE pending_sends SET held_until = ? WHERE chat_id = ? AND topic = ?",
+            (until.isoformat(), str(chat_id), _topic_key(thread_id)),
         ))
 
     def send_progress(self, chat_id: int | str, thread_id: int | None) -> RecordHook:

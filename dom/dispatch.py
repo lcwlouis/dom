@@ -1667,7 +1667,7 @@ class Dispatcher:
             if (latest := self._latest.get(chat_id)) is not None:
                 self._drop_unanswered(chat_id, latest.msg_id)
             if until is not None:
-                await store.hold_sends(chat_id, until)  # a cut-off reply waits for him to wake, too
+                await self._hold_sends(chat_id, until)
             return
         if await self._reconcile_sends(chat_id):  # before any new turn: a cut-off reply is finished, or given up on
             for arrival in self._arrivals.get(chat_id, {}).values():
@@ -1782,6 +1782,35 @@ class Dispatcher:
                     held = True
         return held
 
+    def _send_age(self, pending: dict[str, Any]) -> tuple[timedelta, bool]:
+        """How long a cut-off reply has waited, and whether that counts from Dom's wake (it was held while he slept)
+        rather than from when it was written."""
+        started = datetime.fromisoformat(pending["started_at"])
+        woke = datetime.fromisoformat(pending["held_until"]) if pending["held_until"] else None
+        held = woke is not None and woke > started
+        return self.now() - (woke if held else started), held
+
+    async def _hold_sends(self, chat_id: int, until: datetime) -> None:
+        """Dom sleeps until `until`: a cut-off reply still fresh enough to send waits for his wake, its cutoff counted
+        from then. One already past the cutoff isn't held: his first dispatch awake gives it up, so no sleep, however
+        many nights, brings a stale reply back."""
+        for pending in await self.app.store.pending_sends(chat_id):
+            age, _ = self._send_age(pending)
+            if age <= RESEND_CUTOFF:
+                await self.app.store.hold_send(chat_id, pending["thread_id"], until)
+
+    async def _settle_carried(self, chat_id: int, cut: _CutOff) -> None:
+        """What the first send would have settled once its first message went out: the follow-up and memory check the
+        reply carried. Both are idempotent, so one the cut-off send already settled is settled again harmlessly."""
+        texts = [bubble.text for bubble in cut.actions.bubbles]
+        try:
+            if cut.memory_check is not None:
+                await memory_recall.checked_in_turn(self.app, cut.memory_check, texts)
+            if cut.follow_ups:
+                await self.follow_ups.woven(chat_id, texts, cut.follow_ups)
+        except Exception:
+            log.exception("could not settle what a cut-off reply carried in chat %s", chat_id)
+
     async def _reconcile_send(self, chat_id: int, pending: dict[str, Any]) -> bool:
         """One cut-off reply (see `_reconcile_sends`); True when it is still waiting."""
         app, store = self.app, self.app.store
@@ -1792,13 +1821,15 @@ class Dispatcher:
         )
         if rest.says_nothing():  # every message was recorded: only the note's end was missed
             await store.end_send(chat_id, thread_id, read_through=trigger)
+            await self._settle_carried(chat_id, cut)  # its `on_sent` may not have run
             if cut.studio:
                 await self._tell_cut_off(chat_id, f"Its words all went out, but its {cut.studio} didn't.")
             return False
-        started = datetime.fromisoformat(pending["started_at"])
-        woke = datetime.fromisoformat(pending["held_until"]) if pending["held_until"] else None
-        held = woke is not None and woke > started  # Dom slept after it was cut off: it waited for his wake
-        age = self.now() - (woke if held else started)
+        if pending["held_until"] and datetime.fromisoformat(pending["held_until"]) > self.now():
+            # Woken before the sleep's end (an owner wake): the cutoff counts from now, and stays counted from now.
+            pending = {**pending, "held_until": self.now().isoformat()}
+            await store.hold_send(chat_id, thread_id, self.now())
+        age, held = self._send_age(pending)
         minutes = int(age.total_seconds() // 60)
         why = (
             "sending it again failed too" if pending["resent"]
@@ -1817,20 +1848,10 @@ class Dispatcher:
         settled = False
 
         async def on_sent(_msg_id: int) -> None:
-            """What the first send would have settled once its first message went out; both are idempotent, so one
-            the cut-off send already settled is settled again harmlessly."""
             nonlocal settled
-            if settled:
-                return
-            settled = True
-            texts = [bubble.text for bubble in cut.actions.bubbles]
-            try:
-                if cut.memory_check is not None:
-                    await memory_recall.checked_in_turn(app, cut.memory_check, texts)
-                if cut.follow_ups:
-                    await self.follow_ups.woven(chat_id, texts, cut.follow_ups)
-            except Exception:
-                log.exception("could not settle what a resent reply carried in chat %s", chat_id)
+            if not settled:
+                settled = True
+                await self._settle_carried(chat_id, cut)
 
         scope = store.scope_for(chat_id, "group" if chat_id < 0 else "private")
         settles = _both(store.marks_read(chat_id, trigger, thread_id), store.send_progress(chat_id, thread_id))
@@ -1844,11 +1865,17 @@ class Dispatcher:
                         pac_heard=pac_heard, stickers=app.stickers.sendable(),
                         sticker_description=app.stickers.known_description, gifs=app.gifs,
                         typed_already=executor.MAX_REPLY_TYPING_SECONDS, on_sent=on_sent, commit_with=settles,
+                        stand_in=False,
                     )
                     turn_log.outcome(
                         f"Resent after an interrupted send ({len(sent)})"
                         + (", flood limited" if sent.flood_limited else "")
                     )
+        except asyncio.CancelledError:
+            # Stopped, not failed (a /sleep, a shutdown): what went out is recorded, and the next dispatch goes on
+            # from there under the same rules, rather than counting it as a resend that failed.
+            await _settled(store.mark_resent(chat_id, thread_id, False))
+            raise
         except TelegramMigrateToChat:
             await self._give_up_send(chat_id, pending, cut, "the chat became a supergroup while I was sending it")
             raise
@@ -1861,6 +1888,9 @@ class Dispatcher:
                 return True
             log.warning("sending the rest of a cut-off reply failed in chat %s (%s)", chat_id, type(exc).__name__)
             await self._give_up_send(chat_id, pending, cut, "sending it again failed too")
+            return False
+        if sent.flood_limited:  # Telegram's flood control stopped it: the rest is given up on, as a first send's is
+            await self._give_up_send(chat_id, pending, cut, "Telegram's flood limit stopped it again")
             return False
         await store.end_send(chat_id, thread_id, read_through=trigger)
         self._failures.pop((chat_id, 0 if thread_id is None else thread_id), None)

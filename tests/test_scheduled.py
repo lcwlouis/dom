@@ -1443,7 +1443,7 @@ def test_scheduled_recovery_keeps_an_existing_newer_schema(tmp_path):
         conn.execute('CREATE TABLE memory_fact_uses (fact_id INTEGER, used_at TEXT)')
         conn.execute("INSERT INTO memory_fact_uses VALUES (1, '2026-01-01')")
         conn.execute('PRAGMA user_version = 78')
-    assert migrate_database(db) == 78
+    assert migrate_database(db) == MIGRATIONS[-1][0]  # the newer migrations run over it, and keep its rows
     with sqlite3.connect(db) as conn:
         assert conn.execute('SELECT state, draft_json FROM job_runs WHERE id = 1').fetchone() == (
             'deferred', '{"stamp":"2026-01-01","bubbles":["old draft"]}',

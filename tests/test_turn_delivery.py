@@ -1028,6 +1028,161 @@ async def test_a_cut_off_reply_waits_while_dom_sleeps_and_its_cutoff_counts_from
     assert told == [] if resent else "11 minutes after I woke up" in told[0]
 
 
+async def sleep_end(app):
+    state, until = await app.dispatch.presence.state(OWNER, app.dispatch._habits())
+    assert state == "asleep"
+    return until
+
+
+async def test_a_reply_already_stale_when_dom_falls_asleep_is_not_held_and_given_up_at_his_wake(make_app):
+    app = make_app()
+    await user_message(app, OWNER, 1, "question")
+    await cut_off(app, OWNER, 1, Actions(bubbles=[Bubble(text="the rest")]))  # and Dom went down until the night
+    app.dispatch.now.at = (app.dispatch.now.at + timedelta(days=1)).replace(hour=2)
+    await app.dispatch.tick()
+    [row] = await app.store.pending_sends(OWNER)
+    assert row["held_until"] is None  # past the cutoff already: a wake can't make it fresh
+
+    before = len(await events(app))
+    app.dispatch.now.at = await sleep_end(app) + timedelta(minutes=5)
+    await app.dispatch.tick()
+    assert sent_texts(app) == []
+    assert await app.store.pending_sends(OWNER) == []
+    [told] = told_cut_off((await events(app))[before:])
+    assert "minutes old" in told
+
+
+async def test_a_reply_held_one_night_is_not_held_again_the_next(make_app):
+    app = make_app()
+    app.dispatch.now.at = app.dispatch.now.at.replace(hour=2)
+    await user_message(app, OWNER, 1, "question")
+    await cut_off(app, OWNER, 1, Actions(bubbles=[Bubble(text="the rest")]))
+    await app.dispatch.tick()
+    [row] = await app.store.pending_sends(OWNER)
+    first_wake = row["held_until"]
+    assert first_wake is not None
+
+    app.dispatch.now.at = (datetime.fromisoformat(first_wake) + timedelta(days=1)).replace(hour=2)  # down all day
+    await app.dispatch.tick()
+    [row] = await app.store.pending_sends(OWNER)
+    assert row["held_until"] == first_wake
+
+    before = len(await events(app))
+    app.dispatch.now.at = await sleep_end(app) + timedelta(minutes=5)
+    await app.dispatch.tick()
+    assert sent_texts(app) == []
+    [told] = told_cut_off((await events(app))[before:])
+    assert "after I woke up" in told
+
+
+async def test_an_early_wake_starts_the_cutoff_then_not_at_the_sleeps_planned_end(make_app):
+    app = make_app()
+    await online(app, OWNER)  # woken by the owner hours before the sleep's end
+    await user_message(app, OWNER, 1, "question")
+    await cut_off(app, OWNER, 1, Actions(bubbles=[Bubble(text="the rest")]))
+    app.dispatch.now.advance(minutes=2)
+    await app.store.hold_send(OWNER, None, app.dispatch.now() + timedelta(hours=6))  # held while asleep
+    real_send, down = app.bot.send_message, {"on": True}
+
+    async def unreachable(chat_id, text, **kw):
+        if down["on"]:
+            raise connect_failure(chat_id, text)
+        return await real_send(chat_id, text, **kw)
+
+    app.bot.send_message = unreachable
+    await app.dispatch.tick()
+    [row] = await app.store.pending_sends(OWNER)
+    assert row["held_until"] == app.dispatch.now().isoformat()
+
+    down["on"] = False
+    before = len(await events(app))
+    app.dispatch.now.advance(minutes=11)
+    await app.dispatch.tick()
+    assert sent_texts(app) == []
+    [told] = told_cut_off((await events(app))[before:])
+    assert "11 minutes after I woke up" in told
+
+
+@pytest.mark.parametrize(("floods", "went"), [("a", []), ("b", ["a"])])
+async def test_a_resend_stopped_by_flood_control_is_given_up_on_and_the_owner_told(make_app, floods, went):
+    app = make_app()
+    await online(app, OWNER)
+    await user_message(app, OWNER, 1, "question")
+    await cut_off(app, OWNER, 1, Actions(bubbles=[Bubble(text="a"), Bubble(text="b")]))
+    real_send = app.bot.send_message
+
+    async def flood(chat_id, text, **kw):
+        if text == floods:
+            raise TelegramRetryAfter(method=SendMessage(chat_id=chat_id, text=text), message="flood", retry_after=60)
+        return await real_send(chat_id, text, **kw)
+
+    app.bot.send_message = flood
+    before = len(await events(app))
+    await app.dispatch.tick()
+    assert sent_texts(app) == went
+    assert await app.store.pending_sends(OWNER) == []
+    assert await app.store.get_unread(OWNER) == (0, None)
+    [told] = told_cut_off((await events(app))[before:])
+    assert "flood limit" in told
+
+
+async def test_a_resent_sticker_that_fails_sends_no_emoji_in_its_place(make_app):
+    app = make_app()
+    await online(app, OWNER)
+    await user_message(app, OWNER, 1, "question")
+    await cut_off(app, OWNER, 1, Actions(bubbles=[Bubble(text="nice")], sticker="👍"))
+    app.store._conn.execute("UPDATE pending_sends SET sent = 1")  # the words went out; the sticker didn't
+    await app.dispatch.tick()
+    assert sent_texts(app) == []  # Dom has no 👍 sticker: a first send says it as "👍", a resend says nothing
+    assert await app.store.pending_sends(OWNER) == []
+
+
+async def test_a_resend_stopped_mid_send_goes_on_at_the_next_dispatch_rather_than_given_up(make_app):
+    app = make_app()
+    await online(app, OWNER)
+    await user_message(app, OWNER, 1, "question")
+    await cut_off(app, OWNER, 1, Actions(bubbles=[Bubble(text="the rest")]))
+    gate = SendGate(app.bot)
+    task = asyncio.create_task(app.dispatch._decide(OWNER, background=True))
+    text, _ = await gate.next()
+    assert text == "the rest"
+    task.cancel()  # a /sleep, or a shutdown, while it is on its way
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    [row] = await app.store.pending_sends(OWNER)
+    assert row["resent"] == 0
+
+    app.bot.send_message = gate.real
+    before = len(await events(app))
+    await app.dispatch.tick()
+    assert sent_texts(app) == ["the rest"]
+    assert told_cut_off((await events(app))[before:]) == []
+
+
+async def test_a_reply_whose_last_message_was_recorded_still_settles_what_it_carried(make_app, monkeypatch):
+    app = make_app()
+    await online(app, OWNER)
+    await user_message(app, OWNER, 1, "question")
+    await cut_off(app, OWNER, 1, Actions(bubbles=[Bubble(text="did you ask your sister?")]),
+                  follow_ups=[7], memory_check=(3, "the owner's sister"))
+    app.store._conn.execute("UPDATE pending_sends SET sent = 1")  # recorded, then the process died before on_sent
+    woven, checked = [], []
+
+    async def weave(chat_id, texts, offered):
+        woven.append((chat_id, texts, offered))
+
+    async def check(app_, fact, texts):
+        checked.append((fact, texts))
+        return True
+
+    monkeypatch.setattr(app.dispatch.follow_ups, "woven", weave)
+    monkeypatch.setattr(dispatch_module.memory_recall, "checked_in_turn", check)
+    await app.dispatch.tick()
+    assert sent_texts(app) == []
+    assert woven == [(OWNER, ["did you ask your sister?"], [7])]
+    assert checked == [((3, "the owner's sister"), ["did you ask your sister?"])]
+
+
 async def test_a_forgotten_chat_or_a_bot_change_takes_its_cut_off_replies_with_it(make_app):
     app = make_app()
     store = app.store
