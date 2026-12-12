@@ -75,12 +75,34 @@ export type HomeData =
     };
 
 /**
- * The sign-in or session ran out. Dom's middleware says so with `X-Dom-Session: expired` on its 403 (dom/web/app.py) and
- * on nothing else: its other plain-text 403s, and a route's JSON 403 (a read-only file), refuse one request and say why,
- * so only this header ends the session. Then the page is hidden (`onExpired`, App.svelte), the remembered reads are
- * dropped, and every answer still on its way is dropped too: nothing private is shown again until a reload signs in.
+ * The sign-in or session ran out. Two things say so, and nothing else does:
+ * - Dom's middleware answers 403 with `X-Dom-Session: expired` (dom/web/app.py). Its other plain-text 403s, and a route's
+ *   JSON 403 (a read-only file), refuse one request and say why.
+ * - Cloudflare Access answers before Dom does once its own session lapses: a 401 for a request sending
+ *   `X-Requested-With: XMLHttpRequest` (every request here does; without it, a redirect `fetch` can't read). Dom's main
+ *   app never answers 401. Setup mode's own app does, for a missing sign-in link, and its wizard (`/api/onboarding/`)
+ *   shows that itself, so those paths are not expiry.
+ * Then the page is hidden (`onExpired`, shell.svelte.ts), the remembered reads are dropped, and every answer still on
+ * its way is dropped too: nothing private is shown again until a reload signs in.
+ *
+ * `X-Dom-Session: unverified` (503) is the opposite: Dom couldn't check the sign-in just now (Cloudflare's keys were
+ * unreachable). Nothing expired, so the page stays and the caller is told to try again.
  */
-const expiredBy = (response: Response) => response.status === 403 && response.headers.get("X-Dom-Session") === "expired";
+const AJAX = { "X-Requested-With": "XMLHttpRequest" };
+const expiredBy = (response: Response, path: string) =>
+  (response.status === 403 && response.headers.get("X-Dom-Session") === "expired") ||
+  (response.status === 401 && !path.startsWith("/api/onboarding/"));
+const UNVERIFIED = "Couldn't check your sign-in. Try again in a moment.";
+const unverifiedBy = (response: Response) => response.status === 503 && response.headers.get("X-Dom-Session") === "unverified";
+let toldAt = 0;
+/** The read's error for an unverified sign-in, toasted at most once every 30 seconds (the shell asks every ten). */
+function unverified(): Error {
+  if (Date.now() - toldAt > 30_000) {
+    toldAt = Date.now();
+    toast.show("error", UNVERIFIED);
+  }
+  return new Error(UNVERIFIED);
+}
 let ended = false;
 let onEnd: () => void = () => {};
 export function onExpired(listener: () => void) {
@@ -99,9 +121,10 @@ const dropped = <T>() => new Promise<T>(() => {});
 export async function getJSON<T>(path: string, signal?: AbortSignal, { keep = false }: { keep?: boolean } = {}): Promise<T> {
   if (ended) return dropped();
   const since = writes;
-  const response = await fetch(path, { credentials: "same-origin", headers: { Accept: "application/json" }, signal });
-  if (expiredBy(response)) expire();
+  const response = await fetch(path, { credentials: "same-origin", headers: { Accept: "application/json", ...AJAX }, signal });
+  if (expiredBy(response, path)) expire();
   if (ended) return dropped();
+  if (unverifiedBy(response)) throw unverified();
   if (!response.ok) throw new Error(`${response.status} ${response.statusText}`.trim());
   const data = (await response.json()) as T;
   if (ended) return dropped();
@@ -124,6 +147,8 @@ export function remembered<T>(path: string): T | null {
   return (kept.get(path) as T | undefined) ?? null;
 }
 const kept = new Map<string, unknown>();
+/** How many reads are remembered: read by the screens to check expiry empties them (main.ts). */
+export const keptSize = () => kept.size;
 const KEPT = 40;
 let writes = 0;
 
@@ -161,15 +186,16 @@ export async function send<T>(path: string, body: unknown, { quiet = false, read
     response = await fetch(path, {
       method: "POST",
       credentials: "same-origin",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      headers: { "Content-Type": "application/json", Accept: "application/json", ...AJAX },
       body: JSON.stringify(body),
     });
     if (!reads) forget(); // a read that began while this write was under way may predate it too
   } catch {
     return ended ? dropped() : fail(new ApiError(0, "Couldn't reach Dom. Check the connection and try again."), quiet);
   }
-  if (expiredBy(response)) expire();
+  if (expiredBy(response, path)) expire();
   if (ended) return dropped();
+  if (unverifiedBy(response)) return fail(new ApiError(503, UNVERIFIED), quiet);
   if (response.ok) {
     try {
       const data = (await response.json()) as T;

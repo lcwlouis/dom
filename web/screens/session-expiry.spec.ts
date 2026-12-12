@@ -20,6 +20,8 @@ async function remindersFixture(page: Page, write: (route: Route) => Promise<voi
   await page.route("**/api/work/reminders/*", write);
 }
 
+const UNVERIFIED = { status: 503, contentType: "text/plain", headers: { "X-Dom-Session": "unverified" }, body: "Couldn't check your sign-in. Try again." };
+const kept = (page: Page) => page.evaluate(() => (window as unknown as { __domKeptSize(): number }).__domKeptSize());
 const search = (page: Page) => page.getByRole("searchbox");
 
 test.describe("session expiry", () => {
@@ -101,4 +103,64 @@ test.describe("session expiry", () => {
       await expect(search(page)).toHaveValue("grey cat");
     });
   }
+
+  // Cloudflare Access answers before Dom does once its own session lapses: a 401 for a request that sends
+  // X-Requested-With, with none of Dom's headers.
+  test("a 401 from Cloudflare Access counts as expiry, and every fetch asks for it with X-Requested-With", async ({ page }) => {
+    await remindersFixture(page);
+    const asked: (string | undefined)[] = [];
+    let lapsed = false;
+    await page.route("**/api/shell", (route) => {
+      asked.push(route.request().headers()["x-requested-with"]);
+      return lapsed ? route.fulfill({ status: 401, contentType: "text/plain", body: "Unauthorized" }) : route.fallback();
+    });
+    await page.goto("/app/work/reminders");
+    await expect(page.getByRole("listitem").filter({ hasText: "Check train times" })).toBeVisible();
+    expect(asked[0]).toBe("XMLHttpRequest");
+    lapsed = true;
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange"))); // a tab coming back asks at once
+    await expect(page.getByRole("button", { name: "Reload to sign in" })).toBeVisible();
+    expect(await page.locator("body").innerText()).not.toContain("Check train times");
+  });
+
+  test("a sign-in that couldn't be checked says so and leaves the page and its drafts alone", async ({ page }) => {
+    await remindersFixture(page);
+    let down = false;
+    await page.route("**/api/shell", (route) => (down ? route.fulfill(UNVERIFIED) : route.fallback()));
+    await page.goto("/app/work/reminders");
+    await search(page).fill("grey cat");
+    down = true;
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(page.getByRole("status").filter({ hasText: "Couldn't check your sign-in" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Reload to sign in" })).toHaveCount(0);
+    await expect(page.getByRole("listitem").filter({ hasText: "Check train times" })).toBeVisible();
+    await expect(search(page)).toHaveValue("grey cat");
+  });
+
+  test("expiry empties the remembered reads, and a read that was in flight can't fill them again", async ({ page }) => {
+    await remindersFixture(page);
+    let lapsed = false;
+    await page.route("**/api/shell", (route) => (lapsed ? route.fulfill(EXPIRED) : route.fallback()));
+    let held: Route | undefined;
+    await page.route("**/api/work/jobs", (route) => (held = route));
+    await page.goto("/app/work/reminders");
+    await expect.poll(() => kept(page)).toBeGreaterThan(0); // the page's own read is remembered
+    await page.evaluate(() => { history.pushState({}, "", "/app/work/jobs"); dispatchEvent(new PopStateEvent("popstate")); });
+    await expect.poll(() => held !== undefined).toBe(true); // Jobs' read, begun and not answered
+    lapsed = true;
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(page.getByRole("button", { name: "Reload to sign in" })).toBeVisible();
+    expect(await kept(page)).toBe(0);
+    await held!.fallback(); // let it through to the real preview Dom: it answers 200, after the expiry
+    await page.waitForTimeout(500);
+    expect(await kept(page)).toBe(0);
+  });
+
+  // The setup wizard's own app answers 401 when the sign-in link is missing: that is its business, not an expiry.
+  test("setup mode's 401 is not an expiry", async ({ page }) => {
+    await page.route("**/api/onboarding/state", (route) => route.fulfill({ status: 401, contentType: "text/plain", body: "Sign in with the link from dom dashboard-link." }));
+    await page.goto("/app/onboarding");
+    await page.waitForTimeout(500);
+    await expect(page.getByRole("button", { name: "Reload to sign in" })).toHaveCount(0);
+  });
 });

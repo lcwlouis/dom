@@ -95,8 +95,14 @@
   onMount(() => void (isOnboarding || shell.refreshCarried()));
   $effect(() => {
     if (isOnboarding) return;
-    const timer = setInterval(() => document.visibilityState === "visible" && shell.refresh(), 10_000);
-    return () => clearInterval(timer);
+    const poll = () => document.visibilityState === "visible" && shell.refresh();
+    const timer = setInterval(poll, 10_000);
+    // A tab that was hidden finds out at once, not up to ten seconds after it shows (a lapsed sign-in clears the page).
+    document.addEventListener("visibilitychange", poll);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", poll);
+    };
   });
 
   $effect(() => {

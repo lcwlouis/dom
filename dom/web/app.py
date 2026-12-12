@@ -43,7 +43,7 @@ from dom.web.api_work import JSON_POSTS as WORK_POSTS, router as work_router
 from dom.web.api_jobs import (
     GUARDED_GETS as JOBS_GETS, GUARDED_PREFIX as JOBS_GET_PREFIX, JSON_POSTS as JOBS_POSTS, router as jobs_router,
 )
-from dom.web.auth import Auth, fetch_site_ok, request_origin, same_origin
+from dom.web.auth import Auth, KeysUnavailable, fetch_site_ok, request_origin, same_origin
 from dom.web.login import StoreSessions
 from dom.web.login_page import LOGIN_POSTS, PUBLIC_GETS, PUBLIC_POSTS, login_router
 from dom.web.desktop import VIEWER_JSON_POSTS, VNC_PATH, VNC_SOCKET, router as desktop_router
@@ -74,6 +74,7 @@ SECURITY_HEADERS = {
 # header (web/src/lib/api.ts): the other plain-text refusals below (wrong origin, wrong fetch site) and a route's JSON 403
 # are refusals of one request, not a lapse.
 EXPIRED_HEADERS = {"X-Dom-Session": "expired"}
+UNVERIFIED_HEADERS = {**SECURITY_HEADERS, "X-Dom-Session": "unverified"}  # the sign-in couldn't be checked: try again, not signed out
 VNC_HEADERS = {
     **SECURITY_HEADERS,
     "Content-Security-Policy": (
@@ -107,7 +108,10 @@ def create_app(dom: App, auth: Auth, *, hosts: frozenset[str] | None = None, log
     async def protect(request: Request, call_next):
         if hosts is not None and request.headers.get("Host", "").lower() not in hosts:
             return PlainTextResponse("Bad host", status_code=400, headers=SECURITY_HEADERS)
-        identity = await auth.authenticate(request)
+        try:
+            identity = await auth.authenticate(request)
+        except KeysUnavailable:
+            return PlainTextResponse("Couldn't check your sign-in. Try again.", status_code=503, headers=UNVERIFIED_HEADERS)
         if identity is None and login and (
             request.method in ("GET", "HEAD") and request.url.path in PUBLIC_GETS
             or request.method == "POST" and request.url.path in PUBLIC_POSTS
