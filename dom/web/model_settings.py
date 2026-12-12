@@ -13,6 +13,8 @@ which provider answered. GET /api/permissions returns Permissions; POST
 takes the GET revision (a hash of config.toml, shared by both GETs) so a stale
 page cannot modify or test a moved slot. POST /api/permissions/desktop-steps sets
 the step budget of the owner's desktop tasks (DesktopStepsUpdate) and returns Permissions.
+POST /api/permissions/level sets one control to Off, Ask first or Allow (LevelUpdate, K2): a switch against the file's
+revision, or a desktop or Google action against that action's own `level_revision`.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ import asyncio
 import hashlib
 import re
 import tomllib
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import timezone
 from functools import cache
@@ -71,7 +73,9 @@ from dom.config import (
     set_dotenv_many,
     validate_config,
 )
-from dom import model_lists
+from dom import access, model_lists
+from dom.desktop.permissions import DesktopAction
+from dom.review import CHANGED, ReviewChanged
 from dom import effort
 from dom.adapters import Generic, adapter_for
 from dom.cross_chat import RELAY_SETTING
@@ -106,13 +110,14 @@ FOLLOW_UPS_PATH = PINGS_PATH + "/follow-ups"
 FOLLOW_UPS = ("between_chats", "follow_ups")
 PASS_ON_PATH = PINGS_PATH + "/pass-on"
 PASS_ON = ("between_chats", "pass_on")
+LEVEL_PATH = PERMISSIONS_PATH + "/level"
 MAX_JOB_SPEND_USD = 100_000.0
 MAX_JOB_ACTIVE_LIMIT = 1_000
 # Serialises the dashboard's config.toml writes, which run in a thread.
 _CONFIG_WRITE = asyncio.Lock()
 JSON_POSTS = {
     API_PATH, API_PATH + "/test", PERMISSIONS_PATH, DESKTOP_STEPS_PATH, PROFILE_INTERVAL_PATH, REPLY_CONTROLS_PATH, PINGS_PATH,
-    JOBS_LIMITS_PATH, FOLLOW_UPS_PATH, PASS_ON_PATH,
+    JOBS_LIMITS_PATH, FOLLOW_UPS_PATH, PASS_ON_PATH, LEVEL_PATH,
 }
 MAX_BODY = 32 * 1024
 MAX_FALLBACKS = 5
@@ -1097,11 +1102,26 @@ PermissionId = Literal[
 assert set(get_args(PermissionId)) == {item.id for item in PERMISSIONS}
 
 
+Level = access.Level
+# K2: what each switch means as a level (§1.1). A switch is Off or Allow, except these two, whose "on" and "off" mean
+# something else: memory edits are always proposed on a card (Ask first), and messages to other chats are always
+# carded when the switch is off (Ask first) and may go after an undo window when it is on (shown as "Undo window").
+SWITCH_LEVELS: dict[str, tuple[Level, Level]] = {
+    "memory_self_edit": ("off", "ask"), "cross_chat_auto_send": ("ask", "allow"),
+}
+LEVEL_WORDS = {"off": "Off", "ask": "Ask first", "allow": "Allow"}
+
+
 class PermissionView(BaseModel):
     id: PermissionId
     label: str
     description: str
     enabled: bool
+    # K2 (§7.3): the switch as a level, the levels this control offers (render only those), and the revision a level
+    # write must bring back (for a switch in config.toml, the file's: today's `revision`).
+    level: Level
+    levels: list[Level]
+    level_revision: str
     # False when nothing set up can serve this studio switch, or a subscription agent cannot be started; `needs` says
     # what to set up first, or why not. A switch that is on although nothing serves it stays on (a studio one sends
     # text instead; an agent is refused at each call) and can always be turned off.
@@ -1141,9 +1161,22 @@ class JobsLimitsView(BaseModel):
     max_active: int = MAX_JOB_ACTIVE_LIMIT
 
 
+class ActionLevelView(BaseModel):
+    """A desktop or Google action as a Settings level (K2 §7.3): Off is its Never."""
+
+    id: DesktopAction
+    label: str
+    description: str
+    area: Literal["google", "desktop", "guests"]
+    level: Level
+    levels: list[Level]
+    level_revision: str
+
+
 class Permissions(BaseModel):
     revision: str
     items: list[PermissionView]
+    actions: list[ActionLevelView] = []
     desktop_steps: DesktopStepsView
     profile_photo_every_days: Literal[1, 7, 14, 30]
     reply_controls: ReplyControlsView
@@ -1229,6 +1262,17 @@ class PermissionUpdate(BaseModel):
     enabled: bool
 
 
+class LevelUpdate(BaseModel):
+    """One control's level (K2 §7.3): a switch in config.toml (`setting`, revision: the file's) or a desktop or Google
+    action (`action`, revision: that action's `level_revision`)."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    kind: Literal["setting", "action"]
+    id: str = Field(min_length=1, max_length=64)
+    level: Level
+    revision: str = Field(min_length=1, max_length=128)
+
+
 def _permission_value(config: Config, permission: Permission) -> bool:
     value = config
     for key in permission.path:
@@ -1254,17 +1298,26 @@ def _unserved(config: Config, permission: Permission) -> str | None:
     return None
 
 
-def _permissions(snapshot: Snapshot) -> Permissions:
+def _setting_levels(config: Config, permission: Permission) -> tuple[Level, list[Level]]:
+    """A switch's level and the levels its control offers. Ask first for openers is read through the gate."""
+    if permission.id in access.ASK_FIRST:
+        return access.level(config, permission.id), access.levels(config, permission.id)  # type: ignore[arg-type]
+    off, on = SWITCH_LEVELS.get(permission.id, ("off", "allow"))
+    return (on if _permission_value(config, permission) else off), [off, on]
+
+
+def _permissions(snapshot: Snapshot, actions: Sequence[dict] = ()) -> Permissions:
     config = snapshot.config
     items = []
     for item in PERMISSIONS:
         needs = _unserved(config, item)
+        level, levels = _setting_levels(config, item)
         items.append(PermissionView(
             id=item.id, label=item.label, description=item.description, enabled=_permission_value(config, item),
-            available=needs is None, needs=needs,
+            available=needs is None, needs=needs, level=level, levels=levels, level_revision=snapshot.revision,
         ))
     return Permissions(
-        revision=snapshot.revision, items=items,
+        revision=snapshot.revision, items=items, actions=[ActionLevelView(**action) for action in actions],
         desktop_steps=DesktopStepsView(value=config.desktop.max_steps),
         profile_photo_every_days=config.studio.profile_photo_every_days,
         reply_controls=ReplyControlsView(
@@ -1290,18 +1343,27 @@ def _permissions(snapshot: Snapshot) -> Permissions:
     )
 
 
-def _with_permission(config: Config, path: tuple[str, ...], value: bool | int | str) -> Config:
-    """A copy of the running config with one setting changed; everything else stays as it runs now."""
+def _with_permission(config: Config, path: tuple[str, ...], value: bool | int | str | None) -> Config:
+    """A copy of the running config with one setting changed (None: back to its default); everything else stays as it
+    runs now."""
     key, *rest = path
     if not rest:
+        if value is None:
+            value = type(config).model_fields[key].get_default(call_default_factory=True)
         return config.model_copy(update={key: value})
     return config.model_copy(update={key: _with_permission(getattr(config, key), tuple(rest), value)})
+
+
+async def _view(app: App, snapshot: Snapshot) -> Permissions:
+    """The whole Permissions view: the switches from `snapshot`, the desktop and Google actions from the store."""
+    actions = await app.desktop_permissions.action_levels()
+    return await asyncio.to_thread(_permissions, snapshot, actions)
 
 
 @router.get(PERMISSIONS_PATH)
 async def read_permissions(request: Request) -> Permissions:
     app = owner_app(request)
-    return await asyncio.to_thread(lambda: _permissions(_snapshot(app.config.home)))
+    return await _view(app, await asyncio.to_thread(_snapshot, app.config.home))
 
 
 @router.post(PERMISSIONS_PATH)
@@ -1309,37 +1371,96 @@ async def update_permission(request: Request) -> Permissions:
     app = owner_app(request)
     update = await _input(request, PermissionUpdate)
     permission = next(item for item in PERMISSIONS if item.id == update.id)
+    # An old page's Off or Allow for openers also removes the capability's `[ask_first]` key, so it never leaves a
+    # hidden Ask first behind (K2 §7.3).
+    also = {("ask_first", permission.id): None} if permission.id in access.ASK_FIRST else None
+    saved = await _save_switch(app, update.revision, permission, update.enabled, also=also)
+    return await _view(app, saved)
+
+
+async def _save_switch(
+    app: App, revision: str, permission: Permission, enabled: bool, *, also: dict | None = None,
+    check: Callable[[Config], None] | None = None, event: str | None = None,
+) -> Snapshot:
+    """Save one switch (and `also`, other config.toml values written in the same file replace), with what a switch
+    write does: refuse turning on what nothing set up can serve, then apply it to what depends on it at once."""
     # Reading, checking and replacing config.toml waits on the disk; it runs off the event loop, one save at a time,
     # so a slow disk never stalls Dom's other work.
-    def refuse_unserved(config: Config) -> None:  # turning a switch off is always allowed
-        if update.enabled and (needs := _unserved(config, permission)):
+    def checks(config: Config) -> None:  # turning a switch off is always allowed
+        if check is not None:
+            check(config)
+        if enabled and (needs := _unserved(config, permission)):
             raise HTTPException(409, needs)
 
     async def turned_on(was_on: bool) -> None:
-        if permission.id == "studio_profile" and update.enabled and not was_on:
+        if permission.id == "studio_profile" and enabled and not was_on:
             await app.store.kv_set(PROFILE_AT, "")  # the first sync after turning it on may happen at once
         if permission.id == "jobs" and getattr(app, "scheduled", None) is not None:
             await app.scheduled._sync_enabled(app.dispatch.now().astimezone(timezone.utc))
         if permission.path[0] == "acp":
             app.apply_model_routes(app.config)  # the agents sit in the escalation and drafting chains, built at once
+        if permission.id in access.ASK_FIRST and access.level(app.config, permission.id) == "off":  # type: ignore[arg-type]
+            # Off: an opener card still waiting there is dropped and settled, so it can't be approved (K2 §5)
+            await app.dispatch.cross_chat.drop_waiting_openers("group" if permission.id == "openers_groups" else "friend_dm")
+        if event is not None:
+            await app.store.record_owner_event(event)
 
-    saved = await _save_now(app, update.revision, permission.path, update.enabled, refuse_unserved, turned_on)
-    return await asyncio.to_thread(_permissions, saved)
+    return await _save_now(app, revision, permission.path, enabled, checks, turned_on, also=also)
+
+
+@router.post(LEVEL_PATH)
+async def update_level(request: Request) -> Permissions:
+    """Set one control to Off, Ask first or Allow (K2 §7.3), against the revision the page read. A setting is one
+    config.toml write; an action's policy is compared and written in one store transaction."""
+    app = owner_app(request)
+    update = await _input(request, LevelUpdate)
+    if update.kind == "action":
+        try:
+            await app.desktop_permissions.set_level(update.id, update.level, update.revision)
+        except ReviewChanged:
+            raise HTTPException(409, CHANGED) from None
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from None
+        return await _view(app, await asyncio.to_thread(_snapshot, app.config.home))
+    permission = next((item for item in PERMISSIONS if item.id == update.id), None)
+    if permission is None or not re.fullmatch(REVISION, update.revision):
+        raise HTTPException(422, "Unknown setting.")
+
+    def offered(config: Config) -> None:  # checked against the file the revision names, in the same write
+        if update.level not in _setting_levels(config, permission)[1]:
+            raise HTTPException(409, "This one can't be set to Ask first." if update.level == "ask" else "This one can't be set to that.")
+
+    if permission.id in access.ASK_FIRST:
+        (_, enabled), *rest = access.encoding(permission.id, update.level).items()  # type: ignore[arg-type]
+        also = dict(rest)
+    else:
+        enabled, also = update.level == SWITCH_LEVELS.get(permission.id, ("off", "allow"))[1], None
+    word = "Undo window" if permission.id == "cross_chat_auto_send" and update.level == "allow" else LEVEL_WORDS[update.level]
+    saved = await _save_switch(
+        app, update.revision, permission, enabled, also=also, check=offered, event=f"Set '{permission.label}' to {word}",
+    )
+    return await _view(app, saved)
 
 
 async def _save_now(
     app: App, revision: str, path: tuple[str, ...], value: bool | int | str,
     check: Callable[[Config], None] | None = None, after: Callable[[bool], Awaitable[None]] | None = None,
+    *, also: dict[tuple[str, ...], bool | int | str | None] | None = None,
 ) -> Snapshot:
     """Save one setting to config.toml and the running config, or to neither: one config write at a time, the disk
     work off the loop, and shielded, so a cancelled request still finishes the swap (and `after`, given whether the
-    setting was on before)."""
+    setting was on before). `also`: more values written in the same file replace (None removes a key), so a crash
+    never leaves half of them."""
+    changes = {path: value, **(also or {})}
 
     async def run() -> Snapshot:
         async with _CONFIG_WRITE:
             was_on = bool(_permission_value(app.config, Permission("", path, "", "")))
-            saved = await asyncio.to_thread(_save_setting, app.config.home, revision, path, value, check)
-            app.config = _with_permission(app.config, path, value)
+            saved = await asyncio.to_thread(_save_setting, app.config.home, revision, changes, check)
+            config = app.config
+            for changed, setting in changes.items():
+                config = _with_permission(config, changed, setting)
+            app.config = config
             if after is not None:
                 await after(was_on)
             return saved
@@ -1353,7 +1474,7 @@ async def update_profile_interval(request: Request) -> Permissions:
     app = owner_app(request)
     update = await _input(request, ProfileIntervalUpdate)
     saved = await _save_now(app, update.revision, PROFILE_INTERVAL, update.days)
-    return await asyncio.to_thread(_permissions, saved)
+    return await _view(app, saved)
 
 
 @router.post(PINGS_PATH)
@@ -1362,7 +1483,7 @@ async def update_pings(request: Request) -> Permissions:
     app = owner_app(request)
     update = await _input(request, PingsUpdate)
     saved = await _save_now(app, update.revision, PINGS, update.pings)
-    return await asyncio.to_thread(_permissions, saved)
+    return await _view(app, saved)
 
 
 @router.post(FOLLOW_UPS_PATH)
@@ -1371,7 +1492,7 @@ async def update_follow_ups(request: Request) -> Permissions:
     app = owner_app(request)
     update = await _input(request, FollowUpsUpdate)
     saved = await _save_now(app, update.revision, FOLLOW_UPS, update.follow_ups)
-    return await asyncio.to_thread(_permissions, saved)
+    return await _view(app, saved)
 
 
 @router.post(PASS_ON_PATH)
@@ -1381,7 +1502,7 @@ async def update_pass_on(request: Request) -> Permissions:
     app = owner_app(request)
     update = await _input(request, PassOnUpdate)
     saved = await _save_now(app, update.revision, PASS_ON, update.pass_on)
-    return await asyncio.to_thread(_permissions, saved)
+    return await _view(app, saved)
 
 
 @router.post(DESKTOP_STEPS_PATH)
@@ -1390,7 +1511,7 @@ async def update_desktop_steps(request: Request) -> Permissions:
     app = owner_app(request)
     update = await _input(request, DesktopStepsUpdate)
     saved = await _save_now(app, update.revision, DESKTOP_STEPS, update.max_steps)
-    return await asyncio.to_thread(_permissions, saved)
+    return await _view(app, saved)
 
 
 @router.post(REPLY_CONTROLS_PATH)
@@ -1408,7 +1529,7 @@ async def update_reply_controls(request: Request) -> Permissions:
         lambda config: {"dispatch": config.dispatch},
         "Could not save reply and bot-loop settings.",
     )
-    return await asyncio.to_thread(_permissions, saved)
+    return await _view(app, saved)
 
 
 @router.post(JOBS_LIMITS_PATH)
@@ -1426,7 +1547,7 @@ async def update_jobs_limits(request: Request) -> Permissions:
         lambda config: {"jobs": config.jobs},
         "Could not save scheduled job limits. Check config.toml and its permissions.",
     )
-    return await asyncio.to_thread(_permissions, saved)
+    return await _view(app, saved)
 
 
 async def save_values(
@@ -1468,7 +1589,7 @@ async def save_values(
 
 
 def _save_setting(
-    home: Path, revision: str, path: tuple[str, ...], setting: bool | int | str,
+    home: Path, revision: str, changes: dict[tuple[str, ...], bool | int | str | None],
     check: Callable[[Config], None] | None = None,
 ) -> Snapshot:
     current = _snapshot(home)
@@ -1476,7 +1597,8 @@ def _save_setting(
     if check is not None:
         check(current.config)
     document = tomlkit.parse(current.text)
-    set_value(document, path, setting)
+    for path, setting in changes.items():
+        set_value(document, path, setting)
     text = tomlkit.dumps(document)
     try:
         saved = Snapshot(validate_config(current.config.home, tomllib.loads(text)), text)

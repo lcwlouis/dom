@@ -33,3 +33,15 @@ def level(config: Config, capability: AskFirst) -> Level:
     if config.ask_first.enabled and getattr(config.ask_first, capability):
         return "ask"
     return "off"
+
+
+def levels(config: Config, capability: AskFirst) -> list[Level]:
+    """The levels Settings offers: Ask first only while the rollout flag is on."""
+    return ["off", "ask", "allow"] if config.ask_first.enabled else ["off", "allow"]
+
+
+def encoding(capability: AskFirst, level: Level) -> dict[tuple[str, ...], bool | None]:
+    """The config.toml values a level is saved as (K2 design §7.2), all in one write. Only Ask first names the
+    capability in `[ask_first]`; Off and Allow remove that key (None), so no Ask first is left hidden."""
+    switch = ("openers", "groups" if capability == "openers_groups" else "friends")
+    return {switch: level == "allow", ("ask_first", capability): True if level == "ask" else None}
