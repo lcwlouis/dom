@@ -2354,7 +2354,10 @@ class Dispatcher:
             attempt.commit()
 
         woven: list[int] = []  # the follow-up this reply was offered, once its first message went out
-        read = app.store.marks_read(chat_id, newest.msg_id, thread_id)  # committed with the reply's record
+        # Every message this reply delivers is recorded in the same transaction that moves the read cursor through
+        # `newest`, so a crash never leaves a recorded reply with its trigger unread. The cursor also moves without a
+        # record: a quiet turn is read with nothing sent, and a media-only reply is read once its media is queued.
+        read = app.store.marks_read(chat_id, newest.msg_id, thread_id)
 
         def weaves(actions: Actions) -> list[int]:
             """The follow-up a reply settles when it goes out: not a private reply only the owner sees in a group."""
@@ -2369,8 +2372,7 @@ class Dispatcher:
                     await app.store.record_chat_event(
                         chat_id, PRIVATELY_ANSWERED, thread_id=thread_id, commit_with=read,
                     )
-                else:  # a recorded reply already marked it read in the same transaction (`commit_with`)
-                    await app.store.mark_chat_read(chat_id, newest.msg_id, thread_id=thread_id)
+                # else the message just sent was recorded with the cursor (`commit_with=read`): nothing more to write
                 attempt.read = True
             if attempt.memory_check is not None and actions is not None:  # asked in the reply: not offered again
                 check, attempt.memory_check = attempt.memory_check, None
@@ -2478,6 +2480,7 @@ class Dispatcher:
                     if not self._closing:
                         self._spawn(executor.deliver_studio(
                             app, chat_id, scope, thread_id, newest.msg_id, actions, on_sent, pac_turn=attempt.pac_turn,
+                            commit_with=read,
                         ))
 
             sticker_cooldown = app.config.dispatch.sticker_cooldown_seconds
