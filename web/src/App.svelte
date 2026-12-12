@@ -112,6 +112,8 @@
   $effect(() => {
     if (shell.expired) {
       document.title = "Dom";
+      // The address can name what was open (a chat, a fact, a search): it goes with the page, and Reload starts at /app.
+      if (location.pathname + location.search + location.hash !== "/app") history.replaceState(null, "", "/app");
       return;
     }
     if (isOnboarding) {

@@ -73,6 +73,9 @@ test.describe("session expiry", () => {
     await expect(page.getByRole("alertdialog")).toHaveCount(0);
     await expect(page.getByRole("navigation")).toHaveCount(0);
     expect(await page.title()).toBe("Dom");
+    // The address named what was open (the reminders page, the search): it goes too, and Reload starts at /app.
+    const address = new URL(page.url());
+    expect(address.pathname + address.search + address.hash).toBe("/app");
   });
 
   test("an expired write clears the page the same way, and says nothing else", async ({ page }) => {
