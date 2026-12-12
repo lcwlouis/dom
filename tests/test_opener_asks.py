@@ -188,17 +188,17 @@ async def test_one_leak_check_per_opener_and_no_second_score(make_app, monkeypat
     if scope == "friend_dm":
         await ready_chat(app, FRIEND)
     checks, scores = [], []
-    hold = app.dispatch._hold_for_leak_check
+    verdict = app.dispatch._leak_verdict
 
     async def counted(*args, **kwargs):
         checks.append(args[1])
-        return await hold(*args, **kwargs)
+        return await verdict(*args, **kwargs)
 
     async def scored(*args, **kwargs):
         scores.append(args)
         return 0.0
 
-    monkeypatch.setattr(app.dispatch, "_hold_for_leak_check", counted)
+    monkeypatch.setattr(app.dispatch, "_leak_verdict", counted)
     monkeypatch.setattr(guard, "chat_leak_score", scored)
     await tick(app)
     assert checks == [scope] and scores == []
@@ -209,11 +209,110 @@ async def test_a_held_leak_check_files_nothing(make_app, monkeypatch):
     app = await asking(make_app, monkeypatch)
 
     async def held(*args, **kwargs):
-        return True
+        return "held"
 
-    monkeypatch.setattr(app.dispatch, "_hold_for_leak_check", held)
+    monkeypatch.setattr(app.dispatch, "_leak_verdict", held)
     await tick(app)
     assert await app.store.cross_chat_items() == [] and await kv(app, f"opener:sent:{GROUP}") is None
+
+
+@pytest.mark.parametrize(("verdict", "line"), [
+    ("scored", "Leak check passed"), ("local", "Only the local leak check ran"), ("off", "Leak check off"),
+])
+async def test_the_card_says_which_leak_check_ran(make_app, monkeypatch, verdict, line):
+    app = await asking(make_app, monkeypatch)
+
+    async def checked(*args, **kwargs):
+        return verdict
+
+    monkeypatch.setattr(app.dispatch, "_leak_verdict", checked)
+    await tick(app)
+    await process_ready(app)
+    [shown] = app.bot.of("send", OWNER)
+    assert f"\n{line} · Expires in 2 h\n" in shown[2]
+
+
+async def test_with_jev_down_the_card_never_says_the_leak_check_passed(make_app, monkeypatch):
+    """Review of K2: with the leak check on but no answer from Jev, only the local backup check ran."""
+    app = await asking(make_app, monkeypatch)
+    app.config = app.config.model_copy(update={"leak_check": True})
+    app.dispatch.jev = None
+    await tick(app)
+    assert json.loads((await the_card(app))["body_json"])["leak_check"] == "local"
+    await process_ready(app)
+    [shown] = app.bot.of("send", OWNER)
+    assert "Only the local leak check ran" in shown[2] and "passed" not in shown[2]
+
+
+@pytest.mark.parametrize("level", ["ask", "allow"])
+async def test_no_tool_posts_in_the_chat_before_the_owner_approves(make_app, monkeypatch, level):
+    """Review of K2: while Dom wrote an Ask first opener, share_plugin_page put a button in the group before any card,
+    and it stayed whatever the owner decided. Under Allow the opener goes out anyway, so the button may too."""
+    from dom.agent import ASKING_FIRST_REFUSAL
+    from dom.config import PagesConfig
+    from test_plugin_pages_serve import ORIGIN, approved
+    from test_plugin_pages_share import MINI_APP, state_for
+
+    from test_agent import call
+
+    app = await asking(make_app, monkeypatch, groups=level)
+    pages = PagesConfig(enabled=True, origin=ORIGIN, mini_app=MINI_APP)
+    app.config = app.config.model_copy(update={"plugins": app.config.plugins.model_copy(update={"pages": pages})})
+    await approved(app, monkeypatch)
+    app.pages, _ = state_for(app)
+    complete, steps = app.client.complete, []
+
+    async def shares_first(*args, **kwargs):  # the opener's first step calls the tool, then it answers as scripted
+        steps.append(1)
+        if len(steps) == 1:
+            return {"role": "assistant", "content": None, "tool_calls": [call("share_plugin_page", {"plugin": "tally"})]}
+        return await complete(*args, **kwargs)
+
+    monkeypatch.setattr(app.client, "complete", shares_first)
+    await tick(app)
+    told = [m["content"] for m in app.script.requests[-1]["messages"] if m.get("role") == "tool"]
+    shares = await app.store.live_plugin_shares("2000-01-01T00:00:00+00:00")
+    if level == "ask":
+        assert told == [ASKING_FIRST_REFUSAL]
+        assert app.bot.of("send", GROUP) == [] and shares == []
+        assert json.loads((await the_card(app))["body_json"])["text"]
+    else:
+        assert told[0].startswith("Shared") and len(shares) == 1
+        assert app.bot.of("send", GROUP)  # the button, and the opener
+
+
+async def test_off_landing_while_the_card_is_written_files_nothing(make_app, monkeypatch):
+    """Review of K2: Off between the opener's level check and the card's insert. The level is read again inside the
+    card's transaction, so nothing is filed and nothing is used up; back to Ask first, nothing can be approved."""
+    app = await asking(make_app, monkeypatch)
+    create = app.store.create_cross_chat_card
+
+    async def switched_off(*args, **kwargs):  # after every check the opener makes before filing
+        levels(app, groups="off")
+        return await create(*args, **kwargs)
+
+    monkeypatch.setattr(app.store, "create_cross_chat_card", switched_off)
+    await tick(app)
+    assert await app.store.cross_chat_items() == [] and await app.proposals.pending() == []
+    assert await kv(app, f"opener:sent:{GROUP}") is None and await kv(app, "between_chats:started") is None
+    assert await kv(app, f"opener:last_msg_id:{GROUP}") is None
+
+
+async def test_the_days_budget_is_read_inside_the_cards_transaction(make_app, monkeypatch):
+    """Another opener took the day's last place while this one was written: this card is not filed."""
+    app = await asking(make_app, monkeypatch)
+    budget = app.config.between_chats.daily_budget
+    create = app.store.create_cross_chat_card
+
+    async def spent(*args, **kwargs):
+        await app.store.kv_set("between_chats:started", f"{day(app)}/{budget}")
+        return await create(*args, **kwargs)
+
+    monkeypatch.setattr(app.store, "create_cross_chat_card", spent)
+    await tick(app)
+    assert await app.store.cross_chat_items() == []
+    assert await kv(app, "between_chats:started") == f"{day(app)}/{budget}"
+    assert await kv(app, f"opener:sent:{GROUP}") is None
 
 
 # ---- deciding and delivering -----------------------------------------------------------------------------------
@@ -298,6 +397,26 @@ async def test_off_between_approve_and_delivery_is_refused_at_the_send(make_app,
     card = await the_card(app)
     assert await app.proposals.decide(card["id"], True, revision=card["revision"]) == "Approved"
     levels(app, groups="off")  # the level is read again at the send: Off refuses
+    await process_ready(app)
+    assert (await app.store.cross_chat_items())[0]["drop_reason"] == "switched off"
+    assert app.bot.of("send", GROUP) == []
+
+
+async def test_off_landing_during_the_last_check_before_the_send_is_refused(make_app, monkeypatch):
+    """Review of K2: the level is read after the send's last awaited check, with nothing awaited between it and the
+    send, so Off that lands while the chat's latest message is read still stops it."""
+    app = await asking(make_app, monkeypatch)
+    await tick(app)
+    card = await the_card(app)
+    assert await app.proposals.decide(card["id"], True, revision=card["revision"]) == "Approved"
+    latest = app.store.latest_chat_message
+
+    async def switched_off_meanwhile(chat_id):
+        found = await latest(chat_id)
+        levels(app, groups="off")
+        return found
+
+    monkeypatch.setattr(app.store, "latest_chat_message", switched_off_meanwhile)
     await process_ready(app)
     assert (await app.store.cross_chat_items())[0]["drop_reason"] == "switched off"
     assert app.bot.of("send", GROUP) == []
@@ -450,4 +569,4 @@ async def test_the_waiting_page_marks_an_opener_card(make_app, monkeypatch, brow
     async with browser(app) as client:
         [card] = (await client.get("/api/waiting")).json()["cards"]
     assert card["kind"] == "cross_chat" and card["text"] == "hey"
-    assert card["opener"] == {"leak_checked": False}
+    assert card["opener"] == {"leak": "Leak check off"}

@@ -163,7 +163,7 @@ SHARE_PAGE_TOOL = Tool(
     ),
     schema={"type": "object", "properties": {"plugin": {"type": "string", "maxLength": 64}}, "required": ["plugin"]},
     handler=_share_page,
-    scopes={"owner_dm", "friend_dm", "group"},
+    scopes={"owner_dm", "friend_dm", "group"}, speaks_here=True,
 )
 
 

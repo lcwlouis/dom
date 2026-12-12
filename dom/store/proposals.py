@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
@@ -29,6 +30,19 @@ from dom.store.store import (
 OPENER_BODY = "(CASE WHEN json_valid(body_json) THEN json_extract(body_json, '$.opener') IS NOT NULL ELSE 0 END)"
 REMINDER_KEY_PREFIX = "reminder_create:"  # + a client's key: the kv row that makes a repeated creation return the first
 REMINDER_KEY_LIFE = timedelta(days=7)
+
+
+@dataclass(frozen=True)
+class OpenerTally:
+    """What filing an opener card uses up (K2 §3.4), checked and counted in the card's own transaction: two openers at
+    once can't both take the day's last place, and a level switched to Off before the card is written files nothing
+    (the Settings write applies the level first, then drops the waiting cards, so a card is either refused here or
+    dropped there)."""
+
+    day: str  # the owner's day the counters are for, as `YYYY-MM-DD`
+    caps: dict[str, int]  # kv counters (`day/count`) and the most each may reach that day; filing adds one to each
+    marks: dict[str, str]  # kv values written as they are (the chat's message key: no new ask until someone writes)
+    asking: Callable[[], bool]  # whether openers there are still Ask first, read inside the transaction
 
 
 class ReminderKeyReused(Exception):
@@ -278,7 +292,7 @@ class ProposalsMixin:
 
     async def create_cross_chat_card(
         self, body: dict, at: str, day_start: str, *, auto_approved: bool = False, undo_seconds: int | None = None,
-        mind_id: int | None = None, kv: dict[str, str] | None = None,
+        mind_id: int | None = None, tally: OpenerTally | None = None,
     ) -> None:
         """File a message for another chat with the owner. `auto_approved` files it already approved and queued, with
         its own source so the Waiting page shows it went out without a card (the owner asked, and the checks were clean).
@@ -287,8 +301,8 @@ class ProposalsMixin:
         answers (dom.mind), at most once per chat while an earlier answer is pending or sent; or to the `follow_up` it
         carries from a group to that person's own DM (dom.follow_ups), the one thing Dom files from a chat that is not
         the owner's. That item waits on this delivery (`_follow_delivery`). A body with `opener` is an opener Dom
-        asks the owner about (K2): it has its own budget (`_opener_limit`), and `kv` (its throttles) is written in the
-        same transaction, so a card filed always uses up the opener it is."""
+        asks the owner about (K2): it has its own budget (`_opener_limit`), and needs its `tally`, checked and written in
+        the same transaction, so a card filed always uses up the opener it is."""
         def create() -> None:
             source, target = body["source_chat_id"], body["target_chat_id"]
             with self._tx() as conn:
@@ -309,6 +323,19 @@ class ProposalsMixin:
                 opener = "opener" in body
                 if opener and (auto_approved or mind_id is not None):
                     raise ValueError("An opener waits for the owner's card.")
+                if opener != (tally is not None):
+                    raise ValueError("An opener card, and only one, is filed with its tally.")
+                counted: dict[str, str] = {}
+                if tally is not None:
+                    if not tally.asking():
+                        raise ValueError("Openers there are no longer Ask first.")
+                    for key, cap in tally.caps.items():
+                        row = conn.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
+                        day, _, count = (row[0] if row else "").partition("/")
+                        sent = int(count) if day == tally.day and count.isdigit() else 0
+                        if sent >= cap:
+                            raise ValueError("The day's openers are used up.")
+                        counted[key] = f"{tally.day}/{sent + 1}"
                 if (full := self._opener_limit(at) if opener else self._card_limit(at, day_start)) is not None:
                     raise CrossChatFull(full)
                 if undo_seconds is not None and conn.execute(
@@ -362,8 +389,8 @@ class ProposalsMixin:
                 else:
                     event = f"Proposed #{proposal_ref}: {title}"
                 self._insert_owner_event(conn, event, at)
-                if kv:
-                    self._write_kv(conn, kv)
+                if tally is not None:
+                    self._write_kv(conn, {**tally.marks, **counted})
             self._append_owner_event_transcript(event, at)
 
         await self._run(create)

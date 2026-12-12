@@ -78,6 +78,7 @@ class TurnCtx:
     t3_notes: list[str] = field(default_factory=list)
     participant_ids: tuple[int, ...] = ()
     reply_turn: bool = False  # the turn answers a message in the chat, not an opener, plan or noticing follow-up
+    asking_first: bool = False  # an opener the owner approves before it goes (K2): no tool may post here first
     owner_texts: tuple[str, ...] | None = None  # authored messages in the current turn, supplied by dispatch
     owner_texts_unread: bool = False  # they are what this turn answers, not an answered message it is going back to
     active_reminders: tuple[dict, ...] = ()
@@ -115,6 +116,9 @@ class Tool:
     handler: Callable[[dict, TurnCtx], Awaitable[str]]
     scopes: set[Scope]
     live: bool = False  # offered only while some runtime state holds (a probe, a host, a token): the capability sheet leaves it to the turn's note
+    # Puts something in this chat itself, now or later (a button, a booking's answer, a desktop task's result), not
+    # through the turn's reply: refused on a turn whose reply waits for the owner's approval (`TurnCtx.asking_first`).
+    speaks_here: bool = False
 
     def openai_schema(self) -> dict:
         return {
@@ -1587,7 +1591,7 @@ REQUEST_GUEST_DESKTOP = Tool(
     ),
     schema={"type": "object", "properties": {"brief": {"type": "string", "maxLength": MAX_GUEST_BRIEF}}, "required": ["brief"]},
     handler=_request_guest_desktop,
-    scopes={"group", "friend_dm"}, live=True,
+    scopes={"group", "friend_dm"}, live=True, speaks_here=True,
 )
 
 

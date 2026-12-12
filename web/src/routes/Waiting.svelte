@@ -311,7 +311,7 @@
         <p>{card.reason}</p>
         <p class="text-muted-foreground">
           {#if card.opener}
-            {card.opener.leak_checked ? "Leak check passed" : "Leak check off"} · Expires in 2 h · Goes out only if nobody writes there first
+            {card.opener.leak} · Expires in 2 h · Goes out only if nobody writes there first
           {:else}
             {card.leak_score == null ? "Leak check unavailable" : `Leak score ${card.leak_score}/3`} · Expires in 2 h
           {/if}

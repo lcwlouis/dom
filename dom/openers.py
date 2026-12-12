@@ -18,10 +18,12 @@ from dom.models import Scope, StoredMessage
 from dom.noticings import card_markup, format_card
 from dom.presence import Habits, read_habits
 from dom.stickers import resolve_sticker
+from dom.store.proposals import OpenerTally
 from dom.telegram import executor
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
 if TYPE_CHECKING:
+    from dom.dispatch import LeakVerdict
     from dom.telegram.handlers import App
 
 log = logging.getLogger(__name__)
@@ -290,7 +292,7 @@ class Openers:
             # goal check-in is about the owner's goal, not Dom's day. With proactive media off, openers stay text.
             actions = await dispatch._compose_turn(
                 chat_id, scope, None, None, window, until, 0, False, habits, extra_note=opener_note,
-                opener=goal_checkin is None, allow_media=proactive,
+                opener=goal_checkin is None, allow_media=proactive, asking_first=level == "ask",
             )
         if not proactive:
             actions = actions.model_copy(update={"voice": None, "video_note": None, "image": None, "image_place": None})
@@ -305,13 +307,14 @@ class Openers:
             return
         if scope == "group" and actions.private:
             return
-        if not owner_dm and await dispatch._hold_for_leak_check(chat_id, scope, actions, ""):
+        leak = "off" if owner_dm else await dispatch._leak_verdict(chat_id, scope, actions, "")
+        if leak == "held":
             turn_log.outcome("Held back: possible leak")
             return
         if not owner_dm and self._level(scope) != level:  # switched while it was written: not this time
             return
         if level == "ask":
-            await self._ask_owner(chat_id, scope, latest, actions, count_key, message_key)
+            await self._ask_owner(chat_id, scope, latest, actions, count_key, message_key, leak)
             return
 
         async with dispatch._dispatch_slot(chat_id, wait_media=False):
@@ -409,35 +412,34 @@ class Openers:
 
     async def _ask_owner(
         self, chat_id: int, scope: Scope, latest: tuple[int, str], actions, count_key: str, message_key: str,
+        leak: LeakVerdict,
     ) -> None:
         """Ask first (K2 design §2.2, §3.4): bring the composed opener to the owner as a card instead of sending it.
         Filing the card uses up the opener: the message key (no new ask there until someone writes), the chat's count
-        for the day and the day's budget are written with the card, in its transaction, whether it is approved or
-        not. When it cannot be filed (an opener card already waits, the owner's drafts fill the places, private text,
-        a chat no longer approved), nothing is sent and only the attempt counts."""
+        for the day and the day's budget are checked and written with the card, in its transaction, whether it is
+        approved or not; so is the level, so Off just before files nothing. When it cannot be filed (an opener card
+        already waits, the owner's drafts fill the places, private text, a chat no longer approved, the day's openers
+        used up, no longer Ask first), nothing is sent and only the attempt counts. `leak` is what the leak check
+        made of it, for the card to say."""
         app, store, dispatch = self.app, self.app.store, self.app.dispatch
         if await store.latest_chat_message(chat_id) != latest:  # someone wrote while it was being written
             return
         now = dispatch.now()
-        day = self._day(now)
-        sent = await self._sent_today(day, count_key)
-        if sent >= app.config.openers.max_per_day or await self._budget_spent(now):
-            return
         text = "\n\n".join(bubble.text for bubble in actions.bubbles)
         title = next(
             (chat_name(row) for row in await store.list_approved_chats() if str(row["chat_id"]) == str(chat_id)),
             str(chat_id),
         )
-        kv = {
-            message_key: str(latest[0]),
-            count_key: f"{day}/{sent + 1}",
-            STARTED: f"{day}/{await self._sent_today(day, STARTED) + 1}",
-        }
+        tally = OpenerTally(
+            day=self._day(now),
+            caps={count_key: app.config.openers.max_per_day, STARTED: app.config.between_chats.daily_budget},
+            marks={message_key: str(latest[0])},
+            asking=lambda: self._level(scope) == "ask",
+        )
         try:
             await dispatch.cross_chat.file_opener(
                 chat_id, title, text, scope=scope, anchor_msg_id=latest[0],
-                quiet_hours=int((now - _timestamp(latest[1])).total_seconds() // 3600),
-                leak_checked=app.config.leak_cutoff is not None, kv=kv,
+                quiet_hours=int((now - _timestamp(latest[1])).total_seconds() // 3600), leak_check=leak, tally=tally,
             )
         except ValueError as error:  # CrossChatFull too: nothing filed, nothing sent
             turn_log.outcome(f"Opener card not filed: {error}")
