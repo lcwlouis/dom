@@ -1,1 +1,0 @@
-- **Reminders fit one screen.** Each reminder is one row: its text, its time and a ⋯ menu with Cancel (or Reinstate) and Delete. Done and Cancelled are tabs with their counts beside Upcoming. Checkboxes and the bulk Cancel, Reinstate and Delete bar appear only after you tap *Select*.

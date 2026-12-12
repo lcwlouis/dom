@@ -1,1 +1,0 @@
-- **Scheduled jobs:** Drafts that describe Dom's research are rewritten once per run before delivery. Held-run notices recover after interruption, and the dashboard and setup describe screen holds in plain language.

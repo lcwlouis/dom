@@ -1,1 +1,0 @@
-- **For you is one line per idea.** Each card on Today shows only its title. Tap it to read what Dom noticed and answer *Let's do it* or *Not now*. What kind of idea it is and where it came from are small glyphs (hover or tap for the words), and ideas from older nights fold under "N older ideas".
