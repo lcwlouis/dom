@@ -22,3 +22,43 @@ class TopicResult:
     online: bool  # Dom is online in the chat after it (he may have just woken for it)
     until: datetime | None  # when that online session ends
     flood_limited: bool = False  # the chat hit Telegram's flood limit: its other topics wait for a later dispatch
+
+
+@dataclass(frozen=True)
+class AfterTurn:
+    """What the dispatch does with a topic's unread messages once its turn has run (see `after_turn`)."""
+
+    mark_read: bool  # move the topic's cursor through the newest message the turn covered
+    mark_seen: bool  # nothing went out: 👀 stands in for a read receipt (the owner's DM logs "No answer")
+    keep_catch_up: bool  # nothing went out of a catch-up: the backlog stays unread and is answered as a catch-up later
+
+
+def after_turn(result: TurnResult, *, catch_up: bool) -> AfterTurn:
+    """Decide mark-read, mark-seen and keep-pending from what a composed turn did.
+
+    The cursor already moved if the first message sent recorded it (`result.read`), so it is not moved again. A flood
+    stop marks read only when something went out first. Otherwise the messages stay unread for a later turn, and a
+    catch-up stays one, so a backlog is never judged as a fresh online message. A turn that sent nothing without a flood
+    stop (a quiet model, a reply held back) has still read the messages."""
+    if result.flood_limited:
+        return AfterTurn(
+            mark_read=result.answered and not result.read, mark_seen=False,
+            keep_catch_up=not result.answered and catch_up,
+        )
+    return AfterTurn(mark_read=not result.read, mark_seen=not result.answered, keep_catch_up=False)
+
+
+def rest_wait_as_catch_up(*, catch_up: bool, started_online: bool) -> bool:
+    """After a flood stop, whether the chat's topics not reached yet are kept as catch-up pending: yes when this batch
+    was a catch-up or Dom was not online when it started, so a later dispatch still answers them as a backlog."""
+    return catch_up or not started_online
+
+
+def pending_followups(
+    pending: list[int], later: list[int], *, newest: int, completed: bool, bubble_out: bool,
+) -> list[int]:
+    """A topic's follow-ups once a turn that was not superseded has finished. A completed turn covered every pending one
+    up to `newest`. The messages that arrived while it ran (`later`) become follow-ups only if a bubble actually went
+    out, since a follow-up adds to or corrects an answer the chat saw; otherwise they stay plain unread messages."""
+    kept = [msg_id for msg_id in pending if msg_id > newest] if completed else list(pending)
+    return [*kept, *later] if bubble_out else kept

@@ -80,7 +80,7 @@ from dom.triage import (
     Triage, chat_state, persona_card, triage_for_owner, triage_new_ask, triage_offline, triage_online, triage_stay,
     triage_urgency,
 )
-from dom.turn_result import TopicResult, TurnResult
+from dom.turn_result import TopicResult, TurnResult, after_turn, pending_followups, rest_wait_as_catch_up
 from dom.usage import (
     ModelCallSkipped, Usage, check_model_allowed, local_hosts, model_request, request_kind, task_cost_pause,
 )
@@ -1656,7 +1656,8 @@ class Dispatcher:
             elif state != "online":
                 return  # stayed offline/asleep; do not evaluate other topics
             if result.flood_limited:
-                if topic_catch_up or batch_catch_up or initial_state != "online":
+                started_online = initial_state == "online"
+                if rest_wait_as_catch_up(catch_up=topic_catch_up or batch_catch_up, started_online=started_online):
                     for rem_tid, _, _ in unread_topics[idx + 1:]:
                         await self._persist_catch_up_pending(chat_id, rem_tid, True)
                 return
@@ -1849,11 +1850,10 @@ class Dispatcher:
                 if not migrating and attempt.escalation_retry is None:  # a retry must not discard a newer turn's restarts
                     self._discard_topic_interrupted(chat_id, topic_thread_id)
                 topics = self._followups.setdefault(chat_id, {})
-                pending = topics.get(topic_thread_id, [])
-                if completed:
-                    pending = [msg_id for msg_id in pending if msg_id > newest.msg_id]
-                if trace.first_bubble_ms is not None:
-                    pending.extend(attempt.later)
+                pending = pending_followups(
+                    topics.get(topic_thread_id, []), attempt.later, newest=newest.msg_id, completed=completed,
+                    bubble_out=trace.first_bubble_ms is not None,
+                )
                 if pending:
                     topics[topic_thread_id] = pending
                 else:
@@ -2164,21 +2164,17 @@ class Dispatcher:
         # when this attempt finishes, so a cancelled and restarted attempt never starts it, and the last one does.
         attempt.stay_check = result.answered and not result.flood_limited and not final_bot_turn and bot_depth is None
         attempt.think_more = attempt.stay_check and level.think_more and self.app.config.dispatch.think_more
-        if result.flood_limited:
-            # Mark read only up to what this turn actually covered when something went out; newer messages (and
-            # untouched messages when nothing went out) stay unread for a later turn.
-            if result.answered and not result.read:
-                await store.mark_chat_read(chat_id, newest.msg_id, thread_id=topic_thread_id)
-            elif not result.answered and catch_up:
-                await self._persist_catch_up_pending(chat_id, topic_thread_id, True)
-            return TopicResult(True, until, flood_limited=True)
-        if not result.answered:
+        # Only through `newest`: messages that came in meanwhile stay unread for a follow-up or the next turn.
+        after = after_turn(result, catch_up=catch_up)
+        if after.mark_seen:
             # The owner wrote in his DM, the model ran and nothing went out: say so in the turn log (F-9), where a
             # friend's quiet turn or a triage skip is only "marked seen".
             await self._mark_seen(chat_id, newest, unanswered=scope == "owner_dm" and not newest.is_bot)
-        if not result.read:
+        if after.mark_read:
             await store.mark_chat_read(chat_id, newest.msg_id, thread_id=topic_thread_id)
-        return TopicResult(True, until)
+        if after.keep_catch_up:
+            await self._persist_catch_up_pending(chat_id, topic_thread_id, True)
+        return TopicResult(True, until, flood_limited=result.flood_limited)
 
     async def _window(self, chat_id: int, newest: StoredMessage | None = None) -> list[StoredMessage]:
         """The messages for this turn's prompt (see dom.window). A trim that would drop notes-unread messages waits
