@@ -396,6 +396,11 @@ class GuestDesktop:
                 if not owner_run:
                     await self.say(chat_id, NOTE_NO, NO)
                 return
+            # Turned off between the tap and here: no task and no day pass.
+            if await app.desktop_permissions.still_allowed("guest_desktop", detail=f"{chat}: {brief}") is not None:
+                if not owner_run:
+                    await self.say(chat_id, NOTE_NO, NO)
+                return
             try:
                 task_id = await app.desktop_worker.enqueue_guest(brief, chat_id, title, asker)
             except ValueError as exc:  # the host went away, or another guest task got there first: no pass for nothing

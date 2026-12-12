@@ -22,6 +22,7 @@ from dom.desktop import tools as desktop_tools
 from dom.desktop.sandbox import DEFAULT
 from dom.notice import REVIEW_LABEL, link_button, send_notice
 from dom.secrets import SECRET_VALUE_LIMIT, mask_username
+from dom.store.credentials import PolicyNever
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -185,6 +186,8 @@ _DECISION_STATUS = {
     "invites": "allowed_once",  # this change once, and from now on invites to the card's guests (an allowance)
     "reject": "rejected",
 }
+SET_TO_NEVER = "it is set to Never now"
+NEVER_LABEL = "Cancelled: set to Never"  # a card the owner's Never closed while it waited
 _SETTLED_LABELS = {
     "allowed_once": "✅ Allowed once",
     "allowed_always": "✅ Allowed always",
@@ -193,6 +196,21 @@ _SETTLED_LABELS = {
     "expired": "Expired",
     "cancelled": "Cancelled",
 }
+
+
+def effective_policy(action: str, stored: str | None, site_rule: str | None) -> PermissionPolicy:
+    """What `(action, site)` resolves to from what is stored: a site rule (passed only for a site-scoped action on a
+    canonical site) beats the global policy, a stored policy beats the default, and an action in NO_ALLOW_POLICY is
+    never Allow. `DesktopPermissions.resolve` and the claim of an approval both resolve through this."""
+    if site_rule in POLICIES:
+        return site_rule  # type: ignore[return-value]
+    policy = stored if stored in POLICIES else DEFAULT_POLICIES[action]  # type: ignore[index]
+    return "ask" if action in NO_ALLOW_POLICY and policy == "allow" else policy  # type: ignore[return-value]
+
+
+def _rule_site(action: str, site: str | None) -> str | None:
+    """The site whose rule governs `action` there: only a site-scoped action on a canonical site has one."""
+    return (normalize_site(site) if site else None) if action in SITE_SCOPED_ACTIONS else None
 
 
 def normalize_site(raw: object) -> str | None:
@@ -323,6 +341,7 @@ class DesktopPermissions:
         await self.app.store.record_owner_event(f"Set desktop permission '{action}' to {policy}")
         if action == "guest_desktop" and policy == "never":  # no chat keeps a pass for something that is turned off
             await self.app.guest_desktop.clear_passes()
+        await self.cancel_pending([action], if_never=True)  # a card still open for what is now Never goes inert
         return await self.get_policies()
 
     async def list_site_rules(self) -> list[dict[str, Any]]:
@@ -342,6 +361,8 @@ class DesktopPermissions:
                 raise ValueError("policy must be ask, allow, or never")
             await self.app.store.set_desktop_site_permission(canonical, action, policy, self._now())
             await self.app.store.record_owner_event(f"Set site rule {canonical} ({action}) to {policy}")
+        # Setting Never, or removing a rule so a global Never applies, closes that site's open cards for it.
+        await self.cancel_pending([action], site=canonical, if_never=True)
         return await self.list_site_rules()
 
     async def clear_site_allows(self, action: str) -> int:
@@ -356,13 +377,24 @@ class DesktopPermissions:
         """Resolve effective policy for `(action, site)`: per-site rule overrides global default."""
         if action not in ACTIONS:
             raise ValueError("unknown desktop action")
-        canonical = normalize_site(site) if site else None
-        if canonical and action in SITE_SCOPED_ACTIONS:
-            override = await self.app.store.get_desktop_site_permission(canonical, action)
-            if override in POLICIES:
-                return override  # type: ignore[return-value]
-        policies = await self.get_policies()
-        return policies[action]  # type: ignore[return-value]
+        return effective_policy(action, *await self.app.store.desktop_policy(action, _rule_site(action, site)))
+
+    async def still_allowed(
+        self, action: DesktopAction, site: str = "", *, detail: str = "", task_id: int | None = None,
+        self_task_id: int | None = None,
+    ) -> str | None:
+        """Checked right before an approved action runs: None, or why it may not, when the owner set it to Never after
+        approving. Then it is recorded as blocked and the owner's DM history says it did not run."""
+        if await self.resolve(action, site or None) != "never":
+            return None
+        await self.record_decision(
+            action=action, site=site, detail=detail, status="blocked", decided_via="policy",
+            task_id=task_id, self_task_id=self_task_id,
+        )
+        where = f" on {site}" if site else ""
+        label = ACTION_META[action]["label"]
+        await self.app.store.record_owner_event(f"{label}{where} was approved but not run: it is set to Never now.")
+        return f"Blocked: {label.lower()} is set to Never{where}."
 
     # ---- Saved logins (R5) ----------------------------------------------------------------------------------------
 
@@ -762,10 +794,24 @@ class DesktopPermissions:
         )
         status = "allowed_once" if downgraded_always else _DECISION_STATUS[decision]
         now = self._now()
+        # Allow always of a global kind or a site rule is saved in the claim's own transaction, after its Never check;
+        # an allowance, and a Google kind once it has run, are saved below.
+        save_allow = decision == "always" and not downgraded_always and action not in GOOGLE_ACTIONS and allowance is None and (
+            action in GLOBAL_ACTIONS or (action in SITE_SCOPED_ACTIONS and canonical is not None)
+        )
         try:
-            updated = await self.app.store.decide_desktop_permission_request(request_id, status, via, now, revision=revision)
+            updated = await self.app.store.decide_desktop_permission_request(
+                request_id, status, via, now, revision=revision, rule_site=canonical, save_allow=save_allow,
+                # An approval re-reads the policy as it is now: a Never set while the card waited refuses it.
+                never=None if decision == "reject" else (
+                    lambda stored, rule: effective_policy(action, stored, rule) == "never"
+                ),
+            )
         except ReviewChanged:
             return False, CHANGED
+        except PolicyNever:
+            await self._cancel_request(request_id, NEVER_LABEL)
+            return False, SET_TO_NEVER
         if updated is None:
             return False, "already handled"
         # The decision is committed: wake whatever waits on it now, before any further network work, so a timeout in
@@ -775,15 +821,10 @@ class DesktopPermissions:
             waiter[1].set_result(status)
 
         # A Google action saves its Allow always itself, once it has actually run.
-        if decision == "always" and not downgraded_always and action not in GOOGLE_ACTIONS:
-            if allowance is not None:
-                await self.app.store.pac_tx(
-                    allowances.add, ALLOWANCE_ACTIONS[action], *allowance, via="card" if via == "telegram" else via,
-                )
-            elif action in GLOBAL_ACTIONS:
-                await self.app.store.set_desktop_action_policy(action, "allow", now)
-            elif action in SITE_SCOPED_ACTIONS and canonical is not None:
-                await self.app.store.set_desktop_site_permission(canonical, action, "allow", now)
+        if decision == "always" and not downgraded_always and allowance is not None:
+            await self.app.store.pac_tx(
+                allowances.add, ALLOWANCE_ACTIONS[action], *allowance, via="card" if via == "telegram" else via,
+            )
 
         label = "✅ Allowed once (no site rule saved)" if downgraded_always else _SETTLED_LABELS[status]
         if decision == "invites":
@@ -878,14 +919,17 @@ class DesktopPermissions:
             await store.record_owner_event(f"{label} was approved but not run; nothing changed. {problem.removeprefix('error: ')}"[:400])
             await self._declined(declined, action)
             return
+        if await self.still_allowed(action, detail=detail) is not None:  # set to Never after the tap
+            await self._declined(declined, action)
+            return
         try:
             result = await perform(True)
         except Exception:
             log.exception("approved %s failed", action)
             result = "error: it failed unexpectedly"
         failed = result.startswith(("error", "uncertain"))
-        if outcome == "allowed_always" and not failed:
-            await self.app.store.set_desktop_action_policy(action, "allow", self._now())
+        if outcome == "allowed_always" and not failed:  # a Never set while it ran stays Never
+            await self.app.store.set_desktop_action_policy(action, "allow", self._now(), keep_never=True)
         if chosen and invitees and not failed:
             await self._allow_invites(invitees, guard)
         await store.record_owner_event(f"{label} approved. " + desktop_tools.untrusted(result, limit=600))
@@ -924,22 +968,33 @@ class DesktopPermissions:
         except Exception:
             log.exception("could not settle a declined %s", action)
 
-    async def cancel_pending(self, actions: Iterable[str], *, tag: str | None = None) -> int:
+    async def cancel_pending(
+        self, actions: Iterable[str], *, tag: str | None = None, site: str | None = None, if_never: bool = False,
+    ) -> int:
         """Cancel the waiting requests of these actions (their switch went off, or the account changed): the waiter is
-        woken first, then the card says Cancelled. With a `tag`, only the requests made under it."""
+        woken first, then the card says Cancelled. With a `tag`, only the requests made under it; with a `site`, only
+        that site's. With `if_never`, only those whose action and site resolve to Never now, and the card says so."""
         wanted, count = set(actions), 0
         for row in await self.app.store.pending_desktop_permission_requests():
             if row["action"] not in wanted or (tag is not None and self._tags.get(row["id"]) != tag):
                 continue
-            done = await self.app.store.decide_desktop_permission_request(row["id"], "cancelled", "policy", self._now())
-            if done is None:
+            if site is not None and normalize_site(row["site"]) != site:
                 continue
-            count += 1
-            waiter = self._waiters.get(row["id"])
-            if waiter is not None and not waiter[1].done():
-                waiter[1].set_result("cancelled")
-            await self._settle_card(done.get("card_message_id"), "Cancelled")
+            if if_never and await self.resolve(row["action"], row["site"] or None) != "never":
+                continue
+            count += await self._cancel_request(row["id"], NEVER_LABEL if if_never else "Cancelled")
         return count
+
+    async def _cancel_request(self, request_id: int, label: str) -> int:
+        """Cancel one waiting request: its waiter wakes first, then its card's buttons become one inert `label`."""
+        done = await self.app.store.decide_desktop_permission_request(request_id, "cancelled", "policy", self._now())
+        if done is None:
+            return 0
+        waiter = self._waiters.get(request_id)
+        if waiter is not None and not waiter[1].done():
+            waiter[1].set_result("cancelled")
+        await self._settle_card(done.get("card_message_id"), label)
+        return 1
 
     async def pending_requests(self) -> list[dict[str, Any]]:
         rows = await self.app.store.pending_desktop_permission_requests()
@@ -993,10 +1048,17 @@ class DesktopPermissions:
         ]
 
     async def expire_pending(self) -> int:
+        """At start: every request still waiting was asked by the run before, which nothing waits on any more. Their
+        cards say Expired, and one line in the owner's DM history says how many, so none vanishes silently."""
         expired = await self.app.store.expire_desktop_permission_requests(self._now())
         for row in expired:
             await self._settle_card(row.get("card_message_id"), "Expired")
             waiter = self._waiters.pop(row["id"], None)
             if waiter is not None and not waiter[1].done():
                 waiter[1].set_result("expired")
+        if expired:
+            n = len(expired)
+            await self.app.store.record_owner_event(
+                f"{n} permission request{'' if n == 1 else 's'} expired when Dom restarted; nothing they asked was done."
+            )
         return len(expired)
