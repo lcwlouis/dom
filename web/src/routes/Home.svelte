@@ -25,6 +25,7 @@
   import * as Card from "$lib/components/ui/card";
   import { Progress } from "$lib/components/ui/progress";
   import type { Destination, Tab } from "$lib/nav";
+  import { needInput, queueSentence } from "$lib/queue";
   import { shell } from "$lib/shell.svelte";
 
   // Today's Overview: the day at a glance, under Today's tabs (Tasks, Reminders, Own work).
@@ -101,7 +102,7 @@
     title={data ? `${data.now.greeting}.` : "Today"}
     subtitle={data
       ? data.waiting.count
-        ? `${data.waiting.count} ${data.waiting.count === 1 ? "thing is" : "things are"} waiting for you. Here's what Dom has been up to.`
+        ? `${queueSentence(data.waiting.decisions, data.waiting.automatic_sends)}. Here's what Dom has been up to.`
         : "All quiet. Here's what Dom has been up to."
       : failed
         ? undefined
@@ -141,7 +142,7 @@
   <div class="grid gap-4 lg:grid-cols-[1.45fr_1fr]">
     <Card.Root class="orbit-grid" aria-labelledby="presence-title">
       <Card.Content class="flex items-center gap-4 sm:gap-8">
-        <Orbit activity={home.activity} waiting={home.waiting.count > 0} class="-my-2 size-28 [--orbit-bg:var(--card)] sm:size-52" />
+        <Orbit activity={home.activity} waiting={home.waiting.decisions > 0} class="-my-2 size-28 [--orbit-bg:var(--card)] sm:size-52" />
         <div class="min-w-0 flex-1">
           <p class="kicker text-signal">01 / Presence</p>
           <h2 id="presence-title" class="mt-2 text-[2.1rem] leading-none font-semibold tracking-tight">
@@ -224,9 +225,15 @@
     <Card.Root aria-labelledby="waiting-title">
       <Card.Header>
         <Card.Title id="waiting-title" class="text-lg">Waiting for you</Card.Title>
-        <Card.Action><Badge variant={home.waiting.count ? "secondary" : "outline"}>{home.waiting.count} pending</Badge></Card.Action>
+        <Card.Action class="flex gap-1.5">
+          <Badge variant={home.waiting.decisions ? "secondary" : "outline"}>{needInput(home.waiting.decisions)}</Badge>
+          {#if home.waiting.automatic_sends}<Badge variant="outline" class="text-muted-foreground">{home.waiting.automatic_sends} automatic</Badge>{/if}
+        </Card.Action>
       </Card.Header>
       <Card.Content>
+        {#if home.waiting.automatic_sends}
+          <p class="mb-3 text-sm text-muted-foreground">{queueSentence(home.waiting.decisions, home.waiting.automatic_sends)}. Messages that send by themselves are never waiting for approval.</p>
+        {/if}
         {#if home.waiting.items.length}
           <ul class="divide-y border-t">
             {#each home.waiting.items as item, index (index)}
@@ -238,8 +245,8 @@
                   <span class="block truncate font-medium">{item.label}</span>
                   <span class="block truncate text-sm text-muted-foreground">{item.detail}</span>
                 </span>
-                <Button href={home.waiting.href} variant="ghost" size="sm" aria-label={`Review: ${item.label}`}>
-                  Review <ChevronRight data-icon="inline-end" aria-hidden="true" />
+                <Button href={home.waiting.href} variant="ghost" size="sm" aria-label={`Open: ${item.label}`}>
+                  Open <ChevronRight data-icon="inline-end" aria-hidden="true" />
                 </Button>
               </li>
             {/each}

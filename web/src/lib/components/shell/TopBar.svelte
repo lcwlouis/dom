@@ -21,7 +21,7 @@
   <div class="mx-auto flex h-12 max-w-[68rem] items-center gap-2 px-4 sm:px-6 lg:h-20 lg:gap-3 lg:px-9">
     <a href="/app" class="flex shrink-0 items-center gap-2 lg:hidden">
       <!-- The pill says the same in words, so the pose is decoration here. -->
-      <span aria-hidden="true"><Orbit size="sm" activity={shell.status?.activity ?? "idle"} waiting={shell.waiting > 0} class="size-7" /></span>
+      <span aria-hidden="true"><Orbit size="sm" activity={shell.status?.activity ?? "idle"} waiting={shell.decisions > 0} class="size-7" /></span>
       <span class="text-lg font-semibold tracking-tight max-sm:sr-only">dom<span class="text-signal">.</span></span>
     </a>
     <nav aria-label="Breadcrumb" class="hidden text-sm lg:block">
