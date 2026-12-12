@@ -902,25 +902,30 @@ async def deliver_studio(
     app: App, chat_id: int, scope: str, thread_id: int | None, trigger_msg_id: int | None,
     actions: Actions, on_sent: Callable[[int], Awaitable[None]],
     still_wanted: Callable[[], Awaitable[bool]] | None = None, pac_turn: PacTurn | None = None,
+    commit_with: RecordHook | None = None,
 ) -> None:
     """Generate and send screened media after the text, without occupying a turn. Traced as work after the turn.
     `still_wanted`, when given, is asked with every policy check, right up to the send: an opener's media is dropped
     if the chat moved on, Dom went away or openers were turned off while it was made. `pac_turn` is the activity
     sharing view a recipient reply was composed with: the media is dropped when that view no longer holds or a
-    withdrawal landed meanwhile (PAC §6.6), and what is sent links to the heard rows at send like a bubble (§6.5)."""
+    withdrawal landed meanwhile (PAC §6.6), and what is sent links to the heard rows at send like a bubble (§6.5).
+    `commit_with` as in `perform`: more writes in the transaction that records each message sent."""
     with turn_log.follow_up("studio", chat_id, scope):
         turn_log.event(
             "studio", requested={key: value for key, value in (
                 ("image", actions.image), ("voice", actions.voice), ("video_note", actions.video_note),
             ) if value},
         )
-        await _deliver_studio(app, chat_id, scope, thread_id, trigger_msg_id, actions, on_sent, still_wanted, pac_turn)
+        await _deliver_studio(
+            app, chat_id, scope, thread_id, trigger_msg_id, actions, on_sent, still_wanted, pac_turn, commit_with,
+        )
 
 
 async def _deliver_studio(
     app: App, chat_id: int, scope: str, thread_id: int | None, trigger_msg_id: int | None,
     actions: Actions, on_sent: Callable[[int], Awaitable[None]],
     still_wanted: Callable[[], Awaitable[bool]] | None = None, pac_turn: PacTurn | None = None,
+    commit_with: RecordHook | None = None,
 ) -> None:
     if actions.private or actions.no_response:
         return
@@ -1173,7 +1178,7 @@ async def _deliver_studio(
                         lambda: send(chat_id, BufferedInputFile(data, filename=filename), message_thread_id=telegram_thread(thread_id)),
                         app.store, chat_id, message_kind, media, now, on_sent, thread_id=thread_id,
                         sleep=app.sleep, budget=budget, trigger_msg_id=trigger_msg_id, history_text=f"[{message_kind}] {text}",
-                        keep=keep, pac_heard=await heard(),
+                        keep=keep, pac_heard=await heard(), commit_with=commit_with,
                     )
                 if delivered is not None:
                     try:
@@ -1194,6 +1199,7 @@ async def _deliver_studio(
                                   link_preview_options=LinkPreviewOptions(is_disabled=True)),
                 app.store, chat_id, "text", None, now, on_sent, thread_id=thread_id,
                 sleep=app.sleep, budget=budget, trigger_msg_id=trigger_msg_id, history_text=text, pac_heard=await heard(),
+                commit_with=commit_with,
             )
 
     try:
