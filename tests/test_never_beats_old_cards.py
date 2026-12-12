@@ -353,6 +353,26 @@ async def test_invites_chosen_on_the_card_are_not_allowed_when_the_action_became
     assert "Invites were not allowed: Add a calendar event is set to Never now." in await owner_events(app)
 
 
+async def test_invite_allowances_are_not_written_when_never_is_set_between_the_checks_and_the_write(make_app):
+    """The Never check is part of the write's own transaction, so a Never set after the guard passed leaves nothing."""
+    app = make_app()
+    perms = app.desktop_permissions
+
+    async def guard() -> None:
+        return None
+
+    real_pac_tx = app.store.pac_tx
+
+    async def never_lands_first(fn, *args, **kwargs):
+        await app.store.set_desktop_action_policy("calendar_add", "never", "2099-01-01T00:00:00+00:00")
+        return await real_pac_tx(fn, *args, **kwargs)
+
+    app.store.pac_tx = never_lands_first
+    await perms._allow_invites("calendar_add", ["pat@example.org"], guard)
+    assert not await app.store.pac_read(allowances.allowed, "calendar_invite", "", "pat@example.org")
+    assert "Invites were not allowed: Add a calendar event is set to Never now." in await owner_events(app)
+
+
 async def test_a_type_secret_allowance_is_refused_with_its_claim_under_never(make_app):
     app = make_app()
     perms = app.desktop_permissions
