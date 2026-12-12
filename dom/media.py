@@ -280,9 +280,10 @@ class MediaDescriber:
             reader = await self.image_reader(size)
             if reader is None:
                 return None
-            # Once, never retried: a 429 retried after a second and answered would set no rest, and the pass would
-            # go on asking a rate-limited model. A failure here is answered by the media route anyway.
-            return _description(await reader.complete(messages, [], once=True))
+            # With a media route to answer a failure, once and never retried: a 429 retried after a second and
+            # answered would set no rest, and the pass would go on asking a rate-limited model. Without one, the chat
+            # model is the only way to read the picture, so a passing 5xx or 429 is retried as usual.
+            return _description(await reader.complete(messages, [], once=self._media_ready()))
         except ModelCallSkipped:
             raise
         except Exception as exc:

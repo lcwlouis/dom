@@ -1119,6 +1119,26 @@ async def test_a_429_the_chat_model_would_have_answered_on_a_retry_still_rests_i
     assert len(texts(json.loads(app.home.read(DESCRIPTIONS_FILE)))) == MAX_DESCRIPTIONS_PER_PASS - 1  # the 429 counted as a try
 
 
+@pytest.mark.parametrize("has_media_route", [True, False])
+async def test_the_chat_model_is_asked_once_only_when_the_media_route_can_answer_a_failure(has_media_route):
+    """Review of #438: without a media route the chat model is the only way to read a picture, so a passing 5xx or
+    429 is still retried there; with one, it is asked once and the media route answers any failure."""
+    asked = []
+
+    class Reader:
+        async def complete(self, messages, tools, *, once=False):
+            asked.append(once)
+            return {"content": "A cozy sticker"}
+
+    async def reader(size=None):
+        return Reader()
+
+    media = make_describer({})[0]
+    describer = MediaDescriber(media.client if has_media_route else None, media.bot, image_reader=reader)
+    assert await describer._on_chat_model([{"role": "user", "content": "x"}], 10) == "A cozy sticker"
+    assert asked == [has_media_route]
+
+
 @pytest.mark.parametrize("value, seconds", [
     ("NaN", 600), ("nan", 600), ("inf", 600), ("-inf", 600), ("-30", 600), ("garbage", 600), ("", 600),
     ("0", 600), ("120", 600), ("900", 900), ("86400", 3600), ("Wed, 21 Oct 2099 07:28:00 GMT", 3600),

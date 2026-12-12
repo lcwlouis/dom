@@ -681,6 +681,17 @@ async def test_pending_command_counts_the_whole_owner_queue_as_the_dashboard_doe
     assert texts[-1].startswith(owner_queue.describe(queue["decisions"], queue["automatic_sends"]) + ".")
 
 
+async def test_pending_command_with_no_chat_waiting_points_at_the_dashboard_for_all_of_it(make_app):
+    app = make_app()
+    await app.store.create_desktop_permission_request(
+        action="download", site="example.org", detail="x", token_hash="desktop", created_at=app.dispatch.now().isoformat(),
+    )
+    app.bot.calls.clear()
+    await handlers.handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="/pending", msg_id=9))
+    texts = [call[2] for call in app.bot.of("send", OWNER) if isinstance(call[2], str)]
+    assert texts[-1] == "1 thing needs you. They're on the dashboard's Waiting page."
+
+
 async def test_pending_command_is_owner_only(make_app):
     app = make_app()
     await handlers.handle_message(app, tg())

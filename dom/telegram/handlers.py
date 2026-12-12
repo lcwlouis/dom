@@ -680,7 +680,7 @@ async def _execute_core_owner_command(
         queue = await owner_queue.read(app)
         line = (owner_queue.describe(queue["decisions"], queue["automatic_sends"]) or "Nothing is waiting for you") + "."
         if queue["decisions"] > waiting:
-            line += " The rest are on the dashboard's Waiting page."
+            line += " The rest are on the dashboard's Waiting page." if waiting else " They're on the dashboard's Waiting page."
         await _send(app, msg.chat_id, line)
         return
     if command == "/status":
