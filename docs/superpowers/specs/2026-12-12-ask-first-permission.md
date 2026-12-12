@@ -424,14 +424,18 @@ acceptable, because it needs your tap on exactly those words.
 - **The edge.** If you turn groups on and then off again in the older release, the file ends with `groups = false`
   and `openers_groups = true`. Read naively, that revives Ask first, although your last choice was Off.
 - **The fix: Ask first doesn't survive a release that can't see it** (`lifecycle.reset_ask_first`).
-  - At each start, a release that knows Ask first stores its version in the kv table (`ask_first:ran`).
-    `lifecycle:version`, which every release writes at start, already holds the version that ran last of all.
+  - At each start, a release that knows Ask first stores its version in the kv table (`ask_first:ran`), in the same
+    write as `lifecycle:version`, which every release writes at start and so holds the version that ran last of all.
+    One write means a stop during an ordinary upgrade can't leave them apart.
   - At start, before anything reads a level and before `lifecycle:version` moves on: if `ask_first:ran` exists and
     differs from `lifecycle:version`, another release ran in between. If any `[ask_first] openers_*` key is set, Dom
-    then removes those keys in one config write. Those openers become Off, which is a fail-closed reset; the running
-    config reads Off even if the write fails, and the write is tried again at the next start. Dom also tells the
-    owner, even with lifecycle notices off: "Ask first for “Start conversations in groups” was reset to Off, because
-    another Dom release ran since this one last did. Set it again in Settings."
+    then removes those keys in one config write, so each opener reads its own switch: Off, or Allow if the owner
+    turned the switch on in the older release. It fails closed: the running config reads that even if the write fails.
+  - Before the write, `ask_first:ran` becomes `pending:<what is removed>`, which matches no version, and it moves on
+    only once the reset is settled. A failed write, or a stop before the start finishes, is tried again at the next
+    start, and the notice is still owed.
+  - Dom tells the owner each one's level now, even with lifecycle notices off: "Another Dom release ran since this
+    one last did, so Ask first was cleared: “Start conversations in groups” is now Off. Set it again in Settings."
   - It also resets after a downgrade that changed nothing, and it misses a hand edit made while Dom was stopped. Both
     are accepted: the reset only ever lands on Off, and the flag stays off until the Settings release.
   - The rejected alternative was a stamp of the `config.toml` revision after each K2 write. Many writers change
