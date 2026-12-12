@@ -18,6 +18,10 @@ class SandboxError(RuntimeError):
     pass
 
 
+class NotRemoved(SandboxError):
+    """The container finished its work but could not be removed afterwards."""
+
+
 JSON_LIMIT = 2_000_000
 SCREENSHOT_LIMIT = 5_000_000
 EVALUATE_LIMIT = 4096

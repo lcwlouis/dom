@@ -481,6 +481,14 @@ See the [video links guide](../guides/video-links.md) for what `watch_video` rea
 
 See [Self-directed work](../guides/desktop.md#self-directed-work) for the network guard it needs and what it may do.
 
+## Self-test
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `selftest.enabled` | `true` | Let Dom test himself once a night, while he sleeps and nobody is talking to him, and tell you in your DM only when something broke. Every route and feature that is switched on is tried for real with made-up data that never touches your chats, memory or reminders (about a cent or two a night). `dom selftest` runs it on demand. |
+
+See [Self-test](../guides/troubleshooting.md#selftest) for what it tries each night and when it speaks up.
+
 ## Web
 
 | Key | Default | Meaning |

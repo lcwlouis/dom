@@ -5,6 +5,7 @@
   import CircleCheck from "@lucide/svelte/icons/circle-check";
   import CircleDashed from "@lucide/svelte/icons/circle-dashed";
   import CircleSlash from "@lucide/svelte/icons/circle-slash";
+  import TriangleAlert from "@lucide/svelte/icons/triangle-alert";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import { onMount } from "svelte";
   import { getJSON, remembered, send, type ClaimState, type SetupCheck, type SetupData, type SetupRow } from "$lib/api";
@@ -112,6 +113,30 @@
   {/if}
   {#if data.required_failing > 0}
     <p role="status" class="mb-5 text-sm text-coral">{data.required_failing} required {data.required_failing === 1 ? "part needs" : "parts need"} attention.</p>
+  {/if}
+
+  {#if data.selftest}
+    {@const test = data.selftest}
+    <details class="mb-5 rounded-xl border px-3.5 py-2.5" data-testid="selftest">
+      <summary class="flex cursor-pointer flex-wrap items-center gap-x-2 text-sm">
+        {#if test.ok}
+          <CircleCheck class="size-4 text-status-done" aria-hidden="true" /><span class="sr-only">All fine.</span>
+        {:else}
+          <TriangleAlert class="size-4 text-status-failed" aria-hidden="true" /><span class="sr-only">Something failed.</span>
+        {/if}
+        <span class="min-w-0 flex-1">{test.line}</span>
+      </summary>
+      <ul class="mt-2 grid gap-1 text-sm" aria-label="Self-test details">
+        {#each test.results as item (item.name)}
+          <li class={item.status === "fail" ? "text-coral" : item.status === "warn" ? "text-status-held" : "text-muted-foreground"}>
+            {item.status === "fail" ? "✕" : item.status === "warn" ? "!" : "–"} {item.name}{item.detail ? `: ${item.detail}` : ""}
+          </li>
+        {:else}
+          <li class="text-muted-foreground">Everything that is on worked.</li>
+        {/each}
+      </ul>
+      {#if test.note}<p class="mt-1 text-meta text-muted-foreground">{test.note}</p>{/if}
+    </details>
   {/if}
 
   {#each TIERS as [tier, label, blurb] (tier)}

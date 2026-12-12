@@ -99,6 +99,13 @@ run()
 """
 
 
+def forget_self_tests() -> None:
+    """Drop every remembered self-test answer, so the next one runs for real (the nightly self-test asks again: a
+    passing answer is otherwise kept for as long as Dom runs)."""
+    with _PROBE_LOCK:
+        _PROBES.clear()
+
+
 class PluginError(ValueError):
     """The plugin did not complete the requested operation."""
 
