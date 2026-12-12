@@ -1,10 +1,13 @@
-import { ApiError, getJSON, type MemoryIndex, type ShellData, type ShellStatus } from "$lib/api";
+import { getJSON, onExpired, type MemoryIndex, type ShellData, type ShellStatus } from "$lib/api";
 import { memoryReviewCount } from "$lib/components/waiting/review";
+import { toast } from "$lib/toast.svelte";
 
 /** What the navigation shows on every page: the count of things waiting for the owner, Dom's status (the pill and
  * the Orbit's pose), and Dom's version. */
 class Shell {
   waiting = $state(0);
+  decisions = $state(0);
+  automaticSends = $state(0);
   version = $state("");
   /** Dom right now, in his words; null until the first answer, and before Dom is claimed. */
   status = $state<ShellStatus | null>(null);
@@ -20,23 +23,32 @@ class Shell {
   inbox = $state(0);
   /** Signed in here with the sign-in link's cookie, which Sign out ends (a token or Access sign-in has nothing to end). */
   session = $state(false);
-  /** The sign-in ran out: every read is refused until a reload signs in again. Said on every page. */
+  /** The sign-in ran out (api.ts, on the middleware's `X-Dom-Session: expired`): App.svelte shows only the sign-in prompt
+   * until a reload signs in again. Nothing sets it back. */
   expired = $state(false);
 
   async refresh(): Promise<void> {
     try {
       const answer = await getJSON<ShellData>("/api/shell");
       this.waiting = answer.waiting;
+      this.decisions = answer.queue?.decisions ?? answer.waiting;
+      this.automaticSends = answer.queue?.automatic_sends ?? 0;
       this.version = answer.version;
       this.status = answer.status;
       this.layered = answer.memory_layered ?? false;
       this.session = answer.session ?? false;
       this.known = true;
-      this.expired = false;
-    } catch (error) {
+    } catch {
       // the pages say when Dom can't be reached; the dot just keeps its last answer
-      if (error instanceof ApiError && error.status === 403) this.expired = true;
     }
+  }
+
+  /** The sign-in ran out: forget what the shell showed (Dom's status line, the counts) along with the page. */
+  expire(): void {
+    this.expired = true;
+    this.waiting = this.review = this.inbox = 0;
+    this.status = null;
+    toast.current = null;
   }
 
   /** Library → Review's count, for the Memory pages that don't load the memory index themselves (the Memory page sets it as it loads). */
@@ -60,3 +72,4 @@ class Shell {
 }
 
 export const shell = new Shell();
+onExpired(() => shell.expire());

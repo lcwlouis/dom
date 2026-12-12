@@ -7,6 +7,7 @@
   import StatusPill from "$lib/components/shell/StatusPill.svelte";
   import * as Tooltip from "$lib/components/ui/tooltip";
   import { destinations, waiting, type Destination } from "$lib/nav";
+  import { queueSentence } from "$lib/queue";
   import { shell } from "$lib/shell.svelte";
   import { sidebar, typing } from "$lib/sidebar.svelte";
   import { cn, tipTrigger } from "$lib/utils";
@@ -74,7 +75,7 @@
             <span class="flex-1 truncate">{label}</span>
             {#if count !== undefined}
               <span class={cn("rounded-full px-2 py-0.5 font-mono text-xs", count ? "bg-signal text-primary-foreground" : "bg-raised text-muted-foreground")}>
-                {count}<span class="sr-only"> waiting</span>
+                {count}<span class="sr-only"> {queueSentence(shell.decisions, shell.automaticSends) || "waiting"}</span>
               </span>
             {/if}
           {:else if count}
@@ -120,7 +121,7 @@
             data-sidebar-toggle
           >
             <span class="group-hover/logo:hidden group-focus-visible/logo:hidden [--orbit-bg:var(--rail)]" aria-hidden="true">
-              <Orbit size="sm" activity={shell.status?.activity ?? "idle"} waiting={shell.waiting > 0} />
+              <Orbit size="sm" activity={shell.status?.activity ?? "idle"} waiting={shell.decisions > 0} />
             </span>
             <span class="hidden group-hover/logo:block group-focus-visible/logo:block" aria-hidden="true">
               {#if sidebar.collapsed}<PanelLeftOpen class="size-[1.15rem]" />{:else}<PanelLeftClose class="size-[1.15rem]" />{/if}
@@ -153,7 +154,7 @@
 
     <div class={cn("mt-auto pt-8", !compact && "w-full")}>
       {#if compact}<div class="mx-auto mb-3 h-px w-6 bg-line" aria-hidden="true"></div>{/if}
-      {@render link(waiting.href, waiting.label, Inbox, path === waiting.href, path === waiting.href ? "page" : undefined, shell.waiting)}
+      {@render link(waiting.href, waiting.label, Inbox, path === waiting.href, path === waiting.href ? "page" : undefined, shell.decisions)}
     </div>
   </nav>
 

@@ -83,7 +83,10 @@ async def test_home_api_reads_presence_vibe_waiting_today_and_recent_replies(mak
     assert body["activity"] == "idle"
     assert body["vibe"]["mode"] in ("auto", "none", "locked")
     assert body["waiting"]["count"] == 1
-    assert body["waiting"]["items"] == [{"label": "Soul edit, suggested in reflection", "detail": "Add a line about tea"}]
+    [item] = body["waiting"]["items"]  # the old label and detail stay; the typed fields are added
+    assert (item["label"], item["detail"]) == ("Soul edit, suggested in reflection", "Add a line about tea")
+    assert item["mode"] == "requires_decision" and item["target"]["type"] == "proposal"
+    assert (body["waiting"]["decisions"], body["waiting"]["automatic_sends"]) == (1, 0)
     today = body["today"]
     assert (today["turns"], today["replies"], today["spend"]) == (2, 1, 0.25)
     assert today["spend_estimated"] is False

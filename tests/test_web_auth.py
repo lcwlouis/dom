@@ -165,6 +165,41 @@ async def test_post_requires_a_json_body_and_same_origin(tmp_path, monkeypatch):
         assert (await client.post("/settings", content="{}", headers=POST_HEADERS)).status_code == 403  # not a JSON write
 
 
+async def test_only_a_lapsed_sign_in_carries_the_expired_marker(tmp_path, monkeypatch):
+    """The dashboard clears its private screens on `X-Dom-Session: expired` alone. Every other refusal (a wrong origin or
+    fetch site, a missing JSON body, a route's own 403) is one request refused, so it must not carry it."""
+    from dom.web.app import create_app
+    from dom.web.auth import Auth
+
+    monkeypatch.setenv("DOM_TEST_TOKEN", TOKEN)
+    config = Config(home=tmp_path, web={"dev_token_env": "DOM_TEST_TOKEN"})
+    web = create_app(SimpleNamespace(owner_id=None), Auth(config))
+    path = "/api/permissions"
+    bearer = {"Authorization": f"Bearer {TOKEN}"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web), base_url=ORIGIN) as client:
+        for response in (
+            await client.get("/api/shell"),  # no credentials
+            await client.get("/api/shell", headers={"Authorization": "Bearer incorrect"}),
+            await client.post(path, content="{}", headers=POST_HEADERS),  # signed out, otherwise a valid write
+        ):
+            assert response.status_code == 403
+            assert response.headers["X-Dom-Session"] == "expired"
+        for response in (
+            await client.get("/api/home", headers={**bearer, "Sec-Fetch-Site": "cross-site"}),  # signed in, wrong site
+            await client.post(path, content="{}", headers={**bearer, **POST_HEADERS, "Origin": "http://dashboard.example.org"}),
+            await client.post(path, content="{}", headers={**bearer, "Origin": ORIGIN}),  # no JSON content type
+            await client.put(path, content="{}", headers={**bearer, **POST_HEADERS}),
+        ):
+            assert response.status_code == 403
+            assert "X-Dom-Session" not in response.headers
+        ok = await client.get("/app", headers=bearer)
+        assert ok.status_code == 200 and "X-Dom-Session" not in ok.headers
+        # the dashboard's fetches send X-Requested-With (Access then answers 401, not a redirect): the middleware ignores it
+        ajax = {**bearer, "X-Requested-With": "XMLHttpRequest"}
+        assert (await client.get("/api/home", headers={**ajax, "Sec-Fetch-Site": "same-origin"})).status_code != 403
+        assert (await client.post(path, content="{}", headers={**ajax, **POST_HEADERS})).status_code == 409
+
+
 # --- JWKS refresh policy -------------------------------------------------------------------------
 
 
@@ -257,12 +292,12 @@ async def test_failed_refresh_is_cached_for_thirty_seconds(tmp_path, access_keys
         raise httpx.ConnectError("unreachable")
 
     async with access_dashboard(tmp_path, jwks) as client:
-        assert (await client.get("/app", headers=assertion(key, "first"))).status_code == 403
+        assert (await client.get("/app", headers=assertion(key, "first"))).status_code == 503
         clock.now += 10
-        assert (await client.get("/app", headers=assertion(key, "first"))).status_code == 403
+        assert (await client.get("/app", headers=assertion(key, "first"))).status_code == 503
         assert len(calls) == 1
         clock.now += 21
-        assert (await client.get("/app", headers=assertion(key, "first"))).status_code == 403
+        assert (await client.get("/app", headers=assertion(key, "first"))).status_code == 503
         assert len(calls) == 2
 
 
@@ -277,7 +312,7 @@ async def test_refresh_gives_up_after_the_timeout(tmp_path, access_keys, clock, 
 
     async with access_dashboard(tmp_path, jwks) as client:
         response = await asyncio.wait_for(client.get("/app", headers=assertion(key, "first")), 2)
-        assert response.status_code == 403
+        assert response.status_code == 503
         assert len(calls) == 1
 
 
@@ -297,7 +332,7 @@ async def test_previous_keys_survive_a_failed_refresh_for_a_day(tmp_path, access
         assert (await client.get("/app", headers=assertion(key, "first"))).status_code == 200
         assert len(calls) == 2
         clock.now += 86400
-        assert (await client.get("/app", headers=assertion(key, "first"))).status_code == 403
+        assert (await client.get("/app", headers=assertion(key, "first"))).status_code == 503  # keys too old to trust
         assert len(calls) == 3
 
 
@@ -314,6 +349,30 @@ async def test_clock_skew_of_a_minute_is_tolerated(tmp_path, access_keys, claim)
         far = assertion(key, "first", **{claim: now + timedelta(seconds=120)})
         assert (await client.get("/app", headers=near)).status_code == 200
         assert (await client.get("/app", headers=far)).status_code == 403
+
+
+async def test_unreachable_keys_are_not_a_lapsed_sign_in(tmp_path, access_keys, clock):
+    """Keys that can't be fetched say nothing about the sign-in: 503 with `X-Dom-Session: unverified`, never the
+    expired marker (which would clear the owner's page). A key that is reachable and refuses is the expired case."""
+    (key, jwk), _ = access_keys
+    reachable = False
+
+    async def jwks(url):
+        if not reachable:
+            raise httpx.ConnectError("unreachable")
+        return {"keys": [jwk]}
+
+    async with access_dashboard(tmp_path, jwks) as client:
+        down = await client.get("/api/home", headers=assertion(key, "first"))
+        assert down.status_code == 503 and down.headers["X-Dom-Session"] == "unverified"
+        assert "Cache-Control" in down.headers
+        reachable = True
+        clock.now += 31
+        assert (await client.get("/app", headers=assertion(key, "first"))).status_code == 200
+        # keys are fresh and the assertion is refused: that is "not signed in"
+        for headers in (assertion(key, "first", exp=datetime.now(timezone.utc) - timedelta(minutes=5)), assertion(key, "junk"), {}):
+            refused = await client.get("/api/home", headers=headers)
+            assert refused.status_code == 403 and refused.headers["X-Dom-Session"] == "expired"
 
 
 # --- dev token hardening -------------------------------------------------------------------------

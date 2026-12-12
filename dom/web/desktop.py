@@ -22,7 +22,7 @@ from dom.desktop.client import DEFAULT_RESOLUTION, PHONE_RESOLUTION, SandboxErro
 from dom.desktop.sandbox import LocalSandbox
 from dom.desktop.worker import ACTIVE as DESKTOP_ACTIVE, ScreenBusy
 from dom.telegram import owner
-from dom.web.auth import same_origin
+from dom.web.auth import KeysUnavailable, same_origin
 from dom.web.model_settings import is_json
 from dom.web.shared import _bounded_stream, owner_app
 
@@ -410,7 +410,10 @@ async def _from_upstream(websocket: WebSocket, upstream, sandbox) -> None:
 @router.websocket("/vnc/websockify")
 async def vnc_websocket(websocket: WebSocket):
     app = websocket.app.state.dom
-    identity = await websocket.app.state.auth.authenticate(websocket)
+    try:
+        identity = await websocket.app.state.auth.authenticate(websocket)
+    except KeysUnavailable:
+        identity = None  # keys unreachable: the socket is refused, and the viewer may try again
     if (
         app.owner_id is None or identity is None or len(websocket.headers.getlist("Origin")) != 1
         or not same_origin(websocket, identity, websocket.app.state.auth.public_url)
