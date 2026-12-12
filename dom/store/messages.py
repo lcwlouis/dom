@@ -553,6 +553,75 @@ class MessagesMixin:
         row = conn.execute("SELECT last_read_msg_id FROM chats WHERE chat_id = ?", (chat_id,)).fetchone()
         return row[0] if row is not None else None
 
+    # ---- replies on their way (pending_sends; see dom.dispatch._reconcile_sends) -------------------------------
+
+    async def begin_send(
+        self, chat_id: int | str, thread_id: int | None, trigger_msg_id: int, reply_json: str, *, at: datetime,
+    ) -> dict[str, Any] | None:
+        """Note a reply about to go to Telegram, before its first send. One per chat and topic: a dispatch settles the
+        one before (`Dispatch._reconcile_sends`) before it answers anything, so one still there is returned as it was
+        replaced, for the owner to hear about rather than lose silently."""
+        return await self._run(self._begin_send, str(chat_id), _topic_key(thread_id), trigger_msg_id, reply_json, at)
+
+    def _begin_send(
+        self, chat_id: str, topic: int, trigger_msg_id: int, reply_json: str, at: datetime,
+    ) -> dict[str, Any] | None:
+        with self._tx() as conn:
+            old = conn.execute(
+                "SELECT * FROM pending_sends WHERE chat_id = ? AND topic = ?", (chat_id, topic),
+            ).fetchone()
+            conn.execute(
+                "INSERT OR REPLACE INTO pending_sends (chat_id, topic, trigger_msg_id, reply_json, started_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (chat_id, topic, trigger_msg_id, reply_json, at.isoformat()),
+            )
+        return None if old is None else {**dict(old), "thread_id": old["topic"] or None}
+
+    async def mark_resent(self, chat_id: int | str, thread_id: int | None, resent: bool = True) -> None:
+        """The pending reply's unsent rest is being sent again: if that is cut off too, it is given up on. Unmarked
+        when the resend certainly never reached Telegram, so a short outage doesn't use it up."""
+        await self._run(lambda: self._conn.execute(
+            "UPDATE pending_sends SET resent = ? WHERE chat_id = ? AND topic = ?",
+            (int(resent), str(chat_id), _topic_key(thread_id)),
+        ))
+
+    async def hold_send(self, chat_id: int | str, thread_id: int | None, until: datetime) -> None:
+        """The pending reply waits until `until` (Dom's wake), and its resend cutoff counts from then."""
+        await self._run(lambda: self._conn.execute(
+            "UPDATE pending_sends SET held_until = ? WHERE chat_id = ? AND topic = ?",
+            (until.isoformat(), str(chat_id), _topic_key(thread_id)),
+        ))
+
+    def send_progress(self, chat_id: int | str, thread_id: int | None) -> RecordHook:
+        """For `commit_with`: one more message of the pending reply is confirmed, in the transaction recording it."""
+        key = (str(chat_id), _topic_key(thread_id))
+
+        def advance(conn: sqlite3.Connection, msg: StoredMessage) -> None:
+            kind = json.loads(msg.media_json).get("kind") if msg.media_json else None
+            column = {"sticker": "sticker_sent = 1", "gif": "gif_sent = 1"}.get(kind, "sent = sent + 1")
+            conn.execute(f"UPDATE pending_sends SET {column} WHERE chat_id = ? AND topic = ?", key)
+
+        return advance
+
+    async def pending_sends(self, chat_id: int | str) -> list[dict[str, Any]]:
+        """The chat's replies whose send never settled: `thread_id` (None for General), `trigger_msg_id`,
+        `reply_json`, `sent`, `sticker_sent`, `gif_sent`, `resent`, `started_at` and `held_until`."""
+        rows = await self._run(lambda: self._conn.execute(
+            "SELECT * FROM pending_sends WHERE chat_id = ? ORDER BY topic", (str(chat_id),),
+        ).fetchall())
+        return [{**dict(row), "thread_id": row["topic"] or None} for row in rows]
+
+    async def end_send(self, chat_id: int | str, thread_id: int | None, *, read_through: int | None = None) -> None:
+        """The reply's send settled: forget it, and with `read_through`, mark the topic read through that message in
+        the same transaction (a reply settled after a cut-off still answered its messages)."""
+        await self._run(self._end_send, str(chat_id), thread_id, read_through)
+
+    def _end_send(self, chat_id: str, thread_id: int | None, read_through: int | None) -> None:
+        with self._tx() as conn:
+            conn.execute("DELETE FROM pending_sends WHERE chat_id = ? AND topic = ?", (chat_id, _topic_key(thread_id)))
+            if read_through is not None:
+                self._advance_read(conn, chat_id, read_through, thread_id, _now())
+
     async def mark_chat_read(
         self, chat_id: int | str, up_to_msg_id: int, *, thread_id: int | None = None,
     ) -> None:

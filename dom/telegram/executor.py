@@ -447,6 +447,26 @@ def _strip_reply_to(bubbles: Sequence[Bubble]) -> list[Bubble]:
     return [b.model_copy(update={"reply_to": None}) for b in bubbles]
 
 
+def never_reached(exc: BaseException) -> bool:
+    """Whether a failed send certainly never reached Telegram: the connection itself failed (refused, no route, DNS,
+    TLS), before any request went out. Any other network error leaves open whether Telegram took the message."""
+    return isinstance(exc, TelegramNetworkError) and isinstance(exc.__cause__, ClientConnectorError)
+
+
+def unsent(actions: Actions, sent: int, *, sticker_sent: bool, gif_sent: bool) -> Actions:
+    """What `perform` had not confirmed of `actions`, for resending a reply whose send was cut off: the delivery chunks
+    after the first `sent` (a long bubble goes as several messages), then a sticker and a GIF not yet sent. More text
+    messages than chunks means the media fallback line went, so no media is left. The reaction went at the send
+    boundary and is not repeated."""
+    bubbles = _delivery_bubbles(actions.bubbles)
+    media_done = sent > len(bubbles)
+    return actions.model_copy(update={
+        "bubbles": bubbles[sent:], "react": None,
+        "sticker": None if media_done or sticker_sent else actions.sticker,
+        "gif": None if media_done or gif_sent else actions.gif,
+    })
+
+
 async def perform(
     bot,
     store: Store,
@@ -478,10 +498,13 @@ async def perform(
     on_migrate: Callable[[Actions], None] | None = None,
     flood_budget: float = MAX_FLOOD_WAIT_SECONDS,
     queue_studio: Callable[[], None] | None = None,
+    stand_in: bool = True,
 ) -> PerformResult:
     """Send the bubbles, reaction, sticker and GIF; returns the sent message ids. no_response does nothing at all.
     `sticker_description` gives what Dom knows of a sticker by its file id, recorded with the sent sticker.
-    `commit_with` makes more writes in the transaction that records each sent message (see `Store.record_new_message`)."""
+    `commit_with` makes more writes in the transaction that records each sent message (see `Store.record_new_message`).
+    `stand_in=False` sends no emoji or query in place of a failed sticker or GIF: the rest of a cut-off reply, whose
+    words already went out, has nothing for one to stand in for."""
     if actions.no_response:
         return PerformResult()
     flood = FloodBudget(remaining=flood_budget)
@@ -731,7 +754,7 @@ async def perform(
 
     media_fallback = False
     fallback_text = None
-    if not sent_ids and not actions.bubbles and (sticker_failed or gif_failed):
+    if stand_in and not sent_ids and not actions.bubbles and (sticker_failed or gif_failed):
         # A failed sticker falls back to its bare emoji only (never "📚2" or words); a failed GIF to its query.
         fallback_text = sticker_fallback(actions.sticker) if sticker_failed and actions.sticker else f"*{actions.gif}*"
     if fallback_text:

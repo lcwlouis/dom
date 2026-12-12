@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+import sqlite3
 from collections import Counter, deque
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass, field, replace
@@ -18,7 +19,9 @@ from typing import TYPE_CHECKING, Any, AsyncContextManager, Awaitable, Callable,
 from zoneinfo import ZoneInfo
 
 import httpx
-from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramMigrateToChat
+from aiogram.exceptions import (
+    TelegramBadRequest, TelegramForbiddenError, TelegramMigrateToChat, TelegramNetworkError, TelegramServerError,
+)
 
 from dom import (
     answers, asked_send, first_beat, guard, intent, news, notice, preferred_name, projects, room_style, salvage, secret_guard,
@@ -27,7 +30,7 @@ from dom import (
 from dom.secrets import redact_secrets  # noqa: F401  read from here by dom.desktop.reports, so patches here reach it
 from dom import window as chat_window
 from dom.actions import SEEN, Actions, Bubble, SendFile, asked_media, asks_for_media, asks_for_sticker
-from dom.active_context.service import PacTurn
+from dom.active_context.service import PacTurn, View
 from dom.attention import FACT_INSTRUCTION, Attention, Tier, filter_fact
 from dom.follow_ups import FollowUps
 from dom.pass_on import PassOn
@@ -118,6 +121,9 @@ _TOPIC_GONE = re.compile(r"topic_closed|thread not found", re.IGNORECASE)
 _CHAT_GONE = re.compile(
     r"chat not found|kicked|not a member|not enough rights|have no rights|topic_closed|thread not found", re.IGNORECASE,
 )
+# A reply whose send was cut off (a crash, or an error Telegram may have taken it through) is finished at the next
+# dispatch of its chat, once and word for word; one cut off longer ago than this is left, and the owner told.
+RESEND_CUTOFF = timedelta(minutes=10)
 CODING_NOTICE_FLOOD_BUDGET = 3.0  # bounded so shutdown (`close()`) never stalls on a long flood wait
 MEMORY_PASS_INTERVAL = timedelta(minutes=5)  # per chat
 MEMORY_IDLE = timedelta(minutes=30)  # unread by the memory pass and this quiet, with no session to end: catch it up
@@ -251,6 +257,81 @@ class TurnAttempt:
             raise
         self.tool_results[key] = result
         return result
+
+
+def _send_uncertain(exc: BaseException) -> bool:
+    """Whether a send that raised past its send boundary may have reached Telegram without being recorded: a network or
+    Telegram server error leaves open whether Telegram took the message, the store failing leaves one it took
+    unrecorded, and the process may be going down. Anything else settles it (a cancellation, a chat migration, whose
+    own path sends the rest, a connection that never opened, Telegram refusing the message, a bug): the turn is retried
+    or given up on as before."""
+    if isinstance(exc, (asyncio.CancelledError, TelegramMigrateToChat)) or executor.never_reached(exc):
+        return False
+    if not isinstance(exc, Exception):
+        return True
+    return isinstance(exc, (TelegramNetworkError, TelegramServerError, OSError, sqlite3.Error))
+
+
+@dataclass(frozen=True)
+class _CutOff:
+    """A reply as `Store.begin_send` noted it: what a word-for-word resend needs, and what its send settles."""
+    actions: Actions  # the bubbles, sticker and GIF only
+    studio: str | None  # its voice note, video note or image, which a resend can't send: the owner hears it was dropped
+    follow_ups: list[int]  # the follow-up it was offered, settled once its first message goes out
+    memory_check: tuple[int, str] | None
+    pac: PacTurn | None  # the owner-status view it was composed with: a resend checks it again first (PAC §6.6)
+
+
+def _reply_json(
+    actions: Actions, *, pac_turn: PacTurn | None, follow_ups: list[int], memory_check: tuple[int, str] | None,
+) -> str:
+    """What `_reconcile_send` needs of a reply whose send is cut off (see `_CutOff`)."""
+    studio = (
+        "voice note" if actions.voice else "video note" if actions.video_note else "image" if actions.image else None
+    )
+    return json.dumps({
+        "bubbles": [bubble.model_dump() for bubble in actions.bubbles], "sticker": actions.sticker, "gif": actions.gif,
+        "studio": studio, "follow_ups": list(follow_ups), "memory_check": memory_check,
+        "pac": None if pac_turn is None else {
+            "lines": list(pac_turn.view.lines), "withdrawn_mark": pac_turn.withdrawn_mark,
+        },
+    })
+
+
+def _cut_off(chat_id: int, text: str) -> _CutOff:
+    data = json.loads(text)
+    # model_copy, not validation: the reply was validated when composed, and validating it again could fold or
+    # reinterpret its bubbles, so it would no longer be word for word.
+    actions = Actions().model_copy(update={
+        "bubbles": [Bubble(**bubble) for bubble in data["bubbles"]], "sticker": data["sticker"], "gif": data["gif"],
+    })
+    pac = data["pac"]
+    return _CutOff(
+        actions=actions, studio=data["studio"], follow_ups=list(data["follow_ups"]),
+        memory_check=tuple(data["memory_check"]) if data["memory_check"] else None,
+        # Only the view's lines and the withdrawal mark are checked again (`ActiveContext.still_valid`).
+        pac=None if pac is None else PacTurn(
+            chat_id, View(chat_id, lines=tuple(pac["lines"])), pac["withdrawn_mark"], "",
+        ),
+    )
+
+
+def _both(*hooks: Callable[[Any, StoredMessage], None]) -> Callable[[Any, StoredMessage], None]:
+    """Several `commit_with` hooks, run in the one record transaction."""
+    def run(conn: Any, msg: StoredMessage) -> None:
+        for hook in hooks:
+            hook(conn, msg)
+    return run
+
+
+async def _settled(write: Awaitable[Any]) -> Any:
+    """Finish a store write even when the task awaiting it is cancelled meanwhile, then let the cancellation through."""
+    task = asyncio.ensure_future(write)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await task
+        raise
 
 
 def _recent_texts(window: list[StoredMessage]) -> list[str]:
@@ -838,6 +919,8 @@ class Dispatcher:
                 state, until = await self.presence.state(chat_id, habits)
                 if original is None or state != "online":
                     return  # gone, or Dom has left: the event above tells his next turn
+                if await self._reconcile_sends(chat_id):
+                    return  # a cut-off reply is waiting for Telegram: the event above tells his next turn
                 note = (
                     f"The document {name} in the message you are answering was still arriving when you answered it. It is "
                     f"saved as {path} now. Read it with your file tools and do what was asked of it. What you already said "
@@ -1511,6 +1594,9 @@ class Dispatcher:
                 state, until = await self.presence.state(chat_id, habits)
                 if state != "online":
                     until = await self.presence.wake(chat_id, habits, minutes=URGENT_WAKE_MINUTES)
+                if await self._reconcile_sends(chat_id):
+                    log.warning("owner DM retry waits: a cut-off reply there can't reach Telegram yet")
+                    return
                 await self._dispatch(
                     chat_id, habits, waits, "online", until, original.thread_id, 1, original,
                     total_unread=1, escalation_retry=retry,
@@ -1583,7 +1669,13 @@ class Dispatcher:
         ):
             if (latest := self._latest.get(chat_id)) is not None:
                 self._drop_unanswered(chat_id, latest.msg_id)
+            if until is not None:
+                await self._hold_sends(chat_id, until)
             return
+        if await self._reconcile_sends(chat_id):  # before any new turn: a cut-off reply is finished, or given up on
+            for arrival in self._arrivals.get(chat_id, {}).values():
+                arrival.stop_typing()
+            return  # Telegram couldn't be reached to finish it: the chat's new messages wait until it is
         if background and self._budget_retry_at is not None and self.now() < self._budget_retry_at:
             return  # the providers refused on budget a moment ago: the unread messages wait, as under a spend cap
         if background and state == "offline" and until is not None and until > self.now():
@@ -1664,6 +1756,165 @@ class Dispatcher:
                     for rem_tid, _, _ in unread_topics[idx + 1:]:
                         await self._persist_catch_up_pending(chat_id, rem_tid, True)
                 return
+
+    async def _reconcile_sends(self, chat_id: int) -> bool:
+        """Settle each reply in the chat whose send was cut off, before anything new is answered there. True when one
+        is still waiting: Telegram couldn't be reached to finish it, and the chat's turns wait for it, so a new reply
+        never takes its place.
+
+        Telegram cannot say what a bot already sent, so the store is all there is to go on: the reply's note
+        (`Store.begin_send`) and how many of its messages were recorded. The unrecorded rest is sent once, word for
+        word, with no model call; the message that was on its way when the send was cut off may have reached the chat
+        already, so it may show twice. That is the trade-off chosen: a visible repeat of at most one message over a
+        reply silently lost or answered again in other words. A reply older than RESEND_CUTOFF (counted from his wake
+        if Dom slept meanwhile), one whose owner-status view has changed or been withdrawn since, or one whose resend
+        failed too is not sent: its messages are marked read and the owner hears it in one event. Nothing here fails
+        the dispatch: a reply that can't be settled is given up on, the same way."""
+        held = False
+        for pending in await self.app.store.pending_sends(chat_id):
+            try:
+                held |= await self._reconcile_send(chat_id, pending)
+            except TelegramMigrateToChat:
+                raise  # the chat moved: `_decide` migrates it, and the owner was told the rest wasn't sent
+            except Exception:
+                log.exception("could not finish a cut-off reply in chat %s", chat_id)
+                try:
+                    await self._give_up_send(chat_id, pending, None, "something went wrong sending it again")
+                except Exception:
+                    log.exception("could not give up on a cut-off reply in chat %s", chat_id)
+                    held = True
+        return held
+
+    def _send_age(self, pending: dict[str, Any]) -> tuple[timedelta, bool]:
+        """How long a cut-off reply has waited, and whether that counts from Dom's wake (it was held while he slept)
+        rather than from when it was written."""
+        started = datetime.fromisoformat(pending["started_at"])
+        woke = datetime.fromisoformat(pending["held_until"]) if pending["held_until"] else None
+        held = woke is not None and woke > started
+        return self.now() - (woke if held else started), held
+
+    async def _hold_sends(self, chat_id: int, until: datetime) -> None:
+        """Dom sleeps until `until`: a cut-off reply still fresh enough to send waits for his wake, its cutoff counted
+        from then. One already past the cutoff isn't held: his first dispatch awake gives it up, so no sleep, however
+        many nights, brings a stale reply back."""
+        for pending in await self.app.store.pending_sends(chat_id):
+            age, _ = self._send_age(pending)
+            if age <= RESEND_CUTOFF:
+                await self.app.store.hold_send(chat_id, pending["thread_id"], until)
+
+    async def _settle_carried(self, chat_id: int, cut: _CutOff) -> None:
+        """What the first send would have settled once its first message went out: the follow-up and memory check the
+        reply carried. Both are idempotent, so one the cut-off send already settled is settled again harmlessly."""
+        texts = [bubble.text for bubble in cut.actions.bubbles]
+        try:
+            if cut.memory_check is not None:
+                await memory_recall.checked_in_turn(self.app, cut.memory_check, texts)
+            if cut.follow_ups:
+                await self.follow_ups.woven(chat_id, texts, cut.follow_ups)
+        except Exception:
+            log.exception("could not settle what a cut-off reply carried in chat %s", chat_id)
+
+    async def _reconcile_send(self, chat_id: int, pending: dict[str, Any]) -> bool:
+        """One cut-off reply (see `_reconcile_sends`); True when it is still waiting."""
+        app, store = self.app, self.app.store
+        thread_id, trigger = pending["thread_id"], pending["trigger_msg_id"]
+        cut = _cut_off(chat_id, pending["reply_json"])
+        rest = executor.unsent(
+            cut.actions, pending["sent"], sticker_sent=bool(pending["sticker_sent"]), gif_sent=bool(pending["gif_sent"]),
+        )
+        if rest.says_nothing():  # every message was recorded: only the note's end was missed
+            await store.end_send(chat_id, thread_id, read_through=trigger)
+            await self._settle_carried(chat_id, cut)  # its `on_sent` may not have run
+            if cut.studio:
+                await self._tell_cut_off(chat_id, f"Its words all went out, but its {cut.studio} didn't.")
+            return False
+        if pending["held_until"] and datetime.fromisoformat(pending["held_until"]) > self.now():
+            # Woken before the sleep's end (an owner wake): the cutoff counts from now, and stays counted from now.
+            pending = {**pending, "held_until": self.now().isoformat()}
+            await store.hold_send(chat_id, thread_id, self.now())
+        age, held = self._send_age(pending)
+        minutes = int(age.total_seconds() // 60)
+        why = (
+            "sending it again failed too" if pending["resent"]
+            else (f"it was still waiting {minutes} minutes after I woke up" if held else f"it was {minutes} minutes old")
+            if age > RESEND_CUTOFF
+            # Checked as the first send is (PAC §6.6), and named without saying what it was.
+            else "what this chat may know about you changed after it was written"
+            if cut.pac is not None and not await app.active_context.still_valid(cut.pac)
+            else None
+        )
+        if why is not None:
+            await self._give_up_send(chat_id, pending, cut, why)
+            return False
+        pac_heard = await app.active_context.heard_at_send(chat_id) if cut.pac is not None else ()
+        await store.mark_resent(chat_id, thread_id)
+        settled = False
+
+        async def on_sent(_msg_id: int) -> None:
+            nonlocal settled
+            if not settled:
+                settled = True
+                await self._settle_carried(chat_id, cut)
+
+        scope = store.scope_for(chat_id, "group" if chat_id < 0 else "private")
+        settles = _both(store.marks_read(chat_id, trigger, thread_id), store.send_progress(chat_id, thread_id))
+        try:
+            with self.protect_send() as commit:
+                commit()
+                async with turn_log.capture(store, self.now(), chat_id, scope):
+                    turn_log.step(f"Resending the unconfirmed rest of a reply cut off {int(age.total_seconds())}s ago")
+                    sent = await executor.perform(
+                        app.bot, store, chat_id, trigger, rest, sleep=app.sleep, now=self.now, thread_id=thread_id,
+                        pac_heard=pac_heard, stickers=app.stickers.sendable(),
+                        sticker_description=app.stickers.known_description, gifs=app.gifs,
+                        typed_already=executor.MAX_REPLY_TYPING_SECONDS, on_sent=on_sent, commit_with=settles,
+                        stand_in=False,
+                    )
+                    turn_log.outcome(
+                        f"Resent after an interrupted send ({len(sent)})"
+                        + (", flood limited" if sent.flood_limited else "")
+                    )
+        except asyncio.CancelledError:
+            # Stopped, not failed (a /sleep, a shutdown): what went out is recorded, and the next dispatch goes on
+            # from there under the same rules, rather than counting it as a resend that failed.
+            await _settled(store.mark_resent(chat_id, thread_id, False))
+            raise
+        except TelegramMigrateToChat:
+            await self._give_up_send(chat_id, pending, cut, "the chat became a supergroup while I was sending it")
+            raise
+        except Exception as exc:
+            if executor.never_reached(exc):
+                # Telegram couldn't be reached: what went out is recorded, and the one resend isn't used up. It is
+                # tried again on the chat's next dispatch, until RESEND_CUTOFF.
+                log.warning("could not reach Telegram to finish a cut-off reply in chat %s", chat_id)
+                await store.mark_resent(chat_id, thread_id, False)
+                return True
+            log.warning("sending the rest of a cut-off reply failed in chat %s (%s)", chat_id, type(exc).__name__)
+            await self._give_up_send(chat_id, pending, cut, "sending it again failed too")
+            return False
+        if sent.flood_limited:  # Telegram's flood control stopped it: the rest is given up on, as a first send's is
+            await self._give_up_send(chat_id, pending, cut, "Telegram's flood limit stopped it again")
+            return False
+        await store.end_send(chat_id, thread_id, read_through=trigger)
+        self._failures.pop((chat_id, 0 if thread_id is None else thread_id), None)
+        self._take_failed_tools(chat_id, thread_id)  # the failed turn it finished is not retried: nothing to reuse
+        if cut.studio:
+            await self._tell_cut_off(chat_id, f"I sent the rest of its words again, but not its {cut.studio}.")
+        return False
+
+    async def _give_up_send(self, chat_id: int, pending: dict[str, Any], cut: _CutOff | None, why: str) -> None:
+        """A cut-off reply's rest isn't sent: its messages are read, and the owner hears why."""
+        await self.app.store.end_send(chat_id, pending["thread_id"], read_through=pending["trigger_msg_id"])
+        log.warning("gave up on a cut-off reply in chat %s (%s)", chat_id, why)
+        media = f" Its {cut.studio} wasn't sent either." if cut is not None and cut.studio else ""
+        await self._tell_cut_off(chat_id, f"I didn't send the rest again: {why}.{media}")
+
+    async def _tell_cut_off(self, chat_id: int, what: str) -> None:
+        store = self.app.store
+        where = "your DM" if chat_id == self.app.owner_id else (
+            (await store.get_chat_auth_status(chat_id))["title"] or str(chat_id)
+        )
+        await store.record_owner_event(f"A reply in {where} was cut off before it all went out. {what}")
 
     async def _tell_owner_gave_up(self, chat_id: int, exc: Exception, gone: bool) -> None:
         """Unread messages were given up on: the owner hears why rather than meeting silence. In his own DM a plain
@@ -2366,7 +2617,10 @@ class Dispatcher:
             """The follow-up a reply settles when it goes out: not a private reply only the owner sees in a group."""
             return [] if woven or (actions.private and scope == "group") else attempt.follow_ups
 
+        confirmed: list[int] = []  # this turn's messages that went out
+
         async def on_sent(_msg_id: int) -> None:
+            confirmed.append(_msg_id)
             attempt.delivered = True
             if not attempt.read:
                 if actions is not None and actions.private and scope == "group":
@@ -2511,16 +2765,50 @@ class Dispatcher:
                         actions = without
 
             pac_heard = await app.active_context.heard_at_send(chat_id) if attempt.pac_turn is not None else ()
-            sent = await executor.perform(
-                app.bot, app.store, chat_id, newest.msg_id, actions, sleep=app.sleep, now=self.now, pac_heard=pac_heard,
-                thread_id=thread_id, stickers=app.stickers.sendable(), sticker_description=app.stickers.known_description,
-                gifs=app.gifs, ephemeral_recipient=recipient, ephemeral_in_chat=in_group,
-                ephemeral_ineligible_reason=ineligible_reason, typed_already=attempt.credit + typing.seconds,
-                reply_elapsed=monotonic() - reply_started,
-                typing_cps=typing_cps,
-                before_send=before_send, on_sent=on_sent, on_migrate=on_migrate, queue_studio=queue_studio,
-                commit_with=read,
+            # A reply that will be recorded is noted before its first send and forgotten once the send settles. A send
+            # cut off past its boundary leaves the note, and the chat's next dispatch finishes it (`_reconcile_sends`).
+            tracked = not actions.no_response and not (actions.private and chat_id < 0) and bool(
+                actions.bubbles or actions.sticker or actions.gif
             )
+            commit_with = _both(read, app.store.send_progress(chat_id, thread_id)) if tracked else read
+            try:
+                if tracked:
+                    replaced = await _settled(app.store.begin_send(
+                        chat_id, thread_id, newest.msg_id, at=self.now(), reply_json=_reply_json(
+                            actions, pac_turn=attempt.pac_turn, follow_ups=weaves(actions),
+                            memory_check=attempt.memory_check,
+                        ),
+                    ))
+                    if replaced is not None:  # every path settles the last one first: never lost without a word
+                        log.warning("a cut-off reply in chat %s was replaced before it was settled", chat_id)
+                        try:
+                            await self._tell_cut_off(
+                                chat_id, "I didn't send the rest again: a newer reply went out first.",
+                            )
+                        except Exception:
+                            log.exception("could not tell the owner a cut-off reply was replaced")
+                sent = await executor.perform(
+                    app.bot, app.store, chat_id, newest.msg_id, actions, sleep=app.sleep, now=self.now,
+                    pac_heard=pac_heard, thread_id=thread_id, stickers=app.stickers.sendable(),
+                    sticker_description=app.stickers.known_description,
+                    gifs=app.gifs, ephemeral_recipient=recipient, ephemeral_in_chat=in_group,
+                    ephemeral_ineligible_reason=ineligible_reason, typed_already=attempt.credit + typing.seconds,
+                    reply_elapsed=monotonic() - reply_started,
+                    typing_cps=typing_cps,
+                    before_send=before_send, on_sent=on_sent, on_migrate=on_migrate, queue_studio=queue_studio,
+                    commit_with=commit_with,
+                )
+            except BaseException as exc:
+                # Kept for `_reconcile_sends` when Telegram may hold a message the store doesn't, or when part of the
+                # reply went out and the connection then failed: today's retry would answer again in other words.
+                # Otherwise forgotten, and the turn is retried or given up on as before.
+                if tracked and not (attempt.committed and (
+                    _send_uncertain(exc) or (executor.never_reached(exc) and bool(confirmed))
+                )):
+                    await _settled(app.store.end_send(chat_id, thread_id))
+                raise
+            if tracked:
+                await _settled(app.store.end_send(chat_id, thread_id))
             if actions.sticker and sent:
                 self._last_sticker[chat_id] = self.now()
             # Where the thread stands, said even on a turn that sent nothing. Outside the owner's DM it passes the same
