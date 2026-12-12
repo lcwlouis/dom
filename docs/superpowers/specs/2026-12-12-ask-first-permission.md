@@ -423,16 +423,21 @@ acceptable, because it needs your tap on exactly those words.
   there.
 - **The edge.** If you turn groups on and then off again in the older release, the file ends with `groups = false`
   and `openers_groups = true`. Read naively, that revives Ask first, although your last choice was Off.
-- **The fix: Ask first doesn't survive a config write K2 didn't make.**
-  - After each config write it makes (every `_save_now`), and at each start, K2 stores the `config.toml` revision it
-    last saw in the kv table (`ask_first:config_seen`).
-  - At start, if the file's revision differs and any `[ask_first]` key is set, Dom removes those keys in one config
-    write. Those openers become Off, which is a fail-closed reset. Dom also records an owner event: "Ask first for
-    Start conversations in groups was reset to Off, because config.toml changed while this version wasn't running.
-    Set it again in Settings."
-  - A hand edit or an older release's save both trigger it. That is acceptable: the reset only ever lands on Off.
-  - The rejected alternative was a version stamp. An older release can't write one, so a stamp can't see that it
-    ran.
+- **The fix: Ask first doesn't survive a release that can't see it** (`lifecycle.reset_ask_first`).
+  - At each start, a release that knows Ask first stores its version in the kv table (`ask_first:ran`).
+    `lifecycle:version`, which every release writes at start, already holds the version that ran last of all.
+  - At start, before anything reads a level and before `lifecycle:version` moves on: if `ask_first:ran` exists and
+    differs from `lifecycle:version`, another release ran in between. If any `[ask_first] openers_*` key is set, Dom
+    then removes those keys in one config write. Those openers become Off, which is a fail-closed reset; the running
+    config reads Off even if the write fails, and the write is tried again at the next start. Dom also tells the
+    owner, even with lifecycle notices off: "Ask first for “Start conversations in groups” was reset to Off, because
+    another Dom release ran since this one last did. Set it again in Settings."
+  - It also resets after a downgrade that changed nothing, and it misses a hand edit made while Dom was stopped. Both
+    are accepted: the reset only ever lands on Off, and the flag stays off until the Settings release.
+  - The rejected alternative was a stamp of the `config.toml` revision after each K2 write. Many writers change
+    config.toml besides `_save_now` (`save_values` and the provider, studio, onboarding and claim writes), so it would
+    reset falsely; and an older release that turns a switch on and off again leaves the file byte-identical, so a
+    content stamp can't see that it ran.
 
 **Each level is one `config.toml` write**, through `_save_now` (`model_settings.py:1330`). `_save_setting` (`:1470`)
 gains a variant that sets several paths in one document, under the same revision check:

@@ -5,7 +5,7 @@ Nothing here raises into start or shutdown, and a send gets at most SEND_TIMEOUT
 
 Two kv rows tell the next start what happened. RUNNING_KEY is set while Dom runs and removed by a stop that was asked
 for, so finding it at start means the last run ended some other way (a crash, a kill, a power cut). VERSION_KEY is the
-version that ran last.
+version that ran last. ASK_FIRST_RAN is the version that last ran knowing Ask first (`reset_ask_first`).
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from dom import release
+from dom import access, release
 from dom._version import VERSION
 
 if TYPE_CHECKING:
@@ -29,6 +29,8 @@ SEND_TIMEOUT = 3.0
 UPDATE_STOP_WINDOW = 300.0
 RUNNING_KEY = "lifecycle:running"
 VERSION_KEY = "lifecycle:version"
+ASK_FIRST_RAN = "ask_first:ran"
+ASK_FIRST_LABELS = {"openers_groups": "Start conversations in groups", "openers_friends": "Start conversations in friends’ DMs"}
 EVENT = "System notice for the owner: {notice}. Background only; there is no need to bring it up."
 
 
@@ -99,8 +101,8 @@ def shutdown_reason(app: App) -> str:
     return f"updating to {tag}" if tag else "stopped"
 
 
-async def _tell(app: App, notice: str) -> None:
-    if not app.config.lifecycle_notices or app.owner_id is None:
+async def _tell(app: App, notice: str, always: bool) -> None:
+    if (not always and not app.config.lifecycle_notices) or app.owner_id is None:
         return
     try:
         await app.store.record_owner_event(EVENT.format(notice=notice))
@@ -109,13 +111,52 @@ async def _tell(app: App, notice: str) -> None:
     await app.bot.send_message(app.owner_id, f"⏻ {notice}")
 
 
-async def announce(app: App, notice: str) -> None:
-    """Send one notice to the owner and note it in his history. Never raises."""
+async def announce(app: App, notice: str, *, always: bool = False) -> None:
+    """Send one notice to the owner and note it in his history; `always` even with `lifecycle_notices` off, for one
+    that changed what Dom may do. Never raises."""
     try:
         async with asyncio.timeout(SEND_TIMEOUT):
-            await _tell(app, notice)
+            await _tell(app, notice, always)
     except Exception as exc:  # the type only: a network error's text can carry the request URL, token included
         log.warning("could not send a lifecycle notice (%s)", type(exc).__name__)
+
+
+async def reset_ask_first(app: App, version: str = VERSION) -> str | None:
+    """Ask first does not survive a release that could not see it (K2 design §7.2, "Rolling forward again").
+
+    ASK_FIRST_RAN is the version that last ran knowing Ask first, VERSION_KEY the one that ran last of all. When they
+    differ, another release ran in between: an older one, where turning a switch on and off again leaves `[ask_first]`
+    to revive a level the owner had left. Its keys are removed then, so what they named reads Off (fail closed), and the
+    notice to tell the owner is returned. Called at start before anything reads a level, and before `mark_started`
+    moves VERSION_KEY on. It also resets after a downgrade that changed nothing, and it misses a hand edit made while
+    Dom was stopped; both are accepted. ASK_FIRST_RAN moves on only once the keys are gone, so a failed write is tried
+    again at the next start. Never raises."""
+    from dom.web.model_settings import _snapshot, save_values
+
+    asked: tuple[access.AskFirst, ...] = ()
+    try:
+        ran, previous = await app.store.kv_get(ASK_FIRST_RAN), await app.store.kv_get(VERSION_KEY)
+        if ran is not None and previous is not None and ran != previous:
+            asked = access.named(app.config)
+        if asked:
+            app.config = access.without_asks(app.config)  # Off at once, whatever happens to the write
+            snapshot = await asyncio.to_thread(_snapshot, app.config.home)
+            await save_values(
+                app, snapshot.revision, {("ask_first", capability): None for capability in asked},
+                lambda saved: {}, "config.toml could not be changed",
+            )
+        if version != "unknown":
+            await app.store.kv_set(ASK_FIRST_RAN, version)
+    except Exception:
+        log.warning("could not reset Ask first after another release ran", exc_info=True)
+        return None
+    if not asked:
+        return None
+    names = " and ".join(f"“{ASK_FIRST_LABELS[capability]}”" for capability in asked)
+    return (
+        f"Ask first for {names} was reset to Off, because another Dom release ran since this one last did. "
+        "Set it again in Settings"
+    )
 
 
 async def mark_started(app: App, version: str = VERSION) -> str | None:

@@ -406,6 +406,8 @@ async def run(home: Path, *, carried_session: str | None = None) -> bool:
                 logging.getLogger("dom").warning(
                     "No owner yet: send /claim <code> to @%s (the code is in %s).", me.username, home / ".claim"
                 )
+            # Before the dashboard and the dispatcher read a level, and before mark_started moves the version on.
+            ask_first_reset = await lifecycle.reset_ask_first(app)
             # aiogram stops on SIGINT/SIGTERM; it waits a bounded time for running handlers.
             async with serving(app, auth, carried_session=carried_session), serving_pages(app):
                 try:
@@ -443,6 +445,8 @@ async def run(home: Path, *, carried_session: str | None = None) -> bool:
                     app.t3.watch()
                 if notice := await lifecycle.mark_started(app):
                     app.dispatch._spawn(lifecycle.announce(app, notice))
+                if ask_first_reset:  # it changed what Dom may do: told even with lifecycle notices off
+                    app.dispatch._spawn(lifecycle.announce(app, ask_first_reset, always=True))
                 try:
                     await dispatcher.start_polling(
                         bot, allowed_updates=ALLOWED_UPDATES,

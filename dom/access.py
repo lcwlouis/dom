@@ -45,3 +45,14 @@ def encoding(capability: AskFirst, level: Level) -> dict[tuple[str, ...], bool |
     capability in `[ask_first]`; Off and Allow remove that key (None), so no Ask first is left hidden."""
     switch = ("openers", "groups" if capability == "openers_groups" else "friends")
     return {switch: level == "allow", ("ask_first", capability): True if level == "ask" else None}
+
+
+def named(config: Config) -> tuple[AskFirst, ...]:
+    """The capabilities `[ask_first]` names, whether or not the flag is on."""
+    return tuple(capability for capability in ASK_FIRST if getattr(config.ask_first, capability))
+
+
+def without_asks(config: Config) -> Config:
+    """`config` with nothing named in `[ask_first]`: each capability it named reads what its own switch says, Off, or
+    Allow when the switch was turned on meanwhile (an older release, which can't see Ask first, only has the switch)."""
+    return config.model_copy(update={"ask_first": config.ask_first.model_copy(update=dict.fromkeys(ASK_FIRST, False))})
