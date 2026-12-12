@@ -80,6 +80,7 @@ from dom.triage import (
     Triage, chat_state, persona_card, triage_for_owner, triage_new_ask, triage_offline, triage_online, triage_stay,
     triage_urgency,
 )
+from dom.turn_result import TopicResult, TurnResult
 from dom.usage import (
     ModelCallSkipped, Usage, check_model_allowed, local_hosts, model_request, request_kind, task_cost_pause,
 )
@@ -1608,7 +1609,7 @@ class Dispatcher:
             fkey = (chat_id, 0 if topic_thread_id is None else topic_thread_id)
             try:
                 with model_request("triage", chat_id, partial(self.model_allowed, chat_id)):
-                    woke, new_until, flood_limited = await self._dispatch(
+                    result = await self._dispatch(
                         chat_id, habits, waits, state, until, topic_thread_id, topic_count, topic_newest,
                         total_unread=total_unread, background=background, catch_up=topic_catch_up,
                     )
@@ -1648,13 +1649,13 @@ class Dispatcher:
             else:
                 self._failures.pop(fkey, None)
 
-            if woke:
+            if result.online:
                 if state != "online":
                     batch_catch_up = True
-                state, until = "online", new_until
+                state, until = "online", result.until
             elif state != "online":
                 return  # stayed offline/asleep; do not evaluate other topics
-            if flood_limited:
+            if result.flood_limited:
                 if topic_catch_up or batch_catch_up or initial_state != "online":
                     for rem_tid, _, _ in unread_topics[idx + 1:]:
                         await self._persist_catch_up_pending(chat_id, rem_tid, True)
@@ -1684,11 +1685,11 @@ class Dispatcher:
         state: State, until: datetime | None, topic_thread_id: int | None, count: int, newest: StoredMessage,
         *, total_unread: int, background: bool = False, catch_up: bool = False,
         escalation_retry: RetryTask | None = None, late_document: str | None = None,
-    ) -> tuple[bool, datetime | None, bool]:
-        """Dispatch one topic (General uses `topic_thread_id=None`). Returns `(is_online, until, flood_limited)`."""
+    ) -> TopicResult:
+        """Dispatch one topic (General uses `topic_thread_id=None`)."""
         store = self.app.store
         if background and state == "online" and not catch_up and self.now() - datetime.fromisoformat(newest.created_at) < ORPHAN_AGE:
-            return True, until, False  # a message that fresh still has its debounce
+            return TopicResult(True, until)  # a message that fresh still has its debounce
 
         # A human among the unread messages makes this an ordinary turn; the bots are just context.
         bots_only = newest.is_bot and not await store.has_unread_human(
@@ -1701,7 +1702,7 @@ class Dispatcher:
             if bot_depth > self.app.config.dispatch.bot_depth_limit or await self._suppress_bot(chat_id, newest):
                 await store.mark_chat_read(chat_id, newest.msg_id, thread_id=topic_thread_id)
                 self._drop_unanswered(chat_id, newest.msg_id, thread_id=topic_thread_id, filter_thread=True)
-                return state == "online", until, False
+                return TopicResult(state == "online", until)
 
         # If ingress got ahead of our unread snapshot in the same topic, the newer dispatch already owns these messages.
         if (
@@ -1709,7 +1710,7 @@ class Dispatcher:
             and (latest := self._latest.get(chat_id)) is not None
             and latest.thread_id == topic_thread_id and latest.msg_id > newest.msg_id
         ):
-            return state == "online", until, False
+            return TopicResult(state == "online", until)
 
         media_traces = self._take_arrival_media(chat_id, newest.msg_id)
         if bot_key is not None:
@@ -1748,9 +1749,7 @@ class Dispatcher:
         restarting = False
         migrating = False
         failed = False
-        woke = state == "online"
-        new_until = until
-        flood_limited = False
+        result = TopicResult(state == "online", until)
         try:
             scope = store.scope_for(chat_id, "group" if chat_id < 0 else "private")
             if (state != "online" or catch_up) and message_at < waits.start:
@@ -1782,7 +1781,7 @@ class Dispatcher:
                            "early": waits.early},
                 )
                 try:
-                    woke, new_until, flood_limited = await self._respond(
+                    result = await self._respond(
                         chat_id, habits, state, until, count, total_unread, newest, background, catch_up, bot_depth,
                         attempt, arrival, followup, waits.start + DEBOUNCE_CAP, resumed, waits,
                     )
@@ -1867,7 +1866,7 @@ class Dispatcher:
                 self._bots_in_flight.remove(bot_key)
             if not restarting and not migrating:
                 self._finish_notices(chat_id, attempt)
-        return woke, new_until, flood_limited
+        return result
 
     async def _stay_checks(self, chat_id: int, row_id: int | None) -> None:
         """One staying-online decision at a time per chat, so two quick replies never add two extensions at once. A
@@ -2003,7 +2002,7 @@ class Dispatcher:
         count: int, total_unread: int, newest: StoredMessage, background: bool, catch_up: bool, bot_depth: int | None,
         attempt: TurnAttempt, arrival: Arrival | None, followup: list[int], deadline: datetime, resumed: bool,
         waits: QueueWaits,
-    ) -> tuple[bool, datetime | None, bool]:
+    ) -> TopicResult:
         store = self.app.store
         topic_thread_id = newest.thread_id
         final_bot_turn = bot_depth == self.app.config.dispatch.bot_depth_limit
@@ -2016,7 +2015,7 @@ class Dispatcher:
         resume_wake = resumed and catch_up
         if (state == "offline" and not background and not count_wakes and not resume_wake
                 and (scope == "friend_dm" or (self.jev is None and scope != "owner_dm"))):
-            return False, until, False
+            return TopicResult(False, until)
         await check_model_allowed()
 
         # Classification runs in parallel with the debounce. A slow or failed provider cannot hold
@@ -2047,7 +2046,7 @@ class Dispatcher:
 
         if state == "asleep":
             if not resume_wake and (urgency is None or urgency < ASLEEP_URGENCY):
-                return False, until, False
+                return TopicResult(False, until)
         elif state == "offline":
             wake = resume_wake or background or count_wakes or scope == "owner_dm"  # away waits at most the debounce
             if scope == "owner_dm" and use_arrival and arrival.verdict is not None:
@@ -2063,7 +2062,7 @@ class Dispatcher:
                         pass
                 wake = triage is not None and triage.kapoh is not None and triage.kapoh >= habits.kapoh_wake
             if not wake:
-                return False, until, False
+                return TopicResult(False, until)
         elif not catch_up and not followup and not resumed and not final_bot_turn and not attempt.late_document and self.jev is not None:
             if use_arrival:
                 triage = arrival.verdict
@@ -2093,21 +2092,21 @@ class Dispatcher:
                     attempt.commit()
                     await self._mark_seen(chat_id, newest)
                     await store.mark_chat_read(chat_id, newest.msg_id, thread_id=topic_thread_id)
-                    return True, until, False
+                    return TopicResult(True, until)
                 if scope == "group" and (held := self._held_back(triage, newest, window)) is not None:
                     triage = held  # over his share and not addressed: a reaction or nothing (room style §4.3)
                 if triage.confident and triage.action == "ignore":
                     attempt.commit()
                     await self._mark_seen(chat_id, newest)
                     await store.mark_chat_read(chat_id, newest.msg_id, thread_id=topic_thread_id)
-                    return True, until, False
+                    return TopicResult(True, until)
                 if triage.confident and triage.action == "react" and triage.emoji:
                     attempt.commit()
                     result = await (arrival.reaction if arrival is not None and arrival.reaction is not None else
                                     self._perform_reaction(chat_id, newest.msg_id, triage.emoji))
                     if result.flood_limited:
                         turn_log.outcome("Flood limited")
-                        return True, until, True
+                        return TopicResult(True, until, flood_limited=True)
                     if result.reacted:
                         turn_log.outcome(f"Reacted {triage.emoji[:16]}")
                     else:
@@ -2115,7 +2114,7 @@ class Dispatcher:
                         if result.reaction_result is False:
                             self._reactions_off.add(chat_id)
                     await store.mark_chat_read(chat_id, newest.msg_id, thread_id=topic_thread_id)
-                    return True, until, False
+                    return TopicResult(True, until)
 
         catch_up = catch_up or state != "online"
         attempt.answering, attempt.catch_up, attempt.away = True, catch_up, count if catch_up else 0
@@ -2127,14 +2126,14 @@ class Dispatcher:
         if picked is None and arrival is not None and arrival.state == "online" and arrival.verdict is not None:
             picked = arrival.verdict.skill  # a follow-up or restart is not judged again, but its message was (if in already)
         if until is None:
-            return False, until, False
+            return TopicResult(False, until)
         await check_model_allowed()
         if catch_up:
             await self._describe_unread_media(chat_id)
             window = await self._window(chat_id, newest)
             await check_model_allowed()
         if bot_depth is not None and not await store.advance_bot_depth(chat_id, newest.id, bot_depth):
-            return True, until, False
+            return TopicResult(True, until)
         tier = attempt.tier
         if (followup or attempt.late_document) and bot_depth is None:
             tier = "next"
@@ -2155,31 +2154,31 @@ class Dispatcher:
                 known = "unknown"
             if known != "known":
                 current_effort().source = "fixed" if known == "fixed" else "unknown_model"
-            answered, flood_limited = await self._run_turn(
+            result = await self._run_turn(
                 chat_id, scope, newest, live, window, until, count if catch_up else 0, final_bot_turn, habits,
                 attempt, arrival, followup, picked, waits, tier=tier,
             )
         attempt.commit()
-        attempt.delivered |= answered
+        attempt.delivered |= result.answered
         # Once the bubbles are out Jev decides whether Dom stays longer (see _stay_check); the dispatch starts it only
         # when this attempt finishes, so a cancelled and restarted attempt never starts it, and the last one does.
-        attempt.stay_check = answered and not flood_limited and not final_bot_turn and bot_depth is None
+        attempt.stay_check = result.answered and not result.flood_limited and not final_bot_turn and bot_depth is None
         attempt.think_more = attempt.stay_check and level.think_more and self.app.config.dispatch.think_more
-        if flood_limited:
+        if result.flood_limited:
             # Mark read only up to what this turn actually covered when something went out; newer messages (and
             # untouched messages when nothing went out) stay unread for a later turn.
-            if answered and not attempt.read:
+            if result.answered and not result.read:
                 await store.mark_chat_read(chat_id, newest.msg_id, thread_id=topic_thread_id)
-            elif not answered and catch_up:
+            elif not result.answered and catch_up:
                 await self._persist_catch_up_pending(chat_id, topic_thread_id, True)
-            return True, until, True
-        if not answered:
+            return TopicResult(True, until, flood_limited=True)
+        if not result.answered:
             # The owner wrote in his DM, the model ran and nothing went out: say so in the turn log (F-9), where a
             # friend's quiet turn or a triage skip is only "marked seen".
             await self._mark_seen(chat_id, newest, unanswered=scope == "owner_dm" and not newest.is_bot)
-        if not attempt.read:
+        if not result.read:
             await store.mark_chat_read(chat_id, newest.msg_id, thread_id=topic_thread_id)
-        return True, until, False
+        return TopicResult(True, until)
 
     async def _window(self, chat_id: int, newest: StoredMessage | None = None) -> list[StoredMessage]:
         """The messages for this turn's prompt (see dom.window). A trim that would drop notes-unread messages waits
@@ -2332,8 +2331,8 @@ class Dispatcher:
         window: list[StoredMessage], until: datetime, away_count: int, final_bot_turn: bool, habits: Habits,
         attempt: TurnAttempt, arrival: Arrival | None, followup: list[int], skill: str | None = None,
         waits: QueueWaits | None = None, *, tier: Tier = "later",
-    ) -> tuple[bool, bool]:
-        """Run one turn and send its result; returns `(answered, flood_limited)`."""
+    ) -> TurnResult:
+        """Run one turn and send its result."""
         app = self.app
         if attempt.escalation_retry is not None:
             away_count = attempt.escalation_retry.away_count
@@ -2422,7 +2421,7 @@ class Dispatcher:
                                 chat_id, scope, actions, title, attempt.pac_turn, thread_id=newest.thread_id,
                             ):
                                 turn_log.outcome("Held back: possible leak")
-                                return False, False
+                                return TurnResult(answered=False)
                             if attempt.pac_turn is not None and not await app.active_context.still_valid(attempt.pac_turn):
                                 # A composed line is gone, or a withdrawal landed meanwhile: compose once more (§6.6).
                                 turn_log.step("Recomposed: what this chat may know changed")
@@ -2434,11 +2433,11 @@ class Dispatcher:
                                     chat_id, scope, actions, title, attempt.pac_turn, thread_id=newest.thread_id,
                                 ):
                                     turn_log.outcome("Held back: possible leak")
-                                    return False, False
+                                    return TurnResult(answered=False)
                                 if attempt.pac_turn is not None and not await app.active_context.still_valid(attempt.pac_turn):
                                     log.info("reply in chat %s dropped: its activity lines changed twice", chat_id)
                                     turn_log.outcome("Dropped: what this chat may know changed")
-                                    return False, False
+                                    return TurnResult(answered=False)
                             actions = await self._screen_studio(
                                 chat_id, scope, actions, title, attempt.pac_turn, thread_id=newest.thread_id,
                             )
@@ -2566,7 +2565,7 @@ class Dispatcher:
                     "A reply stopped before it was fully sent because Telegram's flood limit was reached.",
                     thread_id=thread_id,
                 )
-                return bool(sent), True
+                return TurnResult(bool(sent), flood_limited=True, read=attempt.read)
             if actions.private and scope == "group" and not actions.no_response:
                 turn_log.outcome("Replied privately" if sent else "Held back: private reply")
             elif sent:
@@ -2583,7 +2582,9 @@ class Dispatcher:
                 turn_log.outcome(f"Reacted {actions.react[:16]}")
             elif actions.react and not actions.no_response:
                 turn_log.outcome("Reaction failed")
-            return bool(sent) or sent.reacted or (queue_studio is not None and attempt.committed), False
+            return TurnResult(
+                bool(sent) or sent.reacted or (queue_studio is not None and attempt.committed), read=attempt.read,
+            )
         except ChatBudgetExhausted as exc:
             turn_log.outcome("Provider budget exhausted")
             if typing is not None:
