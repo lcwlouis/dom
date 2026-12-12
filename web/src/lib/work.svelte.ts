@@ -23,23 +23,26 @@ export class WorkPage<T extends object> {
   #loads = 0;
   #query = "";
 
-  async load(query = ""): Promise<void> {
+  /** Read the page (with `query`, its filter). False when the read failed. */
+  async load(query = ""): Promise<boolean> {
     const mine = ++this.#loads;
     this.#query = query;
     try {
       const data = await getJSON<T>(this.path + query, undefined, { keep: !query });
-      if (mine !== this.#loads) return; // a later load has the say
+      if (mine !== this.#loads) return true; // a later load has the say
       this.data = data;
       this.failed = "";
+      return true;
     } catch (error) {
       if (mine === this.#loads) this.failed = error instanceof Error ? error.message : "Unknown error";
+      return false;
     }
   }
 
-  /** After a write whose answer never came: read the page again (with its filter), so it shows what happened. */
+  /** After a write whose answer was lost (`ApiError.lost`): read the page again, with its filter, to show what happened. */
   async #reconcile(): Promise<void> {
-    await this.load(this.#query);
-    toast.show("error", "No answer came back from Dom, so the page now shows what he has.");
+    const read = await this.load(this.#query);
+    toast.show("error", read ? "No answer came back from Dom, so the page now shows where things stand." : "No answer came back from Dom, and the page couldn't confirm what happened. Reload to check.");
   }
 
   async write(path: string, body: object): Promise<boolean> {
@@ -63,7 +66,7 @@ export class WorkPage<T extends object> {
           this.data = fresh as unknown as T;
           return answer;
         } catch (error) {
-          lost ||= error instanceof ApiError && error.status === 0;
+          lost ||= error instanceof ApiError && error.lost;
           throw error;
         }
       });
@@ -78,13 +81,15 @@ export class WorkPage<T extends object> {
     if (this.busy) return null;
     this.busy = true;
     try {
-      const answer = await send<{ ok: boolean; message: string } & T & R>(path, body);
+      // quiet: a lost answer's toast says what the page found once it has read again, rather than stacking on send()'s
+      const answer = await send<{ ok: boolean; message: string } & T & R>(path, body, { quiet: true });
       const { message, ok, ...fresh } = answer;
       this.data = fresh as unknown as T;
       toast.show(ok ? "ok" : "error", message);
       return answer;
     } catch (error) {
-      if (error instanceof ApiError && error.status === 0) await this.#reconcile();
+      if (error instanceof ApiError && error.lost) await this.#reconcile();
+      else toast.show("error", error instanceof Error ? error.message : "Unknown error");
       return null; // the toast says why
     } finally {
       this.busy = false;

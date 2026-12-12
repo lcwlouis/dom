@@ -114,6 +114,12 @@ function expire() {
   kept.clear();
   onEnd();
 }
+/** Signing out: like expiry, the remembered reads go and every answer still on its way is dropped (nothing is read
+ * again or kept while the browser moves to the sign-in page), but the page doesn't show "access expired" first. */
+export function leave() {
+  ended = true;
+  kept.clear();
+}
 /** A request that never answers: a read or write cut off by expiry, so its caller shows nothing more. */
 const dropped = <T>() => new Promise<T>(() => {});
 
@@ -122,29 +128,34 @@ const dropped = <T>() => new Promise<T>(() => {});
  *
  * Late reads never overwrite newer state. Every write moves the generation (`writes`) on, before it is sent and again
  * once it is answered. A read that began in an older generation may hold what the write changed, so its answer is
- * never shown, nor kept: it is read again, until a read begins and ends with no write between. A page therefore never
- * shows a list from before its own approve, however late that list's answer arrives.
+ * never shown, nor kept: once the writes in flight are over it is read again, until a read begins and ends with no write
+ * between. A page therefore never shows a list from before its own approve, however late that list's answer arrives.
+ * After `RETRIES` such reads (writes landing one after another) the latest answer is shown, but not kept.
  *
  * Identical reads in flight in the same generation share one request when they begin within a moment of each other
  * (a write's refresh, a page change and a tab coming back all asking for /api/shell at once). A later one asks by
  * itself, so one read that never answers can't hold up the polls after it. A read with its own `signal` asks by itself
- * too, so aborting it aborts nothing else.
+ * too, so aborting it aborts nothing else. Each reader that joins gets its own copy, so no page changes another's.
  */
 export async function getJSON<T>(path: string, signal?: AbortSignal, { keep = false }: { keep?: boolean } = {}): Promise<T> {
-  for (;;) {
+  for (let tries = 0; ; tries++) {
     if (ended) return dropped();
     const since = writes;
     const data = (await (signal ? request(path, signal) : shared(path, since))) as T;
     if (ended) return dropped();
-    if (since !== writes) continue; // began before a write: its answer may predate it
-    if (keep) {
-      kept.delete(path);
-      kept.set(path, data);
-      if (kept.size > KEPT) kept.delete(kept.keys().next().value!);
+    if (since === writes) {
+      if (keep) {
+        kept.delete(path);
+        kept.set(path, data);
+        if (kept.size > KEPT) kept.delete(kept.keys().next().value!);
+      }
+      return data;
     }
-    return data;
+    if (tries >= RETRIES) return data; // began before a write: shown, never kept
+    await settled(); // began before a write: its answer may predate it, so ask again once the writes are over
   }
 }
+const RETRIES = 3;
 
 /** One request, answered: past expiry it never answers (see `expire`). */
 async function request(path: string, signal?: AbortSignal): Promise<unknown> {
@@ -163,7 +174,7 @@ const BURST = 2_000;
 function shared(path: string, since: number): Promise<unknown> {
   const going = inFlight.get(path);
   const now = performance.now();
-  if (going?.since === since && now - going.at < BURST) return going.answer;
+  if (going?.since === since && now - going.at < BURST) return going.answer.then((data) => structuredClone(data));
   const answer = request(path).finally(() => {
     if (inFlight.get(path)?.answer === answer) inFlight.delete(path);
   });
@@ -185,6 +196,10 @@ const kept = new Map<string, unknown>();
 export const keptSize = () => kept.size;
 const KEPT = 40;
 let writes = 0;
+/** Writes sent and not yet over, and the reads waiting for them to be (`settled`). */
+let writing = 0;
+const waiters: (() => void)[] = [];
+const settled = () => (writing === 0 ? Promise.resolve() : new Promise<void>((resolve) => waiters.push(resolve)));
 const wrote = new Set<() => void>();
 /**
  * Called once each write is over (answered, refused, or its answer lost), so what shows the owner's state everywhere
@@ -196,12 +211,17 @@ export function onWrite(listener: () => void): () => void {
   return () => wrote.delete(listener);
 }
 
-/** A failed write: the status and the server's `detail`, plus per-slot `errors` where the route gives them. */
+/**
+ * A failed write: the status and the server's `detail`, plus per-slot `errors` where the route gives them. `lost`: no
+ * answer Dom gave was read (the connection dropped, a 5xx from Dom or the proxy in front of him, or a body that isn't
+ * JSON), so the write may have been carried out: read again to see, never retry it blindly. A refusal (4xx) is not lost.
+ */
 export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
     readonly errors: { index: number; error: string }[] = [],
+    readonly lost = false,
   ) {
     super(message);
   }
@@ -225,9 +245,11 @@ export class ApiError extends Error {
 export async function send<T>(path: string, body: unknown, { quiet = false, reads = false }: { quiet?: boolean; reads?: boolean } = {}): Promise<T> {
   if (ended) return dropped();
   if (reads) return write<T>(path, body, quiet, reads);
+  writing++;
   try {
     return await write<T>(path, body, quiet, reads);
   } finally {
+    if (--writing === 0) for (const resolve of waiters.splice(0)) resolve();
     if (!ended) for (const listener of wrote) listener();
   }
 }
@@ -244,7 +266,8 @@ async function write<T>(path: string, body: unknown, quiet: boolean, reads: bool
     });
     if (!reads) forget(); // a read that began while this write was under way may predate it too
   } catch {
-    return ended ? dropped() : fail(new ApiError(0, "Couldn't reach Dom. Check the connection and try again."), quiet);
+    if (!reads) forget(); // it may have reached Dom: a read begun meanwhile may predate it
+    return ended ? dropped() : fail(new ApiError(0, "Couldn't reach Dom. Check the connection and try again.", [], true), quiet);
   }
   if (expiredBy(response, path)) expire();
   if (ended) return dropped();
@@ -254,7 +277,7 @@ async function write<T>(path: string, body: unknown, quiet: boolean, reads: bool
       const data = (await response.json()) as T;
       return ended ? dropped() : data;
     } catch {
-      return fail(new ApiError(response.status, "Dom answered with something that isn't JSON. Reload and try again."), quiet);
+      return fail(new ApiError(response.status, "Dom answered with something that isn't JSON. Reload and try again.", [], true), quiet);
     }
   }
   let result: { detail?: unknown; errors?: { index: number; error: string }[] } = {};
@@ -265,7 +288,7 @@ async function write<T>(path: string, body: unknown, quiet: boolean, reads: bool
   }
   if (ended) return dropped();
   const detail = typeof result.detail === "string" ? result.detail : `Request failed (${response.status}).`;
-  return fail(new ApiError(response.status, detail, Array.isArray(result.errors) ? result.errors : []), quiet);
+  return fail(new ApiError(response.status, detail, Array.isArray(result.errors) ? result.errors : [], response.status >= 500), quiet);
 }
 
 /** Drop every remembered read: called around every write. */

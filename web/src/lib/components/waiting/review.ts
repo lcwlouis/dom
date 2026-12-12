@@ -56,7 +56,7 @@ export async function approveInBatches(
     try {
       answer = await post(order.slice(at, at + size));
     } catch (error) {
-      const lost = error instanceof ApiError && error.status === 0;
+      const lost = error instanceof ApiError && error.lost;
       if (at === 0 && !lost) return null;
       const message = lost ? "No answer came back. The list shows whether it was approved." : "Not sent: the request failed. Try Approve all again.";
       merged.failed.push(...order.slice(at).map((id) => ({ id, message })));

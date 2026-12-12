@@ -34,6 +34,8 @@ class FakeWaiting {
   /** The next list read is held here instead of answered, with the list as it stood when it was asked. */
   holdNext = false;
   held: { route: Route; view: WaitingData } | null = null;
+  /** With `hold`, each write's answer waits here until the test lets it go. */
+  heldPost: (() => Promise<void>) | null = null;
 
   constructor(readonly base: WaitingData) {}
 
@@ -62,7 +64,9 @@ class FakeWaiting {
     this.effects.push(`${status} ${card.id}@${card.revision}`);
   }
 
-  async install(page: Page, { lose = false }: { lose?: boolean } = {}) {
+  /** `lose`: the server does the work, then the page never reads its answer (the connection drops, or a 5xx such as a
+   * proxy's 502 comes back instead). `hold`: each answer waits for `heldPost`. */
+  async install(page: Page, { lose = false, hold = false }: { lose?: boolean | number; hold?: boolean } = {}) {
     await page.route(/\/api\/waiting(\?.*)?$/, async (route) => {
       this.reads++;
       const view = this.view(new URL(route.request().url()).searchParams.get("kind") ?? "");
@@ -88,7 +92,12 @@ class FakeWaiting {
         answer = { ok: !!item, message: item ? "Cancelled. Nothing was sent." : "Too late: it was already sent.", ...this.view(body.kind) };
       } else return route.fallback();
       // A lost answer: the server did the work, but the page never hears back.
-      if (lose) return route.abort("connectionreset");
+      if (lose === true) return route.abort("connectionreset");
+      if (lose) return route.fulfill({ status: lose, contentType: "text/html", body: "<h1>Bad gateway</h1>" });
+      if (hold) {
+        this.heldPost = () => route.fulfill({ json: answer });
+        return;
+      }
       await route.fulfill({ json: answer });
     });
     await page.route("**/api/shell", async (route) => {
@@ -103,7 +112,7 @@ async function fake(page: Page): Promise<FakeWaiting> {
 }
 const card = (page: Page, title: string) => page.getByRole("group", { name: new RegExp(title) });
 const toastWith = (page: Page, text: string) => page.getByRole("status").filter({ hasText: text });
-const focusedId = (page: Page) => page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || "");
+const kept = (page: Page) => page.evaluate(() => (window as unknown as { __domKeptSize(): number }).__domKeptSize());
 
 test.describe("late reads never overwrite newer state", () => {
   test.use({ viewport: { width: 1280, height: 900 } });
@@ -239,6 +248,7 @@ test.describe("late reads never overwrite newer state", () => {
     const reads = server.reads;
     await card(page, "Tell the crew about Saturday").getByRole("button", { name: "Approve" }).click();
     await expect(toastWith(page, "No answer came back")).toBeVisible();
+    await expect(toastWith(page, "Couldn't reach Dom")).toHaveCount(0); // one toast: what the fresh read found
     expect(server.reads).toBeGreaterThan(reads); // reconciled with a fresh read
     await expect(card(page, "Tell the crew about Saturday")).toBeHidden();
     const row = page.locator("#settled-p00000000000000e");
@@ -246,6 +256,36 @@ test.describe("late reads never overwrite newer state", () => {
     await expect(row).toBeFocused();
     await expect(toastWith(page, "Approved")).toHaveCount(0);
     expect(server.posts.filter((post) => post.path.endsWith("/decide"))).toHaveLength(1);
+    expect(server.effects).toEqual(["approved p00000000000000e@crew-r1"]);
+  });
+
+  test("a write that went through but came back as a proxy's 502 is read again, not shown as refused", async ({ page }) => {
+    const server = await fake(page);
+    await server.install(page, { lose: 502 });
+    await page.goto("/app/waiting");
+    await expect(card(page, "Tell the crew about Saturday")).toBeVisible();
+    await card(page, "Tell the crew about Saturday").getByRole("button", { name: "Approve" }).click();
+    await expect(toastWith(page, "No answer came back")).toBeVisible();
+    await expect(toastWith(page, "Request failed")).toHaveCount(0);
+    await expect(card(page, "Tell the crew about Saturday")).toBeHidden();
+    await expect(page.locator("#settled-p00000000000000e")).toContainText("approved");
+    expect(server.posts.filter((post) => post.path.endsWith("/decide"))).toHaveLength(1);
+    expect(server.effects).toEqual(["approved p00000000000000e@crew-r1"]);
+  });
+
+  test("focus the owner moved elsewhere while an answer was on its way stays where they put it", async ({ page }) => {
+    const server = await fake(page);
+    await server.install(page, { hold: true });
+    await page.goto("/app/waiting");
+    await card(page, "Tell the crew about Saturday").getByRole("button", { name: "Approve" }).click();
+    await expect.poll(() => server.heldPost !== null).toBe(true);
+    const kind = page.getByRole("combobox", { name: "Kind" });
+    await kind.focus(); // on to something else while the approve is answered
+    await server.heldPost!();
+    await expect(toastWith(page, "Approved")).toBeVisible();
+    await expect(card(page, "Tell the crew about Saturday")).toBeHidden();
+    await page.waitForTimeout(200);
+    await expect(kind).toBeFocused();
     expect(server.effects).toEqual(["approved p00000000000000e@crew-r1"]);
   });
 });
@@ -269,4 +309,64 @@ test("identical reads in flight together share one request", async ({ page }) =>
   release();
   await page.waitForTimeout(200);
   expect(asked).toBe(1);
+});
+
+test("a read with its own signal, aborted as its page closes, holds up no other read of the same path", async ({ page }) => {
+  // The chat page reads /api/home with its own signal; leaving it aborts that read while Today asks for the same path.
+  let first = true;
+  await page.route("**/api/home", async (route) => {
+    if (first) {
+      first = false;
+      return; // never answered: aborted when the chat page closes
+    }
+    await route.fallback();
+  });
+  await page.goto("/app");
+  await expect.poll(() => first).toBe(false);
+  await page.evaluate(() => { history.pushState({}, "", "/app/today"); dispatchEvent(new PopStateEvent("popstate")); });
+  await expect(page.getByRole("heading", { level: 1, name: "Good evening." })).toBeVisible();
+});
+
+test("signing out forgets the remembered reads and reads nothing more, without the expired screen", async ({ page }) => {
+  await page.route("**/api/shell", async (route) => {
+    const answer = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...answer, session: true } });
+  });
+  await page.route("**/api/logout", (route) => route.fulfill({ status: 204, body: "" }));
+  await page.route("**/app/login", (route) => route.fulfill({ status: 204 })); // a 204 leaves the page in place, to see what it does after
+  await page.goto("/app/system/access");
+  await expect.poll(() => kept(page)).toBeGreaterThan(0);
+  const after: string[] = [];
+  let out = false;
+  page.on("request", (request) => out && request.url().includes("/api/") && after.push(request.url()));
+  await page.getByRole("button", { name: "Sign out of this browser" }).click();
+  await expect.poll(() => kept(page)).toBe(0);
+  out = true;
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange"))); // the shell would ask again
+  await page.waitForTimeout(300);
+  expect(after).toEqual([]);
+  await expect(page.getByText("Dashboard access expired")).toHaveCount(0);
+});
+
+test("setup mode's writes don't ask for the shell, which it doesn't serve", async ({ page }) => {
+  await page.route("**/api/onboarding/apply", (route) =>
+    route.fulfill({ json: { ok: true, changed: true, detail: "", test: { status: "ok", detail: "", checked: true, confirmation: "", bot: "", notices: [] } } }),
+  );
+  let shellReads = 0;
+  await page.route("**/api/shell", async (route) => {
+    shellReads++;
+    await route.fallback();
+  });
+  let applied = false;
+  page.on("request", (request) => request.url().endsWith("/api/onboarding/apply") && (applied = true));
+  await page.goto("/app/onboarding");
+  await expect(page.getByRole("heading", { level: 1, name: "Set up Dom" })).toBeVisible();
+  for (let step = 0; step < 12 && !applied; step++) {
+    const save = page.getByRole("button", { name: "Save", exact: true });
+    if (await save.count()) await save.click();
+    else await page.getByRole("button", { name: /^(Next|Skip for now|Review and start)$/ }).first().click();
+  }
+  expect(applied).toBe(true);
+  await page.waitForTimeout(300);
+  expect(shellReads).toBe(0);
 });

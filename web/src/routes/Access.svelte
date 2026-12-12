@@ -12,9 +12,9 @@
   import Trash from "@lucide/svelte/icons/trash";
   import { onMount } from "svelte";
   import {
-    forget,
     getJSON, remembered,
     invitesLabel,
+    leave,
     send,
     type AccessData,
     type Allowance,
@@ -227,7 +227,7 @@
     try {
       const response = await fetch("/api/logout", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" });
       if (!response.ok) throw new Error(String(response.status));
-      forget(); // the remembered reads go with the sign-in
+      leave(); // the remembered reads go with the sign-in, and nothing still on its way is read again or shown
       location.assign("/app/login");
     } catch {
       toast.show("error", "Couldn't sign out. Reload and try again.");
