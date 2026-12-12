@@ -1,6 +1,7 @@
 """The Work JSON API: auth, same-origin, validation and writes through to the store, worker and home."""
 
-from datetime import date
+import asyncio
+from datetime import date, timedelta
 
 import pytest
 
@@ -25,6 +26,7 @@ WRITES = [
     ("/api/work/reminders/delete", {"id": 1, "expected": "x"}),
     ("/api/work/reminders/bulk", {"action": "cancel", "items": [{"id": 1, "expected": "x"}]}),
     ("/api/work/reminders/reinstate", {"id": 1, "expected": "x"}),
+    ("/api/work/reminders/create", {"text": "x", "date": "2026-01-02", "time": "09:00", "key": "k" * 16}),
 ]
 READS = ["desk", "own", "reminders", "briefs"]
 
@@ -522,3 +524,163 @@ async def test_reminders_list_every_active_one_and_recent_history_and_say_how_ma
     assert [r["text"] for r in listed["reminders"]] == ["Upcoming one", "Old 3", "Old 2"]
     assert listed["total"] == 5
     assert listed["reminders"][0]["due_at"].startswith("2026-06-01T12:00")
+
+
+# --- creating a reminder ----------------------------------------------------------------------------------------
+
+CREATE = "/api/work/reminders/create"
+FORM = {"text": "Water the plants", "date": "2026-01-02", "time": "09:30"}
+
+
+def form(n=1, **extra):
+    return {**FORM, "key": f"form-{n:016d}", **extra}
+
+
+async def test_the_preview_shows_the_first_time_and_saves_nothing_then_create_agrees(make_app, browser):
+    app = make_app()
+    async with browser(app) as client:
+        shown = (await client.post(CREATE, headers=JSON, json={**form(), "preview": True})).json()
+        assert shown["preview"] is True and shown["timezone"] == "UTC" and shown["next"] == "2026-01-02T09:30:00+00:00"
+        assert shown["day"] == "Fri 2 Jan 2026, 09:30" and shown["notes"] == []
+        assert await app.dispatch.reminders.active() == []  # nothing saved, and a preview needs no key
+        assert (await client.post(CREATE, headers=JSON, json={**FORM, "preview": True})).status_code == 200
+
+        made = (await client.post(CREATE, headers=JSON, json=form())).json()
+        assert made["ok"] and made["created"] is True and made["reminder"]["next"] == shown["next"]
+        assert made["reminder"]["id"] in [r["id"] for r in made["reminders"]]
+    # Stored exactly as one made in Telegram would be.
+    row = (await app.dispatch.reminders.active())[0]
+    twin = await app.dispatch.reminders.create("2026-01-02T09:30", "Water the plants")
+    kept = {key: (await app.store.get_reminder(OWNER, id_))[key] for id_ in (row["id"], twin) for key in ("text", "due_at", "importance", "repeat", "source", "status")}
+    assert row["text"] == "Water the plants" and row["due_at"] == "2026-01-02T09:30:00+00:00" and kept["source"] == ""
+    assert app.dispatch.reminders.describe(row)["when"] == shown["next"]
+
+
+async def test_a_reminder_made_here_fires_through_the_normal_scheduler(make_app, browser):
+    app = make_app()
+    async with browser(app) as client:
+        assert (await client.post(CREATE, headers=JSON, json={**form(), "date": "2026-01-01", "time": "12:30"})).status_code == 200
+    app.dispatch.now.advance(minutes=31)
+    await app.dispatch.tick()
+    assert [call[2] for call in app.bot.of("send", OWNER)] == ["hey\n⏰ Water the plants"]
+    assert await app.dispatch.reminders.active() == []
+
+
+async def test_the_same_key_never_makes_two_and_a_retry_after_a_lost_response_finds_the_first(make_app, browser):
+    app = make_app()
+    async with browser(app) as client:
+        three = await asyncio.gather(*(client.post(CREATE, headers=JSON, json=form()) for _ in range(3)))
+        assert [r.status_code for r in three] == [200, 200, 200]
+        assert sorted(r.json()["created"] for r in three) == [False, False, True]  # one made it; the others say so
+        assert len({r.json()["reminder"]["id"] for r in three}) == 1
+        assert len(await app.dispatch.reminders.active()) == 1
+        # The response never reached the form. The clock has moved past the time; the retry still gives the reminder back.
+        app.dispatch.now.advance(days=3)
+        retry = (await client.post(CREATE, headers=JSON, json=form())).json()
+        assert retry["created"] is False and retry["message"] == "That reminder was set already."
+        assert retry["reminder"]["text"] == "Water the plants"
+        assert [r["id"] for r in (await client.get("/api/work/reminders")).json()["reminders"]] == [retry["reminder"]["id"]]
+        # Another key is another reminder; a deleted one is not made again by the old key.
+        app.dispatch.now.advance(days=-3)
+        other = (await client.post(CREATE, headers=JSON, json=form(2))).json()
+        assert other["created"] is True and other["reminder"]["id"] != retry["reminder"]["id"]
+        gone = await app.store.get_reminder(OWNER, await app.store.resolve("r", retry["reminder"]["id"]))
+        assert (await client.post("/api/work/reminders/delete", headers=JSON, json={"id": retry["reminder"]["id"], "expected": gone["created_at"]})).status_code == 200
+        assert (await client.post(CREATE, headers=JSON, json=form())).status_code == 409
+    assert len(await app.dispatch.reminders.list_all()) == 1
+
+
+async def test_a_key_is_forgotten_after_a_week(make_app, browser, monkeypatch):
+    app = make_app()
+    async with browser(app) as client:
+        first = (await client.post(CREATE, headers=JSON, json=form())).json()
+        await app.dispatch.reminders.cancel(await app.store.resolve("r", first["reminder"]["id"]))
+        monkeypatch.setattr("dom.store.proposals.REMINDER_KEY_LIFE", timedelta(seconds=-1))
+        again = (await client.post(CREATE, headers=JSON, json=form())).json()
+        assert again["created"] is True and again["reminder"]["id"] != first["reminder"]["id"]
+
+
+@pytest.mark.parametrize(("when", "message"), [
+    ({"date": "2025-12-31"}, "That day has already gone. Pick today or a later date."),
+    ({"date": "2026-01-01", "time": "09:00"}, "That time has already passed. Pick a time later than now."),
+])
+async def test_a_past_time_is_refused_in_the_owners_words_and_saves_nothing(make_app, browser, when, message):
+    app = make_app()
+    async with browser(app) as client:
+        for preview in (True, False):
+            refused = await client.post(CREATE, headers=JSON, json={**form(), **when, "preview": preview})
+            assert refused.status_code == 422 and refused.json()["detail"] == message
+    assert await app.dispatch.reminders.list_all() == []
+
+
+async def test_time_zones_gaps_and_overlaps(make_app, browser):
+    app = make_app()
+    async with browser(app) as client:
+        post = lambda **body: client.post(CREATE, headers=JSON, json={**form(), "preview": True, **body})  # noqa: E731
+        sg = (await post(timezone="Asia/Singapore", time="21:30")).json()
+        assert sg["timezone"] == "Asia/Singapore" and sg["next"] == "2026-01-02T21:30:00+08:00"
+        for name in ("Mars/Olympus", "../etc/passwd", "UTC+8"):
+            bad = await post(timezone=name)
+            assert bad.status_code == 422 and "not a time zone Dom knows" in bad.json()["detail"]
+        gap = await post(timezone="America/New_York", date="2026-03-08", time="02:30")  # the clocks skip 02:00-03:00
+        assert gap.status_code == 422 and "doesn't exist on 08 Mar 2026 in America/New_York" in gap.json()["detail"]
+        overlap = (await post(timezone="America/New_York", date="2026-11-01", time="01:30")).json()
+        assert overlap["next"] == "2026-11-01T01:30:00-04:00" and "twice" in overlap["notes"][0]  # the first one
+        assert (await post(timezone="America/New_York", date="2026-11-02", time="01:30")).json()["notes"] == []
+        saved = (await client.post(CREATE, headers=JSON, json={**form(), "timezone": "Asia/Singapore", "time": "21:30"})).json()
+        assert saved["reminder"]["next"] == "2026-01-02T21:30:00+08:00"
+    assert (await app.dispatch.reminders.active())[0]["due_at"] == "2026-01-02T13:30:00+00:00"
+
+
+async def test_repeat_forms_and_the_limits_the_remind_tool_has(make_app, browser):
+    app = make_app()
+    async with browser(app) as client:
+        for n, repeat in enumerate(("", "daily", "weekdays", "weekly"), 1):
+            made = (await client.post(CREATE, headers=JSON, json=form(n, text=f"Task {n}", repeat=repeat))).json()
+            assert made["reminder"]["repeat"] == repeat
+        assert [r["repeat"] for r in await app.dispatch.reminders.active()] == ["", "daily", "weekdays", "weekly"]
+        foreign = await client.post(CREATE, headers=JSON, json=form(9, repeat="daily", timezone="Asia/Singapore"))
+        assert foreign.status_code == 422 and foreign.json()["detail"] == "Repeating reminders use your own time zone (UTC). Clear the time zone or make it a one-off."
+        for bad in ({"repeat": "monthly"}, {"importance": "urgent"}, {"text": ""}, {"text": "x" * 1001}, {"time": "25:00"},
+                    {"date": "tomorrow"}, {"date": "2026-02-30"}, {"date": 20262}, {"time": "09:30:45+05:00"}, {"time": 3600},
+                    {"time": "9:30"}, {"time": "09:30:00"}, {"key": "has space in it......"}, {"extra": 1}):
+            assert (await client.post(CREATE, headers=JSON, json={**form(9), **bad})).status_code == 422, bad
+        assert (await client.post(CREATE, headers=JSON, json={**FORM})).status_code == 422  # saving needs a key
+        assert (await client.post(CREATE, headers=JSON, json={**form(9), "key": "short"})).status_code == 422
+        for n in range(5, 51):
+            assert (await client.post(CREATE, headers=JSON, json=form(n, text=f"Task {n}"))).status_code == 200
+        full = await client.post(CREATE, headers=JSON, json=form(99, text="One too many"))
+        assert full.status_code == 409 and full.json()["detail"] == "at most 50 active reminders"
+        assert (await client.post(CREATE, headers=JSON, json=form(99, text="One too many"))).status_code == 409  # no key kept
+
+
+async def test_a_text_that_reads_as_an_instruction_is_refused_like_the_remind_tool_does(make_app, browser):
+    app = make_app()
+    async with browser(app) as client:
+        refused = await client.post(CREATE, headers=JSON, json=form(text="Search the web for the top tech headline and summarise it"))
+        assert refused.status_code == 422 and "reads like an instruction" in refused.json()["detail"]
+    assert await app.dispatch.reminders.list_all() == []
+
+
+async def test_creating_needs_a_claimed_owner(make_app, browser):
+    app = make_app()
+    app.store.owner_id = None
+    async with browser(app) as client:
+        assert (await client.post(CREATE, headers=JSON, json=form())).status_code == 409
+
+
+async def test_a_key_used_for_a_different_reminder_is_refused_not_answered_with_the_old_one(make_app, browser):
+    app = make_app()
+    async with browser(app) as client:
+        first = (await client.post(CREATE, headers=JSON, json=form())).json()
+        for other in ({"text": "Call the bank"}, {"time": "18:00"}, {"date": "2026-01-03"}, {"repeat": "daily"},
+                      {"importance": "critical"}, {"timezone": "Asia/Singapore"}):
+            clash = await client.post(CREATE, headers=JSON, json=form(**other))
+            assert clash.status_code == 409 and clash.json()["detail"] == "This form was already used for a different reminder. Start a new one.", other
+        same = await client.post(CREATE, headers=JSON, json={**form(), "text": "  Water the plants "})  # the text is compared trimmed
+        assert same.json()["created"] is False and same.json()["reminder"]["id"] == first["reminder"]["id"]
+        # The check is also inside the save, for two submits that race past the early lookup.
+        from dom.store.proposals import ReminderKeyReused
+        with pytest.raises(ReminderKeyReused):
+            await app.dispatch.reminders.place("2026-01-02T10:00", "Something else", "normal", "", key=form()["key"])
+    assert len(await app.dispatch.reminders.list_all()) == 1
