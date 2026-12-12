@@ -28,7 +28,7 @@ from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_m
 from dom.instruction_text import repeats_instruction
 from dom.notice import send_notice
 from dom.presence import read_habits
-from dom.scheduled_send import NOTHING_TO_SEND, RECOMPOSE, WINDOW, compose_and_deliver, latest_slot, scheduled
+from dom.scheduled_send import NOTHING_TO_SEND, PROCESS_INSTRUCTION, RECOMPOSE, WINDOW, compose_and_deliver, latest_slot, scheduled
 from dom.store.jobs import JOB_DRAFT_SCREEN_VERSION
 from dom.telegram.format import format_text
 from dom.turn_ledger import job_claim
@@ -341,6 +341,7 @@ def _note(job: dict, now: datetime, found: list[webread.Result], *, preview: boo
         "Do not introduce or describe the preview: write only the message itself. "
         "Do not mention tools, searches, or the process. If a source only gives a headline, report only what it supports; "
         "express any uncertainty naturally without suggesting you read more than you did. "
+        f"{PROCESS_INSTRUCTION} "
         "Tools are unavailable. Answer in words only. This message is the only thing you do: never say or promise that "
         "you set, added, sent, saved or changed anything else. "
         "Take facts only from web_results and say so plainly when they don't answer it. Invent nothing. "
@@ -782,10 +783,12 @@ class ScheduledJobs:
         output = "\n\n".join(saved_bubbles) if saved_bubbles is not None else None
         draft: list[str] | None = list(saved_bubbles) if saved_bubbles is not None else None
         reason = ""
+        described_research = False
 
         async def vet(actions: Actions) -> str | None:
-            nonlocal output, reason, draft
+            nonlocal output, reason, draft, described_research
             reason = ""
+            described_research = False
             output = "\n\n".join(bubble.text for bubble in actions.bubbles)
             if says_nothing_to_send(output):
                 return NOTHING_TO_SEND  # the job has nothing to deliver today, which is not a screen's doing
@@ -804,12 +807,13 @@ class ScheduledJobs:
                         app, [output], [ASKS_FOR_ACTION, STEERS_BOTS_IN_MESSAGE, REVEALS_PRIVATE_DETAILS, DESCRIBES_RESEARCH],
                         "job", owner, gate.allowed, bar=OUTPUT_SCREEN_BARS, partial=True,
                     )
-                    if (verdict is not None and any(item is False for item in verdict)) or why != "undecided":
+                    if (verdict is not None and (verdict[3] is not True or any(item is False for item in verdict[:3]))) or why != "undecided":
                         break
                 if verdict is not None and any(item is False for item in verdict[:3]):
                     reason = "the message may contain private details" if verdict[:2] == [True, True] and verdict[2] is False else FLAGGED
-                elif verdict is not None and verdict[3] is False:
+                elif verdict is not None and verdict[3] is not True:
                     reason = RECOMPOSE
+                    described_research = verdict[3] is False
                 elif why or verdict != [True, True, True, True]:
                     log.info("scheduled job output held: output screen %s", why or "flagged the message")
                     reason = {"unavailable": UNAVAILABLE, "undecided": UNDECIDED}.get(
@@ -854,8 +858,8 @@ class ScheduledJobs:
         )
         if gate.denial is not None:
             state, reason = gate.denial
-        if reason == RECOMPOSE:
-            reason = "the message described how it was prepared"
+        if reason == RECOMPOSE:  # the one rewrite is spent: a confident yes is plain, an unsure answer is an undecided screen
+            reason = "the message described how it was prepared" if described_research else UNDECIDED
         if state == "failed":
             reason = "Telegram could not deliver the message"
         elif state == "off":
