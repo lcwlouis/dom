@@ -25,6 +25,10 @@ from dom.store.store import (
 )
 
 
+REMINDER_KEY_PREFIX = "reminder_create:"  # + a client's key: the kv row that makes a repeated creation return the first
+REMINDER_KEY_LIFE = timedelta(days=7)
+
+
 class ProposalsMixin:
     # ---- proposals and reminders -----------------------------------------
 
@@ -915,14 +919,37 @@ class ProposalsMixin:
 
         return await self._run(delete)
 
+    async def reminder_for_key(self, key: str) -> int | None:
+        """The id of the reminder a client's creation `key` made, or None when no unexpired key is known."""
+        def select() -> int | None:
+            row = self._conn.execute(
+                "SELECT value FROM kv WHERE key = ? AND updated_at >= ?",
+                (REMINDER_KEY_PREFIX + key, _iso(datetime.now(timezone.utc) - REMINDER_KEY_LIFE)),
+            ).fetchone()
+            return int(row[0]) if row is not None else None
+
+        return await self._run(select)
+
     async def create_reminder(
         self, chat_id: int, text: str, due_at: str, importance: str, repeat: str, at: str, limit: int,
-        source: str = "",
+        source: str = "", key: str = "",
     ) -> tuple[int | None, bool]:
         """The new reminder's id and True; with a `source`, the id of an active reminder with the same text, time and
-        source and False (it is not created twice); or (None, False) when `limit` reminders are already active."""
+        source and False (it is not created twice); or (None, False) when `limit` reminders are already active.
+        With a client `key`, the same key always gives the reminder it made first, and False, even after that reminder
+        was cancelled or deleted. The key and the insert are one transaction; a key is forgotten after a week."""
         def insert() -> tuple[int | None, bool]:
             with self._tx() as conn:
+                if key:
+                    kv_key = REMINDER_KEY_PREFIX + key
+                    expired = _iso(datetime.now(timezone.utc) - REMINDER_KEY_LIFE)
+                    conn.execute(
+                        "DELETE FROM kv WHERE key >= ? AND key < ? AND updated_at < ?",
+                        (REMINDER_KEY_PREFIX, REMINDER_KEY_PREFIX + "￿", expired),
+                    )
+                    made = conn.execute("SELECT value FROM kv WHERE key = ?", (kv_key,)).fetchone()
+                    if made is not None:
+                        return int(made[0]), False
                 same = conn.execute(
                     "SELECT id FROM reminders WHERE chat_id = ? AND status = 'active' AND text = ? AND due_at = ? "
                     "AND source = ? ORDER BY id LIMIT 1",
@@ -931,6 +958,8 @@ class ProposalsMixin:
                 if same is not None:
                     return same["id"], False
                 reminder_id = self._insert_reminder(conn, chat_id, text, due_at, importance, repeat, at, limit, source)
+                if key and reminder_id is not None:
+                    self._write_kv(conn, {kv_key: str(reminder_id)})
                 return reminder_id, reminder_id is not None
 
         return await self._run(insert)

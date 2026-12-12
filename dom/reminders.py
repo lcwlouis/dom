@@ -91,6 +91,10 @@ def _after_gap(wall: datetime, tz: ZoneInfo) -> datetime | None:
 WHEN_FORMAT = "when must be an ISO-8601 local date and time such as 2026-12-10T21:30"
 
 
+class NoSuchLocalTime(ValueError):
+    """`when` falls in a clock gap: the local time never happens that day."""
+
+
 def _parse_when(when: str, tz: ZoneInfo) -> datetime:
     if not isinstance(when, str) or when[10:11] not in ("T", " "):
         raise ValueError(WHEN_FORMAT)
@@ -100,7 +104,7 @@ def _parse_when(when: str, tz: ZoneInfo) -> datetime:
     except (OverflowError, ValueError):
         raise ValueError(WHEN_FORMAT) from None
     if due is None:
-        raise ValueError("when is a local time that does not exist")
+        raise NoSuchLocalTime("when is a local time that does not exist")
     return due
 
 
@@ -380,22 +384,52 @@ class Reminders:
         reminder_id, _ = await self.schedule(when, text, importance, repeat, source=source)
         return reminder_id
 
-    async def schedule(self, when: str, text: str, importance: str, repeat: str, *, source: str = "") -> tuple[int, datetime]:
-        """Schedule a reminder and return its id and first due time in the configured timezone."""
-        app = self.app
-        if app.owner_id is None:
+    def zone(self, name: str = "") -> ZoneInfo:
+        """The time zone called `name` (an IANA name), or the owner's when it is empty."""
+        if not name or name == self.app.config.timezone:
+            return self._tz
+        try:
+            return ZoneInfo(name)
+        except (ValueError, OSError, KeyError):  # ZoneInfoNotFoundError is a KeyError; a path-like name is a ValueError
+            raise ValueError(f"{name} is not a time zone Dom knows") from None
+
+    def plan(self, when: str, text: str, importance: str, repeat: str, zone: str = "") -> tuple[str, datetime, ZoneInfo]:
+        """Check a reminder as `schedule` does, without saving it: its trimmed text, first due time (UTC) and the time
+        zone `when` was read in (`zone`, else the owner's). Raises ValueError, or PastReminderTime for a time that has gone.
+        A recurring reminder follows the owner's own zone, since each day's time is worked out there."""
+        if self.app.owner_id is None:
             raise ValueError("there is no owner")
         if not isinstance(text, str) or not text.strip():
             raise ValueError("text must be non-empty")
         if importance not in IMPORTANCE or repeat not in REPEATS:
             raise ValueError("invalid importance or repeat")
-        tz = self._tz
+        tz = self.zone(zone)
+        if repeat and tz != self._tz:
+            raise ValueError(f"a repeating reminder follows your own time zone, {self.app.config.timezone}")
         due = _parse_when(when, tz)
         now = self._now()
         if due <= now:
             raise PastReminderTime(due.astimezone(tz).date() < now.astimezone(tz).date())
+        return text.strip(), due, tz
+
+    @staticmethod
+    def is_ambiguous(when: str, tz: ZoneInfo) -> bool:
+        """Whether a local `when` happens twice because the clocks go back; `schedule` takes the earlier one."""
+        try:
+            wall = datetime.fromisoformat(when)
+        except ValueError:
+            return False
+        return wall.tzinfo is None and wall.replace(tzinfo=tz, fold=0).utcoffset() != wall.replace(tzinfo=tz, fold=1).utcoffset()
+
+    async def schedule(
+        self, when: str, text: str, importance: str, repeat: str, *, source: str = "", zone: str = "", key: str = "",
+    ) -> tuple[int, datetime]:
+        """Schedule a reminder and return its id and first due time in the configured timezone. A client `key` makes a
+        repeated call return the first one's reminder (see `Store.create_reminder`)."""
+        app = self.app
+        text, due, tz = self.plan(when, text, importance, repeat, zone)
         reminder_id, created = await app.store.create_reminder(
-            app.owner_id, text.strip(), due.isoformat(), importance, repeat, now.isoformat(), MAX_ACTIVE, source,
+            app.owner_id, text, due.isoformat(), importance, repeat, self._now().isoformat(), MAX_ACTIVE, source, key,
         )
         if reminder_id is None:
             raise ValueError(f"at most {MAX_ACTIVE} active reminders")

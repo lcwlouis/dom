@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime
+from datetime import date as Date, datetime, time as Time
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
@@ -18,6 +18,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from dom import skills
 from dom.briefs import list_briefs, markdown_blocks
+from dom.owner_time import day_label
+from dom.reminders import IMPORTANCE, NoSuchLocalTime, PastReminderTime, REPEATS
 from dom.telegram import owner
 from dom.desktop.receipts import shown_status
 from dom.desktop.worker import ACTIVE as DESKTOP_ACTIVE
@@ -32,9 +34,11 @@ JSON_POSTS = {
     f"{PREFIX}/desk/computer", f"{PREFIX}/desk/done", f"{PREFIX}/desk/delete", f"{PREFIX}/desk/cancel",
     f"{PREFIX}/own/cancel", f"{PREFIX}/own/delete", f"{PREFIX}/skills/action",
     f"{PREFIX}/reminders/cancel", f"{PREFIX}/reminders/delete", f"{PREFIX}/reminders/bulk",
-    f"{PREFIX}/reminders/reinstate",
+    f"{PREFIX}/reminders/reinstate", f"{PREFIX}/reminders/create",
 }
 MAX_BULK = 100
+MAX_REMINDER_TEXT = 1000
+MIN_KEY = 16  # a form's own random key; anything shorter could collide with another submit
 SHOWN_RESULT = 4000  # a task's result and error are short by construction; this only bounds a hostile row
 
 
@@ -63,6 +67,19 @@ class Cancel(Strict):
 
 class Reinstate(Remove):
     when: str = Field(default="", max_length=40)  # a new local time, for a one-off whose own has passed
+
+
+class NewReminder(Strict):
+    """A reminder as the dashboard's form describes it. `preview` checks it and shows the first time it will fire,
+    saving nothing; saving needs `key`, which the form makes once and repeats on every retry of the same submit."""
+    text: str = Field(min_length=1, max_length=MAX_REMINDER_TEXT)
+    date: Date
+    time: Time
+    timezone: str = Field(default="", max_length=64)  # an IANA name; empty is the owner's own
+    repeat: Literal[*REPEATS] = ""
+    importance: Literal[*IMPORTANCE] = "normal"
+    key: str = Field(default="", max_length=64, pattern=r"^[A-Za-z0-9_-]*$")
+    preview: bool = False
 
 
 class Bulk(Strict):
@@ -295,6 +312,68 @@ async def _reminder_rows(app, focus: int | None = None) -> dict:
 async def read_reminders(request: Request, id: PublicRef | None = None) -> dict:  # noqa: A002 (the link's ?id=)
     app = owner_app(request)
     return await _reminder_rows(app, await ref_key(app, "r", id))
+
+
+def _refused(exc: ValueError, new: NewReminder, zone: str) -> HTTPException:
+    """What the owner reads when a reminder can't be made: Dom's remind tool refuses for the same reasons."""
+    if isinstance(exc, PastReminderTime):
+        return HTTPException(422, "That day has already gone. Pick today or a later date." if exc.earlier_day
+                             else "That time has already passed. Pick a time later than now.")
+    if isinstance(exc, NoSuchLocalTime):
+        return HTTPException(422, f"{new.time:%H:%M} doesn't exist on {new.date:%d %b %Y} in {zone}: the clocks skip it. "
+                                  "Pick a time just before or after.")
+    return HTTPException(409 if str(exc).startswith("at most") else 422, str(exc))
+
+
+@router.post(PREFIX + "/reminders/create")
+async def create_reminder(request: Request) -> dict:
+    """Preview or create a reminder through the same `Reminders.plan` and `schedule` the remind tool uses, so it is
+    stored, fired, listed, edited and deleted as one made in Telegram. A repeated `key` gives back the first one."""
+    app = owner_app(request)
+    new = await _input(request, NewReminder)
+    reminders = app.dispatch.reminders
+    if not new.preview and len(new.key) < MIN_KEY:
+        raise HTTPException(422, "A key of at least 16 characters is needed to save a reminder.")
+    when, zone, tz = f"{new.date.isoformat()}T{new.time:%H:%M}", new.timezone, None
+    try:
+        tz = reminders.zone(zone)
+        if not new.preview and (made := await app.store.reminder_for_key(new.key)) is not None:
+            return await _made(app, made, tz, created=False)  # a retry, whatever the clock says now
+        if await reminders.holds(new.text):
+            raise HTTPException(422, "This reads like an instruction for Dom, and a reminder is sent word for word. "
+                                     "Write it as a note to yourself.")
+        if new.preview:
+            _, due, _ = reminders.plan(when, new.text, new.importance, new.repeat, zone)
+        else:
+            made, due = await reminders.schedule(
+                when, new.text, new.importance, new.repeat, zone=zone, key=new.key)
+    except ValueError as exc:
+        raise _refused(exc, new, getattr(tz, "key", zone)) from None
+    if not new.preview:
+        return await _made(app, made, tz, created=True)
+    local = due.astimezone(tz)
+    notes = ["That time happens twice when the clocks go back. Dom will use the first."] if reminders.is_ambiguous(when, tz) else []
+    return {
+        "ok": True, "preview": True, "message": f"Dom will remind you {day_label(local, clock=True)}.",
+        "text": new.text.strip(), "importance": new.importance, "repeat": new.repeat, "timezone": tz.key,
+        "next": local.isoformat(), "day": day_label(local, clock=True), "notes": notes,
+    }
+
+
+async def _made(app, reminder_id: int, tz, *, created: bool) -> dict:
+    """The answer for a reminder a key names: new, or the one a retry already made. It is shown as the list shows
+    it, with its next time in the zone the form picked."""
+    row = await app.store.get_reminder(app.owner_id, reminder_id)
+    if row is None:
+        raise HTTPException(409, "That reminder was set already and has since been deleted. Start a new one.")
+    due = datetime.fromisoformat(row["due_at"]).astimezone(tz)
+    return {
+        "ok": True, "preview": False, "created": created,
+        "message": f"Reminder set for {day_label(due, clock=True)}." if created else "That reminder was set already.",
+        "reminder": {**app.dispatch.reminders.describe(row), "created_at": row["created_at"], "next": due.isoformat(),
+                     "timezone": tz.key},
+        **await _reminder_rows(app),
+    }
 
 
 @router.post(PREFIX + "/reminders/cancel")
