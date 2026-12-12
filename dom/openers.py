@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from aiogram.exceptions import TelegramAPIError
 
-from dom import plugin_pitches, turn_log
+from dom import access, plugin_pitches, turn_log
 from dom.goals import checkin_opener_note
 from dom.models import Scope, StoredMessage
 from dom.noticings import card_markup, format_card
@@ -81,31 +81,38 @@ class Openers:
             return card is not None and card["kind"] == plugin_pitches.KIND and self._enabled(chat_id, scope)
         return self._enabled(chat_id, scope)
 
+    def _level(self, scope: Scope) -> access.Level:
+        """Openers' level in a group or a friend's DM, read through the one gate (dom/access.py)."""
+        return access.level(self.app.config, "openers_groups" if scope == "group" else "openers_friends")
+
+    def _scan(self) -> tuple[bool, bool]:
+        """Whether to look at groups, and at friends' DMs, for an opener."""
+        return self._level("group") == "allow", self._level("friend_dm") == "allow"
+
     def _enabled(self, chat_id: int, scope: Scope) -> bool:
         config = self.app.config.openers
         if scope == "owner_dm":
             return (config.enabled or self._pitch_only()) and chat_id == self.app.owner_id
         if self.app.owner_id is None or chat_id == self.app.owner_id:
             return False
-        return config.groups if scope == "group" else config.friends
+        return self._level(scope) == "allow"
 
     async def maybe(self, now: datetime) -> None:
         app = self.app
         owner = app.owner_id
-        settings = app.config.openers
-        owner_dm = settings.enabled or self._pitch_only()
-        if self._running or not (owner_dm or settings.groups or settings.friends) or owner is None or owner <= 0:
+        owner_dm = app.config.openers.enabled or self._pitch_only()
+        if self._running or not (owner_dm or any(self._scan())) or owner is None or owner <= 0:
             return
         self._running = True
         try:
             if owner_dm:
                 await self._check_chat(owner, "owner_dm", now)
-            settings = app.config.openers
-            if not (settings.groups or settings.friends) or settings.max_per_day == 0:
+            groups, friends = self._scan()
+            if not (groups or friends) or app.config.openers.max_per_day == 0:
                 return
             # Resume after the last chat checked, even if it attempted and passed.
             rows = await app.store.opener_candidates(
-                owner, self._cursor, CHAT_SCAN_LIMIT, groups=settings.groups, friends=settings.friends,
+                owner, self._cursor, CHAT_SCAN_LIMIT, groups=groups, friends=friends,
             )
             for row in rows:
                 self._cursor = row["chat_id"]

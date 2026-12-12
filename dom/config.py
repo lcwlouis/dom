@@ -217,6 +217,26 @@ class OpenersConfig(BaseModel):
     ))
 
 
+class AskFirstConfig(BaseModel):
+    """Which switches mean Ask first rather than Off (dom/access.py reads it, and nothing else does). A capability set
+    to Ask first keeps its own switch off, so a release that does not know this table, or code that reads the switch
+    directly, sees Off, never Allow."""
+
+    model_config = ConfigDict(frozen=True)
+
+    enabled: bool = Field(False, description=(
+        "Rollout flag for Ask first. Off, every switch below is ignored and those capabilities are Off or Allow as "
+        "their own switch says."
+    ))
+    openers_groups: bool = Field(False, description=(
+        "With `openers.groups` off: Dom drafts his first message in an approved group and sends it only once you "
+        "approve its card in your DM, within 2 hours and before anyone writes there. Text only."
+    ))
+    openers_friends: bool = Field(False, description=(
+        "With `openers.friends` off: the same for approved friends' DMs."
+    ))
+
+
 PLAN_TIME = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
 
 
@@ -1539,6 +1559,7 @@ class Config(BaseModel):
         description="Optional monthly USD limit per area (`chat`, `media`, `search`, `desktop`, `memory`), as a `[area_spend_caps_usd]` table. An area at its limit pauses that kind of work for the rest of the month while the others go on. An area left out, or set to zero, has no limit of its own.",
     )
     openers: OpenersConfig = Field(default_factory=OpenersConfig)
+    ask_first: AskFirstConfig = Field(default_factory=AskFirstConfig)
     assistant: AssistantConfig = Field(default_factory=AssistantConfig)
     jobs: JobsConfig = Field(default_factory=JobsConfig)
     plugins: PluginsConfig = Field(default_factory=PluginsConfig)
