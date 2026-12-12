@@ -200,6 +200,21 @@ def ref(app, kind: str, key: int) -> str:
     return app.store._conn.execute(f"SELECT public_id FROM {public_id.KINDS[kind]} WHERE id = ?", (key,)).fetchone()[0]
 
 
+def rev(app, key: int | str) -> str:
+    """A proposal's current revision (by row key or public id): what its card's buttons and the dashboard send back
+    with a decision."""
+    from dom.review import proposal_revision
+
+    column = "public_id" if isinstance(key, str) else "id"
+    row = app.store._conn.execute(f"SELECT * FROM proposals WHERE {column} = ?", (key,)).fetchone()
+    return proposal_revision(app.store._conn, row)
+
+
+def revs(app, *keys: int) -> dict[str, str]:
+    """Public id to current revision, for each proposal: what a page sends with Approve all or an import decision."""
+    return {ref(app, "p", key): rev(app, key) for key in keys}
+
+
 def update_happened(app) -> None:
     """The rows made so far stand for rows from before v0.9.2, so a plain number in an old button or link still names
     them (`id_cutover` holds each table's largest id at that moment). A new home has none: its tests use public ids."""

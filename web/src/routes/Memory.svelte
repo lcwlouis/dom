@@ -368,9 +368,9 @@
     if (deciding) return;
     deciding = true;
     try {
-      const result = await send<T>(path, body);
+      const result = await send<T & { ok?: boolean }>(path, body);
       waiting(result);
-      toast.show("ok", result.message);
+      toast.show(result.ok === false ? "error" : "ok", result.message); // ok: false: it changed, and the current version shows
       shell.refresh(); // the sidebar's Waiting for you count
     } catch (error) {
       // The toast says why. Already handled (elsewhere, or in another tab): show what still waits.
@@ -409,7 +409,7 @@
     try {
       // More than the server takes at once go as several requests, oldest first, read as one answer.
       const answer = await approveInBatches(ids, index?.approve_all_max ?? ids.length, (chunk) =>
-        send<ApproveAllResult>("/api/waiting/approve-all", { ids: chunk }),
+        send<ApproveAllResult>("/api/waiting/approve-all", { ids: chunk, revisions: Object.fromEntries(chunk.map((id) => [id, edits.find((edit) => edit.id === id)?.revision])) }),
       );
       if (!answer) return;
       toast.show(answer.failed.length ? "error" : "ok", approveAllMessage(answer));
@@ -618,7 +618,7 @@
                     busy={deciding}
                     problems={pending}
                     linked={linkedEdit}
-                    ondecide={(id, approve) => decide("/api/memory/proposal", { id, decision: approve ? "approve" : "reject" })}
+                    ondecide={(id, approve) => decide("/api/memory/proposal", { id, decision: approve ? "approve" : "reject", revision: edits.find((edit) => edit.id === id)?.revision })}
                     onapproveall={approveAll}
                   />
                 {:else}
@@ -633,8 +633,8 @@
                     {#if edit.label !== "Memory edit" && edit.label !== "Soul edit"}<p class="text-meta text-muted-foreground">{edit.label}</p>{/if}
                     <ScrollRegion label={`Changes in #${edit.id}`}><DiffLines lines={edit.diff} language="markdown" /></ScrollRegion>
                     {#snippet actions()}
-                      <Button disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: edit.id, decision: "approve" })}>Approve</Button>
-                      <Button variant="destructive" disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: edit.id, decision: "reject" })}>Reject</Button>
+                      <Button disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: edit.id, decision: "approve", revision: edit.revision })}>Approve</Button>
+                      <Button variant="destructive" disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: edit.id, decision: "reject", revision: edit.revision })}>Reject</Button>
                     {/snippet}
                   </ReviewItem>
                 {/if}
@@ -655,10 +655,10 @@
                   />
                   {#snippet actions()}
                     {#if !reminder.can_approve}
-                      <Button variant="outline" disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: reminder.id, decision: "reject" })}>Dismiss</Button>
+                      <Button variant="outline" disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: reminder.id, decision: "reject", revision: reminder.revision })}>Dismiss</Button>
                     {:else}
-                      <Button disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: reminder.id, decision: "approve" })}>{reminder.held ? "Send as written" : "Approve"}</Button>
-                      <Button variant="destructive" disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: reminder.id, decision: "reject" })}>Reject</Button>
+                      <Button disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: reminder.id, decision: "approve", revision: reminder.revision })}>{reminder.held ? "Send as written" : "Approve"}</Button>
+                      <Button variant="destructive" disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: reminder.id, decision: "reject", revision: reminder.revision })}>Reject</Button>
                     {/if}
                   {/snippet}
                 </ReviewItem>
@@ -669,7 +669,7 @@
                 <ImportReview
                   {card}
                   busy={deciding}
-                  ondecide={(decision, selected) => decide("/api/memory/import-review", { id: card.id, decision, selected })}
+                  ondecide={(decision, selected) => decide("/api/memory/import-review", { id: card.id, decision, selected, revisions: Object.fromEntries(card.facts.map((fact) => [fact.id, fact.revision])) })}
                 />
               </li>
             {/each}

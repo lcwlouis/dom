@@ -9,6 +9,7 @@ import logging
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from functools import partial
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
@@ -34,6 +35,7 @@ from dom.plugins import secrets as plugin_secrets
 from dom.plugins.manifest import MAX_BYTES, MAX_FILES, NETWORK_NOTICE, SECRET_NETWORK_NOTICE, Plugin, validate_plugin
 from dom.plugins.registry import LIVE_TRIES, update_note
 from dom.plugins.trial import STORAGE_NOTICE, test_run_summary
+from dom.review import CHANGED, SERVER, ReviewChanged, Revision, matches
 from dom import notes
 from dom.home import MAX_SOUL, MAX_SOUL_EDIT, WORLD, Home, _foreign, limit_for
 from dom.llm import ChatBudgetExhausted
@@ -233,12 +235,52 @@ APPROVE_ALL_KINDS = ("memory_edit", "memory_fact")
 APPROVE_ALL_MAX = 200  # ids in one Approve all request; the dashboard sends more as several, oldest first
 
 
-def buttons(public_id: str, *, number: int | None = None) -> list[InlineKeyboardButton]:
+def buttons(public_id: str, revision: str, *, number: int | None = None) -> list[InlineKeyboardButton]:
+    """Approve and Reject for the version of the proposal on the card: each carries its revision (dom/review.py)."""
     suffix = f" {number}" if number is not None else ""
     return [
-        InlineKeyboardButton(text=f"Approve{suffix}", callback_data=f"prop:yes:{public_id}"),
-        InlineKeyboardButton(text=f"Reject{suffix}", callback_data=f"prop:no:{public_id}"),
+        InlineKeyboardButton(text=f"Approve{suffix}", callback_data=f"prop:yes:{public_id}:{revision}"),
+        InlineKeyboardButton(text=f"Reject{suffix}", callback_data=f"prop:no:{public_id}:{revision}"),
     ]
+
+
+class Decision(str):
+    """What became of one decision on a proposal: the owner's words (a button answer holds 200 characters), so it reads
+    as the message wherever one is expected, with what the decision did beside them. `approval`: approved, rejected,
+    changed (the proposal is not the version the decision named: review the current one), handled (already settled),
+    expired, closed (not applied, and closed) or pending (not applied; it still waits). `delivery`: what carrying out an
+    approval did, apart from it: queued (a message is in the delivery queue, or already went out), pending (a message
+    not queued yet, which the queue's worker picks up on its next pass), started (a desktop task), failed (approved,
+    but it will not go out, or did not start), or None when approving is all there is."""
+
+    approval: str
+    delivery: str | None
+
+    def __new__(cls, message: str, approval: str, delivery: str | None = None) -> Decision:
+        decision = super().__new__(cls, message)
+        decision.approval, decision.delivery = approval, delivery
+        return decision
+
+    @property
+    def message(self) -> str:
+        return str(self)
+
+
+def _outcome(message: str) -> Decision:
+    """A decision path's answer in words, as a `Decision` (the paths with their own words: plugins, activity cards)."""
+    if message == CHANGED or message.startswith(("Plugin changed", "That draft changed", "That's changed since")):
+        return Decision(message, "changed")
+    if message in ("Approved", "Allowed"):
+        return Decision(message, "approved")
+    if message in ("Rejected", "Not now", "Won't ask again"):
+        return Decision(message, "rejected")
+    if message.lower() == "already handled":
+        return Decision(message, "handled")
+    if message == "Expired":
+        return Decision(message, "expired")
+    if message.startswith(CLOSED_PREFIX):
+        return Decision(message, "closed")
+    return Decision(message, "pending")
 
 
 def plugin_review_path(body: dict) -> str:
@@ -741,10 +783,12 @@ class Proposals:
         await self._refresh_job_cards(proposal_id)
         return validated
 
-    def _job_keyboard(self, body: dict, public_id: str) -> list[list[InlineKeyboardButton]]:
+    def _job_keyboard(self, body: dict, public_id: str, revision: str) -> list[list[InlineKeyboardButton]]:
         """A job card's buttons, without the dashboard link that goes underneath."""
         approvable = bool(body.get("days")) and self.app.config.jobs.enabled
-        row = buttons(public_id) if approvable else [InlineKeyboardButton(text="Reject", callback_data=f"prop:no:{public_id}")]
+        row = buttons(public_id, revision) if approvable else [
+            InlineKeyboardButton(text="Reject", callback_data=f"prop:no:{public_id}:{revision}"),
+        ]
         row.append(InlineKeyboardButton(text="Preview", callback_data=f"prop:preview:{public_id}"))
         return [row]
 
@@ -763,7 +807,7 @@ class Proposals:
 
         body = json.loads(row["body_json"])
         text = summary(row)
-        keyboard = self._job_keyboard(body, row["public_id"])
+        keyboard = self._job_keyboard(body, row["public_id"], row["revision"])
         if link := link_button(app.config, f"/app/waiting?proposal={row['public_id']}", REVIEW_LABEL):
             keyboard.append([link])
         markup = InlineKeyboardMarkup(inline_keyboard=keyboard)
@@ -890,7 +934,7 @@ class Proposals:
         public_id = await app.store.public_id("p", proposal_id)
         await app.store.record_owner_event(event.replace("{ref}", public_id) if event else f"Proposed #{public_id}: {title[:250]}")
         try:
-            await self.send({"id": proposal_id, "public_id": public_id, "kind": kind, "title": title, "body_json": json.dumps(body)})
+            await self.send({"id": proposal_id})  # read back whole, so the card's buttons carry its revision
         except Exception:
             log.exception("could not notify the owner about proposal %s", proposal_id)
 
@@ -902,10 +946,10 @@ class Proposals:
         )
         await self._notify(proposal_id, "reminder", reminder["text"], body, event=event)
 
-    def _held_keyboard(self, public_id: str) -> list[list[InlineKeyboardButton]]:
+    def _held_keyboard(self, public_id: str, revision: str) -> list[list[InlineKeyboardButton]]:
         keyboard = [[
-            InlineKeyboardButton(text="Send as written", callback_data=f"prop:yes:{public_id}"),
-            InlineKeyboardButton(text="Dismiss", callback_data=f"prop:no:{public_id}"),
+            InlineKeyboardButton(text="Send as written", callback_data=f"prop:yes:{public_id}:{revision}"),
+            InlineKeyboardButton(text="Dismiss", callback_data=f"prop:no:{public_id}:{revision}"),
         ]]
         if self.app.config.jobs.enabled:
             keyboard.append([InlineKeyboardButton(text="Make it a job", callback_data=f"prop:job:{public_id}")])
@@ -921,7 +965,11 @@ class Proposals:
         from dom.telegram.format import format_text
 
         app = self.app
-        kind = row["kind"]
+        if "revision" not in row:  # the card shows the proposal as stored now, and its buttons name that version
+            row = await app.store.get_proposal(row["id"])
+            if row is None or row["status"] != "pending":
+                return
+        kind, revision = row["kind"], row["revision"]
         if kind == "plugin":  # which of its saved secrets are not set yet, as of now
             row, = await self._current([row])
         path = plugin_review_path(json.loads(row["body_json"])) if kind == "plugin" else f"/app/waiting?proposal={row['public_id']}"
@@ -949,13 +997,13 @@ class Proposals:
             if isinstance(message_id := getattr(sent, "message_id", None), int):
                 await app.store.update_proposal_cards(CARDS_KEY, {str(row["id"]): [message_id]})
             return
-        keyboard = [buttons(row["public_id"])]
+        keyboard = [buttons(row["public_id"], revision)]
         if kind == "reminder" and json.loads(row["body_json"])["unavailable"]:
-            keyboard = [[InlineKeyboardButton(text="Dismiss", callback_data=f"prop:no:{row['public_id']}")]]
+            keyboard = [[InlineKeyboardButton(text="Dismiss", callback_data=f"prop:no:{row['public_id']}:{revision}")]]
         elif kind == "reminder" and needs_review(json.loads(row["body_json"])):
-            keyboard = self._held_keyboard(row["public_id"])
+            keyboard = self._held_keyboard(row["public_id"], revision)
         elif kind == "job":
-            keyboard = self._job_keyboard(json.loads(row["body_json"]), row["public_id"])
+            keyboard = self._job_keyboard(json.loads(row["body_json"]), row["public_id"], revision)
         elif kind == "cross_chat" and (body := json.loads(row["body_json"])).get("mind_id") is not None:
             from dom.cross_chat import DONT_BUTTON  # something Dom carries between chats: the owner can teach him
 
@@ -1126,17 +1174,24 @@ class Proposals:
             # The reason is model-written from chat content; the event row goes back into Dom's own prompt.
             await self._notify(proposal_id, "soul_edit", title, body, event="Dom proposed a soul edit (#{ref})")
 
-    async def decide(self, proposal_id: int, approve: bool) -> str:
-        outcome = await self._decide(proposal_id, approve)
+    async def decide(self, proposal_id: int, approve: bool, *, revision: Revision) -> Decision:
+        """Approve or reject the version of the proposal the owner reviewed: `revision` is the one the card or page
+        showed, or `SERVER` for a decision Dom's own code makes. None comes from a button or page made before
+        revisions: an approval then means review the current version, while a reject is taken as it is, since a
+        reject applies and sends nothing."""
+        if revision is None and not approve:
+            revision = SERVER
+        outcome = await self._decide(proposal_id, approve, revision)
         await self.settle_cards()
         return outcome
 
-    async def approve_batch(self, ids: list[int]) -> dict:
+    async def approve_batch(self, ids: list[int], revisions: Mapping[int, Revision]) -> dict:
         """Approve the pending proposals the owner was looking at, oldest first so edits to one note rebase in the order
         they were proposed. Only `APPROVE_ALL_KINDS` are approved here; each goes through its own decision, so a refusal
         stays pending without stopping the rest. Answers `{approved: [id], failed: [{id, message}],
-        skipped: [{id, reason}]}`, where skipped is a proposal that is not pending, needs its own approval or is an imported
-        fact (decided in the import review). An unexpected failure is reported under its own id too."""
+        skipped: [{id, reason}]}`, where skipped is a proposal that is not pending, needs its own approval, is an imported
+        fact (decided in the import review) or changed since the owner looked (`changed: true`: its own revision in
+        `revisions` is not the current one, or there is none). An unexpected failure is reported under its own id too."""
         pending = {row["id"]: row for row in await self.app.store.pending_proposals()}
         approved: list[int] = []
         failed: list[dict] = []
@@ -1155,19 +1210,22 @@ class Proposals:
                         # owner sees and picks from the whole import, not one by one among other kinds of proposal.
                         skipped.append({"id": proposal_id, "reason": "decided in the import review"})
                         continue
-                    outcome = await self._decide(proposal_id, True)
+                    outcome = await self._decide(proposal_id, True, revisions.get(proposal_id))
                 except Exception:  # one proposal never stops the rest of the batch: it is reported under its own id
                     log.exception("could not approve proposal #%s in a batch", proposal_id)
                     # A step after the approval (the history note) can fail once the decision is made: say what is true.
-                    outcome = "Approved" if await self._status(proposal_id) == "approved" else "Could not approve it. It is still pending."
-                if outcome == "Approved":
+                    outcome = (Decision("Approved", "approved") if await self._status(proposal_id) == "approved"
+                               else Decision("Could not approve it. It is still pending.", "pending"))
+                if outcome.approval == "approved":
                     approved.append(proposal_id)
-                elif outcome == "already handled":  # an edit approved earlier in this batch may have closed it
-                    skipped.append({"id": proposal_id, "reason": await self._closed_word(proposal_id) or outcome})
-                elif outcome.startswith(CLOSED_PREFIX):  # not pending any more, so not among the failed
-                    skipped.append({"id": proposal_id, "reason": outcome})
+                elif outcome.approval == "handled":  # an edit approved earlier in this batch may have closed it
+                    skipped.append({"id": proposal_id, "reason": await self._closed_word(proposal_id) or "already handled"})
+                elif outcome.approval == "changed":  # never approved: the owner reviews the current version
+                    skipped.append({"id": proposal_id, "reason": outcome.message, "changed": True})
+                elif outcome.approval == "closed":  # not pending any more, so not among the failed
+                    skipped.append({"id": proposal_id, "reason": outcome.message})
                 else:
-                    failed.append({"id": proposal_id, "message": outcome})
+                    failed.append({"id": proposal_id, "message": outcome.message})
         await self.settle_cards()
         return {"approved": approved, "failed": failed, "skipped": skipped}
 
@@ -1183,64 +1241,83 @@ class Proposals:
             return None
         return row["status"] if row is not None else None
 
-    async def _decide(self, proposal_id: int, approve: bool) -> str:
+    async def _decide(self, proposal_id: int, approve: bool, revision: Revision) -> Decision:
+        try:
+            return await self._decide_reviewed(proposal_id, approve, revision)
+        except ReviewChanged:  # the store's own check, in the claim's transaction: something changed it meanwhile
+            return Decision(CHANGED, "changed")
+
+    async def _decide_reviewed(self, proposal_id: int, approve: bool, revision: Revision) -> Decision:
         app = self.app
         status = "approved" if approve else "rejected"
         now = app.dispatch.now().astimezone(timezone.utc)
         at = now.isoformat()
         row = await app.store.get_proposal(proposal_id)
         if row is None or row["status"] != "pending":
-            return "already handled"
+            return Decision("already handled", "handled")
+        # Checked first, so nothing below starts for a version the owner did not see; each claim checks it again in
+        # its own transaction. An activity card and a plugin settle in their own transactions, which compare what
+        # they act on themselves (the entry's revision, the card's snapshot, the plugin's hash), and their proposal's
+        # body is never rewritten while it waits, so this check is not overtaken there.
+        if not matches(revision, row["revision"]):
+            return Decision(CHANGED, "changed")
         body = json.loads(row["body_json"])
         if row["kind"] == "activity_draft":
-            return await app.active_context.drafts.decide(
+            return _outcome(await app.active_context.drafts.decide(
                 int(body["entry_id"]), int(body.get("rev", 0)), "approve" if approve else "reject", via="dashboard",
-            )
+            ))
         if row["kind"] == "activity_level":
-            return await app.active_context.learning.decide(proposal_id, "allow" if approve else "notnow", via="dashboard")
+            return _outcome(await app.active_context.learning.decide(proposal_id, "allow" if approve else "notnow", via="dashboard"))
         if row["kind"] == "desktop_task" and approve:
             if now - datetime.fromisoformat(row["created_at"]) >= CARD_LIFETIME:  # a held brief goes stale fast
-                if await app.store.decide_proposal(proposal_id, "expired", at, self._apply):
+                if await app.store.decide_proposal(proposal_id, "expired", at, self._apply, revision=SERVER):
                     await app.store.record_owner_event(f"Expired proposal #{row['public_id']}")
-                return "Expired"
-            return await self._start_task(row, body, at)
+                return Decision("Expired", "expired")
+            return await self._start_task(row, body, at, revision)
         try:
             if row["kind"] == "plugin":
-                return await app.plugins.decide(body["name"], body["hash"], "approve" if approve else "reject")
+                return _outcome(await app.plugins.decide(body["name"], body["hash"], "approve" if approve else "reject"))
             if row["kind"] == "reminder" and approve:
                 try:
-                    changed = await app.dispatch.reminders.approve_import(proposal_id, body, now)
+                    changed = await app.dispatch.reminders.approve_import(proposal_id, body, now, revision=revision)
                 except ValueError as error:
                     raise Refused(str(error)) from None
             elif row["kind"] == "job" and approve:
                 try:
-                    changed = (await app.scheduled.approve_proposal(proposal_id, now)) is not None
+                    changed = (await app.scheduled.approve_proposal(proposal_id, now, revision=revision)) is not None
                 except ValidationError as error:
                     raise Refused(job_validation_message(error)) from None
                 except ValueError as error:
                     raise Refused(str(error)) from None
             elif row["kind"] == "cross_chat" and now - datetime.fromisoformat(row["created_at"]) >= CARD_LIFETIME:
                 await app.store.change_cross_chat(body["item_id"], "awaiting_approval", "dropped", at, reason="expired")
-                return "Expired"
+                return Decision("Expired", "expired")
             elif row["kind"] == "memory_fact" and approve and body.get("import_batch"):
                 # Approved and staged in one transaction: a crash between the two can't leave an approved fact that
                 # never reaches the organizer's queue.
                 async with app.memory_import.staging(body["text"], row["source"]) as kv:
-                    changed = await app.store.decide_proposal(proposal_id, status, at, self._apply, kv=kv)
+                    changed = await app.store.decide_proposal(proposal_id, status, at, self._apply, kv=kv, revision=revision)
             else:
-                changed = await app.store.decide_proposal(proposal_id, status, at, self._apply)
+                changed = await app.store.decide_proposal(proposal_id, status, at, self._apply, revision=revision)
         except Unapplicable as error:
             await self._close(row, await self._overtaken(body) or "failed")
-            return shorten(f"{CLOSED_PREFIX}{error}", 190)  # a callback toast holds 200 characters
+            return Decision(shorten(f"{CLOSED_PREFIX}{error}", 190), "closed")  # a callback toast holds 200 characters
         except (OSError, ValueError) as error:
             await app.store.record_owner_event(f"Could not approve proposal #{row['public_id']}")
-            return str(error) if isinstance(error, Refused) else "Could not write the proposal. It is still pending."
+            return Decision(str(error) if isinstance(error, Refused) else "Could not write the proposal. It is still pending.", "pending")
         if not changed:
-            return "already handled"
+            return Decision("already handled", "handled")
+        delivery = None
         if row["kind"] == "cross_chat":
             cross_chat = app.dispatch.cross_chat
             if approve:
-                await cross_chat.approved(body["item_id"])
+                # The approval is committed: queueing the message is delivery, reported apart from it.
+                try:
+                    queued = await cross_chat.approved(body["item_id"])
+                except Exception:
+                    log.exception("could not queue the approved message of proposal #%s", proposal_id)
+                    queued = False
+                delivery = "queued" if queued else await self._delivery(row, body["item_id"])
             else:
                 await cross_chat.rejected(body["item_id"])
         elif row["kind"] == "job" and approve:
@@ -1252,17 +1329,40 @@ class Proposals:
                 await self.close_stale()
             except Exception:  # the approval stands whatever happens to the others
                 log.exception("could not close the edits proposal #%s overtook", proposal_id)
-        return status.capitalize()
+        if delivery == "failed":
+            return Decision("Approved, but the message will not be sent.", "approved", delivery)
+        if delivery == "pending":
+            return Decision("Approved. The message is not queued yet; Dom queues it on his next check.", "approved", delivery)
+        return Decision(status.capitalize(), status, delivery)
 
-    async def _start_task(self, row: dict, body: dict, at: str) -> str:
+    async def _delivery(self, row: dict, item_id: int) -> str:
+        """Where an approved message stands when queueing it did not take: the queue's worker may have queued (or
+        sent) it first, the queue may have dropped it, or it still waits, and the worker queues every approved message
+        still waiting on its next pass. Only a dropped message is a failed delivery, and the owner hears why."""
+        try:
+            item = await self.app.store.cross_chat_item(item_id)
+        except Exception:
+            log.exception("could not read the delivery of proposal #%s", row["id"])
+            return "pending"
+        if item is None or item["status"] == "dropped":
+            why = f" ({item['drop_reason']})" if item is not None and item.get("drop_reason") else ""
+            await self.app.store.record_owner_event(f"Approved proposal #{row['public_id']}, but its message was not sent{why}")
+            return "failed"
+        return "pending" if item["status"] == "awaiting_approval" else "queued"
+
+    async def _start_task(self, row: dict, body: dict, at: str, revision: Revision) -> Decision:
         """Start an approved desktop task. The approval is taken only once the desktop can start it, so a busy desktop
         leaves the card pending, and only once, so two taps start one task."""
         app = self.app
-        claimed = False
+        claimed = changed = False
 
         async def claim() -> str | None:
-            nonlocal claimed
-            claimed = await app.store.decide_proposal(row["id"], "approved", at, self._apply)
+            nonlocal claimed, changed
+            try:
+                claimed = await app.store.decide_proposal(row["id"], "approved", at, self._apply, revision=revision)
+            except ReviewChanged:
+                changed = True
+                return CHANGED
             return None if claimed else "already handled"
 
         try:
@@ -1270,15 +1370,17 @@ class Proposals:
                 raise ValueError("desktop is unavailable")
             await app.desktop_worker.enqueue(app.owner_id, body["brief"], body["container"], claim=claim, build=body.get("build"))
         except ValueError as error:
+            if changed:
+                return Decision(CHANGED, "changed")
             if claimed:
                 await app.store.record_owner_event(f"Approved proposal #{row['public_id']}, but the desktop task did not start")
-                return f"Approved, but it did not start: {error}"[:200]  # a button answer holds 200
+                return Decision(f"Approved, but it did not start: {error}"[:200], "approved", "failed")  # a button answer holds 200
             again = await app.store.get_proposal(row["id"])
             if str(error) == "already handled" or again is None or again["status"] != "pending":
-                return "already handled"  # another tap took it meanwhile
-            return f"Still pending, not started: {error}"[:200]
+                return Decision("already handled", "handled")  # another tap took it meanwhile
+            return Decision(f"Still pending, not started: {error}"[:200], "pending")
         await app.store.record_owner_event(f"Approved proposal #{row['public_id']}")
-        return "Approved"
+        return Decision("Approved", "approved", "started")
 
     def _apply(self, kind: str, body: dict) -> None:
         if kind in ("cross_chat", "desktop_task"):  # carried out by their own paths once claimed

@@ -32,6 +32,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from dom import goals as goals_mod
 from dom import public_id
+from dom.review import CHANGED, ReviewChanged, noticing_revision
 from dom import fact_match, interests, notes, plugin_pitches, projects, reflection, selfwork
 from dom.agent import unfence
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
@@ -1061,16 +1062,25 @@ class Noticings:
             log.warning("could not settle noticing card %s", msg_id)
 
     async def decide(
-        self, noticing_id: int, accept: bool, *, settle_telegram: bool = True,
+        self, noticing_id: int, accept: bool, *, settle_telegram: bool = True, revision: str | None = None,
     ) -> tuple[bool, str, dict | None]:
-        """Handle 'Let's do it' (accept=True) or 'Not now' (accept=False)."""
+        """Handle 'Let's do it' (accept=True) or 'Not now' (accept=False). `revision`, from the dashboard, is the
+        version the owner saw (dom/review.py): one that is not current decides nothing and answers the current row."""
+        try:
+            return await self._decide(noticing_id, accept, settle_telegram, revision)
+        except ReviewChanged:
+            return False, CHANGED, await self.app.store.get_noticing(noticing_id)
+
+    async def _decide(
+        self, noticing_id: int, accept: bool, settle_telegram: bool, revision: str | None,
+    ) -> tuple[bool, str, dict | None]:
         app = self.app
         owner = app.owner_id
         if owner is None:
             return False, "There is no owner.", None
         now = self._now().isoformat()
         if not accept:
-            row = await app.store.decide_noticing(noticing_id, "dismissed", "Dismissed", now)
+            row = await app.store.decide_noticing(noticing_id, "dismissed", "Dismissed", now, revision=revision)
             if row is None:
                 return False, "Already handled.", None
             await app.store.record_owner_event(f"Owner said 'Not now' to noticing #{row['public_id']} ({row['kind']}): {row['title']}")
@@ -1080,8 +1090,8 @@ class Noticings:
 
         pending = await app.store.get_noticing(noticing_id)
         if pending is not None and pending["kind"] == plugin_pitches.KIND:
-            return await self._build(pending, now, settle_telegram)
-        row = await app.store.decide_noticing(noticing_id, "accepted", "On it", now)
+            return await self._build(pending, now, settle_telegram, revision)
+        row = await app.store.decide_noticing(noticing_id, "accepted", "On it", now, revision=revision)
         if row is None:
             return False, "Already handled.", None
         if settle_telegram:
@@ -1096,15 +1106,23 @@ class Noticings:
         updated = await app.store.get_noticing(noticing_id) or {**row, "outcome": outcome[:MAX_OUTCOME]}
         return True, outcome, updated
 
-    async def decline(self, noticing_id: int, *, settle_telegram: bool = True) -> tuple[bool, str, dict | None]:
+    async def decline(
+        self, noticing_id: int, *, settle_telegram: bool = True, revision: str | None = None,
+    ) -> tuple[bool, str, dict | None]:
         """"Not that" on a plugin pitch: declined, and a like pitch is passed to Jev as declined for 180 days."""
+        try:
+            return await self._decline(noticing_id, settle_telegram, revision)
+        except ReviewChanged:
+            return False, CHANGED, await self.app.store.get_noticing(noticing_id)
+
+    async def _decline(self, noticing_id: int, settle_telegram: bool, revision: str | None) -> tuple[bool, str, dict | None]:
         app = self.app
         if app.owner_id is None:
             return False, "There is no owner.", None
         pending = await app.store.get_noticing(noticing_id)
         if pending is None or pending["kind"] != plugin_pitches.KIND:
             return False, "Already handled.", None
-        row = await app.store.decide_noticing(noticing_id, "declined", "Not that", self._now().isoformat())
+        row = await app.store.decide_noticing(noticing_id, "declined", "Not that", self._now().isoformat(), revision=revision)
         if row is None:
             return False, "Already handled.", None
         await app.store.record_owner_event(f"Owner said 'Not that' to plugin pitch #{row['public_id']}: {row['title']}")
@@ -1112,22 +1130,26 @@ class Noticings:
             await self._settle_card(row.get("opener_msg_id"), "Not that")
         return True, "Got it, I won't pitch that again.", row
 
-    async def _build(self, pending: dict, now: str, settle_telegram: bool) -> tuple[bool, str, dict | None]:
+    async def _build(self, pending: dict, now: str, settle_telegram: bool, revision: str | None) -> tuple[bool, str, dict | None]:
         """Build it on a plugin pitch: the tap is the start approval. The pitch is taken only once the desktop can
         start the build, so a busy desktop leaves it waiting and two taps start one build."""
         app = self.app
         noticing_id = pending["id"]
         if pending["status"] != "pending":
             return False, "Already handled.", None
+        if revision is not None and noticing_revision(pending) != revision:
+            raise ReviewChanged()  # before anything starts; the claim compares it again in its own transaction
         claimed: dict | None = None
 
         async def claim() -> str | None:
             nonlocal claimed
-            claimed = await app.store.decide_noticing(noticing_id, "accepted", "Build started", now)
+            claimed = await app.store.decide_noticing(noticing_id, "accepted", "Build started", now, revision=revision)
             return None if claimed is not None else "already handled"
 
         try:
             message = await plugin_pitches.start_build(app, pending, claim)
+        except ReviewChanged:
+            raise
         except Exception as error:
             known = isinstance(error, (ValueError, projects.ProjectError))
             if not known:

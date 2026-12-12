@@ -10,6 +10,7 @@ from types import EllipsisType
 from typing import Any
 
 from dom.deletion import stamp_matches
+from dom.review import noticing_revision, require
 from dom.store.store import (
     _PRIVATE_SCOPES_SQL,
 )
@@ -486,10 +487,17 @@ class GoalsMixin:
         return await self._run(update)
 
     async def decide_noticing(
-        self, noticing_id: int, status: str, outcome: str, decided_at: str,
+        self, noticing_id: int, status: str, outcome: str, decided_at: str, *, revision: str | None = None,
     ) -> dict[str, Any] | None:
+        """Settle a pending noticing. `revision`, when the decision brings one, must still be the noticing's
+        (`ReviewChanged` otherwise, with nothing written); without one, its id names it, since what it says is never
+        rewritten once filed (dom/review.py)."""
         def update() -> dict[str, Any] | None:
             with self._tx() as conn:
+                if revision is not None and (
+                    current := conn.execute("SELECT * FROM noticings WHERE id = ? AND status = 'pending'", (noticing_id,)).fetchone()
+                ) is not None:
+                    require(revision, noticing_revision(current))
                 cur = conn.execute(
                     "UPDATE noticings SET status = ?, outcome = ?, decided_at = ? "
                     "WHERE id = ? AND status = 'pending'",

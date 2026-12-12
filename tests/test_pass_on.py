@@ -14,6 +14,7 @@ from dom.mind import Mind, may_hear, news_flow
 from dom.jev import JevUnavailable
 from dom.pass_on import CARDS_A_DAY, KEPT_WHY, NEWS_NOTE, REWORD, judge, kept_here, own_words
 from dom.telegram.handlers import handle_message
+from dom.review import SERVER
 from test_cross_chat import approve_chat
 from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg
 
@@ -627,7 +628,7 @@ async def test_approved_it_goes_and_the_news_is_done(make_app):
 
     app = make_app(contents=[TOLD])
     card = await carded(app)
-    assert await app.proposals.decide(card["id"], True) == "Approved"
+    assert await app.proposals.decide(card["id"], True, revision=SERVER) == "Approved"
     await process_ready(app)
     [(_, _, text, _)] = app.bot.of("send", PAL)
     assert text == "heads up, quiz night moved to friday"
@@ -638,7 +639,7 @@ async def test_approved_it_goes_and_the_news_is_done(make_app):
 async def test_rejected_the_news_is_dropped(make_app):
     app = make_app(contents=[TOLD])
     card = await carded(app)
-    await app.proposals.decide(card["id"], False)
+    await app.proposals.decide(card["id"], False, revision=SERVER)
     [item] = items(app)
     assert item["state"] == "dropped"
 
@@ -655,7 +656,7 @@ async def test_the_gate_runs_again_at_the_send(make_app, change):
         await app.store.add_mind_rule(app.dispatch.now(), scope="chat", chat_id=GROUP, kind="news", effect="never")
     else:
         Members(app, members={GROUP: {FRIEND}})
-    await app.proposals.decide(card["id"], True)
+    await app.proposals.decide(card["id"], True, revision=SERVER)
     await process_ready(app)
     assert app.bot.of("send", PAL) == []
     [row] = [r for r in await app.store.cross_chat_items() if r["kind"] == "message"]
@@ -669,7 +670,7 @@ async def test_a_news_card_whose_body_is_lost_still_meets_its_own_gate(make_app)
     app = make_app(contents=[TOLD])
     card = await carded(app)
     await app.store.add_mind_rule(app.dispatch.now(), scope="chat", chat_id=GROUP, kind="news", effect="never")
-    await app.proposals.decide(card["id"], True)
+    await app.proposals.decide(card["id"], True, revision=SERVER)
 
     def blank() -> None:  # the card's body unreadable: it is still news, known by its item
         app.store._conn.execute("UPDATE proposals SET body_json = '{}' WHERE id = ?", (card["id"],))
@@ -807,7 +808,7 @@ async def card_then(app, later):
 
     card = await carded(app)
     await later()
-    await app.proposals.decide(card["id"], True)
+    await app.proposals.decide(card["id"], True, revision=SERVER)
     await process_ready(app)
     return app.bot.of("send", PAL)
 
@@ -947,11 +948,11 @@ async def test_a_card_the_owner_rejected_still_counts_toward_the_two_a_day(make_
     await notice(app, {"msg": 5, "gist": NEWS})
     await tick(app)
     [card] = await app.proposals.pending()
-    await app.proposals.decide(card["id"], False)
+    await app.proposals.decide(card["id"], False, revision=SERVER)
     await notice(app, {"msg": 6, "gist": "BBQ on Sunday at 4"})
     await tick(app)
     [card] = await app.proposals.pending()
-    await app.proposals.decide(card["id"], False)
+    await app.proposals.decide(card["id"], False, revision=SERVER)
     await notice(app, {"msg": 7, "gist": "Pool moved to Monday"})
     await tick(app)
     assert await app.proposals.pending() == []
@@ -1092,7 +1093,7 @@ async def test_the_owners_words_saved_while_dom_drafts_it_mean_it_never_goes(mak
     monkeypatch.setattr(app.dispatch, "_compose_turn", drafting)
     await tick(app)
     for card in await app.proposals.pending():
-        await app.proposals.decide(card["id"], True)
+        await app.proposals.decide(card["id"], True, revision=SERVER)
     await process_ready(app)
     assert app.bot.of("send", PAL) == []
     [item] = items(app)

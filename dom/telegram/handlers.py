@@ -921,7 +921,7 @@ async def _toast(app: App, query: CallbackQuery, text: str | None = None) -> Non
 
 
 SETTLED = {"Expired": "Expired", "Approved": "✅ Approved", "Rejected": "❌ Rejected", "Cancelled": "Cancelled", "already handled": "Already handled"}
-_PROPOSAL_BUTTON = re.compile(r"^prop:(?:yes|no|preview|job):([a-z0-9]+)$")
+_PROPOSAL_BUTTON = re.compile(r"^prop:(?:yes|no|preview|job):([a-z0-9]+)(?::[A-Za-z0-9_-]+)?$")  # then the revision
 _REMINDER_BUTTON = re.compile(r"^rem:cancel:([a-z0-9]+)$")
 
 
@@ -949,11 +949,47 @@ def _numbered_outcome(row: list[InlineKeyboardButton], pattern: re.Pattern, outc
     return f"{outcome} {number}" if number.isdecimal() else outcome
 
 
-async def _settle_button(app: App, query: CallbackQuery, outcome: str) -> None:
+# What became of an approved proposal's message or task, beside its "Approved" (dom/proposals.py `Decision`).
+DELIVERY_NOTES = {"failed": "not carried out", "pending": "send pending"}
+
+
+async def _mark_changed(app: App, query: CallbackQuery, raw_id: str) -> None:
+    """The tapped proposal changed since its card was sent, and its current version goes out as a new card: its rows
+    here become a note that does nothing, so the old version cannot be tapped again. Other rows stay as they are."""
+    message = query.message
+    markup = getattr(message, "reply_markup", None) if message is not None else None
+    if markup is None:
+        return await _clear_buttons(app, query)
+    keyboard, marked = [], False
+    for row in markup.inline_keyboard:
+        if _row_id(row, _PROPOSAL_BUTTON) == raw_id:
+            if not marked:
+                keyboard.append([InlineKeyboardButton(text=f"{_numbered_outcome(row, _PROPOSAL_BUTTON, 'Changed')} · see the new card", callback_data="noop")])
+            marked = True
+        else:
+            keyboard.append(row)
+    try:
+        await retry_telegram(
+            lambda: app.bot.edit_message_reply_markup(
+                chat_id=message.chat.id, message_id=message.message_id,
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard),
+            ),
+            sleep=app.sleep,
+        )
+    except (TelegramBadRequest, TelegramRetryAfter):
+        log.info("could not mark the changed card in chat %s", message.chat.id)
+
+
+async def _settle_button(app: App, query: CallbackQuery, outcome: str, *, delivery: str | None = None) -> None:
     """Show on the card what has been settled, on buttons that do nothing, so a stale Approve or Cancel cannot be
     tapped again. Every proposal and reminder row is rebuilt from the database, not from the tapped message alone:
-    on a /proposals list two quick taps each carry the keyboard as it was before the other's edit."""
+    on a /proposals list two quick taps each carry the keyboard as it was before the other's edit. `delivery`, the
+    tapped approval's, is shown beside it when it did not go through (`DELIVERY_NOTES`)."""
     label = SETTLED.get(outcome) or ("Not applied" if outcome.startswith(CLOSED_PREFIX) else None)
+    tapped = found.group(1) if (found := _PROPOSAL_BUTTON.match(query.data or "")) is not None else None
+    note = DELIVERY_NOTES.get(delivery or "")
+    if label is not None and note is not None:
+        label = f"{label} · {note}"
     message = query.message
     if label is None or message is None:
         return
@@ -972,6 +1008,8 @@ async def _settle_button(app: App, query: CallbackQuery, outcome: str) -> None:
                 continue
             settled_proposals.add(raw)
             text = _PROPOSAL_LABELS.get(statuses[proposals[raw]], "Handled")
+            if raw == tapped and note is not None:
+                text = f"{text} · {note}"
             keyboard.append([InlineKeyboardButton(text=_numbered_outcome(row, _PROPOSAL_BUTTON, text), callback_data="noop")])
         elif (raw := _row_id(row, _REMINDER_BUTTON)) is not None and reminders.get(raw) not in active:
             ended = "Cancelled" if query.data == f"rem:cancel:{raw}" else "Ended"  # another may have fired since
@@ -1328,12 +1366,15 @@ async def _make_reminder_job(app: App, proposal_id: int) -> None:
 async def _handle_proposal(app: App, query: CallbackQuery, data: str) -> None:
     action, _, payload = data.partition(":")
     if action == "all":
-        first, _, last = payload.partition(":")
-        first_id, last_id = await app.store.resolve("p", first), await app.store.resolve("p", last)
-        if first_id is None or last_id is None:
+        # A list from before revisions names an id range; a list too old for its revisions to be kept names nothing.
+        # Either way nothing is approved: the owner gets the list as it stands now.
+        issued = await owner.issued_page(app, payload) if ":" not in payload else None
+        if issued is None:
             await _toast(app, query, OUT_OF_DATE)
+            await _clear_buttons(app, query)
+            await owner.show_proposals(app)
             return
-        outcome = await owner.approve_proposal_page(app, first_id, last_id)
+        outcome = await owner.approve_proposal_page(app, issued)
         await _toast(app, query, outcome)
         await _settle_button(app, query, "already handled")
         return
@@ -1342,10 +1383,17 @@ async def _handle_proposal(app: App, query: CallbackQuery, data: str) -> None:
     if proposal_id is None:
         await _toast(app, query, OUT_OF_DATE)
         return
-    if action in ("yes", "no") and not token:
-        outcome = await app.proposals.decide(proposal_id, action == "yes")
-        await _toast(app, query, outcome)
-        await _settle_button(app, query, outcome)
+    if action in ("yes", "no"):
+        # `token` is the revision the card was sent with; a card from before revisions has none and is reviewed again.
+        outcome = await app.proposals.decide(proposal_id, action == "yes", revision=token or None)
+        await _toast(app, query, outcome.message)
+        if outcome.approval == "changed":  # nothing was decided: the current version, with buttons that name it
+            if (row := await app.store.get_proposal(proposal_id)) is not None and row["status"] == "pending":
+                await _mark_changed(app, query, raw_id)
+                await app.proposals.send(row, full=True)
+            return
+        settled = {"approved": "Approved", "rejected": "Rejected", "handled": "already handled", "expired": "Expired"}
+        await _settle_button(app, query, settled.get(outcome.approval, outcome.message), delivery=outcome.delivery)
     elif action == "job" and not token:
         row = await app.store.get_proposal(proposal_id)
         if row is None or row["status"] != "pending" or row["kind"] != "reminder":

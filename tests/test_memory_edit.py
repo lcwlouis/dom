@@ -22,10 +22,11 @@ from dom.models import StoredMessage
 from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, TARGET_VERSION, migrate_database
 from dom.telegram import handlers
 from dom.tools import TurnCtx, enabled_tools
+from dom.review import SERVER
 from test_owner_events import events, press
 from test_traits import put
 from test_web_auth import POST_HEADERS
-from tghelpers import ref
+from tghelpers import ref, rev, revs
 from tghelpers import FINAL, FRIEND, GROUP, OWNER, tg
 
 
@@ -139,17 +140,18 @@ async def test_approve_writes_note_shows_diff_card_and_records_owner_events(make
     assert "Changing: coffee → matcha" in card_text.split("\n")
     assert card_text.split("\n")[-3:] == ["-- Drinks coffee", "+- Drinks matcha", " - Lives near the park"]
     assert "--- a/" not in card_text and "@@" not in card_text
+    revision = rev(app, await app.store.resolve("p", proposal_id))
     assert [(b.text, b.callback_data) for b in sent[3]["reply_markup"].inline_keyboard[0]] == [
-        ("Approve", f"prop:yes:{proposal_id}"),
-        ("Reject", f"prop:no:{proposal_id}"),
+        ("Approve", f"prop:yes:{proposal_id}:{revision}"),
+        ("Reject", f"prop:no:{proposal_id}:{revision}"),
     ]
 
     # Non-owner tap is ignored.
-    await press(app, f"prop:yes:{proposal_id}", FRIEND)
+    await press(app, f"prop:yes:{proposal_id}:{revision}", FRIEND)
     assert app.home.scoped(allow_private=True).read("private/USER.md") == "- Drinks coffee\n- Lives near the park"
 
     # Double-tap applies exactly once.
-    await asyncio.gather(*(press(app, f"prop:yes:{proposal_id}") for _ in range(2)))
+    await asyncio.gather(*(press(app, f"prop:yes:{proposal_id}:{revision}") for _ in range(2)))
     assert app.home.scoped(allow_private=True).read("private/USER.md") == "- Drinks matcha\n- Lives near the park"
     assert {call[2] for call in app.bot.of("answer")} == {"Approved", "already handled"}
     assert await app.proposals.pending() == []
@@ -175,7 +177,7 @@ async def test_reject_discards_proposal_leaves_file_unchanged_and_records_event(
         _ctx(app),
     )
     proposal_id = await _key(app, raw)
-    await press(app, f"prop:no:{ref(app, 'p', proposal_id)}")
+    await press(app, f"prop:no:{ref(app, 'p', proposal_id)}:{rev(app, proposal_id)}")
 
     assert app.bot.of("answer")[-1][2] == "Rejected"
     assert app.home.scoped(allow_private=True).read("private/NOTES.md") == "- Keep this intact"
@@ -231,7 +233,7 @@ async def test_all_supported_note_types_can_be_proposed_and_approved(make_app, t
         _ctx(app),
     )
     proposal_id = await _key(app, raw)
-    assert await app.proposals.decide(proposal_id, True) == "Approved"
+    assert await app.proposals.decide(proposal_id, True, revision=SERVER) == "Approved"
     content = app.home.scoped(allow_private=canonical.startswith("private/")).read(canonical)
     assert "Enjoys hiking on weekends" in content
 
@@ -261,7 +263,7 @@ async def test_dashboard_renders_memory_edit_diff_and_approves(make_app, browser
         assert "private/USER.md: Switched to oolong" in card["title"]
         assert card["diff"][-1] == {"words": [["=", "- Drinks "], ["-", "coffee"], ["+", "oolong"]]}
 
-        response = await client.post("/api/waiting/decide", json={"id": ref(app, "p", proposal_id), "decision": "approve"}, headers=POST_HEADERS)
+        response = await client.post("/api/waiting/decide", json={"id": ref(app, "p", proposal_id), "decision": "approve", "revision": card["revision"]}, headers=POST_HEADERS)
         assert response.status_code == 200
         assert response.json()["message"] == "Approved"
     assert app.home.scoped(allow_private=True).read("private/USER.md") == "- Drinks oolong"
@@ -290,7 +292,7 @@ async def test_stale_file_refusal_on_approve(make_app):
     # The very line the proposal replaces changes before the owner approves.
     put(app.home, "private/USER.md", "- Original line, reworded meanwhile")
 
-    await press(app, f"prop:yes:{ref(app, 'p', proposal_id)}")
+    await press(app, f"prop:yes:{ref(app, 'p', proposal_id)}:{rev(app, proposal_id)}")
     toast = app.bot.of("answer")[-1][2]
     assert "changed" in toast
     assert app.home.scoped(allow_private=True).read("private/USER.md") == "- Original line, reworded meanwhile"
@@ -355,7 +357,7 @@ async def test_private_note_added_after_proposal_refused_at_approval(make_app):
     proposal_id = await _key(app, raw)
     put(app.home, "private/NOTES.md", "- Keeps a hidden spare key under the blue pot")
 
-    outcome = await app.proposals.decide(proposal_id, True)
+    outcome = await app.proposals.decide(proposal_id, True, revision=SERVER)
     assert outcome.startswith("Closed, not applied: ") and "private notes" in outcome
     assert app.home.read(f"memory/people/{FRIEND}.md") == ""
     assert await app.proposals.pending() == []
@@ -376,7 +378,7 @@ async def test_public_journal_same_date_heading_as_private_journal_allowed(make_
         _ctx(app),
     )
     proposal_id = await _key(app, raw)
-    assert await app.proposals.decide(proposal_id, True) == "Approved"
+    assert await app.proposals.decide(proposal_id, True, revision=SERVER) == "Approved"
     assert "Lively chat in the group" in app.home.read("memory/JOURNAL.md")
 
 
@@ -467,7 +469,7 @@ async def test_symlinks_rejected_at_proposal_and_approval(make_app, tmp_path_fac
     chats_dir.mkdir(parents=True, exist_ok=True)
     (chats_dir / f"{GROUP}.md").symlink_to(outside)
 
-    outcome = await app.proposals.decide(proposal_id, True)
+    outcome = await app.proposals.decide(proposal_id, True, revision=SERVER)
     assert outcome != "Approved"
     assert outside.read_text() == "- External"
 
@@ -500,7 +502,7 @@ async def test_size_bounds_enforced_and_shrinking_allowed(make_app, rel, limit):
         _ctx(app),
     )
     ok_id = await _key(app, ok_raw)
-    assert await app.proposals.decide(ok_id, True) == "Approved"
+    assert await app.proposals.decide(ok_id, True, revision=SERVER) == "Approved"
     assert len(app.home.scoped(allow_private=rel.startswith("private/")).read(rel)) == limit
 
     # Pre-existing over-limit file cannot grow, but can shrink.
@@ -516,7 +518,7 @@ async def test_size_bounds_enforced_and_shrinking_allowed(make_app, rel, limit):
         _ctx(app),
     )
     shrink_id = await _key(app, shrink_raw)
-    assert await app.proposals.decide(shrink_id, True) == "Approved"
+    assert await app.proposals.decide(shrink_id, True, revision=SERVER) == "Approved"
     assert len(app.home.scoped(allow_private=rel.startswith("private/")).read(rel)) == limit + 10
 
 
@@ -529,7 +531,7 @@ async def test_journals_allow_entries_beyond_bounded_note_limits(make_app):
         _ctx(app),
     )
     proposal_id = await _key(app, raw)
-    assert await app.proposals.decide(proposal_id, True) == "Approved"
+    assert await app.proposals.decide(proposal_id, True, revision=SERVER) == "Approved"
     assert long_entry.strip() in app.home.scoped(allow_private=True).read("private/JOURNAL.md")
 
 
@@ -563,7 +565,7 @@ async def test_memory_pass_write_does_not_invalidate_an_unrelated_self_edit(make
     assert "Started learning pottery" in app.home.scoped(allow_private=True).read("private/USER.md")
 
     # The memory pass only appended, so approving rebases the edit onto the new file instead of clobbering it.
-    assert await app.proposals.decide(proposal_id, True) == "Approved"
+    assert await app.proposals.decide(proposal_id, True, revision=SERVER) == "Approved"
     current = app.home.scoped(allow_private=True).read("private/USER.md")
     assert "Started learning pottery" in current and "Plays go" in current and "Plays chess" not in current
 
@@ -763,7 +765,7 @@ async def test_review_fixes_card_is_inert_off_means_off_ids_are_ascii_and_diffs_
     assert diff.offset + diff.length == len(sent[2].encode("utf-16-le")) // 2
 
     app.config = app.config.model_copy(update={"memory_self_edit": False})
-    assert await app.proposals.decide(proposal_id, True) != "Approved"
+    assert await app.proposals.decide(proposal_id, True, revision=SERVER) != "Approved"
     assert app.home.scoped(allow_private=True).read("private/USER.md") == "- Drinks coffee"
 
     for bad in ("people/١٢٣.md", "people/007.md", "chats/-0.md", "chats/１２.md"):
@@ -807,7 +809,7 @@ async def test_sequential_approvals_of_separate_edits_to_one_file_all_apply(make
         await _propose_replace(app, "Pat reads", "Patricia reads"),
     ]
     for proposal_id in ids:
-        assert await app.proposals.decide(proposal_id, True) == "Approved"
+        assert await app.proposals.decide(proposal_id, True, revision=SERVER) == "Approved"
     assert app.home.scoped(allow_private=True).read("private/NOTES.md") == NOTES.replace("Pat ", "Patricia ").replace(
         "Patricia lives", "Pat lives",
     )
@@ -826,8 +828,8 @@ async def test_rebase_still_refuses_when_the_same_lines_changed(make_app):
     put(app.home, "private/NOTES.md", NOTES)
     first = await _propose_replace(app, "Pat likes tea", "Patricia likes tea")
     second = await _file_beside(app, "Pat likes tea", "Pat likes green tea")
-    assert await app.proposals.decide(first, True) == "Approved"
-    assert await app.proposals.decide(second, True) == "already handled"  # closed when the first was approved
+    assert await app.proposals.decide(first, True, revision=SERVER) == "Approved"
+    assert await app.proposals.decide(second, True, revision=SERVER) == "already handled"  # closed when the first was approved
     assert "Patricia likes tea" in app.home.scoped(allow_private=True).read("private/NOTES.md")
     assert await app.proposals.pending() == []
     assert {row["id"]: settled_outcome(row) for row in await app.proposals.settled()}[second] == "superseded"
@@ -839,7 +841,7 @@ async def test_an_identical_edit_waiting_beside_an_approved_one_closes_as_done(m
     put(app.home, "private/NOTES.md", NOTES)
     first = await _propose_replace(app, "Pat likes tea", "Patricia likes tea")
     second = await _file_beside(app, "Pat likes tea", "Patricia likes tea")
-    assert await app.proposals.decide(first, True) == "Approved"
+    assert await app.proposals.decide(first, True, revision=SERVER) == "Approved"
     assert await app.proposals.pending() == []
     assert {row["id"]: settled_outcome(row) for row in await app.proposals.settled()}[second] == "already in the note"
     assert app.home.scoped(allow_private=True).read("private/NOTES.md").count("Patricia likes tea") == 1
@@ -856,7 +858,7 @@ async def test_two_appended_entries_both_land_after_sequential_approval(make_app
         )
         ids.append(await _key(app, raw))
     for proposal_id in ids:
-        assert await app.proposals.decide(proposal_id, True) == "Approved"
+        assert await app.proposals.decide(proposal_id, True, revision=SERVER) == "Approved"
     current = app.home.scoped(allow_private=True).read("private/NOTES.md")
     assert "- Drinks oolong" in current and "- Owns a bike" in current
     assert "oolong- " not in current  # entries stay on their own lines
@@ -908,7 +910,7 @@ async def test_a_stale_append_does_not_recreate_a_note_deleted_since(make_app):
     )
     proposal = await _key(app, raw)
     (app.home.root / "private" / "NOTES.md").unlink()  # deleted since the proposal was made
-    outcome = await app.proposals.decide(proposal, True)
+    outcome = await app.proposals.decide(proposal, True, revision=SERVER)
     assert "deleted since this proposal" in outcome
     assert not (app.home.root / "private" / "NOTES.md").exists()
     assert await app.proposals.pending() == []
@@ -936,7 +938,7 @@ async def test_an_older_append_without_existed_is_refused_when_its_note_was_dele
     proposal = await _key(app, raw)
     await _forget_existed(app, proposal)
     (app.home.root / "private" / "NOTES.md").unlink()  # a non-empty saved base proves the note existed
-    assert "deleted since this proposal" in await app.proposals.decide(proposal, True)
+    assert "deleted since this proposal" in await app.proposals.decide(proposal, True, revision=SERVER)
     assert not (app.home.root / "private" / "NOTES.md").exists()
 
 
@@ -948,7 +950,7 @@ async def test_an_older_append_without_existed_to_a_new_note_still_creates_it(ma
     )
     proposal = await _key(app, raw)
     await _forget_existed(app, proposal)
-    assert await app.proposals.decide(proposal, True) == "Approved"
+    assert await app.proposals.decide(proposal, True, revision=SERVER) == "Approved"
     assert "Drinks oolong" in app.home.scoped(allow_private=True).read("private/NOTES.md")
 
 
@@ -958,7 +960,7 @@ async def test_an_append_to_a_note_that_never_existed_still_creates_it(make_app)
     raw = await PROPOSE_MEMORY_EDIT_TOOL.handler(
         {"file": "private/NOTES.md", "op": "add", "text": "Drinks oolong", "reason": "New fact"}, _ctx(app),
     )
-    assert await app.proposals.decide(await _key(app, raw), True) == "Approved"
+    assert await app.proposals.decide(await _key(app, raw), True, revision=SERVER) == "Approved"
     assert "Drinks oolong" in app.home.scoped(allow_private=True).read("private/NOTES.md")
 
 
@@ -969,7 +971,7 @@ async def test_approve_all_leaves_imported_facts_to_the_import_review(make_app, 
     )
     plain = await app.proposals.create("memory_fact", "Likes jazz", {"file": "NOTES.md", "text": "Likes jazz"}, "example")
     async with browser(app) as client:
-        data = (await client.post("/api/waiting/approve-all", json={"ids": [ref(app, "p", imported), ref(app, "p", plain)]}, headers=POST_HEADERS)).json()
+        data = (await client.post("/api/waiting/approve-all", json={"ids": [ref(app, "p", imported), ref(app, "p", plain)], "revisions": revs(app, imported, plain)}, headers=POST_HEADERS)).json()
     assert data["approved"] == [ref(app, "p", plain)]
     assert data["skipped"] == [{"id": ref(app, "p", imported), "reason": "decided in the import review"}]
     assert imported in [row["id"] for row in await app.proposals.pending()]  # still pending, nothing staged
@@ -984,13 +986,13 @@ async def test_a_decision_that_blows_up_is_reported_for_its_id_and_the_batch_goe
     second = await _propose_replace(app, "Pat runs", "Patricia runs")
     real = app.proposals._decide
 
-    async def flaky(proposal_id, approve):
+    async def flaky(proposal_id, approve, revision):
         if proposal_id == first:
             raise RuntimeError("disk exploded")
-        return await real(proposal_id, approve)
+        return await real(proposal_id, approve, revision)
 
     monkeypatch.setattr(app.proposals, "_decide", flaky)
-    result = await app.proposals.approve_batch([first, second])
+    result = await app.proposals.approve_batch([first, second], {first: SERVER, second: SERVER})
     assert result["approved"] == [second]
     assert [item["id"] for item in result["failed"]] == [first] and "disk exploded" not in result["failed"][0]["message"]
 
@@ -1004,7 +1006,7 @@ async def test_a_malformed_row_is_reported_for_its_id_and_never_aborts_the_batch
     await app.store._run(lambda: (
         app.store._conn.execute("UPDATE proposals SET body_json = '{not json' WHERE id = ?", (bad,)), app.store._conn.commit(),
     ))
-    result = await app.proposals.approve_batch([bad, good])
+    result = await app.proposals.approve_batch([bad, good], {bad: SERVER, good: SERVER})
     assert result["approved"] == [good]
     assert [item["id"] for item in result["failed"]] == [bad]
 
@@ -1020,7 +1022,7 @@ async def test_an_audit_write_that_fails_after_the_approval_still_reports_it_app
         raise OSError("history is read only")
 
     monkeypatch.setattr(app.store, "record_owner_event", broken)
-    result = await app.proposals.approve_batch([first, second])
+    result = await app.proposals.approve_batch([first, second], {first: SERVER, second: SERVER})
     assert result["approved"] == [first, second] and result["failed"] == []
     assert "Patricia likes" in app.home.scoped(allow_private=True).read("private/NOTES.md")
     assert await app.store.pending_proposals() == []
@@ -1039,7 +1041,8 @@ async def test_approve_all_applies_the_named_memory_edits_in_order_and_reports_e
 
     async with browser(app) as client:
         response = await client.post(
-            "/api/waiting/approve-all", json={"ids": [*(ref(app, "p", ids[n]) for n in (3, 0, 1, 2)), ref(app, "p", soul), "999999"]}, headers=POST_HEADERS,
+            "/api/waiting/approve-all", json={"ids": [*(ref(app, "p", ids[n]) for n in (3, 0, 1, 2)), ref(app, "p", soul), "999999"], "revisions": revs(app, *ids, soul)},
+            headers=POST_HEADERS,
         )
         assert response.status_code == 200
         data = response.json()
@@ -1062,7 +1065,7 @@ async def test_approve_all_only_touches_the_ids_it_was_given(make_app, browser):
     first = await _propose_replace(app, "Pat likes", "Patricia likes")
     unseen = await _propose_replace(app, "Pat runs", "Patricia runs")  # arrived after the page rendered
     async with browser(app) as client:
-        data = (await client.post("/api/waiting/approve-all", json={"ids": [ref(app, "p", first)]}, headers=POST_HEADERS)).json()
+        data = (await client.post("/api/waiting/approve-all", json={"ids": [ref(app, "p", first)], "revisions": revs(app, first)}, headers=POST_HEADERS)).json()
     assert data["approved"] == [ref(app, "p", first)]
     assert [row["id"] for row in await app.proposals.pending()] == [unseen]
 
@@ -1075,7 +1078,7 @@ async def test_approve_all_skips_an_edit_an_earlier_approval_closed(make_app, br
     clash = await _file_beside(app, "Pat likes tea", "Pat likes green tea")
     last = await _propose_replace(app, "Pat reads", "Patricia reads")
     async with browser(app) as client:
-        data = (await client.post("/api/waiting/approve-all", json={"ids": [ref(app, "p", item) for item in (first, clash, last)]}, headers=POST_HEADERS)).json()
+        data = (await client.post("/api/waiting/approve-all", json={"ids": [ref(app, "p", item) for item in (first, clash, last)], "revisions": revs(app, first, clash, last)}, headers=POST_HEADERS)).json()
     assert data["ok"] is True and data["failed"] == []
     assert data["approved"] == [ref(app, "p", first), ref(app, "p", last)]
     assert data["skipped"] == [{"id": ref(app, "p", clash), "reason": "closed: superseded"}]

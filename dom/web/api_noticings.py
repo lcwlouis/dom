@@ -8,8 +8,9 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from dom.noticings import LISTED_KINDS, STATUSES
+from dom.review import CHANGED, noticing_revision
 from dom.web.model_settings import _input
-from dom.web.shared import PublicRef, owner_app, ref_key
+from dom.web.shared import PublicRef, ReviewRef, owner_app, ref_key
 
 router = APIRouter()
 PREFIX = "/api/noticings"
@@ -23,6 +24,7 @@ class Strict(BaseModel):
 class DecideNoticing(Strict):
     id: PublicRef
     decision: Literal["accept", "dismiss", "decline"]  # decline: "Not that" on a plugin pitch
+    revision: ReviewRef | None = None  # the version shown (dom/review.py); a noticing is never rewritten, so none is fine
     status: str = Field(default="", max_length=24)
     kind: str = Field(default="", max_length=24)
 
@@ -37,6 +39,7 @@ class DeleteNoticing(Strict):
 def _public_row(row: dict) -> dict:
     return {
         "id": row["public_id"],
+        "revision": noticing_revision(row),
         "day": row["day"],
         "kind": row["kind"],
         "title": row["title"],
@@ -82,12 +85,13 @@ async def decide_noticing(request: Request) -> dict:
         raise HTTPException(400, "Unknown status or kind filter.")  # checked before anything is carried out
     key = await ref_key(app, "n", body.id)
     if body.decision == "decline":
-        ok, message, row = await app.noticings.decline(key)
+        ok, message, row = await app.noticings.decline(key, revision=body.revision)
     else:
-        ok, message, row = await app.noticings.decide(key, accept=body.decision == "accept")
+        ok, message, row = await app.noticings.decide(key, accept=body.decision == "accept", revision=body.revision)
     return {
         "ok": ok,
         "message": message,
+        "changed": message == CHANGED,  # nothing was decided: `noticing` is the current version
         "noticing": _public_row(row) if row else None,
         **await _listing(app, status=body.status or None, kind=body.kind or None),
     }

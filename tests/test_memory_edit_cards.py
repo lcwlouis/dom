@@ -11,11 +11,12 @@ from dom.memory_doctor import parse_lines, tidy_fixes
 from dom.memory_edit import DOCTOR_SOURCE, PROPOSE_MEMORY_EDIT_TOOL, NoteUnreadable, apply_edit_op, check_no_cut_lines
 from dom.proposals import settled_outcome
 from dom.tools import SEARCH_TOOL
+from dom.review import SERVER
 from test_memory_edit import _ctx, _enable_self_edit, _key
 from test_owner_events import events, press
 from test_traits import put
 from test_web_auth import POST_HEADERS
-from tghelpers import OWNER, ref
+from tghelpers import OWNER, ref, rev
 
 NOTE = "private/USER.md"
 LINE = ("- Fires pots in a K1 kiln bought secondhand last spring, still learning the glaze chemistry and the cooling "
@@ -88,7 +89,7 @@ def test_whole_lines_never_cuts_a_line_to_fit():
 async def test_a_short_substring_changes_only_those_words(make_app):
     app = _app(make_app)
     proposal = await _key(app, await _propose(app, "K1", "K2"))
-    assert await app.proposals.decide(proposal, True) == "Approved"
+    assert await app.proposals.decide(proposal, True, revision=SERVER) == "Approved"
     assert _note(app) == TEXT.replace("K1", "K2")
 
 
@@ -168,7 +169,7 @@ async def test_a_second_edit_of_a_line_replaces_the_waiting_card(make_app):
     assert (await _outcomes(app))[first] == "superseded"
     markups = [str(call) for call in app.bot.of("markup", OWNER)]
     assert any("Superseded" in call for call in markups)  # its Telegram card lost its Approve button
-    assert await app.proposals.decide(first, True) == "already handled"
+    assert await app.proposals.decide(first, True, revision=SERVER) == "already handled"
 
 
 async def test_edits_of_different_lines_each_keep_their_card(make_app):
@@ -213,7 +214,7 @@ async def test_approving_closes_the_cards_it_overtook(make_app):
     clash = await _file(app, "K1", "K9")
     same = await _file(app, "K1", "K2")
     apart = await _file(app, "Sunday", "Monday")
-    assert await app.proposals.decide(chosen, True) == "Approved"
+    assert await app.proposals.decide(chosen, True, revision=SERVER) == "Approved"
     assert await _pending(app) == [apart]
     outcomes = await _outcomes(app)
     assert outcomes[clash] == "superseded" and outcomes[same] == "already in the note"
@@ -243,7 +244,7 @@ async def test_a_tap_on_a_stale_card_says_why_and_closes_it(make_app):
     app = _app(make_app)
     proposal = await _key(app, await _propose(app, "K1", "K2"))
     put(app.home, NOTE, TEXT.replace("K1", "K7"))
-    await press(app, f"prop:yes:{ref(app, 'p', proposal)}")
+    await press(app, f"prop:yes:{ref(app, 'p', proposal)}:{rev(app, proposal)}")
     assert app.bot.of("answer")[-1][2] == f"Closed, not applied: {NOTE} changed since this proposal was created."
     assert await _pending(app) == []
 
@@ -256,7 +257,7 @@ async def test_an_approval_that_cannot_succeed_for_another_reason_closes_the_car
         raise ValueError("over limit: merge or remove entries first")
 
     monkeypatch.setattr(memory_edit, "check_size_bounds", too_big)
-    result = await app.proposals.approve_batch([proposal])
+    result = await app.proposals.approve_batch([proposal], {proposal: SERVER})
     assert result["failed"] == []
     assert result["skipped"] == [{"id": proposal, "reason": "Closed, not applied: over limit: merge or remove entries first"}]
     assert (await _outcomes(app))[proposal] == "not applied"
@@ -274,7 +275,7 @@ async def test_a_card_that_can_pass_later_stays(make_app, monkeypatch, trouble):
             raise NoteUnreadable("Cannot check a private note just now.")
 
         monkeypatch.setattr(memory_edit, "check_no_private_to_public", busy)
-    outcome = await app.proposals.decide(proposal, True)
+    outcome = await app.proposals.decide(proposal, True, revision=SERVER)
     assert not outcome.startswith("Closed") and await _pending(app) == [proposal]
 
 
@@ -300,7 +301,7 @@ async def test_a_full_note_keeps_the_card_for_a_later_approval(make_app, monkeyp
         raise memory_edit.NoteFull("over limit: 900 > 800 characters; merge or remove entries first")
 
     monkeypatch.setattr(memory_edit, "check_size_bounds", full)
-    await app.proposals.approve_batch([proposal])
+    await app.proposals.approve_batch([proposal], {proposal: SERVER})
     assert proposal in [row["id"] for row in await app.proposals.pending()]
 
 

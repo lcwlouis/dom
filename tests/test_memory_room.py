@@ -11,6 +11,7 @@ import pytest
 from dom import home as home_module, memory_edit, notes
 from dom.home import RECENT, ROOM_GROWTH, Home, make_room
 from dom.memory_import import REJUDGE_KEY
+from dom.review import SERVER
 from test_memory_doctor import doctor_app, doctor_rows, body
 from test_memory_import import downtime, organized_notices, stage_all
 from test_traits import put
@@ -377,7 +378,7 @@ async def test_a_nearly_full_notes_md_gets_tidy_up_proposals_once_per_version(ma
 
     rows = await doctor_rows(app)
     merge = next(row for row in rows if body(row)["new"] == merged["new"])
-    assert await app.proposals.decide(merge["id"], True) == "Approved"
+    assert await app.proposals.decide(merge["id"], True, revision=SERVER) == "Approved"
     former = app.home.scoped(True).read(notes.former_rel(TIGHT))
     assert [(line, reason) for line, _, reason in map(notes.parse_former, former.splitlines())] == [
         ("- Likes oat milk in coffee", "replaced"),

@@ -17,6 +17,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPrevie
 from dom import asked_send, guard, pings
 from dom.active_context import db as pac_db
 from dom.actions import Actions, Bubble, VideoNote
+from dom.review import SERVER
 from dom.mind import CODE_ASK, ask_gist, asks_first, describe_rule, message_chat, ping_lessons, switch_for
 from dom.store.store import PREVIEW_PATIENCE, UNDO_GRACE
 from dom.style import scrub_dashes
@@ -557,9 +558,11 @@ class CrossChat:
             return f"Not sent: {error}"
         return f'Queued for "{title}". The history says Sent once it has gone out.'
 
-    async def approved(self, item_id: int) -> None:
-        await self.store.change_cross_chat(item_id, "awaiting_approval", "queued", self.now().isoformat())
+    async def approved(self, item_id: int) -> bool:
+        """Queue an approved card's message; False when it could not be (it is no longer waiting for approval)."""
+        queued = await self.store.change_cross_chat(item_id, "awaiting_approval", "queued", self.now().isoformat())
         self._wake.set()
+        return queued
 
     async def rejected(self, item_id: int) -> None:
         await self.store.change_cross_chat(
@@ -919,7 +922,7 @@ class CrossChat:
             if was == "queued" and row["send_after"] is not None:
                 await self.cancel_send(item_id)
             elif was == "awaiting_approval" and row["proposal_id"] is not None:
-                await self.app.proposals.decide(row["proposal_id"], False)
+                await self.app.proposals.decide(row["proposal_id"], False, revision=SERVER)  # a refusal: nothing goes out
             now = (await self.store.cross_chat_item(item_id))["status"]
             keyboard = [[InlineKeyboardButton(text=label, callback_data=f"{DONT_BUTTON.format(item_id)}:{key}")
                          for key, label in DONT_CHOICES[:2]],

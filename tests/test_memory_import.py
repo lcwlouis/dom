@@ -6,10 +6,11 @@ from aiogram.types import Document
 
 from dom.memory_import import MAX_ATTEMPTS, MAX_ERROR_BACKOFF_SECONDS, RETRY_BACKOFF_SECONDS
 from dom.telegram import handlers
+from dom.review import SERVER
 from test_owner_events import events, press
 from test_traits import put
 from test_usage import online
-from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, ref, tg
+from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, ref, tg, rev
 
 ONE_MB = 1024 * 1024
 
@@ -138,10 +139,10 @@ async def test_a_reimport_skips_facts_the_owner_rejected_and_the_preview_agrees(
     app = make_app()
     await app.memory_import.run("claude", "- Prefers tea\n- Owns a kettle\n")
     rows = {row["title"]: row["id"] for row in await app.proposals.pending()}
-    assert await app.proposals.decide(rows["Prefers tea"], False) == "Rejected"
+    assert await app.proposals.decide(rows["Prefers tea"], False, revision=SERVER) == "Rejected"
     # A fact Dom proposed himself and the owner rejected is not an import's, so it never blocks one.
     own = await app.proposals.create("memory_fact", "Reads mysteries", {"file": "USER.md", "text": "Reads mysteries"}, "reflection", notify=False)
-    assert await app.proposals.decide(own, False) == "Rejected"
+    assert await app.proposals.decide(own, False, revision=SERVER) == "Rejected"
     text = "- prefers  TEA\n- Owns a kettle\n- Reads mysteries\n- Walks on Sundays\n"
     preview = await app.memory_import.preview(text)
     assert (preview.facts, preview.rejected, preview.duplicates) == (["Reads mysteries", "Walks on Sundays"], 1, 1)
@@ -224,7 +225,7 @@ async def test_proposals_pages_ten_and_bulk_approval_targets_the_original_page(m
     bulk = callbacks["Approve all on this page"]
     await press(app, bulk, FRIEND)
     assert len(await app.proposals.pending()) == 12
-    assert callbacks["Reject 1"] == f"prop:no:{ref(app, 'p', 1)}"
+    assert callbacks["Reject 1"] == f"prop:no:{ref(app, 'p', 1)}:{rev(app, 1)}"
     await press(app, callbacks["Reject 1"])
     await press(app, bulk)
     assert app.bot.of("answer")[-1][2] == "Approved 9."
@@ -255,7 +256,7 @@ async def test_approved_imports_stage_when_user_md_is_full_and_organize_only_in_
     assert len(pending) == 3
     # Approving all three succeeds without hitting USER.md's 1,375-char limit.
     for row in pending:
-        assert await app.proposals.decide(row["id"], True) == "Approved"
+        assert await app.proposals.decide(row["id"], True, revision=SERVER) == "Approved"
     staged = await app.memory_import.staged()
     assert len(staged) == 3
 
@@ -967,7 +968,7 @@ async def test_imported_reminder_waits_for_approval_and_does_not_fire(make_app, 
     now = await downtime(app)
     await app.memory_import.run("chatgpt", "- Stretching at 20:10 daily")
     (imported,) = await app.proposals.pending()
-    assert await app.proposals.decide(imported["id"], True) == "Approved"
+    assert await app.proposals.decide(imported["id"], True, revision=SERVER) == "Approved"
     app.script.contents = [json.dumps({
         "notes_add": [{"text": "Stretching at 20:10 daily", "facts": [1]}],
         "reminders": [{
@@ -989,7 +990,7 @@ async def test_imported_reminder_waits_for_approval_and_does_not_fire(make_app, 
         await app.dispatch.reminders.tick()
         assert not app.bot.of("send", OWNER)
         app.dispatch.now.at = now
-        result = await client.post("/api/waiting/decide", headers=POST_HEADERS, json={"id": card["id"], "decision": "approve"})
+        result = await client.post("/api/waiting/decide", headers=POST_HEADERS, json={"id": card["id"], "decision": "approve", "revision": card["revision"]})
         assert result.json()["ok"]
 
     (reminder,) = await app.dispatch.reminders.active()
@@ -1015,9 +1016,9 @@ async def test_imported_assistant_task_is_flagged_and_cannot_be_approved(make_ap
         (card,) = (await client.get("/api/waiting?kind=reminder")).json()["cards"]
         assert not card["can_approve"] and "Turn on scheduled jobs in Settings to run this." in card["text"]
         assert card["can_make_job"] is False
-        reply = await client.post("/api/waiting/decide", headers=POST_HEADERS, json={"id": card["id"], "decision": "approve"})
-        assert reply.json()["ok"] is False
-        rejected = await client.post("/api/waiting/decide", headers=POST_HEADERS, json={"id": card["id"], "decision": "reject"})
+        reply = await client.post("/api/waiting/decide", headers=POST_HEADERS, json={"id": card["id"], "decision": "approve", "revision": card["revision"]})
+        assert reply.json()["ok"] is False and reply.json()["approval"] == "pending"
+        rejected = await client.post("/api/waiting/decide", headers=POST_HEADERS, json={"id": card["id"], "decision": "reject", "revision": card["revision"]})
         assert rejected.json()["ok"]
 
     assert await app.memory_import.staged() == []
@@ -1065,9 +1066,9 @@ async def test_replayed_proposal_and_concurrent_approval_create_only_one_reminde
     assert await app.memory_import.staged() == []
     (proposal,) = await app.proposals.pending()
 
-    results = await asyncio.gather(*(app.proposals.decide(proposal["id"], True) for _ in range(2)))
+    results = await asyncio.gather(*(app.proposals.decide(proposal["id"], True, revision=SERVER) for _ in range(2)))
     assert sorted(results) == ["Approved", "already handled"]
-    assert await app.proposals.decide(proposal["id"], True) == "already handled"
+    assert await app.proposals.decide(proposal["id"], True, revision=SERVER) == "already handled"
     assert len(await reminders.active()) == 1
 
 
@@ -1100,14 +1101,14 @@ async def test_memory_review_shows_and_decides_imported_reminders_and_flags_assi
         assert "Turn on scheduled jobs in Settings to run this." in task["unavailable"]
         assert task["can_make_job"] is False
 
-        refused = await client.post("/api/memory/proposal", headers=POST_HEADERS, json={"id": task["id"], "decision": "approve"})
+        refused = await client.post("/api/memory/proposal", headers=POST_HEADERS, json={"id": task["id"], "decision": "approve", "revision": task["revision"]})
         assert refused.status_code == 409
-        dismissed = await client.post("/api/memory/proposal", headers=POST_HEADERS, json={"id": task["id"], "decision": "reject"})
+        dismissed = await client.post("/api/memory/proposal", headers=POST_HEADERS, json={"id": task["id"], "decision": "reject", "revision": task["revision"]})
         assert dismissed.status_code == 200 and [item["id"] for item in dismissed.json()["reminders"]] == [plain["id"]]
 
-        approved = await client.post("/api/memory/proposal", headers=POST_HEADERS, json={"id": plain["id"], "decision": "approve"})
+        approved = await client.post("/api/memory/proposal", headers=POST_HEADERS, json={"id": plain["id"], "decision": "approve", "revision": plain["revision"]})
         assert approved.status_code == 200 and approved.json()["reminders"] == []
-        again = await client.post("/api/memory/proposal", headers=POST_HEADERS, json={"id": plain["id"], "decision": "approve"})
+        again = await client.post("/api/memory/proposal", headers=POST_HEADERS, json={"id": plain["id"], "decision": "approve", "revision": plain["revision"]})
         assert again.status_code == 404
 
     (active,) = await app.dispatch.reminders.active()
@@ -1125,7 +1126,7 @@ async def test_cancelling_a_matching_reminder_after_import_makes_approval_refuse
     newer = await reminders.create("2026-12-12T10:00", "Dentist", repeat="weekly")
     assert await reminders.cancel(newer)
 
-    assert "matching reminder was cancelled" in await app.proposals.decide(proposal["id"], True)
+    assert "matching reminder was cancelled" in await app.proposals.decide(proposal["id"], True, revision=SERVER)
     assert await app.proposals.pending() == [proposal]
     assert await reminders.active() == []
 
@@ -1172,8 +1173,8 @@ async def test_reminder_proposal_never_marks_a_fact_placed_and_notes_keep_it(mak
     assert await app.memory_import.staged() == []
     pending = {row["title"]: row for row in await app.proposals.pending()}
     assert set(pending) == {"Stretch", "Dentist", "Send a morning brief with market headlines"}
-    assert await app.proposals.decide(pending["Dentist"]["id"], False) == "Rejected"
-    assert await app.proposals.decide(pending["Send a morning brief with market headlines"]["id"], False) == "Rejected"
+    assert await app.proposals.decide(pending["Dentist"]["id"], False, revision=SERVER) == "Rejected"
+    assert await app.proposals.decide(pending["Send a morning brief with market headlines"]["id"], False, revision=SERVER) == "Rejected"
     app.dispatch.now.at = now + timedelta(days=15)
     await app.proposals.expire()
     assert await app.proposals.pending() == []
@@ -1194,7 +1195,7 @@ async def test_rejected_or_expired_reminder_proposal_does_not_block_reproposing(
     assert await reminders.propose_import(
         "2026-12-05T10:00", "Dentist", "normal", "", source="import:claude", assistant_task=False,
     ) == "existing"
-    assert await app.proposals.decide(first["id"], False) == "Rejected"
+    assert await app.proposals.decide(first["id"], False, revision=SERVER) == "Rejected"
 
     assert await reminders.propose_import(
         "2026-12-05T10:00", "Dentist", "normal", "", source="import:claude", assistant_task=False,
@@ -1230,10 +1231,10 @@ async def test_approving_a_past_repeating_reminder_advances_to_next_due_while_on
 
     # Move past all four initial times (2026-12-01 is Tuesday).
     app.dispatch.now.at = now.replace(year=2026, month=12, day=1, hour=10, minute=0)
-    assert await app.proposals.decide(pending["Stretch"]["id"], True) == "Approved"
-    assert await app.proposals.decide(pending["Weekly review"]["id"], True) == "Approved"
-    assert await app.proposals.decide(pending["Standup"]["id"], True) == "Approved"
-    assert "proposed time has passed" in await app.proposals.decide(pending["Dentist"]["id"], True)
+    assert await app.proposals.decide(pending["Stretch"]["id"], True, revision=SERVER) == "Approved"
+    assert await app.proposals.decide(pending["Weekly review"]["id"], True, revision=SERVER) == "Approved"
+    assert await app.proposals.decide(pending["Standup"]["id"], True, revision=SERVER) == "Approved"
+    assert "proposed time has passed" in await app.proposals.decide(pending["Dentist"]["id"], True, revision=SERVER)
 
     active = {row["text"]: row["due_at"] for row in await reminders.active()}
     assert active == {
@@ -1733,7 +1734,7 @@ async def test_approvals_while_the_organizer_waits_on_the_model_are_kept(make_ap
     rows = [row for row in await app.proposals.pending() if row["kind"] == "memory_fact"]
     tick = asyncio.create_task(app.memory_import.tick())
     await asyncio.wait_for(entered.wait(), 5)
-    results = await asyncio.wait_for(asyncio.gather(*(app.proposals.decide(row["id"], True) for row in rows)), 5)
+    results = await asyncio.wait_for(asyncio.gather(*(app.proposals.decide(row["id"], True, revision=SERVER) for row in rows)), 5)
     assert results == ["Approved", "Approved"]
     gate.set()
     await asyncio.wait_for(tick, 5)

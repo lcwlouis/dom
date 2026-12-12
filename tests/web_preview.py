@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from dom import allowances, capabilities, side_threads, traits  # noqa: E402
 from dom.active_context import control, db, learning  # noqa: E402
 from dom.config import load_config  # noqa: E402
+from dom.review import SERVER  # noqa: E402
 from dom.briefs import write_brief  # noqa: E402
 from dom.actions import SendFile  # noqa: E402
 from dom.desktop import guest_files  # noqa: E402
@@ -521,7 +522,7 @@ async def seed(app: handlers.App) -> None:
     await app.memory_import.run("claude", "- Plays the trumpet")
     for row in await app.proposals.pending():
         if row["title"] == "Plays the trumpet":
-            await app.proposals.decide(row["id"], False)
+            await app.proposals.decide(row["id"], False, revision=SERVER)
     # The last fact is one long link, which must wrap in the review on a phone.
     await app.memory_import.run(
         "chatgpt",
@@ -701,7 +702,7 @@ async def seed_system(app: handlers.App) -> None:
         now, scope="chat", chat_id=CREW, kind="ask", effect="never", description="polls are never for me",
     )
     old = await app.proposals.create("soul_edit", "Mention tea", {"old": "Dom likes quiet evenings.", "new": "Dom likes quiet evenings and tea."}, "reflection", notify=False)
-    await app.proposals.decide(old, False)
+    await app.proposals.decide(old, False, revision=SERVER)
 
     # Goals and noticings (R6, R7): two goals under way, one paused, and two things Dom noticed overnight.
     walk = await app.goals.create("Walk 8,000 steps most days", category="health", check_in_rhythm="every_few_days")
@@ -1041,7 +1042,7 @@ async def seed_jobs(app: handlers.App) -> None:
     )
     assert imported_card == "proposed"
     card_id = store._conn.execute("SELECT id FROM proposals WHERE kind = 'job' AND status = 'pending'").fetchone()[0]
-    fx = await store.approve_job_proposal(card_id, created, "unlimited", lambda body: (fx_fields, "daily"))
+    fx = await store.approve_job_proposal(card_id, created, "unlimited", lambda body: (fx_fields, "daily"), revision=SERVER)
     assert fx is not None
     nudge = await store.create_job(
         {

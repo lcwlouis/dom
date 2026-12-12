@@ -16,6 +16,7 @@ from dom.presence import parse_habits
 from dom.web import api_between
 from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, migrate_database
 from dom.telegram.handlers import handle_message
+from dom.review import SERVER
 from test_cross_chat import approve_chat, call_tool, process_ready
 from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg, turn_requests
 
@@ -1275,7 +1276,7 @@ async def test_a_voice_answer_is_checked_again_right_before_it_is_sent(make_app)
     await process_ready(app)
     [pending] = await app.proposals.pending() or [None]
     if pending is not None:  # a voice answer may need its card: approve it
-        await app.proposals.decide(pending["id"], True)
+        await app.proposals.decide(pending["id"], True, revision=SERVER)
         await process_ready(app)
     assert sent_voices == []
     [answer] = [row for row in await app.store.cross_chat_items() if row["kind"] == "message"]

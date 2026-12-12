@@ -10,6 +10,7 @@ from dom.memory_checkup import MEMORY_CHECKUP_TOOL, repeated_phrases
 from dom.memory_edit import PROPOSE_MEMORY_EDIT_TOOL
 from dom.models import StoredMessage
 from dom.tools import enabled_tools
+from dom.review import SERVER
 from test_memory_doctor import NOW, DoctorJev, doctor_app, doctor_rows, private
 from test_memory_edit import _ctx
 from test_traits import put
@@ -83,7 +84,7 @@ async def test_the_fix_offered_goes_through_the_normal_approval_card(make_app):
     assert json.loads(raw)["status"] == "waiting for the owner's approval"
     (row,) = await app.proposals.pending()
     assert JOKE in app.home.read(NOTE)
-    assert await app.proposals.decide(row["id"], True) == "Approved"
+    assert await app.proposals.decide(row["id"], True, revision=SERVER) == "Approved"
     assert app.home.read(NOTE) == f"- {FACT}\n"
 
 

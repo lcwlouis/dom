@@ -9,6 +9,7 @@ from aiogram.methods import SendMessage
 
 from dom.store import Store
 from dom.store import store as storage
+from dom.review import SERVER
 from test_attention import until
 from test_cross_chat import approve_chat, draft, process_ready
 from tghelpers import FRIEND, GROUP, OWNER
@@ -33,10 +34,10 @@ async def test_restart_reconciles_every_state(make_app, initial, after_restart, 
     if initial in ("awaiting_approved", "awaiting_rejected"):
         # Simulate a crash after the durable decision, before Proposals.decide could notify the worker.
         decision = initial.removeprefix("awaiting_")
-        assert await app.store.decide_proposal(card["id"], decision, at, app.proposals._apply)
+        assert await app.store.decide_proposal(card["id"], decision, at, app.proposals._apply, revision=SERVER)
         assert (await app.store.cross_chat_items())[0]["status"] == "awaiting_approval"
     if initial in ("queued", "queued_expired", "sending"):
-        await app.proposals.decide(card["id"], True)
+        await app.proposals.decide(card["id"], True, revision=SERVER)
     if initial == "sending":
         assert await app.store.change_cross_chat(item["id"], "queued", "sending", at)
     if initial in ("awaiting_expired", "queued_expired"):
@@ -53,7 +54,7 @@ async def test_restart_reconciles_every_state(make_app, initial, after_restart, 
         await process_ready(restarted)
         assert not restarted.bot.of("send", GROUP)
         assert (await restarted.store.get_proposal(card["id"]))["status"] == "pending"
-        await restarted.proposals.decide(card["id"], True)
+        await restarted.proposals.decide(card["id"], True, revision=SERVER)
     await process_ready(restarted)
     [settled] = await restarted.store.cross_chat_items()
     assert settled["status"] == delivery
@@ -74,7 +75,7 @@ async def test_worker_finishes_in_flight_send_but_leaves_the_next_queued_on_shut
     for text in ("first", "second"):
         assert (await draft(app, text=text)).startswith("Waiting")
         [card] = await app.proposals.pending()
-        await app.proposals.decide(card["id"], True)
+        await app.proposals.decide(card["id"], True, revision=SERVER)
     sending, finish = asyncio.Event(), asyncio.Event()
     send = app.bot.send_message
 
@@ -105,7 +106,7 @@ async def test_dispatch_tick_restarts_a_crashed_worker(make_app, monkeypatch):
     await approve_chat(app, GROUP)
     assert (await draft(app)).startswith("Waiting")
     [card] = await app.proposals.pending()
-    await app.proposals.decide(card["id"], True)
+    await app.proposals.decide(card["id"], True, revision=SERVER)
     tick = asyncio.Event()
     async def wait_for_tick(_):
         await tick.wait()
@@ -139,7 +140,7 @@ async def test_send_retries_only_explicit_pre_delivery_failures(make_app, monkey
     await approve_chat(app, GROUP)
     await draft(app)
     [card] = await app.proposals.pending()
-    await app.proposals.decide(card["id"], True)
+    await app.proposals.decide(card["id"], True, revision=SERVER)
     method = SendMessage(chat_id=GROUP, text="Test")
     attempt = 0
     send = app.bot.send_message
@@ -175,7 +176,7 @@ async def test_approved_delivery_follows_target_migration(make_app, monkeypatch,
     await approve_chat(app, GROUP, "Book Club")
     await draft(app, text="I am running late.")
     [card] = await app.proposals.pending()
-    await app.proposals.decide(card["id"], True)
+    await app.proposals.decide(card["id"], True, revision=SERVER)
     if migration_error:
         send = app.bot.send_message
         async def send_or_migrate(chat_id, text, **kwargs):
@@ -220,7 +221,7 @@ async def test_v22_proposals_migrate_intact_and_legacy_projection_still_reads(tm
             key = await store.create_proposal(kind, f"Example {kind}", {"example": index}, "test", at)
             assert key == index
             if index % 2 == 0:
-                await store.decide_proposal(key, "rejected", at, lambda *_: None)
+                await store.decide_proposal(key, "rejected", at, lambda *_: None, revision=SERVER)
         store.close()
 
     path = tmp_path / "state.db"
@@ -256,7 +257,7 @@ async def test_delivery_rechecks_the_card_and_target_after_typing(make_app, chan
     await approve_chat(app, GROUP)
     await draft(app)
     [card] = await app.proposals.pending()
-    await app.proposals.decide(card["id"], True)
+    await app.proposals.decide(card["id"], True, revision=SERVER)
 
     async def while_typing(_):
         if change == "expiry":

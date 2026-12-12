@@ -14,6 +14,7 @@ from dom.config import BetweenChatsConfig, Config
 from dom.follow_ups import CANARY_PATH, MIND_NOTE, STARTED, judge, target_for
 from dom.openers import LAST_MESSAGE, SENT_COUNT
 from dom.telegram.handlers import handle_message
+from dom.review import SERVER
 from test_cross_chat import approve_chat, process_ready
 from test_cross_chat_undo import DELAY, previews, tap
 from test_owner_controls import buttons
@@ -1650,7 +1651,7 @@ async def test_a_leak_check_that_does_not_clear_it_asks_the_owner_on_a_card(make
     await process_ready(app)
     assert app.bot.of("send", FRIEND) == [] and items(app)[0]["state"] == "waiting"
     [card] = await app.proposals.pending()
-    assert await app.proposals.decide(card["id"], True) == "Approved"
+    assert await app.proposals.decide(card["id"], True, revision=SERVER) == "Approved"
     await process_ready(app)
     [(_, _, text, _)] = app.bot.of("send", FRIEND)
     assert text == "hey, how did the interview go?" and items(app)[0]["state"] == "done"

@@ -93,6 +93,10 @@ OWNER_COMMANDS = [
 
 PROPOSALS_PER_PAGE = 10
 BULK_KINDS = ("memory_fact", "skill", "lan_address")  # what "Approve all" applies; the rest keep their own button
+# The revision of each proposal on the latest /proposals lists, under the token their "Approve all on this page" button
+# carries: 10 revisions do not fit in Telegram's 64-byte callback data, and each proposal is checked against its own.
+PAGES_KEY = "proposal-pages"
+PAGES_KEPT = 20
 MAX_MESSAGE = 4096  # Telegram's limit for a message's text
 MAX_BUTTONS = 100  # Telegram's limit for one keyboard
 MAX_MEMBER_LOOKUPS = 30  # get_chat_member_count calls per /chats, 0.2 s apart
@@ -984,7 +988,7 @@ async def show_proposals(app: App, page: int = 1) -> None:
     for number, row in enumerate(shown, start + 1):
         text = " ".join(proposals.summary(row, number=number).split())
         preview = text.encode("utf-16-le")[:720].decode("utf-16-le", errors="ignore")
-        controls = proposals.buttons(row["public_id"], number=number)
+        controls = proposals.buttons(row["public_id"], row["revision"], number=number)
         # A job with no days picked, and a reminder that reads like an instruction, are decided from their own card.
         body = json.loads(row["body_json"])
         card_only = (row["kind"] == "job" and not body.get("days")) or (row["kind"] == "reminder" and needs_review(body))
@@ -998,10 +1002,7 @@ async def show_proposals(app: App, page: int = 1) -> None:
             controls.append(review)
         lines.append(preview)
         keyboard.append(controls)
-    # IDs are ascending and never reused. The range refers to this page even if other proposals are decided.
-    keyboard.append([InlineKeyboardButton(
-        text="Approve all on this page", callback_data=f"prop:all:{shown[0]['public_id']}:{shown[-1]['public_id']}",
-    )])
+    keyboard.append([InlineKeyboardButton(text="Approve all on this page", callback_data=f"prop:all:{await _issue_page(app, shown)}")])
     navigation = []
     if page > 1:
         navigation.append(InlineKeyboardButton(text="Previous", callback_data=f"prop:page:{page - 1}"))
@@ -1016,11 +1017,37 @@ async def show_proposals(app: App, page: int = 1) -> None:
     )
 
 
-async def approve_proposal_page(app: App, first: int, last: int) -> str:
+async def _issue_page(app: App, shown: list[dict]) -> str:
+    """Keep the revision of each proposal a /proposals list shows, under a token for its Approve all button."""
+    token = secrets.token_hex(4)
+
+    def change(values: dict[str, str | None]) -> dict[str, str]:
+        try:
+            pages = json.loads(values[PAGES_KEY] or "{}")
+        except ValueError:
+            pages = {}
+        pages[token] = {str(row["id"]): row["revision"] for row in shown}
+        return {PAGES_KEY: json.dumps(dict(list(pages.items())[-PAGES_KEPT:]))}
+
+    await app.store.kv_update([PAGES_KEY], change)
+    return token
+
+
+async def issued_page(app: App, token: str) -> dict[int, str] | None:
+    """The proposals a list's Approve all button was shown with, each with its revision; None for a list too old."""
+    try:
+        found = json.loads(await app.store.kv_get(PAGES_KEY) or "{}").get(token)
+    except ValueError:
+        return None
+    return {int(key): revision for key, revision in found.items()} if isinstance(found, dict) else None
+
+
+async def approve_proposal_page(app: App, issued: dict[int, str]) -> str:
     """Approve the memory facts, skills and LAN address changes on one page, each through its own decision path and
-    validation. A soul edit changes who Dom is and a plugin runs code, so each keeps its own Approve button."""
-    rows = [row for row in await app.proposals.pending() if first <= row["id"] <= last]
-    if not rows or len(rows) > PROPOSALS_PER_PAGE:
+    validation, and each only as the version the page showed (`issued`: id to revision): one that changed since is
+    skipped and reported. A soul edit changes who Dom is and a plugin runs code, so each keeps its own Approve button."""
+    rows = [row for row in await app.proposals.pending() if row["id"] in issued]
+    if not rows:
         return "already handled"
     bulk = [row for row in rows if row["kind"] in BULK_KINDS]
     souls = sum(row["kind"] == "soul_edit" for row in rows)
@@ -1036,14 +1063,19 @@ async def approve_proposal_page(app: App, first: int, last: int) -> str:
         held += " Plugins need their own review and approval."
     if any(row["kind"] == "job" for row in rows):
         held += " Scheduled jobs need their own approval."
-    results = [await app.proposals.decide(row["id"], True) for row in bulk]
-    approved = results.count("Approved")
-    errors = [result for result in results if result not in ("Approved", "already handled")]
+    results = [await app.proposals.decide(row["id"], True, revision=issued[row["id"]]) for row in bulk]
+    approved = sum(result.approval == "approved" for result in results)
+    changed = sum(result.approval == "changed" for result in results)
+    errors = [result.message for result in results if result.approval not in ("approved", "handled", "changed")]
+    if changed:  # first, so a long list of held kinds never cuts it off
+        held = (" 1 changed since this list was shown and was not approved: send /proposals to review it."
+                if changed == 1 else
+                f" {changed} changed since this list was shown and were not approved: send /proposals to review them.") + held
     if not approved and not errors:
-        return held.strip() or "already handled"
+        return held.strip()[:200] or "already handled"
     if errors:
         return f"Approved {approved}. {len(errors)} still pending. {errors[0]}"[:180]
-    return f"Approved {approved}.{held}"
+    return f"Approved {approved}.{held}"[:200]
 
 
 async def show_settled_proposals(app: App) -> None:

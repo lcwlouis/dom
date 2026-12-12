@@ -17,6 +17,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from dom import allowances
+from dom.review import CHANGED, ReviewChanged, permission_revision
 from dom.desktop import tools as desktop_tools
 from dom.desktop.sandbox import DEFAULT
 from dom.notice import REVIEW_LABEL, link_button, send_notice
@@ -716,8 +717,11 @@ class DesktopPermissions:
         *,
         via: Literal["telegram", "dashboard"],
         token: str | None = None,
+        revision: str | None = None,
     ) -> tuple[bool, str]:
-        """Apply owner decision to a pending desktop permission request."""
+        """Apply owner decision to a pending desktop permission request. `revision`, from the dashboard, is the version
+        the owner saw (dom/review.py); a Telegram card's buttons carry its own token instead. What a request asks is
+        never rewritten once filed, so either names exactly what was shown."""
         if decision not in _DECISION_STATUS:
             return False, "invalid decision"
         row = await self.app.store.get_desktop_permission_request(request_id)
@@ -758,7 +762,10 @@ class DesktopPermissions:
         )
         status = "allowed_once" if downgraded_always else _DECISION_STATUS[decision]
         now = self._now()
-        updated = await self.app.store.decide_desktop_permission_request(request_id, status, via, now)
+        try:
+            updated = await self.app.store.decide_desktop_permission_request(request_id, status, via, now, revision=revision)
+        except ReviewChanged:
+            return False, CHANGED
         if updated is None:
             return False, "already handled"
         # The decision is committed: wake whatever waits on it now, before any further network work, so a timeout in
@@ -939,6 +946,7 @@ class DesktopPermissions:
         return [
             {
                 "id": row["id"],
+                "revision": permission_revision(row),
                 "action": row["action"],
                 "action_label": ACTION_META.get(row["action"], {}).get("label", row["action"]),
                 "google": row["action"] in GOOGLE_ACTIONS,

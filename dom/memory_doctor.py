@@ -75,6 +75,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from dom import fact_judge, fact_match, notes
 from dom.capabilities import states_own_capability
 from dom.home import Home, content_version, has_room, limit_for
+from dom.review import SERVER
 from dom.jev import JevUnavailable
 from dom.memory import db as memory_db, edits as fact_edits, service as memory_service
 from dom.memory import visibility as memory_vis
@@ -1666,11 +1667,11 @@ class MemoryDoctor:
             if "changed before the edit could be filed" in str(error):
                 return "retry", "That note changed just now; try again."
             return "answered", _short(f"Couldn't change it: {error}", 190)  # a callback toast holds 200 characters
-        outcome = await app.proposals.decide(proposal_id, True)
+        outcome = (await app.proposals.decide(proposal_id, True, revision=SERVER)).message  # the owner chose it on this card
         if outcome != "Approved":
             if (await self._present(drop[0], drop[1]) is False
                     or (keep[0] is not None and await self._present(keep[0], keep[1]) is False)):
-                await app.store.decide_proposal(proposal_id, "rejected", self._stamp(), lambda *_: None)
+                await app.store.decide_proposal(proposal_id, "rejected", self._stamp(), lambda *_: None, revision=SERVER)
                 return "gone", "That line changed since I asked; nothing was changed."
             return "answered", _short(outcome, 190)  # the outcome says whether it still waits on the Waiting page
         if keep[0] is None:
@@ -1694,7 +1695,7 @@ class MemoryDoctor:
             proposal_id = await app.proposals.create("memory_edit", "", request, SOURCE, notify=False)
         except ValueError as error:
             return "answered", _short(f"Couldn't change it: {error}", 190)
-        outcome = await app.proposals.decide(proposal_id, True)
+        outcome = (await app.proposals.decide(proposal_id, True, revision=SERVER)).message  # the owner chose it on this card
         if outcome != "Approved":
             if not await self._present(*drop):
                 return "gone", "That fact changed since I asked; nothing was changed."
