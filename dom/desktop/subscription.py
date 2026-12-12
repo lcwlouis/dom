@@ -43,7 +43,7 @@ from time import monotonic
 from typing import NamedTuple
 
 from dom import acp
-from dom.config import SubscriptionBuildsConfig
+from dom.config import SUBSCRIPTION_LABELS, SubscriptionBuildsConfig
 from dom.desktop.client import SandboxError
 
 log = logging.getLogger(__name__)
@@ -78,7 +78,7 @@ ENV: dict[str, dict[str, str]] = {
     "claude": {"ENABLE_CLAUDEAI_MCP_SERVERS": "false"},
     "codex": {"CODEX_CONFIG": json.dumps(CODEX_CONFIG)},
 }
-LABELS = {"claude": "Claude Code", "codex": "Codex"}
+LABELS = SUBSCRIPTION_LABELS
 
 NOTE = (
     "You are building in the project at {root} (its name is {name}), a git repo. Work only in that folder. Its "

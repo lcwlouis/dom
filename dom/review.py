@@ -34,8 +34,14 @@ Revision = str | None | Unreviewed  # what a decision brings back: a revision, n
 class ReviewChanged(Exception):
     """The item is not the version the decision names. Raised inside the claim's transaction, so nothing is written."""
 
-    def __init__(self) -> None:
-        super().__init__(CHANGED)
+    def __init__(self, message: str = CHANGED) -> None:
+        super().__init__(message)
+
+
+class SettingsChanged(ReviewChanged):
+    """The item reads as the owner reviewed it, but the settings it would be carried out under changed since (a
+    subscription build's coding agent and its rules, dom.projects.policy_change). Raised inside the claim's
+    transaction like ReviewChanged; the message tells the owner what changed, and they are asked again."""
 
 
 def digest(kind: str, *values: Any) -> str:

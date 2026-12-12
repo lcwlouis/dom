@@ -151,6 +151,7 @@ class Build:
     engine: str = "dom"
     limits: dict = field(default_factory=dict)
     approved: bool = False  # engine B: the owner's tap was taken for this run (recorded by DesktopFleet.enqueue)
+    policy: dict | None = None  # engine B: the agent and rules the owner approved (None: from before they were recorded)
     sandbox: dict = field(default_factory=dict)
 
     @classmethod
@@ -163,6 +164,7 @@ class Build:
         if snapshot.get("engine") == projects.SUBSCRIPTION:
             build.engine, build.limits = projects.SUBSCRIPTION, projects.check_limits(snapshot.get("limits"))
             build.approved = snapshot.get("approved") is True
+            build.policy = snapshot.get("policy") if isinstance(snapshot.get("policy"), dict) else None
         return build
 
     @property

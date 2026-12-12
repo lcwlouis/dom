@@ -196,7 +196,7 @@ A build typed by Claude Code or Codex on your subscription, with its tools on, i
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `desktop.builds.subscription.enabled` | `false` | Let Dom offer a build typed by your subscription coding agent (engine B). Every run asks you first, on a card with the brief and its limits. It runs in a Docker Sandboxes microVM (the `sbx` CLI) that holds only that project, reaches only the agent's vendor, and never sees Dom's home, keys or your login. Off: start_desktop_task refuses engine = subscription, and a card tapped later does not start one. |
+| `desktop.builds.subscription.enabled` | `false` | Let Dom offer a build typed by your subscription coding agent (engine B). Every run asks you first, on a card with the brief, its limits and the agent that runs it; if the agent or its rules change before it runs, it asks again. It runs in a Docker Sandboxes microVM (the `sbx` CLI) that holds only that project, reaches only the agent's vendor, and never sees Dom's home, keys or your login. Off: start_desktop_task refuses engine = subscription, and a card tapped later does not start one. |
 | `desktop.builds.subscription.agent` | `"claude"` | The coding agent: claude (Claude Code, through claude-agent-acp) or codex (through codex-acp). |
 | `desktop.builds.subscription.sbx` | `"sbx"` | Docker's Sandboxes CLI, by name on PATH or as a full path. |
 | `desktop.builds.subscription.command` | `[]` | The agent's ACP adapter inside the sandbox, as a command and its arguments. Empty: claude-agent-acp for claude, codex-acp for codex. The sandbox installs nothing, so its template must already hold it. |

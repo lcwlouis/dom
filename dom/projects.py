@@ -44,6 +44,7 @@ from collections.abc import Collection
 from typing import IO
 from urllib.parse import urlsplit
 
+from dom.config import SUBSCRIPTION_LABELS
 from dom.plugins.manifest import read_plugin, validate_name
 from dom.plugins.pages import AXE_VERSION
 from dom.workspace import Tree, WorkspaceError
@@ -80,6 +81,7 @@ PLUGIN_CHECKS = "build_plugin"
 # coding agent in a Docker sandbox (engine B, dom.desktop.subscription), which every run asks the owner for first.
 SUBSCRIPTION = "subscription"
 ENGINES = ("dom", SUBSCRIPTION)
+SUBSCRIPTION_TITLE = "Build on your subscription"  # its approval card's title
 # A plugin project's test command, fixed by Dom: stdlib unittest on tests/, with Dom's `domtest` on the path.
 PLUGIN_TEST = "python3 -m unittest discover -s tests"
 PLUGIN_PREFIX = "plugin-"
@@ -894,8 +896,10 @@ def prepare(home: Path, spec: dict, approved: Manifest | None = None) -> dict:
         raise ProjectError(problem)
     snapshot = {"kind": kind, "name": name, "checks": spec["checks"], "manifest": manifest.as_dict(), "created": created}
     if spec.get("engine") == SUBSCRIPTION:
+        # The policy the owner approved (None on a snapshot from before it was recorded): the run compares it with
+        # the one configured then, and never runs under another (policy_change).
         snapshot |= {"engine": SUBSCRIPTION, "limits": check_limits(spec.get("limits")),
-                     "approved": spec.get("approved") is True}
+                     "policy": spec.get("policy"), "approved": spec.get("approved") is True}
     return snapshot | ({"samples": spec["samples"]} if spec.get("samples") else {})
 
 
@@ -981,6 +985,8 @@ def build_spec(args: dict) -> dict | None:
         spec["engine"] = SUBSCRIPTION
         if "limits" in args:  # what the owner's card showed: the run is held to it (dom.desktop.subscription)
             spec["limits"] = check_limits(args["limits"])
+        if "policy" in args:  # the agent and its rules the card showed: no run goes ahead under others
+            spec["policy"] = check_policy(args["policy"])
     return spec | ({"samples": samples} if samples else {})
 
 
@@ -991,6 +997,48 @@ def check_limits(limits: object) -> dict:
             or type(limits["steps"]) is not int or not 5 <= limits["steps"] <= 200):
         raise ProjectError("a subscription build's limits are whole minutes (1-60) and steps (5-200)")
     return {"minutes": limits["minutes"], "steps": limits["steps"]}
+
+
+POLICY_KEYS = {"agent": "coding agent", "command": "adapter command", "template": "sandbox template",
+               "hosts": "hosts it may reach", "sbx": "sandbox CLI"}
+
+
+def check_policy(policy: object) -> dict:
+    """A subscription build's policy as its card showed it (SubscriptionBuildsConfig.policy). It is only ever compared
+    with the configured one, never run from, so its shape is all that is checked."""
+    if (not isinstance(policy, dict) or set(policy) != set(POLICY_KEYS) or policy["agent"] not in SUBSCRIPTION_LABELS
+            or not isinstance(policy["template"], str) or not isinstance(policy["sbx"], str)
+            or not all(isinstance(policy[key], list) and all(isinstance(item, str) for item in policy[key])
+                       for key in ("command", "hosts"))):
+        raise ProjectError("a subscription build's policy is not readable")
+    return {key: policy[key] for key in POLICY_KEYS}
+
+
+def held_to(spec: dict, settings) -> dict:
+    """A subscription build's spec under the settings it would run with now (a SubscriptionBuildsConfig): the limits
+    and the policy its card shows and the owner approves."""
+    return {**spec, "limits": {"minutes": settings.minutes, "steps": settings.max_steps}, "policy": settings.policy()}
+
+
+def agent_label(policy: object) -> str:
+    agent = policy.get("agent") if isinstance(policy, dict) else None
+    return SUBSCRIPTION_LABELS.get(agent, "the subscription agent") if isinstance(agent, str) else "the subscription agent"
+
+
+def policy_change(approved: object, current: dict) -> str | None:
+    """Why a subscription build may not run under the `current` policy when the owner approved `approved`, in plain
+    words for the owner, or None when they are the same. A build approved before the policy was recorded (None)
+    counts as changed: it never runs on whatever happens to be configured."""
+    if approved == current:
+        return None
+    if not isinstance(approved, dict) or "agent" not in approved:
+        return (f"This build was approved before Dom recorded which coding agent runs it, and it would now run on "
+                f"{agent_label(current)}; approve again to run it.")
+    if approved.get("agent") != current.get("agent"):
+        return (f"The coding agent changed since you approved this ({agent_label(approved)} → "
+                f"{agent_label(current)}); approve again to run it.")
+    changed = ", ".join(words for key, words in POLICY_KEYS.items() if approved.get(key) != current.get(key))
+    return f"The {agent_label(current)} settings changed since you approved this ({changed}); approve again to run it."
 
 
 def own_build_spec(item: object) -> dict:
@@ -1055,6 +1103,8 @@ def check_spec(spec: object) -> dict:
               "engine": spec.get("engine")}
     if spec.get("engine") == SUBSCRIPTION:
         fields["limits"] = spec.get("limits")
+        if "policy" in spec:  # a card from before the policy was recorded has none, and its tap asks again
+            fields["policy"] = spec["policy"]
     if create:
         fields |= {"why": create.get("why"), "test_command": create.get("test"), "run_command": create.get("run"),
                    "port": create.get("port"), "plugin": create.get("plugin")}
@@ -1092,8 +1142,11 @@ def spec_detail(spec: dict) -> str:
     if spec.get("samples"):
         lines.append(f"Sample URLs, fetched once before the internet is cut: {', '.join(spec['samples'])}")
     if spec.get("engine") == SUBSCRIPTION and isinstance(limits := spec.get("limits"), dict):
+        policy = spec.get("policy")
+        agent = f"{agent_label(policy)} on your subscription" if isinstance(policy, dict) else "your subscription coding agent"
+        reach = f", reaching only {', '.join(policy['hosts'])}" if isinstance(policy, dict) and policy.get("hosts") else ""
         lines.append(
-            f"Engine: your subscription coding agent, in a Docker sandbox holding only this project; up to "
+            f"Engine: {agent}, in a Docker sandbox holding only this project{reach}; up to "
             f"{limits['minutes']} minutes and {limits['steps']} tool calls, then Dom stops it")
     if isinstance(commands, dict):
         lines.append(f"Test command: {commands.get('test') or '(none)'}")

@@ -35,7 +35,7 @@ from dom.plugins import secrets as plugin_secrets
 from dom.plugins.manifest import MAX_BYTES, MAX_FILES, NETWORK_NOTICE, SECRET_NETWORK_NOTICE, Plugin, validate_plugin
 from dom.plugins.registry import LIVE_TRIES, update_note
 from dom.plugins.trial import STORAGE_NOTICE, test_run_summary
-from dom.review import CHANGED, SERVER, ReviewChanged, Revision, matches
+from dom.review import CHANGED, SERVER, ReviewChanged, Revision, SettingsChanged, matches
 from dom import notes
 from dom.home import MAX_SOUL, MAX_SOUL_EDIT, WORLD, Home, _foreign, limit_for
 from dom.llm import ChatBudgetExhausted
@@ -1354,15 +1354,16 @@ class Proposals:
         """Start an approved desktop task. The approval is taken only once the desktop can start it, so a busy desktop
         leaves the card pending, and only once, so two taps start one task."""
         app = self.app
-        claimed = changed = False
+        claimed = False
+        changed: ReviewChanged | None = None
 
         async def claim() -> str | None:
             nonlocal claimed, changed
             try:
                 claimed = await app.store.decide_proposal(row["id"], "approved", at, self._apply, revision=revision)
-            except ReviewChanged:
-                changed = True
-                return CHANGED
+            except ReviewChanged as error:
+                changed = error
+                return str(error)
             return None if claimed else "already handled"
 
         try:
@@ -1370,6 +1371,8 @@ class Proposals:
                 raise ValueError("desktop is unavailable")
             await app.desktop_worker.enqueue(app.owner_id, body["brief"], body["container"], claim=claim, build=body.get("build"))
         except ValueError as error:
+            if isinstance(changed, SettingsChanged):
+                return await self._ask_again(row, body, str(changed))
             if changed:
                 return Decision(CHANGED, "changed")
             if claimed:
@@ -1382,7 +1385,43 @@ class Proposals:
         await app.store.record_owner_event(f"Approved proposal #{row['public_id']}")
         return Decision("Approved", "approved", "started")
 
+    async def _ask_again(self, row: dict, body: dict, why: str) -> Decision:
+        """A tapped subscription build whose card no longer matches the agent and rules configured now: nothing
+        started, its card closes, and a fresh card asks again under the current ones."""
+        if not await self._close(row, "superseded"):
+            return Decision("already handled", "handled")
+        filed = await self.ask_build_again(body["brief"], body["container"], body["build"], why,
+                                           outside=bool(body.get("outside_content")))
+        then = "A fresh card is waiting." if filed else "No fresh card could be made; ask Dom again."
+        return Decision(shorten(f"{why} {then}", 190), "closed")  # a callback toast holds 200 characters
+
+    async def ask_build_again(self, brief: str, container: str, build: dict, why: str, *, outside: bool = False) -> bool:
+        """File a fresh card for a subscription build that did not start because the agent or its rules changed since
+        the owner approved it (`why`, dom.projects.policy_change): the same brief and project, under the agent, rules
+        and limits configured now, so nothing ever runs on an agent the owner did not tap for. False when no card
+        could be made. Never raises."""
+        settings = self.app.config.desktop.builds.subscription
+        try:
+            await self.app.store.record_owner_event(f"A build on the subscription did not start: {why}")
+        except Exception:
+            log.exception("could not note a subscription build that asks again")
+        if not settings.enabled:
+            return False
+        body = {"brief": brief, "container": container, "build": projects.held_to(build, settings)}
+        try:
+            await self.create("desktop_task", projects.SUBSCRIPTION_TITLE,
+                              body | ({"outside_content": True} if outside else {}), "start_desktop_task")
+        except Exception:
+            log.exception("could not file a fresh card for a subscription build")
+            return False
+        return True
+
     def _apply(self, kind: str, body: dict) -> None:
+        if kind == "desktop_task" and subscription_build(body):
+            # In the claim's transaction: the card's agent and rules are the ones a run would use now. Any other
+            # (or none recorded, on a card from before) and nothing is claimed; the owner is asked again.
+            if why := projects.policy_change(body["build"].get("policy"), self.app.config.desktop.builds.subscription.policy()):
+                raise SettingsChanged(why)
         if kind in ("cross_chat", "desktop_task"):  # carried out by their own paths once claimed
             return
         if kind == "soul_edit":

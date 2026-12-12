@@ -1393,6 +1393,10 @@ class DesktopWorker:
                 raise SandboxError("builds on the subscription are turned off ([desktop.builds.subscription] enabled = false)")
             if not build.approved:  # defence in depth: the fleet records the owner's tap in the snapshot
                 raise SandboxError("a build on the subscription starts only from the owner's tap on its card")
+            # The same settings object runs it below: the agent and rules the owner approved, or nothing runs (a
+            # reload or a restart changed them since the tap, or the task is from before they were recorded).
+            if why := projects.policy_change(build.policy, settings.policy()):
+                raise SandboxError(await self._ask_again(row, build, why))
             folder = projects.projects_dir(build.home).joinpath(*build.parts)
             name = subscription.sandbox_name(build.home, build.ref)
             await self.app.store.set_desktop_budget(task_id, run.max_steps)
@@ -1515,6 +1519,14 @@ class DesktopWorker:
             await self._alert_owner(text)
         except Exception as exc:
             log.warning("could not tell the owner about a sandbox that was not removed (%s)", type(exc).__name__)
+
+    async def _ask_again(self, row: dict, build: building.Build, why: str) -> str:
+        """A subscription build that may not run on the agent configured now: a fresh card asks the owner again, and
+        the words say so for the task's report."""
+        spec = {"kind": build.kind, "name": build.name, "checks": build.checks, "create": None,
+                "engine": projects.SUBSCRIPTION, "shown": build.manifest.as_dict()}
+        filed = await self.app.proposals.ask_build_again(row["brief"], self.container, spec, why)
+        return f"{why} {'A fresh card is waiting for your OK.' if filed else 'Ask Dom for it again.'}"
 
     async def _record_subscription(self, chat_id: int, agent: str) -> None:
         """One subscription usage row per engine B run (no dollar cost: the owner's plan pays). Never raises."""
