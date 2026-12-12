@@ -286,13 +286,18 @@ def card_fits(lines: Sequence[str]) -> bool:
     return len(lines) <= CARD_LINES and all(len(" ".join(line.split())) <= CARD_LINE_LIMIT for line in lines)
 
 
-def _allowable_invite(address: str) -> bool:
-    """Whether an invite allowance could be made for this address: a card offers "Always allow invites" only then."""
+def _allowable(kind: str, subject: str, target: str) -> bool:
+    """Whether this allowance could be made: a card offers a lasting yes only then (`allowances.add` would raise)."""
     try:
-        allowances.normalise("calendar_invite", "", address)
+        allowances.normalise(kind, subject, target)
     except ValueError:
         return False
     return True
+
+
+def _allowable_invite(address: str) -> bool:
+    """Whether an invite allowance could be made for this address: a card offers "Always allow invites" only then."""
+    return _allowable("calendar_invite", "", address)
 
 
 class DesktopPermissions:
@@ -581,8 +586,8 @@ class DesktopPermissions:
             self._dashboard_only.add(request_id)
         if not offer_session:
             self._no_session.add(request_id)
-        if allowance is not None and action in ALLOWANCE_ACTIONS:
-            self._allowances[request_id] = allowance
+        if allowance is not None and action in ALLOWANCE_ACTIONS and _allowable(ALLOWANCE_ACTIONS[action], *allowance):
+            self._allowances[request_id] = allowance  # a malformed one is not kept: the card offers Allow once and Reject
         if invitees and action in INVITE_ACTIONS and all(map(_allowable_invite, invitees)):
             self._invitees[request_id] = tuple(invitees)
         return _Request(request_id, token, future)

@@ -1525,7 +1525,8 @@ class DesktopWorker:
         the words say so for the task's report."""
         spec = {"kind": build.kind, "name": build.name, "checks": build.checks, "create": None,
                 "engine": projects.SUBSCRIPTION, "shown": build.manifest.as_dict()}
-        filed = await self.app.proposals.ask_build_again(row["brief"], self.container, spec, why)
+        filed = await self.app.proposals.ask_build_again(
+            row["brief"], self.container, spec, why, outside=build.outside_content)
         return f"{why} {'A fresh card is waiting for your OK.' if filed else 'Ask Dom for it again.'}"
 
     async def _record_subscription(self, chat_id: int, agent: str) -> None:

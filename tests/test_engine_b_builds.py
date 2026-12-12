@@ -271,7 +271,7 @@ def to_codex(app):
     reconfigure(app, agent="codex")
 
 
-async def card_app(make_app, tmp_path):
+async def card_app(make_app, tmp_path, *, tainted=False):
     """Engine B on, a desktop that can run it, and a card waiting for the owner's tap."""
     app = make_app()
     sbx_log, _ = switch(app, tmp_path)
@@ -279,7 +279,7 @@ async def card_app(make_app, tmp_path):
     app.sandbox = box
     worker = adopt(app, DesktopWorker(app, box))
     app.client.usage = Usage()
-    assert await start_tool(app).handler(dict(ARGS), owner_ctx(app)) == HELD_SUBSCRIPTION_RESULT
+    assert await start_tool(app).handler(dict(ARGS), owner_ctx(app, tainted=tainted)) == HELD_SUBSCRIPTION_RESULT
     [card] = await app.proposals.pending()
     return app, worker, card, sbx_log
 
@@ -369,6 +369,43 @@ async def test_an_agent_changed_between_tap_and_run_never_runs_and_asks_again(ma
     body = json.loads(fresh["body_json"])
     assert body["build"]["policy"]["agent"] == "codex" and body["build"]["create"] is None
     assert body["build"]["shown"]["test"] == ARGS["test_command"] and body["brief"] == ARGS["brief"]
+
+
+async def asked_again_after_the_tap(make_app, tmp_path, monkeypatch, *, tainted):
+    """The owner taps a card, then the agent changes before the run starts: the fresh card's body, and the snapshot."""
+    original = DesktopWorker._engine_b
+
+    async def changed_meanwhile(self, client, row, build, progress):
+        to_codex(self.app)
+        return await original(self, client, row, build, progress)
+
+    monkeypatch.setattr(DesktopWorker, "_engine_b", changed_meanwhile)
+    app, worker, card, _ = await card_app(make_app, tmp_path, tainted=tainted)
+    assert json.loads(card["body_json"]).get("outside_content") is (True if tainted else None)
+    (projects.projects_dir(app.home.root) / "owner").mkdir(parents=True, exist_ok=True)
+    outcome = await app.proposals.decide(card["id"], True, revision=card["revision"])
+    assert (outcome.approval, outcome.delivery) == ("approved", "started")
+    await asyncio.wait_for(asyncio.shield(worker._job), 120)
+    [task] = await app.store.desktop_tasks(OWNER)
+    [fresh] = await app.proposals.pending()
+    return json.loads(task["build_json"]), json.loads(fresh["body_json"])
+
+
+async def test_a_re_ask_at_run_time_keeps_the_outside_content_warning(make_app, tmp_path, monkeypatch):
+    snapshot, fresh = await asked_again_after_the_tap(make_app, tmp_path, monkeypatch, tainted=True)
+    assert snapshot["outside_content"] is True and fresh["outside_content"] is True
+
+
+async def test_a_re_ask_at_run_time_adds_no_warning_the_card_did_not_have(make_app, tmp_path, monkeypatch):
+    snapshot, fresh = await asked_again_after_the_tap(make_app, tmp_path, monkeypatch, tainted=False)
+    assert snapshot["outside_content"] is False and "outside_content" not in fresh
+
+
+def test_a_snapshot_from_before_the_warning_was_recorded_shows_it():
+    row = {"public_id": "d1", "build_json": json.dumps({
+        "kind": "owner", "name": "hello", "checks": "tests", "engine": projects.SUBSCRIPTION, "limits": LIMITS,
+        "manifest": {"name": "hello", "why": "a test"}})}
+    assert building.Build.from_row(row).outside_content is True
 
 
 async def test_a_task_from_before_the_agent_was_recorded_never_runs(make_app, tmp_path):

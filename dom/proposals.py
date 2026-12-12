@@ -1369,7 +1369,10 @@ class Proposals:
         try:
             if app.desktop_worker is None:
                 raise ValueError("desktop is unavailable")
-            await app.desktop_worker.enqueue(app.owner_id, body["brief"], body["container"], claim=claim, build=body.get("build"))
+            build = body.get("build")
+            if build is not None:  # the card's warning goes into the task's snapshot, for a re-ask at run time
+                build = {**build, "outside_content": bool(body.get("outside_content"))}
+            await app.desktop_worker.enqueue(app.owner_id, body["brief"], body["container"], claim=claim, build=build)
         except ValueError as error:
             if isinstance(changed, SettingsChanged):
                 return await self._ask_again(row, body, str(changed))

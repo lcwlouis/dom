@@ -152,6 +152,7 @@ class Build:
     limits: dict = field(default_factory=dict)
     approved: bool = False  # engine B: the owner's tap was taken for this run (recorded by DesktopFleet.enqueue)
     policy: dict | None = None  # engine B: the agent and rules the owner approved (None: from before they were recorded)
+    outside_content: bool = True  # engine B: the card warned the brief carries outside content (a re-ask repeats it)
     sandbox: dict = field(default_factory=dict)
 
     @classmethod
@@ -165,6 +166,7 @@ class Build:
             build.engine, build.limits = projects.SUBSCRIPTION, projects.check_limits(snapshot.get("limits"))
             build.approved = snapshot.get("approved") is True
             build.policy = snapshot.get("policy") if isinstance(snapshot.get("policy"), dict) else None
+            build.outside_content = snapshot.get("outside_content") is not False  # none recorded: show the warning
         return build
 
     @property

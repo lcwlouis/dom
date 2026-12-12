@@ -898,8 +898,11 @@ def prepare(home: Path, spec: dict, approved: Manifest | None = None) -> dict:
     if spec.get("engine") == SUBSCRIPTION:
         # The policy the owner approved (None on a snapshot from before it was recorded): the run compares it with
         # the one configured then, and never runs under another (policy_change).
+        # `outside_content`: the card said the brief carries outside content; a re-ask repeats that warning. A spec
+        # without the flag (a snapshot from before it was recorded) counts as carrying it, the safe default.
         snapshot |= {"engine": SUBSCRIPTION, "limits": check_limits(spec.get("limits")),
-                     "policy": spec.get("policy"), "approved": spec.get("approved") is True}
+                     "policy": spec.get("policy"), "approved": spec.get("approved") is True,
+                     "outside_content": spec.get("outside_content") is not False}
     return snapshot | ({"samples": spec["samples"]} if spec.get("samples") else {})
 
 
