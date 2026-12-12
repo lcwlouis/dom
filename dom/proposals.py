@@ -55,11 +55,25 @@ MEMORY_FILES = {"USER.md": "private/USER.md", "NOTES.md": "private/NOTES.md", "M
 REFLECTION_SOURCE = "reflection"
 REFLECTION_INTERVAL = timedelta(days=7)
 CARDS_KEY = "proposal-cards"  # {proposal id: [Telegram message ids of its cards with buttons]}
+# What an opener card (K2) says of the leak check its text had when it was written (`Dispatcher._leak_verdict`): never
+# "passed" unless Jev scored it.
+OPENER_LEAK_LINES = {
+    "scored": "Leak check passed",
+    "local": "Only the local leak check ran",
+    "off": "Leak check off",
+}
+
+
+def opener_leak_line(body: dict) -> str:
+    return OPENER_LEAK_LINES.get(body.get("leak_check"), "Leak check not run")  # type: ignore[arg-type]
+
+
 SETTLED_LABELS = {
     "approved": "✅ Approved", "rejected": "❌ Rejected", "expired": "Expired",
     # A note edit closed without a decision (dom.memory_edit.CLOSED).
     "superseded": "Superseded", "done": "Already in the note", "failed": "Not applied", "moved": "Note moved to facts",
     "became_job": "Became a job card",
+    "switched_off": "Cancelled: switched off",  # an opener card whose switch was turned off while it waited
 }
 CLOSED_PREFIX = "Closed, not applied: "  # what an approval that can't succeed answers
 
@@ -432,6 +446,14 @@ def summary(row: dict, *, number: int | None = None) -> str:
         return "\n\n".join(lines)
     if row["kind"] in ACTIVITY_KINDS:
         return heading
+    if row["kind"] == "cross_chat" and isinstance(opener := body.get("opener"), dict):  # an opener Dom asks about (K2)
+        hours = opener.get("quiet_hours")
+        quiet = f"Quiet there for {hours} h\n" if type(hours) is int and hours > 0 else ""
+        leak = opener_leak_line(body)
+        return (
+            f"{prefix}💬 {row['title']}\n\n{body['text']}\n\n{quiet}{leak} · Expires in 2 h\n"
+            "Goes out only if nobody writes there first."
+        )
     if row["kind"] == "cross_chat":
         score = body["leak_score"]
         if score is not None:

@@ -17,7 +17,14 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from dom.plugins.manifest import NETWORK_NOTICE
 from dom.plugins.trial import STORAGE_NOTICE, test_run_detail
 from dom.presence import read_habits
-from dom.proposals import APPROVE_ALL_KINDS, APPROVE_ALL_MAX, MEMORY_FILES, desktop_task_detail, soul_edit_lines
+from dom.proposals import (
+    APPROVE_ALL_KINDS,
+    APPROVE_ALL_MAX,
+    MEMORY_FILES,
+    desktop_task_detail,
+    opener_leak_line,
+    soul_edit_lines,
+)
 from dom.public_id import GONE
 from dom.reminders import reminder_proposal_view
 from dom.scheduled import in_sleep_hours, schedule_label
@@ -128,6 +135,8 @@ def _card(app, row: dict, *, sleep_start, sleep_end) -> dict:
         }
     elif kind == "cross_chat":
         card |= {"text": body["text"], "reason": body["reason"], "leak_score": body.get("leak_score")}
+        if isinstance(body.get("opener"), dict):  # an opener Dom asks about (K2): its leak check ran when it was written
+            card["opener"] = {"leak": opener_leak_line(body)}
     elif kind == "desktop_task":
         card["text"] = desktop_task_detail(body)
     elif kind == "memory_edit":

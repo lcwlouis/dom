@@ -109,6 +109,9 @@ CATCH_UP_MEDIA = 5  # unread messages checked for undescribed media when Dom com
 BOT_DEPTH_LIMIT = 3
 BOT_REPLY_INTERVAL = timedelta(seconds=10)
 BOT_DEDUP_WINDOW = timedelta(seconds=60)
+# What a leak check made of a reply's text: held back (the owner is told), scored under the cutoff by Jev, let
+# through by the local backup check alone (Jev gave no answer or none is set up), or not checked (the check is off).
+LeakVerdict = Literal["held", "scored", "local", "off"]
 MAX_TURN_FAILURES = 3  # consecutive failures after which a chat's unread messages are given up on
 # Telegram errors that a retry cannot fix: Dom is out of the chat, may not write there, or the topic is closed or gone.
 _TOPIC_GONE = re.compile(r"topic_closed|thread not found", re.IGNORECASE)
@@ -2674,10 +2677,19 @@ class Dispatcher:
         self, chat_id: int, scope: Scope, actions: Actions, title: str, pac_turn: PacTurn | None = None,
         *, hold_if_unavailable: bool = False, thread_id: int | None = None,
     ) -> bool:
+        return await self._leak_verdict(
+            chat_id, scope, actions, title, pac_turn, hold_if_unavailable=hold_if_unavailable, thread_id=thread_id,
+        ) == "held"
+
+    async def _leak_verdict(
+        self, chat_id: int, scope: Scope, actions: Actions, title: str, pac_turn: PacTurn | None = None,
+        *, hold_if_unavailable: bool = False, thread_id: int | None = None,
+    ) -> LeakVerdict:
+        """What the leak check made of a reply's text (`_text_leak_verdict`); "off" when there is no text to check."""
         if scope == "owner_dm" or actions.no_response or not (actions.bubbles or actions.gif):
-            return False
+            return "off"
         text = "\n".join([bubble.text for bubble in actions.bubbles] + ([actions.gif] if actions.gif else []))
-        return await self._hold_text_for_leak_check(
+        return await self._text_leak_verdict(
             chat_id, text, title, hold_if_unavailable=hold_if_unavailable, pac_turn=pac_turn, thread_id=thread_id,
         )
 
@@ -2687,20 +2699,31 @@ class Dispatcher:
     ) -> bool:
         """Whether `text`, about to go to `chat_id` (in `thread_id`, the forum topic or side thread the turn answers
         in: the leak check reads the same window as its prompt), is held back."""
+        return await self._text_leak_verdict(
+            chat_id, text, title, hold_if_unavailable=hold_if_unavailable, pac_turn=pac_turn, media=media,
+            thread_id=thread_id,
+        ) == "held"
+
+    async def _text_leak_verdict(
+        self, chat_id: int, text: str, title: str, *, hold_if_unavailable: bool = False,
+        pac_turn: PacTurn | None = None, media: bool = False, thread_id: int | None = None,
+    ) -> LeakVerdict:
+        """What the leak check made of `text` (see `LeakVerdict`): "held" when it is held back and the owner told."""
         app = self.app
         screened = pac_turn is not None and pac_turn.screened
         if self.jev is None or app.config.leak_cutoff is None:
             if screened:
-                return await self._screen_unavailable(chat_id, text, "no leak guard")
+                await self._screen_unavailable(chat_id, text, "no leak guard")
+                return "held"
             if app.config.leak_cutoff is None:
-                return False
+                return "off"
             # With the leak check on but no Jev endpoint set up, it is as if Jev were down: a send that needs the
             # semantic check is held, and the rest go after the local backup check.
             if hold_if_unavailable:
                 log.warning("leak check unavailable in chat %s: no Jev endpoint", chat_id)
                 turn_log.event("leak_check", score=None, held=True, text=text, note="no Jev leak check is set up")
-                return True
-            return await self._backup_held(chat_id, text, title, media, thread_id, "no Jev leak check is set up")
+                return "held"
+            return await self._backup_verdict(chat_id, text, title, media, thread_id, "no Jev leak check is set up")
         beyond = None
         try:
             with model_request("guard", chat_id, partial(self.model_allowed, chat_id)):
@@ -2722,9 +2745,10 @@ class Dispatcher:
             if not await app.store.is_chat_approved(chat_id):
                 raise
             if screened:
-                return await self._screen_unavailable(chat_id, text, "the spend rules held the check back")
+                await self._screen_unavailable(chat_id, text, "the spend rules held the check back")
+                return "held"
             # A paused guard still lets ordinary bubbles through, after the local backup check.
-            return hold_if_unavailable or await self._backup_held(
+            return "held" if hold_if_unavailable else await self._backup_verdict(
                 chat_id, text, title, media, thread_id, "the spend rules held the leak check back",
             )
         except guard.PrivateUnreadable:
@@ -2732,7 +2756,7 @@ class Dispatcher:
             log.warning("leak check unchecked in chat %s: the private notes couldn't be read; held", chat_id)
             turn_log.event("leak_check", score=None, held=True, text=text, note="unchecked: private notes unreadable")
             await self._tell_held(chat_id, title, text, media, guard.UNREADABLE)
-            return True
+            return "held"
 
         if not await app.store.is_chat_approved(chat_id):
             raise ModelCallSkipped
@@ -2742,19 +2766,28 @@ class Dispatcher:
             score = 3.0
         if score is None:
             if screened:
-                return await self._screen_unavailable(chat_id, text, "leak check unavailable")
+                await self._screen_unavailable(chat_id, text, "leak check unavailable")
+                return "held"
             log.warning("leak check unavailable in chat %s", chat_id)
             turn_log.event("leak_check", score=None, held=hold_if_unavailable, text=text, note="leak check unavailable")
-            return hold_if_unavailable or await self._backup_held(
+            return "held" if hold_if_unavailable else await self._backup_verdict(
                 chat_id, text, title, media, thread_id, "the leak check was unavailable",
             )
         cutoff = app.config.leak_cutoff  # read after the call: the owner may have changed the level meanwhile
         turn_log.event("leak_check", score=score, cutoff=cutoff, held=cutoff is not None and score >= cutoff, text=text)
-        if cutoff is None or score < cutoff:
-            return False
+        if cutoff is None:
+            return "off"
+        if score < cutoff:
+            return "scored"
 
         await self._tell_held(chat_id, title, text, media)
-        return True
+        return "held"
+
+    async def _backup_verdict(
+        self, chat_id: int, text: str, title: str, media: bool, thread_id: int | None, cause: str,
+    ) -> LeakVerdict:
+        """The local backup check alone ran (`_backup_held`): "held", or "local" when it let the text through."""
+        return "held" if await self._backup_held(chat_id, text, title, media, thread_id, cause) else "local"
 
     async def _backup_held(
         self, chat_id: int, text: str, title: str, media: bool, thread_id: int | None, cause: str,
@@ -3011,7 +3044,7 @@ class Dispatcher:
         window: list[StoredMessage], until: datetime, away_count: int, final_bot_turn: bool, habits: Habits,
         *, extra_note: str = "", attempt: TurnAttempt | None = None, skill: str | None = None,
         tool_free: bool = False, pac: Literal["owner", "recipient"] | None = None, opener: bool = False,
-        allow_media: bool = True, second_look: bool = False,
+        allow_media: bool = True, second_look: bool = False, asking_first: bool = False,
     ) -> Actions:
         """`second_look` is the deep look after a quick answer (dom.think_more): a model that gives no usable answer
         raises NoFinalAnswer, with no owner event and no stand-in line, since the quick answer already went out.
@@ -3019,7 +3052,9 @@ class Dispatcher:
         also text only: no media, sticker, GIF or place-photo note, no media-promise check, and no prose rescue (which
         is a Jev call the owner's turn caps do not gate). `opener` is Dom texting first with nothing to follow up (not a
         goal check-in): a good moment for media when `studio.proactive` is on (dom.studio.moments). `allow_media=False`
-        withholds studio media for this turn (for example, any opener while `studio.proactive` is off)."""
+        withholds studio media for this turn (for example, any opener while `studio.proactive` is off). `asking_first` is
+        an opener the owner approves before it goes (K2 Ask first): no tool may put anything in the chat first
+        (`Tool.speaks_here`)."""
         app = self.app
         prompt_started = monotonic()
         now = self.now().astimezone(self.presence.tz)
@@ -3304,7 +3339,7 @@ class Dispatcher:
             scope, chat_id, sender_id, app.home, app.store, app.owner_id, self.presence, habits,
             model_allowed=partial(self.turn_allowed, chat_id, scope), reminders=self.reminders,
             desktop=app.desktop_worker, app=app, participant_ids=tuple(dict.fromkeys(participants)),
-            reply_turn=attempt is not None,
+            reply_turn=attempt is not None, asking_first=asking_first,
             owner_texts=tuple(item.text for item in unread if item.authored),
             owner_texts_unread=answers_unread and attempt is not None,
             active_reminders=tuple(active_reminders), active_desktop_tasks=tuple(active_desktop_tasks),

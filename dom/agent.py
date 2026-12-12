@@ -45,6 +45,11 @@ FINAL_REQUEST = (
 )
 # A tool that refuses the same way this many times in one turn will not stop on its own, so the loop ends and the
 # model answers from what it has instead of burning every step.
+# A tool that puts something in the chat itself (`Tool.speaks_here`), called on an opener the owner approves first.
+ASKING_FIRST_REFUSAL = (
+    "error: Not now: this message waits for the owner's approval, so nothing may go to this chat before it. "
+    "Write the message without it."
+)
 REPEATED_REFUSAL_LIMIT = 3
 REPEATED_REFUSAL = (
     "That tool refused the same way three times, so no more tool calls this turn. Say plainly what could not be "
@@ -227,8 +232,11 @@ async def execute_tool_call(call: dict, offered: dict[str, Tool], ctx: TurnCtx) 
         args = json.loads(function.get("arguments") or "{}")
         if not isinstance(args, dict):
             raise ValueError("arguments must be an object")
-        with turn_log.timed(tool.name):
-            result = await tool.handler(args, ctx)
+        if ctx.asking_first and tool.speaks_here:  # checked here, where it runs, not only in what the turn offers
+            result = ASKING_FIRST_REFUSAL
+        else:
+            with turn_log.timed(tool.name):
+                result = await tool.handler(args, ctx)
     except Exception as exc:  # a failing tool is reported to the model, not fatal to the turn
         result = f"error: {exc}"
     if carries_outside_content(result):
