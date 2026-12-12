@@ -4,9 +4,11 @@ One unit is one eligible pending row: a proposal (a memory import counts one per
 permission request or a secret request. A message waiting out its undo window is an automatic send: it needs no
 decision, so it is counted apart and never called an approval. `count` is the legacy total, units plus sends.
 
-This reads ids, kinds and sources only: no proposal bodies, rendered diffs or settled history. Expiry runs first,
-so nothing counted could only fail. Summaries are titles from kind and source, never text of a message, a secret,
-a note or a permission detail, and they are for the owner's dashboard only, never a group prompt.
+This builds no rendered diffs and reads no settled history, and it reads no proposal bodies beyond one import-batch
+field and a send's target title. Expiry runs first (`close_stale` reads proposal rows to do it), so nothing counted
+could only fail. In a summary, `label` and `detail` are the old Home list's display text and `detail` can carry a
+secret's label or a permission's site; typed consumers use `title`, `units`, `mode` and `target`. Summaries are for
+the owner's dashboard only, never a group prompt.
 """
 from __future__ import annotations
 
@@ -17,6 +19,12 @@ from dom.telegram import owner
 from dom.web.shared import IMPORT_SERVICES, _proposal_label
 
 SUMMARIES = 3
+
+
+def plural(count: int, one: str, many: str) -> str:
+    return one if count == 1 else many
+
+
 IMMINENT = timedelta(seconds=60)  # a send due this soon is worth a nudge, apart from the counts
 QUEUE = {"type": "queue", "href": "/app/waiting"}  # no safe address of its own: the page, never a secret-entry link
 
@@ -38,7 +46,7 @@ async def read(app, kind: str = "", source: str = "", *, summaries: bool = False
             "WHERE c.authorization_status = 'pending_approval' AND c.reachable = 1 AND c.hidden = 0 ORDER BY c.chat_id"
         )] if (not kind or kind == "chat_approval") and not source else []
         sends = [dict(row) for row in conn.execute(
-            "SELECT c.id, c.send_after, p.public_id, json_extract(p.body_json, '$.target_title') AS title "
+            "SELECT c.id, c.send_after, c.preview_msg_id, p.public_id, json_extract(p.body_json, '$.target_title') AS title "
             "FROM cross_chat c LEFT JOIN proposals p ON p.id = c.proposal_id "
             "WHERE c.status = 'queued' AND c.send_after IS NOT NULL ORDER BY c.send_after, c.id"
         )] if (not kind or kind == "cross_chat") and source in ("", UNDO_SENT_SOURCE) else []
@@ -52,14 +60,18 @@ async def read(app, kind: str = "", source: str = "", *, summaries: bool = False
 
     rows, chats, sends, desktop, secrets = await app.store._run(select)
     decisions = len(rows) + len(chats) + len(desktop) + len(secrets)
+    for send in sends:  # the undo window starts when the preview reaches the owner's DM; until then send_after is a placeholder
+        send["seconds_left"] = max(0, int((datetime.fromisoformat(send["send_after"]) - now).total_seconds())) if send["preview_msg_id"] else None
     result = {
         "count": decisions + len(sends), "decisions": decisions, "automatic_sends": len(sends), "as_of": now.isoformat(),
-        "imminent_send": any(datetime.fromisoformat(send["send_after"]) <= now + IMMINENT for send in sends),
+        "imminent_send": any(send["seconds_left"] is not None and send["seconds_left"] <= IMMINENT.total_seconds() for send in sends),
     }
     if eligibility:
         result["proposal_ids"] = {row["id"] for row in rows}
     if summaries:
         result.update(items=_summaries(app, rows, chats, sends, desktop, secrets)[:SUMMARIES], href=QUEUE["href"])
+        # For Home's upcoming list: its caller takes this out before the answer goes to the dashboard.
+        result["sending"] = [{"title": send["title"] or "another chat", "seconds_left": send["seconds_left"]} for send in sends]
     return result
 
 

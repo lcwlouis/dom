@@ -30,7 +30,7 @@ async def test_queue_projections_expiry_filters_and_settlement(make_app, browser
         app.store._conn.set_trace_callback(None)
         # Query-count note: the whole shell answer is about ten SQL statements (queue reads, presence, status).
         assert len(statements) <= 15, len(statements)  # 10 when measured
-        assert shell['status']['line'] == '6 things need you, 1 sending by itself'
+        assert shell['status']['line'] == '6 things need you, 1 message sending by itself'
         queue = shell['queue']
         assert (queue['count'], queue['decisions'], queue['automatic_sends']) == (7, 6, 1)
         home = (await web.get('/api/home')).json()['waiting']
@@ -63,3 +63,19 @@ async def test_queue_projections_expiry_filters_and_settlement(make_app, browser
         settled = await owner_queue.read(app)
         assert (settled['count'], settled['decisions'], settled['automatic_sends']) == (3, 3, 0)
         assert (await app.store.get_secret_request(secret))['status'] == 'expired'
+
+
+async def test_a_send_whose_preview_has_not_reached_the_dm_is_not_imminent(make_app, browser, client):
+    app = await ready(make_app, client)
+    await draft(app)  # filed, but the preview has not been shown: send_after is only a placeholder
+    async with browser(app) as web:
+        shell = (await web.get('/api/shell')).json()
+        assert (shell['queue']['decisions'], shell['queue']['automatic_sends'], shell['queue']['imminent_send']) == (0, 1, False)
+        # Only an automatic send: the pill says so calmly, and does not ask for anything.
+        assert (shell['status']['line'], shell['status']['tone']) == ('1 message sending by itself', 'idle')
+        assert [item['seconds_left'] for item in (await web.get('/api/waiting')).json()['sending']] == [None]
+        await process_ready(app)
+        assert (await web.get('/api/home')).json()['waiting']['imminent_send'] is True
+        app.dispatch.now.advance(seconds=1)
+        # The shell's answer to the dashboard carries no send rows beyond the counts.
+        assert 'sending' not in (await web.get('/api/home')).json()['waiting']

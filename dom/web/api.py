@@ -4,7 +4,6 @@ middleware in app.py; each other page has its own api_*.py."""
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from types import SimpleNamespace
 import subprocess
@@ -103,8 +102,10 @@ async def status(app: App, waiting: int, automatic: int = 0) -> dict:
     elif waiting:
         line = f"{waiting} thing{'s' * (waiting != 1)} need{'s' * (waiting == 1)} you"
         if automatic:  # sends that go by themselves are not asking for anything
-            line += f", {automatic} sending by itself"
+            line += f", {automatic} {owner_queue.plural(automatic, 'message', 'messages')} sending by itself"
         tone, href = "waiting", "/app/waiting"
+    elif automatic:
+        line, tone, href = f"{automatic} {owner_queue.plural(automatic, 'message', 'messages')} sending by itself", "idle", "/app/waiting"
     else:
         # The same chat presence_line names: the first one online, else the soonest to wake or come back.
         timed = [row for row in rows if row["state"] == state and row["until"]]
@@ -135,10 +136,7 @@ async def home(app: App) -> dict:
     pending_noticings = await app.noticings.pending(limit=None)  # all: the count is true and older nights fold open
     active_goals = await app.goals.active()
     queue = await owner_queue.read(app, summaries=True)
-    sends = await app.store.pending_cross_chat_sends()
-    sending = [{"title": json.loads(row["proposal_body_json"]).get("target_title", "another chat"),
-                "seconds_left": max(0, int((datetime.fromisoformat(row["send_after"]) - now).total_seconds())) if row["preview_msg_id"] else None}
-               for row in sends]
+    sending = queue.pop("sending")
     desktop = {"brief": desktop_tasks[0]["brief"], "status": desktop_tasks[0]["status"]} if desktop_tasks else None
     replying = app.dispatch.turn_running()
     job = app.scheduled.current is not None

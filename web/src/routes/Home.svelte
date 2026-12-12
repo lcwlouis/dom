@@ -25,6 +25,7 @@
   import * as Card from "$lib/components/ui/card";
   import { Progress } from "$lib/components/ui/progress";
   import type { Destination, Tab } from "$lib/nav";
+  import { needInput, queueSentence } from "$lib/queue";
   import { shell } from "$lib/shell.svelte";
 
   // Today's Overview: the day at a glance, under Today's tabs (Tasks, Reminders, Own work).
@@ -101,7 +102,7 @@
     title={data ? `${data.now.greeting}.` : "Today"}
     subtitle={data
       ? data.waiting.count
-        ? `${data.waiting.decisions} need input, ${data.waiting.automatic_sends} send automatically (${data.waiting.count} total). Here's what Dom has been up to.`
+        ? `${queueSentence(data.waiting.decisions, data.waiting.automatic_sends)}. Here's what Dom has been up to.`
         : "All quiet. Here's what Dom has been up to."
       : failed
         ? undefined
@@ -224,9 +225,15 @@
     <Card.Root aria-labelledby="waiting-title">
       <Card.Header>
         <Card.Title id="waiting-title" class="text-lg">Waiting for you</Card.Title>
-        <Card.Action><Badge variant={home.waiting.count ? "secondary" : "outline"}>{home.waiting.decisions} need input · {home.waiting.automatic_sends} automatic · {home.waiting.count} total</Badge></Card.Action>
+        <Card.Action class="flex gap-1.5">
+          <Badge variant={home.waiting.decisions ? "secondary" : "outline"}>{needInput(home.waiting.decisions)}</Badge>
+          {#if home.waiting.automatic_sends}<Badge variant="outline" class="text-muted-foreground">{home.waiting.automatic_sends} automatic</Badge>{/if}
+        </Card.Action>
       </Card.Header>
       <Card.Content>
+        {#if home.waiting.automatic_sends}
+          <p class="mb-3 text-sm text-muted-foreground">{queueSentence(home.waiting.decisions, home.waiting.automatic_sends)}. Messages that send by themselves are never waiting for approval.</p>
+        {/if}
         {#if home.waiting.items.length}
           <ul class="divide-y border-t">
             {#each home.waiting.items as item, index (index)}
