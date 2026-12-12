@@ -148,8 +148,12 @@ test.describe("session expiry", () => {
     await page.evaluate(() => { history.pushState({}, "", "/app/work/jobs"); dispatchEvent(new PopStateEvent("popstate")); });
     await expect.poll(() => held !== undefined).toBe(true); // Jobs' read, begun and not answered
     lapsed = true;
-    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-    await expect(page.getByRole("button", { name: "Reload to sign in" })).toBeVisible();
+    // A shell read already on its way joins the tab's refresh (identical reads in flight share one request) and
+    // answers from before the lapse: ask again until a read that began after it comes back expired.
+    await expect(async () => {
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await expect(page.getByRole("button", { name: "Reload to sign in" })).toBeVisible({ timeout: 1_000 });
+    }).toPass({ timeout: 10_000 });
     expect(await kept(page)).toBe(0);
     await held!.fallback(); // let it through to the real preview Dom: it answers 200, after the expiry
     await page.waitForTimeout(500);
