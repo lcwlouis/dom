@@ -6,19 +6,22 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from datetime import timedelta
 
 import pytest
 from aiogram.exceptions import TelegramNetworkError, TelegramRetryAfter
 from aiogram.methods import SendMessage
 
+from dom.actions import Actions, Bubble
 from dom.dispatch import Dispatcher
 from dom.models import StoredMessage
 from dom.presence import Presence
-from dom.telegram import handlers
+from dom.telegram import executor, handlers
 from dom.turn_result import AfterTurn, TurnResult, after_turn, pending_followups, rest_wait_as_catch_up
 from dom.telegram.owner import set_global_preset
 from test_studio import connect, studio_server  # noqa: F401  studio_server is a fixture
+from test_owner_events import events
 from test_traits import put
 from test_usage import online
 from tghelpers import FRIEND, GROUP, OWNER, Clock, FixedRandom, drain_dispatch, no_sleep, tg, turn_requests
@@ -382,6 +385,7 @@ async def test_an_interrupt_before_the_send_sends_nothing_and_the_next_start_ans
 
     assert stopped.is_set()
     assert sent_texts(app) == [] and await replies_recorded(app) == []
+    assert await app.store.pending_sends(OWNER) == []  # nothing crossed the send boundary: nothing to finish
     assert (await app.store.get_unread(OWNER))[0] == 1
 
     monkeypatch.setattr(app, "sleep", no_sleep)
@@ -391,58 +395,203 @@ async def test_an_interrupt_before_the_send_sends_nothing_and_the_next_start_ans
     assert await app.store.get_unread(OWNER) == (0, None)
 
 
-async def test_a_crash_after_telegrams_ack_and_before_the_record_answers_again_rather_than_never(make_app, monkeypatch):
-    """The window between Telegram taking a message and the transaction that records it with the cursor. Telegram
-    has no way to ask what a bot sent, so the store is all a restart knows: the message is still unread and the turn
-    runs again. That may send a second answer (a duplicate), never none (a loss). Step 4 of redesign H decides how
-    a replay after such an ambiguous send is reconciled."""
-    app = make_app(contents=(reply("first try"), reply("second try")))
-    await online(app, OWNER)
-    record = app.store.record_new_message
+class DiesRecording:
+    """Telegram took a reply's message, and its record transaction then fails (a full disk, say, or the process dying
+    right there): the assistant records numbered in `which` (1 = the reply's first message) raise. The store is left
+    exactly as such a crash leaves it: the message in the chat, no record of it, and the cursor where it was."""
 
-    async def dies_before_recording_a_reply(message, **kwargs):
+    def __init__(self, app, monkeypatch, *which: int):
+        self.real, self.which, self.count = app.store.record_new_message, set(which), 0
+        monkeypatch.setattr(app.store, "record_new_message", self.record)
+
+    async def record(self, message, **kwargs):
         if message.role == "assistant":
-            raise RuntimeError("the process died after Telegram's ack")
-        return await record(message, **kwargs)
+            self.count += 1
+            if self.count in self.which:
+                raise sqlite3.OperationalError("disk I/O error")
+        return await self.real(message, **kwargs)
 
-    monkeypatch.setattr(app.store, "record_new_message", dies_before_recording_a_reply)
+
+def outcomes(turns) -> list[str]:
+    return [turn["outcome"] for turn in turns]
+
+
+async def test_a_crash_after_telegrams_ack_resends_that_message_once_word_for_word(make_app, monkeypatch):
+    app = make_app(contents=(reply("first try"), reply("never composed")))
+    await online(app, OWNER)
+    dies = DiesRecording(app, monkeypatch, 1)
     await handlers.handle_message(app, owner_message(app, 1, "question"))
     await drain_dispatch(app.dispatch)
     assert sent_texts(app) == ["first try"]  # Telegram took it
     assert await replies_recorded(app) == []
-    assert (await app.store.get_unread(OWNER))[0] == 1  # and the cursor never moved without the record
+    assert (await app.store.get_unread(OWNER))[0] == 1  # the cursor never moved without the record
+    assert len(await app.store.pending_sends(OWNER)) == 1  # the send is uncertain
 
-    monkeypatch.setattr(app.store, "record_new_message", record)
+    monkeypatch.setattr(app.store, "record_new_message", dies.real)
     restart(app, minutes=1)
     await app.dispatch.tick()
-    assert sent_texts(app) == ["first try", "second try"]
-    assert await replies_recorded(app) == ["second try"]
+    assert sent_texts(app) == ["first try", "first try"]  # one repeat, the same words, rather than a new answer
+    assert len(turn_requests(app)) == 1  # no model call
+    assert await replies_recorded(app) == ["first try"]
     assert await app.store.get_unread(OWNER) == (0, None)
+    assert await app.store.pending_sends(OWNER) == []
+    assert "Resent after an interrupted send (1)" in outcomes(await app.store.recent_turns(str(OWNER)))
 
 
-async def test_a_reply_cut_off_after_its_first_bubble_never_resends_what_went_out(make_app):
-    """A partial reply: the first bubble was recorded and read the message in one transaction, then the send failed.
-    Nothing resends the delivered part. The undelivered rest is not resent either (step 4 of redesign H)."""
-    app = make_app(contents=(json.dumps({"bubbles": [{"text": "part one"}, {"text": "part two"}]}),))
+async def test_a_send_that_times_out_where_telegram_may_have_taken_it_is_resent_once_on_the_next_tick(make_app):
+    app = make_app(contents=(reply("the answer"), reply("never composed")))
     await online(app, OWNER)
     real_send = app.bot.send_message
+    timeouts = {"left": 1}
 
-    async def drops_the_second(chat_id, text, **kw):
-        if text == "part two":
+    async def taken_then_timed_out(chat_id, text, **kw):
+        sent = await real_send(chat_id, text, **kw)
+        if timeouts["left"]:
+            timeouts["left"] -= 1
+            raise TelegramNetworkError(method=SendMessage(chat_id=chat_id, text=text), message="request timed out")
+        return sent
+
+    app.bot.send_message = taken_then_timed_out
+    await handlers.handle_message(app, owner_message(app, 1, "question"))
+    await drain_dispatch(app.dispatch)
+    assert sent_texts(app) == ["the answer"]
+    assert (await app.store.get_unread(OWNER))[0] == 1
+
+    app.dispatch.now.advance(minutes=1)  # the same process: its next tick settles the send before anything else
+    await app.dispatch.tick()
+    assert sent_texts(app) == ["the answer", "the answer"]
+    assert len(turn_requests(app)) == 1
+    assert await app.store.get_unread(OWNER) == (0, None)
+    assert await app.store.pending_sends(OWNER) == []
+
+
+def two_bubbles() -> str:
+    return json.dumps({"bubbles": [{"text": "one"}, {"text": "two"}]})
+
+
+async def test_a_crash_while_bubble_two_reaches_telegram_resends_it_once(make_app, monkeypatch):
+    app = make_app(contents=(two_bubbles(),))
+    await online(app, OWNER)
+    dies = DiesRecording(app, monkeypatch, 2)  # "one" recorded and read the message; "two" reached Telegram only
+    await handlers.handle_message(app, owner_message(app, 1, "tell me a story"))
+    await drain_dispatch(app.dispatch)
+    assert sent_texts(app) == ["one", "two"]
+    assert await replies_recorded(app) == ["one"]
+    assert await app.store.get_unread(OWNER) == (0, None)  # read with "one": no turn would ever replay the rest
+
+    monkeypatch.setattr(app.store, "record_new_message", dies.real)
+    restart(app, minutes=1)
+    await app.dispatch.tick()
+    assert sent_texts(app) == ["one", "two", "two"]  # at most the one message in flight repeats
+    assert await replies_recorded(app) == ["one", "two"]
+    assert len(turn_requests(app)) == 1
+    assert await app.store.pending_sends(OWNER) == []
+
+
+async def test_a_reply_cut_off_after_bubble_one_sends_the_rest_without_a_repeat(make_app):
+    """The connection drops before bubble two reaches Telegram: the rest goes once, nothing shows twice."""
+    app = make_app(contents=(two_bubbles(),))
+    await online(app, OWNER)
+    real_send = app.bot.send_message
+    drops = {"left": 1}
+
+    async def drops_before_two(chat_id, text, **kw):
+        if text == "two" and drops["left"]:
+            drops["left"] -= 1
             raise TelegramNetworkError(method=SendMessage(chat_id=chat_id, text=text), message="connection reset")
         return await real_send(chat_id, text, **kw)
 
-    app.bot.send_message = drops_the_second
-    await handlers.handle_message(app, owner_message(app, 1, "question"))
+    app.bot.send_message = drops_before_two
+    await handlers.handle_message(app, owner_message(app, 1, "tell me a story"))
     await drain_dispatch(app.dispatch)
-    assert sent_texts(app) == ["part one"]
-    assert await replies_recorded(app) == ["part one"]
-    assert await app.store.get_unread(OWNER) == (0, None)
+    assert sent_texts(app) == ["one"]
 
-    app.bot.send_message = real_send
     restart(app, minutes=1)
     await app.dispatch.tick()
-    assert sent_texts(app) == ["part one"]
+    assert sent_texts(app) == ["one", "two"]
+    assert await replies_recorded(app) == ["one", "two"]
+    assert len(turn_requests(app)) == 1
+
+
+async def test_a_reply_cut_off_more_than_ten_minutes_ago_is_not_resent_and_the_owner_is_told_once(
+    make_app, monkeypatch,
+):
+    app = make_app(contents=(reply("first try"), reply("never composed")))
+    await online(app, OWNER)
+    dies = DiesRecording(app, monkeypatch, 1)
+    await handlers.handle_message(app, owner_message(app, 1, "question"))
+    await drain_dispatch(app.dispatch)
+    before = len(await events(app))
+
+    monkeypatch.setattr(app.store, "record_new_message", dies.real)
+    restart(app, minutes=11)
+    await app.dispatch.tick()
+    await app.dispatch.tick()
+    assert sent_texts(app) == ["first try"]
+    assert len(turn_requests(app)) == 1  # not answered again in other words either
+    assert await app.store.get_unread(OWNER) == (0, None)
+    assert await app.store.pending_sends(OWNER) == []
+    [told] = (await events(app))[before:]
+    assert "cut off" in told["text"] and "11 minutes old" in told["text"]
+
+
+async def test_a_resend_cut_off_too_is_given_up_on_and_the_owner_told(make_app, monkeypatch):
+    app = make_app(contents=(reply("first try"), reply("never composed")))
+    await online(app, OWNER)
+    dies = DiesRecording(app, monkeypatch, 1, 2)  # the reply, then its resend
+    await handlers.handle_message(app, owner_message(app, 1, "question"))
+    await drain_dispatch(app.dispatch)
+    restart(app, minutes=1)
+    await app.dispatch.tick()  # the resend reaches Telegram and dies before its record too
+    assert sent_texts(app) == ["first try", "first try"]
+    before = len(await events(app))
+
+    monkeypatch.setattr(app.store, "record_new_message", dies.real)
+    restart(app, minutes=1)
+    await app.dispatch.tick()
+    assert sent_texts(app) == ["first try", "first try"]  # never a third time
+    assert len(turn_requests(app)) == 1
+    assert await app.store.get_unread(OWNER) == (0, None)
+    [told] = (await events(app))[before:]
+    assert "sending it again was cut off too" in told["text"]
+
+
+async def test_a_cut_off_reply_in_one_topic_is_finished_there_before_another_topics_turn(make_app, monkeypatch):
+    app = make_app(contents=(reply("alpha answer"), reply("beta answer")))
+    await online(app, GROUP)
+    dies = DiesRecording(app, monkeypatch, 1)
+    await handlers.handle_message(app, topic_message(1, 77, "alpha question", app.dispatch.now))
+    await drain_dispatch(app.dispatch)
+    assert [(tid, count) for tid, count, _ in await app.store.get_unread_topics(GROUP)] == [(77, 1)]
+
+    monkeypatch.setattr(app.store, "record_new_message", dies.real)
+    restart(app, minutes=1)
+    await handlers.handle_message(app, topic_message(2, 88, "beta question", app.dispatch.now))
+    await drain_dispatch(app.dispatch)
+
+    sent = [(call[2], call[3]["message_thread_id"]) for call in app.bot.of("send", GROUP)]
+    assert sent == [("alpha answer", 77), ("alpha answer", 77), ("beta answer", 88)]
+    assert len(turn_requests(app)) == 2  # topic 88's own turn; topic 77 got no new one
+    assert FOLLOW_UP_NOTE not in turn_requests(app)[-1]["messages"][-1]["content"]
+    assert await app.store.get_unread_topics(GROUP) == []
+    assert await app.store.pending_sends(GROUP) == []
+
+
+@pytest.mark.parametrize(
+    ("sent", "sticker_sent", "gif_sent", "texts", "sticker", "gif"),
+    [
+        (0, False, False, ["one", "two"], "👍", "party"),
+        (1, False, False, ["two"], "👍", "party"),
+        (2, False, False, [], "👍", "party"),
+        (2, True, False, [], None, "party"),
+        (2, True, True, [], None, None),
+        (3, False, False, [], None, None),  # more text than bubbles: the media fallback line went, nothing is left
+    ],
+)
+def test_unsent_is_the_rest_of_a_reply_in_its_delivery_order(sent, sticker_sent, gif_sent, texts, sticker, gif):
+    reply_actions = Actions(bubbles=[Bubble(text="one"), Bubble(text="two")], sticker="👍", gif="party", react="🔥")
+    rest = executor.unsent(reply_actions, sent, sticker_sent=sticker_sent, gif_sent=gif_sent)
+    assert ([b.text for b in rest.bubbles], rest.sticker, rest.gif, rest.react) == (texts, sticker, gif, None)
 
 
 async def test_a_reply_cut_off_by_a_flood_wait_is_read_logged_and_not_replayed(make_app):

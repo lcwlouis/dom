@@ -93,6 +93,7 @@ CHAT_COLUMNS: dict[tuple[str, str], _Move | str] = {
     ("mind", "source_msg_chat_id"): "where the message it rests on lives (source_msg_id): stays on the old id",
     ("noticings", "source_chat_id"): "points at a message (source_msg_id), which stays on the old id",
     ("pac_events", "target"): _LOG,
+    ("pending_sends", "chat_id"): "a reply cut off in the old chat stays with it: the old id takes no messages",
     ("pending_turns", "chat_id"): _HISTORY,
     ("side_threads", "chat_id"): _HISTORY,
     ("studio_stills", "chat_id"): _LOG,
@@ -626,6 +627,7 @@ class ChatsMixin:
             if cur.rowcount == 0:
                 return False
             conn.execute("DELETE FROM pending_turns WHERE chat_id = ?", (chat_id,))
+            conn.execute("DELETE FROM pending_sends WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM chat_topic_reads WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM booking_offers WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM video_watched WHERE chat_id = ?", (chat_id,))

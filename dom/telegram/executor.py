@@ -447,6 +447,20 @@ def _strip_reply_to(bubbles: Sequence[Bubble]) -> list[Bubble]:
     return [b.model_copy(update={"reply_to": None}) for b in bubbles]
 
 
+def unsent(actions: Actions, sent: int, *, sticker_sent: bool, gif_sent: bool) -> Actions:
+    """What `perform` had not confirmed of `actions`, for resending a reply whose send was cut off: the delivery chunks
+    after the first `sent` (a long bubble goes as several messages), then a sticker and a GIF not yet sent. More text
+    messages than chunks means the media fallback line went, so no media is left. The reaction went at the send
+    boundary and is not repeated."""
+    bubbles = _delivery_bubbles(actions.bubbles)
+    media_done = sent > len(bubbles)
+    return actions.model_copy(update={
+        "bubbles": bubbles[sent:], "react": None,
+        "sticker": None if media_done or sticker_sent else actions.sticker,
+        "gif": None if media_done or gif_sent else actions.gif,
+    })
+
+
 async def perform(
     bot,
     store: Store,
