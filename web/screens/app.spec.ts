@@ -3531,9 +3531,10 @@ test.describe("interactions under the CSP", () => {
     await expect(page.getByRole("button", { name: "About Turn log" })).toBeVisible();
     await page.getByRole("button", { name: /^Menu/ }).click();
     const menu = page.getByRole("navigation", { name: "Menu" });
+    // Some entries (Carried history) show once the shell's data has loaded: wait for the list, not a fixed time.
     for (const [name, hrefs] of Object.entries(strips)) {
-      const listed = await menu.getByRole("list", { name: `${name} pages` }).getByRole("link").evaluateAll((items) => items.map((item) => item.getAttribute("href")!));
-      expect(listed, `${name}'s pages in the menu`).toEqual(hrefs);
+      const links = menu.getByRole("list", { name: `${name} pages` }).getByRole("link");
+      await expect.poll(() => links.evaluateAll((items) => items.map((item) => item.getAttribute("href")!)), { message: `${name}'s pages in the menu` }).toEqual(hrefs);
     }
     // Turn log, last of the longest list, is marked and in view as the menu opens.
     const here = menu.getByRole("link", { name: "Turn log" });
