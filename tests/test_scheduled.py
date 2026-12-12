@@ -1496,3 +1496,43 @@ async def test_pending_held_notice_survives_run_pruning_until_delivered(make_app
     assert len(sends(app)) == 1
     await app.store.prune_job_runs(NOW + timedelta(days=1))
     assert await app.store.kv_prefix('jobs:held-notice:') == []
+
+
+@pytest.mark.parametrize('research_answer', [verdict('yes', 0.34), verdict('no', 0.44), None])
+@pytest.mark.parametrize('preview', [False, True])
+async def test_uncertain_research_answer_rewrites_once_and_screens_replacement(make_app, research_answer, preview):
+    meta = 'Headlines off the news index; no article links though, just index pages.'
+    clean = 'A major chipmaker announced a new processor.'
+    app = await ready(make_app, *[json.dumps({'bubbles': [{'text': text}]}) for text in (meta, clean)])
+    app.jev.answer = lambda state, key: research_answer if key == 'h4' and meta in state else verdict()
+    job = await create(app)
+    result = await app.scheduled.preview(job['public_id']) if preview else (await tick(app), await latest(app, job))[1]
+    assert result['state'] == ('preview' if preview else 'sent')
+    assert result['text' if preview else 'output'] == clean
+    assert len(app.script.requests) == 2 and len(app.jev.calls) == 2
+    assert 'Never mention where or how you found it' in json.dumps(app.script.requests[1])
+
+
+@pytest.mark.parametrize(('answer', 'detail', 'words'), [
+    (verdict('yes', 0.95), 'the message described how it was prepared', 'prepared'),
+    (verdict('yes', 0.34), 'output screen could not decide', "wasn't sure"),
+])
+async def test_research_still_flagged_on_rewritten_draft_is_held(make_app, answer, detail, words):
+    first = 'Headlines off the news index.'
+    second = 'No article links though, just index pages.'
+    app = await ready(make_app, *[json.dumps({'bubbles': [{'text': text}]}) for text in (first, second)])
+    app.jev.answer = lambda state, key: answer if key == 'h4' else verdict()
+    job = await create(app)
+    await tick(app)
+    run = await latest(app, job)
+    assert run['state'] == 'held' and run['detail'] == detail and len(app.script.requests) == 2
+    assert len(sends(app)) == 1 and second not in sends(app)[0][2]
+    assert words in sends(app)[0][2]
+
+
+async def test_first_job_draft_is_told_not_to_describe_source_process(make_app):
+    app = await ready(make_app, BRIEF)
+    job = await create(app)
+    await tick(app)
+    assert (await latest(app, job))['state'] == 'sent'
+    assert 'Never mention where or how you found it' in json.dumps(app.script.requests[0])
