@@ -7,7 +7,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable
 
-from dom.review import SERVER, Revision, check_proposal
+from dom.review import Revision, check_proposal
 
 JOB_DRAFT_SCREEN_VERSION = 3
 _HELD_NOTICE = "jobs:held-notice:"
@@ -82,7 +82,7 @@ class JobsMixin:
         at: str,
         active_limit: int | str,
         prepare: Callable[[dict[str, Any]], tuple[dict[str, Any], str]],
-        *, revision: Revision = SERVER,
+        *, revision: Revision,
     ) -> dict[str, Any] | None:
         """Atomically approve a pending job proposal from its committed body, create the job, and log the event. The
         body must still be the `revision` the owner reviewed (`ReviewChanged` otherwise, with nothing written)."""

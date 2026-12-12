@@ -12,6 +12,7 @@ import pytest
 
 from dom import public_id
 from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, TARGET_VERSION, migrate_database
+from dom.review import SERVER
 from test_owner_events import press
 from tghelpers import OWNER, ref, rev, update_happened
 
@@ -588,7 +589,7 @@ async def test_owner_events_and_notes_for_the_seven_kinds_never_carry_an_integer
     for flags in ({"undo_seconds": 30, "auto_approved": True}, {"auto_approved": True}, {}):
         await app.store.create_cross_chat_card(dict(body), at.isoformat(), day, **flags)
     pending = next(row for row in await app.store.pending_proposals() if row["kind"] == "cross_chat")
-    await app.store.decide_proposal(pending["id"], "approved", at.isoformat(), lambda kind, body: None)
+    await app.store.decide_proposal(pending["id"], "approved", at.isoformat(), lambda kind, body: None, revision=SERVER)
     queued = (await app.store.pending_cross_chat_sends())[0]
     await app.store.demote_cross_chat_send(queued["id"], at.isoformat(), "test")
 

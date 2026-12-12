@@ -1671,7 +1671,7 @@ class MemoryDoctor:
         if outcome != "Approved":
             if (await self._present(drop[0], drop[1]) is False
                     or (keep[0] is not None and await self._present(keep[0], keep[1]) is False)):
-                await app.store.decide_proposal(proposal_id, "rejected", self._stamp(), lambda *_: None)
+                await app.store.decide_proposal(proposal_id, "rejected", self._stamp(), lambda *_: None, revision=SERVER)
                 return "gone", "That line changed since I asked; nothing was changed."
             return "answered", _short(outcome, 190)  # the outcome says whether it still waits on the Waiting page
         if keep[0] is None:

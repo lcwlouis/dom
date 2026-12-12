@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from dom import turn_log, webread
 from dom.actions import Actions, Bubble
-from dom.review import SERVER, Revision
+from dom.review import Revision
 from dom.config import PLAN_TIME
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
 from dom.instruction_text import repeats_instruction
@@ -412,7 +412,7 @@ class ScheduledJobs:
             spec.model_dump(), source, self._now().isoformat(), self.app.config.jobs.active_limit, proposal_id=proposal_id,
         )
 
-    async def approve_proposal(self, proposal_id: int, at: datetime, *, revision: Revision = SERVER) -> dict | None:
+    async def approve_proposal(self, proposal_id: int, at: datetime, *, revision: Revision) -> dict | None:
         if self._owner() is None or not self.app.config.jobs.enabled:
             raise ValueError("Turn on scheduled jobs in Settings first.")
 

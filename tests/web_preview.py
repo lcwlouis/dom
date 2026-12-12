@@ -1042,7 +1042,7 @@ async def seed_jobs(app: handlers.App) -> None:
     )
     assert imported_card == "proposed"
     card_id = store._conn.execute("SELECT id FROM proposals WHERE kind = 'job' AND status = 'pending'").fetchone()[0]
-    fx = await store.approve_job_proposal(card_id, created, "unlimited", lambda body: (fx_fields, "daily"))
+    fx = await store.approve_job_proposal(card_id, created, "unlimited", lambda body: (fx_fields, "daily"), revision=SERVER)
     assert fx is not None
     nudge = await store.create_job(
         {

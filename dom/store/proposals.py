@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from dom.deletion import stamp_matches
-from dom.review import SERVER, Revision, check_proposal, proposal_revision
+from dom.review import Revision, check_proposal, proposal_revision
 from dom.store.store import (
     ANSWER_PASSED,
     AUTO_SENT_SOURCE,
@@ -813,7 +813,7 @@ class ProposalsMixin:
 
     async def decide_proposal(
         self, proposal_id: int, status: str, at: str, apply: Callable[[str, dict], None],
-        *, kv: tuple[str, Callable[[str | None], str]] | None = None, revision: Revision = SERVER,
+        *, kv: tuple[str, Callable[[str | None], str]] | None = None, revision: Revision,
     ) -> bool:
         """Decide a pending proposal. With `kv` (a key and how to change its value), an approval also rewrites that kv
         row in the same transaction, so the two happen together or not at all. `revision` is the version the owner
@@ -997,7 +997,7 @@ class ProposalsMixin:
 
     async def release_held_reminder(
         self, proposal_id: int, chat_id: int, reminder_id: int, due_at: str, at: str, limit: int,
-        *, kv: tuple[str, Callable[[str | None], str]] | None, revision: Revision = SERVER,
+        *, kv: tuple[str, Callable[[str | None], str]] | None, revision: Revision,
     ) -> bool:
         """Approve a held reminder's card: the same reminder (id and goal link) is active again."""
         def release(kind: str, body: dict) -> None:
@@ -1019,7 +1019,7 @@ class ProposalsMixin:
 
     async def approve_import_reminder(
         self, proposal_id: int, chat_id: int, due_at: str, at: str, limit: int, matches: Callable[[sqlite3.Row], bool],
-        *, kv: tuple[str, Callable[[str | None], str]] | None = None, revision: Revision = SERVER,
+        *, kv: tuple[str, Callable[[str | None], str]] | None = None, revision: Revision,
     ) -> bool:
         """Schedule and settle in the same transaction, even when two approvals arrive together."""
         def schedule(kind: str, body: dict) -> None:

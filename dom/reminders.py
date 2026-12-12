@@ -28,7 +28,7 @@ from pydantic import TypeAdapter, ValidationError
 from dom.agent import parse_actions
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
 from dom.instruction_text import reads_as_instruction, text_digest
-from dom.review import SERVER, Revision
+from dom.review import Revision
 from dom.memory import prompt as memory_prompt
 from dom.models import StoredMessage
 from dom.notice import send_notice, shorten
@@ -445,7 +445,7 @@ class Reminders:
             partial(_matches_import, text=text, due=due, repeat=stored_repeat, tz=tz),
         )
 
-    async def approve_import(self, proposal_id: int, body: dict, now: datetime, *, revision: Revision = SERVER) -> bool:
+    async def approve_import(self, proposal_id: int, body: dict, now: datetime, *, revision: Revision) -> bool:
         owner, tz = self.app.owner_id, self._tz
         if owner is None:
             raise ValueError("There is no owner to remind.")

@@ -249,8 +249,9 @@ class Decision(str):
     as the message wherever one is expected, with what the decision did beside them. `approval`: approved, rejected,
     changed (the proposal is not the version the decision named: review the current one), handled (already settled),
     expired, closed (not applied, and closed) or pending (not applied; it still waits). `delivery`: what carrying out an
-    approval did, apart from it: queued (a message waits in the delivery queue), started (a desktop task), failed
-    (approved, but it did not go out or start), or None when approving is all there is."""
+    approval did, apart from it: queued (a message is in the delivery queue, or already went out), pending (a message
+    not queued yet, which the queue's worker picks up on its next pass), started (a desktop task), failed (approved,
+    but it will not go out, or did not start), or None when approving is all there is."""
 
     approval: str
     delivery: str | None
@@ -1175,8 +1176,11 @@ class Proposals:
 
     async def decide(self, proposal_id: int, approve: bool, *, revision: Revision) -> Decision:
         """Approve or reject the version of the proposal the owner reviewed: `revision` is the one the card or page
-        showed (None, from a button or page made before revisions, always means review the current version), or
-        `SERVER` for a decision Dom's own code makes."""
+        showed, or `SERVER` for a decision Dom's own code makes. None comes from a button or page made before
+        revisions: an approval then means review the current version, while a reject is taken as it is, since a
+        reject applies and sends nothing."""
+        if revision is None and not approve:
+            revision = SERVER
         outcome = await self._decide(proposal_id, approve, revision)
         await self.settle_cards()
         return outcome
@@ -1266,7 +1270,7 @@ class Proposals:
             return _outcome(await app.active_context.learning.decide(proposal_id, "allow" if approve else "notnow", via="dashboard"))
         if row["kind"] == "desktop_task" and approve:
             if now - datetime.fromisoformat(row["created_at"]) >= CARD_LIFETIME:  # a held brief goes stale fast
-                if await app.store.decide_proposal(proposal_id, "expired", at, self._apply):
+                if await app.store.decide_proposal(proposal_id, "expired", at, self._apply, revision=SERVER):
                     await app.store.record_owner_event(f"Expired proposal #{row['public_id']}")
                 return Decision("Expired", "expired")
             return await self._start_task(row, body, at, revision)
@@ -1309,10 +1313,11 @@ class Proposals:
             if approve:
                 # The approval is committed: queueing the message is delivery, reported apart from it.
                 try:
-                    delivery = "queued" if await cross_chat.approved(body["item_id"]) else "failed"
+                    queued = await cross_chat.approved(body["item_id"])
                 except Exception:
                     log.exception("could not queue the approved message of proposal #%s", proposal_id)
-                    delivery = "failed"
+                    queued = False
+                delivery = "queued" if queued else await self._delivery(row, body["item_id"])
             else:
                 await cross_chat.rejected(body["item_id"])
         elif row["kind"] == "job" and approve:
@@ -1325,8 +1330,25 @@ class Proposals:
             except Exception:  # the approval stands whatever happens to the others
                 log.exception("could not close the edits proposal #%s overtook", proposal_id)
         if delivery == "failed":
-            return Decision("Approved, but the message could not be queued to send.", "approved", delivery)
+            return Decision("Approved, but the message will not be sent.", "approved", delivery)
+        if delivery == "pending":
+            return Decision("Approved. The message is not queued yet; Dom queues it on his next check.", "approved", delivery)
         return Decision(status.capitalize(), status, delivery)
+
+    async def _delivery(self, row: dict, item_id: int) -> str:
+        """Where an approved message stands when queueing it did not take: the queue's worker may have queued (or
+        sent) it first, the queue may have dropped it, or it still waits, and the worker queues every approved message
+        still waiting on its next pass. Only a dropped message is a failed delivery, and the owner hears why."""
+        try:
+            item = await self.app.store.cross_chat_item(item_id)
+        except Exception:
+            log.exception("could not read the delivery of proposal #%s", row["id"])
+            return "pending"
+        if item is None or item["status"] == "dropped":
+            why = f" ({item['drop_reason']})" if item is not None and item.get("drop_reason") else ""
+            await self.app.store.record_owner_event(f"Approved proposal #{row['public_id']}, but its message was not sent{why}")
+            return "failed"
+        return "pending" if item["status"] == "awaiting_approval" else "queued"
 
     async def _start_task(self, row: dict, body: dict, at: str, revision: Revision) -> Decision:
         """Start an approved desktop task. The approval is taken only once the desktop can start it, so a busy desktop

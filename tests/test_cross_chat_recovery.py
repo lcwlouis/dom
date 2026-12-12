@@ -34,7 +34,7 @@ async def test_restart_reconciles_every_state(make_app, initial, after_restart, 
     if initial in ("awaiting_approved", "awaiting_rejected"):
         # Simulate a crash after the durable decision, before Proposals.decide could notify the worker.
         decision = initial.removeprefix("awaiting_")
-        assert await app.store.decide_proposal(card["id"], decision, at, app.proposals._apply)
+        assert await app.store.decide_proposal(card["id"], decision, at, app.proposals._apply, revision=SERVER)
         assert (await app.store.cross_chat_items())[0]["status"] == "awaiting_approval"
     if initial in ("queued", "queued_expired", "sending"):
         await app.proposals.decide(card["id"], True, revision=SERVER)
@@ -221,7 +221,7 @@ async def test_v22_proposals_migrate_intact_and_legacy_projection_still_reads(tm
             key = await store.create_proposal(kind, f"Example {kind}", {"example": index}, "test", at)
             assert key == index
             if index % 2 == 0:
-                await store.decide_proposal(key, "rejected", at, lambda *_: None)
+                await store.decide_proposal(key, "rejected", at, lambda *_: None, revision=SERVER)
         store.close()
 
     path = tmp_path / "state.db"
