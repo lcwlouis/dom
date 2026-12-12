@@ -126,10 +126,13 @@ class GuestDesktop:
         await self._save_grant(chat_id, until, until if screenshots else None)
         return until
 
-    async def grant_day_pass(self, chat_id: int, *, screenshot_hours: float = 0) -> datetime:
+    async def grant_day_pass(self, chat_id: int, *, screenshot_hours: float = 0) -> datetime | None:
         """The owner allowed one of this chat's own requests: its further requests run without a card until the end of
         his day, with screenshots for `screenshot_hours` if he chose that. It never shortens what the chat already has.
-        A pass adds nothing a guest task can do: the tasks stay read-only."""
+        A pass adds nothing a guest task can do: the tasks stay read-only. None, and no pass, while guest desktop tasks
+        are set to Never."""
+        if await self.app.desktop_permissions.resolve("guest_desktop") == "never":
+            return None
         now = self._now()
         today = now.astimezone(self.app.dispatch.presence.tz).replace(hour=0, minute=0, second=0, microsecond=0)
         until = (today + timedelta(days=1)).astimezone(timezone.utc)
@@ -396,6 +399,11 @@ class GuestDesktop:
                 if not owner_run:
                     await self.say(chat_id, NOTE_NO, NO)
                 return
+            # Turned off between the tap and here: no task and no day pass.
+            if await app.desktop_permissions.still_allowed("guest_desktop", detail=f"{chat}: {brief}") is not None:
+                if not owner_run:
+                    await self.say(chat_id, NOTE_NO, NO)
+                return
             try:
                 task_id = await app.desktop_worker.enqueue_guest(brief, chat_id, title, asker)
             except ValueError as exc:  # the host went away, or another guest task got there first: no pass for nothing
@@ -406,12 +414,12 @@ class GuestDesktop:
                 return
             if not owner_run:
                 shots = settings.session_hours if outcome == "allowed_session" else 0
-                until = await self.grant_day_pass(chat_id, screenshot_hours=shots)
-                extra = f", with screenshots for {shots:g} hours" if shots else ""
-                await app.store.record_owner_event(
-                    f"Gave {title} a guest desktop day pass until {until.isoformat()}{extra}"
-                )
-                await self._tell_pass(chat_id, title)
+                if (until := await self.grant_day_pass(chat_id, screenshot_hours=shots)) is not None:
+                    extra = f", with screenshots for {shots:g} hours" if shots else ""
+                    await app.store.record_owner_event(
+                        f"Gave {title} a guest desktop day pass until {until.isoformat()}{extra}"
+                    )
+                    await self._tell_pass(chat_id, title)
             await app.store.record_owner_event(f"Allowed guest desktop task #{await app.store.public_id('d', task_id)}. {fenced}")
         except Exception as exc:
             log.warning("guest desktop request failed (%s)", type(exc).__name__)

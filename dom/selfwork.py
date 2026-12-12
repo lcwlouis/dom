@@ -817,7 +817,9 @@ class SelfWork:
             if outcome not in ("allowed_once", "allowed_always"):
                 await self._finish(
                     task_id, "cancelled" if outcome == "rejected" else "refused",
-                    error="Rejected by owner." if outcome == "rejected" else "Approval timed out.",
+                    error={"rejected": "Rejected by owner.", "cancelled": "Approval was cancelled."}.get(
+                        outcome, "Approval timed out.",
+                    ),
                 )
                 return
             await store.kv_set(approval, app.dispatch.now().isoformat())  # kept, so a restart asks no second time
@@ -831,6 +833,11 @@ class SelfWork:
         if reason:  # the host is full or short of memory: try again on a later tick
             log.info("self-directed task %s waits: %s", task_id, reason)
             return
+        # An approval stands until the task starts, which can be hours: a Never set since then still stops it.
+        for kind in ("background_work", "build_night") if build else ("background_work",):
+            if (blocked := await perms.still_allowed(kind, detail=row["goal"][:160], self_task_id=task_id)) is not None:
+                await self._finish(task_id, "refused", error=blocked)
+                return
         row = await store.update_self_task(task_id, ("planned",), "running")
         if row is None:
             return

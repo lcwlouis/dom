@@ -2261,9 +2261,12 @@ class DesktopWorker:
                 run.task_id, run.chat_id, ("waiting_owner",), "running", error=None,
             )
         if outcome in ("allowed_once", "allowed_always"):
-            return None
+            # set to Never between the tap and this step: the step does not run
+            return await perms.still_allowed(action, canonical, detail=detail, task_id=run.task_id)
         if outcome == "expired":
             return f"Permission request for {action.replace('_', ' ')} timed out."
+        if outcome == "cancelled":  # closed while it waited, say by the owner setting it to Never
+            return f"Permission request for {action.replace('_', ' ')} was cancelled."
         return f"Owner rejected permission for {action.replace('_', ' ')}."
 
     @staticmethod
