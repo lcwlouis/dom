@@ -455,6 +455,18 @@ def test_forgetting_the_supergroup_takes_the_old_groups_leftovers(store):
     assert one(store, "SELECT COUNT(*) FROM chat_migrations")[0] == 0
 
 
+def test_forgetting_the_old_group_drops_its_upgrade_record_when_the_supergroup_is_gone_even_beside_a_null_chat_id(store):
+    """`chats.chat_id` is a text primary key, which SQLite lets hold NULL: a NULL beside the others must not keep the record."""
+    upgraded_with_data(store)
+    store._conn.execute("DELETE FROM chats WHERE chat_id = ?", (str(NEW),))
+    store._conn.execute("INSERT INTO chats (chat_id, chat_type, visibility_scope, updated_at) VALUES (NULL, 'group', 'group', ?)", (NOW,))
+    assert one(store, "SELECT COUNT(*) FROM chats WHERE chat_id IS NULL")[0] == 1
+
+    assert store._forget_chat(str(OLD), delete_history=True)
+
+    assert one(store, "SELECT COUNT(*) FROM chat_migrations")[0] == 0
+
+
 def test_a_mind_item_keeps_the_chat_its_message_is_in(store):
     """`mind.source_chat_id` follows the group; the message it rests on stays in the old chat, numbered as it was."""
     item = store._conn.execute(

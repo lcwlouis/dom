@@ -668,7 +668,7 @@ class ChatsMixin:
                 # does: a late update or owner command on the old id still resolves through it.
                 conn.execute(
                     f"DELETE FROM chat_migrations WHERE new_chat_id IN ({marks}) OR (old_chat_id IN ({marks}) "
-                    "AND new_chat_id NOT IN (SELECT chat_id FROM chats))",
+                    "AND NOT EXISTS (SELECT 1 FROM chats WHERE chat_id = chat_migrations.new_chat_id))",  # not NOT IN: a NULL id would keep it
                     (*aliases, *aliases),
                 )
         if delete_history:
@@ -701,7 +701,7 @@ class ChatsMixin:
             body = json.loads(row["body_json"] or "{}")
             body["send_outcome"] = {"status": row["status"], "drop_reason": row["drop_reason"]}
             conn.execute("UPDATE proposals SET body_json = ? WHERE id = ?", (json.dumps(body), row["id"]))
-        kept = ",".join("?" * len(unfinished))
+        kept = ",".join("?" * len(unfinished))  # `unfinished` holds integer primary keys, never NULL, so NOT IN is safe
         conn.execute(
             f"DELETE FROM cross_chat WHERE {where.replace('c.', '')} AND id NOT IN ({kept})", (*ids, *ids, *unfinished),
         )
