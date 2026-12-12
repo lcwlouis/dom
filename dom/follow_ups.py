@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape, quoteattr
 from zoneinfo import ZoneInfo
 
-from dom import guard, turn_log
+from dom import guard, secret_guard, turn_log
 from dom.active_context.sensitive_words import SENSITIVE_KINDS
 from dom.active_context.words import hits, sensitive_hits, tokens
 from dom.agent import model_id, unfence
@@ -977,14 +977,15 @@ class FollowUps:
         labels = await store.person_labels(item["said_by"]) if item["said_by"] is not None else []
         where = {"group": f'the group "{item["source_title"]}"', "friend_dm": "a DM with this person",
                  "owner_dm": "a DM with the owner"}[item["source_scope"]]
-        window = store.format_chat_window_xml(str(chat_id), since, self.tz) if since else "(nothing yet)"
+        mask = await secret_guard.masker(self.app)
+        window = store.format_chat_window_xml(str(chat_id), since, self.tz, mask=mask) if since else "(nothing yet)"
         target = item["target_chat_id"]
         private = target not in (None, chat_id)
         if private:
             where += PRIVATE_WHERE
             # What they said to Dom there since: "I already told you how it went" closes it too.
             there = await store.messages_since(target, _stamp(message.created_at), 20)
-            dm = store.format_chat_window_xml(str(target), there, self.tz) if there else "(nothing yet)"
+            dm = store.format_chat_window_xml(str(target), there, self.tz, mask=mask) if there else "(nothing yet)"
         else:
             dm = None
         state = decision_state(

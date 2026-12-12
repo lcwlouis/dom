@@ -198,8 +198,9 @@ Raspberry Pi, `brew install ffmpeg` on a Mac); Dom runs the `ffmpeg` found on
 A model that can't take a type, or a server that refuses the request, falls back
 to a description; the Turn log says `media described` or `media refused`. A
 picture (a photo, a sticker preview, a desktop screenshot) is described by the
-chat route's primary model when it takes images, and by the media model when it
-doesn't or that call fails; voice, audio and whole clips go to local
+chat route's primary model when it takes images and the picture is within
+`media_input_max_mb`, and by the media model when it doesn't, the picture is
+bigger or that call fails; voice, audio and whole clips go to local
 speech-to-text and the media model only. With triage turned on, a photo is still described once for the
 triage model, which can't see.
 

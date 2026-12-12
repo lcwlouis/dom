@@ -372,8 +372,8 @@ class JobsMixin:
                 if claimed.get("draft_json"):
                     try:
                         payload = json.loads(claimed["draft_json"])
-                        valid = (isinstance(payload, dict) and payload.get("stamp") == job["updated_at"]
-                                 and payload.get("screen_version") == JOB_DRAFT_SCREEN_VERSION)
+                        # A draft an older screen passed is kept: the run screens it again before it can go.
+                        valid = isinstance(payload, dict) and payload.get("stamp") == job["updated_at"]
                     except ValueError:
                         valid = False
                     if not valid:
@@ -546,17 +546,29 @@ class JobsMixin:
                 return notice
         return await self._run(claim)
 
-    async def mark_job_held_notice_delivered(self, run_id: int, owner: int) -> None:
-        def mark() -> None:
+    async def settle_job_held_notice(
+        self, run_id: int, owner: int, at: str, *, delivered: bool, event: Callable[[bool], str] | None = None,
+    ) -> None:
+        """Settle a held notice's outbox once it reaches an end: `delivered`, or out of attempts. Not delivered with an
+        attempt left changes nothing. `event(delivered)` is the owner's history line for the run, written once, in
+        the same transaction as that end, so a failed first send and a delivered second never both reach it."""
+        def settle() -> str | None:
             key = _run_key(_HELD_NOTICE, run_id)
             with self._tx() as conn:
                 row = conn.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
-                if row is not None:
-                    notice = json.loads(row[0])
-                    if notice["owner_id"] == str(owner):
-                        notice["delivered"] = True
-                        self._write_kv(conn, {key: json.dumps(notice)})
-        await self._run(mark)
+                if row is None:
+                    return None
+                notice = json.loads(row[0])
+                if notice["owner_id"] != str(owner) or notice.get("settled") or not (delivered or notice["attempts"] >= 2):
+                    return None
+                notice["delivered"], notice["settled"] = delivered, True
+                self._write_kv(conn, {key: json.dumps(notice)})
+                text = event(delivered) if event is not None else ""
+                if text:
+                    self._insert_owner_event(conn, text, at)
+                return text
+        if text := await self._run(settle):
+            self._append_owner_event_transcript(text, at)
 
     async def recover_job_runs(self, at: str) -> list[dict[str, Any]]:
         """Recover interrupted generation and return ambiguous deliveries for permanent failure settlement."""

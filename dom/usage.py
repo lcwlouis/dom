@@ -149,6 +149,28 @@ def model_request(
         _request.reset(token)
 
 
+# The provider requests counted by `counted_attempts`, while one is open in this task.
+_attempts: ContextVar[list[int] | None] = ContextVar("model_attempts", default=None)
+
+
+@contextmanager
+def counted_attempts() -> Iterator[Callable[[], int]]:
+    """Count the provider requests made inside, every retry and fallback included, for a background pass held to a
+    number of model calls: it spends them by request, not by item. Yields the count so far."""
+    counter = [0]
+    token = _attempts.set(counter)
+    try:
+        yield lambda: counter[0]
+    finally:
+        _attempts.reset(token)
+
+
+def count_attempt() -> None:
+    """One request is about to go to a provider (dom.llm)."""
+    if (counter := _attempts.get()) is not None:
+        counter[0] += 1
+
+
 def request_chat_id() -> int | None:
     """The chat the model request in progress is for, or None outside a request."""
     request = _request.get()
