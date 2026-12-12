@@ -666,7 +666,20 @@ Folding one into the other would make a desktop step resumable across restarts, 
 proposals ephemeral, which loses restart safety. Both engines already use G1 revisions. K2 gives them one Settings
 view, the same Off semantics, and the same tests.
 
-## 10. Open questions for the owner
+## 10. Owner decisions (13 Dec 2026)
+
+The owner approved all six recommendations (with the redesign review's agreeing notes):
+
+1. **Opener card lifetime:** the 2 hours all cross-chat cards use, plus the "moved on" relevance check.
+2. **Media in an Ask first opener:** text only in K2.
+3. **Profile photo (`studio_profile`):** later, as a small follow-up (the card must show the image and bind to its hash).
+4. **Plugin calls:** not now.
+5. **Calendar:** one row per kind (add, move, delete) under a Calendar heading.
+6. **Default:** off until the release that ships Settings (part 3); on by default there after the owner's Dev check.
+
+The questions as they were asked:
+
+### Open questions (as asked, 12 Dec)
 
 1. **How long does an opener card stay open?** Recommendation: the 2 hours all cross-chat cards use, plus the
    "moved on" check. The moved-on check is what keeps a late approval from landing badly. A separate 30-minute
