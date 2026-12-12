@@ -7,6 +7,7 @@ import httpx
 import asyncio
 import base64
 import logging
+import math
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
@@ -72,21 +73,25 @@ _AUDIO_FORMATS = {"mpeg": "mp3", "mp4": "m4a", "x-m4a": "m4a", "x-wav": "wav"}
 
 
 # How long the chat model describes no picture after it answered 429: the longer of this and its Retry-After (at most
-# an hour). A sticker pass describes up to 40 in a row, and each would otherwise be tried there (with its retries)
+# an hour). A sticker pass describes up to 40 in a row, and each would otherwise be tried there
 # before the media route answers.
 CHAT_MODEL_REST_SECONDS = 600
 MAX_CHAT_MODEL_REST_SECONDS = 3600
 
 
 def _rest_seconds(response: httpx.Response) -> float:
+    """How long to rest: the longer of the default and what Retry-After asks, at most an hour. A value that is not a
+    finite number or a date (NaN, inf, garbage) asks for nothing, so the default stands."""
     value = response.headers.get("Retry-After", "").strip()
     try:
         asked = float(value)
     except ValueError:
         try:
             asked = (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()
-        except (TypeError, ValueError, IndexError):
+        except (TypeError, ValueError, IndexError, OverflowError):
             asked = 0
+    if not math.isfinite(asked):
+        asked = 0
     return min(max(asked, CHAT_MODEL_REST_SECONDS), MAX_CHAT_MODEL_REST_SECONDS)
 
 
@@ -275,7 +280,9 @@ class MediaDescriber:
             reader = await self.image_reader(size)
             if reader is None:
                 return None
-            return _description(await reader.complete(messages, []))
+            # Once, never retried: a 429 retried after a second and answered would set no rest, and the pass would
+            # go on asking a rate-limited model. A failure here is answered by the media route anyway.
+            return _description(await reader.complete(messages, [], once=True))
         except ModelCallSkipped:
             raise
         except Exception as exc:
