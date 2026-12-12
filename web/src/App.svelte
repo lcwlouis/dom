@@ -165,7 +165,10 @@
           fill && "max-lg:flex max-lg:min-h-0 max-lg:w-full max-lg:flex-1 max-lg:flex-col max-lg:pb-3",
         )}
       >
-        {#if isGallery}
+        {#if isGallery && new URLSearchParams(route.search).get("view") === "new-look"}
+          <!-- Loaded only when opened: nobody else downloads the redesign's kit. -->
+          {#await import("./routes/GalleryNewLook.svelte") then kit}<kit.default />{/await}
+        {:else if isGallery}
           <Gallery />
         {:else if isWaiting}
           <Waiting />

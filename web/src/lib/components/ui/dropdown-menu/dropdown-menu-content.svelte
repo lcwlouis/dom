@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { useLookScope } from "$lib/look.svelte";
 	import { DropdownMenu as DropdownMenuPrimitive } from "bits-ui";
 	import { cn, type WithoutChildrenOrChild } from "$lib/utils.js";
 	import DropdownMenuPortal from "./dropdown-menu-portal.svelte";
@@ -14,10 +15,13 @@
 	}: DropdownMenuPrimitive.ContentProps & {
 		portalProps?: WithoutChildrenOrChild<ComponentProps<typeof DropdownMenuPortal>>;
 	} = $props();
+	// Portalled outside the page: carry the look of the surface that opened it (lib/look.svelte.ts).
+	const look = useLookScope();
 </script>
 
 <DropdownMenuPortal {...portalProps}>
 	<DropdownMenuPrimitive.Content
+		data-look={look()}
 		bind:ref
 		data-slot="dropdown-menu-content"
 		{sideOffset}

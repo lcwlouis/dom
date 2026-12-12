@@ -7,6 +7,7 @@
 <div class="pointer-events-none fixed inset-x-0 top-[calc(env(safe-area-inset-top)+0.75rem)] z-60 flex justify-center px-4 lg:top-auto lg:bottom-6" role="status" aria-live="polite">
   {#if toast.current}
     <p
+      data-look={toast.current.look}
       class="pointer-events-auto flex max-w-lg items-center gap-2.5 rounded-xl border bg-popover px-4 py-3 text-sm shadow-lg {toast.current.tone === 'error' ? 'border-coral/50' : 'border-signal/40'}"
     >
       {#if toast.current.tone === "error"}
