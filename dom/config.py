@@ -852,7 +852,7 @@ class SubscriptionBuildsConfig(BaseModel):
         sandbox's image and CLI, and the only hosts it may reach. A build's card shows it and its snapshot binds it
         (dom.projects.policy_change): a run under any other policy waits for the owner's OK again."""
         return {"agent": self.agent, "command": self.adapter(), "template": self.template,
-                "hosts": list(self.allowed_hosts()), "sbx": self.sbx}
+                "hosts": sorted(self.allowed_hosts()), "sbx": self.sbx}  # sorted: reordering is no change
 
 
 class BuildsConfig(BaseModel):
