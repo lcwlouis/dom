@@ -1,1 +1,0 @@
-- **Plugin containers on ARM.** The pinned Python image now runs on ARM64 machines, and CI checks it on ARM.
