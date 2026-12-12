@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { useLookScope } from "$lib/look.svelte";
 	import { Select as SelectPrimitive } from "bits-ui";
 	import { cn, type WithoutChild } from "$lib/utils.js";
 	import type { WithoutChildrenOrChild } from "$lib/utils.js";
@@ -18,10 +19,13 @@
 	}: WithoutChild<SelectPrimitive.ContentProps> & {
 		portalProps?: WithoutChildrenOrChild<ComponentProps<typeof SelectPortal>>;
 	} = $props();
+	// Portalled outside the page: carry the look of the surface that opened it (lib/look.svelte.ts).
+	const look = useLookScope();
 </script>
 
 <SelectPortal {...portalProps}>
 	<SelectPrimitive.Content
+		data-look={look()}
 		bind:ref
 		{sideOffset}
 		{preventScroll}

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { useLookScope } from "$lib/look.svelte";
 	import { AlertDialog as AlertDialogPrimitive } from "bits-ui";
 	import { cn, type WithoutChild, type WithoutChildrenOrChild } from "$lib/utils.js";
 	import AlertDialogOverlay from "./alert-dialog-overlay.svelte";
@@ -15,11 +16,14 @@
 		size?: "default" | "sm";
 		portalProps?: WithoutChildrenOrChild<ComponentProps<typeof AlertDialogPortal>>;
 	} = $props();
+	// Portalled outside the page: carry the look of the surface that opened it (lib/look.svelte.ts).
+	const look = useLookScope();
 </script>
 
 <AlertDialogPortal {...portalProps}>
-	<AlertDialogOverlay />
+	<AlertDialogOverlay data-look={look()} />
 	<AlertDialogPrimitive.Content
+		data-look={look()}
 		bind:ref
 		data-slot="alert-dialog-content"
 		data-size={size}
