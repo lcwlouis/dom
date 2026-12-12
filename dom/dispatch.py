@@ -3332,7 +3332,7 @@ class Dispatcher:
         window: list[StoredMessage], until: datetime, away_count: int, final_bot_turn: bool, habits: Habits,
         *, extra_note: str = "", attempt: TurnAttempt | None = None, skill: str | None = None,
         tool_free: bool = False, pac: Literal["owner", "recipient"] | None = None, opener: bool = False,
-        allow_media: bool = True, second_look: bool = False, asking_first: bool = False,
+        allow_media: bool = True, second_look: bool = False, may_speak_here: Callable[[], bool] | None = None,
     ) -> Actions:
         """`second_look` is the deep look after a quick answer (dom.think_more): a model that gives no usable answer
         raises NoFinalAnswer, with no owner event and no stand-in line, since the quick answer already went out.
@@ -3340,9 +3340,10 @@ class Dispatcher:
         also text only: no media, sticker, GIF or place-photo note, no media-promise check, and no prose rescue (which
         is a Jev call the owner's turn caps do not gate). `opener` is Dom texting first with nothing to follow up (not a
         goal check-in): a good moment for media when `studio.proactive` is on (dom.studio.moments). `allow_media=False`
-        withholds studio media for this turn (for example, any opener while `studio.proactive` is off). `asking_first` is
-        an opener the owner approves before it goes (K2 Ask first): no tool may put anything in the chat first
-        (`Tool.speaks_here`)."""
+        withholds studio media for this turn (for example, any opener while `studio.proactive` is off). `may_speak_here`,
+        read at each tool call, says whether a tool may put something in the chat itself (`Tool.speaks_here`): an
+        opener in a group or a friend's DM only while its level is still Allow (K2), not when it waits for the owner's
+        approval or was switched off meanwhile."""
         app = self.app
         prompt_started = monotonic()
         now = self.now().astimezone(self.presence.tz)
@@ -3627,7 +3628,7 @@ class Dispatcher:
             scope, chat_id, sender_id, app.home, app.store, app.owner_id, self.presence, habits,
             model_allowed=partial(self.turn_allowed, chat_id, scope), reminders=self.reminders,
             desktop=app.desktop_worker, app=app, participant_ids=tuple(dict.fromkeys(participants)),
-            reply_turn=attempt is not None, asking_first=asking_first,
+            reply_turn=attempt is not None, may_speak_here=may_speak_here,
             owner_texts=tuple(item.text for item in unread if item.authored),
             owner_texts_unread=answers_unread and attempt is not None,
             active_reminders=tuple(active_reminders), active_desktop_tasks=tuple(active_desktop_tasks),

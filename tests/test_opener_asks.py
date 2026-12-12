@@ -244,10 +244,11 @@ async def test_with_jev_down_the_card_never_says_the_leak_check_passed(make_app,
     assert "Only the local leak check ran" in shown[2] and "passed" not in shown[2]
 
 
-@pytest.mark.parametrize("level", ["ask", "allow"])
-async def test_no_tool_posts_in_the_chat_before_the_owner_approves(make_app, monkeypatch, level):
+@pytest.mark.parametrize(("level", "then"), [("ask", "ask"), ("allow", "allow"), ("allow", "ask"), ("allow", "off")])
+async def test_no_tool_posts_in_the_chat_before_the_owner_approves(make_app, monkeypatch, level, then):
     """Review of K2: while Dom wrote an Ask first opener, share_plugin_page put a button in the group before any card,
-    and it stayed whatever the owner decided. Under Allow the opener goes out anyway, so the button may too."""
+    and it stayed whatever the owner decided. Under Allow the opener goes out anyway, so the button may too. The level
+    is read when the tool runs: switched from Allow to Ask first or Off while the opener is written, nothing posts."""
     from dom.agent import ASKING_FIRST_REFUSAL
     from dom.config import PagesConfig
     from test_plugin_pages_serve import ORIGIN, approved
@@ -265,17 +266,30 @@ async def test_no_tool_posts_in_the_chat_before_the_owner_approves(make_app, mon
     async def shares_first(*args, **kwargs):  # the opener's first step calls the tool, then it answers as scripted
         steps.append(1)
         if len(steps) == 1:
+            levels(app, groups=then)  # the owner's switch, while the opener is written
+            app.config = app.config.model_copy(update={"plugins": app.config.plugins.model_copy(update={"pages": pages})})
             return {"role": "assistant", "content": None, "tool_calls": [call("share_plugin_page", {"plugin": "tally"})]}
         return await complete(*args, **kwargs)
 
+    from dataclasses import replace
+
+    from dom.plugins import tools as plugin_tools
+
+    ran, share = [], plugin_tools.SHARE_PAGE_TOOL.handler
+
+    async def counted(args, ctx):
+        ran.append(args)
+        return await share(args, ctx)
+
+    monkeypatch.setattr(plugin_tools, "SHARE_PAGE_TOOL", replace(plugin_tools.SHARE_PAGE_TOOL, handler=counted))
     monkeypatch.setattr(app.client, "complete", shares_first)
     await tick(app)
-    told = [m["content"] for m in app.script.requests[-1]["messages"] if m.get("role") == "tool"]
+    told = [m["content"] for r in app.script.requests[-1:] for m in r["messages"] if m.get("role") == "tool"]
     shares = await app.store.live_plugin_shares("2000-01-01T00:00:00+00:00")
-    if level == "ask":
-        assert told == [ASKING_FIRST_REFUSAL]
+    if then != "allow":
+        assert ran == [] and told in ([ASKING_FIRST_REFUSAL], [])  # Off stops the turn before it answers again
         assert app.bot.of("send", GROUP) == [] and shares == []
-        assert json.loads((await the_card(app))["body_json"])["text"]
+        assert len(await app.proposals.pending()) == (1 if level == "ask" else 0)  # switched meanwhile: no opener
     else:
         assert told[0].startswith("Shared") and len(shares) == 1
         assert app.bot.of("send", GROUP)  # the button, and the opener

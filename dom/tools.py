@@ -78,7 +78,9 @@ class TurnCtx:
     t3_notes: list[str] = field(default_factory=list)
     participant_ids: tuple[int, ...] = ()
     reply_turn: bool = False  # the turn answers a message in the chat, not an opener, plan or noticing follow-up
-    asking_first: bool = False  # an opener the owner approves before it goes (K2): no tool may post here first
+    # Whether a tool may put something in this chat itself now (`Tool.speaks_here`), read at each call; None: it may.
+    # An opener outside the owner's DM may only while its level is Allow (K2): not under Ask first, nor once Off.
+    may_speak_here: Callable[[], bool] | None = None
     owner_texts: tuple[str, ...] | None = None  # authored messages in the current turn, supplied by dispatch
     owner_texts_unread: bool = False  # they are what this turn answers, not an answered message it is going back to
     active_reminders: tuple[dict, ...] = ()
@@ -117,7 +119,7 @@ class Tool:
     scopes: set[Scope]
     live: bool = False  # offered only while some runtime state holds (a probe, a host, a token): the capability sheet leaves it to the turn's note
     # Puts something in this chat itself, now or later (a button, a booking's answer, a desktop task's result), not
-    # through the turn's reply: refused on a turn whose reply waits for the owner's approval (`TurnCtx.asking_first`).
+    # through the turn's reply: refused while `TurnCtx.may_speak_here` says no (an opener waiting for the owner's approval).
     speaks_here: bool = False
 
     def openai_schema(self) -> dict:

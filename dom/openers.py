@@ -292,7 +292,8 @@ class Openers:
             # goal check-in is about the owner's goal, not Dom's day. With proactive media off, openers stay text.
             actions = await dispatch._compose_turn(
                 chat_id, scope, None, None, window, until, 0, False, habits, extra_note=opener_note,
-                opener=goal_checkin is None, allow_media=proactive, asking_first=level == "ask",
+                opener=goal_checkin is None, allow_media=proactive,
+                may_speak_here=None if owner_dm else (lambda: self._level(scope) == "allow"),
             )
         if not proactive:
             actions = actions.model_copy(update={"voice": None, "video_note": None, "image": None, "image_place": None})

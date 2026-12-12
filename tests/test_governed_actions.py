@@ -13,7 +13,11 @@ something carries a ticket, and a ticket is minted only where a governed site as
 from __future__ import annotations
 
 import ast
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+
+import pytest
 
 from dom.desktop.permissions import ACTIONS
 
@@ -84,38 +88,115 @@ TICKET_READS = {("dom/google_tools.py", "next_calendar_events"): "calendar_read"
 VARIABLE_ACTIONS = {("dom/google_files.py", "_create"): {"doc_create", "sheet_create"}}
 
 
-def _is_permissions(value: ast.AST) -> bool:
-    """`….desktop_permissions`, or a `DesktopPermissions(...)` made here."""
-    return (isinstance(value, ast.Attribute) and value.attr == "desktop_permissions") or (
-        isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == "DesktopPermissions"
+@dataclass(frozen=True)
+class Receiver:
+    """How a scan knows the object a call is made on: made here (`made`), a parameter annotated with its type, a name
+    always taken as it, or a local name or `self` attribute bound to any of those (followed through each other, and
+    seen from functions nested inside)."""
+
+    made: Callable[[ast.AST], bool]
+    type_name: str
+    names: frozenset[str] = frozenset()
+
+
+PERMISSIONS = Receiver(
+    lambda value: (isinstance(value, ast.Attribute) and value.attr == "desktop_permissions")
+    or (isinstance(value, ast.Call) and _name(value.func) == "DesktopPermissions"),
+    "DesktopPermissions",
+)
+GOOGLE = Receiver(
+    lambda value: (isinstance(value, ast.Attribute) and value.attr == "google")
+    or (isinstance(value, ast.Call) and _name(value.func) == "GoogleIntegration"),
+    "GoogleIntegration", frozenset({"g"}),
+)
+
+
+def _name(func: ast.AST) -> str:
+    return func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else ""
+
+
+def _self_attr(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "self":
+        return node.attr
+    return None
+
+
+def _pairs(node: ast.AST):
+    """(target, value) of an assignment, a tuple assignment taken element by element."""
+    if isinstance(node, ast.Assign):
+        for target in node.targets:
+            if isinstance(target, ast.Tuple) and isinstance(node.value, ast.Tuple):
+                yield from zip(target.elts, node.value.elts)
+            else:
+                yield target, node.value
+    elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+        yield node.target, node.value
+
+
+def _annotated(annotation: ast.AST | None, type_name: str) -> bool:
+    """Whether the annotation names the type, quoted too (`"GoogleIntegration | None"`)."""
+    if annotation is None:
+        return False
+    if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
+        try:
+            annotation = ast.parse(annotation.value, mode="eval")
+        except SyntaxError:
+            return False
+    return any(_name(node) == type_name for node in ast.walk(annotation))
+
+
+def _is(value: ast.AST, receiver: Receiver, members: set[str], names: set[str]) -> bool:
+    return receiver.made(value) or (isinstance(value, ast.Name) and value.id in names | receiver.names) or (
+        _self_attr(value) in members
     )
 
 
-def _self_bound(tree: ast.AST) -> set[str]:
-    """Attributes `self.<name>` assigned the permissions anywhere in the module (`self.perms = app.desktop_permissions`)."""
-    return {
-        target.attr for node in ast.walk(tree) if isinstance(node, ast.Assign) and _is_permissions(node.value)
-        for target in node.targets
-        if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id == "self"
+def _members(tree: ast.AST, receiver: Receiver) -> set[str]:
+    """`self` attributes bound to the receiver anywhere in the module (`self.perms = …`, `self.perms: X = …`), or to
+    another such attribute."""
+    members: set[str] = set()
+    while True:
+        found = members | {
+            attr for node in ast.walk(tree) for target, value in _pairs(node)
+            if (attr := _self_attr(target)) is not None and _is(value, receiver, members, set())
+        }
+        if found == members:
+            return members
+        members = found
+
+
+def _bound(function: ast.AST, receiver: Receiver, members: set[str], seen: frozenset[str]) -> frozenset[str]:
+    """The names bound to the receiver in `function`: those seen from around it, its annotated parameters, and its
+    local names (`p = self.perms`, `perms: X = app.desktop_permissions`, tuples too)."""
+    arguments = function.args
+    names = set(seen) | {
+        argument.arg for argument in [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs]
+        if _annotated(argument.annotation, receiver.type_name)
     }
+    while True:
+        found = names | {
+            target.id for node in ast.walk(function) for target, value in _pairs(node)
+            if isinstance(target, ast.Name) and _is(value, receiver, members, names)
+        }
+        if found == names:
+            return frozenset(names)
+        names = found
 
 
-def _bound_to_permissions(function: ast.AST) -> set[str]:
-    """Local names assigned from `….desktop_permissions`, alone or in a tuple."""
-    names: set[str] = set()
-    for node in ast.walk(function):
-        if not isinstance(node, ast.Assign):
-            continue
-        pairs = []
-        for target in node.targets:
-            if isinstance(target, ast.Tuple) and isinstance(node.value, ast.Tuple):
-                pairs.extend(zip(target.elts, node.value.elts))
-            else:
-                pairs.append((target, node.value))
-        for target, value in pairs:
-            if isinstance(target, ast.Name) and _is_permissions(value):
-                names.add(target.id)
-    return names
+def _calls(tree: ast.AST, receiver: Receiver):
+    """Each call inside a function, with that innermost function's name and the test for the receiver there."""
+    members = _members(tree, receiver)
+
+    def visit(node: ast.AST, function: str | None, names: frozenset[str]):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                yield from visit(child, child.name, _bound(child, receiver, members, names))
+                continue
+            if isinstance(child, ast.Call) and function is not None:
+                yield child, function, lambda value, names=names: _is(value, receiver, members, set(names))
+            yield from visit(child, function, names)
+
+    yield from visit(tree, None, frozenset())
 
 
 def _actions(call: ast.Call, gate: str) -> list[str]:
@@ -135,25 +216,13 @@ def _sources():
         yield path.relative_to(ROOT).as_posix(), path.read_text()
 
 
-def _functions(tree: ast.AST) -> list[ast.AST]:
-    """Outermost first: a nested function that sees a call itself names it."""
-    return [node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
-
-
-def _gate(call: ast.Call, perms: set[str], members: set[str]) -> str | None:
+def _gate(call: ast.Call, permissions: Callable[[ast.AST], bool]) -> str | None:
     func = call.func
-    if isinstance(func, ast.Attribute) and func.attr in GATES:
-        receiver = func.value
-        if _is_permissions(receiver) or (isinstance(receiver, ast.Name) and receiver.id in perms) or (
-            isinstance(receiver, ast.Attribute) and receiver.attr in members
-            and isinstance(receiver.value, ast.Name) and receiver.value.id == "self"
-        ):
-            return func.attr
-    elif isinstance(func, ast.Attribute) and func.attr == "_check_permission" and (
-        isinstance(func.value, ast.Name) and func.value.id == "self"
-    ):
+    if isinstance(func, ast.Attribute) and func.attr in GATES and permissions(func.value):
+        return func.attr
+    if isinstance(func, ast.Attribute) and func.attr == "_check_permission" and _self_attr(func) is not None:
         return "_check_permission"
-    elif isinstance(func, ast.Name) and func.id == "_govern":
+    if isinstance(func, ast.Name) and func.id == "_govern":
         return "_govern"
     return None
 
@@ -163,25 +232,10 @@ def governed_sites(sources=None) -> set[tuple[str, str, str, str]]:
     for relative, source in sources if sources is not None else _sources():
         if relative == "dom/desktop/permissions.py":  # the engine itself: its own `self.resolve` is not a site
             continue
-        tree = ast.parse(source)
-        members = _self_bound(tree)
-        owners: dict[ast.Call, tuple[str, str]] = {}
-        for function in _functions(tree):
-            perms = _bound_to_permissions(function)
-            for node in ast.walk(function):
-                if isinstance(node, ast.Call) and (gate := _gate(node, perms, members)) is not None:
-                    owners[node] = (function.name, gate)
-        for call, (function, gate) in owners.items():
-            for action in _actions(call, gate):
-                sites.add((relative, function, gate, action))
+        for call, function, permissions in _calls(ast.parse(source), PERMISSIONS):
+            if (gate := _gate(call, permissions)) is not None:
+                sites |= {(relative, function, gate, action) for action in _actions(call, gate)}
     return sites
-
-
-def _google(receiver: ast.AST) -> bool:
-    """A GoogleIntegration: the local `g`, or `….google`."""
-    return (isinstance(receiver, ast.Name) and receiver.id == "g") or (
-        isinstance(receiver, ast.Attribute) and receiver.attr == "google"
-    )
 
 
 def google_writes(sources=None) -> tuple[set[tuple[str, str, str]], set[tuple[str, str]], set[tuple[str, str]]]:
@@ -190,12 +244,9 @@ def google_writes(sources=None) -> tuple[set[tuple[str, str, str]], set[tuple[st
     for relative, source in sources if sources is not None else _sources():
         if relative == "dom/google.py":  # the client itself
             continue
-        owners: dict[ast.Call, str] = {}
-        for function in _functions(ast.parse(source)):
-            for node in ast.walk(function):
-                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and _google(node.func.value):
-                    owners[node] = function.name
-        for call, function in owners.items():
+        for call, function, google in _calls(ast.parse(source), GOOGLE):
+            if not (isinstance(call.func, ast.Attribute) and google(call.func.value)):
+                continue
             if call.func.attr == "ticket":
                 tickets.add((relative, function))
             elif call.func.attr == "call":
@@ -251,3 +302,33 @@ def test_the_scans_see_a_self_attribute_and_an_unticketed_write():
     assert governed_sites([("dom/thing.py", source)]) == {("dom/thing.py", "go", "resolve", "upload")}
     writes, unticketed, _ = google_writes([("dom/thing.py", source)])
     assert writes == {("dom/thing.py", "go", "POST")} and unticketed == {("dom/thing.py", "go")}
+
+
+@pytest.mark.parametrize("setup, use", [
+    ("self.perms: DesktopPermissions = app.desktop_permissions", "await self.perms.resolve('upload')"),
+    ("self.perms = app.desktop_permissions", "p = self.perms\n        await p.resolve('upload')"),
+    ("self.perms = app.desktop_permissions\n        self.again = self.perms", "await self.again.resolve('upload')"),
+    ("pass", "perms: DesktopPermissions = self.app.desktop_permissions\n        await perms.resolve('upload')"),
+    ("pass", "async def later():\n            await held.resolve('upload')\n        held = self.app.desktop_permissions"),
+])
+def test_the_governed_scan_follows_the_permissions_however_they_are_held(setup, use):
+    source = (
+        "class Thing:\n"
+        f"    def __init__(self, app):\n        {setup}\n"
+        f"    async def go(self):\n        {use}\n"
+    )
+    found = governed_sites([("dom/thing.py", source)])
+    assert {(gate, action) for _, _, gate, action in found} == {("resolve", "upload")}, use
+
+
+@pytest.mark.parametrize("source", [
+    "async def go(app):\n    client = app.google\n    await client.call('POST', 'u')\n",
+    "async def go(gi: GoogleIntegration):\n    await gi.call('DELETE', 'u')\n",
+    "async def go(gi: 'GoogleIntegration | None'):\n    await gi.call('PATCH', 'u')\n",
+    "class Thing:\n    def __init__(self, app):\n        self.client = app.google\n"
+    "    async def go(self):\n        await self.client.call('PUT', 'u')\n",
+    "async def go(app):\n    client = GoogleIntegration(app)\n    async def later():\n        await client.call('POST', 'u')\n",
+])
+def test_the_google_scan_sees_a_client_by_any_name(source):
+    writes, unticketed, _ = google_writes([("dom/thing.py", source)])
+    assert len(writes) == 1 and len(unticketed) == 1, source
