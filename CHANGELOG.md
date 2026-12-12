@@ -4,6 +4,38 @@ All notable changes to Dom are recorded here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions are git tags
 named `vX.Y.Z`.
 
+## [0.10.2] - 2026-12-12
+
+- **Fewer wrong "tap the card" lines.** When you correct or move something yourself ("oh wait, the quiz night moved to Thu"), Dom no longer files a memory card for it and tells you to tap; the memory pass applies it after the chat, so he just answers you. Cards stay for removals, additions and anything you must decide.
+- **Stickers in your DM.** If Dom aims a sticker at the chat he is already in through the send tool, the refusal now says plainly that his replies here carry stickers, GIFs and the rest themselves, so he stops deciding they don't work here.
+- **No fake sticker for one he doesn't have.** Ask for a cat sticker he has none of and he now says so in his own words, or offers the closest one he has. A lone emoji line is no longer sent in a sticker's place.
+- **Turn log says when Dom didn't answer you.** A message in your DM that got no reply now shows "Not answered" (with "marked seen 👀" when he reacted) instead of a green "Done".
+- **Memory opens straight away on a revisit.** The Library, a page, the Inbox and Dom's notes show what you saw last while they refresh, instead of a skeleton every time.
+- **Same date format on Reminders.** Every due time reads like "Sat 26 Dec, 12:00", with the year only when it's far off. Today's presence line no longer ends in "..".
+- **Clearer network check wording.** Setup, Tasks and Today say the time is from Dom's last own task and that he checks again before each one, so an old time after a restart no longer looks broken.
+- **Plain words instead of internal ones.** Jobs, Setup and the turn log say "Dom wasn't sure it was safe to send" instead of internal check names; Setup names every job whose last run failed; held tasks explain the network check in plain words; Waiting no longer shows internal ids; Setup's "What this means" opens the docs on GitHub; Between chats drops "You:" on your own notes; Memory page names read right (no more "mugs's").
+- **Fewer repeat ideas in For you.** Dom's night reflection now sees the cards still waiting for you and goals you just dropped or finished, so it stops writing new cards that repeat them.
+- **Setup shows where the dashboard is reachable.** With a public address set, the dashboard step names it.
+- **Headline jobs stop getting held over process talk.** When the output screen is unsure whether a job's message talks about how Dom found it ("just index pages, no article links"), he now rewrites it once, instead of holding the run, and the rewrite goes through the full screen. Both the first draft and the rewrite are told never to mention where or how he found it, links, indexes or what he couldn't open.
+- **Pictures described on Dom's own model.** When Dom's chat model can see images, it now writes the descriptions of your sticker sets' stickers, photos it isn't shown directly, and desktop screenshots itself. The media model takes over only when the chat model can't see, fails or answers nothing. Voice notes, audio and video still go to speech-to-text and the media model.
+- **For you is one line per idea.** Each card on Today shows only its title. Tap it to read what Dom noticed and answer *Let's do it* or *Not now*. What kind of idea it is and where it came from are small glyphs (hover or tap for the words), and ideas from older nights fold under "N older ideas".
+- **Less text on Memory.** The explanations under Always in mind, Pages, Recent changes and each part of Dom's own life now sit behind an ⓘ (hover or tap). Your own facts no longer say "You · Only your DM" under every line; a fact only says who can see it when that differs from its page's default. Pages with no facts or no name yet fold away, and each kind shows its first five pages with the rest one tap away.
+- **Settings → Models is one line per job.** Each job shows its name, model, how many fallbacks it has and a status glyph (ready, a key missing, not set, or a failed test). Tap a job to see its host, fallbacks with Test and Move up, the note on how it falls back, and Edit and Test.
+- **Reminders fit one screen.** Each reminder is one row: its text, its time and a ⋯ menu with Cancel (or Reinstate) and Delete. Done and Cancelled are tabs with their counts beside Upcoming. Checkboxes and the bulk Cancel, Reinstate and Delete bar appear only after you tap *Select*.
+- **Setup shows what needs you.** Parts that are set up, optional or not on this machine are now one line: a glyph and the name (with a short note on wider screens), plus Check and Change. Tap the name for the full note, the command to run and *What this means*. Parts that need you stay open with their words: required or recommended ones not set up yet, and anything needing attention.
+- **Memory upkeep.** Dom backs off repeated import organizer failures across batches and reports them. The doctor also counts note metadata and allowed growth consistently with the memory writer.
+- **Plugin containers on ARM.** The pinned Python image now runs on ARM64 machines, and CI checks it on ARM.
+- **Scheduled jobs:** Drafts that describe Dom's research are rewritten once per run before delivery. Held-run notices recover after interruption, and the dashboard and setup describe screen holds in plain language.
+- **Better sticker descriptions.** A description that runs long now ends at a whole word (and never inside a quote) instead of mid-word. The names you gave a set or its stickers win again: a picture of your pet is called by its name, ahead of any character Dom might recognise. Dom names a character or person only when it is sure, and otherwise says what is visible. Every sticker is described again once after this update, a few dozen at a time in the background.
+- **Notices sit at the top on phones.** The short "saved" notice in the dashboard now shows at the top of a phone's screen instead of floating over the page's text; on a wide screen it stays at the bottom.
+- **Keys on stickers stay masked.** Text printed on a sticker, which Dom now quotes in its description, has any key or password in it (this instance's own keys from `.env` included) masked before the description is kept, and descriptions kept earlier are masked as they are read. Picture and sticker descriptions already saved in chat history are masked too wherever history goes into a prompt.
+- **Big pictures stay off the chat model.** A picture bigger than `media_input_max_mb` is never sent to the chat model to be described; the media model describes it, as before.
+- **Gentler sticker re-description.** After the chat model answers "too many requests", pictures go straight to the media model for a while, and every model request (retries included) counts toward a pass's 40.
+- **Scheduled messages survive the upgrade.** A job message written and held before this version is screened again and sent when it passes, instead of being searched and written afresh.
+- **Edits that change more than you said get a card.** An edit that only swaps in the words you just said is left to the memory pass; one that also reorders or drops words (who invoices whom, say) waits on a card.
+- **Numbered sticker picks are exact.** A numbered sticker Dom doesn't have is no longer swapped for a random one of that emoji; he says he doesn't have it.
+- **One history line per held job.** When a held job's notice fails once and then goes, your history says only that you were told.
+
 ## [0.10.1] - 2026-12-11
 
 - **Clearer reasons on Between chats.** A ping that wasn't sent now says which limit stopped it (you wrote in that chat
