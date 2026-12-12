@@ -25,6 +25,16 @@ def plural(count: int, one: str, many: str) -> str:
     return one if count == 1 else many
 
 
+def describe(decisions: int, automatic: int) -> str:
+    """The queue in one line, for the status pill and Telegram's /pending: what needs the owner, then (apart) what
+    sends by itself. Empty when neither."""
+    sending = f"{automatic} {plural(automatic, 'message', 'messages')} sending by itself"
+    if not decisions:
+        return sending if automatic else ""
+    line = f"{decisions} {plural(decisions, 'thing needs', 'things need')} you"
+    return f"{line}, {sending}" if automatic else line
+
+
 IMMINENT = timedelta(seconds=60)  # a send due this soon is worth a nudge, apart from the counts
 QUEUE = {"type": "queue", "href": "/app/waiting"}  # no safe address of its own: the page, never a secret-entry link
 

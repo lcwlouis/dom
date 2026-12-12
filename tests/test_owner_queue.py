@@ -79,3 +79,10 @@ async def test_a_send_whose_preview_has_not_reached_the_dm_is_not_imminent(make_
         app.dispatch.now.advance(seconds=1)
         # The shell's answer to the dashboard carries no send rows beyond the counts.
         assert 'sending' not in (await web.get('/api/home')).json()['waiting']
+
+
+def test_the_queue_in_one_line_keeps_decisions_and_automatic_sends_apart():
+    assert owner_queue.describe(0, 0) == ''
+    assert owner_queue.describe(1, 0) == '1 thing needs you'
+    assert owner_queue.describe(6, 1) == '6 things need you, 1 message sending by itself'
+    assert owner_queue.describe(0, 2) == '2 messages sending by itself'

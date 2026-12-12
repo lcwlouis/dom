@@ -178,7 +178,7 @@ async def test_pending_and_bad_wake_args_from_talk(traced, browser):
         await drain_dispatch(app.dispatch)
         page = (await client.get("/api/talk", headers=SAME_SITE)).json()
     replies = [m["text"] for m in page["messages"] if m["mine"]]
-    assert "No chats waiting for approval." in replies
+    assert "Nothing is waiting for you." in replies
     assert "Use /wake or /wake <chat_id>." in replies
 
 
@@ -202,7 +202,7 @@ async def test_pending_reports_failure_when_prompts_wait_but_all_resends_fail(tr
         page = (await client.get("/api/talk", headers=SAME_SITE)).json()
 
     replies = [m["text"] for m in page["messages"] if m["mine"]]
-    assert replies == ["Couldn't resend the pending approval prompts in Telegram."]
+    assert replies == ["Couldn't resend the pending approval prompts in Telegram.", "1 thing needs you."]
 
 
 async def test_commands_with_arguments_work_from_talk(traced, browser):
