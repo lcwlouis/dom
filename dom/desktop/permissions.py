@@ -17,7 +17,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from dom import allowances
-from dom.review import CHANGED, ReviewChanged, permission_revision
+from dom.review import CHANGED, Revision, ReviewChanged, permission_revision, policy_revision
 from dom.desktop import tools as desktop_tools
 from dom.desktop.sandbox import DEFAULT
 from dom.notice import REVIEW_LABEL, link_button, send_notice
@@ -65,6 +65,10 @@ GLOBAL_ACTIONS: frozenset[str] = frozenset(("background_work", *(GOOGLE_ACTIONS 
 # is allowed for one secret on one site, never for every secret or every site.
 ALLOWANCE_ACTIONS: dict[str, str] = {"type_secret": "site_secret"}
 NO_ALLOW_POLICY: frozenset[str] = ASK_EVERY_TIME | frozenset(ALLOWANCE_ACTIONS)
+# A policy as a Settings level (K2): Never is Off. An action in NO_ALLOW_POLICY offers Off and Ask first only.
+LEVEL_POLICY: dict[str, PermissionPolicy] = {"off": "never", "ask": "ask", "allow": "allow"}
+POLICY_LEVEL: dict[str, str] = {policy: level for level, policy in LEVEL_POLICY.items()}
+LEVEL_WORDS = {"off": "Off", "ask": "Ask first", "allow": "Allow"}
 APPROVAL_TIMEOUT = 900.0
 CARD_LINES = 8  # lines on a Google approval card; the card never cuts a material detail, it goes dashboard-only instead
 CARD_LINE_LIMIT = 200
@@ -212,6 +216,27 @@ def effective_policy(action: str, stored: str | None, site_rule: str | None) -> 
     return "ask" if action in NO_ALLOW_POLICY and policy == "allow" else policy  # type: ignore[return-value]
 
 
+def _check_policy(action: str, policy: str) -> None:
+    if action not in ACTIONS:
+        raise ValueError("unknown desktop action")
+    if policy not in POLICIES:
+        raise ValueError("policy must be ask, allow, or never")
+    if action in NO_ALLOW_POLICY and policy == "allow":
+        raise ValueError("This one is always asked: choose Ask or Never.")
+
+
+def action_levels(action: str) -> list[str]:
+    """The Settings levels an action supports: no Allow for one that is always asked."""
+    return ["off", "ask"] if action in NO_ALLOW_POLICY else ["off", "ask", "allow"]
+
+
+def action_area(action: str) -> Literal["google", "desktop", "guests"]:
+    """Where Settings shows an action: Google, Dom's desktop, or what friends and groups ask for."""
+    if action == "guest_desktop":
+        return "guests"
+    return "google" if action in GOOGLE_ACTIONS else "desktop"
+
+
 def _rule_site(action: str, site: str | None) -> str | None:
     """The site whose rule governs `action` there: only a site-scoped action on a canonical site has one."""
     return (normalize_site(site) if site else None) if action in SITE_SCOPED_ACTIONS else None
@@ -340,18 +365,46 @@ class DesktopPermissions:
         return {action: "ask" if action in NO_ALLOW_POLICY and policy == "allow" else policy for action, policy in policies.items()}
 
     async def set_policy(self, action: str, policy: str) -> dict[str, str]:
-        if action not in ACTIONS:
-            raise ValueError("unknown desktop action")
-        if policy not in POLICIES:
-            raise ValueError("policy must be ask, allow, or never")
-        if action in NO_ALLOW_POLICY and policy == "allow":
-            raise ValueError("This one is always asked: choose Ask or Never.")
+        """The Access page's write: unrevisioned, as it always was. It sets a policy and never approves anything."""
+        _check_policy(action, policy)
         await self.app.store.set_desktop_action_policy(action, policy, self._now())
-        await self.app.store.record_owner_event(f"Set desktop permission '{action}' to {policy}")
+        await self._policy_set(action, policy, f"Set desktop permission '{action}' to {policy}")
+        return await self.get_policies()
+
+    async def action_levels(self) -> list[dict[str, Any]]:
+        """Each action as a Settings level (K2 design §7.3): its level, the levels it supports, and the revision a save
+        must bring back, per action."""
+        rows = await self.app.store.desktop_action_policy_rows()
+        levels = []
+        for action in ACTIONS:
+            row = rows.get(action)
+            stored, updated_at = (row["policy"], row["updated_at"]) if row is not None else (DEFAULT_POLICIES[action], None)
+            levels.append({
+                "id": action, "label": ACTION_META[action]["label"], "description": ACTION_META[action]["description"],
+                "area": action_area(action), "level": POLICY_LEVEL[effective_policy(action, stored, None)],
+                "levels": action_levels(action), "level_revision": policy_revision(action, stored, updated_at),
+            })
+        return levels
+
+    async def set_level(self, action: str, level: str, revision: Revision) -> None:
+        """Settings' write of one action's level. The store compares `revision` with the action's policy and writes it
+        in one transaction, so a save made since raises ReviewChanged and nothing changes. Off is Never, with what
+        Never does: the action's open cards close."""
+        if action not in ACTIONS or level not in action_levels(action):
+            raise ValueError("This one can't be set to that.")
+        policy = LEVEL_POLICY[level]
+        _check_policy(action, policy)
+        await self.app.store.set_reviewed_desktop_action_policy(
+            action, policy, self._now(), default=DEFAULT_POLICIES[action], revision=revision,  # type: ignore[index]
+        )
+        await self._policy_set(action, policy, f"Set '{ACTION_META[action]['label']}' to {LEVEL_WORDS[level]}")  # type: ignore[index]
+
+    async def _policy_set(self, action: str, policy: str, event: str) -> None:
+        """What follows a stored policy, however it was written."""
+        await self.app.store.record_owner_event(event)
         if action == "guest_desktop" and policy == "never":  # no chat keeps a pass for something that is turned off
             await self.app.guest_desktop.clear_passes()
         await self.cancel_pending([action], if_never=True)  # a card still open for what is now Never goes inert
-        return await self.get_policies()
 
     async def list_site_rules(self) -> list[dict[str, Any]]:
         return await self.app.store.list_desktop_site_permissions()

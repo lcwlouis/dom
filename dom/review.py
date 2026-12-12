@@ -102,3 +102,9 @@ def permission_revision(row: Mapping) -> str:
 
 def noticing_revision(row: Mapping) -> str:
     return digest("noticing", *(row[key] for key in ("id", "kind", "title", "body", "action_kind", "action_payload_json", "created_at")))
+
+
+def policy_revision(action: str, policy: str, updated_at: str | None) -> str:
+    """One desktop or Google action's level as Settings shows it: the stored policy (or the default when none is
+    stored) and when it was last set. Per action, so saving one never conflicts with another."""
+    return digest("policy", action, policy, updated_at)

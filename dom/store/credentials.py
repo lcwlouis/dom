@@ -7,7 +7,7 @@ import sqlite3
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
-from dom.review import permission_revision, require
+from dom.review import Revision, permission_revision, policy_revision, require
 
 
 class PolicyNever(Exception):
@@ -227,6 +227,34 @@ class CredentialsMixin:
                 return cur.rowcount > 0
 
         return await self._run(upsert)
+
+    async def desktop_action_policy_rows(self) -> dict[str, dict[str, str]]:
+        """Each stored action policy with when it was last set: what a policy's revision is made of."""
+        return await self._run(lambda: {
+            row["action"]: {"policy": row["policy"], "updated_at": row["updated_at"]}
+            for row in self._conn.execute("SELECT action, policy, updated_at FROM desktop_action_policies")
+        })
+
+    async def set_reviewed_desktop_action_policy(
+        self, action: str, policy: str, now: str, *, default: str, revision: Revision,
+    ) -> None:
+        """Store `action`'s policy only if it is still the version the owner looked at (`policy_revision`, with
+        `default` standing in for a policy never stored). The comparison and the write share one transaction, so
+        a save made in between raises `ReviewChanged` and nothing is written."""
+        def upsert() -> None:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT policy, updated_at FROM desktop_action_policies WHERE action = ?", (action,),
+                ).fetchone()
+                current = (row["policy"], row["updated_at"]) if row is not None else (default, None)
+                require(revision, policy_revision(action, *current))
+                conn.execute(
+                    "INSERT INTO desktop_action_policies (action, policy, updated_at) VALUES (?, ?, ?) "
+                    "ON CONFLICT(action) DO UPDATE SET policy = excluded.policy, updated_at = excluded.updated_at",
+                    (action, policy, now),
+                )
+
+        await self._run(upsert)
 
     async def list_desktop_site_permissions(self) -> list[dict[str, Any]]:
         return await self._run(lambda: [
