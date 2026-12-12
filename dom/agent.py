@@ -233,7 +233,8 @@ async def execute_tool_call(call: dict, offered: dict[str, Tool], ctx: TurnCtx) 
         args = json.loads(function.get("arguments") or "{}")
         if not isinstance(args, dict):
             raise ValueError("arguments must be an object")
-        if tool.speaks_here and ctx.may_speak_here is not None and not ctx.may_speak_here():  # read where it runs, now
+        # Read where it runs, now; only on a turn that limits it, so every other call runs its handler as before.
+        if ctx.may_speak_here is not None and tool.speaks_here and not ctx.may_speak_here():
             result = ASKING_FIRST_REFUSAL
         else:
             with turn_log.timed(tool.name):
