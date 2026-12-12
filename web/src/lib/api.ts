@@ -10,7 +10,7 @@ export type ShellStatus = {
   tone: "live" | "waiting" | "idle" | "rest";
   href: string;
 };
-export type ShellData = { waiting: number; version: string; status: ShellStatus | null; memory_layered?: boolean; session?: boolean };
+export type ShellData = { waiting: number; queue?: { count: number; decisions: number; automatic_sends: number; as_of: string | null }; version: string; status: ShellStatus | null; memory_layered?: boolean; session?: boolean };
 
 export type Upcoming = {
   at: string; when: string; kind: "reminder" | "calendar" | "checkin" | "sending"; text: string;
@@ -57,7 +57,7 @@ export type HomeData =
         /** Set when the owner's Classic preset lists no moods, so the daily pick can't use it. */
         notice: string;
       };
-      waiting: { count: number; items: { label: string; detail: string }[]; href: string };
+      waiting: { count: number; decisions: number; automatic_sends: number; imminent_send: boolean; as_of: string; items: { label: string; detail: string; title: string; units: number; mode: "requires_decision" | "automatic_send"; target: { type: string; href?: string; publicId?: string; id?: number; proposalId?: string } }[]; href: string };
       today: {
         turns: number;
         replies: number;
@@ -74,17 +74,60 @@ export type HomeData =
       goals?: { active_count: number };
     };
 
-/** Said when Dom's middleware refuses a request (dom/web/app.py answers a bare "Forbidden"): the sign-in ran out. */
-export const EXPIRED = "Dashboard access expired: reload to sign in";
+/**
+ * The sign-in or session ran out. Two things say so, and nothing else does:
+ * - Dom's middleware answers 403 with `X-Dom-Session: expired` (dom/web/app.py). Its other plain-text 403s, and a route's
+ *   JSON 403 (a read-only file), refuse one request and say why.
+ * - Cloudflare Access answers before Dom does once its own session lapses: a 401 for a request sending
+ *   `X-Requested-With: XMLHttpRequest` (every request here does; without it, a redirect `fetch` can't read). Dom's main
+ *   app never answers 401. Setup mode's own app does, for a missing sign-in link, and its wizard (`/api/onboarding/`)
+ *   shows that itself, so those paths are not expiry.
+ * Then the page is hidden (`onExpired`, shell.svelte.ts), the remembered reads are dropped, and every answer still on
+ * its way is dropped too: nothing private is shown again until a reload signs in.
+ *
+ * `X-Dom-Session: unverified` (503) is the opposite: Dom couldn't check the sign-in just now (Cloudflare's keys were
+ * unreachable). Nothing expired, so the page stays and the caller is told to try again.
+ */
+const AJAX = { "X-Requested-With": "XMLHttpRequest" };
+const expiredBy = (response: Response, path: string) =>
+  (response.status === 403 && response.headers.get("X-Dom-Session") === "expired") ||
+  (response.status === 401 && !path.startsWith("/api/onboarding/"));
+const UNVERIFIED = "Couldn't check your sign-in. Try again in a moment.";
+const unverifiedBy = (response: Response) => response.status === 503 && response.headers.get("X-Dom-Session") === "unverified";
+let toldAt = 0;
+/** The read's error for an unverified sign-in, toasted at most once every 30 seconds (the shell asks every ten). */
+function unverified(): Error {
+  if (Date.now() - toldAt > 30_000) {
+    toldAt = Date.now();
+    toast.show("error", UNVERIFIED);
+  }
+  return new Error(UNVERIFIED);
+}
+let ended = false;
+let onEnd: () => void = () => {};
+export function onExpired(listener: () => void) {
+  onEnd = listener;
+}
+function expire() {
+  if (ended) return;
+  ended = true;
+  kept.clear();
+  onEnd();
+}
+/** A request that never answers: a read or write cut off by expiry, so its caller shows nothing more. */
+const dropped = <T>() => new Promise<T>(() => {});
 
-/** A read. A 403 from the middleware (plain text, not a route's JSON) means the sign-in ran out: an ApiError(403)
- * saying so, which a page can tell from any other failure. */
+/** A read. Past expiry it is dropped (see `expire`); any other failure is an Error naming the status. */
 export async function getJSON<T>(path: string, signal?: AbortSignal, { keep = false }: { keep?: boolean } = {}): Promise<T> {
+  if (ended) return dropped();
   const since = writes;
-  const response = await fetch(path, { credentials: "same-origin", headers: { Accept: "application/json" }, signal });
-  if (response.status === 403 && !response.headers.get("content-type")?.includes("json")) throw new ApiError(403, EXPIRED);
+  const response = await fetch(path, { credentials: "same-origin", headers: { Accept: "application/json", ...AJAX }, signal });
+  if (expiredBy(response, path)) expire();
+  if (ended) return dropped();
+  if (unverifiedBy(response)) throw unverified();
   if (!response.ok) throw new Error(`${response.status} ${response.statusText}`.trim());
   const data = (await response.json()) as T;
+  if (ended) return dropped();
   // A read that began before a write may hold what the write changed: it is shown, but never kept.
   if (keep && since === writes) {
     kept.delete(path);
@@ -104,6 +147,8 @@ export function remembered<T>(path: string): T | null {
   return (kept.get(path) as T | undefined) ?? null;
 }
 const kept = new Map<string, unknown>();
+/** How many reads are remembered: read by the screens to check expiry empties them (main.ts). */
+export const keptSize = () => kept.size;
 const KEPT = 40;
 let writes = 0;
 
@@ -134,33 +179,38 @@ export class ApiError extends Error {
  *   Anything the server checks or tests (a provider) waits for the answer.
  */
 export async function send<T>(path: string, body: unknown, { quiet = false, reads = false }: { quiet?: boolean; reads?: boolean } = {}): Promise<T> {
+  if (ended) return dropped();
   if (!reads) forget();
   let response: Response;
   try {
     response = await fetch(path, {
       method: "POST",
       credentials: "same-origin",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      headers: { "Content-Type": "application/json", Accept: "application/json", ...AJAX },
       body: JSON.stringify(body),
     });
     if (!reads) forget(); // a read that began while this write was under way may predate it too
   } catch {
-    return fail(new ApiError(0, "Couldn't reach Dom. Check the connection and try again."), quiet);
+    return ended ? dropped() : fail(new ApiError(0, "Couldn't reach Dom. Check the connection and try again."), quiet);
   }
+  if (expiredBy(response, path)) expire();
+  if (ended) return dropped();
+  if (unverifiedBy(response)) return fail(new ApiError(503, UNVERIFIED), quiet);
   if (response.ok) {
     try {
-      return (await response.json()) as T;
+      const data = (await response.json()) as T;
+      return ended ? dropped() : data;
     } catch {
       return fail(new ApiError(response.status, "Dom answered with something that isn't JSON. Reload and try again."), quiet);
     }
   }
-  if (response.status === 403) return fail(new ApiError(403, `${EXPIRED}.`), quiet);
   let result: { detail?: unknown; errors?: { index: number; error: string }[] } = {};
   try {
     result = await response.json();
   } catch {
     // a plain-text error page: fall back to the status below
   }
+  if (ended) return dropped();
   const detail = typeof result.detail === "string" ? result.detail : `Request failed (${response.status}).`;
   return fail(new ApiError(response.status, detail, Array.isArray(result.errors) ? result.errors : []), quiet);
 }
@@ -969,6 +1019,9 @@ export type PendingSend = {
   seconds_left: number | null;
 };
 export type WaitingData = {
+  decisions: number;
+  automatic_sends: number;
+  as_of: string;
   linked?: string | null;
   count: number;
   kind: string;

@@ -32,6 +32,12 @@ _TEAM = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.IGNORECASE | re.A
 Identity = Literal["access", "local", "session"]  # "session": the one-time-link cookie, a browser and so held to same-origin
 
 
+class KeysUnavailable(Exception):
+    """An Access assertion is present but Cloudflare's signing keys can't be had (a failed or timed-out fetch, or none left
+    in the cache). Nothing is known about the sign-in: it is not a refusal, so the caller answers "try again", never
+    "signed out"."""
+
+
 def _is_loopback(host: str) -> bool:
     if host == "localhost":
         return True
@@ -129,7 +135,15 @@ class Auth:
             and await self.sessions.valid(session)
         )
 
+    def _keys_unavailable(self) -> bool:
+        """No key for a kid is a refusal only while the key set is fresh and its last refresh worked: after a failed
+        refresh (in its backoff) or once the set has aged out, the key may merely be unreachable."""
+        now = monotonic()
+        return now < self._retry_at or now >= self._expires_at
+
     async def authenticate(self, request: HTTPConnection) -> Identity | None:
+        """The identity the request proves, or None when it proves none (not signed in). Raises KeysUnavailable when an
+        Access assertion could not be checked because its keys could not be fetched."""
         scheme, _, token = request.headers.get("Authorization", "").partition(" ")
         if self.dev_token and scheme.lower() == "bearer" and hmac.compare_digest(
             self.dev_token, token.encode("latin-1"),
@@ -146,6 +160,8 @@ class Auth:
             if header.get("alg") != "RS256" or not isinstance(kid, str) or not kid:
                 return None
             key = await self._key(kid)
+            if key is None and self._keys_unavailable():
+                raise KeysUnavailable
             if key is not None:
                 claims = jwt.decode(
                     assertion, key, algorithms=["RS256"], audience=self.audience, issuer=self.issuer,
@@ -155,7 +171,9 @@ class Auth:
                 if self.emails and not (isinstance(email, str) and email.lower() in self.emails):
                     return None
                 return "access"
-        except (jwt.PyJWTError, httpx.HTTPError, KeyError, TypeError, ValueError, OverflowError):
+        except httpx.HTTPError as exc:
+            raise KeysUnavailable from exc
+        except (jwt.PyJWTError, KeyError, TypeError, ValueError, OverflowError):
             pass
         return None
 

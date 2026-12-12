@@ -250,11 +250,13 @@ def _proposal_label(kind: str, source: str) -> str:
 
 
 async def _proposals(app: App, kind: str = "", source: str = "", linked: int | None = None) -> dict:
-    await app.proposals.close_stale()  # never list a card that could only fail
+    from dom.web import owner_queue
+
+    queue = await owner_queue.read(app, kind, source, eligibility=True)
     rows = await app.proposals.pending()
     cards, imports = [], {}
     for raw in rows:
-        if (kind and raw["kind"] != kind) or (source and raw["source"] != source):
+        if raw["id"] not in queue["proposal_ids"]:
             continue
         row = _proposal_body(raw) | {"label": _proposal_label(raw["kind"], raw["source"])}
         if row["kind"] == "soul_edit" and proposals.edits_world(row["body"]):
@@ -315,7 +317,6 @@ async def _proposals(app: App, kind: str = "", source: str = "", linked: int | N
                 # None until the preview has reached the owner's DM: the window starts then
                 "seconds_left": max(0, int((datetime.fromisoformat(item["send_after"]) - now).total_seconds())) if item["preview_msg_id"] else None,
             })
-    count = len(pending_chats) + len(sending) + sum(len(card["facts"]) if "facts" in card else 1 for card in cards)
     settled_rows = await app.proposals.settled(include=linked)  # a link may name an older settled one
     settled = [
         _proposal_body(raw) | {"label": _proposal_label(raw["kind"], raw["source"]), "outcome": settled_outcome(raw)}
@@ -323,8 +324,8 @@ async def _proposals(app: App, kind: str = "", source: str = "", linked: int | N
         if (not kind or raw["kind"] == kind) and (not source or raw["source"] == source)
     ]
     return {
-        "cards": cards, "pending_chats": pending_chats, "sending": sending, "settled": settled, "count": count,
-        "kind": kind, "source": source, "sources": sorted({row["source"] for row in (*rows, *settled_rows)}, key=source_label),
+        "cards": cards, "pending_chats": pending_chats, "sending": sending, "settled": settled,
+        "kind": kind, "source": source, "queue": queue, "sources": sorted({row["source"] for row in (*rows, *settled_rows)}, key=source_label),
     }
 
 

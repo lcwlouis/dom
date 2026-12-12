@@ -43,6 +43,7 @@
   import { approveAllMessage, approveInBatches, groupByNote, outcomes, problems, type Outcome } from "$lib/components/waiting/review";
   import Confirm from "$lib/components/work/Confirm.svelte";
   import { LINKED, linkedId, reveal } from "$lib/deep-link";
+  import { queueSentence } from "$lib/queue";
   import { shell } from "$lib/shell.svelte";
   import * as Tooltip from "$lib/components/ui/tooltip";
   import { toast } from "$lib/toast.svelte";
@@ -401,7 +402,7 @@
       <StatusNote title="Nothing is waiting for you" detail="Proposals and approvals land here." />
       {#if results}<div class="mt-4"><ApproveResults outcomes={results} ondismiss={dismissResults} /></div>{/if}
     {:else}
-      <p class="mb-6 text-sm text-muted-foreground" role="status">{data.count} {data.count === 1 ? "thing is" : "things are"} waiting.</p>
+      <p class="mb-6 text-sm text-muted-foreground" role="status">{queueSentence(data.decisions, data.automatic_sends)}.</p>
 
       {#if data.sending.length}
         <section aria-labelledby="waiting-sending" class="mb-8">

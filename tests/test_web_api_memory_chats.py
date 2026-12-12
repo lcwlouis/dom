@@ -929,6 +929,7 @@ async def test_memory_labels_people_by_name_and_lists_the_archive_read_only(make
             assert opened["readonly"] is True
             refused = await client.post("/api/memory/save", headers=JSON, json={"file": path, "version": opened["version"], "content": "x"})
             assert refused.status_code == 403 and "read-only" in refused.json()["detail"]
+            assert "X-Dom-Session" not in refused.headers  # a refusal, not an expired sign-in
         assert app.home.read("memory/people/7.former.md").startswith("- Liked coffee")
 
 
