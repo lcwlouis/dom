@@ -165,6 +165,37 @@ async def test_post_requires_a_json_body_and_same_origin(tmp_path, monkeypatch):
         assert (await client.post("/settings", content="{}", headers=POST_HEADERS)).status_code == 403  # not a JSON write
 
 
+async def test_only_a_lapsed_sign_in_carries_the_expired_marker(tmp_path, monkeypatch):
+    """The dashboard clears its private screens on `X-Dom-Session: expired` alone. Every other refusal (a wrong origin or
+    fetch site, a missing JSON body, a route's own 403) is one request refused, so it must not carry it."""
+    from dom.web.app import create_app
+    from dom.web.auth import Auth
+
+    monkeypatch.setenv("DOM_TEST_TOKEN", TOKEN)
+    config = Config(home=tmp_path, web={"dev_token_env": "DOM_TEST_TOKEN"})
+    web = create_app(SimpleNamespace(owner_id=None), Auth(config))
+    path = "/api/permissions"
+    bearer = {"Authorization": f"Bearer {TOKEN}"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web), base_url=ORIGIN) as client:
+        for response in (
+            await client.get("/api/shell"),  # no credentials
+            await client.get("/api/shell", headers={"Authorization": "Bearer incorrect"}),
+            await client.post(path, content="{}", headers=POST_HEADERS),  # signed out, otherwise a valid write
+        ):
+            assert response.status_code == 403
+            assert response.headers["X-Dom-Session"] == "expired"
+        for response in (
+            await client.get("/api/home", headers={**bearer, "Sec-Fetch-Site": "cross-site"}),  # signed in, wrong site
+            await client.post(path, content="{}", headers={**bearer, **POST_HEADERS, "Origin": "http://dashboard.example.org"}),
+            await client.post(path, content="{}", headers={**bearer, "Origin": ORIGIN}),  # no JSON content type
+            await client.put(path, content="{}", headers={**bearer, **POST_HEADERS}),
+        ):
+            assert response.status_code == 403
+            assert "X-Dom-Session" not in response.headers
+        ok = await client.get("/app", headers=bearer)
+        assert ok.status_code == 200 and "X-Dom-Session" not in ok.headers
+
+
 # --- JWKS refresh policy -------------------------------------------------------------------------
 
 

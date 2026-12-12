@@ -74,17 +74,37 @@ export type HomeData =
       goals?: { active_count: number };
     };
 
-/** Said when Dom's middleware refuses a request (dom/web/app.py answers a bare "Forbidden"): the sign-in ran out. */
-export const EXPIRED = "Dashboard access expired: reload to sign in";
+/**
+ * The sign-in or session ran out. Dom's middleware says so with `X-Dom-Session: expired` on its 403 (dom/web/app.py) and
+ * on nothing else: its other plain-text 403s, and a route's JSON 403 (a read-only file), refuse one request and say why,
+ * so only this header ends the session. Then the page is hidden (`onExpired`, App.svelte), the remembered reads are
+ * dropped, and every answer still on its way is dropped too: nothing private is shown again until a reload signs in.
+ */
+const expiredBy = (response: Response) => response.status === 403 && response.headers.get("X-Dom-Session") === "expired";
+let ended = false;
+let onEnd: () => void = () => {};
+export function onExpired(listener: () => void) {
+  onEnd = listener;
+}
+function expire() {
+  if (ended) return;
+  ended = true;
+  kept.clear();
+  onEnd();
+}
+/** A request that never answers: a read or write cut off by expiry, so its caller shows nothing more. */
+const dropped = <T>() => new Promise<T>(() => {});
 
-/** A read. A 403 from the middleware (plain text, not a route's JSON) means the sign-in ran out: an ApiError(403)
- * saying so, which a page can tell from any other failure. */
+/** A read. Past expiry it is dropped (see `expire`); any other failure is an Error naming the status. */
 export async function getJSON<T>(path: string, signal?: AbortSignal, { keep = false }: { keep?: boolean } = {}): Promise<T> {
+  if (ended) return dropped();
   const since = writes;
   const response = await fetch(path, { credentials: "same-origin", headers: { Accept: "application/json" }, signal });
-  if (response.status === 403 && !response.headers.get("content-type")?.includes("json")) throw new ApiError(403, EXPIRED);
+  if (expiredBy(response)) expire();
+  if (ended) return dropped();
   if (!response.ok) throw new Error(`${response.status} ${response.statusText}`.trim());
   const data = (await response.json()) as T;
+  if (ended) return dropped();
   // A read that began before a write may hold what the write changed: it is shown, but never kept.
   if (keep && since === writes) {
     kept.delete(path);
@@ -134,6 +154,7 @@ export class ApiError extends Error {
  *   Anything the server checks or tests (a provider) waits for the answer.
  */
 export async function send<T>(path: string, body: unknown, { quiet = false, reads = false }: { quiet?: boolean; reads?: boolean } = {}): Promise<T> {
+  if (ended) return dropped();
   if (!reads) forget();
   let response: Response;
   try {
@@ -145,22 +166,25 @@ export async function send<T>(path: string, body: unknown, { quiet = false, read
     });
     if (!reads) forget(); // a read that began while this write was under way may predate it too
   } catch {
-    return fail(new ApiError(0, "Couldn't reach Dom. Check the connection and try again."), quiet);
+    return ended ? dropped() : fail(new ApiError(0, "Couldn't reach Dom. Check the connection and try again."), quiet);
   }
+  if (expiredBy(response)) expire();
+  if (ended) return dropped();
   if (response.ok) {
     try {
-      return (await response.json()) as T;
+      const data = (await response.json()) as T;
+      return ended ? dropped() : data;
     } catch {
       return fail(new ApiError(response.status, "Dom answered with something that isn't JSON. Reload and try again."), quiet);
     }
   }
-  if (response.status === 403) return fail(new ApiError(403, `${EXPIRED}.`), quiet);
   let result: { detail?: unknown; errors?: { index: number; error: string }[] } = {};
   try {
     result = await response.json();
   } catch {
     // a plain-text error page: fall back to the status below
   }
+  if (ended) return dropped();
   const detail = typeof result.detail === "string" ? result.detail : `Request failed (${response.status}).`;
   return fail(new ApiError(response.status, detail, Array.isArray(result.errors) ? result.errors : []), quiet);
 }

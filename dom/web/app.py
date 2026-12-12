@@ -70,6 +70,10 @@ SECURITY_HEADERS = {
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-store",
 }
+# Marks the one 403 that means the sign-in or session ran out. The dashboard clears its private screens only on this
+# header (web/src/lib/api.ts): the other plain-text refusals below (wrong origin, wrong fetch site) and a route's JSON 403
+# are refusals of one request, not a lapse.
+EXPIRED_HEADERS = {"X-Dom-Session": "expired"}
 VNC_HEADERS = {
     **SECURITY_HEADERS,
     "Content-Security-Policy": (
@@ -110,7 +114,7 @@ def create_app(dom: App, auth: Auth, *, hosts: frozenset[str] | None = None, log
         ):
             response = await call_next(request)  # the sign-in page and its one POST: the code is what proves it
         elif identity is None and not (auth.token_only and request.method == "GET" and request.url.path == CALLBACK_PATH):
-            response = PlainTextResponse("Forbidden", status_code=403)
+            response = PlainTextResponse("Forbidden", status_code=403, headers=EXPIRED_HEADERS)
         elif identity is None:
             # A token-only dashboard has no Access cookie to carry on Google's redirect, so on this one GET path it
             # skips the identity check. The callback authenticates itself: the single-use, unexpired state must match
