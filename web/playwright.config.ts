@@ -8,6 +8,8 @@ export default defineConfig({
   testDir: "./screens",
   snapshotPathTemplate: "{testDir}/baseline/{arg}{ext}",
   workers: 1,
+  // One test at a time against one server, but CI's parts (--shard) split the run test by test, not file by file.
+  fullyParallel: true,
   reporter: [["list"]],
   use: {
     baseURL: `http://127.0.0.1:${PORT}`,
