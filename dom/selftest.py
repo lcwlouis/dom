@@ -525,8 +525,8 @@ async def _pictures(rig: Rig) -> str:
     if rig.app is not None:
         reader = rig.app.media_describer.image_reader  # the chat model, when it takes images: asked here as the media model
 
-        async def metered() -> Single | None:
-            found = await reader()
+        async def metered(size: int | None = None) -> Single | None:
+            found = await reader(size)
             if found is None:
                 return None
             return Single(ChatClient(found.endpoint, found.api_key, rig.http, usage=rig.usage, kind="media"))
