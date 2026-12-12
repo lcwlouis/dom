@@ -6,6 +6,20 @@
 
 /* Quiet Orbit. main.ts sets data-theme on <html> before the app mounts. */
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+/* The new look's interaction states. Each also answers a [data-force] wrapper, which the Gallery puts around a specimen
+   to show it hovered or pressed at rest for review and screenshots; nothing else sets it. */
+@custom-variant look-hover {
+  /* Like Tailwind's hover:, only where a pointer can hover, so a tap on a phone never leaves a hover behind. */
+  @media (hover: hover) {
+    &:hover:not(:disabled, [aria-disabled="true"]) {
+      @slot;
+    }
+  }
+  [data-force="hover"] & {
+    @slot;
+  }
+}
+@custom-variant look-active (&:active:not(:disabled, [aria-disabled="true"]), [data-force="pressed"] &);
 
 /* Dark is the base theme. Colours from the owner's Quiet Orbit kit; every text pair is checked for WCAG AA
    by tests/test_dashboard_app.py, so keep the --name: #hex; form. */
@@ -84,6 +98,103 @@
   --chart-3: #00b894;
   --chart-4: #f2a600;
   --chart-5: #ee7fac;
+}
+
+/* The new look (the 12 Dec redesign; lib/look.svelte.ts). It applies only inside an element a surface opts into with
+   data-look="new" (kit/LookScope.svelte, and the portalled content it opens), never from a root attribute alone, so a
+   page that hasn't moved looks the same with the switch on or off. Paper and ink carry reading contrast; green marks
+   navigation, primary actions and what's selected, apricot draws attention, lilac marks who has access, and focus is
+   its own blue so it never reads as a selection. The error, warning, status and chart tokens are the app's own. Every
+   text pair is checked for WCAG AA by tests/test_dashboard_app.py, so keep the --name: #hex; form. */
+[data-theme="light"] [data-look="new"] {
+  color-scheme: light;
+  --canvas: #faf8f2;
+  --rail: #f3f1e9;
+  --surface: #fffefb;
+  --raised: #edf3ec;
+  --overlay: #fffefb;
+  --line: #dedfd7;
+  --text: #20382f;
+  --text-muted: #57685f;
+  --signal: #24604a;
+  --signal-strong: #1b4d3b;
+  --tint: #e1ede3;
+  --primary-fill: #20543f;
+  --on-primary: #ffffff;
+  --focus: #2350b8;
+  --grid: #24604a0a;
+  --shadow: #20382f14;
+  --sky: #f9ecd6;
+  --attention: #c4511f;
+  --attention-tint: #ffeadb;
+  --attention-ink: #98421a;
+  --access-tint: #ece9fa;
+  --access-ink: #634a8b;
+  --hover: #f1f4ee;
+  --selected: #d9eadd;
+  --selected-edge: #24604a;
+  --bar: #6a927f;
+}
+
+[data-theme="dark"] [data-look="new"] {
+  color-scheme: dark;
+  --canvas: #12241f;
+  --rail: #152a24;
+  --surface: #182e28;
+  --raised: #223b33;
+  --overlay: #1d362f;
+  --line: #3b5149;
+  --text: #eff6ed;
+  --text-muted: #b2c5ba;
+  --signal: #a7e1be;
+  --signal-strong: #c6eed6;
+  --tint: #28443a;
+  --primary-fill: #ace5c5;
+  --on-primary: #17392e;
+  --focus: #9cc2ff;
+  --grid: #a7e1be0a;
+  --shadow: #020a0850;
+  --sky: #253c38;
+  --attention: #ff985f;
+  --attention-tint: #553c31;
+  --attention-ink: #ffc09a;
+  --access-tint: #403651;
+  --access-ink: #dbc7ff;
+  --hover: #1f3832;
+  --selected: #2e5145;
+  --selected-edge: #a7e1be;
+  --bar: #5e8a77;
+}
+
+/* shadcn-svelte's names resolve where they are declared, so the scope maps them again onto its own tokens. */
+[data-look="new"] {
+  --radius: 1.125rem;
+  --background: var(--canvas);
+  --foreground: var(--text);
+  --card: var(--surface);
+  --card-foreground: var(--text);
+  --popover: var(--overlay);
+  --popover-foreground: var(--text);
+  --primary: var(--primary-fill);
+  --primary-foreground: var(--on-primary);
+  --secondary: var(--tint);
+  --secondary-foreground: var(--signal-strong);
+  --muted: var(--raised);
+  --muted-foreground: var(--text-muted);
+  --accent: var(--tint);
+  --accent-foreground: var(--text);
+  --border: var(--line);
+  --input: var(--line);
+  --ring: var(--focus);
+}
+
+/* One focus treatment inside the new look: a solid blue ring outside the control, kept apart from every selected,
+   hover and attention colour. Outside @layer so it wins over a component's own outline-none. */
+[data-look="new"] :focus-visible,
+[data-look="new"]:focus-visible,
+[data-look="new"] [data-force="focus"] :is(a[href], button) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }
 
 /* Motion: calm, short and answering the owner. Reduced motion drops every duration to nothing; the
@@ -177,6 +288,18 @@
   --color-status-failed: var(--status-failed);
   --color-status-held: var(--status-held);
   --color-status-paused: var(--status-paused);
+  /* The new look's own colours, defined only inside a [data-look="new"] scope. Prefixed look-, so no class an
+     existing page already carries (a peer-focus:ring-focus, a bg-sky) starts matching a new utility. */
+  --color-look-sky: var(--sky);
+  --color-look-attention: var(--attention);
+  --color-look-attention-tint: var(--attention-tint);
+  --color-look-attention-ink: var(--attention-ink);
+  --color-look-access-tint: var(--access-tint);
+  --color-look-access-ink: var(--access-ink);
+  --color-look-hover: var(--hover);
+  --color-look-selected: var(--selected);
+  --color-look-selected-edge: var(--selected-edge);
+  --color-look-bar: var(--bar);
 
   /* Type scale: six named steps for new components (text-caption … text-display). Older pages still use
      Tailwind's sizes; W5 moves them over as it ports each page. */
@@ -251,6 +374,11 @@
     .skeleton {
       animation: none;
     }
+  }
+  /* A new-look surface's own page and type (kit/LookScope.svelte). */
+  .look-surface {
+    background: var(--canvas);
+    color: var(--text);
   }
   .kicker {
     @apply font-mono text-[0.7rem] tracking-[0.16em] uppercase text-muted-foreground;
