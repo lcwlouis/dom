@@ -1,1 +1,0 @@
-- **Notices sit at the top on phones.** The short "saved" notice in the dashboard now shows at the top of a phone's screen instead of floating over the page's text; on a wide screen it stays at the bottom.
