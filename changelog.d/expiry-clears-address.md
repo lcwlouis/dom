@@ -1,0 +1,1 @@
+- **An expired sign-in also clears the address.** When dashboard access runs out, the address bar no longer shows the page that was open (a chat, a fact or a search); Reload starts at the dashboard home.
