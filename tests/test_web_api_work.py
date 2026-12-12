@@ -642,7 +642,7 @@ async def test_repeat_forms_and_the_limits_the_remind_tool_has(make_app, browser
         foreign = await client.post(CREATE, headers=JSON, json=form(9, repeat="daily", timezone="Asia/Singapore"))
         assert foreign.status_code == 422 and foreign.json()["detail"] == "Repeating reminders use your own time zone (UTC). Clear the time zone or make it a one-off."
         for bad in ({"repeat": "monthly"}, {"importance": "urgent"}, {"text": ""}, {"text": "x" * 1001}, {"time": "25:00"},
-                    {"date": "tomorrow"}, {"date": "2026-02-30"}, {"date": 20260102}, {"time": "09:30:45+05:00"}, {"time": 3600},
+                    {"date": "tomorrow"}, {"date": "2026-02-30"}, {"date": 20262}, {"time": "09:30:45+05:00"}, {"time": 3600},
                     {"time": "9:30"}, {"time": "09:30:00"}, {"key": "has space in it......"}, {"extra": 1}):
             assert (await client.post(CREATE, headers=JSON, json={**form(9), **bad})).status_code == 422, bad
         assert (await client.post(CREATE, headers=JSON, json={**FORM})).status_code == 422  # saving needs a key
