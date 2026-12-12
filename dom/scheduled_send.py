@@ -43,6 +43,7 @@ def latest_slot(now: datetime, clock: str, tz: ZoneInfo, days: int = 127) -> tup
 # What a vet returns, instead of a reason to hold, when the composed text says there is nothing to send.
 NOTHING_TO_SEND = "nothing to send"
 RECOMPOSE = "rewrite the message without the research process"
+PROCESS_INSTRUCTION = "Never mention where or how you found it, links, indexes, or what you couldn't open."
 
 
 class _SendDeferred(Exception):
@@ -93,8 +94,7 @@ async def compose_and_deliver(
                 actions = Actions(bubbles=[Bubble(text=text) for text in saved_bubbles])
             else:
                 for attempt in range(2 if is_job and vet is not None else 1):
-                    retry_note = ("\nWrite only the message for the owner. Do not describe searching, results, "
-                                  "listings, tools or how you selected the story.") if attempt else ""
+                    retry_note = ("\nWrite only the message for the owner. " + PROCESS_INSTRUCTION) if attempt else ""
                     with model_request(kind, owner, allowed):
                         await check_model_allowed()
                         actions = await dispatch._compose_turn(
