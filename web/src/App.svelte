@@ -13,6 +13,7 @@
   import { cn } from "$lib/utils";
   import Access from "./routes/Access.svelte";
   import Gallery from "./routes/Gallery.svelte";
+  import GalleryNewLook from "./routes/GalleryNewLook.svelte";
   import BetweenChats from "./routes/BetweenChats.svelte";
   import Briefs from "./routes/Briefs.svelte";
   import Chat from "./routes/Chat.svelte";
@@ -154,7 +155,9 @@
             <Button variant="outline" size="sm" onclick={() => location.reload()}>Reload to sign in</Button>
           </p>
         {/if}
-        {#if isGallery}
+        {#if isGallery && new URLSearchParams(route.search).get("view") === "new-look"}
+          <GalleryNewLook />
+        {:else if isGallery}
           <Gallery />
         {:else if isWaiting}
           <Waiting />

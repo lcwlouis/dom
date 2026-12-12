@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { useLookScope } from "$lib/look.svelte";
 	import { Tooltip as TooltipPrimitive } from "bits-ui";
 	import { cn } from "$lib/utils.js";
 	import type { WithoutChildrenOrChild } from "$lib/utils.js";
@@ -18,10 +19,13 @@
 		arrowClasses?: string;
 		portalProps?: WithoutChildrenOrChild<ComponentProps<typeof TooltipPortal>>;
 	} = $props();
+	// Portalled outside the page: carry the look of the surface that opened it (lib/look.svelte.ts).
+	const look = useLookScope();
 </script>
 
 <TooltipPortal {...portalProps}>
 	<TooltipPrimitive.Content
+		data-look={look()}
 		bind:ref
 		data-slot="tooltip-content"
 		{sideOffset}

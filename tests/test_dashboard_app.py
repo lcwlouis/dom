@@ -59,3 +59,34 @@ def test_quiet_orbit_text_and_marks_meet_wcag_aa(selector):
 
 def test_both_themes_define_the_same_tokens():
     assert theme('[data-theme="dark"]').keys() == theme('[data-theme="light"]').keys()
+
+
+# The new look (web/src/lib/look.svelte.ts) brings its own surfaces and inks inside a [data-look="new"] scope; the app's
+# status and error tokens carry over from the theme around it, so they are checked against the new surfaces too.
+NEW_LOOK = {"dark": '[data-theme="dark"] [data-look="new"]', "light": '[data-theme="light"] [data-look="new"]'}
+NEW_LOOK_TEXT = [
+    *TEXT_PAIRS,
+    ("text", "hover"), ("text", "selected"), ("signal-strong", "selected"), ("signal", "raised"),
+    ("attention-ink", "attention-tint"), ("access-ink", "access-tint"), ("text", "attention-tint"),
+    ("text", "sky"), ("text-muted", "sky"), ("text-muted", "hover"),
+]
+NEW_LOOK_MARKS = [
+    ("focus", "canvas"), ("focus", "surface"), ("focus", "selected"), ("focus", "overlay"),
+    ("selected-edge", "selected"), ("selected-edge", "surface"), ("attention", "surface"),
+]
+
+
+@pytest.mark.parametrize("mode", ["dark", "light"])
+def test_new_look_text_and_marks_meet_wcag_aa(mode):
+    colours = {**theme(f'[data-theme="{mode}"]'), **theme(NEW_LOOK[mode])}
+    failing = [
+        (fore, back, round(contrast(colours[fore], colours[back]), 2))
+        for pairs, minimum in ((NEW_LOOK_TEXT, 4.5), (NEW_LOOK_MARKS, 3))
+        for fore, back in pairs
+        if contrast(colours[fore], colours[back]) < minimum
+    ]
+    assert failing == []
+
+
+def test_new_look_defines_the_same_tokens_in_both_themes():
+    assert theme(NEW_LOOK["dark"]).keys() == theme(NEW_LOOK["light"]).keys()
