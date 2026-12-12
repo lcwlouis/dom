@@ -140,12 +140,15 @@ class NativeMedia:
         self.last = frozenset(kind for kind in (chosen or ()) if limits.get(kind, 0) > 0)
         return self.last
 
-    async def image_reader(self) -> ChatClient | None:
+    async def image_reader(self, size: int | None = None) -> ChatClient | None:
         """The chat route's primary model, when it takes images, for describing a picture Dom only needs in words (a
         sticker preview, a photo he isn't shown as it is, a desktop screenshot) before the media route is asked. Only
         the first API provider counts, never a fallback, and `media_input_images` at 0 turns it off. While nothing has
         told yet what it takes, None (the media route describes) and it is learned in the background, as for a turn.
+        A picture of `size` bytes over `media_input_max_mb` never goes to it, as it never goes into a prompt: None.
         The call is counted as a media call, as the media route's would be."""
+        if size is not None and size > self.max_bytes():
+            return None
         providers = self._chat_providers()
         primary = providers[0] if providers else None
         if primary is None or not primary.available or self._limits()["image"] <= 0:

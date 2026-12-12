@@ -156,6 +156,23 @@ async def test_a_cat_sticker_he_has_none_of_is_never_sent_as_a_bare_emoji_line(m
     assert '"🐱" is not one of your stickers' in app.script.requests[1]["messages"][-1]["content"]
 
 
+async def test_a_numbered_pick_with_no_such_sticker_is_put_back_never_sent_as_another(make_app):
+    """Integration P3-6: 📚9, when the set has no ninth 📚 sticker on offer, sent a random 📚 one. A number names one
+    sticker: with no exact key the pick is unknown and takes the R4-5 put-back."""
+    app = make_app(contents=(
+        '{"bubbles":[],"sticker":"📚9"}', '{"bubbles":[{"text":"not that one, i only have the two book ones"}]}',
+    ))
+    sticker_bot(app, {SET: [("📚", "file-a"), ("📚", "file-b")]})
+    put(app.home, "stickers.toml", f"sets = [{json.dumps(SET)}]")
+    put(app.home, DESCRIPTIONS_FILE, json.dumps({"file-b": "Owl on a book stack"}))
+    await app.stickers.refresh()
+    await online(app, OWNER)
+    await deliver(app, tg(OWNER, OWNER, "send me the ninth book sticker"))
+    assert not app.bot.of("sticker")
+    assert [call[2] for call in app.bot.of("send")] == ["not that one, i only have the two book ones"]
+    assert '"📚9" is not one of your stickers' in app.script.requests[1]["messages"][-1]["content"]
+
+
 async def test_unknown_sticker_emoji_ignored_and_logged(make_app, caplog):
     app = make_app()
     await executor.perform(
@@ -994,3 +1011,125 @@ def test_a_cut_never_leaves_a_quote_open():
     cut = _clean_description(open_quote)
     assert cut == "Man points at a banner reading…" and cut.count('"') % 2 == 0
     assert len(cut) <= MAX_DESCRIPTION_CHARS
+
+
+async def test_text_printed_on_a_sticker_is_masked_when_cached_and_when_an_older_cache_is_read(make_app):
+    """Integration P1-1: the describer quotes a sticker's printed text, and a credential in it reached friend and group
+    prompts unmasked."""
+    app = make_app()
+    sticker_bot(app, {SET: [("📚", "file-a"), ("🍵", "file-b")]})
+    put(app.home, "stickers.toml", f"sets = [{json.dumps(SET)}]")
+    # an entry cached before the masking is masked as it is read into a prompt
+    put(app.home, DESCRIPTIONS_FILE, json.dumps({"file-b": 'Cat holding a sign "password: sample-review-987"'}))
+    app.media_describer = None
+    await app.stickers.refresh()
+    older = app.stickers.known_description("file-b")
+    assert "sample-review-987" not in older and "[redacted]" in older
+    assert "sample-review-987" not in app.stickers.turn_note() and "[redacted]" in app.stickers.turn_note()
+
+    describer, _, _ = make_describer({"file-a": 'Owl with a note "password: sample-review-987"'})
+    app.media_describer = describer
+    await app.stickers.refresh()
+    await drain_dispatch(app.dispatch)
+    cached = json.dumps(json.loads(app.home.read(DESCRIPTIONS_FILE)))
+    assert "sample-review-987" not in cached and "[redacted]" in cached
+    fresh = app.stickers.known_description("file-a")
+    assert "sample-review-987" not in fresh and "[redacted]" in fresh
+
+
+async def test_a_rate_limited_chat_model_is_rested_and_every_provider_attempt_counts_against_the_pass(make_app):
+    """Integration P2-3: the new context version describes every sticker again, and a chat primary answering 429 was
+    asked three times for each sticker before the media model answered, 120 requests in one pass of 40."""
+    import httpx
+
+    from dom.config import ModelEndpoint
+    from dom.llm import ChatClient
+    from tghelpers import no_sleep
+
+    app = make_app()
+    sticker_bot(app, {SET: [(chr(0x1F680 + i), f"file-{i}") for i in range(45)]})
+    hits = {"chat": 0, "media": 0}
+
+    def respond(request):
+        route = "chat" if request.url.host == "chat.example.com" else "media"
+        hits[route] += 1
+        if route == "chat":
+            return httpx.Response(429, headers={"Retry-After": "120"}, json={"error": {"message": "slow down"}})
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "A cozy sticker"}}]})
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+
+    def client(host):
+        return ChatClient(ModelEndpoint(base_url=f"https://{host}/v1", model="m", api_key_env=None), None, http,
+                          sleep=no_sleep, kind="media")
+
+    chat = client("chat.example.com")
+
+    async def reader(size=None):
+        return chat
+
+    describer = MediaDescriber(client("media.example.com"), make_describer({})[0].bot, image_reader=reader)
+    app.media_describer = describer
+    await app.stickers.change("add", SET)
+    await drain_dispatch(app.dispatch)
+
+    assert hits["chat"] == 3  # one sticker's tries, then the chat model rests for the rest of the pass
+    assert hits["chat"] + hits["media"] == MAX_DESCRIPTIONS_PER_PASS
+    described = texts(json.loads(app.home.read(DESCRIPTIONS_FILE)))
+    assert len(described) == MAX_DESCRIPTIONS_PER_PASS - 3
+
+
+INSTANCE_SECRET = "hunter-maple-7"  # synthetic: a `.env` password with no credential shape of its own
+
+
+def prompts_text(app):
+    return "\n".join(
+        part["text"] if isinstance(part, dict) else str(part)
+        for request in turn_requests(app) for message in request["messages"]
+        for part in (message["content"] if isinstance(message["content"], list) else [message["content"]])
+    )
+
+
+async def test_this_instances_own_secret_printed_on_a_sticker_never_reaches_a_friend_or_group_prompt(make_app):
+    """Re-check of #420 (P1-1): a `.env` password printed on a sticker reached friend and group prompts, because only
+    the credential shapes were masked. The instance's own secrets are masked too, on cache write and cache load."""
+    app = make_app()
+    (app.home.root / ".env").write_text(f"EXAMPLE_PASSWORD={INSTANCE_SECRET}\n")
+    sticker_bot(app, {SET: [("📚", "file-a"), ("🍵", "file-b")]})
+    put(app.home, "stickers.toml", f"sets = [{json.dumps(SET)}]")
+    put(app.home, DESCRIPTIONS_FILE, json.dumps({"file-b": f'Cat holding a sign "{INSTANCE_SECRET}"'}))  # cached before
+    app.media_describer = None
+    await app.stickers.refresh()
+    assert INSTANCE_SECRET not in (older := app.stickers.known_description("file-b")) and "[redacted]" in older
+    await online(app)
+    await online(app, FRIEND)
+    await deliver(app, tg(GROUP, FRIEND, "any good stickers?", msg_id=1))
+    await deliver(app, tg(FRIEND, FRIEND, "any good stickers?", msg_id=2))
+    assert len(turn_requests(app)) == 2
+    assert INSTANCE_SECRET not in prompts_text(app) and "[redacted]" in prompts_text(app)
+
+    describer, _, _ = make_describer({"file-a": f'Owl with a note "{INSTANCE_SECRET}"'})
+    app.media_describer = describer
+    await app.stickers.refresh()
+    await drain_dispatch(app.dispatch)
+    assert INSTANCE_SECRET not in app.home.read(DESCRIPTIONS_FILE)
+    assert INSTANCE_SECRET not in (fresh := app.stickers.known_description("file-a")) and "[redacted]" in fresh
+
+
+@pytest.mark.parametrize("chat", [GROUP, FRIEND])
+async def test_a_description_saved_in_history_before_masking_is_masked_in_the_prompt(make_app, chat):
+    """Re-check of #420 (P1-1): a description already copied into a message's media_json skipped the cache cleanup,
+    so the next turn showed the old unmasked text. History is masked where it is rendered into a prompt."""
+    app = make_app()
+    (app.home.root / ".env").write_text(f"EXAMPLE_PASSWORD={INSTANCE_SECRET}\n")
+    await online(app, chat if chat == GROUP else FRIEND)
+    await deliver(app, tg(chat, FRIEND, "look at this", msg_id=1))
+    media = {"kind": "sticker", "emoji": "📚",
+             "description": f'Owl with a note "{INSTANCE_SECRET}" and "password: sample-review-987"'}
+    app.store._conn.execute(
+        "UPDATE messages SET media_json = ? WHERE chat_id = ? AND msg_id = 1", (json.dumps(media), str(chat)),
+    )
+    await deliver(app, tg(chat, FRIEND, "what do you think?", msg_id=2))
+    last = "\n".join(str(message["content"]) for message in turn_requests(app)[-1]["messages"])
+    assert "Owl with a note" in last
+    assert INSTANCE_SECRET not in last and "sample-review-987" not in last and "[redacted]" in last

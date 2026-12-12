@@ -7,8 +7,11 @@ import httpx
 import asyncio
 import base64
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, AsyncContextManager
 
 from dom.llm import ChatClient, FallbackClient
@@ -68,6 +71,25 @@ _PART_TYPES = {
 _AUDIO_FORMATS = {"mpeg": "mp3", "mp4": "m4a", "x-m4a": "m4a", "x-wav": "wav"}
 
 
+# How long the chat model describes no picture after it answered 429: the longer of this and its Retry-After (at most
+# an hour). A sticker pass describes up to 40 in a row, and each would otherwise be tried there (with its retries)
+# before the media route answers.
+CHAT_MODEL_REST_SECONDS = 600
+MAX_CHAT_MODEL_REST_SECONDS = 3600
+
+
+def _rest_seconds(response: httpx.Response) -> float:
+    value = response.headers.get("Retry-After", "").strip()
+    try:
+        asked = float(value)
+    except ValueError:
+        try:
+            asked = (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()
+        except (TypeError, ValueError, IndexError):
+            asked = 0
+    return min(max(asked, CHAT_MODEL_REST_SECONDS), MAX_CHAT_MODEL_REST_SECONDS)
+
+
 class PermanentMediaSkip(Exception):
     """Attachment cannot be described (oversize or no preview image) and should not be retried."""
 
@@ -110,13 +132,15 @@ async def download(
 class MediaDescriber:
     def __init__(
         self, client: ChatClient | FallbackClient | None, bot, *, stt: SttClient | None = None,
-        image_reader: Callable[[], Awaitable[ChatClient | None]] | None = None,
+        image_reader: Callable[[int | None], Awaitable[ChatClient | None]] | None = None,
     ):
         self.client, self.bot, self.stt = client, bot, stt
         # The chat route's primary model when it takes images (dom.native_media.NativeMedia.image_reader). A picture
         # (a photo, a sticker preview, a desktop screenshot) is described there first, and the media route (`client`)
-        # answers when it can't, fails or says nothing. Voice, audio and video never go to it.
+        # answers when it can't, fails or says nothing. Voice, audio and video never go to it. It is given the picture's
+        # size and says None for one over `media_input_max_mb`, so those bytes never reach the chat model.
         self.image_reader = image_reader
+        self._chat_model_rests_until = 0.0  # time.monotonic(): after a 429 there, pictures go to the media route
         self._one_at_a_time = asyncio.Semaphore(1)  # one file in memory at once, across all chats
 
     async def describe(
@@ -153,7 +177,7 @@ class MediaDescriber:
             {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{encoded}"}},
         ]}]
         async with self._one_at_a_time:
-            if (own := await self._on_chat_model(messages)) is not None:
+            if (own := await self._on_chat_model(messages, len(screenshot))) is not None:
                 return own
             if not self._media_ready():
                 return None
@@ -240,14 +264,15 @@ class MediaDescriber:
             return await self.sees_images()
         return self._media_ready() or (part_type == "input_audio" and self.stt is not None)
 
-    async def _on_chat_model(self, messages: list[dict]) -> str | None:
-        """The chat route's primary model's description of a picture, or None when it takes no images (or nothing
-        has told yet what it takes), fails or says nothing, so the media route is asked. Only that one provider is
-        tried, never the chat route's fallbacks. A call the spend rules refuse is not retried on the media route."""
-        if self.image_reader is None:
+    async def _on_chat_model(self, messages: list[dict], size: int) -> str | None:
+        """The chat route's primary model's description of a picture of `size` bytes, or None when it takes no images
+        (or nothing has told yet what it takes, or the picture is over its limit), fails or says nothing, so the media
+        route is asked. Only that one provider is tried, never the chat route's fallbacks. A call the spend rules
+        refuse is not retried on the media route."""
+        if self.image_reader is None or time.monotonic() < self._chat_model_rests_until:
             return None
         try:
-            reader = await self.image_reader()
+            reader = await self.image_reader(size)
             if reader is None:
                 return None
             return _description(await reader.complete(messages, []))
@@ -257,6 +282,8 @@ class MediaDescriber:
             detail = ""
             if isinstance(exc, httpx.HTTPStatusError):
                 detail = f" {exc.response.status_code}"
+                if exc.response.status_code == 429:
+                    self._chat_model_rests_until = time.monotonic() + _rest_seconds(exc.response)
             log.warning("chat model could not describe a picture (%s)%s; asking the media model", type(exc).__name__, detail)
             return None
 
@@ -271,7 +298,7 @@ class MediaDescriber:
             {"type": "text", "text": prompt},
             {"type": part_type, part_type: part},
         ]}]
-        if part_type == "image_url" and (own := await self._on_chat_model(messages)) is not None:
+        if part_type == "image_url" and (own := await self._on_chat_model(messages, len(data))) is not None:
             return own
         if not self._media_ready():
             return None

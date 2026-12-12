@@ -428,16 +428,20 @@ class ReadingMixin:
 
     def format_chat_window_xml(
         self, chat_id: int | str, messages: list[StoredMessage], tz: tzinfo | None = None,
-        media_notes: dict[int, str] | None = None,
+        media_notes: dict[int, str] | None = None, mask: Callable[[str], str] | None = None,
     ) -> str:
         """Every message given, the ones the prompt hides included."""
-        return format_chat_window_xml(str(chat_id), messages, tz, owner_id=self._window_owner(chat_id), media_notes=media_notes)
+        return format_chat_window_xml(
+            str(chat_id), messages, tz, owner_id=self._window_owner(chat_id), media_notes=media_notes, mask=mask,
+        )
 
     def render_chat_window(
         self, chat_id: int | str, messages: list[StoredMessage], tz: tzinfo | None = None,
-        media_notes: dict[int, str] | None = None,
+        media_notes: dict[int, str] | None = None, mask: Callable[[str], str] | None = None,
     ) -> RenderedWindow:
-        return render_chat_window(str(chat_id), messages, tz, owner_id=self._window_owner(chat_id), media_notes=media_notes)
+        return render_chat_window(
+            str(chat_id), messages, tz, owner_id=self._window_owner(chat_id), media_notes=media_notes, mask=mask,
+        )
 
     def _window_owner(self, chat_id: int | str) -> int | None:
         return None if self._is_owner_chat(chat_id) else self.owner_id  # in his DM every message is his

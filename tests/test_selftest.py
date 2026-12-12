@@ -981,7 +981,7 @@ async def test_the_running_doms_picture_reader_is_asked_once_on_the_runs_own_met
     elsewhere = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: pytest.fail("Dom's own client was used")))
     endpoint = ModelEndpoint(base_url="https://reader.test/v1", model="vision-chat", input=("text", "image"))
 
-    async def reader():
+    async def reader(size=None):
         return ChatClient(endpoint, "key", elsewhere, usage=None, kind="media")
 
     app.media_describer.image_reader = reader

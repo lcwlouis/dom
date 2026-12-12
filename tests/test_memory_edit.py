@@ -622,6 +622,27 @@ async def test_a_typo_fix_beside_a_stated_change_gets_its_card(make_app, said, l
     assert json.loads(result)["status"].startswith("waiting")
 
 
+@pytest.mark.parametrize(("line", "old", "text"), [
+    ("- Cedar invoices Maple every Monday", "Cedar invoices Maple every Monday", "Maple invoices Cedar every Thursday"),
+    ("- Cedar invoices Maple every Monday", "invoices Maple every", "does not invoice Maple every"),
+    ("- Cedar invoices Maple weekly every Monday", "Maple weekly every Monday", "Maple every Thursday"),
+])
+async def test_an_edit_that_changes_more_than_the_words_he_said_gets_its_card(make_app, line, old, text):
+    """Integration P2-5: he said only that the invoice day moved to Thursday, and an edit that also swapped who
+    invoices whom was refused, because every word it adds was already on the line. Only a plain substitution of the
+    words he said is the pass's: reordered, added or dropped words wait on a card."""
+    app = make_app()
+    _enable_self_edit(app)
+    put(app.home, "private/USER.md", line)
+    ctx = dataclasses.replace(_ctx(app), owner_texts=("oh wait, the invoice day moved to Thursday",))
+    result = await PROPOSE_MEMORY_EDIT_TOOL.handler({
+        "file": "private/USER.md", "op": "replace", "old": old, "text": text, "reason": "moved",
+    }, ctx)
+    assert json.loads(result)["status"].startswith("waiting")
+    plain = {"file": "private/USER.md", "op": "replace", "old": "Monday", "text": "Thursday", "reason": "moved"}
+    assert (await PROPOSE_MEMORY_EDIT_TOOL.handler(plain, ctx)).startswith("error: no card")
+
+
 async def test_a_set_is_never_refused_as_a_stated_change(make_app):
     app = make_app()
     _enable_self_edit(app)

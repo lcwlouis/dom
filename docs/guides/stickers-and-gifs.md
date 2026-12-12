@@ -52,16 +52,19 @@ Checked on 2026-11-20 against the providers' own documentation.
 
 Each turn lists every sticker emoji Dom can send (up to 40) and spells out six described stickers: those that share
 words with the message he is answering, then others that change every ten minutes. He can send any sticker he has an
-emoji for, or one of the six by its number.
+emoji for, or one of the six by its number. A number he has no sticker for is not swapped for another sticker of
+that emoji: he is told it isn't one of his and says so himself.
 
 The dashboard's **Chat → All chats → Sticker sets** card accepts the same short names and share links as `/stickers`. Select a tile
 to browse up to 120 stickers, with their emoji and Dom's descriptions. Descriptions appear as Dom writes them in the
-background under the configured spend cap, at most 40 description calls a pass.
+background under the configured spend cap, at most 40 model requests a pass, retries included.
 
 ### What Dom knows about a sticker
 
 Dom describes each sticker once, in one short line: on his own chat model when it takes images, else (or when that
-fails) on the media model. Beside the picture it is told:
+fails) on the media model. After the chat model answers "too many requests" (429), pictures go straight to the media
+model for at least ten minutes, or as long as its `Retry-After` asks (up to an hour). Text printed on a sticker is
+quoted in its description, and a key or password in it is masked as a pasted one is. Beside the picture it is told:
 
 - the set's title (or its short name), and its emoji
 - your name for the set, and your names for up to five of its other stickers

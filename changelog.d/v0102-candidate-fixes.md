@@ -1,0 +1,7 @@
+- **Keys on stickers stay masked.** Text printed on a sticker, which Dom now quotes in its description, has any key or password in it (this instance's own keys from `.env` included) masked before the description is kept, and descriptions kept earlier are masked as they are read. Picture and sticker descriptions already saved in chat history are masked too wherever history goes into a prompt.
+- **Big pictures stay off the chat model.** A picture bigger than `media_input_max_mb` is never sent to the chat model to be described; the media model describes it, as before.
+- **Gentler sticker re-description.** After the chat model answers "too many requests", pictures go straight to the media model for a while, and every model request (retries included) counts toward a pass's 40.
+- **Scheduled messages survive the upgrade.** A job message written and held before this version is screened again and sent when it passes, instead of being searched and written afresh.
+- **Edits that change more than you said get a card.** An edit that only swaps in the words you just said is left to the memory pass; one that also reorders or drops words (who invoices whom, say) waits on a card.
+- **Numbered sticker picks are exact.** A numbered sticker Dom doesn't have is no longer swapped for a random one of that emoji; he says he doesn't have it.
+- **One history line per held job.** When a held job's notice fails once and then goes, your history says only that you were told.

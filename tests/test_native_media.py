@@ -964,3 +964,24 @@ async def test_the_app_wires_the_image_reader_into_the_media_describer(make_app)
     app.media_describer = None
     app.use_model_routes(app.model_routes(saved))  # builds the describer from the routes
     assert app.media_describer is not None and app.media_describer.image_reader == app._image_reader
+
+
+async def test_a_picture_over_the_chat_input_limit_never_goes_to_the_chat_model_to_be_described(make_app):
+    """Integration P2-2: a photo too big for the chat prompt was sent whole to the chat primary to be described."""
+    app = make_app(contents=("A cat on a keyboard.", "A dog on a sofa."))
+    see(app)
+    app.media_describer.bot = FakeDownload()  # hands over 15 bytes
+    photo = {"kind": "photo", "file_id": "p1", "file_size": None, "mime": "image/jpeg"}
+    app.config = app.config.model_copy(update={"media_input_max_mb": 0.000014})  # 14 bytes
+    assert await app.media_describer.describe(photo) is None  # no media model: nothing describes it
+    assert await app.media_describer.describe_desktop(b"x" * 15) is None
+    assert not app.script.requests
+
+    media = FakeMediaClient()
+    app.media_describer.client = media  # the media route still describes it, as before pictures went to the chat model
+    assert await app.media_describer.describe(photo) == "A fox & a crescent moon."
+    assert not app.script.requests and len(media.calls) == 1
+
+    app.config = app.config.model_copy(update={"media_input_max_mb": 0.000015})  # 15 bytes: within the limit
+    assert await app.media_describer.describe(photo) == "A cat on a keyboard."
+    assert len(app.script.requests) == 1 and len(media.calls) == 1
