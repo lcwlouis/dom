@@ -388,6 +388,22 @@ async def test_a_malformed_allowance_address_refuses_the_approval_and_leaves_the
     assert await asyncio.wait_for(waiting, 2) == "rejected"
 
 
+async def test_a_card_made_with_a_malformed_allowance_offers_no_always(make_app):
+    app = make_app()
+    perms = app.desktop_permissions
+    waiting = asyncio.create_task(perms.request_approval(
+        action="type_secret", site="keys.example.org", detail="openai", allowance=("", "keys.example.org"),
+    ))
+    row = await _wait_for_pending_perm(app)
+    assert row["id"] not in perms._allowances  # never kept, so the card has nothing to make
+    buttons = [b.callback_data for send in app.bot.of("send", OWNER) for r in send[3]["reply_markup"].inline_keyboard for b in r]
+    assert any(":once:" in data for data in buttons) and any(":reject:" in data for data in buttons)
+    assert not any(":always:" in data for data in buttons)
+    approved, _ = await perms.decide(row["id"], "always", via="dashboard")  # a stale tap on "Always" runs once, saves nothing
+    assert approved is True and await asyncio.wait_for(waiting, 2) == "allowed_once"
+    assert not await app.store.pac_read(allowances.allowed, "site_secret", "", "keys.example.org")
+
+
 async def test_a_type_secret_allowance_is_refused_with_its_claim_under_never(make_app):
     app = make_app()
     perms = app.desktop_permissions
