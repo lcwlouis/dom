@@ -137,13 +137,17 @@ async def test_the_reason_names_a_restart_or_the_update_in_progress(make_app, mo
     assert lifecycle.shutdown_reason(app) == "stopped"
 
 
-@pytest.mark.parametrize("crash", [False, True])
-async def test_run_announces_a_requested_stop_and_remembers_a_crash(tmp_path, monkeypatch, crash):
+def claimed_home(tmp_path):
     home = tmp_path / "home"
     init_home(home)
     (home / ".claim").write_text("AB12CD34")
     assert try_claim(home, load_config(home), OWNER, "private", "AB12CD34")
     (home / ".env").write_text("TELEGRAM_BOT_TOKEN=t\nOPENROUTER_API_KEY=k\n")
+    return home
+
+
+def fake_telegram(monkeypatch, *, crash=False):
+    """A bot that records the owner's ⏻ notices, and polling that stops at once (or dies, with `crash`)."""
     said, order = [], []
 
     class Bot:
@@ -175,6 +179,13 @@ async def test_run_announces_a_requested_stop_and_remembers_a_crash(tmp_path, mo
 
     monkeypatch.setattr(cli, "Bot", Bot)
     monkeypatch.setattr(cli, "Dispatcher", Dispatcher)
+    return said, order
+
+
+@pytest.mark.parametrize("crash", [False, True])
+async def test_run_announces_a_requested_stop_and_remembers_a_crash(tmp_path, monkeypatch, crash):
+    home = claimed_home(tmp_path)
+    said, order = fake_telegram(monkeypatch, crash=crash)
     if crash:
         with pytest.raises(RuntimeError, match="polling died"):
             await cli.run(home)
@@ -188,3 +199,185 @@ async def test_run_announces_a_requested_stop_and_remembers_a_crash(tmp_path, mo
         assert (await store.kv_get(lifecycle.RUNNING_KEY) is not None) is crash
     finally:
         store.close()
+
+
+# ---- Ask first after another release (K2 design §7.2, "Rolling forward again") ------------------------------------
+
+# What an older release leaves after the owner turned groups on and off again there: a naive read revives Ask first.
+TOGGLED = {("openers", "groups"): False, ("ask_first", "enabled"): True, ("ask_first", "openers_groups"): True}
+GROUPS = "“Start conversations in groups”"
+
+
+def set_config(path, values):
+    import tomlkit
+
+    from dom.web.model_settings import set_value
+
+    document = tomlkit.parse(path.read_text())
+    for key, value in values.items():
+        set_value(document, key, value)
+    path.write_text(tomlkit.dumps(document))
+
+
+def asking_home(make_app, tmp_path, values=TOGGLED):
+    home = tmp_path / "home"
+    init_home(home)
+    set_config(home / "config.toml", values)
+    app = make_app(home=home)
+    app.config = load_config(home)
+    return app, home / "config.toml"
+
+
+async def start(app, version):
+    """What a start does: the reset, then the running mark and the versions (cli.run)."""
+    reset = await lifecycle.reset_ask_first(app, version)
+    await lifecycle.mark_started(app, version, ask_first_settled=reset.settled)
+    return reset
+
+
+async def rolled_back(app):
+    """1.1.0 (knows Ask first) ran, then 1.0.0 (which can't see it); the owner's choices there are in config.toml."""
+    await start(app, "v1.1.0")
+    await lifecycle.mark_started(app, "v1.0.0")  # an older release writes only the version that ran last
+    await app.store.kv_set(lifecycle.ASK_FIRST_RAN, "v1.1.0")  # ...and leaves this as 1.1.0 wrote it
+
+
+def level(config):
+    from dom import access
+
+    return access.level(config, "openers_groups")
+
+
+async def test_another_release_in_between_resets_ask_first_and_says_so(make_app, tmp_path):
+    app, path = asking_home(make_app, tmp_path)
+    assert level(app.config) == "ask"
+    await rolled_back(app)
+    reset = await start(app, "v1.1.0")
+    assert reset == lifecycle.AskFirstReset(
+        f"Another Dom release ran since this one last did, so Ask first was cleared: {GROUPS} is now Off. "
+        "Set it again in Settings"
+    )
+    assert level(app.config) == "off" and level(load_config(app.config.home)) == "off"
+    text = path.read_text()
+    assert "openers_groups" not in text and "enabled = true" in text and "groups = false" in text
+    assert await app.store.kv_get(lifecycle.ASK_FIRST_RAN) == "v1.1.0"
+    assert await start(app, "v1.1.0") == lifecycle.AskFirstReset()  # once: nothing is left to reset
+
+    app.config = app.config.model_copy(update={"lifecycle_notices": False})
+    await lifecycle.announce(app, reset.notice, always=True)  # it changed what Dom may do: said even with notices off
+    assert sent(app) == [(OWNER, f"⏻ {reset.notice}")]
+
+
+async def test_a_switch_turned_on_in_the_older_release_is_named_as_allow(make_app, tmp_path):
+    """Review of K2: the owner turned groups on in the older release, so Dom starts conversations there unasked."""
+    app, path = asking_home(make_app, tmp_path)
+    await rolled_back(app)
+    set_config(path, {("openers", "groups"): True})
+    app.config = load_config(app.config.home)
+    reset = await start(app, "v1.1.0")
+    assert f"{GROUPS} is now Allow" in reset.notice and "Off" not in reset.notice
+    assert level(app.config) == "allow" and "openers_groups" not in path.read_text()
+
+
+@pytest.mark.parametrize(("this", "last"), [(None, "v1.0.0"), ("v1.1.0", "v1.1.0"), ("v1.1.0", None)])
+async def test_only_releases_that_know_ask_first_ran_so_it_stays(make_app, tmp_path, this, last):
+    """The first start that knows Ask first, or no other release since the last one that did."""
+    app, path = asking_home(make_app, tmp_path)
+    before = path.read_text()
+    await app.store.kv_set_many({key: value for key, value in (
+        (lifecycle.ASK_FIRST_RAN, this), (lifecycle.VERSION_KEY, last),
+    ) if value is not None})
+    assert await start(app, "v1.1.0") == lifecycle.AskFirstReset()
+    assert path.read_text() == before and level(app.config) == "ask"
+    assert await app.store.kv_get(lifecycle.ASK_FIRST_RAN) == "v1.1.0"
+
+
+async def test_an_upgrade_stopped_at_start_resets_nothing(make_app, tmp_path):
+    """Review of K2: both versions are written in one go, so a stop can't leave them apart on an ordinary upgrade."""
+    app, path = asking_home(make_app, tmp_path)
+    before = path.read_text()
+    await start(app, "v1.1.0")
+    assert await lifecycle.reset_ask_first(app, "v1.2.0") == lifecycle.AskFirstReset()  # then stopped, before mark_started
+    assert await start(app, "v1.2.0") == lifecycle.AskFirstReset()
+    assert path.read_text() == before
+
+
+async def test_with_nothing_set_to_ask_first_the_file_is_left_alone(make_app, tmp_path):
+    app, path = asking_home(make_app, tmp_path, values={("openers", "groups"): True})
+    before = path.read_text()
+    await rolled_back(app)
+    assert await start(app, "v1.1.0") == lifecycle.AskFirstReset()
+    assert path.read_text() == before
+
+
+async def test_a_failed_write_is_tried_again_at_the_next_start(make_app, tmp_path, monkeypatch):
+    """Review of K2: 1.1.0, 1.0.0, then 1.1.0 again whose write fails. That start records 1.1.0 as the version that
+    ran last; the reset is still pending, so the next start of the same 1.1.0 tries again and owes the notice."""
+    from dom.web import model_settings
+
+    app, path = asking_home(make_app, tmp_path)
+    await rolled_back(app)
+
+    async def fails(*args, **kwargs):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(model_settings, "save_values", fails)
+        assert await start(app, "v1.1.0") == lifecycle.AskFirstReset(settled=False)
+    assert level(app.config) == "off"  # this run reads its switch
+    assert "openers_groups = true" in path.read_text()
+    assert await app.store.kv_get(lifecycle.VERSION_KEY) == "v1.1.0"
+    assert await app.store.kv_get(lifecycle.ASK_FIRST_RAN) == "pending:openers_groups"
+
+    app.config = load_config(app.config.home)  # the next start reads the file again
+    assert level(app.config) == "ask"
+    reset = await start(app, "v1.1.0")
+    assert reset.settled and f"{GROUPS} is now Off" in reset.notice
+    assert "openers_groups" not in path.read_text() and level(app.config) == "off"
+    assert await app.store.kv_get(lifecycle.ASK_FIRST_RAN) == "v1.1.0"
+
+
+async def test_a_stop_after_the_write_still_owes_the_notice(make_app, tmp_path):
+    app, path = asking_home(make_app, tmp_path)
+    await rolled_back(app)
+    assert (await lifecycle.reset_ask_first(app, "v1.1.0")).notice  # then stopped, before mark_started
+    assert "openers_groups" not in path.read_text()
+    reset = await start(app, "v1.1.0")
+    assert reset.settled and f"{GROUPS} is now Off" in reset.notice
+    assert await start(app, "v1.1.0") == lifecycle.AskFirstReset()
+
+
+async def test_an_unknown_version_records_nothing_and_owes_nothing_after(make_app, tmp_path):
+    app, path = asking_home(make_app, tmp_path)
+    assert await start(app, "unknown") == lifecycle.AskFirstReset()
+    assert await app.store.kv_get(lifecycle.ASK_FIRST_RAN) is None
+    await rolled_back(app)
+    await lifecycle.reset_ask_first(app, "v1.1.0")  # pending, then stopped; a dev build starts next
+    assert (await start(app, "unknown")).notice
+    assert await app.store.kv_get(lifecycle.ASK_FIRST_RAN) is None
+    assert await start(app, "unknown") == lifecycle.AskFirstReset()
+
+
+async def test_run_resets_ask_first_before_anything_reads_a_level(tmp_path, monkeypatch):
+    from dom import access
+    from dom.dispatch import Dispatcher
+
+    home = claimed_home(tmp_path)
+    set_config(home / "config.toml", TOGGLED)
+    store = Store(home, OWNER)
+    try:
+        await store.kv_set_many({lifecycle.ASK_FIRST_RAN: "v0.0.1", lifecycle.VERSION_KEY: "v0.0.0"})
+    finally:
+        store.close()
+    fake_telegram(monkeypatch)
+    seen = []
+    begin = Dispatcher.start
+
+    def started(self):
+        seen.append(access.level(self.app.config, "openers_groups"))
+        return begin(self)
+
+    monkeypatch.setattr(Dispatcher, "start", started)
+    await cli.run(home)
+    assert seen == ["off"]
+    assert "openers_groups" not in (home / "config.toml").read_text()
