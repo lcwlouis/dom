@@ -1,0 +1,1 @@
+- **A fresh build card keeps its outside-content warning.** When Dom asks again because the coding agent or its rules changed after you tapped, the new card still says the brief includes content from outside.
