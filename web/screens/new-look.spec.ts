@@ -149,6 +149,34 @@ test.describe("new look kit, interactions", () => {
     await expect(menu).toHaveAttribute("data-look", "new");
   });
 
+  test("deciding by keyboard: Tab to Approve, Enter, and focus lands on the result", async ({ page }) => {
+    await openKit(page);
+    await page.getByRole("button", { name: "Open a request" }).focus();
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Send a message to Example Group" });
+    await expect(dialog).toBeVisible();
+    const approve = dialog.getByRole("button", { name: "Approve send" });
+    for (let step = 0; step < 6 && !(await approve.evaluate((el) => el === document.activeElement)); step++) await page.keyboard.press("Tab");
+    await expect(approve).toBeFocused();
+    await page.keyboard.press("Enter");
+    const result = dialog.getByRole("status");
+    await expect(result).toContainText("Approved");
+    await expect(result).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("button", { name: "Open a request" })).toBeFocused();
+  });
+
+  test("day bars announce the choice, not what the pointer passes over", async ({ page }) => {
+    await openKit(page);
+    const bars = page.getByRole("group", { name: "Spend this week", exact: true });
+    await bars.getByRole("button", { name: "Monday 7 December, $1.18" }).hover();
+    await expect(bars).toContainText("Looking at Monday 7 December, $1.18");
+    const live = bars.locator("[aria-live]");
+    await expect(live).toHaveText("Selected Wednesday 9 December, $2.04");
+    await bars.getByRole("button", { name: "Monday 7 December, $1.18" }).click();
+    await expect(live).toHaveText("Selected Monday 7 December, $1.18");
+  });
+
   test("the keyboard ring is the new look's own and every target is at least 44 px", async ({ page }) => {
     await openKit(page);
     const row = page.getByRole("region", { name: "Waiting for you" }).getByRole("button").first();

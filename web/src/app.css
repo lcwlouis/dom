@@ -8,7 +8,17 @@
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 /* The new look's interaction states. Each also answers a [data-force] wrapper, which the Gallery puts around a specimen
    to show it hovered or pressed at rest for review and screenshots; nothing else sets it. */
-@custom-variant look-hover (&:hover:not(:disabled, [aria-disabled="true"]), [data-force="hover"] &);
+@custom-variant look-hover {
+  /* Like Tailwind's hover:, only where a pointer can hover, so a tap on a phone never leaves a hover behind. */
+  @media (hover: hover) {
+    &:hover:not(:disabled, [aria-disabled="true"]) {
+      @slot;
+    }
+  }
+  [data-force="hover"] & {
+    @slot;
+  }
+}
 @custom-variant look-active (&:active:not(:disabled, [aria-disabled="true"]), [data-force="pressed"] &);
 
 /* Dark is the base theme. Colours from the owner's Quiet Orbit kit; every text pair is checked for WCAG AA
@@ -123,6 +133,7 @@
   --hover: #f1f4ee;
   --selected: #d9eadd;
   --selected-edge: #24604a;
+  --bar: #6a927f;
 }
 
 [data-theme="dark"] [data-look="new"] {
@@ -152,6 +163,7 @@
   --hover: #1f3832;
   --selected: #2e5145;
   --selected-edge: #a7e1be;
+  --bar: #5e8a77;
 }
 
 /* shadcn-svelte's names resolve where they are declared, so the scope maps them again onto its own tokens. */
@@ -276,17 +288,18 @@
   --color-status-failed: var(--status-failed);
   --color-status-held: var(--status-held);
   --color-status-paused: var(--status-paused);
-  /* The new look's own colours: defined only inside a [data-look="new"] scope. */
-  --color-sky: var(--sky);
-  --color-attention: var(--attention);
-  --color-attention-tint: var(--attention-tint);
-  --color-attention-ink: var(--attention-ink);
-  --color-access-tint: var(--access-tint);
-  --color-access-ink: var(--access-ink);
-  --color-hover: var(--hover);
-  --color-selected: var(--selected);
-  --color-selected-edge: var(--selected-edge);
-  --color-focus: var(--focus);
+  /* The new look's own colours, defined only inside a [data-look="new"] scope. Prefixed look-, so no class an
+     existing page already carries (a peer-focus:ring-focus, a bg-sky) starts matching a new utility. */
+  --color-look-sky: var(--sky);
+  --color-look-attention: var(--attention);
+  --color-look-attention-tint: var(--attention-tint);
+  --color-look-attention-ink: var(--attention-ink);
+  --color-look-access-tint: var(--access-tint);
+  --color-look-access-ink: var(--access-ink);
+  --color-look-hover: var(--hover);
+  --color-look-selected: var(--selected);
+  --color-look-selected-edge: var(--selected-edge);
+  --color-look-bar: var(--bar);
 
   /* Type scale: six named steps for new components (text-caption … text-display). Older pages still use
      Tailwind's sizes; W5 moves them over as it ports each page. */

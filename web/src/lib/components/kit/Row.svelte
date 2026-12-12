@@ -42,15 +42,15 @@
 
   const tones = {
     green: "bg-raised text-signal",
-    attention: "bg-attention-tint text-attention-ink",
-    access: "bg-access-tint text-access-ink",
+    attention: "bg-look-attention-tint text-look-attention-ink",
+    access: "bg-look-access-tint text-look-access-ink",
   };
   const classes = $derived(
     cn(
       "group relative flex w-full min-w-0 items-center gap-3.5 text-left transition-colors duration-(--motion-quick)",
-      "look-hover:bg-hover look-active:bg-tint aria-[current]:bg-selected aria-[current]:look-hover:bg-selected",
+      "look-hover:bg-look-hover look-active:bg-tint aria-[current]:bg-look-selected aria-[current]:look-hover:bg-look-selected",
       "aria-disabled:cursor-not-allowed aria-disabled:opacity-55",
-      "before:absolute before:hidden before:rounded-full before:bg-selected-edge aria-[current]:before:block",
+      "before:absolute before:hidden before:rounded-full before:bg-look-selected-edge aria-[current]:before:block",
       variant === "divided"
         ? "-mx-3 min-h-[4.5rem] w-[calc(100%+1.5rem)] rounded-xl px-3 py-3 before:inset-y-3 before:left-0 before:w-[3px] @max-[22rem]:gap-2.5"
         : "min-h-[4.125rem] rounded-xl px-3 py-2.5 before:inset-y-2.5 before:left-1 before:w-[3px]",

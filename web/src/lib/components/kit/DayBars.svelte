@@ -23,8 +23,9 @@
 </script>
 
 <div role="group" aria-label={label} class="grid gap-2">
-  <p class="min-h-5 text-meta text-muted-foreground" aria-live="polite">
-    {#if picked}Selected <strong class="font-semibold text-foreground">{picked.full}, {picked.amount}</strong>{:else}Pick a day{/if}
+  <!-- Only the choice is announced; what the pointer passes over is not, so moving across the bars stays quiet. -->
+  <p class="min-h-5 text-meta text-muted-foreground">
+    <span aria-live="polite">{#if picked}Selected <strong class="font-semibold text-foreground">{picked.full}, {picked.amount}</strong>{:else}Pick a day{/if}</span>
     {#if looked}<span> · Looking at {looked.full}, {looked.amount}</span>{/if}
   </p>
   <div class="flex items-end gap-1">
@@ -45,14 +46,14 @@
           <span
             class={cn(
               "w-full rounded-t-md transition-colors duration-(--motion-quick)",
-              here ? "bg-attention" : "bg-signal/30",
-              !here && inspecting === day.ref && "bg-signal/55 outline-2 outline-offset-1 outline-signal outline-dashed",
+              here ? "bg-look-attention" : "bg-look-bar",
+              !here && inspecting === day.ref && "bg-signal outline-2 outline-offset-1 outline-signal outline-dashed",
             )}
             style:height={`${Math.max(4, (day.value / top) * 100)}%`}
           ></span>
         </span>
         <span class={cn(here && "font-semibold text-foreground")}>{day.label}</span>
-        <span class={cn("size-1.5 rounded-full", here ? "bg-attention" : "bg-transparent")}></span>
+        <span class={cn("size-1.5 rounded-full", here ? "bg-look-attention" : "bg-transparent")}></span>
       </button>
     {/each}
   </div>

@@ -52,6 +52,8 @@
     class?: string;
   } = $props();
 
+  // The same rules as StatusNote (an error is an alert, an empty state is plain text, each with its own glyph), drawn as
+  // a line inside the panel instead of StatusNote's own centred, dashed card, which would be a card inside a card.
   const note = "flex items-start gap-3 py-5 text-sm";
 </script>
 
@@ -60,14 +62,14 @@
     <SectionHeading {id} {title} class="mb-0 min-h-14 items-center border-b py-1.5 [&_h2]:text-[1.1875rem] [&_h2]:tracking-[-0.03em]">
       {#snippet badge()}
         {#if count !== undefined}
-          <CountBadge {count} {what} zero class="rounded-lg bg-attention-tint px-2 py-0.5 font-sans text-[0.8125rem] font-semibold text-attention-ink" />
+          <CountBadge {count} {what} zero class="rounded-lg bg-look-attention-tint px-2 py-0.5 font-sans text-[0.8125rem] font-semibold text-look-attention-ink" />
         {/if}
       {/snippet}
       {#snippet aside()}
         {#if action}
           <a
             href={action.href}
-            class="-mr-2 inline-flex min-h-11 items-center gap-1 rounded-lg px-2 text-[0.8125rem] font-semibold text-signal look-hover:bg-hover look-hover:text-signal-strong look-active:bg-tint"
+            class="-mr-2 inline-flex min-h-11 items-center gap-1 rounded-lg px-2 text-[0.8125rem] font-semibold text-signal look-hover:bg-look-hover look-hover:text-signal-strong look-active:bg-tint"
           >
             {action.label}<ArrowRight class="size-3.5" aria-hidden="true" />
           </a>
@@ -93,12 +95,12 @@
       </div>
     {:else if state?.kind === "denied"}
       <div class={note}>
-        <Lock class="mt-0.5 size-5 shrink-0 text-access-ink" aria-hidden="true" />
+        <Lock class="mt-0.5 size-5 shrink-0 text-look-access-ink" aria-hidden="true" />
         <div><p class="font-medium">{state.title}</p>{#if state.detail}<p class="text-muted-foreground">{state.detail}</p>{/if}</div>
       </div>
     {:else}
       {#if state?.kind === "stale"}
-        <p role="status" class="mt-3 flex items-start gap-2 rounded-xl bg-attention-tint px-3 py-2 text-[0.8125rem] text-attention-ink">
+        <p role="status" class="mt-3 flex items-start gap-2 rounded-xl bg-look-attention-tint px-3 py-2 text-[0.8125rem] text-look-attention-ink">
           <Clock class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <span>Couldn't refresh. Showing what was true at {state.asOf}.{#if state.detail}{" "}{state.detail}{/if}</span>
         </p>

@@ -27,8 +27,8 @@
 
   const tones = {
     green: "bg-raised text-signal-strong",
-    attention: "bg-attention-tint text-attention-ink",
-    access: "bg-access-tint text-access-ink",
+    attention: "bg-look-attention-tint text-look-attention-ink",
+    access: "bg-look-access-tint text-look-access-ink",
   };
 </script>
 

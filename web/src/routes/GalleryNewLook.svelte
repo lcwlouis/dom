@@ -41,8 +41,8 @@
   type Request = { id: string; kind: "send" | "memory" | "invite"; title: string; where: string };
   const requests: Request[] = [
     { id: "q-101", kind: "send", title: "Send a message to Example Group", where: "Telegram group · 6 members" },
-    { id: "q-102", kind: "memory", title: "Remember Alex's tea order", where: "Memory · Only in your DM" },
-    { id: "q-103", kind: "invite", title: "Join the book club chat", where: "New group · Invited by Sam" },
+    { id: "q-102", kind: "memory", title: "Remember Alex's tea order", where: "A note · Your DM only" },
+    { id: "q-103", kind: "invite", title: "Join the book club chat", where: "Group invite · From Sam" },
   ];
   const requestRow = (request: Request): RowItem => ({
     ref: request.id,
@@ -55,7 +55,7 @@
   const upcoming: RowItem[] = [
     { ref: "r-7", time: "09:30", title: "Pick up the parcel", context: "Reminder", icon: Bell, href: "/app/work/reminders" },
     { ref: "e-3", time: "11:00", title: "Lunch with Sam", context: "Calendar", icon: CalendarDays, href: "/app/today" },
-    { ref: "j-2", time: "17:00", title: "Weekend reads", context: "Scheduled brief", icon: FileText, href: "/app/work/jobs" },
+    { ref: "j-2", time: "18:30", title: "Evening news digest", context: "A job Dom runs", icon: FileText, href: "/app/work/jobs" },
   ];
   const long: RowItem = {
     ref: "q-104",
@@ -128,11 +128,11 @@
     ["Surface", "bg-surface", "Panels and dialogs"],
     ["Raised", "bg-raised", "Tiles, quotes, inset blocks"],
     ["Primary", "bg-primary", "Navigation and the main action"],
-    ["Selected", "bg-selected", "What you picked, with its bar"],
-    ["Hover", "bg-hover", "Only under the pointer"],
-    ["Attention", "bg-attention-tint", "Needs you, counts"],
-    ["Access", "bg-access-tint", "Who can see or use it"],
-    ["Focus", "bg-focus", "The keyboard ring, nothing else"],
+    ["Selected", "bg-look-selected", "What you picked, with its bar"],
+    ["Hover", "bg-look-hover", "Only under the pointer"],
+    ["Attention", "bg-look-attention-tint", "Needs you, counts"],
+    ["Access", "bg-look-access-tint", "Who can see or use it"],
+    ["Focus", "bg-[var(--focus)]", "The keyboard ring, nothing else"],
   ] as const;
 </script>
 
@@ -162,8 +162,8 @@
       <div class="rounded-[var(--radius)] border bg-surface px-3">
         <ShellBar current="today">
           {#snippet utilities()}
-            <a href="/app/search" aria-label="Search" class="grid size-11 place-items-center rounded-xl look-hover:bg-hover"><Search class="size-5" aria-hidden="true" /></a>
-            <span class="grid size-11 place-items-center"><span class="grid size-9 place-items-center rounded-full bg-attention-tint font-semibold text-attention-ink" aria-label="Signed in as Alex">A</span></span>
+            <a href="/app/search" aria-label="Search" class="grid size-11 place-items-center rounded-xl look-hover:bg-look-hover"><Search class="size-5" aria-hidden="true" /></a>
+            <span class="grid size-11 place-items-center"><span class="grid size-9 place-items-center rounded-full bg-look-attention-tint font-semibold text-look-attention-ink" aria-label="Signed in as Alex">A</span></span>
           {/snippet}
         </ShellBar>
       </div>
@@ -188,17 +188,17 @@
         <p class="max-w-[44ch] text-sm text-muted-foreground">The dog is Dom's mark only, never you or a contact. It's decorative; the words beside it say who it is.</p>
       </div>
       {#each ["Alex", "Alexandria-Maximiliana Featherstonehaugh-Wolstenholme"] as name (name)}
-        <div class="@container relative isolate flex min-h-[13rem] items-center overflow-hidden rounded-[1.25rem] bg-sky @max-[690px]:min-h-[15rem] @max-[690px]:items-start">
+        <div class="@container relative isolate flex min-h-[13rem] items-center overflow-hidden rounded-[1.25rem] bg-look-sky @max-[690px]:min-h-[15rem] @max-[690px]:items-start">
           <Morning class="absolute right-0 bottom-0 -z-10 h-full w-[min(100%,36rem)] dark:opacity-80 @max-[690px]:h-[8.5rem] @max-[690px]:w-full @max-[690px]:[mask-image:linear-gradient(transparent,#000_40%)] @max-[18rem]:hidden" />
           <!-- An opaque start: wherever a long name reaches, the art sits behind the sky, never behind the words. -->
           <div class="absolute inset-0 -z-10 bg-[linear-gradient(90deg,var(--sky)_46%,transparent_64%)] @max-[690px]:hidden" aria-hidden="true"></div>
           <div class="max-w-[min(100%,34rem)] p-8 @min-[691px]:max-w-[48%] @max-[690px]:p-5 @max-[690px]:pb-[8rem]">
-            <p class="text-caption font-semibold tracking-[0.14em] uppercase">Saturday, 12 December</p>
+            <p class="text-caption font-semibold tracking-[0.14em] uppercase">Sunday, 6 December</p>
             <p class="mt-3 mb-4 font-serif text-[clamp(1.75rem,5cqi,3.25rem)] leading-[1.08] tracking-[-0.04em] [overflow-wrap:anywhere]">
-              Good morning, {name}<span class="text-attention">.</span>
+              Good morning, {name}<span class="text-look-attention">.</span>
             </p>
             <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-              <span class="size-2 rounded-full bg-status-done ring-4 ring-status-done/20" aria-hidden="true"></span>Dom is online<span aria-hidden="true">·</span>Classic vibe
+              <span class="size-2 rounded-full bg-status-done ring-4 ring-status-done/20" aria-hidden="true"></span>Dom is up and about<span aria-hidden="true">·</span>Classic vibe
             </p>
           </div>
         </div>
@@ -230,14 +230,14 @@
     <section aria-labelledby="nl-panels" class="grid gap-4">
       <h2 id="nl-panels" class="text-heading font-semibold tracking-tight">Panels and rows</h2>
       <div class="grid gap-[1.125rem] @min-[901px]:grid-cols-[1.15fr_1fr] @max-[900px]:gap-3">
-        <Panel id="nl-waiting" title="Waiting for you" count={waiting.length} action={{ label: "Open queue", href: "/app/waiting" }}>
+        <Panel id="nl-waiting" title="Waiting for you" count={waiting.length} action={{ label: "See the queue", href: "/app/waiting" }}>
           <ul class="divide-y">
             {#each waiting as item (item.ref)}
               <li><Row {item} onopen={() => inspect({ variant: "dialog" })} /></li>
             {/each}
           </ul>
         </Panel>
-        <Panel id="nl-coming" title="Coming up" action={{ label: "Full day", href: "/app/work/reminders" }}>
+        <Panel id="nl-coming" title="Later today" action={{ label: "All reminders", href: "/app/work/reminders" }}>
           <ul class="divide-y">
             {#each upcoming as item (item.ref)}
               <li><Row {item} /></li>
@@ -253,7 +253,7 @@
         <Panel id="nl-stale" title="Stale" count={1} state={{ kind: "stale", asOf: "09:12", detail: "Approvals wait for a fresh read." }}>
           <ul class="divide-y"><li><Row item={waiting[0]} disabled /></li></ul>
         </Panel>
-        <Panel id="nl-error" title="Error" state={{ kind: "error", title: "Couldn't load the queue", detail: "The server answered 503: Dom is restarting.", retry: () => toast.show("ok", "Tried again (a demo: nothing was read)", "new") }} />
+        <Panel id="nl-error" title="Error" state={{ kind: "error", title: "Couldn't load the queue", detail: "The server answered 503: Dom is restarting.", retry: () => toast.show("ok", "Tried again (a demo: nothing was read)") }} />
         <Panel id="nl-denied" title="Permission denied" state={{ kind: "denied", title: "Not yours to see", detail: "Only the owner can see what waits in other chats." }} />
         <Panel id="nl-long" title="A panel whose title is very long and has to wrap onto a second line" count={148} action={{ label: "See all", href: "/app/waiting" }}>
           <ul class="divide-y"><li><Row item={long} /></li></ul>
@@ -303,7 +303,8 @@
         <div class="rounded-[var(--radius)] border bg-surface p-4"><DayBars label="Spend this week" {days} bind:selected={day} /></div>
         <div class="rounded-[var(--radius)] border bg-surface p-4">
           <p class="{caption} mb-1">Inspecting Monday while Wednesday stays selected</p>
-          <DayBars label="Spend this week, inspecting" {days} selected="2026-12-09" inspecting="2026-12-07" />
+          <!-- A still picture of the state: inert, so a pointer or a tab can't change what it shows. -->
+          <div inert><DayBars label="Spend this week, inspecting" {days} selected="2026-12-09" inspecting="2026-12-07" /></div>
         </div>
       </div>
     </section>
@@ -331,12 +332,12 @@
             </AlertDialog.Header>
             <AlertDialog.Footer>
               <AlertDialog.Cancel variant="outline" class="min-h-11">Keep it</AlertDialog.Cancel>
-              <AlertDialog.Action variant="destructive-solid" class="min-h-11" onclick={() => toast.show("ok", "Forgotten (a demo: nothing changed)", "new")}>Forget</AlertDialog.Action>
+              <AlertDialog.Action variant="destructive-solid" class="min-h-11" onclick={() => toast.show("ok", "Forgotten (a demo: nothing changed)")}>Forget</AlertDialog.Action>
             </AlertDialog.Footer>
           </AlertDialog.Content>
         </AlertDialog.Root>
-        <Button variant="secondary" class="min-h-11" onclick={() => toast.show("ok", "Saved (a demo: nothing changed)", "new")}>Show a notification</Button>
-        <Button variant="secondary" class="min-h-11" onclick={() => toast.show("error", "Couldn't save: the server refused it (a demo)", "new")}>Show an error</Button>
+        <Button variant="secondary" class="min-h-11" onclick={() => toast.show("ok", "Saved (a demo: nothing changed)")}>Show a notification</Button>
+        <Button variant="secondary" class="min-h-11" onclick={() => toast.show("error", "Couldn't save: the server refused it (a demo)")}>Show an error</Button>
       </div>
     </section>
 
@@ -366,9 +367,9 @@
         {result}
         kind={opened.diff ? "Memory change" : "Message"}
         title={opened.long ? long.title : opened.diff ? "Update Alex's tea order" : "Send a message to Example Group"}
-        origin={opened.diff ? "From your DM · 08:40" : "From your DM · 08:42"}
+        origin={opened.diff ? "Asked in your DM at 08:40" : "Asked in your DM at 08:42"}
         quote={opened.diff ? undefined : opened.long ? "This is a much longer draft, to show the dialog scrolling while its actions stay at its foot. ".repeat(8) + "https://example.com/an-unbroken-link-that-still-has-to-wrap" : "See you at the park at eleven. I'll bring the snacks!"}
-        effect={opened.diff ? "Dom will use the new wording in every chat where this note can be used." : "Dom will send these exact words to Example Group. Everyone in the group can read them."}
+        effect={opened.diff ? "Dom will use the new wording in every chat where this note can be used." : "Example Group gets this text from Dom word for word, and all 6 members will see it."}
         children={opened.diff ? diffBody : undefined}
       >
         {#snippet actions({ blocked })}

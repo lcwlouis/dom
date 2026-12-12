@@ -41,9 +41,9 @@
 
   const link =
     "relative flex min-h-11 items-center gap-2 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors duration-(--motion-quick) " +
-    "look-hover:bg-hover look-hover:text-foreground look-active:bg-tint " +
-    "aria-[current=page]:bg-selected aria-[current=page]:font-semibold aria-[current=page]:text-signal-strong aria-[current=page]:look-hover:bg-selected " +
-    "after:absolute after:bottom-1 after:left-1/2 after:hidden after:h-[3px] after:w-4 after:-translate-x-1/2 after:rounded-full after:bg-selected-edge aria-[current=page]:after:block";
+    "look-hover:bg-look-hover look-hover:text-foreground look-active:bg-tint " +
+    "aria-[current=page]:bg-look-selected aria-[current=page]:font-semibold aria-[current=page]:text-signal-strong aria-[current=page]:look-hover:bg-look-selected " +
+    "after:absolute after:bottom-1 after:left-1/2 after:hidden after:h-[3px] after:w-4 after:-translate-x-1/2 after:rounded-full after:bg-look-selected-edge aria-[current=page]:after:block";
 </script>
 
 {#if current !== undefined}
@@ -64,7 +64,7 @@
       <DropdownMenu.Root>
         <DropdownMenu.Trigger
           aria-label={`All ${label.toLowerCase()}`}
-          class="grid size-11 shrink-0 place-items-center rounded-xl text-muted-foreground look-hover:bg-hover look-hover:text-foreground look-active:bg-tint"
+          class="grid size-11 shrink-0 place-items-center rounded-xl text-muted-foreground look-hover:bg-look-hover look-hover:text-foreground look-active:bg-tint"
         >
           <Ellipsis class="size-4" aria-hidden="true" />
         </DropdownMenu.Trigger>

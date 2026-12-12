@@ -73,6 +73,7 @@ NEW_LOOK_TEXT = [
 NEW_LOOK_MARKS = [
     ("focus", "canvas"), ("focus", "surface"), ("focus", "selected"), ("focus", "overlay"),
     ("selected-edge", "selected"), ("selected-edge", "surface"), ("attention", "surface"),
+    ("bar", "surface"), ("bar", "raised"),
 ]
 
 

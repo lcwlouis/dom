@@ -33,7 +33,7 @@
     title,
     origin,
     quote,
-    effect,
+    effect: consequence,
     status,
     result,
     variant = "dialog",
@@ -54,6 +54,11 @@
   } = $props();
 
   const look = useLookScope();
+  // Deciding takes the actions away, and focus with them: it moves to the result, which says what happened.
+  let said = $state<HTMLElement | null>(null);
+  $effect(() => {
+    if (result && said) said.focus();
+  });
   const outcome = { ok: CircleCheck, refused: OctagonX, unknown: CircleHelp };
 </script>
 
@@ -61,7 +66,7 @@
   <Dialog.Portal>
     <Dialog.Overlay
       data-look={look()}
-      class="data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0 fixed inset-0 z-50 bg-[#0d241f]/50 duration-(--motion-calm) motion-reduce:animate-none"
+      class="data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0 fixed inset-0 z-50 bg-canvas/75 duration-(--motion-calm) motion-reduce:animate-none"
     />
     <Dialog.Content
       data-look={look()}
@@ -74,23 +79,27 @@
     >
       <div class="flex min-h-14 shrink-0 items-center gap-2 pr-2 pl-6">
         <p class="min-w-0 flex-1 truncate text-meta text-muted-foreground">{kind}</p>
-        <Dialog.Close class="grid size-11 place-items-center rounded-xl text-signal look-hover:bg-hover look-active:bg-tint" aria-label="Close">
+        <Dialog.Close class="grid size-11 place-items-center rounded-xl text-signal look-hover:bg-look-hover look-active:bg-tint" aria-label="Close">
           <X class="size-5" aria-hidden="true" />
         </Dialog.Close>
       </div>
       <div class="min-h-0 flex-1 overflow-y-auto px-6 pb-4">
         <Dialog.Title class="text-[1.4375rem] leading-tight font-semibold tracking-[-0.03em] [overflow-wrap:anywhere]">{title}</Dialog.Title>
-        {#if origin}<Dialog.Description class="mt-2 text-sm text-muted-foreground [overflow-wrap:anywhere]">{origin}</Dialog.Description>{/if}
+        {#if origin}
+          <Dialog.Description class="mt-2 text-sm text-muted-foreground [overflow-wrap:anywhere]">{origin}</Dialog.Description>
+        {:else}
+          <Dialog.Description class="sr-only">{consequence ?? kind}</Dialog.Description>
+        {/if}
         {#if status === "loading"}
           <Skeleton shape="lines" count={4} label={`Loading ${title}…`} class="mt-4" />
         {:else if status === "denied"}
-          <p class="mt-4 flex items-start gap-2.5 rounded-2xl bg-access-tint p-4 text-sm text-access-ink">
+          <p class="mt-4 flex items-start gap-2.5 rounded-2xl bg-look-access-tint p-4 text-sm text-look-access-ink">
             <Lock class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             <span>This isn't yours to see from here. Its content is hidden; the people who can see it still can.</span>
           </p>
         {:else}
           {#if status === "stale"}
-            <p role="alert" class="mt-4 flex items-start gap-2.5 rounded-2xl bg-attention-tint p-3.5 text-sm text-attention-ink">
+            <p role="alert" class="mt-4 flex items-start gap-2.5 rounded-2xl bg-look-attention-tint p-3.5 text-sm text-look-attention-ink">
               <Clock class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
               <span>Out of date: this couldn't refresh. Refresh before approving. Cancelling still works.</span>
             </p>
@@ -99,10 +108,10 @@
             <blockquote class="mt-4 rounded-2xl bg-raised p-4 font-serif text-[1.25rem] leading-snug [overflow-wrap:anywhere]">{quote}</blockquote>
           {/if}
           {#if children}<div class="mt-4">{@render children()}</div>{/if}
-          {#if effect && !result}<p class="mt-4 text-sm [overflow-wrap:anywhere]">{effect}</p>{/if}
+          {#if consequence && !result}<p class="mt-4 text-sm [overflow-wrap:anywhere]">{consequence}</p>{/if}
           {#if result}
             {@const Glyph = outcome[result.tone]}
-            <p role="status" class={cn("mt-4 flex items-start gap-2.5 rounded-2xl p-3.5 text-sm", result.tone === "ok" ? "bg-selected text-signal-strong" : "bg-raised")}>
+            <p bind:this={said} tabindex="-1" role="status" class={cn("mt-4 flex items-start gap-2.5 rounded-2xl p-3.5 text-sm", result.tone === "ok" ? "bg-look-selected text-signal-strong" : "bg-raised")}>
               <Glyph class={cn("mt-0.5 size-4 shrink-0", result.tone === "refused" && "text-coral")} aria-hidden="true" />
               <span class="[overflow-wrap:anywhere]">{result.text}</span>
             </p>
