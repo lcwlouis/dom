@@ -313,6 +313,16 @@ See [Studio](../guides/studio.md) for outfit setup and model licences.
 | `openers.friends` | `false` | Allow Dom to start conversations in approved friends' DMs. |
 | `openers.max_per_day` | `2` | Maximum number of openers per chat per day in the configured timezone. Outside your DM, openers also share `between_chats.daily_budget` with follow-ups: once the day's budget is spent, no chat gets another, whatever this says. |
 
+### Ask first
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `ask_first.enabled` | `false` | Rollout flag for Ask first. Off, every switch below is ignored and those capabilities are Off or Allow as their own switch says. |
+| `ask_first.openers_groups` | `false` | With `openers.groups` off: Dom drafts his first message in an approved group and sends it only once you approve its card in your DM, within 2 hours and before anyone writes there. Text only. |
+| `ask_first.openers_friends` | `false` | With `openers.friends` off: the same for approved friends' DMs. |
+
+Ask first is being rolled out: the Settings page sets it, and while `enabled` is off it changes nothing. A capability set to Ask first keeps its own switch off, so an older release reads it as Off.
+
 ## Assistant mode
 
 | Key | Default | Meaning |

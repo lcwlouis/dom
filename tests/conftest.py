@@ -150,16 +150,19 @@ def browser(monkeypatch):
 async def make_app(tmp_path):
     apps = []
 
-    def make(owner_id=OWNER, contents=()):
+    def make(owner_id=OWNER, contents=(), home=None):
+        """`home`: a directory of its own, for a test that runs two apps side by side (default: the test's tmp_path)."""
+        home = tmp_path if home is None else home
+        home.mkdir(parents=True, exist_ok=True)
         endpoint = ModelEndpoint(base_url="https://llm.test/v1", model="m", api_key_env=None, input=("text",))  # text-only: no probe call
         config = Config(  # the leak check ships on; tests that are not about it keep their Jev calls to themselves
-            home=tmp_path, owner_id=owner_id, timezone="UTC", models={"chat": endpoint}, leak_check=False,
+            home=home, owner_id=owner_id, timezone="UTC", models={"chat": endpoint}, leak_check=False,
         )
         script = ModelScript(*contents)
         client = ChatClient(endpoint, None, httpx.AsyncClient(transport=httpx.MockTransport(script)), sleep=no_sleep)
-        store = Store(tmp_path, owner_id=owner_id)
+        store = Store(home, owner_id=owner_id)
         app = handlers.App(
-            config=config, home=Home(tmp_path), store=store, client=client,
+            config=config, home=Home(home), store=store, client=client,
             bot=FakeBot(), bot_username="dombot", sleep=no_sleep, bot_id=BOT_USER.id,
         )
         clock = Clock()

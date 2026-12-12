@@ -4,7 +4,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-from dom.config import AcpAgent, ActiveContextConfig, BetweenChatsConfig, Config, DesktopConfig, DesktopHost, GuestDesktopConfig, JobsConfig, ModelEndpoint, PluginsConfig, KnowledgeConfig, MemoryConfig, OpenersConfig, PresenceConfig, ProviderSetup, SelfWorkConfig, SttConfig, StudioConfig, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, WebConfig, WorkspaceConfig, WorldConfig
+from dom.config import AcpAgent, ActiveContextConfig, AskFirstConfig, BetweenChatsConfig, Config, DesktopConfig, DesktopHost, GuestDesktopConfig, JobsConfig, ModelEndpoint, PluginsConfig, KnowledgeConfig, MemoryConfig, OpenersConfig, PresenceConfig, ProviderSetup, SelfWorkConfig, SttConfig, StudioConfig, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, WebConfig, WorkspaceConfig, WorldConfig
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -18,12 +18,12 @@ def test_configuration_reference_matches_generator():
 
 def test_configuration_reference_has_every_toml_key():
     doc = (ROOT / "docs/reference/configuration.md").read_text()
-    root = Config.model_fields.keys() - {"home", "models", "provider_setups", "desktop_mode", "desktop", "openers", "assistant", "jobs", "plugins", "dispatch", "presence", "self_work", "selftest", "stt", "video_links", "workspace", "studio", "knowledge", "memory", "world", "web", "tracer", "t3", "acp", "update", "active_context", "between_chats"}
+    root = Config.model_fields.keys() - {"home", "models", "provider_setups", "desktop_mode", "desktop", "openers", "ask_first", "assistant", "jobs", "plugins", "dispatch", "presence", "self_work", "selftest", "stt", "video_links", "workspace", "studio", "knowledge", "memory", "world", "web", "tracer", "t3", "acp", "update", "active_context", "between_chats"}
     for name in root:
         assert f"| `{name}` |" in doc
     for section, model in (
         ("desktop", DesktopConfig), ("models.<name>", ModelEndpoint), ("providers.<name>", ProviderSetup),
-        ("desktop.guest", GuestDesktopConfig), ("web", WebConfig), ("openers", OpenersConfig), ("presence", PresenceConfig), ("self_work", SelfWorkConfig), ("stt", SttConfig), ("t3", T3Config), ("update", UpdateConfig), ("knowledge", KnowledgeConfig), ("memory", MemoryConfig), ("world", WorldConfig), ("tracer", TracerConfig), ("workspace", WorkspaceConfig),
+        ("desktop.guest", GuestDesktopConfig), ("web", WebConfig), ("openers", OpenersConfig), ("ask_first", AskFirstConfig), ("presence", PresenceConfig), ("self_work", SelfWorkConfig), ("stt", SttConfig), ("t3", T3Config), ("update", UpdateConfig), ("knowledge", KnowledgeConfig), ("memory", MemoryConfig), ("world", WorldConfig), ("tracer", TracerConfig), ("workspace", WorkspaceConfig),
         ("active_context", ActiveContextConfig), ("jobs", JobsConfig), ("plugins", PluginsConfig), ("between_chats", BetweenChatsConfig),
     ):
         for name in model.model_fields:
