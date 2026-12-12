@@ -2354,8 +2354,9 @@ class Dispatcher:
             attempt.commit()
 
         woven: list[int] = []  # the follow-up this reply was offered, once its first message went out
-        # Every message this reply delivers is recorded in one transaction with the read cursor through `newest`, so
-        # a crash can never leave a recorded reply with its trigger unread, nor the trigger read with no reply recorded.
+        # Every message this reply delivers is recorded in the same transaction that moves the read cursor through
+        # `newest`, so a crash never leaves a recorded reply with its trigger unread. The cursor also moves without a
+        # record: a quiet turn is read with nothing sent, and a media-only reply is read once its media is queued.
         read = app.store.marks_read(chat_id, newest.msg_id, thread_id)
 
         def weaves(actions: Actions) -> list[int]:

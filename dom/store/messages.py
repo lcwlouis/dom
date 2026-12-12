@@ -573,7 +573,10 @@ class MessagesMixin:
             "VALUES (?, ?, ?, 0, ?) "
             "ON CONFLICT(chat_id, thread_id) DO UPDATE SET "
             "last_read_msg_id = MAX(chat_topic_reads.last_read_msg_id, excluded.last_read_msg_id), "
-            "catch_up_pending = 0, updated_at = excluded.updated_at",
+            # Only a cursor that moves ends a pending catch-up: a late record for an older turn (its studio media,
+            # say) re-marks what is already read and must not turn a newer backlog into a fresh online message.
+            "catch_up_pending = CASE WHEN excluded.last_read_msg_id > chat_topic_reads.last_read_msg_id "
+            "THEN 0 ELSE chat_topic_reads.catch_up_pending END, updated_at = excluded.updated_at",
             (chat_id, topic, up_to_msg_id, now),
         )
         conn.execute(

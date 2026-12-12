@@ -17,6 +17,9 @@ from dom.models import StoredMessage
 from dom.presence import Presence
 from dom.telegram import handlers
 from dom.turn_result import AfterTurn, TurnResult, after_turn, pending_followups, rest_wait_as_catch_up
+from dom.telegram.owner import set_global_preset
+from test_studio import connect, studio_server  # noqa: F401  studio_server is a fixture
+from test_traits import put
 from test_usage import online
 from tghelpers import FRIEND, GROUP, OWNER, Clock, FixedRandom, drain_dispatch, no_sleep, tg, turn_requests
 
@@ -225,33 +228,137 @@ async def test_a_flood_stop_in_a_catch_up_keeps_every_topic_unread_and_pending_a
 # ---- a delivery and its read cursor: one transaction, and what each interrupt leaves ---------------------------------
 
 
-async def test_a_delivery_record_and_its_read_cursor_commit_together_or_not_at_all(make_app):
+async def test_a_reply_and_its_read_cursor_land_in_one_transaction_or_neither_does(make_app, monkeypatch):
+    app = make_app(contents=(reply("first try"),))
+    await online(app, OWNER)
+    advance, failed = app.store._advance_read, []
+
+    def dies_moving_the_cursor(*args):
+        if not failed:
+            failed.append(args)
+            raise RuntimeError("the process died inside the record's transaction")
+        return advance(*args)
+
+    monkeypatch.setattr(app.store, "_advance_read", dies_moving_the_cursor)
+    await handlers.handle_message(app, owner_message(app, 1, "question"))
+    await drain_dispatch(app.dispatch)
+
+    assert failed[0][1:4] == (str(OWNER), 1, None)  # the delivery's own cursor write, through the trigger
+    assert sent_texts(app) == ["first try"]  # Telegram took it
+    assert await replies_recorded(app) == []  # but its record went with the failed cursor write
+    assert (await app.store.get_unread(OWNER))[0] == 1
+
+
+async def studio_owner(app, server) -> None:
+    await connect(app, server)
+    put(app.home, "presets/portrait.md", "---\noutfits: [casual, formal]\n---\nHello.")
+    await set_global_preset(app, "portrait", "Owner")
+    await online(app, OWNER)
+
+
+def hold_voice(app) -> tuple[asyncio.Event, asyncio.Event]:
+    """Hold the studio's voice send before Telegram until the test lets it go: (reached, release)."""
+    reached, release = asyncio.Event(), asyncio.Event()
+    send_voice = app.bot.send_voice
+
+    async def held(chat_id, file, **options):
+        reached.set()
+        await release.wait()
+        return await send_voice(chat_id, file, **options)
+
+    app.bot.send_voice = held
+    return reached, release
+
+
+def delivered_kinds(app) -> list[str]:
+    return [call[0] for call in app.bot.calls if call[0] in ("send", "voice")]
+
+
+async def test_every_delivered_message_moves_the_cursor_inside_its_own_record_and_nowhere_else(
+    make_app, studio_server, monkeypatch,
+):
+    app = make_app(contents=(json.dumps({"bubbles": ["hey", "listen"], "voice": "Good morning"}),))
+    await studio_owner(app, studio_server)
+    record, mark = app.store.record_new_message, app.store.mark_chat_read
+    hooked, separate = [], []
+
+    async def spy_record(message, **kwargs):
+        if message.role == "assistant":
+            hooked.append(kwargs.get("commit_with") is not None)
+        return await record(message, **kwargs)
+
+    async def spy_mark(*args, **kwargs):
+        separate.append(args)
+        return await mark(*args, **kwargs)
+
+    monkeypatch.setattr(app.store, "record_new_message", spy_record)
+    monkeypatch.setattr(app.store, "mark_chat_read", spy_mark)
+    await handlers.handle_message(app, owner_message(app, 1, "say it out loud too"))
+    await drain_dispatch(app.dispatch)
+
+    assert delivered_kinds(app) == ["send", "send", "voice"]
+    assert hooked == [True, True, True]  # both bubbles and the studio's voice carry the cursor in their record
+    assert separate == []  # and no second, separate cursor write follows any of them
+    assert await app.store.get_unread(OWNER) == (0, None)
+
+
+async def test_a_media_only_reply_is_read_once_queued_and_its_media_recorded_when_it_lands(make_app, studio_server):
+    app = make_app(contents=(json.dumps({"voice": "Good morning"}),))
+    await studio_owner(app, studio_server)
+    reached, release = hold_voice(app)
+    await handlers.handle_message(app, owner_message(app, 1, "send me a voice note"))
+    await asyncio.wait_for(reached.wait(), timeout=5)
+    await app.dispatch._wait_for_turns(OWNER)  # the turn itself is over; only its media is still on its way
+
+    assert await app.store.get_unread(OWNER) == (0, None)  # read when queued, before anything is recorded
+    assert await replies_recorded(app) == []
+    release.set()
+    await drain_dispatch(app.dispatch)
+    assert delivered_kinds(app) == ["voice"]
+    assert await replies_recorded(app) == ["[voice] Good morning"]
+    assert await app.store.get_unread(OWNER) == (0, None)
+
+
+async def test_late_media_of_an_older_turn_never_ends_a_newer_pending_catch_up(make_app, studio_server):
+    app = make_app(contents=(json.dumps({"bubbles": ["hey"], "voice": "Good morning"}),))
+    await studio_owner(app, studio_server)
+    reached, release = hold_voice(app)
+    await handlers.handle_message(app, owner_message(app, 1, "say it out loud"))
+    await asyncio.wait_for(reached.wait(), timeout=5)
+    await app.dispatch._wait_for_turns(OWNER)
+    assert sent_texts(app) == ["hey"]
+
+    # Meanwhile a newer message came in, and its catch-up turn hit the flood limit before sending anything: it is
+    # unread and pending as a catch-up. Then the older turn's voice lands, and its record re-marks message 1 read.
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(OWNER), msg_id=2, sender_user_id=OWNER, visibility_scope=app.store.visibility_for(OWNER),
+        text="and another thing", created_at=app.dispatch.now().isoformat(),
+    ))
+    await app.store.set_catch_up_pending(OWNER, None, True)
+    release.set()
+    await drain_dispatch(app.dispatch)
+
+    assert delivered_kinds(app) == ["send", "voice"]
+    count, newest = await app.store.get_unread(OWNER)
+    assert (count, newest.msg_id) == (1, 2)
+    assert await app.store.is_catch_up_pending(OWNER, None)  # still a catch-up: the cursor did not move
+
+
+async def test_the_catch_up_flag_ends_only_when_the_cursor_moves(make_app):
     app = make_app()
     store = app.store
     await online(app, OWNER)
-    at = app.dispatch.now().isoformat()
-    await store.record_new_message(StoredMessage(
-        chat_id=str(OWNER), msg_id=1, sender_user_id=OWNER, visibility_scope=store.visibility_for(OWNER),
-        text="question", created_at=at,
-    ))
-    answer = StoredMessage(
-        chat_id=str(OWNER), msg_id=5001, is_bot=True, role="assistant", visibility_scope=store.visibility_for(OWNER),
-        text="answer", created_at=at,
-    )
-    read = store.marks_read(OWNER, 1)
-
-    def dies_after_the_cursor(conn, message):
-        read(conn, message)
-        raise RuntimeError("the process died inside the transaction")
-
-    with pytest.raises(RuntimeError):
-        await store.record_new_message(answer, commit_with=dies_after_the_cursor)
-    assert await store.get_message(OWNER, 5001) is None
-    assert (await store.get_unread(OWNER))[0] == 1  # neither landed
-
-    await store.record_new_message(answer, commit_with=read)
-    assert await store.get_message(OWNER, 5001) is not None
-    assert await store.get_unread(OWNER) == (0, None)  # both landed
+    for msg_id in (1, 2):
+        await store.record_new_message(StoredMessage(
+            chat_id=str(OWNER), msg_id=msg_id, sender_user_id=OWNER, visibility_scope=store.visibility_for(OWNER),
+            text=f"message {msg_id}", created_at=app.dispatch.now().isoformat(),
+        ))
+    await store.mark_chat_read(OWNER, 1)
+    await store.set_catch_up_pending(OWNER, None, True)
+    await store.mark_chat_read(OWNER, 1)  # nothing new is read
+    assert await store.is_catch_up_pending(OWNER, None)
+    await store.mark_chat_read(OWNER, 2)
+    assert not await store.is_catch_up_pending(OWNER, None)
 
 
 async def test_an_interrupt_before_the_send_sends_nothing_and_the_next_start_answers_once(make_app, monkeypatch):
