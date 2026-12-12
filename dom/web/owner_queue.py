@@ -1,0 +1,98 @@
+"""The owner's queue, counted one way for every surface: Shell, Home, the DM panel and Waiting.
+
+One unit is one eligible pending row: a proposal (a memory import counts one per fact), a chat request, a desktop
+permission request or a secret request. A message waiting out its undo window is an automatic send: it needs no
+decision, so it is counted apart and never called an approval. `count` is the legacy total, units plus sends.
+
+This reads ids, kinds and sources only: no proposal bodies, rendered diffs or settled history. Expiry runs first,
+so nothing counted could only fail. Summaries are titles from kind and source, never text of a message, a secret,
+a note or a permission detail, and they are for the owner's dashboard only, never a group prompt.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+from dom.store.store import UNDO_SENT_SOURCE
+from dom.telegram import owner
+from dom.web.shared import IMPORT_SERVICES, _proposal_label
+
+SUMMARIES = 3
+IMMINENT = timedelta(seconds=60)  # a send due this soon is worth a nudge, apart from the counts
+QUEUE = {"type": "queue", "href": "/app/waiting"}  # no safe address of its own: the page, never a secret-entry link
+
+
+async def read(app, kind: str = "", source: str = "", *, summaries: bool = False, eligibility: bool = False) -> dict:
+    await app.proposals.close_stale()
+    await app.secret_requests.expire_pending()
+    now = app.dispatch.now().astimezone(timezone.utc)
+    everything = not kind and not source
+
+    def select():
+        conn = app.store._conn
+        rows = [dict(row) for row in conn.execute(
+            "SELECT id, public_id, kind, source, title, json_extract(body_json, '$.import_batch') AS batch "
+            "FROM proposals WHERE status = 'pending' ORDER BY id"
+        ) if (not kind or row["kind"] == kind) and (not source or row["source"] == source)]
+        chats = [dict(row) for row in conn.execute(
+            "SELECT c.chat_id, c.title, c.invited_by_handle FROM chats c "
+            "WHERE c.authorization_status = 'pending_approval' AND c.reachable = 1 AND c.hidden = 0 ORDER BY c.chat_id"
+        )] if (not kind or kind == "chat_approval") and not source else []
+        sends = [dict(row) for row in conn.execute(
+            "SELECT c.id, c.send_after, p.public_id, json_extract(p.body_json, '$.target_title') AS title "
+            "FROM cross_chat c LEFT JOIN proposals p ON p.id = c.proposal_id "
+            "WHERE c.status = 'queued' AND c.send_after IS NOT NULL ORDER BY c.send_after, c.id"
+        )] if (not kind or kind == "cross_chat") and source in ("", UNDO_SENT_SOURCE) else []
+        desktop = [dict(row) for row in conn.execute(
+            "SELECT action, site, detail FROM desktop_permission_history WHERE status = 'pending' ORDER BY id"
+        )] if everything else []
+        secrets = [dict(row) for row in conn.execute(
+            "SELECT label FROM secret_requests WHERE status = 'pending' AND expires_at > ? ORDER BY id", (now.isoformat(),)
+        )] if everything else []
+        return rows, chats, sends, desktop, secrets
+
+    rows, chats, sends, desktop, secrets = await app.store._run(select)
+    decisions = len(rows) + len(chats) + len(desktop) + len(secrets)
+    result = {
+        "count": decisions + len(sends), "decisions": decisions, "automatic_sends": len(sends), "as_of": now.isoformat(),
+        "imminent_send": any(datetime.fromisoformat(send["send_after"]) <= now + IMMINENT for send in sends),
+    }
+    if eligibility:
+        result["proposal_ids"] = {row["id"] for row in rows}
+    if summaries:
+        result.update(items=_summaries(app, rows, chats, sends, desktop, secrets)[:SUMMARIES], href=QUEUE["href"])
+    return result
+
+
+def _summaries(app, rows: list[dict], chats: list[dict], sends: list[dict], desktop: list[dict], secrets: list[dict]) -> list[dict]:
+    """`label` and `detail` are what the old Home list showed; `target`, `mode`, `title` and `units` are the typed shape."""
+    from dom.desktop.permissions import ACTION_META
+
+    found: list[dict] = []
+    batches: dict[tuple, dict] = {}
+
+    def add(label: str, detail: str, target: dict, mode: str = "requires_decision") -> dict:
+        found.append({"target": target, "mode": mode, "title": label, "units": 1, "label": label, "detail": detail})
+        return found[-1]
+
+    for request in desktop:
+        add(f"Permission: {ACTION_META.get(request['action'], {}).get('label', request['action'])}", request["site"] or request["detail"], QUEUE)
+    for request in secrets:
+        add("Secret requested", request["label"], QUEUE)  # the dedicated secret flow, never a link built from this
+    for row in rows:
+        target = {"type": "proposal", "publicId": row["public_id"]}
+        if row["kind"] == "memory_fact" and row["source"].startswith("import:"):
+            key = (row["source"], row["batch"])
+            if key in batches:
+                batches[key]["units"] += 1
+                batches[key]["detail"] = f"{batches[key]['units']} facts"
+                continue
+            service = row["source"].partition(":")[2]
+            batches[key] = add(f"Memory imported from {IMPORT_SERVICES.get(service, service)}", "1 fact", target)
+        else:
+            add(_proposal_label(row["kind"], row["source"]), row["title"], target)
+    for send in sends:
+        target = {"type": "pendingSend", "id": send["id"], "proposalId": send["public_id"]} if send["public_id"] else QUEUE
+        add("Sending soon", send["title"] or "another chat", target, "automatic_send")
+    for chat in chats:
+        add("Group approval" if int(chat["chat_id"]) < 0 else "Stranger DM approval", owner.display_title(chat, app.owner_id), QUEUE)
+    return found

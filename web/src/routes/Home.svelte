@@ -101,7 +101,7 @@
     title={data ? `${data.now.greeting}.` : "Today"}
     subtitle={data
       ? data.waiting.count
-        ? `${data.waiting.count} ${data.waiting.count === 1 ? "thing is" : "things are"} waiting for you. Here's what Dom has been up to.`
+        ? `${data.waiting.decisions} need input, ${data.waiting.automatic_sends} send automatically (${data.waiting.count} total). Here's what Dom has been up to.`
         : "All quiet. Here's what Dom has been up to."
       : failed
         ? undefined
@@ -141,7 +141,7 @@
   <div class="grid gap-4 lg:grid-cols-[1.45fr_1fr]">
     <Card.Root class="orbit-grid" aria-labelledby="presence-title">
       <Card.Content class="flex items-center gap-4 sm:gap-8">
-        <Orbit activity={home.activity} waiting={home.waiting.count > 0} class="-my-2 size-28 [--orbit-bg:var(--card)] sm:size-52" />
+        <Orbit activity={home.activity} waiting={home.waiting.decisions > 0} class="-my-2 size-28 [--orbit-bg:var(--card)] sm:size-52" />
         <div class="min-w-0 flex-1">
           <p class="kicker text-signal">01 / Presence</p>
           <h2 id="presence-title" class="mt-2 text-[2.1rem] leading-none font-semibold tracking-tight">
@@ -224,7 +224,7 @@
     <Card.Root aria-labelledby="waiting-title">
       <Card.Header>
         <Card.Title id="waiting-title" class="text-lg">Waiting for you</Card.Title>
-        <Card.Action><Badge variant={home.waiting.count ? "secondary" : "outline"}>{home.waiting.count} pending</Badge></Card.Action>
+        <Card.Action><Badge variant={home.waiting.count ? "secondary" : "outline"}>{home.waiting.decisions} need input · {home.waiting.automatic_sends} automatic · {home.waiting.count} total</Badge></Card.Action>
       </Card.Header>
       <Card.Content>
         {#if home.waiting.items.length}
@@ -238,8 +238,8 @@
                   <span class="block truncate font-medium">{item.label}</span>
                   <span class="block truncate text-sm text-muted-foreground">{item.detail}</span>
                 </span>
-                <Button href={home.waiting.href} variant="ghost" size="sm" aria-label={`Review: ${item.label}`}>
-                  Review <ChevronRight data-icon="inline-end" aria-hidden="true" />
+                <Button href={home.waiting.href} variant="ghost" size="sm" aria-label={`Open: ${item.label}`}>
+                  Open <ChevronRight data-icon="inline-end" aria-hidden="true" />
                 </Button>
               </li>
             {/each}

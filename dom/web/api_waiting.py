@@ -171,6 +171,7 @@ def _card(app, row: dict, *, sleep_start, sleep_end) -> dict:
 
 async def _view(app, kind: str = "", source: str = "", linked: int | None = None) -> dict:
     data = await _proposals(app, kind, source, linked)
+    queue = data["queue"]
     habits = read_habits(app.home)
     sleep_start, sleep_end = habits.sleep_start, habits.sleep_end
     cards = [
@@ -182,7 +183,8 @@ async def _view(app, kind: str = "", source: str = "", linked: int | None = None
     secret_requests = await app.secret_requests.pending_list() if not kind and not source else []
     return {
         "linked": await linked_ref(app, "p", linked),
-        "count": data["count"] + len(desktop_permissions) + len(secret_requests),
+        "count": queue["count"], "decisions": queue["decisions"],
+        "automatic_sends": queue["automatic_sends"], "as_of": queue["as_of"],
         "kind": kind, "source": source, "kinds": list(KINDS), "approve_all_kinds": list(APPROVE_ALL_KINDS),
         "approve_all_max": APPROVE_ALL_MAX,
         "jobs_enabled": app.config.jobs.enabled,

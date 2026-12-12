@@ -397,7 +397,7 @@
       <StatusNote title="Nothing is waiting for you" detail="Proposals and approvals land here." />
       {#if results}<div class="mt-4"><ApproveResults outcomes={results} ondismiss={dismissResults} /></div>{/if}
     {:else}
-      <p class="mb-6 text-sm text-muted-foreground" role="status">{data.count} {data.count === 1 ? "thing is" : "things are"} waiting.</p>
+      <p class="mb-6 text-sm text-muted-foreground" role="status">{data.decisions} need input · {data.automatic_sends} send automatically · {data.count} total.</p>
 
       {#if data.sending.length}
         <section aria-labelledby="waiting-sending" class="mb-8">

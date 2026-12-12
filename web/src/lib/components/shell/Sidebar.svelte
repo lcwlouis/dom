@@ -74,7 +74,7 @@
             <span class="flex-1 truncate">{label}</span>
             {#if count !== undefined}
               <span class={cn("rounded-full px-2 py-0.5 font-mono text-xs", count ? "bg-signal text-primary-foreground" : "bg-raised text-muted-foreground")}>
-                {count}<span class="sr-only"> waiting</span>
+                {count}<span class="sr-only"> total: {shell.decisions} needing input, {shell.automaticSends} automatic sends</span>
               </span>
             {/if}
           {:else if count}
@@ -120,7 +120,7 @@
             data-sidebar-toggle
           >
             <span class="group-hover/logo:hidden group-focus-visible/logo:hidden [--orbit-bg:var(--rail)]" aria-hidden="true">
-              <Orbit size="sm" activity={shell.status?.activity ?? "idle"} waiting={shell.waiting > 0} />
+              <Orbit size="sm" activity={shell.status?.activity ?? "idle"} waiting={shell.decisions > 0} />
             </span>
             <span class="hidden group-hover/logo:block group-focus-visible/logo:block" aria-hidden="true">
               {#if sidebar.collapsed}<PanelLeftOpen class="size-[1.15rem]" />{:else}<PanelLeftClose class="size-[1.15rem]" />{/if}

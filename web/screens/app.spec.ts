@@ -2114,7 +2114,7 @@ test.describe("interactions under the CSP", () => {
     await page.goto("/app");
     await expect(page.getByRole("navigation", { name: "Main" })).toBeHidden(); // no bottom bar, no rail
     const menu = page.getByRole("button", { name: /^Menu/ });
-    await expect(menu).toHaveAccessibleName(/waiting for you/);
+    await expect(menu).toHaveAccessibleName(/\d+ needing input, \d+ automatic sends, \d+ total/);
     await menu.click();
     const sheet = page.getByRole("dialog");
     await expect(sheet.getByRole("link", { name: /Waiting for you/ })).toBeVisible();
@@ -3373,7 +3373,7 @@ test.describe("interactions under the CSP", () => {
     await expect(nav.getByRole("heading", { name: "Workspace" })).toHaveCount(0);
     await expect(nav.getByRole("link", { name: /^Reminders/ })).toHaveCount(0); // Today's own tabs reach it
     const waitingLink = nav.getByRole("link", { name: /^Waiting for you/ });
-    await expect(waitingLink).toHaveAccessibleName(/^Waiting for you \d+ waiting$/);
+    await expect(waitingLink).toHaveAccessibleName(/^Waiting for you \d+ total: \d+ needing input, \d+ automatic sends$/);
     await waitingLink.click();
     await expect(page).toHaveURL(/\/app\/waiting$/);
     await expect(waitingLink).toHaveAttribute("aria-current", "page");

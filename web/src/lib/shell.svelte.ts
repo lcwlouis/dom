@@ -5,6 +5,8 @@ import { memoryReviewCount } from "$lib/components/waiting/review";
  * the Orbit's pose), and Dom's version. */
 class Shell {
   waiting = $state(0);
+  decisions = $state(0);
+  automaticSends = $state(0);
   version = $state("");
   /** Dom right now, in his words; null until the first answer, and before Dom is claimed. */
   status = $state<ShellStatus | null>(null);
@@ -27,6 +29,8 @@ class Shell {
     try {
       const answer = await getJSON<ShellData>("/api/shell");
       this.waiting = answer.waiting;
+      this.decisions = answer.queue?.decisions ?? answer.waiting;
+      this.automaticSends = answer.queue?.automatic_sends ?? 0;
       this.version = answer.version;
       this.status = answer.status;
       this.layered = answer.memory_layered ?? false;

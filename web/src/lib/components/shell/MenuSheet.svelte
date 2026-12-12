@@ -30,7 +30,7 @@
   const link =
     "flex min-h-11 items-center gap-3 rounded-[0.7rem] border border-transparent px-3 text-[0.95rem] text-muted-foreground transition-colors hover:bg-raised hover:text-foreground";
   const active = "border-signal/35 bg-tint text-foreground hover:bg-tint";
-  const label = $derived(shell.waiting ? `Menu, ${shell.waiting} waiting for you` : "Menu");
+  const label = $derived(shell.waiting ? `Menu, ${shell.decisions} needing input, ${shell.automaticSends} automatic sends, ${shell.waiting} total` : "Menu");
 
   // A page low in the list (Settings' Turn log) would open below the fold: bring it into view, at once.
   $effect(() => {
@@ -42,7 +42,7 @@
 <Sheet.Root bind:open>
   <Sheet.Trigger class={cn(buttonVariants({ variant: "outline", size: "icon" }), "relative lg:hidden")} aria-label={label}>
     <Menu aria-hidden="true" />
-    {#if shell.waiting}
+    {#if shell.decisions}
       <span class="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-signal ring-2 ring-background" aria-hidden="true"></span>
     {/if}
   </Sheet.Trigger>
@@ -72,7 +72,7 @@
         <Inbox class="size-[1.15rem]" aria-hidden="true" />
         <span class="flex-1">{waiting.label}</span>
         <span class={cn("rounded-full px-2 py-0.5 font-mono text-xs", shell.waiting ? "bg-signal text-primary-foreground" : "bg-raised text-muted-foreground")}>
-          {shell.waiting}<span class="sr-only"> waiting</span>
+          {shell.waiting}<span class="sr-only"> total: {shell.decisions} needing input, {shell.automaticSends} automatic sends</span>
         </span>
       </a>
       <a

@@ -10,7 +10,7 @@ export type ShellStatus = {
   tone: "live" | "waiting" | "idle" | "rest";
   href: string;
 };
-export type ShellData = { waiting: number; version: string; status: ShellStatus | null; memory_layered?: boolean; session?: boolean };
+export type ShellData = { waiting: number; queue?: { count: number; decisions: number; automatic_sends: number; as_of: string | null }; version: string; status: ShellStatus | null; memory_layered?: boolean; session?: boolean };
 
 export type Upcoming = {
   at: string; when: string; kind: "reminder" | "calendar" | "checkin" | "sending"; text: string;
@@ -57,7 +57,7 @@ export type HomeData =
         /** Set when the owner's Classic preset lists no moods, so the daily pick can't use it. */
         notice: string;
       };
-      waiting: { count: number; items: { label: string; detail: string }[]; href: string };
+      waiting: { count: number; decisions: number; automatic_sends: number; imminent_send: boolean; as_of: string; items: { label: string; detail: string; title: string; units: number; mode: "requires_decision" | "automatic_send"; target: { type: string; href?: string; publicId?: string; id?: number; proposalId?: string } }[]; href: string };
       today: {
         turns: number;
         replies: number;
@@ -965,6 +965,9 @@ export type PendingSend = {
   seconds_left: number | null;
 };
 export type WaitingData = {
+  decisions: number;
+  automatic_sends: number;
+  as_of: string;
   linked?: string | null;
   count: number;
   kind: string;

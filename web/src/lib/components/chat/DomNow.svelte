@@ -23,14 +23,14 @@
       {#if home.vibe.mode !== "none"}<p class="mt-1.5 text-meta text-muted-foreground">Vibe: {home.vibe.title}</p>{/if}
     </section>
     <section aria-labelledby="talk-waiting">
-      <h2 id="talk-waiting" class="text-meta font-semibold text-muted-foreground">Waiting for you <span class="font-normal">{home.waiting.count}</span></h2>
+      <h2 id="talk-waiting" class="text-meta font-semibold text-muted-foreground">Owner queue <span class="font-normal">{home.waiting.decisions} need input · {home.waiting.automatic_sends} automatic · {home.waiting.count} total</span></h2>
       {#if home.waiting.items.length}
         <ul class="mt-1.5 grid gap-1.5 text-sm">
           {#each home.waiting.items.slice(0, 5) as item, index (index)}
             <li><span class="font-medium">{item.label}</span> <span class="text-muted-foreground">{item.detail}</span></li>
           {/each}
         </ul>
-        <a href={home.waiting.href} class="mt-2 inline-block text-meta text-signal-strong underline-offset-4 hover:underline">Open the approvals</a>
+        <a href={home.waiting.href} class="mt-2 inline-block text-meta text-signal-strong underline-offset-4 hover:underline">Open the queue</a>
       {:else}
         <p class="mt-1.5 text-meta text-muted-foreground">Nothing needs your yes or no.</p>
       {/if}

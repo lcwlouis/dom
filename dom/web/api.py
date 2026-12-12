@@ -4,6 +4,7 @@ middleware in app.py; each other page has its own api_*.py."""
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from types import SimpleNamespace
 import subprocess
@@ -26,7 +27,8 @@ from dom.presence import parse_habits
 from dom.web import APP_INDEX, NOT_BUILT
 from dom.web.home_presence import home_habits, preview as _preview, surfacing, upcoming_row, when as _when
 from dom.noticings import format_card
-from dom.web.shared import _chats, _proposals, owner_app, presence_line, presence_rows
+from dom.web.shared import _chats, owner_app, presence_line, presence_rows
+from dom.web import owner_queue
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -67,7 +69,7 @@ def activity(*, replying: bool, desktop_task: bool, presence: str, job: bool = F
     return "asleep" if presence == "asleep" else "idle"
 
 
-async def status(app: App, waiting: int) -> dict:
+async def status(app: App, waiting: int, automatic: int = 0) -> dict:
     """Dom right now, for the status pill and the Orbit pose on every page (`/api/shell`), in Dom's words.
 
     `activity` is the pose, `line` what the pill says, `tone` how it looks (live work, something waiting for the
@@ -99,7 +101,10 @@ async def status(app: App, waiting: int) -> dict:
     elif pose == "job":
         line, tone, href = f"running a job · {_preview(job or '', 60)}", "live", "/app/work/jobs"
     elif waiting:
-        line, tone, href = f"{waiting} thing{'s' * (waiting != 1)} need{'s' * (waiting == 1)} you", "waiting", "/app/waiting"
+        line = f"{waiting} thing{'s' * (waiting != 1)} need{'s' * (waiting == 1)} you"
+        if automatic:  # sends that go by themselves are not asking for anything
+            line += f", {automatic} sending by itself"
+        tone, href = "waiting", "/app/waiting"
     else:
         # The same chat presence_line names: the first one online, else the soonest to wake or come back.
         timed = [row for row in rows if row["state"] == state and row["until"]]
@@ -108,26 +113,6 @@ async def status(app: App, waiting: int) -> dict:
         line = f"{word} till {until}" if until else word
         tone, href = ("idle" if state == "online" else "rest"), "/app/today"
     return {"activity": pose, "presence": state, "line": line, "tone": tone, "href": href}
-
-
-def _waiting(proposals: dict, desktop_permissions: list[dict] = (), secret_requests: list[dict] = ()) -> dict:
-    items = []
-    for req in desktop_permissions:
-        items.append({"label": f"Permission: {req['action_label']}", "detail": req["site"] or req["detail"]})
-    for req in secret_requests:
-        items.append({"label": "Secret requested", "detail": req["label"]})
-    for card in proposals["cards"]:
-        if "facts" in card:
-            count = len(card["facts"])
-            items.append({"label": f"Memory imported from {card['service']}", "detail": f"{count} fact{'s' * (count != 1)}"})
-        else:
-            items.append({"label": card["label"], "detail": card["title"]})
-    items.extend({"label": "Sending soon", "detail": item["title"]} for item in proposals["sending"])
-    items.extend({"label": chat["label"], "detail": chat["title"]} for chat in proposals["pending_chats"])
-    return {
-        "count": proposals["count"] + len(desktop_permissions) + len(secret_requests),
-        "items": items[:3], "href": "/app/waiting",
-    }
 
 
 async def home(app: App) -> dict:
@@ -149,13 +134,17 @@ async def home(app: App) -> dict:
     )
     pending_noticings = await app.noticings.pending(limit=None)  # all: the count is true and older nights fold open
     active_goals = await app.goals.active()
-    proposals = await _proposals(app)
+    queue = await owner_queue.read(app, summaries=True)
+    sends = await app.store.pending_cross_chat_sends()
+    sending = [{"title": json.loads(row["proposal_body_json"]).get("target_title", "another chat"),
+                "seconds_left": max(0, int((datetime.fromisoformat(row["send_after"]) - now).total_seconds())) if row["preview_msg_id"] else None}
+               for row in sends]
     desktop = {"brief": desktop_tasks[0]["brief"], "status": desktop_tasks[0]["status"]} if desktop_tasks else None
     replying = app.dispatch.turn_running()
     job = app.scheduled.current is not None
     estimated = await app.dispatch.usage.today_estimated(tz)
     items, memory_failed = await surfacing(
-        app, start, now, chats["rows"], desktop, replying, reminders, active_goals, proposals["sending"], spent, estimated, habits,
+        app, start, now, chats["rows"], desktop, replying, reminders, active_goals, sending, spent, estimated, habits,
     )
     return {
         "now": {"greeting": _greeting(now), "date": f"{now:%A} {now.day} {now:%b}", "clock": f"{now:%H:%M}", "iso": now.isoformat(timespec="seconds")},
@@ -188,11 +177,7 @@ async def home(app: App) -> dict:
                 "One tap adds a moods line (calm, content, relaxed, thoughtful) and leaves the rest of the file as it is."
             ) if vibe.mode == "auto" and traits.classic_without_moods(app.home) else "",
         },
-        "waiting": _waiting(
-            proposals,
-            await app.desktop_permissions.pending_requests(),
-            await app.secret_requests.pending_list(),
-        ),
+        "waiting": queue,
         "today": {
             "turns": turns, "replies": replies, "spend": round(spent, 4), "spend_estimated": estimated, "cap": app.config.daily_spend_cap_usd,
             "hourly": await app.store.hourly_message_counts(tz=tz, now=now),
@@ -295,16 +280,16 @@ async def shell_api(request: Request) -> dict:
     waiting_count = 0
     now = None
     if app.owner_id is not None:
-        waiting_count = (
-            (await _proposals(app))["count"]
-            + len(await app.desktop_permissions.pending_requests())
-            + len(await app.secret_requests.pending_list())
-        )
-        now = await status(app, waiting_count)
+        queue = await owner_queue.read(app)
+        waiting_count = queue["count"]
+        now = await status(app, queue["decisions"], queue["automatic_sends"])
+    else:
+        queue = {"count": 0, "decisions": 0, "automatic_sends": 0, "as_of": None}
     from dom.memory.service import ready as memory_layered
 
     return {
         "waiting": waiting_count,
+        "queue": queue,
         "memory_layered": app.owner_id is not None and await memory_layered(app),
         # Signed in with a sign-in link's cookie this dashboard still takes: the Access page offers Sign out.
         "session": auth is not None and await auth.signed_in(request),
