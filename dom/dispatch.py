@@ -3243,10 +3243,14 @@ class Dispatcher:
         card = await app.store.get_proposal(proposal_id)
         if card is not None and card["status"] == "pending":
             return {"state": "waiting"}
-        raw = await app.store.kv_get(card_task_key(proposal_id)) if card is not None and card["status"] == "approved" else None
+        if card is None or card["status"] != "approved":
+            return {"state": "closed"}  # declined, expired or replaced: it never started
+        raw = await app.store.kv_get(card_task_key(proposal_id))
         task = await app.store.get_desktop_task(app.owner_id, int(raw)) if raw and raw.isdigit() else None
         if task is None:
-            return {"state": "closed"}  # declined, expired, replaced, or approved and still not started
+            # Approved, and its task not noted yet: the approval is claimed before the task is queued and noted (or
+            # the note failed). Starting, never "didn't start", and never a success.
+            return {"state": "starting"}
         if task["status"] in ("queued", "running", "waiting_owner"):
             return {"state": "started", "task": {"id": task["public_id"], "project": task.get("project"), "status": task["status"]}}
         receipt = projects.receipt_of(task) or {}

@@ -484,7 +484,8 @@ def summary(row: dict, *, number: int | None = None) -> str:
 
 
 def card_task_key(proposal_id: int) -> str:
-    """Where the task an approved start card queued is kept: what ties a held build to the very task it became."""
+    """Where the task an approved start card queued is kept: what ties a held build to the very task it became. Kept
+    after the task ends (a few bytes per approved build card), since a reply may ask after that very task later."""
     return f"card-task:{proposal_id}"
 
 

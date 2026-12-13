@@ -7,7 +7,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from typing import Literal
 
@@ -219,13 +219,13 @@ class TurnLedger:
         by_call = {}
         for key, item in self.by_call.items():
             now = cards.get(item.facts.get("project")) if item.facts.get("held_task") else None
-            if now is not None and now.get("state") in ("started", "finished", "closed"):
+            if now is not None and now.get("state") in ("started", "starting", "finished", "closed"):
                 facts = {name: value for name, value in item.facts.items() if name != "held_task"}
                 facts["moved_on"] = now["state"]
                 outcome: Outcome = "done"
-                if now["state"] == "started":
-                    facts["id"] = now["task"].get("id")
-                    outcome = "pending"  # queued as this turn's task: running, so nothing is built yet
+                if now["state"] in ("started", "starting"):  # approved: running, or about to, so nothing is built yet
+                    facts["id"] = (now.get("task") or {}).get("id")
+                    outcome = "pending"
                 elif now["state"] == "finished":
                     facts["build"] = now["build"]
                 else:
@@ -721,19 +721,51 @@ def _names_build(text: str, item: dict) -> bool:
 
 # The owner asking about a build, or a sentence about one: what makes a bare "done" or "it's running" a build claim.
 _BUILD_TALK = re.compile(
-    r"\b(?:builds?|built|plugins?|projects?|tests?|commits?|did it work|is it (?:ready|done|live|working|built)|how did it go)\b",
+    r"\b(?:builds?|built|plugins?|did it work|is it (?:ready|done|live|working|built)|how did it go)(?![-\w])",
     re.I,
 )
+# A short question or status ask that names nothing ("ready yet?", "any update?", "so?"): about whatever is in flight.
+_STATUS_ASK = re.compile(
+    r"\b(?:yet|update|status|now|ready|done|finished|working|looking|go(?:ne)? through|use it|how(?:'s| is) it)\b|^\W*so\W*$",
+    re.I,
+)
+STATUS_WORDS = 8  # at most this many words for a message to count as a short status ask
+RECENT_FAILURE = timedelta(minutes=30)  # a build that ended short of done this long ago is still "in flight" to ask about
 
 
-def _build_context(clean: str, ledger: TurnLedger, owner_text: str, rows: list[dict]) -> bool:
+def _in_flight(running: list[dict], receipts: list[dict], now: datetime) -> bool:
+    """Whether a build is something the owner may be asking after without naming it: one waiting on its start card,
+    one running, or one that ended short of done in the last half hour. An older receipt is not."""
+    if running or any(item.get("state") == projects.HELD for item in receipts):
+        return True
+    for item in receipts:
+        if "state" in item or item.get("outcome") == "done" or not item.get("at"):
+            continue
+        try:
+            ended = datetime.fromisoformat(item["at"])
+        except (TypeError, ValueError):
+            continue
+        if now - (ended if ended.tzinfo else ended.replace(tzinfo=timezone.utc)) <= RECENT_FAILURE:
+            return True
+    return False
+
+
+def _status_ask(owner_text: str) -> bool:
+    text = owner_text.strip()
+    return 0 < len(text.split()) <= STATUS_WORDS and ("?" in text or bool(_STATUS_ASK.search(text)))
+
+
+def _build_context(clean: str, ledger: TurnLedger, owner_text: str, running: list[dict], receipts: list[dict]) -> bool:
     """Whether a sentence is about a build: it names one or talks of builds, this turn asked for, checked or held one,
-    or the owner asked about one. An old receipt merely being in sight is not enough ("all done!" after dinner)."""
+    the owner asked about one, or he asked a short "ready yet?" while one is in flight. An old receipt merely being
+    in sight is not enough ("all done!" after dinner)."""
+    rows = [*running, *receipts]
     return bool(
         _BUILD_TALK.search(clean) or any(_names_build(clean, row) for row in rows)
         or ledger.asked_builds() or ledger.moved_on() or ledger.queued_tasks()
         or ledger.match("desktop_task_control", "status") or _BUILD_TALK.search(owner_text)
         or any(_names_build(owner_text, row) for row in rows)
+        or (_status_ask(owner_text) and _in_flight(running, receipts, datetime.now(timezone.utc)))
     )
 
 
@@ -745,7 +777,8 @@ def _build_claim(clean: str, ledger: TurnLedger, ctx, owner_text: str = "") -> t
     running, receipts = _build_receipts(ctx, ledger)
     if not running and not receipts:
         return None
-    if not _build_context(clean, ledger, owner_text, [*running, *receipts]):
+    # Tests passing, a plugin made or live, "built it": build words already. Done, ready or running may be anything.
+    if not claims & {"tests", "plugin", "live", "built"} and not _build_context(clean, ledger, owner_text, running, receipts):
         return None
     if claims == {"done"} and not ledger.asked_builds() and any(
         item.mutation and item.outcome == "done" for item in ledger.entries
@@ -1129,7 +1162,7 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> li
 # Saying something waits on the owner's OK, or asking him to approve it.
 _WAITS_ON_OWNER = re.compile(
     r"\b(?:waiting (?:on|for) (?:your|his|her|their) (?:ok|okay|approval|go-ahead|tap)|needs? your (?:ok|okay|approval)"
-    r"|(?:tap|hit|press) approve|approve it)\b",
+    r"|waiting (?:on|for) you to (?:approve|ok|okay|tap)|needs? a tap from you|(?:tap|hit|press) approve|approve it)\b",
     re.I,
 )
 # Asking the owner to approve or review a card; and an object other than a build it may be about.
@@ -1141,9 +1174,10 @@ def moved_on_lines(ledger: TurnLedger, ctx) -> list[str]:
     """Where each build this turn held now stands, its card having been settled while the reply was composed."""
     lines = []
     for item in ledger.moved_on():
-        if item.facts["moved_on"] == "started":
+        if item.facts["moved_on"] in ("started", "starting"):
             name = item.facts.get("plugin_name") or str(item.facts.get("project")).rsplit("/", 1)[-1]
-            lines.append(f"you've approved it, so the {name} build is on now. i'll tell you what my checks say when it's done.")
+            now = "on now" if item.facts["moved_on"] == "started" else "starting"
+            lines.append(f"you've approved it, so the {name} build is {now}. i'll tell you what my checks say when it's done.")
         elif line := build_status(ledger, ctx, str(item.facts.get("project"))):
             lines.append(line)
     return list(dict.fromkeys(lines))

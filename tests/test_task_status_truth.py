@@ -514,3 +514,83 @@ async def test_a_declined_card_is_closed_whatever_else_ran_on_the_project(make_a
     row = await app.store.get_proposal(held["proposal"])
     await app.proposals.decide(row["id"], False, revision=row["revision"])
     assert await app.dispatch._card_now(held["proposal"]) == {"state": "closed"}
+
+
+# ---- review round 3: short asks about what's in flight, a card mid-start ---------------------------------------------
+
+TERSE = ["ready yet?", "done yet?", "any update?", "can i use it now?", "so?", "how's it looking", "did it go through?",
+         "what's the status", "ok approved, now?"]
+CLAIMS = ["yep, all done!", "it's ready", "it's finished and working"]
+RUNNING_LINE = "it's still running, so nothing is built or tested yet. i'll tell you what my checks say when it's done."
+
+
+def ago(**delta) -> str:
+    from datetime import datetime, timedelta, timezone
+
+    return (datetime.now(timezone.utc) - timedelta(**delta)).isoformat()
+
+
+@pytest.mark.parametrize("owner", TERSE)
+@pytest.mark.parametrize("draft", CLAIMS)
+async def test_a_short_ask_is_about_a_held_build(owner, draft):
+    held = {"project": PROJECT, "plugin_name": "score_board", "state": projects.HELD, "at": ago(minutes=3)}
+    assert await said(draft, builds=[held], owner=owner) == [HELD_LINE]
+
+
+@pytest.mark.parametrize("owner", TERSE)
+async def test_a_short_ask_is_about_a_running_build(owner):
+    running = {"id": "d333333333333333", "project": PROJECT, "status": "running", "title": "Make the plugin score_board."}
+    assert await said("yep, all done!", owner=owner, active_desktop_tasks=(running,)) == [RUNNING_LINE]
+
+
+@pytest.mark.parametrize("owner", TERSE)
+async def test_a_short_ask_is_about_a_build_that_just_failed(owner):
+    assert await said("it's ready", builds=[FAILED | {"at": ago(minutes=10)}], owner=owner) == [FAILED_LINE]
+
+
+@pytest.mark.parametrize("owner", ["ready yet?", "so?", "any update?"])
+@pytest.mark.parametrize("draft", CLAIMS)
+async def test_a_short_ask_is_not_about_an_old_build(owner, draft):
+    # Failed two days ago and nothing in flight: "ready yet?" is about dinner, not the build.
+    assert await said(draft, builds=[FAILED | {"at": ago(days=2)}], owner=owner) == [draft]
+
+
+@pytest.mark.parametrize("owner", ["my test is tomorrow", "finished my school project", "the commit to the gym is going well",
+                                   "the build-up to the game was wild"])
+async def test_test_project_commit_and_build_up_are_not_build_talk(owner):
+    assert await said("all done!", builds=[FAILED, WORKED], owner=owner) == ["all done!"]
+    assert await said("all done with the build-up, phew", builds=[FAILED, WORKED], owner="anyway") == [
+        "all done with the build-up, phew"]
+
+
+async def test_a_card_mid_start_is_starting_never_closed():
+    held = dict(held_cards=CARD, card_now=card("starting"))
+    assert await said("it's waiting on your OK before I start", HELD, **held) == [
+        "you've approved it, so the score_board build is starting. i'll tell you what my checks say when it's done."]
+    assert await said("the plugin is ready", HELD, **held) == [RUNNING_LINE]
+    assert (await said("it's waiting for you to approve", HELD, **held))[0].startswith("you've approved it")
+    assert (await said("it needs a tap from you", HELD, **held))[0].startswith("you've approved it")
+
+
+async def test_card_now_reads_an_approved_card_with_no_task_noted_as_starting(make_app, monkeypatch):
+    app = make_app()
+    worker = await worker_for(app, "not a tool call")
+    worker._launch = lambda task_id, chat_id, **options: None
+    turn = owner_turn(app, outside=True)
+    await DRAFT_PLUGIN_TOOL.handler({"name": "dice_cup", "brief": "Roll dice.", "why": "Dice"}, turn)
+    (held,) = turn.held_cards
+
+    async def broken(key, value):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(app.store, "kv_set", broken)  # the task is queued, its note is lost
+    row = await app.store.get_proposal(held["proposal"])
+    assert (await app.proposals.decide(row["id"], True, revision=row["revision"])).approval == "approved"
+    assert await app.dispatch._card_now(held["proposal"]) == {"state": "starting"}
+    # Mid-start: the approval is claimed, and no task is noted yet.
+    other = owner_turn(app, outside=True)
+    await DRAFT_PLUGIN_TOOL.handler({"name": "coin_flip", "brief": "Flip a coin.", "why": "Coins"}, other)
+    (mid,) = other.held_cards
+    await app.store._run(lambda: app.store._conn.execute("UPDATE proposals SET status = 'approved' WHERE id = ?",
+                                                         (mid["proposal"],)))
+    assert await app.dispatch._card_now(mid["proposal"]) == {"state": "starting"}
