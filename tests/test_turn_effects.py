@@ -510,10 +510,61 @@ async def test_a_telling_message_that_keeps_failing_is_given_up_within_its_bound
     for _ in range(6):
         await tick(app)
         app.dispatch.now.advance(seconds=30)
-    assert 2 <= count["n"] <= 4
+    assert count["n"] == 2
     assert await app.store.turn_effects(OWNER) == [] and await app.store.pending_sends(OWNER) == []
     assert await app.store.get_unread(OWNER) == (0, None)
-    assert sum(SET in line for line in await owner_events(app)) == 1
+    events = await owner_events(app)
+    assert sum(SET in line for line in events) == 1 and sum("cut off" in line for line in events) == 1
+    assert len(await reminders(app)) == 1
+
+
+async def test_a_restart_between_tell_attempts_still_bounds_sends_to_two(make_app):
+    """A restart between tell attempt 1 and its resend keeps the shared MAX_TELL_ATTEMPTS = 2 budget."""
+    app = make_app()
+    await online(app, OWNER)
+    await cut_off_at(app, Model(reply(tool_calls=[call("remind", CREATE)]), hold_at=2))
+    restart(app, Model(), minutes=1)
+    first = failing_telling(app, lambda chat_id, text: TelegramNetworkError(
+        method=SendMessage(chat_id=chat_id, text=text), message="request timed out"))
+    await tick(app)
+    assert first["n"] == 1
+    assert len(await app.store.pending_sends(OWNER)) == 1 and len(await app.store.turn_effects(OWNER)) == 1
+
+    restart(app, Model(), minutes=1)
+    second = failing_telling(app, lambda chat_id, text: TelegramNetworkError(
+        method=SendMessage(chat_id=chat_id, text=text), message="request timed out"))
+    for _ in range(4):
+        await tick(app)
+        app.dispatch.now.advance(seconds=30)
+
+    assert first["n"] + second["n"] == 2
+    assert await app.store.turn_effects(OWNER) == [] and await app.store.pending_sends(OWNER) == []
+    assert await app.store.get_unread(OWNER) == (0, None)
+    events = await owner_events(app)
+    assert sum(SET in line for line in events) == 1 and sum("cut off" in line for line in events) == 1
+    assert len(await reminders(app)) == 1
+
+
+async def test_a_stale_tell_row_gives_up_without_a_second_tell(make_app):
+    """A tell row older than RESEND_CUTOFF gives up and settles its effects without sending a second tell."""
+    app = make_app()
+    await online(app, OWNER)
+    await cut_off_at(app, Model(reply(tool_calls=[call("remind", CREATE)]), hold_at=2))
+    restart(app, Model(), minutes=1)
+    count = failing_telling(app, lambda chat_id, text: TelegramNetworkError(
+        method=SendMessage(chat_id=chat_id, text=text), message="request timed out"))
+    await tick(app)
+    assert count["n"] == 1 and sent_texts(app) == []
+
+    failing_telling(app, None)
+    app.dispatch.now.advance(minutes=11)
+    await tick(app)
+
+    assert count["n"] == 1 and sent_texts(app) == []
+    assert await app.store.turn_effects(OWNER) == [] and await app.store.pending_sends(OWNER) == []
+    assert await app.store.get_unread(OWNER) == (0, None)
+    events = await owner_events(app)
+    assert sum(SET in line for line in events) == 1 and sum("cut off" in line for line in events) == 1
     assert len(await reminders(app)) == 1
 
 
@@ -607,6 +658,51 @@ async def test_a_flood_stopped_reply_keeps_its_changes_and_never_makes_them_twic
     assert await app.store.get_unread(OWNER) == (0, None)
     assert await app.store.turn_effects(OWNER) == []
     assert sent_texts(app) == told(SET)
+
+
+@pytest.mark.parametrize(("bubbles", "delivered_report"), [
+    # Rule: when some bubbles went out, only changes already reported in the delivered bubbles are dropped;
+    # any change whose reporting bubble did not go out (or when zero bubbles went out) is still told once.
+    (["one sec, checking your schedule.", SET], False),
+    ([SET, "anything else you need?"], True),
+])
+async def test_a_partially_delivered_reply_tells_only_unreported_changes(make_app, bubbles, delivered_report):
+    """Partial-send control: a multi-bubble reply cut off after bubble 1 whose resend fails on bubble 2."""
+    app = make_app()
+    await online(app, OWNER)
+    reply_json = json.dumps({"bubbles": [{"text": text} for text in bubbles]})
+    use(app, Model(reply(tool_calls=[call("remind", CREATE)]), reply(reply_json)))
+
+    real = app.bot.send_message
+    fail_second = True
+
+    async def fail_on_second(chat_id, text, **kw):
+        nonlocal fail_second
+        if fail_second and text == bubbles[1]:
+            raise TelegramNetworkError(method=SendMessage(chat_id=chat_id, text=text), message="request timed out")
+        return await real(chat_id, text, **kw)
+
+    app.bot.send_message = fail_on_second
+    await handlers.handle_message(app, owner_message(app, 1, ASK))
+    await drain_dispatch(app.dispatch)
+
+    # Bubble 1 was delivered and recorded; bubble 2 failed and left pending_sends with sent == 1.
+    assert sent_texts(app) == [bubbles[0]]
+    [pending] = await app.store.pending_sends(OWNER)
+    assert pending["sent"] == 1
+    assert len(await app.store.turn_effects(OWNER)) == 1
+
+    # Restart; the resend of bubble 2 fails too and is given up.
+    restart(app, Model(), minutes=1)
+    app.bot.send_message = fail_on_second
+    await tick(app)
+
+    expected = [bubbles[0]] if delivered_report else [bubbles[0], *told(SET, more=False)]
+    assert sent_texts(app) == expected
+    assert await app.store.turn_effects(OWNER) == [] and await app.store.pending_sends(OWNER) == []
+    assert await app.store.get_unread(OWNER) == (0, None)
+    assert len(await reminders(app)) == 1
+    assert any("cut off" in line for line in await owner_events(app))
 
 
 # ---- the same process ------------------------------------------------------------------------------------------------

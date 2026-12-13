@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -1803,6 +1804,19 @@ async def _unsaid(ledger: TurnLedger, text: str, ctx) -> list[Receipt]:
     open_items = [item for item in _confirmed(ledger) if not _said_in_code(text, item, ctx)]
     told = await _told(text, open_items, ctx)
     return [item for i, item in enumerate(open_items) if i not in told]
+
+
+async def reported_in(items: Sequence[Receipt], text: str, ctx) -> set[int]:
+    """Indices of `items` already reported in `text` (verbatim receipt line, code subject+schedule match, or Jev)."""
+    said = {
+        i for i, item in enumerate(items)
+        if _receipt_line(item).casefold() in text.casefold() or _said_in_code(text, item, ctx)
+    }
+    remaining = [(i, item) for i, item in enumerate(items) if i not in said]
+    if remaining:
+        for pos in await _told(text, [item for _, item in remaining], ctx):
+            said.add(remaining[pos][0])
+    return said
 
 
 def _check_in_stayed(ledger: TurnLedger, cut: str) -> Receipt | None:

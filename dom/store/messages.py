@@ -679,16 +679,23 @@ class MessagesMixin:
 
     async def give_up_effects(
         self, chat_id: int | str, thread_id: int | None, ids: Iterable[int], read_through: int, event: str,
+        *, clear_send: bool = False,
     ) -> None:
         """Changes that can't be told in the chat (its message keeps failing, or they are too old to be news): the owner
         hears them among his events, the messages that asked for them are read, and they are forgotten, in one
-        transaction, so the chat is never held up and a restart neither tells nor makes them again."""
+        transaction, so the chat is never held up and a restart neither tells nor makes them again. With `clear_send`,
+        any pending send row in the same topic is removed in that same transaction."""
         ids = [(effect_id,) for effect_id in ids]
 
         def give_up() -> None:
             at = _now()
             with self._tx() as conn:
                 conn.executemany("DELETE FROM turn_effects WHERE id = ?", ids)
+                if clear_send:
+                    conn.execute(
+                        "DELETE FROM pending_sends WHERE chat_id = ? AND topic = ?",
+                        (str(chat_id), _topic_key(thread_id)),
+                    )
                 self._advance_read(conn, str(chat_id), read_through, thread_id, at)
                 self._insert_owner_event(conn, event, at)
             self._append_owner_event_transcript(event, at)
