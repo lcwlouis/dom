@@ -847,9 +847,11 @@ class ProposalsMixin:
         """A proposal row with the revision a decision on it must bring back (dom/review.py)."""
         return {**dict(row), "revision": proposal_revision(self._conn, row)}
 
-    async def pending_proposals(self) -> list[dict[str, Any]]:
+    async def pending_proposals(self, kind: str | None = None) -> list[dict[str, Any]]:
+        """The waiting proposals, oldest first: every kind, or only `kind`."""
+        where, args = ("status = 'pending' AND kind = ?", (kind,)) if kind else ("status = 'pending'", ())
         return await self._run(lambda: [
-            self._reviewable(row) for row in self._conn.execute("SELECT * FROM proposals WHERE status = 'pending' ORDER BY id")
+            self._reviewable(row) for row in self._conn.execute(f"SELECT * FROM proposals WHERE {where} ORDER BY id", args)
         ])
 
     async def rejected_import_facts(self) -> list[str]:
@@ -893,6 +895,9 @@ class ProposalsMixin:
                 "SELECT id, CASE WHEN status = 'expired' AND kind = 'memory_edit' AND json_valid(body_json) "
                 "THEN COALESCE(json_extract(body_json, '$.closed'), status) "
                 # An opener card whose switch was turned off while it waited (`drop_waiting_openers`).
+                # A plugin card or a build's start card a newer version replaced (`Proposals._earlier_versions`).
+                "WHEN status = 'expired' AND kind IN ('plugin', 'desktop_task') AND json_valid(body_json) "
+                "AND json_extract(body_json, '$.closed') = 'superseded' THEN 'superseded' "
                 "WHEN status = 'expired' AND kind = 'cross_chat' AND json_valid(body_json) "
                 "AND json_extract(body_json, '$.closed') = 'switched off' THEN 'switched_off' "
                 # A reminder card turned into a job card was not turned down.

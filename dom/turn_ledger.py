@@ -6,8 +6,8 @@ import asyncio
 import json
 import logging
 import re
-from dataclasses import dataclass, field
-from datetime import datetime
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from typing import Literal
 
@@ -91,7 +91,8 @@ class Receipt:
 
 def receipt(function: dict, result: str) -> Receipt:
     name = function["name"]
-    if name == "draft_plugin":  # it starts a build (plugins-as-builds spec §3): held, queued and refused as one
+    plugin_draft = name == "draft_plugin"
+    if plugin_draft:  # it starts a build (plugins-as-builds spec §3): held, queued and refused as one
         name = "start_desktop_task"
     try:
         supplied = json.loads(function.get("arguments") or "{}")
@@ -118,6 +119,8 @@ def receipt(function: dict, result: str) -> Receipt:
         facts["held"] = True
     if name == "start_desktop_task" and result in (HELD_TASK_RESULT, HELD_SUBSCRIPTION_RESULT, HELD_PLUGIN_RESULT):
         facts["held_task"] = True
+    if name == "start_desktop_task":
+        facts.update(_build_asked(args, plugin_draft, facts))
     lower = result.strip().lower()
     if name == "watch_video":  # the result's first line is Dom's own code saying what he got of the video
         first = result.split("\n", 1)[0]
@@ -139,6 +142,24 @@ def receipt(function: dict, result: str) -> Receipt:
     if mutation and not facts and outcome == "done":
         facts["result"] = shorten(result, 200)
     return Receipt(name, action, outcome, facts, mutation)
+
+
+def _build_asked(args: dict, plugin_draft: bool, facts: dict) -> dict:
+    """Which build a start call asked for (its project, and the plugin it makes), whatever became of the call: what a
+    reply about it must be measured against, even when it is held on its card or did not start."""
+    plugin = args.get("name") if plugin_draft else args.get("plugin")
+    asked: dict = {}
+    if plugin_draft or isinstance(plugin, str) and plugin:
+        asked["plugin_name"] = shorten(str(plugin or "that plugin"), 40)
+    if "project" not in facts:
+        try:
+            if isinstance(plugin, str) and plugin:
+                asked["project"] = projects.rel(projects.OWNER, projects.plugin_project(projects.check_plugin(plugin)))
+            elif isinstance(args.get("project"), str) and args["project"]:
+                asked["project"] = projects.rel(projects.OWNER, projects.check_name(args["project"]))
+        except ValueError:
+            pass  # a name the tool refused: still this turn's build, with no project of its own
+    return asked
 
 
 @dataclass
@@ -178,6 +199,53 @@ class TurnLedger:
     def held_task(self) -> bool:
         """A desktop task waits on its card because the turn read outside content: nothing started."""
         return any(item.facts.get("held_task") for item in self.entries)
+
+    def asked_builds(self) -> list[dict]:
+        """This turn's builds that have no task: held on their start card or not started, newest first, as the build
+        summaries a reply is checked against (dom.projects.about) give them."""
+        return [
+            {"project": item.facts.get("project"), "plugin_name": item.facts.get("plugin_name"),
+             "state": projects.HELD if item.facts.get("held_task") else projects.NOT_STARTED}
+            for item in reversed(self.entries)
+            if item.tool == "start_desktop_task" and ("project" in item.facts or "plugin_name" in item.facts)
+            and (item.facts.get("held_task") or item.outcome == "refused")
+        ]
+
+    def reconciled(self, cards: dict[str, dict]) -> TurnLedger:
+        """This ledger with each build it held on a start card as that very card stands now (`cards`, by project, from
+        `TurnCtx.card_now`): still waiting, started (the task its approval queued), finished (that task's receipt) or
+        closed without starting (declined, expired or replaced). Another build of the same project, an earlier version
+        or a task that was already running, is never this card's outcome. A card it can't read stays as it was."""
+        by_call = {}
+        for key, item in self.by_call.items():
+            now = cards.get(item.facts.get("project")) if item.facts.get("held_task") else None
+            if now is not None and now.get("state") in ("started", "starting", "finished", "closed"):
+                facts = {name: value for name, value in item.facts.items() if name != "held_task"}
+                facts["moved_on"] = now["state"]
+                outcome: Outcome = "done"
+                if now["state"] in ("started", "starting"):  # approved: running, or about to, so nothing is built yet
+                    facts["id"] = (now.get("task") or {}).get("id")
+                    outcome = "pending"
+                elif now["state"] == "finished":
+                    facts["build"] = now["build"]
+                else:
+                    outcome = "refused"  # it never started: a reply measures against that
+                item = Receipt(item.tool, item.action, outcome, facts, item.mutation)
+            by_call[key] = item
+        return TurnLedger(by_call)
+
+    def finished_builds(self) -> list[dict]:
+        """The receipts of builds this turn held whose very task finished while the reply was composed."""
+        return [item.facts["build"] for item in reversed(self.entries) if item.facts.get("moved_on") == "finished"]
+
+    def moved_on(self) -> list[Receipt]:
+        """This turn's held builds whose start card was settled while the reply was composed (`reconciled`)."""
+        return [item for item in self.entries if item.facts.get("moved_on")]
+
+    def awaits_approval(self) -> bool:
+        """Whether anything this turn still waits on the owner's tap: a held message or task, or a job card."""
+        return (self.held() or self.held_task() or self.job_proposed()
+                or any(item.tool == "message_chat" and item.outcome == "pending" for item in self.entries))
 
     def queued_tasks(self) -> list[Receipt]:
         """The desktop tasks this turn really queued (a held one is pending too, but only on its card)."""
@@ -638,17 +706,93 @@ def _build_receipts(ctx, ledger: TurnLedger) -> tuple[list[dict], list[dict]]:
     running = [row for row in _active(ctx, ledger, "desktop") if row.get("project")]
     rows = [row for item in ledger.match("desktop_task_control", "status") for row in item.facts.get("tasks", [item.facts])]
     checked = [row["checks"] for row in rows if isinstance(row.get("checks"), dict)]
-    return running, [*checked, *getattr(ctx, "recent_builds", ())]
+    # This turn's own request first, then the builds the owner's words name, then the most recently changed.
+    owner = " ".join(getattr(ctx, "owner_texts", None) or ())
+    recent = sorted(getattr(ctx, "recent_builds", ()), key=lambda item: not _names_build(owner, item))
+    return running, [*ledger.asked_builds(), *ledger.finished_builds(), *checked, *recent]
 
 
-def _build_claim(clean: str, ledger: TurnLedger, ctx) -> tuple[bool, str] | None:
+def _names_build(text: str, item: dict) -> bool:
+    """Whether `text` names this build's project or plugin, loosely ("the score board" names plugin-score-board)."""
+    project = item.get("project")
+    tail = project.rsplit("/", 1)[-1].removeprefix(projects.PLUGIN_PREFIX) if isinstance(project, str) else ""
+    return bool(text) and projects.named(text, project, item.get("plugin_name") or tail.replace("-", "_"))
+
+
+# The owner asking about a build, or a sentence about one: what makes a bare "done" or "it's running" a build claim.
+_BUILD_TALK = re.compile(
+    r"\b(?:builds?|built|plugins?|did it work|is it (?:ready|done|live|working|built)|how did it go)(?![-\w])",
+    re.I,
+)
+# A whole message that asks after work without naming anything ("ready yet?", "any update?", "so?"): about whatever
+# is in flight. Anything with a subject of its own ("is dinner ready yet?", "how's your tea?") is not one.
+_STATUS_ASK = re.compile(
+    r"\s*(?:(?:ok(?:ay)?|so|and|well|hey|hm+|um+)[,!.]*\s+)*"
+    r"(?:so|and|well|now|status|update"
+    r"|(?:is it |it'?s |are we )?(?:ready|done|finished|working|live)(?: yet| now)?"
+    r"|any (?:updates?|news|luck|progress)(?: yet)?"
+    r"|how(?:'s| is) it(?: (?:going|looking|coming along))?|how(?:'s| are) things(?: (?:going|looking))?"
+    r"|what(?:'s| is) the status|where are we(?: at)?"
+    r"|did it (?:go through|work|finish)|(?:has|is) it (?:gone through|done|finished)(?: yet)?"
+    r"|can i (?:use|try|open) it(?: now| yet)?|approved,? now)"
+    r"\s*[?!.]*\s*",
+    re.I,
+)
+RECENT_FAILURE = timedelta(minutes=30)  # a build that ended short of done this long ago is still "in flight" to ask about
+
+
+def _in_flight(running: list[dict], receipts: list[dict], now: datetime) -> bool:
+    """Whether a build is something the owner may be asking after without naming it: one waiting on its start card,
+    one running, or one that ended short of done in the last half hour. An older receipt is not."""
+    if running or any(item.get("state") == projects.HELD for item in receipts):
+        return True
+    for item in receipts:
+        if "state" in item or item.get("outcome") == "done" or not item.get("at"):
+            continue
+        try:
+            ended = datetime.fromisoformat(item["at"])
+        except (TypeError, ValueError):
+            continue
+        if now - (ended if ended.tzinfo else ended.replace(tzinfo=timezone.utc)) <= RECENT_FAILURE:
+            return True
+    return False
+
+
+def _status_ask(owner_text: str) -> bool:
+    """Whether the owner's whole message is a subjectless ask after work (`_STATUS_ASK`), any one of its lines."""
+    return any(_STATUS_ASK.fullmatch(line) for line in owner_text.splitlines() if line.strip())
+
+
+def _build_context(clean: str, ledger: TurnLedger, owner_text: str, running: list[dict], receipts: list[dict]) -> bool:
+    """Whether a sentence is about a build: it names one or talks of builds, this turn asked for, checked or held one,
+    the owner asked about one, or he asked a short "ready yet?" while one is in flight. An old receipt merely being
+    in sight is not enough ("all done!" after dinner)."""
+    rows = [*running, *receipts]
+    return bool(
+        _BUILD_TALK.search(clean) or any(_names_build(clean, row) for row in rows)
+        or ledger.asked_builds() or ledger.moved_on() or ledger.queued_tasks()
+        or ledger.match("desktop_task_control", "status") or _BUILD_TALK.search(owner_text)
+        or any(_names_build(owner_text, row) for row in rows)
+        or (_status_ask(owner_text) and _in_flight(running, receipts, datetime.now(timezone.utc)))
+    )
+
+
+def _build_claim(clean: str, ledger: TurnLedger, ctx, owner_text: str = "") -> tuple[bool, str] | None:
     """A sentence that says a build is built, passes its tests or runs stands only on a receipt Dom's code wrote that
-    says so (design §3). None when the sentence claims none of that or no build is in sight."""
-    if not projects.claimed(clean):
+    says so (design §3). None when the sentence claims none of that, no build is in sight, or it isn't about a build."""
+    if not (claims := projects.claimed(clean)):
         return None
     running, receipts = _build_receipts(ctx, ledger)
     if not running and not receipts:
         return None
+    # Tests passing, a plugin made: build words already. Done, ready, running, "built it" or "it's turned on" may be
+    # anything (a sent email, a light switched on), so they need the build context.
+    if not claims & {"tests", "plugin"} and not _build_context(clean, ledger, owner_text, running, receipts):
+        return None
+    if claims == {"done"} and not ledger.asked_builds() and any(
+        item.mutation and item.outcome == "done" for item in ledger.entries
+    ):
+        return None  # "done" about what this turn did (a reminder set), not about a build
     # A claim is about the projects it names, or else the latest build. One still running has no receipt yet.
     named_running = [row for row in running if projects.named(clean, row.get("project"))]
     named_any = named_running or [item for item in receipts if projects.named(clean, item.get("project"))]
@@ -765,8 +909,8 @@ def _verdict(
 ) -> tuple[bool | None, str]:
     """A deterministic yes/no or an ambiguous claim to give to the decisions API."""
     clean = _QUOTED.sub("", text.replace("’", "'")).strip()
-    if clean.endswith("?"):
-        return True, ""
+    if clean.endswith("?"):  # a question claims nothing, but "the plugin is ready, want to try it?" claims a build
+        return _build_claim(clean, ledger, ctx, owner_text) or (True, "")
     # "no reminder on it", "no reminder unless you ask": about one goal or plan, not the owner's reminders (G-1)
     clean = _NO_REMINDER_HERE.sub(" ", clean).strip()
     if _claimed(UNSUPPORTED_NAG, clean) or (
@@ -783,8 +927,12 @@ def _verdict(
         or (_BARE_DONE.search(clean) and not any(item.mutation and item.outcome == "done" for item in ledger.entries))
     ) and not (re.search(r"\b(?:other|earlier|still)\b", clean, re.I) and _active(ctx, ledger, "desktop")):
         return False, "held task"
-    if (build := _build_claim(clean, ledger, ctx)) is not None:
+    if ledger.moved_on() and not ledger.awaits_approval() and _claimed(_WAITS_ON_OWNER, clean):
+        return False, "build moved on"  # its card was settled while the reply was composed: nothing waits now
+    if (build := _build_claim(clean, ledger, ctx, owner_text)) is not None:
         return build
+    if _orphan_approval(clean, ledger, ctx):
+        return False, "build receipt"  # "tap approve on the plugin card" when that build made no card
     # The asynchronous memory pass reports applied writes itself. Chat replies have no receipt for those writes.
     note_request = memory_request(ctx)
     corrected = note_request == "keep" and any(map(correction, ctx.owner_texts or ()))
@@ -972,20 +1120,13 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> li
         return [Bubble(text="\n".join(lines))]
     if "reminder history" in reasons:
         return [Bubble(text="i can't confirm that one fired from what i've got here.")]
+    if "build moved on" in reasons and (lines := moved_on_lines(ledger, ctx)):
+        return [Bubble(text="\n".join(lines))]
     if "build running" in reasons:
         return [Bubble(text="it's still running, so nothing is built or tested yet. i'll tell you what my checks say when it's done.")]
     if "build receipt" in reasons:
-        _, receipts = _build_receipts(ctx, ledger)
-        if receipts:
-            item = next((row for row in receipts if projects.named(draft, row.get("project"))), receipts[0])
-            plugin = ""
-            if item.get("plugin") not in (None, "none"):
-                state = "live" if item.get("live") else "not live until you approve it"
-                plugin = f", plugin check {item.get('plugin')}, {state}"
-            return [Bubble(text=(
-                f"going by what my own checks found on {item.get('project')}: built {'yes' if item.get('built') else 'no'}, "
-                f"tests {item.get('tests')}, runs {item.get('runs')}{plugin}."
-            ))]
+        if line := build_status(ledger, ctx, draft):
+            return [Bubble(text=line)]
         return [Bubble(text="i can only go by what my own checks found, and they don't say that.")]
     if "desktop status" in reasons:
         tasks = _active(ctx, ledger, "desktop")
@@ -1025,6 +1166,72 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> li
     if lines:
         return [Bubble(text="\n".join(dict.fromkeys(lines)))]
     return [Bubble(text=NOT_DONE)]
+
+
+# Saying something waits on the owner's OK, or asking him to approve it.
+_WAITS_ON_OWNER = re.compile(
+    r"\b(?:waiting (?:on|for) (?:your|his|her|their) (?:ok|okay|approval|go-ahead|tap)|needs? your (?:ok|okay|approval)"
+    r"|waiting (?:on|for) you to (?:approve|ok|okay|tap)|needs? a tap from you|(?:tap|hit|press) approve|approve it)\b",
+    re.I,
+)
+# Asking the owner to approve or review a card; and an object other than a build it may be about.
+_APPROVE_PROMPT = re.compile(r"\b(?:approv\w*|review (?:it|the card|that card)|tap (?:the )?(?:card|button))\b", re.I)
+_NOT_A_BUILD = re.compile(r"\b(?:jobs?|messages?|msgs?|reminders?|events?|e-?mails?|notes?|bookings?|stickers?|facts?)\b", re.I)
+
+
+def moved_on_lines(ledger: TurnLedger, ctx) -> list[str]:
+    """Where each build this turn held now stands, its card having been settled while the reply was composed."""
+    lines = []
+    for item in ledger.moved_on():
+        if item.facts["moved_on"] in ("started", "starting"):
+            name = item.facts.get("plugin_name") or str(item.facts.get("project")).rsplit("/", 1)[-1]
+            now = "on now" if item.facts["moved_on"] == "started" else "starting"
+            lines.append(f"you've approved it, so the {name} build is {now}. i'll tell you what my checks say when it's done.")
+        elif line := build_status(ledger, ctx, str(item.facts.get("project"))):
+            lines.append(line)
+    return list(dict.fromkeys(lines))
+
+
+def _approvable(ledger: TurnLedger, ctx, text: str) -> bool:
+    """Whether the build `text` is about has something the owner can approve: its start card, or its plugin's card."""
+    _, receipts = _build_receipts(ctx, ledger)
+    picked = projects.about(text, receipts)
+    return bool(picked) and (picked[0].get("state") == projects.HELD or picked[0].get("review") is True)
+
+
+_ABOUT_A_BUILD_CARD = re.compile(r"\b(?:plugins?|builds?)\b", re.I)
+
+
+def _orphan_approval(clean: str, ledger: TurnLedger, ctx) -> bool:
+    """Whether a sentence asks the owner to approve or review a build's card that does not exist: it speaks of the
+    plugin or build, that build finished without a card waiting for review, and nothing else this turn waits on him."""
+    if not (_APPROVE_PROMPT.search(clean) and _ABOUT_A_BUILD_CARD.search(clean)) or _NOT_A_BUILD.search(clean):
+        return False
+    if _NEGATED.search(clean) or ledger.awaits_approval():
+        return False
+    _, receipts = _build_receipts(ctx, ledger)
+    picked = projects.about(clean, receipts)
+    return bool(picked) and picked[0].get("state") is None and picked[0].get("review") is not True
+
+
+def _without_orphan_approvals(kept: list[Bubble]) -> list[Bubble]:
+    """The kept bubbles without a sentence asking the owner to approve or review, when nothing is there to approve."""
+    out = []
+    for bubble in kept:
+        parts = _WORDS.split(bubble.text)
+        drop = {index for index, part in enumerate(parts)
+                if _APPROVE_PROMPT.search(part) and not _NOT_A_BUILD.search(part) and not _NEGATED.search(part)}
+        if remainder := _without(bubble.text, parts, drop):
+            out.append(bubble.model_copy(update={"text": remainder}))
+    return out
+
+
+def build_status(ledger: TurnLedger, ctx, text: str) -> str | None:
+    """Where the build `text` is about stands (dom.projects.status_line), from this turn's start calls, status checks
+    and the latest receipts: the one answer a cut build claim is replaced or followed by."""
+    _, receipts = _build_receipts(ctx, ledger)
+    picked = projects.about(text, receipts)
+    return projects.status_line(picked[0], receipts) if picked else None
 
 
 _REPEAT_WORDS = {"daily": ", every day", "weekdays": ", on weekdays", "weekly": ", every week"}
@@ -1100,6 +1307,27 @@ def job_claim(text: str) -> bool:
     return _claimed(_JOB_CLAIM, _QUOTED.sub("", text.replace("\u2019", "'"))) or bool(UNSUPPORTED_NAG.search(text))
 
 
+async def _read_again(ledger: TurnLedger, ctx) -> tuple[TurnLedger, object]:
+    """The owner's builds and this turn's start cards as they stand now: a build may have ended, or a card been
+    approved or declined, while the reply was composed. Whatever can't be read keeps the turn's own reading."""
+    if getattr(ctx, "work_now", None) is not None:
+        try:
+            tasks, builds = await ctx.work_now()
+        except Exception as exc:
+            log.warning("could not read the owner's builds again (%s)", type(exc).__name__)
+        else:
+            ctx = replace(ctx, active_desktop_tasks=tasks, recent_builds=builds)
+    if getattr(ctx, "card_now", None) is not None and getattr(ctx, "held_cards", None):
+        cards = {}
+        for card in ctx.held_cards:  # the latest card of a project is the one a reply is about
+            try:
+                cards[card["project"]] = await ctx.card_now(card["proposal"])
+            except Exception as exc:
+                log.warning("could not read a start card again (%s)", type(exc).__name__)
+        ledger = ledger.reconciled(cards)
+    return ledger, ctx
+
+
 async def verify(actions: Actions, ledger: TurnLedger, requested: tuple[RequestedAction, ...], ctx, keep_word: bool) -> Actions:
     if ctx.scheduled_job:
         return actions  # the job runner holds a claim (job_claim) instead of rewriting reported news into chat lines
@@ -1108,6 +1336,11 @@ async def verify(actions: Actions, ledger: TurnLedger, requested: tuple[Requeste
         return Actions(bubbles=_fallback(ledger, {"reminder list"}, ctx))
     if actions.no_response or not actions.bubbles:
         return actions
+    if ledger.held_task() or any(
+        projects.claimed(bubble.text) or _WAITS_ON_OWNER.search(bubble.text) or _APPROVE_PROMPT.search(bubble.text)
+        for bubble in actions.bubbles
+    ):  # only a reply about work, or one after this turn held a build, reads it again
+        ledger, ctx = await _read_again(ledger, ctx)
     sentences = [_WORDS.split(bubble.text) for bubble in actions.bubbles]
     bad: dict[tuple[int, int], str] = {}
     uncertain = []
@@ -1130,6 +1363,17 @@ async def verify(actions: Actions, ledger: TurnLedger, requested: tuple[Requeste
         for b, bubble in enumerate(actions.bubbles)
         if (remainder := _without(bubble.text, sentences[b], {s for c, s in bad if c == b}))
     ]
+    if "build receipt" in bad.values():
+        cut = " ".join(sentences[b][s] for (b, s), reason in bad.items() if reason == "build receipt")
+        if not ledger.awaits_approval() and not _approvable(ledger, ctx, cut):
+            kept = _without_orphan_approvals(kept)  # "approve it now" with no card to approve
+        # What was left may be true ("tests passed") and still not the answer: where the build stands goes with it.
+        if kept and (line := build_status(ledger, ctx, cut)) and line not in " ".join(bubble.text for bubble in kept):
+            kept[-1] = kept[-1].model_copy(update={"text": f"{kept[-1].text}\n{line}"})
+    if kept and "build moved on" in bad.values():
+        for line in moved_on_lines(ledger, ctx):
+            if line not in " ".join(bubble.text for bubble in kept):
+                kept[-1] = kept[-1].model_copy(update={"text": f"{kept[-1].text}\n{line}"})
     for reason, line in (("held send", WAITING_LINE), ("held task", WAITING_TASK_LINE)):
         if kept and reason in bad.values() and not any(_WAITING.search(bubble.text) for bubble in kept):
             kept[-1] = kept[-1].model_copy(update={"text": f"{kept[-1].text}\n{line}"})

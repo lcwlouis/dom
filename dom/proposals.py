@@ -75,6 +75,7 @@ SETTLED_LABELS = {
     "became_job": "Became a job card",
     "switched_off": "Cancelled: switched off",  # an opener card whose switch was turned off while it waited
 }
+SUPERSEDED = "A newer version replaced this card, so it does nothing now."
 CLOSED_PREFIX = "Closed, not applied: "  # what an approval that can't succeed answers
 
 
@@ -482,6 +483,22 @@ def summary(row: dict, *, number: int | None = None) -> str:
     return heading
 
 
+def card_task_key(proposal_id: int) -> str:
+    """Where the task an approved start card queued is kept: what ties a held build to the very task it became. Kept
+    after the task ends (a few bytes per approved build card), since a reply may ask after that very task later."""
+    return f"card-task:{proposal_id}"
+
+
+def version_key(kind: str, body: dict) -> str | None:
+    """What a card is a version of: a plugin's name, or the project a held build builds. None for anything else."""
+    if kind == "plugin":
+        return body.get("name") if isinstance(body.get("name"), str) else None
+    build = body.get("build") if kind == "desktop_task" else None
+    if isinstance(build, dict) and isinstance(build.get("name"), str):
+        return projects.rel(build.get("kind") or projects.OWNER, build["name"])
+    return None
+
+
 def _body(row: dict) -> dict:
     """A proposal's body, {} when it can't be read."""
     try:
@@ -598,6 +615,8 @@ class Proposals:
         older: list[dict] = []
         if kind == "memory_edit" and source == CHAT_SOURCE:
             older = await self._replaceable(body)
+        elif kind in ("plugin", "desktop_task"):
+            older = await self._earlier_versions(kind, body)
         at = self.app.dispatch.now().astimezone(timezone.utc).isoformat()
         if kind == "job":
             proposal_id, created = await self.app.store.create_job_proposal(title, body, source, at)
@@ -616,6 +635,34 @@ class Proposals:
         if closed:
             await self.settle_cards()
         return proposal_id
+
+    async def _earlier_versions(self, kind: str, body: dict) -> list[dict]:
+        """The waiting cards a new version makes stale: an earlier version of the same plugin waiting for review, or an
+        earlier brief for the same build waiting on its start card. Their Approve would act on what the owner has moved
+        on from, so they close as superseded when the new card is filed."""
+        key = version_key(kind, body)
+        if key is None:
+            return []
+        return [row for row in await self.app.store.pending_proposals(kind) if version_key(kind, _body(row)) == key]
+
+    async def close_start_cards(self, project: str) -> int:
+        """A build of `project` started another way (asked for outright, or Try again): close the start cards still
+        waiting for it, so no old brief starts a second build. Answers how many closed. Never raises."""
+        try:
+            stale = [row for row in await self.app.store.pending_proposals("desktop_task")
+                     if version_key("desktop_task", _body(row)) == project]
+            closed = [row for row in stale if await self._close(row, "superseded")]
+            if closed:
+                await self.settle_cards()
+        except Exception:
+            log.exception("could not close the start cards of %s", project)
+            return 0
+        return len(closed)
+
+    async def start_card_waiting(self, project: str) -> bool:
+        """Whether a build of `project` waits on its start card."""
+        return any(version_key("desktop_task", _body(row)) == project
+                   for row in await self.app.store.pending_proposals("desktop_task"))
 
     async def _on_facts(self, request: dict) -> bool:
         """Whether a memory-edit request changes layered memory's facts: layered memory is ready and the request names
@@ -1275,6 +1322,9 @@ class Proposals:
         now = app.dispatch.now().astimezone(timezone.utc)
         at = now.isoformat()
         row = await app.store.get_proposal(proposal_id)
+        if (row is not None and row["kind"] in ("plugin", "desktop_task") and row["status"] == "expired"
+                and _body(row).get("closed") == "superseded"):
+            return Decision(SUPERSEDED, "handled")  # an old card's tap: say why it does nothing
         if row is None or row["status"] != "pending":
             return Decision("already handled", "handled")
         # Checked first, so nothing below starts for a version the owner did not see; each claim checks it again in
@@ -1394,7 +1444,7 @@ class Proposals:
             build = body.get("build")
             if build is not None:  # the card's warning goes into the task's snapshot, for a re-ask at run time
                 build = {**build, "outside_content": bool(body.get("outside_content"))}
-            await app.desktop_worker.enqueue(app.owner_id, body["brief"], body["container"], claim=claim, build=build)
+            task_id = await app.desktop_worker.enqueue(app.owner_id, body["brief"], body["container"], claim=claim, build=build)
         except ValueError as error:
             if isinstance(changed, SettingsChanged):
                 return await self._ask_again(row, body, str(changed))
@@ -1407,6 +1457,10 @@ class Proposals:
             if str(error) == "already handled" or again is None or again["status"] != "pending":
                 return Decision("already handled", "handled")  # another tap took it meanwhile
             return Decision(f"Still pending, not started: {error}"[:200], "pending")
+        try:  # which task this card became: a reply about the build it held is measured against that task alone
+            await app.store.kv_set(card_task_key(row["id"]), str(task_id))
+        except Exception:
+            log.exception("could not note the task of proposal %s", row["id"])
         await app.store.record_owner_event(f"Approved proposal #{row['public_id']}")
         return Decision("Approved", "approved", "started")
 
