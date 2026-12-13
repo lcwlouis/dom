@@ -1857,3 +1857,42 @@ async def test_the_put_back_for_a_claimed_but_undone_request_names_the_tool_that
                    owner_ctx(env), keep_word=True, **asked(owner))
     put_back = script.requests[1]["messages"][-1]["content"]
     assert "your tool (calendar) can do it" in put_back and "remind" not in put_back
+
+
+class _FailingRetry:
+    """Answers with the first reply, then raises on the retry (a timed-out call)."""
+
+    def __init__(self, first: dict, error: Exception):
+        self.steps, self.calls = [first, error], 0
+
+    async def complete(self, messages, tools):
+        self.calls += 1
+        step = self.steps.pop(0)
+        if isinstance(step, Exception):
+            raise step
+        return step
+
+
+async def test_a_required_tool_retry_that_raises_sends_the_first_answer(env):
+    """#418: the required-tool put-back's second call timing out lost a whole first answer; a reminder ask too."""
+    from dom import turn_log
+    from dom.tools import REMIND_REQUEST
+
+    owner = "remind me yesterday at 5pm to buy bread"
+    first = "yesterday's 5pm is gone, i can't remind you of the past. tmrw 5pm instead?"
+    client = _FailingRetry({"role": "assistant", "content": said(first)}, httpx.ReadTimeout("slow"))
+    trace = turn_log.TurnTrace()
+    with turn_log.track(trace):
+        actions = await run_turn(client, [{"role": "user", "content": owner}], [a_tool("remind")], owner_ctx(env),
+                                 required_tool=("remind", REMIND_REQUEST), **asked(owner))
+    assert client.calls == 2
+    assert [bubble.text for bubble in actions.bubbles] == [first]
+    assert "Required tool retry gave nothing; the first answer goes out" in trace.steps
+
+
+async def test_a_failing_first_call_still_raises(env):
+    """Control: with no first answer to keep, a failed call is the caller's to handle."""
+    client = _FailingRetry({"role": "assistant", "content": said("x")}, httpx.ReadTimeout("slow"))
+    client.steps.pop(0)
+    with pytest.raises(httpx.ReadTimeout):
+        await run_turn(client, [{"role": "user", "content": "hi"}], [a_tool("remind")], owner_ctx(env))

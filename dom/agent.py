@@ -854,7 +854,18 @@ async def run_turn(
     refusals: Counter[tuple[str, str]] = Counter()  # (tool, refusal text) -> times seen this turn
     stuck = False
     for _ in range(max_steps):
-        reply = await complete(messages, schemas)
+        try:
+            reply = await complete(messages, schemas)
+        except (ModelCallSkipped, ChatBudgetExhausted):
+            raise
+        except Exception as exc:
+            if required_first is None:
+                raise
+            # The required-tool put-back asked again about an answer that was whole: a retry that fails or times out
+            # must not lose it (#418). It goes through the usual checks, as any first answer does.
+            log.warning("required-tool retry failed in chat %s (%s)", ctx.chat_id, type(exc).__name__)
+            actions, reply = first_answer("a failed call")
+            return await settle(actions, reply, restyle=False)
         calls = reply.get("tool_calls")
         if calls and _well_formed(calls):
             trace.append("tools:" + ",".join(str((c.get("function") or {}).get("name")) for c in calls))
