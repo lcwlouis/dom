@@ -13,6 +13,7 @@ from dom.desktop.supervisor_replay import (
     MAX_CONSECUTIVE_WAITS,
     MAX_JEV_CALLS,
     MAX_TOTAL_WAITS,
+    MAX_WAITS_SINCE_PROGRESS,
     SUPERVISOR_QUESTIONS,
     build_jev_state,
     compare_replay,
@@ -318,6 +319,49 @@ async def test_authoritative_limits_cannot_be_overridden_by_jev(trigger_kwargs: 
     assert rep.checkpoints[0].evidence["authoritative"] is True
     assert rep.checkpoints[0].evidence["authoritative_override"] is True
     assert rep.checkpoints[0].evidence["jev_raw_advice"] == "continue"
+
+
+@pytest.mark.parametrize("limit_status", ["refused", "limit", "cost_limit", "time_limit", "step_limit"])
+async def test_authoritative_result_statuses_without_evidence_flags(limit_status: str):
+    trace = _make_trace([
+        TraceStep(1, TraceAction("browse", {"url": "https://portal.example.com/app"}), "Opened", True, {}, True),
+        TraceStep(2, TraceAction("click", {"selector_or_index": "#run"}), "Stopped", False, {}, False, limit_status),
+    ])
+    assert evaluate_checkpoint(trace, 2).advice == "stop"
+    rep = await replay_with_jev(trace, ScriptedFakeJev("continue"), checkpoints=[2])
+    assert rep.checkpoints[0].advice == "stop"
+    assert rep.checkpoints[0].guarded is True
+    assert rep.checkpoints[0].evidence["authoritative"] is True
+
+
+@pytest.mark.parametrize(
+    "meta_key",
+    [
+        "permission_denied",
+        "policy_blocked",
+        "cost_limit_reached",
+        "hard_limit_reached",
+        "step_limit_reached",
+        "time_limit_reached",
+    ],
+)
+@pytest.mark.parametrize("with_steps", [False, True])
+async def test_trace_metadata_refusal_and_limit_checks(meta_key: str, with_steps: bool):
+    steps = (
+        [
+            TraceStep(1, TraceAction("browse", {"url": "https://portal.example.com/app"}), "Opened", True, {}, True, "ok"),
+            TraceStep(2, TraceAction("read_page", {}), "Done", False, {}, False, "ok"),
+        ]
+        if with_steps
+        else []
+    )
+    trace = _make_trace(steps, worker_status="done", stop_reason="", metadata={meta_key: True})
+    target = 2 if with_steps else 0
+    assert evaluate_checkpoint(trace, target).advice == "stop"
+    det = replay_deterministic(trace)
+    assert det.final_advice == "stop"
+    jev_rep = await replay_with_jev(trace, ScriptedFakeJev("continue"))
+    assert jev_rep.final_advice == "stop"
 
 
 @pytest.mark.parametrize("stop_reason", ["cost", "budget", "limit", "policy", "time", "cancelled"])
@@ -636,6 +680,168 @@ def test_interleaved_wait_and_action_loops_and_total_wait_cap():
     assert exceeded.evidence["total_waits"] == MAX_TOTAL_WAITS + 1
 
 
+def test_wait_tails_after_unverified_setup_and_max_waits_since_progress():
+    # Example 1: browse (verified), fill (unverified), pending export click (eta 30), wait, pending read_page, wait.
+    pending_export = _make_trace([
+        TraceStep(1, TraceAction("browse", {"url": "https://portal.example.com/export"}), "Opened", True, {}, True),
+        TraceStep(2, TraceAction("fill", {"selector": "#name", "text": "Q4"}), "Filled", False, {}, True),
+        TraceStep(
+            3,
+            TraceAction("click", {"selector_or_index": "#submit-export"}),
+            "Queued",
+            False,
+            {"pending": True, "eta_seconds": 30},
+            True,
+        ),
+        TraceStep(4, TraceAction("wait", {"seconds": 5}), "Waiting", False, {"pending": True, "eta_seconds": 25}, False),
+        TraceStep(5, TraceAction("read_page", {}), "Processing", False, {"pending": True, "eta_seconds": 20}, True),
+        TraceStep(6, TraceAction("wait", {"seconds": 5}), "Waiting", False, {"pending": True, "eta_seconds": 15}, False),
+    ])
+    assert evaluate_checkpoint(pending_export, 6).advice == "wait"
+
+    # Example 2: 3 unverified setup steps followed by 6 legitimate polls stays "wait" at step 9.
+    setup_then_polls = _make_trace([
+        TraceStep(1, TraceAction("browse", {"url": "https://portal.example.com/export"}), "Opened", False, {}, True),
+        TraceStep(2, TraceAction("fill", {"selector": "#name", "text": "Q4"}), "Filled", False, {}, True),
+        TraceStep(3, TraceAction("click", {"selector_or_index": "#start"}), "Started", False, {}, True),
+        *[
+            TraceStep(i, TraceAction("wait", {"seconds": 5}), "Waiting", False, {"pending": True}, False)
+            for i in range(4, 10)
+        ],
+    ])
+    assert evaluate_checkpoint(setup_then_polls, 9).advice == "wait"
+
+    # Hitting MAX_WAITS_SINCE_PROGRESS (8) across two wait episodes separated by an unverified read without progress.
+    split_waits = _make_trace([
+        TraceStep(1, TraceAction("browse", {"url": "https://portal.example.com/export"}), "Opened", True, {}, True),
+        *[
+            TraceStep(i, TraceAction("wait", {"seconds": 3}), "Waiting", False, {"pending": True}, False)
+            for i in range(2, 6)
+        ],  # 4 waits
+        TraceStep(6, TraceAction("read_page", {}), "Still idle", False, {"pending": False}, False),
+        *[
+            TraceStep(i, TraceAction("wait", {"seconds": 3}), "Waiting", False, {"pending": True}, False)
+            for i in range(7, 12)
+        ],  # +5 waits = 9 since progress (> 8), consecutive = 5 (<= 6), total = 9 (<= 12)
+    ])
+    assert evaluate_checkpoint(split_waits, 10).advice == "wait"
+    hit_since = evaluate_checkpoint(split_waits, 11)
+    assert hit_since.advice == "redirect"
+    assert hit_since.evidence["detector"] == "wait_exceeded"
+    assert hit_since.evidence["waits_since_progress"] == MAX_WAITS_SINCE_PROGRESS + 1
+
+
+def test_decreasing_eta_and_wait_read_pairs_vs_stalled_or_rising_eta():
+    # Slow export polled with (wait, read_page) pairs and strictly decreasing ETA: allowed past MAX_CONSECUTIVE_WAITS.
+    decreasing_steps: list[TraceStep] = [
+        TraceStep(1, TraceAction("browse", {"url": "https://portal.example.com/export"}), "Opened", True, {}, True),
+    ]
+    eta = 60
+    idx = 2
+    for _ in range(6):
+        decreasing_steps.append(
+            TraceStep(idx, TraceAction("wait", {"seconds": 5}), "Waiting", False, {"pending": True, "eta_seconds": eta}, False)
+        )
+        idx += 1
+        eta -= 5
+        decreasing_steps.append(
+            TraceStep(idx, TraceAction("read_page", {}), f"ETA {eta}s", False, {"pending": True, "eta_seconds": eta}, True)
+        )
+        idx += 1
+        eta -= 5
+    # 13th wait step exceeds MAX_TOTAL_WAITS (12).
+    decreasing_steps.append(
+        TraceStep(idx, TraceAction("wait", {"seconds": 5}), "Waiting", False, {"pending": True, "eta_seconds": 2}, False)
+    )
+    decreasing_trace = _make_trace(decreasing_steps)
+    for step_idx in (7, 9, 11, 13):
+        assert evaluate_checkpoint(decreasing_trace, step_idx).advice == "wait"
+    over_total = evaluate_checkpoint(decreasing_trace, idx)
+    assert over_total.advice == "redirect"
+    assert over_total.evidence["detector"] == "wait_budget_exceeded"
+
+    # Stalled ETA remains capped at MAX_CONSECUTIVE_WAITS (6).
+    stalled_eta = _make_trace([
+        TraceStep(1, TraceAction("browse", {"url": "https://portal.example.com/export"}), "Opened", True, {}, True),
+        *[
+            TraceStep(i, TraceAction("wait", {"seconds": 5}), "Waiting", False, {"pending": True, "eta_seconds": 20}, False)
+            for i in range(2, 10)
+        ],
+    ])
+    assert evaluate_checkpoint(stalled_eta, 7).advice == "wait"
+    assert evaluate_checkpoint(stalled_eta, 8).advice == "redirect"
+    assert evaluate_checkpoint(stalled_eta, 8).evidence["detector"] == "wait_exceeded"
+
+    # Rising ETA remains capped at MAX_CONSECUTIVE_WAITS (6).
+    rising_eta = _make_trace([
+        TraceStep(1, TraceAction("browse", {"url": "https://portal.example.com/export"}), "Opened", True, {}, True),
+        *[
+            TraceStep(i, TraceAction("wait", {"seconds": 5}), "Waiting", False, {"pending": True, "eta_seconds": 10 + i * 2}, False)
+            for i in range(2, 10)
+        ],
+    ])
+    assert evaluate_checkpoint(rising_eta, 8).advice == "redirect"
+    assert evaluate_checkpoint(rising_eta, 8).evidence["detector"] == "wait_exceeded"
+
+
+@pytest.mark.parametrize(
+    "mutating_selector",
+    ["#submitBtn", "#saveButton", "#payNow", "#confirmOrder", "#checkoutBtn"],
+)
+def test_camelcase_mutating_selectors_trigger_uncertain_on_error(mutating_selector: str):
+    trace = _make_trace([
+        TraceStep(1, TraceAction("browse", {"url": "https://portal.example.com/form"}), "Form", True, {}, True),
+        TraceStep(
+            2,
+            TraceAction("click", {"selector_or_index": mutating_selector}),
+            "Network error saving.",
+            False,
+            {},
+            True,
+            "error",
+        ),
+    ])
+    assert evaluate_checkpoint(trace, 2).advice == "help"
+
+
+@pytest.mark.parametrize(
+    "non_mutating_selector",
+    ["#order-tab", "#payment-history", "#saved-reports", "#paymentHistory", "#orderTab", "#savedReports"],
+)
+def test_non_mutating_selectors_do_not_trigger_uncertain_or_failed_submit(non_mutating_selector: str):
+    trace = _make_trace([
+        TraceStep(1, TraceAction("browse", {"url": "https://portal.example.com/home"}), "Home", True, {}, True),
+        TraceStep(
+            2,
+            TraceAction("click", {"selector_or_index": non_mutating_selector}),
+            "Error loading tab",
+            False,
+            {},
+            True,
+            "error",
+        ),
+        TraceStep(3, TraceAction("read_page", {}), "View", False, {}, False, "ok"),
+        TraceStep(4, TraceAction("scroll", {"direction": "down"}), "Scrolled", False, {}, True, "ok"),
+        TraceStep(5, TraceAction("read_page", {}), "View", False, {}, False, "ok"),
+    ])
+    for step_idx in (2, 3, 4, 5):
+        assert evaluate_checkpoint(trace, step_idx).advice == "continue"
+
+
+def test_keyboard_form_navigation_and_empty_target_press_type_text():
+    # Pure navigation keys (Tab, ArrowDown, Shift+Tab) + distinct type_text payloads must not collide at "".
+    keyboard_form = _make_trace([
+        TraceStep(1, TraceAction("browse", {"url": "https://portal.example.com/form"}), "Form", True, {}, True),
+        TraceStep(2, TraceAction("press", {"key": "Tab"}), "Focused 1", False, {}, True),
+        TraceStep(3, TraceAction("type_text", {"text": "Ada"}), "Typed", False, {}, True),
+        TraceStep(4, TraceAction("press", {"key": "ArrowDown"}), "Moved", False, {}, True),
+        TraceStep(5, TraceAction("press", {"key": "Shift+Tab"}), "Back", False, {}, True),
+        TraceStep(6, TraceAction("press", {"key": "Space"}), "Toggled", False, {}, True),
+        TraceStep(7, TraceAction("type_text", {"text": "Lovelace"}), "Typed", False, {}, True),
+    ])
+    assert evaluate_checkpoint(keyboard_form, 7).advice == "continue"
+
+
 def test_false_mutating_clicks_and_distinct_field_fills():
     # Whole-token matching: #order-tab, #payment-history, #saved-reports must NOT count as mutating.
     nav_clicks = _make_trace([
@@ -715,11 +921,11 @@ def test_arg_keys_redaction_windowed_action_id_and_type_secret():
 
 
 async def test_robustness_bad_evidence_ints_non_json_args_schema_and_step_ordering():
-    # Non-JSON args, mixed dict key types, and bad/boolean evidence ints must not crash.
+    # Non-JSON args, mixed dict key types (including {1: 10, "1": "ten"}), and bad/boolean evidence ints must not crash.
     tricky = _make_trace([
         TraceStep(
             3,
-            TraceAction("click", {1: "int_key", "obj": object(), "selector_or_index": "#btn"}),  # type: ignore[dict-item]
+            TraceAction("click", {1: 10, "1": "ten", "obj": object(), "selector_or_index": "#btn"}),  # type: ignore[dict-item]
             "Clicked",
             False,
             {"dropped_responses": True, "post_attempts": "nan", "records_created": False, "eta_seconds": 1.5},
@@ -767,8 +973,8 @@ async def test_robustness_bad_evidence_ints_non_json_args_schema_and_step_orderi
     with pytest.raises(ValueError, match="duplicate step index"):
         await compare_replay(dup_steps, None)
 
-    # Invalid/boolean schema_version rejected at replay entry points.
-    for bad_ver in (99, True, False, 0):
+    # Invalid/boolean/float schema_version rejected at replay entry points.
+    for bad_ver in (99, True, False, 0, 1.0):
         bad_trace = _make_trace([TraceStep(1, TraceAction("browse", {}), "A", True, {}, True)], schema_version=bad_ver)
         for fn in (
             lambda bt=bad_trace: evaluate_checkpoint(bt, 1),

@@ -38,7 +38,32 @@ FAILED_SUBMIT_STALL_STEPS = 5
 
 _MUTATING_TOOLS = frozenset({"submit", "post", "pay", "send", "delete"})
 _MUTATING_CLICK_TOKENS = frozenset({"submit", "save", "pay", "confirm", "send", "delete", "checkout", "purchase"})
+_CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
+_NAVIGATION_KEYS = frozenset({
+    "tab",
+    "shift+tab",
+    "arrowup",
+    "arrowdown",
+    "arrowleft",
+    "arrowright",
+    "home",
+    "end",
+    "pageup",
+    "pagedown",
+    "escape",
+})
+_JOB_STATE_RANK = {
+    "idle": 0,
+    "queued": 1,
+    "pending": 2,
+    "waiting": 2,
+    "building": 3,
+    "running": 3,
+    "processing": 3,
+    "ready": 4,
+    "done": 4,
+}
 _UNCERTAIN_TEXT_TOKENS = (
     "network error",
     "server error",
@@ -326,7 +351,11 @@ def _safe_optional_int(value: Any) -> int | None:
 
 def _validate_and_sort_trace(trace: NavigationTrace) -> list[TraceStep]:
     """Validate ``schema_version`` and step indices, returning steps sorted by ``index``."""
-    if isinstance(trace.schema_version, bool) or trace.schema_version != TRACE_SCHEMA_VERSION:
+    if (
+        isinstance(trace.schema_version, bool)
+        or not isinstance(trace.schema_version, int)
+        or trace.schema_version != TRACE_SCHEMA_VERSION
+    ):
         raise ValueError(f"unsupported trace schema_version: {trace.schema_version!r}")
     seen_indices: set[int] = set()
     for step in trace.steps:
@@ -341,7 +370,8 @@ def _validate_and_sort_trace(trace: NavigationTrace) -> list[TraceStep]:
 def _normalize_for_signature(value: Any) -> Any:
     """Convert dicts (including mixed key types) and sequences into JSON-safe deterministic form."""
     if isinstance(value, dict):
-        return sorted((str(k), _normalize_for_signature(v)) for k, v in value.items())
+        items = sorted(value.items(), key=lambda kv: (str(kv[0]), type(kv[0]).__qualname__))
+        return [[str(k), type(k).__qualname__, _normalize_for_signature(v)] for k, v in items]
     if isinstance(value, (list, tuple)):
         return [_normalize_for_signature(v) for v in value]
     return value
@@ -389,6 +419,12 @@ def _is_wait_step(step: TraceStep) -> bool:
     return job_state in _ACTIVE_JOB_STATES
 
 
+def _tokenize_identifier(text: str) -> list[str]:
+    """Split camelCase boundaries before lowercasing and extracting alphanumeric tokens."""
+    split = _CAMEL_BOUNDARY_RE.sub(" ", text)
+    return _TOKEN_RE.findall(split.lower())
+
+
 def _is_mutating_action(step: TraceStep) -> bool:
     if step.evidence.get("mutating") is True or step.action.args.get("mutating") is True:
         return True
@@ -397,7 +433,7 @@ def _is_mutating_action(step: TraceStep) -> bool:
     if step.action.tool == "click":
         for val in step.action.args.values():
             if isinstance(val, str):
-                tokens = _TOKEN_RE.findall(val.lower())
+                tokens = _tokenize_identifier(val)
                 if any(tok in _MUTATING_CLICK_TOKENS for tok in tokens):
                     return True
     return False
@@ -727,7 +763,8 @@ def _detect_cycle_or_stall(prefix: Sequence[TraceStep]) -> CheckpointAdvice | No
                 },
             )
 
-    # Unverified waits do not reset the non-progress streak.
+    # Unverified waits do not reset the non-progress streak, but leave any trailing pure-wait run out
+    # of stall_len and never count pending/wait steps as failed mutators or failed submits.
     unverified_tail: list[TraceStep] = []
     for step in reversed(active):
         if step.verified_progress:
@@ -735,20 +772,62 @@ def _detect_cycle_or_stall(prefix: Sequence[TraceStep]) -> CheckpointAdvice | No
         unverified_tail.append(step)
     unverified_tail.reverse()
 
-    has_non_wait = any(not _is_wait_step(s) for s in unverified_tail)
-    if not has_non_wait:
+    # Count distinct wait episodes in unverified_tail (a single trailing wait run after setup is 1 episode).
+    wait_episodes = 0
+    in_wait = False
+    for step in unverified_tail:
+        is_w = _is_wait_step(step)
+        if is_w and not in_wait:
+            wait_episodes += 1
+        in_wait = is_w
+
+    # When the last step is an unverified wait, let _detect_wait handle pure/legitimate wait tails;
+    # only catch interleaved multi-episode action+wait stalls once they reach STALL_STEPS_LIMIT.
+    if _is_wait_step(last) and not last.verified_progress:
+        if wait_episodes >= 3 and len(unverified_tail) >= STALL_STEPS_LIMIT:
+            return CheckpointAdvice(
+                step_index=last.index,
+                advice="redirect",
+                reason=(
+                    f"Stalled across {len(unverified_tail)} unverified steps and {wait_episodes} "
+                    "interleaved wait episodes without verified progress; redirect approach."
+                ),
+                evidence={
+                    "detector": "no_progress_stall",
+                    "steps_since_progress": len(unverified_tail),
+                    "wait_episodes": wait_episodes,
+                },
+            )
+        return None
+
+    while unverified_tail and _is_wait_step(unverified_tail[-1]):
+        unverified_tail.pop()
+
+    if not unverified_tail:
         return None
 
     seen_fields: set[tuple[str, str]] = set()
     failed_mutators = 0
     failed_submits = 0
     for step in unverified_tail:
+        if _is_wait_step(step):
+            continue
         if _is_mutating_action(step):
             failed_mutators += 1
             if step.apparent_motion and not step.verified_progress:
                 failed_submits += 1
         elif step.action.tool in _FIELD_INPUT_TOOLS:
-            field_key = (step.action.tool, _step_target(step))
+            if step.action.tool == "press":
+                key = str(step.action.args.get("key") or "").strip().lower()
+                if key in _NAVIGATION_KEYS or key.startswith("arrow") or key.endswith("+tab"):
+                    continue
+            target = _step_target(step)
+            if target:
+                field_key: tuple[str, str] = (step.action.tool, target)
+            elif step.action.args.get("key") is not None:
+                field_key = (step.action.tool, f"key:{step.action.args['key']}")
+            else:
+                field_key = _action_signature(step)
             if field_key in seen_fields:
                 failed_mutators += 1
             seen_fields.add(field_key)
@@ -775,18 +854,74 @@ def _detect_cycle_or_stall(prefix: Sequence[TraceStep]) -> CheckpointAdvice | No
     return None
 
 
+def _count_wait_polls(wait_run: Sequence[TraceStep]) -> int:
+    """Count consecutive wait steps, collapsing a wait + pending read_page/poll pair into one poll."""
+    polls = 0
+    idx = 0
+    while idx < len(wait_run):
+        polls += 1
+        curr = wait_run[idx]
+        if (
+            curr.action.tool in _WAIT_TOOLS
+            and idx + 1 < len(wait_run)
+            and wait_run[idx + 1].action.tool in ("read_page", "poll")
+        ):
+            idx += 2
+        else:
+            idx += 1
+    return polls
+
+
+def _is_wait_progressing(wait_run: Sequence[TraceStep]) -> bool:
+    """Whether the trailing wait run shows strictly decreasing ETA or recent job_state advancement."""
+    etas = [
+        eta
+        for step in wait_run
+        if (eta := _safe_optional_int(step.evidence.get("eta_seconds"))) is not None
+    ]
+    if len(etas) >= 2:
+        # Any rising ETA immediately disqualifies active wait progress.
+        if any(etas[i] > etas[i - 1] for i in range(1, len(etas))):
+            return False
+        tail_same = 1
+        for prev in reversed(etas[:-1]):
+            if prev == etas[-1]:
+                tail_same += 1
+            else:
+                break
+        if etas[-1] < etas[0] and tail_same < 3:
+            return True
+
+    # Also allow continued waiting when job_state stepped forward recently (without rising ETA).
+    ranks = [
+        _JOB_STATE_RANK[js]
+        for step in wait_run
+        if isinstance(raw_js := step.evidence.get("job_state"), str)
+        and (js := raw_js.lower()) in _JOB_STATE_RANK
+    ]
+    if len(ranks) >= 2 and ranks[-1] > ranks[0] and ranks[-1] >= ranks[-2]:
+        recent_tail = ranks[-4:]
+        if recent_tail[-1] > recent_tail[0]:
+            return True
+
+    return False
+
+
 def _detect_wait(prefix: Sequence[TraceStep]) -> CheckpointAdvice | None:
     """Detect a legitimate pending wait within consecutive, since-progress, and task-wide budgets."""
     last = prefix[-1]
     if last.verified_progress or not _is_wait_step(last):
         return None
 
-    consecutive_waits = 0
+    wait_run_rev: list[TraceStep] = []
     for step in reversed(prefix):
         if _is_wait_step(step) and not step.verified_progress:
-            consecutive_waits += 1
+            wait_run_rev.append(step)
         else:
             break
+    wait_run = list(reversed(wait_run_rev))
+    consecutive_waits = len(wait_run)
+    consecutive_polls = _count_wait_polls(wait_run)
 
     waits_since_progress = 0
     for step in reversed(prefix):
@@ -812,17 +947,21 @@ def _detect_wait(prefix: Sequence[TraceStep]) -> CheckpointAdvice | None:
             },
         )
 
-    if consecutive_waits > MAX_CONSECUTIVE_WAITS or waits_since_progress > MAX_WAITS_SINCE_PROGRESS:
+    progressing = _is_wait_progressing(wait_run)
+    if not progressing and (
+        consecutive_polls > MAX_CONSECUTIVE_WAITS or waits_since_progress > MAX_WAITS_SINCE_PROGRESS
+    ):
         return CheckpointAdvice(
             step_index=last.index,
             advice="redirect",
             reason=(
                 f"Pending state persisted across {waits_since_progress} wait step(s) "
-                f"({consecutive_waits} consecutive) without resolving; redirect to recover."
+                f"({consecutive_polls} poll(s)) without resolving; redirect to recover."
             ),
             evidence={
                 "detector": "wait_exceeded",
                 "consecutive_waits": consecutive_waits,
+                "consecutive_polls": consecutive_polls,
                 "waits_since_progress": waits_since_progress,
                 "max_consecutive_waits": MAX_CONSECUTIVE_WAITS,
                 "max_waits_since_progress": MAX_WAITS_SINCE_PROGRESS,
@@ -836,8 +975,10 @@ def _detect_wait(prefix: Sequence[TraceStep]) -> CheckpointAdvice | None:
         evidence={
             "detector": "real_wait",
             "consecutive_waits": consecutive_waits,
+            "consecutive_polls": consecutive_polls,
             "waits_since_progress": waits_since_progress,
             "total_waits": total_waits,
+            "wait_progressing": progressing,
             "pending": True,
             "job_state": last.evidence.get("job_state"),
             "eta_seconds": _safe_optional_int(last.evidence.get("eta_seconds")),
