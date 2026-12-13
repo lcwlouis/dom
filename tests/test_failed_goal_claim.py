@@ -3,11 +3,13 @@ a reply saying the goal was updated, set or noted is corrected, as #457 corrects
 real turn (run_turn, the tools, the ledger and verify) with a scripted model, and has a control where the change went
 through. Names and data are made up."""
 
+import json
+
 import httpx
 
 from dom.actions import REQUESTED_ACTIONS
 from dom.agent import run_turn
-from dom.tools import GOALS_TOOL
+from dom.tools import GOALS_TOOL, REMIND_TOOL
 from dom.turn_ledger import GOAL_UNCHANGED
 from test_agent import Script, call, reply, said
 from test_confirmed_action_survives import owner_ctx, reading_goal
@@ -97,3 +99,123 @@ async def test_a_goal_change_recalled_on_a_turn_about_nothing_else_is_left_alone
     recap = "you pushed it last week, and i updated your goal to Sun 20 Dec then."
     sent = await turn(app, "when is my reading goal due?", reply(said(recap)), requested=())
     assert sent == recap
+
+
+# ---- contextual claims, read by Jev (R3), and progress talk that stands (S8) --------------------------------------
+
+REFUSED_MOVE = reply(tool_calls=[call("goals", {"action": "update", "goal_id": "g0000000000000ff",
+                                                 "target_date": "2026-12-27"})])
+
+
+class SentenceJev:
+    """Jev reading each draft sentence it is given: "changed" where the sentence holds one of `changed`, else "other"."""
+
+    def __init__(self, *changed: str):
+        self.changed = changed
+        self.read: list[str] = []
+
+    async def decide(self, state, questions):
+        draft = json.loads(state)["draft"].splitlines()
+        out = {}
+        for key in questions:
+            n = int(key.rsplit("_", 1)[1])
+            sentence = draft[n].split(": ", 1)[1]
+            self.read.append(sentence)
+            out[key] = {"type": "choice", "confidence": 0.9,
+                        "choice": "changed" if any(words in sentence for words in self.changed) else "other"}
+        return out
+
+
+async def test_a_refused_move_said_with_a_pronoun_is_corrected(make_app):
+    app = make_app()
+    await reading_goal(app)
+    app.dispatch.jev = SentenceJev()  # code alone is sure: "pushed it to" leads its clause, and nothing changed
+    sent = await turn(app, OWNER_TEXT, REFUSED_MOVE, reply(said("pushed it to Sun 27 Dec. enjoy the weekend!")))
+    assert await target(app) == "2026-12-20"
+    assert sent == f"{GOAL_UNCHANGED} enjoy the weekend!"
+
+
+async def test_control_the_same_pronoun_claim_stands_when_the_move_went_through(make_app):
+    app = make_app()
+    gid = await reading_goal(app)
+    app.dispatch.jev = SentenceJev("pushed it")
+    sent = await turn(app, OWNER_TEXT,
+                      reply(tool_calls=[call("goals", {"action": "update", "goal_id": gid, "target_date": "2026-12-27"})]),
+                      reply(said("pushed it to Sun 27 Dec. enjoy the weekend!")))
+    assert await target(app) == "2026-12-27"
+    assert sent == "pushed it to Sun 27 Dec. enjoy the weekend!"
+    assert app.dispatch.jev.read == []  # a goal changed and none was refused: nothing for Jev to read
+
+
+async def test_a_refused_move_said_as_how_the_goal_stands_is_corrected(make_app):
+    app = make_app()
+    await reading_goal(app)
+    app.dispatch.jev = SentenceJev("now due Sun 27 Dec")
+    sent = await turn(app, OWNER_TEXT, REFUSED_MOVE, reply(said("Paper Lanterns is now due Sun 27 Dec.")))
+    assert await target(app) == "2026-12-20"
+    assert sent == GOAL_UNCHANGED
+
+
+async def test_without_jev_a_refused_moves_own_date_fails_closed(make_app):
+    app = make_app()
+    await reading_goal(app)
+    app.dispatch.jev = None
+    sent = await turn(app, OWNER_TEXT, REFUSED_MOVE, reply(said("Paper Lanterns is now due Sun 27 Dec.")))
+    assert sent == GOAL_UNCHANGED
+
+
+async def test_control_a_recap_and_an_unrelated_date_stand_beside_a_refused_move(make_app):
+    """The paired controls for R3: on the same refused turn, a sentence saying how the goal stood and one giving
+    another date are read as "other" by Jev and stand."""
+    app = make_app()
+    await reading_goal(app)
+    app.dispatch.jev = SentenceJev("now due Sun 27 Dec")
+    draft = "it's still due Sun 20 Dec for now. your dentist is on Mon 28 Dec."
+    sent = await turn(app, OWNER_TEXT, REFUSED_MOVE, reply(said(draft)))
+    assert sent == draft
+    assert app.dispatch.jev.read == ["it's still due Sun 20 Dec for now.", "your dentist is on Mon 28 Dec."]
+
+
+async def test_the_goal_claim_check_asks_jev_nothing_outside_the_owners_dm(make_app):
+    """The owner-DM gate: a turn elsewhere never sends this turn's receipts to Jev for a goal claim."""
+    import dataclasses
+
+    app = make_app()
+    await reading_goal(app)
+    jev = app.dispatch.jev = SentenceJev("now due Sun 27 Dec")
+    script = Script(REFUSED_MOVE, reply(said("Paper Lanterns is now due Sun 27 Dec.")))
+    group = dataclasses.replace(owner_ctx(app, OWNER_TEXT), scope="group")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(script)) as http:
+        await run_turn(chat(http, app), [{"role": "user", "content": OWNER_TEXT}], [GOALS_TOOL], group,
+                       keep_word=True, requested=GOAL_ASKED)
+    assert jev.read == []
+
+
+async def test_progress_talk_on_a_goal_turn_stands(make_app):
+    """S8: on a goal turn with no change, sentences about progress, or how a goal was set, aren't claims of a change."""
+    app = make_app()
+    await reading_goal(app)
+    draft = ("nice, 50 pages done toward your goal! you've made great progress on your goal. "
+             "your goal was set for Sun 20 Dec.")
+    jev = SentenceJev("pushed")
+    for app.dispatch.jev in (jev, None):
+        sent = await turn(app, "read 50 pages today, maybe push my goal?", reply(said(draft)))
+        assert sent == draft
+    assert len(jev.read) == 3  # each was read, and none said a change
+
+
+async def test_a_check_in_set_on_a_goal_counts_as_a_goal_change(make_app):
+    """S7: a reminder set on a goal changes the goal too, so "added a check-in to your goal" is true."""
+    app = make_app()
+    gid = await reading_goal(app)
+    app.dispatch.jev = SentenceJev()
+    script = Script(reply(tool_calls=[call("remind", {"action": "create", "text": "read 20 pages",
+                                                      "when": "2026-12-14T19:00:00", "goal_id": gid})]),
+                    reply(said("added a check-in to your goal.")))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(script)) as http:
+        answer = await run_turn(chat(http, app), [{"role": "user", "content": "add a check-in to my reading goal"}],
+                                [GOALS_TOOL, REMIND_TOOL], owner_ctx(app, "add a check-in to my reading goal"),
+                                keep_word=True, requested=GOAL_ASKED)
+    sent = "\n".join(bubble.text for bubble in answer.bubbles)
+    assert GOAL_UNCHANGED not in sent
+    assert "check-in" in sent

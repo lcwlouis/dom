@@ -16,10 +16,10 @@ from dom.actions import REQUESTED_ACTIONS
 from dom.agent import execute_tool_call, run_turn
 from dom.telegram import handlers
 from dom.tools import BETWEEN_CHATS, TurnCtx
-from dom.turn_effects import CUT_OFF_LEAD
+from dom.cross_chat import DROPPED_BY_OWNER
 from dom.turn_ledger import FOLLOW_UP_OPEN
 from test_agent import Script, call, reply, said
-from test_turn_effects import Model, owner_message, restart, sent_texts, use
+from test_turn_effects import Model, owner_message, restart, sent_texts, told, use
 from test_usage import chat, online
 from tghelpers import OWNER, drain_dispatch
 
@@ -51,13 +51,13 @@ def pick(choice: str, confidence: float = 0.9) -> dict:
     return {"type": "choice", "choice": choice, "confidence": confidence}
 
 
-async def follow_up(app, sender: int, name: str, gist: str, msg_id: int) -> int:
+async def follow_up(app, sender: int, name: str, gist: str, msg_id: int, *, shadow: bool = False) -> int:
     await app.store.resolve_person(sender, name.lower(), name)
     at = app.dispatch.now()
     return await app.store.add_follow_up(-100500, at, {
         "source_scope": "group", "source_title": "Racket Club", "source_msg_id": msg_id, "said_by": sender,
         "gist": gist, "care": "plain", "target_chat_id": -100500, "due_at": at + timedelta(days=1), "why": "noted",
-        "shadow": False, "expires_at": at + timedelta(days=7),
+        "shadow": shadow, "expires_at": at + timedelta(days=7),
     })
 
 
@@ -69,9 +69,9 @@ async def state_of(app, item_id: int) -> str:
     return (await app.store.mind_item(item_id))["state"]
 
 
-def ctx(app, *texts: str) -> TurnCtx:
-    return TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app, reminders=app.dispatch.reminders,
-                   owner_texts=texts, owner_texts_unread=True)
+def ctx(app, *texts: str, unread: bool = True, scope: str = "owner_dm") -> TurnCtx:
+    return TurnCtx(scope, OWNER, OWNER, app.home, app.store, OWNER, app=app, reminders=app.dispatch.reminders,
+                   owner_texts=texts, owner_texts_unread=unread)
 
 
 async def run(args: dict, turn: TurnCtx) -> str:
@@ -164,17 +164,46 @@ async def test_a_follow_up_closed_meanwhile_gives_no_receipt(make_app):
     assert result == "error: Not dropped: that follow-up closed meanwhile."
 
 
+async def test_a_turn_going_back_to_an_answered_message_drops_nothing(make_app):
+    """The owner_texts_unread gate: words Dom already answered are not this turn's say-so."""
+    app = make_app()
+    badminton, _ = await two_open(app)
+    app.dispatch.jev = Jev(called_off=pick(f"f{badminton}"))
+    result = await run({"action": "drop"}, ctx(app, CALL_OFF, unread=False))
+    assert result.startswith("error: Not dropped: only the owner's own words")
+    assert app.dispatch.jev.calls == [] and await state_of(app, badminton) == "open"
+
+
+async def test_a_shadow_follow_up_is_never_offered_or_dropped(make_app):
+    app = make_app()
+    badminton, _ = await two_open(app)
+    ghost = await follow_up(app, ALICE, "Alice", "ask how the badminton final went", 13, shadow=True)
+    app.dispatch.jev = Jev(called_off=pick(f"f{badminton}"))
+    await drop(app, CALL_OFF)
+    [(state, questions)] = app.dispatch.jev.calls
+    assert f"f{ghost}" not in questions["called_off"]["criteria"] and await state_of(app, ghost) == "open"
+
+
+async def test_jev_reads_only_the_owners_words_never_the_models_description(make_app):
+    app = make_app()
+    badminton, _ = await two_open(app)
+    app.dispatch.jev = Jev(called_off=pick(f"f{badminton}"))
+    await drop(app, CALL_OFF, description="the interview, Dom thinks")
+    [(state, _)] = app.dispatch.jev.calls
+    assert json.loads(state) == {"owner": [CALL_OFF]}
+
+
 # ---- the claim check ------------------------------------------------------------------------------------------------
 
 
 RULE_ASKED = tuple(action for action in REQUESTED_ACTIONS if action.kind == "rule")  # Jev's intent answer
 
 
-async def turn(app, owner_text: str, *replies) -> str:
+async def turn(app, owner_text: str, *replies, scope: str = "owner_dm") -> str:
     script = Script(*replies)
     async with httpx.AsyncClient(transport=httpx.MockTransport(script)) as http:
         answer = await run_turn(chat(http, app), [{"role": "user", "content": owner_text}], [BETWEEN_CHATS],
-                                ctx(app, owner_text), keep_word=True, requested=RULE_ASKED)
+                                ctx(app, owner_text, scope=scope), keep_word=True, requested=RULE_ASKED)
     return "\n".join(bubble.text for bubble in answer.bubbles)
 
 
@@ -210,6 +239,85 @@ async def test_a_refused_drop_reported_as_done_is_corrected(make_app):
     assert sent == f"{FOLLOW_UP_OPEN} talk soon!"
 
 
+async def test_a_saved_rule_about_check_ins_is_not_corrected_as_a_drop(make_app):
+    """S3: after a rule add, Dom speaks of the rule; the drop claim check doesn't read the reply at all."""
+    app = make_app()
+    await two_open(app)
+    app.dispatch.jev = Jev(said_=pick("dropped"))
+    sent = await turn(app, "never check back on Alice's stuff",
+                      reply(tool_calls=[call("between_chats", {"action": "add", "about": "follow_ups", "effect": "never",
+                                                               "description": "Alice's things", "person": "Alice"})]),
+                      reply(said("saved it: no more checking back on Alice's things.")))
+    assert FOLLOW_UP_OPEN not in sent
+    assert not any("said_0" in questions for _, questions in app.dispatch.jev.calls)
+    criteria = __import__("dom.turn_ledger", fromlist=["_FOLLOW_UP_CLAIM"])._FOLLOW_UP_CLAIM["criteria"]
+    assert "rule about check-ins from now on" in criteria["other"]
+
+
+async def test_dropped_both_beside_a_refused_drop_is_corrected(make_app):
+    """S9: one drop went through and one was refused, so "dropped both" says more than was done."""
+    app = make_app()
+    badminton, interview = await two_open(app)
+    picks = iter([pick(f"f{badminton}"), pick("unclear")])
+
+    async def jev_reads(words, open_ones):
+        choice = next(picks)["choice"]
+        return "unclear" if choice == "unclear" else next(item for item in open_ones if f"f{item['id']}" == choice)
+
+    app.dispatch.cross_chat._called_off = jev_reads
+    app.dispatch.jev = Jev(said_0=pick("dropped"))
+    sent = await turn(app, "no need to check back about the badminton or the interview",
+                      reply(tool_calls=[call("between_chats", {"action": "drop"}, "a"),
+                                        call("between_chats", {"action": "drop"}, "b")]),
+                      reply(said("dropped both.")))
+    assert await state_of(app, badminton) == "dropped" and await state_of(app, interview) == "open"
+    assert FOLLOW_UP_OPEN in sent
+    [(state, _)] = app.dispatch.jev.calls
+    assert json.loads(state)["dropped"] == [BADMINTON]
+
+
+async def test_control_naming_only_the_one_dropped_beside_a_refused_drop_stands(make_app):
+    app = make_app()
+    badminton, interview = await two_open(app)
+    picks = iter([pick(f"f{badminton}"), pick("unclear")])
+
+    async def jev_reads(words, open_ones):
+        choice = next(picks)["choice"]
+        return "unclear" if choice == "unclear" else next(item for item in open_ones if f"f{item['id']}" == choice)
+
+    app.dispatch.cross_chat._called_off = jev_reads
+    app.dispatch.jev = Jev(said_0=pick("dropped_listed"))
+    sent = await turn(app, "no need to check back about the badminton or the interview",
+                      reply(tool_calls=[call("between_chats", {"action": "drop"}, "a"),
+                                        call("between_chats", {"action": "drop"}, "b")]),
+                      reply(said("dropped the badminton one.")))
+    assert sent.startswith("dropped the badminton one.")
+
+
+async def test_a_drop_made_last_turn_may_be_told_as_already_done(make_app):
+    """S10: the badminton follow-up was called off a turn ago; "already dropped that one" is true."""
+    app = make_app()
+    badminton, _ = await two_open(app)
+    await app.store.settle_follow_up(badminton, app.dispatch.now(), state="dropped", why="the owner said not to",
+                                     drop_reason=DROPPED_BY_OWNER)
+    app.dispatch.jev = Jev(called_off=pick("none"), said_=pick("dropped_listed"))
+    sent = await turn(app, CALL_OFF,
+                      reply(tool_calls=[call("between_chats", {"action": "drop", "description": "the badminton"})]),
+                      reply(said("already dropped that one.")))
+    assert sent == "already dropped that one."
+    state = next(state for state, questions in app.dispatch.jev.calls if "said_0" in questions)
+    assert json.loads(state)["dropped"] == [BADMINTON]
+
+
+async def test_the_claim_check_reads_nothing_outside_the_owners_dm(make_app):
+    app = make_app()
+    await two_open(app)
+    app.dispatch.jev = Jev(said_=pick("dropped"))
+    sent = await turn(app, CALL_OFF, reply(said("It was already dropped.")), scope="group")
+    assert sent == "It was already dropped."
+    assert app.dispatch.jev.calls == []
+
+
 # ---- a restart ------------------------------------------------------------------------------------------------------
 
 
@@ -219,7 +327,7 @@ async def test_a_drop_cut_off_before_the_reply_is_told_once_and_the_others_stay_
     badminton, interview = await two_open(app)
     cross = app.dispatch.cross_chat
 
-    async def jev_reads(words, open_ones, hint):  # Jev's pick, without a Jev on the whole dispatch
+    async def jev_reads(words, open_ones):  # Jev's pick, without a Jev on the whole dispatch
         return next(item for item in open_ones if item["id"] == badminton)
 
     cross._called_off = jev_reads
@@ -236,7 +344,7 @@ async def test_a_drop_cut_off_before_the_reply_is_told_once_and_the_others_stay_
     await app.dispatch.tick()
     await drain_dispatch(app.dispatch)
     assert after.requests == []
-    assert sent_texts(app) == [f'{CUT_OFF_LEAD}\ndropped the follow-up "{BADMINTON}", so no checking back on it.']
+    assert sent_texts(app) == told(f'dropped the follow-up "{BADMINTON}", so no checking back on it.')
     assert await state_of(app, interview) == "open"  # the other one, untouched
     assert await app.store.turn_effects(OWNER) == []
 
@@ -247,7 +355,7 @@ async def test_a_drop_stopped_mid_call_is_read_from_the_follow_ups(make_app):
     badminton, interview = await two_open(app)
     cross, reached = app.dispatch.cross_chat, asyncio.Event()
 
-    async def jev_reads(words, open_ones, hint):
+    async def jev_reads(words, open_ones):
         return next(item for item in open_ones if item["id"] == badminton)
 
     real = app.store.settle_follow_up
@@ -270,5 +378,40 @@ async def test_a_drop_stopped_mid_call_is_read_from_the_follow_ups(make_app):
     await app.dispatch.tick()
     await drain_dispatch(app.dispatch)
     assert after.requests == []
-    assert sent_texts(app) == [f'{CUT_OFF_LEAD}\ndropped the follow-up "{BADMINTON}", so no checking back on it.']
+    assert sent_texts(app) == told(f'dropped the follow-up "{BADMINTON}", so no checking back on it.')
     assert await state_of(app, interview) == "open"
+    assert (await app.store.mind_item(badminton))["drop_reason"] == DROPPED_BY_OWNER  # the owner's, not a lapse
+
+
+async def test_a_drop_stopped_while_choosing_is_never_credited_with_another_drop(make_app):
+    """R2: the drop stops while Jev is choosing; the owner then drops the interview himself. Nothing was bound to the
+    turn, so the interview's drop is not told as its doing: the turn runs again and drops the badminton."""
+    app = make_app()
+    await online(app, OWNER)
+    badminton, interview = await two_open(app)
+    cross, reached = app.dispatch.cross_chat, asyncio.Event()
+
+    async def jev_stops(words, open_ones):
+        reached.set()
+        await asyncio.Future()
+
+    cross._called_off = jev_stops
+    use(app, Model(reply(tool_calls=[call("between_chats", {"action": "drop", "description": "the badminton"})])))
+    await handlers.handle_message(app, owner_message(app, 1, CALL_OFF))
+    await asyncio.wait_for(reached.wait(), timeout=5)
+    await app.dispatch.close()
+    await app.store.settle_follow_up(interview, app.dispatch.now(), state="dropped", why="the owner said not to",
+                                     drop_reason=DROPPED_BY_OWNER)
+
+    async def jev_reads(words, open_ones):
+        return next(item for item in open_ones if item["id"] == badminton)
+
+    after = Model(reply(tool_calls=[call("between_chats", {"action": "drop", "description": "the badminton"})]),
+                  reply(said("dropped the badminton one!")))
+    restart(app, after, minutes=1)
+    app.dispatch.cross_chat._called_off = jev_reads
+    await app.dispatch.tick()
+    await drain_dispatch(app.dispatch)
+    assert sent_texts(app) == ["dropped the badminton one!"]
+    assert INTERVIEW not in "".join(sent_texts(app))
+    assert await state_of(app, badminton) == "dropped"
