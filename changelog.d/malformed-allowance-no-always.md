@@ -1,1 +1,0 @@
-- **No "Allow always" that can never work.** A secret-typing approval card whose saved allowance is not valid now offers only Allow once and Reject, instead of an "Allow always" that is refused every time.
