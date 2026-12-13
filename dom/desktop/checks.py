@@ -77,11 +77,12 @@ LIMITS = {
     "page": ("--memory", "1024m", "--memory-swap", "1024m", "--pids-limit", "160", "--cpus", "1", "--shm-size", "256m",
              "--tmpfs", "/tmp:rw,nosuid,nodev,size=256m"),
 }
+LIMITS["accept"] = LIMITS["page"]  # the acceptance run (dom.desktop.acceptance): the page check's browser, a few tabs
 # The probe's browser keeps its own sandbox, which needs SYS_CHROOT (one of the desktop container's own capabilities,
 # only in the bounding set for a non-root user) and Dom's seccomp profile; every other check container has no
 # capability and Docker's default profile.
-CAPABILITIES = {"probe": ("SYS_CHROOT",), "page": ("SYS_CHROOT",)}
-SECCOMP = {action: ("--security-opt", f"seccomp={SECCOMP_PROFILE}") for action in ("probe", "page")}
+CAPABILITIES = {"probe": ("SYS_CHROOT",), "page": ("SYS_CHROOT",), "accept": ("SYS_CHROOT",)}
+SECCOMP = {action: ("--security-opt", f"seccomp={SECCOMP_PROFILE}") for action in ("probe", "page", "accept")}
 
 
 class CheckError(Exception):

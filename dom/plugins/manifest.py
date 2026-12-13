@@ -61,7 +61,13 @@ PLUGIN_FORMAT = (
     "`dom:upload` event with detail id, kind, mine and at, `await dom.uploads()` lists the chat's uploads that way, "
     "`await dom.image(id)` gives an image as a data: URL for an img, `await dom.download(id)` offers a PDF to the viewer, "
     "and `await dom.deleteUpload(id)` deletes the viewer's own. Give the page an html lang, a title and a main landmark. It must have no console errors, no attempted network requests and no "
-    "serious accessibility problems: it is checked with axe-core at 390 px and 1280 px wide."
+    "serious accessibility problems: it is checked with axe-core at 390 px and 1280 px wide. "
+    "A page of a storage plugin then gets Dom's acceptance run, in a group when the page is offered there: viewers "
+    "open it, press its first button, and reopen it. A press must be saved by the tool it calls and shown when the "
+    "page opens again; everyone in a chat shares that chat's state; two viewers pressing at once must both count (the "
+    "tool changes what is stored, never sets a value the page worked out); and a press retried after a failed call "
+    "must count once (send an id with each press, keep it until the call succeeds, and have the tool ignore an id "
+    "it has seen)."
 )
 COMMAND_KEYS = ("name", "description", "scopes")
 PANEL_KEYS = ("id", "title")

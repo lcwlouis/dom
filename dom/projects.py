@@ -903,7 +903,8 @@ def prepare(home: Path, spec: dict, approved: Manifest | None = None) -> dict:
         snapshot |= {"engine": SUBSCRIPTION, "limits": check_limits(spec.get("limits")),
                      "policy": spec.get("policy"), "approved": spec.get("approved") is True,
                      "outside_content": spec.get("outside_content") is not False}
-    return snapshot | ({"samples": spec["samples"]} if spec.get("samples") else {})
+    return snapshot | ({"samples": spec["samples"]} if spec.get("samples") else {}) | (
+        {"page": True} if spec.get("page") is True else {})
 
 
 def _rewrite(parent: Path, name: str, manifest: bytes) -> None:
@@ -972,6 +973,9 @@ def build_spec(args: dict) -> dict | None:
     samples = check_samples(args.get("sample_urls"))
     if samples and checks != PLUGIN_CHECKS:
         raise ProjectError("sample_urls only go with a plugin build")
+    page = args.get("page") is True  # the owner asked for a page: acceptance fails a plugin without one
+    if page and checks != PLUGIN_CHECKS:
+        raise ProjectError("page only goes with a plugin build")
     create = None
     if args.get("why") not in (None, ""):
         create = manifest_from({
@@ -990,7 +994,7 @@ def build_spec(args: dict) -> dict | None:
             spec["limits"] = check_limits(args["limits"])
         if "policy" in args:  # the agent and its rules the card showed: no run goes ahead under others
             spec["policy"] = check_policy(args["policy"])
-    return spec | ({"samples": samples} if samples else {})
+    return spec | ({"samples": samples} if samples else {}) | ({"page": True} if page else {})
 
 
 def check_limits(limits: object) -> dict:
@@ -1103,7 +1107,7 @@ def check_spec(spec: object) -> dict:
     if create is not None and not isinstance(create, dict):
         raise ProjectError("the new project's details are not readable")
     fields = {"project": spec.get("name"), "checks": spec.get("checks"), "sample_urls": spec.get("samples"),
-              "engine": spec.get("engine")}
+              "engine": spec.get("engine"), "page": spec.get("page")}
     if spec.get("engine") == SUBSCRIPTION:
         fields["limits"] = spec.get("limits")
         if "policy" in spec:  # a card from before the policy was recorded has none, and its tap asks again
@@ -1144,6 +1148,8 @@ def spec_detail(spec: dict) -> str:
         lines.append(f"Plugin: {commands['plugin']}")
     if spec.get("samples"):
         lines.append(f"Sample URLs, fetched once before the internet is cut: {', '.join(spec['samples'])}")
+    if spec.get("page") is True:
+        lines.append("Page: asked for. Dom's acceptance run uses it as several viewers before it can be ready.")
     if spec.get("engine") == SUBSCRIPTION and isinstance(limits := spec.get("limits"), dict):
         policy = spec.get("policy")
         agent = f"{agent_label(policy)} on your subscription" if isinstance(policy, dict) else "your subscription coding agent"
@@ -1469,8 +1475,16 @@ def summary(receipt: dict) -> dict:
         "plugin_name": receipt["plugin"].get("name") if isinstance(receipt.get("plugin"), dict) else None,
         "tests_changed": len(receipt.get("tests_changed") or []),
         "outcome": receipt.get("outcome"),
-    } | ({"plugin_check": plugin_lines(receipt["plugin"], names=False)[0]}  # why it failed, in Dom's words
+    } | _acceptance_summary(receipt.get("plugin")) | ({"plugin_check": plugin_lines(receipt["plugin"], names=False)[0]}  # why it failed, in Dom's words
          if isinstance(receipt.get("plugin"), dict) and not seen["plugin"] else {})
+
+
+def _acceptance_summary(found: object) -> dict:
+    """The acceptance run's result and reason key, for the claim check and a reply's status line."""
+    accepted = found.get("acceptance") if isinstance(found, dict) else None
+    if not isinstance(accepted, dict) or not isinstance(accepted.get("result"), str):
+        return {}
+    return {"acceptance": accepted["result"], "acceptance_reason": accepted.get("reason")}
 
 
 def receipt_lines(receipt: dict, *, names: bool = True) -> list[str]:
@@ -1574,7 +1588,35 @@ PLUGIN_ERRORS = {
     "unavailable": "the plugin sandbox is not available on this computer, so the trial did not run",
     "busy": "the plugin sandbox stayed busy, so the trial did not run",
     "page": "its page check failed",
+    "acceptance": "it failed Dom's acceptance run",
+    "unverified": "Dom's acceptance run could not run, so it is unverified",
 }
+# The acceptance run (dom.desktop.acceptance): why it failed, could not run or was not run, in Dom's words. What the
+# receipt, the owner, a reply's status line and the builder's fix round say; never the page's own text.
+ACCEPTANCE_REASONS = {
+    "missing_page": "the brief asked for a page and the plugin has none",
+    "no_button": "the page has no button to press",
+    "inert": "pressing the page's first button changed nothing",
+    "lost_write": "a press answered but was not kept: reopened, the page showed what it did before",
+    "not_shared": "one viewer's press was not seen by another viewer in the same chat",
+    "leak": "a viewer in another chat saw or changed this chat's state",
+    "lost_update": "two viewers pressing at once lost one of the presses",
+    "retry": "a press retried after a dropped connection did not count exactly once",
+    "no_sandbox": "the plugin sandbox is not available here",
+    "no_browser": "the check container with its browser could not start here",
+    "incomplete": "the run stopped before the end",
+    "stateless": "the page keeps no state, so there is nothing for viewers to share",
+}
+
+
+def acceptance_words(found: object) -> str | None:
+    """The acceptance run's result in Dom's words (`ACCEPTANCE_REASONS`); None when there was none."""
+    if not isinstance(found, dict) or found.get("result") not in ("passed", "failed", "unverified", "skipped"):
+        return None
+    if found["result"] == "passed":
+        return "passed: viewers in one chat share the page's state, another chat stays apart, and racing or retried presses count once"
+    why = ACCEPTANCE_REASONS.get(found.get("reason"), "it could not run")
+    return {"failed": "failed", "unverified": "unverified", "skipped": "not run"}[found["result"]] + f": {why}"
 PAGE_SCOPES = {"owner_dm": "your DM", "friend_dm": "friends' DMs", "group": "groups"}
 RUNNER_WORDS = {"Bubblewrap": "in Bubblewrap", "container": "in the container runner"}
 
@@ -1602,7 +1644,11 @@ def plugin_lines(found: object, *, names: bool = True) -> list[str]:
         line = f"Plugin {name}: valid, trial passed{ran}, hash {digest[:12]}…."
     else:
         line = f"Plugin {name}: valid, hash {digest[:12]}…, but {PLUGIN_ERRORS.get(error, PLUGIN_ERRORS['trial'])}"
-        line += f"{ran}." if error in (None, "trial", "no_self_test") else "."
+        accepted = found.get("acceptance") if isinstance(found.get("acceptance"), dict) else {}
+        if error in ("acceptance", "unverified"):
+            line += f" ({ACCEPTANCE_REASONS.get(accepted.get('reason'), 'a step failed')})."
+        else:
+            line += f"{ran}." if error in (None, "trial", "no_self_test") else "."
     surfaces = found.get("surfaces") if isinstance(found.get("surfaces"), dict) else {}
     offers = []
     for key, word, mark in (("tools", "tool", ""), ("commands", "command", "/"), ("panels", "panel", "")):
@@ -1616,6 +1662,8 @@ def plugin_lines(found: object, *, names: bool = True) -> list[str]:
     if surfaces.get("network"):  # a build has no internet: the live check after review is the first real call
         lines.append("Network: not tried; offline tests only.")
     lines.extend(page_lines(surfaces.get("page"), found.get("page"), names=names))
+    if said := acceptance_words(found.get("acceptance")):
+        lines.append(f"Acceptance: {said}.")
     return lines
 
 
@@ -1922,7 +1970,10 @@ def status_line(item: dict, summaries: list[dict]) -> str:
         line = (f"{name} passed my checks. its card is waiting for your review, and it stays off until you approve it."
                 if item.get("review") else f"{name} passed my checks, but that version isn't live.")
     else:
+        reason = ACCEPTANCE_REASONS.get(item.get("acceptance_reason"), "a step failed")
         why = ("didn't finish cleanly" if item.get("plugin") == "pass" and item.get("tests") == "pass"
+               else f"isn't ready: acceptance failed ({reason})" if item.get("acceptance") == "failed"
+               else f"isn't ready: acceptance is unverified ({reason})" if item.get("acceptance") == "unverified"
                else "failed the plugin check" if item.get("plugin") == "fail"
                else "failed its tests" if item.get("tests") == "fail" else "didn't pass its checks")
         line = f"the latest {name} build {why}, so no plugin card was made and nothing new went live."

@@ -13,7 +13,7 @@ from dom.guard import check_local_private_text, check_url_private_text
 from dom.models import Scope
 from dom.plugins import secrets as plugin_secrets
 from dom.plugins.manifest import Plugin, ToolManifest
-from dom.plugins.runner import MAX_OUTPUT, PluginBusy, PluginError, PluginsUnavailable
+from dom.plugins.runner import MAX_OUTPUT, PluginBusy, PluginError, PluginsUnavailable, storage_partition
 from dom.tools import Tool, TurnCtx, _start_desktop_task
 from dom.turn_ledger import HELD_PLUGIN_RESULT, HELD_TASK_RESULT
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
@@ -54,6 +54,8 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
     task = {"brief": f"Make the plugin {name}. {brief.strip()}", "plugin": name}
     if args.get("sample_urls"):
         task["sample_urls"] = args["sample_urls"]  # checked with the build spec: public https:// only
+    if args.get("page") is True:  # the owner asked for a page: acceptance fails a plugin without one
+        task["page"] = True
     if existing is None:  # a new plugin project: its one-line why, written to dom-project.toml
         task["why"] = " ".join((why or brief).split())[:projects.WHY_LIMIT]
     result = await _start_desktop_task(task, ctx)
@@ -99,7 +101,8 @@ async def try_again(app: App, task_id: int) -> tuple[bool, str]:
         return False, "Builds are off here, so it can't start."
     try:
         snapshot = json.loads(row["build_json"])
-        task = {"plugin": snapshot["manifest"]["plugin"], "sample_urls": snapshot.get("samples") or None}
+        task = {"plugin": snapshot["manifest"]["plugin"], "sample_urls": snapshot.get("samples") or None,
+                "page": snapshot.get("page") is True}
         build = projects.build_spec(task)
         task_id = await app.desktop_worker.enqueue(app.owner_id, row["brief"], row.get("container"), build=build)
     except (ValueError, KeyError, TypeError) as error:  # ProjectError too; a full or busy desktop says why
@@ -135,6 +138,9 @@ DRAFT_PLUGIN_TOOL = Tool(
             "brief": {"type": "string", "maxLength": BRIEF_LIMIT},
             "why": {"type": "string", "maxLength": projects.WHY_LIMIT},
             "sample_urls": {"type": "array", "items": {"type": "string", "maxLength": 500}, "maxItems": projects.SAMPLES},
+            "page": {"type": "boolean", "description": (
+                "true when the owner asked for a page people open in the chat (a Mini App). Dom's acceptance run then "
+                "fails a plugin without one, and uses the page as several viewers before it can be ready.")},
         },
         "required": ["name", "brief"],
     },
@@ -306,8 +312,7 @@ async def run_tool(app: App, plugin: Plugin, tool: ToolManifest, args: dict, ctx
             folder = await app.plugins.approved_folder(plugin)
             if folder is None:
                 return "dom", "plugin changed or is no longer approved"
-            # The owner's DM keeps the plugin's one blob; any other chat gets its own partition (spec §7, decision 6).
-            partition = None if ctx.scope == "owner_dm" else ctx.chat_id
+            partition = storage_partition(ctx.scope, ctx.chat_id)
             result = await asyncio.to_thread(
                 app.plugin_runner.run, folder, tool.name, args, plugin.manifest, approved_hash=plugin.hash,
                 chat=partition,

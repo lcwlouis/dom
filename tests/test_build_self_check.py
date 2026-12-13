@@ -12,7 +12,7 @@ from aiogram.types import CallbackQuery, User
 
 from dom import projects
 from dom.desktop import build as building
-from dom.desktop import checks
+from dom.desktop import acceptance, checks
 from dom.plugins import built
 from dom.plugins import tools as plugin_tools
 from dom.plugins.manifest import plain_refusal
@@ -54,17 +54,34 @@ def finishes(app) -> int:
                if call["function"]["name"] == "finish")
 
 
-async def test_a_build_that_fixes_its_manifest_in_the_fix_rounds_ends_done_with_a_card(make_app):
-    write = "{root}/plugin/plugin.toml"
-    fixes = [
-        # Round 1: the panel's scopes go; it asks Dom's checks, which now name the second mistake.
-        [{"tool": "write_file", "args": {"path": write, "content": manifest(panel_scopes=False, group_command=True)}},
-         {"tool": "run_checks", "args": {}}],
-        # Round 2: the storage plugin's command goes back to owner_dm.
-        [{"tool": "write_file", "args": {"path": write, "content": manifest(panel_scopes=False, group_command=False)}}],
-    ]
-    row, receipt, box, app = await run_fixture(make_app, TALLY, fixes=fixes)
+WRITE = "{root}/plugin/plugin.toml"
+FIXES = [
+    # Round 1: the panel's scopes go; it asks Dom's checks, which now name the second mistake.
+    [{"tool": "write_file", "args": {"path": WRITE, "content": manifest(panel_scopes=False, group_command=True)}},
+     {"tool": "run_checks", "args": {}}],
+    # Round 2: the storage plugin's command goes back to owner_dm.
+    [{"tool": "write_file", "args": {"path": WRITE, "content": manifest(panel_scopes=False, group_command=False)}}],
+]
+
+
+def accepted_as(monkeypatch, verdict: str, reason: str | None = None) -> list:
+    """The acceptance run stood in (its browser half needs Chromium: tests/test_plugin_acceptance.py runs it for
+    real), answering `verdict` each time; the list of plugins it was asked about."""
+    asked = []
+
+    async def run(runner, plugin, user, plugins, *, wants_page=False, partition=None):
+        asked.append(plugin.manifest.name)
+        return acceptance.result(verdict, reason)
+
+    monkeypatch.setattr(acceptance, "run", run)
+    return asked
+
+
+async def test_a_build_that_fixes_its_manifest_in_the_fix_rounds_ends_done_with_a_card(make_app, monkeypatch):
+    asked = accepted_as(monkeypatch, acceptance.PASSED)
+    row, receipt, box, app = await run_fixture(make_app, TALLY, fixes=FIXES)
     assert row["outcome"] == "done" and receipt["plugin"]["error"] is None, receipt["plugin"]
+    assert receipt["plugin"]["acceptance"]["result"] == acceptance.PASSED and asked
     assert receipt["fix_rounds"] == 2 and receipt["card"]["id"]
     card, = await app.proposals.pending()
     assert json.loads(card["body_json"])["hash"] == receipt["plugin"]["hash"]
@@ -80,6 +97,30 @@ async def test_a_build_that_fixes_its_manifest_in_the_fix_rounds_ends_done_with_
     lines = projects.receipt_lines(receipt)
     assert any(line.startswith("Sent back to fix: Dom's checks failed") and "2 more rounds" in line for line in lines)
     assert projects.NO_CARD not in lines
+
+
+async def test_acceptance_that_cannot_run_leaves_the_plugin_unverified_with_no_card(make_app):
+    """The same fixed tally, where the check runner has no browser: acceptance is unverified, never passed, so the
+    build is not done, no card is made, and what Dom may say about it says why."""
+    row, receipt, box, app = await run_fixture(make_app, TALLY, fixes=FIXES)
+    found = receipt["plugin"]
+    assert found["error"] == "unverified" and found["acceptance"]["result"] == acceptance.UNVERIFIED, found
+    assert row["outcome"] == "partial" and "card" not in receipt and await app.proposals.pending() == []
+    summary = {"id": row["public_id"], **projects.summary(receipt)}
+    assert "isn't ready: acceptance is unverified" in projects.status_line(summary, [summary])
+    assert any(line.startswith("Acceptance: unverified") for line in projects.receipt_lines(receipt))
+
+
+async def test_a_failed_acceptance_run_goes_back_to_fix_then_makes_no_card(make_app, monkeypatch):
+    accepted_as(monkeypatch, acceptance.FAILED, "lost_update")
+    # Both mistakes fixed in round 1, so round 2 is the acceptance run's.
+    fixes = [[{"tool": "write_file", "args": {"path": WRITE, "content": manifest(panel_scopes=False, group_command=False)}}]]
+    row, receipt, box, app = await run_fixture(make_app, TALLY, fixes=fixes)
+    assert receipt["plugin"]["error"] == "acceptance" and row["outcome"] == "partial" and "card" not in receipt
+    said = projects.ACCEPTANCE_REASONS["lost_update"]
+    first, second = handed_back(app)
+    assert "Unknown panels keys" in first and "acceptance run" in second and said in second
+    assert said in projects.summary(receipt)["plugin_check"]
 
 
 async def test_a_build_that_never_fixes_it_ends_with_the_reason_no_card_and_a_try_again(make_app):
