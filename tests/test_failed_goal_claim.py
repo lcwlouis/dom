@@ -6,6 +6,7 @@ through. Names and data are made up."""
 import json
 
 import httpx
+import pytest
 
 from dom.actions import REQUESTED_ACTIONS
 from dom.agent import run_turn
@@ -219,3 +220,62 @@ async def test_a_check_in_set_on_a_goal_counts_as_a_goal_change(make_app):
     sent = "\n".join(bubble.text for bubble in answer.bubbles)
     assert GOAL_UNCHANGED not in sent
     assert "check-in" in sent
+
+
+@pytest.mark.parametrize("draft", [
+    "Made good progress today, nice work!",
+    "Moved on to chapter 4, I see.",
+    "Added 20 pages to your streak",
+    "Cleared chapter 3 already!",
+    "Changed my mind, the 27th is too tight",
+])
+async def test_progress_and_talk_with_a_change_verb_first_stand_beside_a_refused_move(make_app, draft):
+    """A change verb leading its clause is no claim of a goal change unless it acts on the goal or a date: these are
+    Jev's to read, and it reads them as talk. The paired control is `…refused_move_said_with_a_pronoun_is_corrected`."""
+    app = make_app()
+    await reading_goal(app)
+    jev = app.dispatch.jev = SentenceJev()
+    sent = await turn(app, OWNER_TEXT, REFUSED_MOVE, reply(said(draft)))
+    assert sent == draft
+    assert jev.read == [draft]
+
+
+async def check_in(app, gid: str) -> str:
+    made = await REMIND_TOOL.handler({"action": "create", "text": "read 20 pages", "when": "2026-12-14T19:00:00",
+                                      "goal_id": gid}, owner_ctx(app, "add a check-in to my reading goal"))
+    return json.loads(made)["id"]
+
+
+async def remind_turn(app, owner_text: str, *replies) -> str:
+    script = Script(*replies)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(script)) as http:
+        answer = await run_turn(chat(http, app), [{"role": "user", "content": owner_text}], [GOALS_TOOL, REMIND_TOOL],
+                                owner_ctx(app, owner_text), keep_word=True, requested=GOAL_ASKED)
+    return "\n".join(bubble.text for bubble in answer.bubbles)
+
+
+@pytest.mark.parametrize(("args", "owner_text", "draft"), [
+    ({"action": "update", "when": "2026-12-14T20:00:00"}, "move my reading goal check-in to 8pm",
+     "moved your goal check-in to 8pm."),
+    ({"action": "cancel"}, "cancel my reading goal check-in", "cleared your goal check-in."),
+])
+async def test_a_goal_check_in_moved_or_cancelled_counts_as_a_goal_change(make_app, args, owner_text, draft):
+    """S7 for update and cancel: their receipts carry the goal the reminder is a check-in for."""
+    app = make_app()
+    gid = await reading_goal(app)
+    ref = await check_in(app, gid)
+    app.dispatch.jev = SentenceJev()
+    sent = await remind_turn(app, owner_text, reply(tool_calls=[call("remind", {**args, "id": ref})]), reply(said(draft)))
+    assert sent == draft
+
+
+async def test_control_a_goal_check_in_move_that_was_refused_is_corrected(make_app):
+    app = make_app()
+    gid = await reading_goal(app)
+    await check_in(app, gid)
+    app.dispatch.jev = SentenceJev()
+    sent = await remind_turn(app, "move my reading goal check-in to 8pm",
+                             reply(tool_calls=[call("remind", {"action": "update", "id": "r00000000000000ff",
+                                                               "when": "2026-12-14T20:00:00"})]),
+                             reply(said("moved your goal check-in to 8pm.")))
+    assert sent != "moved your goal check-in to 8pm."

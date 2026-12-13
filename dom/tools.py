@@ -334,7 +334,10 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
             result = ctx.reminders.describe({**row, "status": "cancelled"})
         else:
             return "error: that reminder is no longer active"
-        return json.dumps({"action": action, **result}, ensure_ascii=False)
+        result = {"action": action, **result}
+        if ctx.app is not None and (goal_id := await ctx.app.store.reminder_goal(reminder_id)) is not None:
+            result["goal_id"] = await ctx.app.store.public_id("g", goal_id)  # a goal's check-in moved or cancelled
+        return json.dumps(result, ensure_ascii=False)
     if missing := [key for key in ("text", "when") if not (isinstance(args.get(key), str) and args[key].strip())]:
         return MISSING_REMINDER_FIELD.format(fields=" and ".join(missing), verb="is" if len(missing) == 1 else "are")
     goal_ref = args.get("goal_id")

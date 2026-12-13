@@ -926,14 +926,23 @@ def _names_goal_changed(clean: str, done: list[Receipt]) -> bool:
     return any(name and name in folded for name in names)
 
 
+# What a change Dom says he made acts on: the goal itself, or a date it went to ("pushed it", "moved your goal", "pushed
+# back", "pushed to Sun 27 Dec"). Without one the verb is the owner's progress or Dom's own talk ("made good progress",
+# "moved on to chapter 4", "changed my mind"), which only Jev may read as a claim.
+_GOAL_OBJECT = re.compile(
+    r"\s+(?:it|that|this|them|back|(?:your|the)\s+(?:[\w'-]+\s+){0,3}?goal|(?:it\s+)?to\s+(?:the\s+|\w+\s+)?\d)\b", re.I,
+)
+
+
 def _says_it_did(pattern: re.Pattern, text: str) -> bool:
-    """Whether `text` says Dom himself made the change: the verb leads its clause, after at most a yes and an "i've"
-    ("pushed it to Sun", "yep, i've moved the goal"). "your goal was set for Sun", "you've made great progress" and
-    "50 pages done" speak of how things stand, or of the owner."""
+    """Whether `text` says outright that Dom himself made the change: the verb leads its clause, after at most a yes and
+    an "i've", and acts on the goal or a date ("pushed it to Sun", "yep, i've moved the goal"). "your goal was set for
+    Sun", "made good progress today" and "50 pages done" speak of how things stand, or of the owner."""
     lead = rf"\s*(?:{_AFFIRM.pattern}\s*)?(?:i(?:'ve| have)?\s+)?{_ADVERBS}"
     for match in pattern.finditer(text):
         before = _CLAUSE.split(text[:match.start()])[-1]
-        if re.fullmatch(lead, before, re.I) and not _NEGATED.search(before):
+        if (re.fullmatch(lead, before, re.I) and not _NEGATED.search(before)
+                and _GOAL_OBJECT.match(text, match.end())):
             return True
     return False
 
