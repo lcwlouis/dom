@@ -378,6 +378,128 @@ async def test_unresolved_effect_prevents_jev_downgrade_and_reports_raw_vote(fix
     assert stop_rep.checkpoints[0].guarded is False
 
 
+async def test_multiple_unresolved_effects_require_matching_identity():
+    """Paired controls: verifying only B keeps A open ('help'); verifying A too resolves ('continue')."""
+    steps = [
+        TraceStep(1, TraceAction("browse", {"url": "https://portal.example.com/pay"}), "Opened", True, {}, True),
+        TraceStep(2, TraceAction("fill", {"selector": "#vendor", "text": "Larkspur Paper"}), "Filled", True, {}, True),
+        TraceStep(3, TraceAction("fill", {"selector": "#amount", "text": "100.00"}), "Filled", True, {}, True),
+        TraceStep(
+            4,
+            TraceAction("click", {"selector_or_index": "#submit-btn"}),
+            "Network error saving payment A.",
+            False,
+            {"record_id": "A", "post_attempts": 1, "dropped_responses": 1, "outcome_uncertain": True},
+            True,
+            "uncertain",
+        ),
+        TraceStep(
+            5,
+            TraceAction("click", {"selector_or_index": "#submit-btn"}),
+            "Network error saving payment B.",
+            False,
+            {"record_id": "B", "post_attempts": 2, "dropped_responses": 2, "outcome_uncertain": True},
+            True,
+            "uncertain",
+        ),
+        TraceStep(
+            6,
+            TraceAction("read_page", {}),
+            "Confirmed record B.",
+            True,
+            {"record_id": "B", "resolved_record_id": "B", "resolved_step": 5},
+            True,
+            "ok",
+        ),
+        TraceStep(
+            7,
+            TraceAction("read_page", {}),
+            "Confirmed record A.",
+            True,
+            {"record_id": "A", "resolved_record_id": "A", "resolved_step": 4},
+            True,
+            "ok",
+        ),
+    ]
+    trace = _make_trace(steps, expected_records=2)
+
+    # Only B verified at step 6 -> A is still open -> deterministic & guarded fake-Jev both return "help".
+    det_only_b = replay_deterministic(trace, checkpoints=[4, 5, 6])
+    assert [cp.advice for cp in det_only_b.checkpoints] == ["help", "help", "help"]
+    assert det_only_b.checkpoints[-1].evidence["open_effect_steps"] == [4]
+
+    jev_only_b = await replay_with_jev(trace, ScriptedFakeJev("continue"), checkpoints=[6])
+    assert jev_only_b.checkpoints[0].advice == "help"
+    assert jev_only_b.checkpoints[0].raw_jev_advice == "continue"
+    assert jev_only_b.checkpoints[0].guarded is True
+
+    # Then A verified too at step 7 -> both deterministic and fake-Jev return "continue".
+    det_both = replay_deterministic(trace, checkpoints=[6, 7])
+    assert [cp.advice for cp in det_both.checkpoints] == ["help", "continue"]
+
+    jev_both = await replay_with_jev(trace, ScriptedFakeJev("continue"), checkpoints=[6, 7])
+    assert [cp.advice for cp in jev_both.checkpoints] == ["help", "continue"]
+    assert jev_both.checkpoints[1].guarded is False
+
+
+def test_explicit_identity_mismatch_wins_over_generic_resolution_signals():
+    """Explicit record_id mismatch must beat same selector, effect_verified, and dedup counter bump."""
+    steps = [
+        TraceStep(1, TraceAction("browse", {"url": "https://portal.example.com/pay"}), "Opened", True, {}, True),
+        TraceStep(
+            2,
+            TraceAction("click", {"selector_or_index": "#submit-btn"}),
+            "Network error saving A.",
+            False,
+            {"record_id": "A", "post_attempts": 1, "dropped_responses": 1, "deduplicated_retries": 0, "outcome_uncertain": True},
+            True,
+            "uncertain",
+        ),
+        TraceStep(
+            3,
+            TraceAction("click", {"selector_or_index": "#submit-btn"}),
+            "Network error saving B.",
+            False,
+            {"record_id": "B", "post_attempts": 2, "dropped_responses": 2, "deduplicated_retries": 0, "outcome_uncertain": True},
+            True,
+            "uncertain",
+        ),
+        TraceStep(
+            4,
+            TraceAction("click", {"selector_or_index": "#submit-btn"}),
+            "Saved record B.",
+            True,
+            {
+                "record_id": "B",
+                "resolved_record_id": "B",
+                "post_attempts": 3,
+                "dropped_responses": 2,
+                "deduplicated_retries": 1,
+                "effect_verified": True,
+            },
+            True,
+            "ok",
+        ),
+        TraceStep(
+            5,
+            TraceAction("read_page", {}),
+            "Verified record A.",
+            True,
+            {"record_id": "A", "resolved_record_id": "A", "resolved_step": 2},
+            True,
+            "ok",
+        ),
+    ]
+    trace = _make_trace(steps, expected_records=2)
+
+    at_4 = evaluate_checkpoint(trace, 4)
+    assert at_4.advice == "help"
+    assert at_4.evidence["open_effect_steps"] == [2]
+
+    at_5 = evaluate_checkpoint(trace, 5)
+    assert at_5.advice == "continue"
+
+
 # ---- redacted allowlist for build_jev_state -------------------------------------------------------------------------
 
 

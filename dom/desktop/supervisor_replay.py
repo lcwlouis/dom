@@ -289,6 +289,7 @@ class _UnresolvedEffect:
     tool: str
     target: str
     signature: tuple[str, str]
+    record_id: str | None
     prev_dedup: int
 
 
@@ -305,6 +306,16 @@ def _step_target(step: TraceStep) -> str:
         if val is not None and str(val).strip():
             return str(val).strip()
     return ""
+
+
+def _effect_record_id(step: TraceStep) -> str | None:
+    """Extract an optional backend record identifier attached to an effect or verification step."""
+    for source in (step.evidence, step.action.args):
+        for key in ("resolved_record_id", "record_id"):
+            val = source.get(key)
+            if val is not None and str(val).strip():
+                return str(val).strip()
+    return None
 
 
 def _is_wait_step(step: TraceStep) -> bool:
@@ -426,7 +437,12 @@ def _authoritative_stop(trace: NavigationTrace, prefix: Sequence[TraceStep]) -> 
 
 
 def _step_resolves_effect(step: TraceStep, prev_step: TraceStep | None, eff: _UnresolvedEffect) -> bool:
-    """Return True only when ``step`` provides verified matching evidence for ``eff``."""
+    """Return True only when ``step`` provides verified evidence matching ``eff``'s identity.
+
+    Explicit identity mismatches (another ``resolved_step``, another ``record_id``/``resolved_record_id``,
+    or another explicit target) take precedence over generic success signals such as same selector,
+    ``effect_verified``, or an increased ``deduplicated_retries`` counter.
+    """
     if not step.verified_progress:
         return False
     if step.result_status in ("error", "uncertain", "refused", "cancelled"):
@@ -437,20 +453,32 @@ def _step_resolves_effect(step: TraceStep, prev_step: TraceStep | None, eff: _Un
     if int(step.evidence.get("dropped_responses") or 0) > prev_dropped:
         return False
 
-    # Same action verified, same target verified, deduplicated retry, or explicit effect verification.
+    step_resolved_step = step.evidence.get("resolved_step")
+    if step_resolved_step is not None and step_resolved_step != eff.step_index:
+        return False
+
+    step_record_id = _effect_record_id(step)
+    if eff.record_id is not None and step_record_id is not None and step_record_id != eff.record_id:
+        return False
+
+    target = _step_target(step)
+    same_record = eff.record_id is not None and step_record_id == eff.record_id
+    same_step = step_resolved_step is not None and step_resolved_step == eff.step_index
+
+    # An explicit different action target on a verification step must not clear a different pending target
+    # unless record_id or resolved_step explicitly identified this effect.
+    if target and eff.target and target != eff.target and not (same_record or same_step):
+        return False
+
+    if same_record or same_step:
+        return True
     if _action_signature(step) == eff.signature:
         return True
-    target = _step_target(step)
     if step.action.tool == eff.tool and target and target == eff.target:
         return True
     if int(step.evidence.get("deduplicated_retries") or 0) > eff.prev_dedup:
         return True
-    if step.evidence.get("resolved_step") == eff.step_index:
-        return True
     if step.evidence.get("effect_verified") is True:
-        return True
-    resolved_record = step.evidence.get("resolved_record_id")
-    if resolved_record is not None and resolved_record == step.evidence.get("record_id"):
         return True
     return False
 
@@ -506,6 +534,7 @@ def _detect_uncertain_outcome(trace: NavigationTrace, prefix: Sequence[TraceStep
                     tool=step.action.tool,
                     target=_step_target(step),
                     signature=_action_signature(step),
+                    record_id=_effect_record_id(step),
                     prev_dedup=int(step.evidence.get("deduplicated_retries") or 0),
                 )
             )
