@@ -24,7 +24,7 @@ from dom.desktop.trace import NavigationTrace
 @pytest.fixture(scope="module")
 def cdp_browser():
     browser_path = require_working_browser()
-    with tempfile.TemporaryDirectory(prefix="dom-nav-course-") as work:
+    with tempfile.TemporaryDirectory(prefix="dom-nav-course-", ignore_cleanup_errors=True) as work:
         cdp = helper.open_browser({"browser": browser_path}, work)
         try:
             yield cdp

@@ -284,7 +284,7 @@ def chromium() -> str | None:
 
 _PROBE = """import sys, tempfile
 from dom.desktop import check_helper as helper
-with tempfile.TemporaryDirectory(prefix="dom-nav-probe-") as work:
+with tempfile.TemporaryDirectory(prefix="dom-nav-probe-", ignore_cleanup_errors=True) as work:
     cdp = helper.open_browser({"browser": sys.argv[1]}, work)
     try:
         target = cdp.call("Target.createTarget", {"url": "about:blank"})["targetId"]

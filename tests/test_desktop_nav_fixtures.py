@@ -21,7 +21,7 @@ from dom.desktop.client import SandboxError
 @pytest.fixture(scope="module")
 def cdp_browser():
     browser_path = require_working_browser()
-    with tempfile.TemporaryDirectory(prefix="dom-nav-fixtures-") as work:
+    with tempfile.TemporaryDirectory(prefix="dom-nav-fixtures-", ignore_cleanup_errors=True) as work:
         cdp = helper.open_browser({"browser": browser_path}, work)
         try:
             yield cdp
