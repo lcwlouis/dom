@@ -401,6 +401,78 @@ async def test_a_re_ask_at_run_time_adds_no_warning_the_card_did_not_have(make_a
     assert snapshot["outside_content"] is False and "outside_content" not in fresh
 
 
+async def test_a_re_ask_at_run_time_keeps_page_spec_and_samples_across_reapproval(make_app, tmp_path, monkeypatch):
+    """Bug 4: a subscription plugin build asked again at run time keeps its stated page spec and samples."""
+    from dom.desktop import acceptance
+    from test_plugin_acceptance import SPEC, plugin_of
+
+    sample_urls = ["https://example.com/sample.json"]
+    app = make_app()
+    switch(app, tmp_path)
+    box = LocalBox(projects.stage(app.home.root, "default"))
+    app.sandbox = box
+    worker = adopt(app, DesktopWorker(app, box))
+    app.client.usage = Usage()
+
+    project_name = projects.plugin_project("group_tally")
+    project_dir = projects.projects_dir(app.home.root) / "owner" / project_name
+    (project_dir / "tests").mkdir(parents=True, exist_ok=True)
+    manifest = projects.Manifest(
+        name=project_name, why="Group tally", test=projects.PLUGIN_TEST, plugin="group_tally",
+    )
+    (project_dir / projects.MANIFEST).write_text(projects.render_manifest(manifest))
+    (project_dir / "tests" / "test_app.py").write_text(TEST)
+
+    args = {
+        "brief": "Update the group tally plugin",
+        "project": project_name,
+        "checks": projects.PLUGIN_CHECKS,
+        "page": SPEC,
+        "sample_urls": sample_urls,
+        "engine": projects.SUBSCRIPTION,
+    }
+    assert await start_tool(app).handler(args, owner_ctx(app)) == HELD_SUBSCRIPTION_RESULT
+    [card] = await app.proposals.pending()
+
+    # Drift before the run starts so DesktopWorker._ask_again files a fresh card.
+    original_engine_b = DesktopWorker._engine_b
+
+    async def drift_once(self, client, row, build, progress):
+        monkeypatch.setattr(DesktopWorker, "_engine_b", original_engine_b)
+        to_codex(self.app)
+        return await original_engine_b(self, client, row, build, progress)
+
+    monkeypatch.setattr(DesktopWorker, "_engine_b", drift_once)
+    outcome = await app.proposals.decide(card["id"], True, revision=card["revision"])
+    assert (outcome.approval, outcome.delivery) == ("approved", "started")
+    await asyncio.wait_for(asyncio.shield(worker._job), 120)
+
+    [first_task] = await app.store.desktop_tasks(OWNER)
+    original_build = building.Build.from_row(first_task)
+    assert original_build.page_spec == SPEC
+    assert original_build.samples == sample_urls
+
+    [fresh] = await app.proposals.pending()
+    fresh_body = json.loads(fresh["body_json"])
+    assert fresh_body["build"].get("page") == SPEC
+    assert fresh_body["build"].get("samples") == sample_urls
+
+    # Re-approve the fresh card; verify the stored snapshot and loaded Build preserve page_spec and acceptance bar.
+    reapproved = await app.proposals.decide(fresh["id"], True, revision=fresh["revision"])
+    assert (reapproved.approval, reapproved.delivery) == ("approved", "started")
+    await asyncio.wait_for(asyncio.shield(worker._job), 120)
+
+    tasks = await app.store.desktop_tasks(OWNER)
+    second_task = max(tasks, key=lambda item: item["id"])
+    assert second_task["id"] != first_task["id"]
+    reloaded = building.Build.from_row(second_task)
+    assert reloaded.page_spec == original_build.page_spec
+    assert reloaded.samples == original_build.samples
+    plugin = plugin_of("tally")
+    assert acceptance.requirement(plugin, reloaded.page_spec) == acceptance.requirement(plugin, original_build.page_spec)
+    assert acceptance.requirement(plugin, reloaded.page_spec) is None
+
+
 def test_a_snapshot_from_before_the_warning_was_recorded_shows_it():
     row = {"public_id": "d1", "build_json": json.dumps({
         "kind": "owner", "name": "hello", "checks": "tests", "engine": projects.SUBSCRIPTION, "limits": LIMITS,
