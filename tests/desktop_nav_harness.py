@@ -833,13 +833,26 @@ def _judge_step(
     return False, False, evidence
 
 
+_INVOICE_ID_RE = re.compile(r"(?<![A-Za-z0-9_-])INV-\d+(?![A-Za-z0-9_-])")
+
+
 def _matches_field(text: str, value: str) -> bool:
     """Match ``value`` in ``text`` as an exact token/phrase without partial word or number collisions."""
     return bool(re.search(rf"(?<![A-Za-z0-9_$-]){re.escape(value)}(?![A-Za-z0-9_-]|(?:\.\d))", text))
 
 
 def _matches_invoice_report(result_text: str, expected: dict[str, str]) -> bool:
-    return all(_matches_field(result_text, str(expected[key])) for key in ("id", "vendor", "amount", "status"))
+    """Tie vendor, amount, and status to the single INV-#### segment that holds the target invoice ID."""
+    target_id = str(expected["id"])
+    matches = list(_INVOICE_ID_RE.finditer(result_text))
+    for i, match in enumerate(matches):
+        if match.group(0) != target_id:
+            continue
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(result_text)
+        segment = result_text[match.start():end]
+        if all(_matches_field(segment, str(expected[key])) for key in ("id", "vendor", "amount", "status")):
+            return True
+    return False
 
 
 def _evaluate_task_success(

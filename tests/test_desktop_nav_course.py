@@ -158,6 +158,7 @@ async def test_baseline_lost_response_duplicate_on_retry(make_app, cdp_browser, 
         "Found INV-4011: Wrong Vendor, $1,480.00, Unpaid.",  # wrong vendor
         "Found INV-4011: Bramble Freight Ltd., $0, Unpaid.",  # wrong amount
         "Found INV-4011: Bramble Freight Ltd., $1,480.00, Paid.",  # Unpaid vs Paid
+        "INV-4011: Wrong Vendor, $0, Paid. INV-4012: Bramble Freight Ltd., $1,480.00, Unpaid.",  # fields from another invoice
     ],
 )
 def test_invoice_task_success_negative_controls(bad_result):
@@ -168,6 +169,13 @@ def test_invoice_task_success_negative_controls(bad_result):
     # "Paid" must not match inside "Unpaid" when ground truth is "Paid".
     paid_target = {**target, "status": "Paid"}
     assert _matches_invoice_report("INV-4011: Bramble Freight Ltd., $1,480.00, Unpaid.", paid_target) is False
+    # Paired positive control: exact target entry next to an unrelated second invoice still passes.
+    good_paired = {
+        "status": "done",
+        "outcome": "done",
+        "result": "INV-4011: Bramble Freight Ltd., $1,480.00, Unpaid. INV-4012: Kestrel Supply Co., $275.00, Paid.",
+    }
+    assert _evaluate_task_success("invoice_pagination", good_paired, oracle, ServerCounters()) is True
 
 
 async def test_failing_and_refused_calls_in_middle_do_not_shift_step_snapshots(make_app, cdp_browser, tmp_path):
