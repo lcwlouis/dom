@@ -1,10 +1,13 @@
+import os
 import shutil
 import sqlite3
+import threading
 from pathlib import Path
 
 import httpx
 import pytest
 import pytest_asyncio
+from _pytest.faulthandler import fault_handler_stderr_fd_key
 
 from dom.dispatch import Dispatcher
 from dom.presence import Presence
@@ -15,6 +18,26 @@ from dom.store import Store
 from dom.store import store as store_module
 from dom.telegram import handlers
 from tghelpers import BOT_USER, OWNER, Clock, FakeBot, FixedRandom, ModelScript, no_sleep
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_protocol(item, nextitem):
+    """Name a hung test. faulthandler_timeout dumps every thread's stack, but an awaiting coroutine's frames aren't in
+    it, so the dump alone can't say which test is stuck: write the test's id just before the dump fires, to the same
+    uncaptured stderr the dump uses."""
+    seconds = item.config.getini("faulthandler_timeout")
+    stderr = item.config.stash.get(fault_handler_stderr_fd_key, None)
+    timer = None
+    if seconds and float(seconds) > 5 and stderr is not None:
+        message = f"\nStill running after {float(seconds) - 5:.0f}s: {item.nodeid}\n".encode()
+        timer = threading.Timer(float(seconds) - 5, os.write, (stderr, message))
+        timer.daemon = True
+        timer.start()
+    try:
+        yield
+    finally:
+        if timer is not None:
+            timer.cancel()
 
 
 @pytest.fixture(scope="session")
