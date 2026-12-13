@@ -14,6 +14,7 @@ from typing import Literal
 from dom import projects, turn_log
 from dom.actions import MOVE_REMINDER_REQUEST, Actions, Bubble, RequestedAction, completion_sentences, promised_action, requested_actions
 from dom.jev import JevUnavailable
+from dom.notes import everyday, shared_words, topic_words
 from dom.notice import shorten
 from dom.owner_time import day_label
 from dom.owner_time import tomorrow as owner_tomorrow
@@ -76,7 +77,7 @@ _PENDING_PREFIX = ("asked the owner", "waiting for the owner's", "shown to the o
 _REFUSED_PREFIX = ("error:", "tool not available", "search failed", "search unavailable", "not started", "not sent:", "couldn't ")
 _RECEIPT_FIELDS = (
     "id", "when", "text", "repeat", "title", "status", "last_fired", "goal_id", "reason", "include_history", "unchecked_result",
-    "project", "checks", "moved_with_goal", "reminders_moved",
+    "project", "checks", "moved_with_goal", "reminders_moved", "target_date",
 )
 
 
@@ -1252,7 +1253,8 @@ def _receipt_line(item: Receipt) -> str:
         if item.action == "create":
             return f"added your goal {goal}."
         if item.action == "update":
-            return f"updated your goal {goal}."
+            due = item.facts.get("target_date")
+            return f"updated your goal {goal}" + (f", now due {day_label(due, year=False)}." if due else ".")
     if result := item.facts.get("result"):
         line = shorten(" ".join(str(result).split()), 160)
         return line[:1].lower() + line[1:]
@@ -1358,10 +1360,20 @@ async def verify(actions: Actions, ledger: TurnLedger, requested: tuple[Requeste
         return actions
     turn_log.step("Unsupported action claim blocked")
     turn_log.event("action_verification", blocked=sorted(set(bad.values())), uncertain=len(uncertain))
+    dropped = {b: {s for c, s in bad if c == b} for b in range(len(sentences))}
+    left = " ".join(_without(bubble.text, sentences[b], dropped[b]) for b, bubble in enumerate(actions.bubbles))
+    unsaid = _unsaid(ledger, left)
+    parts = [list(each) for each in sentences]
+    if unsaid and left.strip():
+        # The useful clause goes where the cut sentence stood ("pushed it to Sun and the check-in slid along. enjoy the
+        # weekend!"): what was done, from its receipt, then what the draft said after it.
+        b, s = min(bad)
+        parts[b][s] = "\n".join(confirmed_lines(unsaid, " ".join(sentences[c][t] for c, t in bad)))
+        dropped[b].discard(s)
     kept = [
         bubble.model_copy(update={"text": remainder})
         for b, bubble in enumerate(actions.bubbles)
-        if (remainder := _without(bubble.text, sentences[b], {s for c, s in bad if c == b}))
+        if (remainder := _without(bubble.text, parts[b], dropped[b]))
     ]
     if "build receipt" in bad.values():
         cut = " ".join(sentences[b][s] for (b, s), reason in bad.items() if reason == "build receipt")
@@ -1382,4 +1394,47 @@ async def verify(actions: Actions, ledger: TurnLedger, requested: tuple[Requeste
     if not requested and not requested_actions(owner_text) and [bubble.text for bubble in fallback] == [NOT_DONE]:
         # Nothing was asked for this turn (a question, G-5): no denial of an action nobody asked for
         fallback = [Bubble(text=NOTHING_TO_BACK)]
+    if not kept and (unsaid := _unsaid(ledger, " ".join(bubble.text for bubble in fallback))):
+        # A fallback about the cut claim ("i haven't changed the notes") never hides what did go through.
+        lines = "\n".join(confirmed_lines(unsaid, draft))
+        fallback = [*fallback[:-1], fallback[-1].model_copy(update={"text": f"{fallback[-1].text}\n{lines}"})]
     return actions.model_copy(update={"bubbles": fallback})
+
+
+# The changes the owner confirms in chat (a goal, a reminder, a rule about checking back or pings, a scheduled job):
+# once a tool has made one, a reply corrected for a false clause still says it was made (R3, i142).
+_CONFIRMED = {"goals", "remind", "between_chats", "jobs"}
+
+
+def _subject(item: Receipt) -> str:
+    """What a receipt is about, in the words the owner would know it by: a goal's or reminder's text, a job's title, a
+    rule's description (its result after "Saved rule #3:")."""
+    if label := item.facts.get("text") or item.facts.get("title"):
+        return str(label)
+    return str(item.facts.get("result") or "").partition(":")[2]
+
+
+def _names(text: str, item: Receipt) -> bool:
+    """Whether `text` names the thing a receipt changed: by its id, or by a word of its own that is not an everyday
+    one. Matching against the receipt's data, not reading what the sentence means."""
+    if (ident := item.facts.get("id")) and str(ident).casefold() in text.casefold():
+        return True
+    return any(not everyday(word) for word in shared_words(topic_words(_subject(item)), topic_words(text)))
+
+
+def _unsaid(ledger: TurnLedger, text: str) -> list[Receipt]:
+    """This turn's confirmed changes that went through and that `text` does not name."""
+    return [item for item in ledger.entries if item.tool in _CONFIRMED and item.mutation and item.outcome == "done"
+            and not _names(text, item)]
+
+
+def confirmed_lines(unsaid: list[Receipt], cut: str) -> list[str]:
+    """What was done, one line a receipt; after a goal's date moved with no reminder along, and the cut words said its
+    check-in moved, what is true of the check-in too."""
+    lines = []
+    for item in unsaid:
+        line = _receipt_line(item)
+        if item.tool == "goals" and item.facts.get("reminders_moved") == [] and _check_in_moved(cut):
+            line += " its check-in didn't move with it."
+        lines.append(line)
+    return list(dict.fromkeys(lines))
