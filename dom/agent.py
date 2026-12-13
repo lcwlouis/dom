@@ -24,7 +24,7 @@ from dom.studio.policy import NUDGE_WITHDRAWN
 from dom import notes as notes_mod
 from dom import style as tone
 from dom.tools import REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, Taint, Tool, TurnCtx
-from dom.turn_ledger import TurnLedger, backed, draft_issue, memory_request, verify
+from dom.turn_ledger import UNSET_REMINDER, TurnLedger, backed, draft_issue, memory_request, verify
 from dom.usage import ModelCallSkipped
 
 if TYPE_CHECKING:
@@ -327,14 +327,15 @@ def action_promise_request(sentence: str) -> str:
     )
 
 
-def completion_request(sentence: str, *, tools_available: bool) -> str:
+def completion_request(sentence: str, *, tools_available: bool, tools: Sequence[str] = ()) -> str:
     """What the model is told when a bubble claims a requested action done that no tool did this turn."""
     correction = (
         f'Your reply says it is done ("{sentence}"), but the tool that does it was not called successfully this turn. '
         "Only report what actually happened. "
     )
     if tools_available:
-        correction += "If the owner asked for it and your tool can do it, call it now. "
+        which = f" ({', '.join(tools)})" if tools else ""
+        correction += f"If the owner asked for it and your tool{which} can do it, call it now. "
     return correction + "If you can't do it, say what is still needed. Answer with ONLY the required JSON."
 
 
@@ -616,7 +617,9 @@ async def run_turn(
                          reason_only="picture"):
             correction = picture_request(sentence)
         else:
-            correction = completion_request(sentence, tools_available=tools_available)
+            # "your tool can do it" alone left a chat model answering with empty JSON (#418): name the tool
+            named = sorted({name for action in unbacked() for name in action.tools if name in offered})
+            correction = completion_request(sentence, tools_available=tools_available, tools=named)
         return [
             {"role": "assistant", "content": (reply or {}).get("content") or ""},
             {"role": "user", "content": correction},
@@ -777,7 +780,9 @@ async def run_turn(
         if repair_state.put_back_used or not required_tool_missing():
             return False
         repair_state.put_back_used = True
-        if actions is not None and not actions.no_response and not actions.says_nothing():
+        # A first answer kept for a search is a guess with no search behind it ("the rovers won it 3-1"): never kept.
+        if (actions is not None and not actions.no_response and not actions.says_nothing()
+                and required_tool[0] != "web_search"):
             required_first = actions
         trace.append("required tool")
         turn_log.step("Required tool put back")
@@ -793,6 +798,13 @@ async def run_turn(
         trace.append("first answer")
         turn_log.step("Required tool retry gave nothing; the first answer goes out")
         log.info("chat %s: the required-tool retry gave %s; the first answer goes out", ctx.chat_id, why)
+        if required_reminder and not (ledger.reminder_created() or ledger.job_proposed()):
+            # The first answer was written before any reminder was set, and none was: it says so ("you're all sorted"
+            # is cut by the claim check; what is left never reads as set).
+            last = required_first.bubbles[-1]
+            if UNSET_REMINDER not in last.text:
+                bubbles = [*required_first.bubbles[:-1], last.model_copy(update={"text": f"{last.text}\n{UNSET_REMINDER}"})]
+                return required_first.model_copy(update={"bubbles": bubbles}), None
         return required_first, None
 
     def put_back_untaken_nudge(actions: Actions, reply: dict | None) -> bool:
@@ -851,7 +863,18 @@ async def run_turn(
     refusals: Counter[tuple[str, str]] = Counter()  # (tool, refusal text) -> times seen this turn
     stuck = False
     for _ in range(max_steps):
-        reply = await complete(messages, schemas)
+        try:
+            reply = await complete(messages, schemas)
+        except (ModelCallSkipped, ChatBudgetExhausted):
+            raise
+        except Exception as exc:
+            if required_first is None:
+                raise
+            # The required-tool put-back asked again about an answer that was whole: a retry that fails or times out
+            # must not lose it (#418). It goes through the usual checks, as any first answer does.
+            log.warning("required-tool retry failed in chat %s (%s)", ctx.chat_id, type(exc).__name__)
+            actions, reply = first_answer("a failed call")
+            return await settle(actions, reply, restyle=False)
         calls = reply.get("tool_calls")
         if calls and _well_formed(calls):
             trace.append("tools:" + ",".join(str((c.get("function") or {}).get("name")) for c in calls))
@@ -867,6 +890,10 @@ async def run_turn(
                 result = await run_tool(call, offered, ctx)
                 record(call["function"], result)
                 messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": result})
+                if call["function"]["name"] in offered and not result.startswith("error:"):
+                    # A tool did something after the first answer was written ("can't do reminders right now", then
+                    # the retry set one): that answer is stale, so it is never sent in place of a later one.
+                    required_first = None
                 if result.startswith("error:") and call["function"]["name"] in offered:
                     key = (call["function"]["name"], result)
                     refusals[key] += 1

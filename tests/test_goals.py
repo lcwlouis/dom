@@ -615,7 +615,9 @@ async def test_a_goals_own_no_reminder_is_no_claim_about_the_reminder_list(make_
     # the owner's reminders as a whole are still held to the list
     cut = (await verify(Actions(bubbles=[Bubble(text="goal's in. you have no reminders pending.")]), ledger, (), ctx,
                         True)).bubbles[0].text
-    assert cut == "goal's in."
+    # what went through is said by name, since "goal's in" doesn't name the goal (R3: a confirmed change outlives a cut)
+    assert cut.startswith("goal's in. ") and "no reminders" not in cut
+    assert args.get("text", "Tidy the test bookshelf") in cut
     # and a reply cut whole says what went through, not a reminder list nobody asked for
     whole = (await verify(Actions(bubbles=[Bubble(text="you have no reminders pending.")]), ledger, (), ctx,
                           True)).bubbles[0].text
