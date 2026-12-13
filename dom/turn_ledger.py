@@ -211,6 +211,41 @@ class TurnLedger:
             and (item.facts.get("held_task") or item.outcome == "refused")
         ]
 
+    def reconciled(self, before: tuple[dict, ...], tasks: tuple[dict, ...], builds: tuple[dict, ...]) -> TurnLedger:
+        """This ledger with each build it held on a start card as that card stands now (`tasks` and `builds` read
+        again, `before` the builds the turn began with): still waiting, started (the owner approved it), finished (a
+        receipt for its project that was not there when the turn began; an earlier version never counts), or closed
+        without starting (declined, expired or replaced). Never older than what the store says now."""
+        waiting = {row.get("project") for row in builds if row.get("state") == projects.HELD}
+        started = {row["project"]: row for row in tasks if row.get("project")}
+        finished = {row.get("project") for row in builds if "state" not in row and row not in before}
+        by_call = {}
+        for key, item in self.by_call.items():
+            project = item.facts.get("project")
+            if item.facts.get("held_task") and project and project not in waiting:
+                facts = {name: value for name, value in item.facts.items() if name != "held_task"}
+                outcome: Outcome = "done"
+                if project in started:
+                    facts |= {"id": started[project].get("id"), "moved_on": "started"}
+                    outcome = "pending"  # queued as this turn's task: running, so nothing is built yet
+                elif project in finished:
+                    facts["moved_on"] = "finished"
+                else:
+                    facts["moved_on"] = "closed"
+                    outcome = "refused"  # it never started: a reply measures against that
+                item = Receipt(item.tool, item.action, outcome, facts, item.mutation)
+            by_call[key] = item
+        return TurnLedger(by_call)
+
+    def moved_on(self) -> list[Receipt]:
+        """This turn's held builds whose start card was settled while the reply was composed (`reconciled`)."""
+        return [item for item in self.entries if item.facts.get("moved_on")]
+
+    def awaits_approval(self) -> bool:
+        """Whether anything this turn still waits on the owner's tap: a held message or task, or a job card."""
+        return (self.held() or self.held_task() or self.job_proposed()
+                or any(item.tool == "message_chat" and item.outcome == "pending" for item in self.entries))
+
     def queued_tasks(self) -> list[Receipt]:
         """The desktop tasks this turn really queued (a held one is pending too, but only on its card)."""
         return [item for item in self.match("start_desktop_task", "run", outcome="pending") if not item.facts.get("held_task")]
@@ -819,6 +854,8 @@ def _verdict(
         or (_BARE_DONE.search(clean) and not any(item.mutation and item.outcome == "done" for item in ledger.entries))
     ) and not (re.search(r"\b(?:other|earlier|still)\b", clean, re.I) and _active(ctx, ledger, "desktop")):
         return False, "held task"
+    if ledger.moved_on() and not ledger.awaits_approval() and _claimed(_WAITS_ON_OWNER, clean):
+        return False, "build moved on"  # its card was settled while the reply was composed: nothing waits now
     if (build := _build_claim(clean, ledger, ctx)) is not None:
         return build
     # The asynchronous memory pass reports applied writes itself. Chat replies have no receipt for those writes.
@@ -1008,6 +1045,8 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> li
         return [Bubble(text="\n".join(lines))]
     if "reminder history" in reasons:
         return [Bubble(text="i can't confirm that one fired from what i've got here.")]
+    if "build moved on" in reasons and (lines := moved_on_lines(ledger, ctx)):
+        return [Bubble(text="\n".join(lines))]
     if "build running" in reasons:
         return [Bubble(text="it's still running, so nothing is built or tested yet. i'll tell you what my checks say when it's done.")]
     if "build receipt" in reasons:
@@ -1052,6 +1091,48 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> li
     if lines:
         return [Bubble(text="\n".join(dict.fromkeys(lines)))]
     return [Bubble(text=NOT_DONE)]
+
+
+# Saying something waits on the owner's OK, or asking him to approve it.
+_WAITS_ON_OWNER = re.compile(
+    r"\b(?:waiting (?:on|for) (?:your|his|her|their) (?:ok|okay|approval|go-ahead|tap)|needs? your (?:ok|okay|approval)"
+    r"|(?:tap|hit|press) approve|approve it)\b",
+    re.I,
+)
+# Asking the owner to approve or review a card; and an object other than a build it may be about.
+_APPROVE_PROMPT = re.compile(r"\b(?:approv\w*|review (?:it|the card|that card)|tap (?:the )?(?:card|button))\b", re.I)
+_NOT_A_BUILD = re.compile(r"\b(?:jobs?|messages?|msgs?|reminders?|events?|e-?mails?|notes?|bookings?|stickers?|facts?)\b", re.I)
+
+
+def moved_on_lines(ledger: TurnLedger, ctx) -> list[str]:
+    """Where each build this turn held now stands, its card having been settled while the reply was composed."""
+    lines = []
+    for item in ledger.moved_on():
+        if item.facts["moved_on"] == "started":
+            name = item.facts.get("plugin_name") or str(item.facts.get("project")).rsplit("/", 1)[-1]
+            lines.append(f"you've approved it, so the {name} build is on now. i'll tell you what my checks say when it's done.")
+        elif line := build_status(ledger, ctx, str(item.facts.get("project"))):
+            lines.append(line)
+    return list(dict.fromkeys(lines))
+
+
+def _approvable(ledger: TurnLedger, ctx, text: str) -> bool:
+    """Whether the build `text` is about has something the owner can approve: its start card, or its plugin's card."""
+    _, receipts = _build_receipts(ctx, ledger)
+    picked = projects.about(text, receipts)
+    return bool(picked) and (picked[0].get("state") == projects.HELD or picked[0].get("review") is True)
+
+
+def _without_orphan_approvals(kept: list[Bubble]) -> list[Bubble]:
+    """The kept bubbles without a sentence asking the owner to approve or review, when nothing is there to approve."""
+    out = []
+    for bubble in kept:
+        parts = _WORDS.split(bubble.text)
+        drop = {index for index, part in enumerate(parts)
+                if _APPROVE_PROMPT.search(part) and not _NOT_A_BUILD.search(part) and not _NEGATED.search(part)}
+        if remainder := _without(bubble.text, parts, drop):
+            out.append(bubble.model_copy(update={"text": remainder}))
+    return out
 
 
 def build_status(ledger: TurnLedger, ctx, text: str) -> str | None:
@@ -1149,6 +1230,7 @@ async def verify(actions: Actions, ledger: TurnLedger, requested: tuple[Requeste
         except Exception as exc:  # the turn's own reading stands
             log.warning("could not read the owner's builds again (%s)", type(exc).__name__)
         else:
+            ledger = ledger.reconciled(tuple(ctx.recent_builds), tuple(tasks), tuple(builds))
             ctx = replace(ctx, active_desktop_tasks=tasks, recent_builds=builds)
     sentences = [_WORDS.split(bubble.text) for bubble in actions.bubbles]
     bad: dict[tuple[int, int], str] = {}
@@ -1172,11 +1254,17 @@ async def verify(actions: Actions, ledger: TurnLedger, requested: tuple[Requeste
         for b, bubble in enumerate(actions.bubbles)
         if (remainder := _without(bubble.text, sentences[b], {s for c, s in bad if c == b}))
     ]
-    if kept and "build receipt" in bad.values():
-        # What was left may be true ("tests passed") and still not the answer: where the build stands goes with it.
+    if "build receipt" in bad.values():
         cut = " ".join(sentences[b][s] for (b, s), reason in bad.items() if reason == "build receipt")
-        if (line := build_status(ledger, ctx, cut)) and line not in " ".join(bubble.text for bubble in kept):
+        if not ledger.awaits_approval() and not _approvable(ledger, ctx, cut):
+            kept = _without_orphan_approvals(kept)  # "approve it now" with no card to approve
+        # What was left may be true ("tests passed") and still not the answer: where the build stands goes with it.
+        if kept and (line := build_status(ledger, ctx, cut)) and line not in " ".join(bubble.text for bubble in kept):
             kept[-1] = kept[-1].model_copy(update={"text": f"{kept[-1].text}\n{line}"})
+    if kept and "build moved on" in bad.values():
+        for line in moved_on_lines(ledger, ctx):
+            if line not in " ".join(bubble.text for bubble in kept):
+                kept[-1] = kept[-1].model_copy(update={"text": f"{kept[-1].text}\n{line}"})
     for reason, line in (("held send", WAITING_LINE), ("held task", WAITING_TASK_LINE)):
         if kept and reason in bad.values() and not any(_WAITING.search(bubble.text) for bubble in kept):
             kept[-1] = kept[-1].model_copy(update={"text": f"{kept[-1].text}\n{line}"})

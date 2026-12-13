@@ -1775,8 +1775,8 @@ CLAIMS = {
     # A plugin is made when its build's receipt says done, and live only once the owner approved it: no receipt says so.
     "plugin": re.compile(r"\b(?:(?:made|built|finished|wrote)(?: you)? (?:the |your |a |that |this )?(?:[\w-]+ )?plugin|(?:the |your |that |this )?"
                          r"plugin(?:'s| is| was| got| has been)? (?:ready|made|built|done|finished|drafted))\b", re.I),
-    "live": re.compile(r"\b(?:(?:the |your |that |this )?plugin(?:'s| is) (?:now )?(?:live|on|enabled|approved|active|working)|"
-                       r"(?:it'?s|it is) (?:now )?(?:live(?! on)|enabled|approved|switched on|turned on)|"
+    "live": re.compile(r"\b(?:(?:the |your |that |this )?plugin(?:'s| is) (?:now |still )?(?:live|on|enabled|approved|active|working)|"
+                       r"(?:it'?s|it is) (?:now |still )?(?:live(?! on)|enabled|approved|switched on|turned on)|"
                        r"(?:turned|switched) (?:it|the plugin|your plugin) on)\b", re.I),
 }
 # A word that, before a claim in the same clause, turns it into something else: a denial ("not all tests pass"), a
@@ -1797,11 +1797,10 @@ _ASKS = re.compile(
 )
 
 
-def claimed(text: str) -> set[str]:
-    """The checks a reply claims passed. A claim counts unless a denial, condition or doubt comes before it in its own
-    clause; a question claims nothing, though a statement put ahead of one ("the plugin is ready, want to try it?")
-    still does."""
-    found = set()
+def _claim_clauses(text: str):
+    """Each check a reply claims passed, with the clause that claims it. A claim counts unless a denial, condition or
+    doubt comes before it in its own clause; a question claims nothing, though a statement put ahead of one ("the
+    plugin is ready, want to try it?") still does."""
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
         if sentence.rstrip().endswith("?"):
             stated, comma, _ = sentence.partition(",")
@@ -1810,11 +1809,20 @@ def claimed(text: str) -> set[str]:
             sentence = stated
         for clause in _CLAUSES.split(sentence):
             for check, pattern in CLAIMS.items():
-                for match in pattern.finditer(clause):
-                    if not _UNCLAIM.search(clause[:match.start()]):
-                        found.add(check)
-                        break
-    return found
+                if any(not _UNCLAIM.search(clause[:match.start()]) for match in pattern.finditer(clause)):
+                    yield check, clause
+
+
+def claimed(text: str) -> set[str]:
+    """The checks a reply claims passed (`_claim_clauses`)."""
+    return {check for check, _ in _claim_clauses(text)}
+
+
+def says_earlier_is_live(text: str) -> bool:
+    """Whether every clause of a reply that says a plugin is live says it of an earlier version ("the old one is still
+    live"), never the new one: "the new plugin is live, the old one failed" says the new one is."""
+    clauses = [clause for check, clause in _claim_clauses(text) if check == "live"]
+    return bool(clauses) and all(_EARLIER.search(clause) and not _NEWER.search(clause) for clause in clauses)
 
 
 def unbacked(text: str, receipt: dict | None) -> set[str]:
@@ -1845,6 +1853,7 @@ HELD = "held"
 NOT_STARTED = "not started"
 # Words that say the live version is an earlier one than the build a reply is about ("the old one is still live").
 _EARLIER = re.compile(r"\b(?:still|earlier|previous|older|old|existing|v1)\b", re.I)
+_NEWER = re.compile(r"\b(?:new|newer|newest|latest|updated|v2)\b", re.I)
 
 
 def about(text: str, summaries: list[dict]) -> list[dict]:
@@ -1880,7 +1889,7 @@ def summary_backs(text: str, summaries: list[dict]) -> bool | None:
         seen = {"built": item.get("built") is True, "tests": item.get("tests") == "pass", "runs": item.get("runs") == "yes",
                 "plugin": item.get("plugin") == "pass" and item.get("outcome") == "done",
                 "done": item.get("outcome") == "done",
-                "live": live is not None and (live is item or bool(_EARLIER.search(text)))}
+                "live": live is not None and (live is item or says_earlier_is_live(text))}
         if not all(seen[check] for check in claims):
             return False
     return True

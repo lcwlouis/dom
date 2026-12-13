@@ -284,3 +284,78 @@ async def test_recent_builds_put_a_waiting_start_card_first(make_app):
     assert (first["project"], first["state"], first["plugin_name"]) == (PROJECT, projects.HELD, "score_board")
     assert first["id"] == ref(app, "p", (await app.proposals.pending())[0]["id"])
 
+
+
+# ---- review follow-ups: an approval with nothing to approve, "old" in another clause, a card settled mid-reply ------
+
+
+@pytest.mark.parametrize("bubbles", [
+    ["the plugin is ready. approve it now."],
+    ["the plugin is ready.", "approve it now."],  # the prompt in a bubble of its own
+])
+async def test_no_approval_prompt_is_left_when_no_card_was_made(bubbles):
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, None, None, OWNER, owner_texts=("did it work?",), recent_builds=(FAILED, WORKED))
+    out = await turn_ledger.verify(Actions(bubbles=[Bubble(text=text) for text in bubbles]), turn_ledger.TurnLedger(),
+                                   (), ctx, False)
+    assert [bubble.text for bubble in out.bubbles] == [FAILED_LINE + STILL_LIVE]
+
+
+async def test_an_approval_about_something_else_is_kept():
+    ledger = record("Queued a job card for the owner's approval.", tool="propose_job", args={"title": "Morning scores"})
+    assert ledger.job_proposed()
+    out = await said("the plugin is ready. approve the job card when you can.", ledger, [FAILED, WORKED], owner="did it work?")
+    assert out == [f"approve the job card when you can.\n{FAILED_LINE}{STILL_LIVE}"]
+
+
+async def test_an_approval_for_a_card_that_waits_is_kept():
+    waiting = WORKED | {"live": False, "review": True}
+    assert await said("the plugin is live. approve it on the card.", builds=[waiting], owner="is it live?") == [
+        "approve it on the card.\nscore_board passed my checks. its card is waiting for your review, and it stays off "
+        "until you approve it."]
+
+
+async def test_old_in_another_clause_never_makes_the_new_version_live():
+    out = await said("the new plugin is live, the old one failed", builds=[FAILED, WORKED], owner="is it live?")
+    assert out == [FAILED_LINE + STILL_LIVE]
+
+
+@pytest.mark.parametrize("draft", ["the old plugin is still live", "it's still live, the earlier one"])
+async def test_the_old_version_is_still_said_to_be_live(draft):
+    assert await said(draft, builds=[FAILED, WORKED], owner="is it live?") == [draft]
+
+
+def fresh(tasks=(), builds=()):
+    async def now():
+        return tuple(tasks), tuple(builds)
+    return now
+
+
+QUEUED = {"project": PROJECT, "status": "queued", "id": "d123456789abcdef", "title": "Make the plugin score_board."}
+STARTED_LINE = "you've approved it, so the score_board build is on now. i'll tell you what my checks say when it's done."
+
+
+async def test_a_held_card_approved_while_composing_is_no_longer_waiting():
+    now = fresh(tasks=[QUEUED])
+    assert await said("it's waiting on your OK before I start", HELD, work_now=now) == [STARTED_LINE]
+    assert await said("I started the build", HELD, work_now=now) == ["I started the build"]
+    assert await said("the plugin is ready", HELD, work_now=now) == [
+        "it's still running, so nothing is built or tested yet. i'll tell you what my checks say when it's done."]
+
+
+async def test_a_held_build_that_finished_while_composing_may_be_called_ready():
+    waiting = WORKED | {"live": False, "review": True}
+    assert await said("the plugin is ready", HELD, work_now=fresh(builds=[waiting])) == ["the plugin is ready"]
+
+
+async def test_an_earlier_version_never_counts_as_the_held_build_finishing():
+    # v1 was there when the turn began; the held card was then declined. Nothing new finished.
+    out = await said("the plugin is ready", HELD, [WORKED | {"live": False}], work_now=fresh(builds=[WORKED | {"live": False}]))
+    assert out == [NOT_STARTED_LINE]
+    assert await said("it's waiting on your OK before I start", HELD, work_now=fresh()) == [NOT_STARTED_LINE]
+
+
+async def test_a_held_card_still_waiting_after_the_reread_keeps_waiting():
+    still = {"project": PROJECT, "plugin_name": "score_board", "state": projects.HELD}
+    now = fresh(builds=[still])
+    assert await said("it's waiting on your OK before I start", HELD, work_now=now) == ["it's waiting on your OK before I start"]
+    assert await said("I've built the plugin", HELD, work_now=now) == [HELD_LINE]
