@@ -1603,11 +1603,22 @@ async def verify(actions: Actions, ledger: TurnLedger, requested: tuple[Requeste
         return Actions(bubbles=_fallback(ledger, {"reminder list"}, ctx))
     if actions.no_response or not actions.bubbles:
         return actions
-    if ledger.held_task() or any(
-        projects.claimed(bubble.text) or _WAITS_ON_OWNER.search(bubble.text) or _APPROVE_PROMPT.search(bubble.text)
-        for bubble in actions.bubbles
-    ):  # only a reply about work, or one after this turn held a build, reads it again
-        ledger, ctx = await _read_again(ledger, ctx)
+    if getattr(ctx, "work_now", None) is not None or getattr(ctx, "held_cards", None):
+        running, receipts = _build_receipts(ctx, ledger)
+        # A build may have started since the turn loaded its work state.
+        status_ask = _status_ask(owner_text)
+        if ledger.held_task() or any(
+            _WAITS_ON_OWNER.search(bubble.text) or _APPROVE_PROMPT.search(bubble.text)
+            or (
+                (claims := projects.claimed(bubble.text))
+                and (
+                    status_ask or claims & {"tests", "plugin"}
+                    or _build_context(bubble.text, ledger, owner_text, running, receipts)
+                )
+            )
+            for bubble in actions.bubbles
+        ):
+            ledger, ctx = await _read_again(ledger, ctx)
     sentences = [_WORDS.split(bubble.text) for bubble in actions.bubbles]
     bad: dict[tuple[int, int], str] = {}
     uncertain = []
