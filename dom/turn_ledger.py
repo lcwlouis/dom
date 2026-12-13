@@ -1806,11 +1806,18 @@ async def _unsaid(ledger: TurnLedger, text: str, ctx) -> list[Receipt]:
     return [item for i, item in enumerate(open_items) if i not in told]
 
 
+def _standalone(line: str) -> str:
+    """A line as code compares it: spacing and case don't matter, every word does."""
+    return " ".join(line.split()).casefold()
+
+
 async def reported_in(items: Sequence[Receipt], text: str, ctx) -> set[int]:
-    """Indices of `items` already reported in `text`: its verbatim receipt line, or Jev's reading. Dropping a report
-    loses the change silently, so code never reads one from a subject word and a time alone (an echo like "checking
-    your 1:30 dog walk" confirms nothing), and with Jev away or unsure the change is told."""
-    said = {i for i, item in enumerate(items) if _receipt_line(item).casefold() in text.casefold()}
+    """Indices of `items` already reported in `text`: its receipt line standing whole on a line of its own, or Jev's
+    reading. Dropping a report loses the change silently, so code is strict: a receipt inside other prose ("checking
+    whether I already set ...") or a subject word with a time ("checking your 1:30 dog walk") is not a report to code,
+    and with Jev away or unsure the change is told."""
+    lines = {_standalone(line) for line in text.splitlines()}
+    said = {i for i, item in enumerate(items) if _standalone(_receipt_line(item)) in lines}
     remaining = [(i, item) for i, item in enumerate(items) if i not in said]
     if remaining:
         for pos in await _told(text, [item for _, item in remaining], ctx):

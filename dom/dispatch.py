@@ -2106,10 +2106,10 @@ class Dispatcher:
         self, chat_id: int, thread_id: int | None, through_msg_id: int, delivered: list[Bubble],
     ) -> None:
         """Drop confirmed changes already reported in `delivered` bubbles; leave unreported ones to be told.
-        Conservative rule: when no bubble went out (`delivered` is empty), nothing is dropped so all effects fall
-        through to `_reconcile_effects`; when some bubbles went out, only effects reported in those bubbles (by
-        receipt line, code subject+schedule match, or Jev) are dropped, so an unreported change in a later bubble
-        is still told once."""
+        Conservative rule: when no bubble went out (`delivered` is empty), nothing is dropped, so every change falls
+        through to `_reconcile_effects`. When some went out, a change is dropped only if those bubbles report it: its
+        receipt line standing whole on a line of its own, or Jev's reading (`turn_ledger.reported_in`). With Jev away
+        or unsure it is told once."""
         if not delivered:
             return
         store = self.app.store
