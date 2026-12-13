@@ -2,6 +2,7 @@
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Monitor from "@lucide/svelte/icons/monitor";
   import type { HomeData } from "$lib/api";
+  import { waitingTargetHref } from "$lib/deep-link";
   import { queueSentence } from "$lib/queue";
   import { ACTIVITY_LABELS } from "$lib/components/Orbit.svelte";
 
@@ -28,7 +29,11 @@
       {#if home.waiting.items.length}
         <ul class="mt-1.5 grid gap-1.5 text-sm">
           {#each home.waiting.items.slice(0, 5) as item, index (index)}
-            <li><span class="font-medium">{item.label}</span> <span class="text-muted-foreground">{item.detail}</span></li>
+            <li>
+              <a href={waitingTargetHref(item.target, home.waiting.href)} class="block rounded-md text-inherit no-underline hover:underline">
+                <span class="font-medium">{item.label}</span> <span class="text-muted-foreground">{item.detail}</span>
+              </a>
+            </li>
           {/each}
         </ul>
         <a href={home.waiting.href} class="mt-2 inline-block text-meta text-signal-strong underline-offset-4 hover:underline">Open what is waiting</a>

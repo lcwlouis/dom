@@ -24,6 +24,7 @@
   import { Button } from "$lib/components/ui/button";
   import * as Card from "$lib/components/ui/card";
   import { Progress } from "$lib/components/ui/progress";
+  import { waitingTargetHref } from "$lib/deep-link";
   import type { Destination, Tab } from "$lib/nav";
   import { needInput, queueSentence } from "$lib/queue";
   import { shell } from "$lib/shell.svelte";
@@ -248,7 +249,7 @@
                   <span class="block truncate font-medium">{item.label}</span>
                   <span class="block truncate text-sm text-muted-foreground">{item.detail}</span>
                 </span>
-                <Button href={home.waiting.href} variant="ghost" size="sm" aria-label={`Open: ${item.label}`}>
+                <Button href={waitingTargetHref(item.target, home.waiting.href)} variant="ghost" size="sm" aria-label={`Open: ${item.label}`}>
                   Open <ChevronRight data-icon="inline-end" aria-hidden="true" />
                 </Button>
               </li>
