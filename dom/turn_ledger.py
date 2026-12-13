@@ -252,6 +252,10 @@ class TurnLedger:
         """The desktop tasks this turn really queued (a held one is pending too, but only on its card)."""
         return [item for item in self.match("start_desktop_task", "run", outcome="pending") if not item.facts.get("held_task")]
 
+    def goal_changed(self) -> bool:
+        """Whether a goals call this turn changed a goal."""
+        return any(item.tool == "goals" and item.mutation and item.outcome == "done" for item in self.entries)
+
     def reminder_created(self) -> bool:
         return bool(self.match("remind", "create"))
 
@@ -279,7 +283,7 @@ _REMINDER = re.compile(r"\b(?:reminders?|pings?|nudges?|alarms?)\b", re.I)
 _DESKTOP = re.compile(r"\b(?:desktop|self-directed|browser task|own work)\b|#[ds][0-9a-f]{15}\b", re.I)
 _CANCEL = re.compile(r"\b(?:cancell?ed|cleared|killed|scrapped|binned|removed|deleted|stopped|gone|wiped)\b", re.I)
 _UPDATE = re.compile(
-    r"\b(?:moved|changed|updated|shifted|rescheduled|pushed back|slid|slides|bumped|(?:moves|went|came|followed) along)\b",
+    r"\b(?:moved|changed|updated|shifted|rescheduled|pushed(?: back)?|slid|slides|bumped|(?:moves|went|came|followed) along)\b",
     re.I,
 )
 _CREATE = re.compile(r"\b(?:set|added|scheduled|created|made)\b", re.I)
@@ -893,6 +897,34 @@ def _named_reminder(clean: str, ctx, ledger: TurnLedger) -> bool:
     return any(isinstance(row.get("text"), str) and len(row["text"]) > 2 and row["text"].casefold() in folded for row in rows)
 
 
+def _goal_claim(
+    clean: str, ledger: TurnLedger, requested: tuple[RequestedAction, ...], named_reminder: bool,
+) -> tuple[bool | None, str] | None:
+    """A sentence that says a goal was changed (set up, moved, updated, marked, noted), held to this turn's goals
+    receipts as a reminder claim is held to the reminder's: with no goal change done, it is false, and when a goals
+    call was refused beside one that went through, a claim that names none of the changed goals is false too, and one
+    that does is left to Jev. Only on a turn about a goal change: a goals call ran, or the owner asked for one (Jev's
+    intent answer); a change recalled from an earlier turn is history this turn's receipts can't check (G-5). None for
+    a sentence that is not such a claim (a reminder's, or no change said)."""
+    if named_reminder or not (re.search(_OTHER_OBJECT["goals"], clean, re.I) or _ids(clean, "g")):
+        return None
+    if not (any(item.tool == "goals" and item.mutation for item in ledger.entries)
+            or any(action.kind == "goal" for action in requested)):
+        return None
+    if not any(_claimed(pattern, clean) for pattern in (_UPDATE, _CREATE, _CANCEL, _FINISHED)):
+        return None
+    done = [item for item in ledger.entries if item.tool == "goals" and item.mutation and item.outcome == "done"]
+    if not done:
+        return False, "goal"
+    if not any(item.tool == "goals" and item.mutation and item.outcome == "refused" for item in ledger.entries):
+        return None  # every goal change this turn went through: the claim is checked as before
+    folded = clean.casefold()
+    names = [str(item.facts.get("text") or "").casefold() for item in done] + [str(item.facts.get("id") or "") for item in done]
+    if not any(name and name in folded for name in names):
+        return False, "goal"
+    return None, "goal"
+
+
 def _promise(clean: str, ledger: TurnLedger, ctx) -> tuple[bool | None, str]:
     """A future-tense promise is kept when an action is waiting on someone, or when the change it promises was made."""
     if any(item.outcome == "pending" for item in ledger.entries):
@@ -965,6 +997,8 @@ def _verdict(
     check_in_moved = _check_in_moved(clean) and any(
         "reminders_moved" in item.facts for item in ledger.match("goals", "update")
     )
+    if (goal := _goal_claim(clean, ledger, requested, named)) is not None:
+        return goal
     if _NO_CHANGE.search(clean) and _changed_reminders(clean, ledger, ctx):
         # "already at 6pm, nothing to change" after an update went through: the receipt wins over the draft.
         return False, "reminder"
@@ -1092,6 +1126,7 @@ async def _judge(uncertain: list[tuple[int, int, str, str]], ledger: TurnLedger,
 
 NOT_DONE = "nah, i haven't got that done."
 UNSET_REMINDER = "i haven't set that reminder yet."
+GOAL_UNCHANGED = "i haven't changed that goal."
 NOTHING_TO_BACK = "i can't say that for sure from what i've got here."
 
 
@@ -1157,6 +1192,8 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> li
         return [Bubble(text="i didn't see the picture on that one, only got the words.")]
     if reasons == {"unset reminder"} and not ledger.match("remind", "create", "update", "cancel"):
         return [Bubble(text=UNSET_REMINDER)]
+    if reasons == {"goal"} and not ledger.goal_changed():
+        return [Bubble(text=GOAL_UNCHANGED)]  # what went through besides is added after it, from its receipts
     # Never deny what a receipt shows went through: say what did, from the receipts alone.
     lines = [_receipt_line(item) for item in ledger.entries if item.mutation and item.outcome == "done"]
     if any(item.tool == "message_chat" and item.outcome == "pending" for item in ledger.entries):
@@ -1374,7 +1411,9 @@ async def verify(actions: Actions, ledger: TurnLedger, requested: tuple[Requeste
     left = " ".join(_without(bubble.text, sentences[b], dropped[b]) for b, bubble in enumerate(actions.bubbles))
     cut_words = " ".join(sentences[c][t] for c, t in bad)
     parts = [list(each) for each in sentences]
-    if left.strip() and (lines := confirmed_lines(await _unsaid(ledger, left, ctx), ledger, cut_words)):
+    # A goal change said and not made: where it stood, Dom says the goal did not change (no goal changed this turn).
+    unchanged = [GOAL_UNCHANGED] if "goal" in bad.values() and not ledger.goal_changed() else []
+    if left.strip() and (lines := unchanged + confirmed_lines(await _unsaid(ledger, left, ctx), ledger, cut_words)):
         # The useful clause goes where the cut sentence stood ("pushed it to Sun and the check-in slid along. enjoy the
         # weekend!"): what was done, from its receipt, then what the draft said after it.
         b, s = min(bad)
