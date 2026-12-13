@@ -594,3 +594,24 @@ async def test_card_now_reads_an_approved_card_with_no_task_noted_as_starting(ma
     await app.store._run(lambda: app.store._conn.execute("UPDATE proposals SET status = 'approved' WHERE id = ?",
                                                          (mid["proposal"],)))
     assert await app.dispatch._card_now(mid["proposal"]) == {"state": "starting"}
+
+
+# ---- review round 4: a question with its own subject is not about the build ------------------------------------------
+
+
+def in_flight_states():
+    held = {"project": PROJECT, "plugin_name": "score_board", "state": projects.HELD, "at": ago(minutes=3)}
+    running = {"id": "d333333333333333", "project": PROJECT, "status": "running", "title": "Make the plugin score_board."}
+    return [dict(builds=[held]), dict(active_desktop_tasks=(running,)), dict(builds=[FAILED | {"at": ago(minutes=10)}])]
+
+
+@pytest.mark.parametrize("owner,draft", [
+    ("how's your tea?", "all done!"),
+    ("how was the book?", "finished it, loved the ending"),
+    ("did you finish the puzzle?", "it's done"),
+    ("is dinner ready yet?", "it's ready"),
+    ("any update on my parcel?", "yep, all done!"),
+])
+async def test_a_question_with_its_own_subject_is_not_about_the_build(owner, draft):
+    for state in in_flight_states():
+        assert await said(draft, owner=owner, **state) == [draft]

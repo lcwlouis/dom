@@ -724,12 +724,20 @@ _BUILD_TALK = re.compile(
     r"\b(?:builds?|built|plugins?|did it work|is it (?:ready|done|live|working|built)|how did it go)(?![-\w])",
     re.I,
 )
-# A short question or status ask that names nothing ("ready yet?", "any update?", "so?"): about whatever is in flight.
+# A whole message that asks after work without naming anything ("ready yet?", "any update?", "so?"): about whatever
+# is in flight. Anything with a subject of its own ("is dinner ready yet?", "how's your tea?") is not one.
 _STATUS_ASK = re.compile(
-    r"\b(?:yet|update|status|now|ready|done|finished|working|looking|go(?:ne)? through|use it|how(?:'s| is) it)\b|^\W*so\W*$",
+    r"\s*(?:(?:ok(?:ay)?|so|and|well|hey|hm+|um+)[,!.]*\s+)*"
+    r"(?:so|and|well|now|status|update"
+    r"|(?:is it |it'?s |are we )?(?:ready|done|finished|working|live)(?: yet| now)?"
+    r"|any (?:updates?|news|luck|progress)(?: yet)?"
+    r"|how(?:'s| is) it(?: (?:going|looking|coming along))?|how(?:'s| are) things(?: (?:going|looking))?"
+    r"|what(?:'s| is) the status|where are we(?: at)?"
+    r"|did it (?:go through|work|finish)|(?:has|is) it (?:gone through|done|finished)(?: yet)?"
+    r"|can i (?:use|try|open) it(?: now| yet)?|approved,? now)"
+    r"\s*[?!.]*\s*",
     re.I,
 )
-STATUS_WORDS = 8  # at most this many words for a message to count as a short status ask
 RECENT_FAILURE = timedelta(minutes=30)  # a build that ended short of done this long ago is still "in flight" to ask about
 
 
@@ -751,8 +759,8 @@ def _in_flight(running: list[dict], receipts: list[dict], now: datetime) -> bool
 
 
 def _status_ask(owner_text: str) -> bool:
-    text = owner_text.strip()
-    return 0 < len(text.split()) <= STATUS_WORDS and ("?" in text or bool(_STATUS_ASK.search(text)))
+    """Whether the owner's whole message is a subjectless ask after work (`_STATUS_ASK`), any one of its lines."""
+    return any(_STATUS_ASK.fullmatch(line) for line in owner_text.splitlines() if line.strip())
 
 
 def _build_context(clean: str, ledger: TurnLedger, owner_text: str, running: list[dict], receipts: list[dict]) -> bool:
