@@ -612,3 +612,20 @@ async def test_a_turn_superseded_in_this_process_reuses_its_results_and_is_not_t
     assert len(await reminders(app)) == 1
     assert sent_texts(app) == ["set for 1:30pm!"]
     assert await app.store.turn_effects(OWNER) == []
+
+
+async def test_an_effect_is_bound_once_to_its_own_kind_of_write(make_app):
+    """A second reminder write in the same task, or a follow-up settled there, never rebinds the change."""
+    from dom.store.store import TURN_EFFECT
+
+    app = make_app()
+    effect = await app.store.begin_effect(OWNER, None, 1, "remind", "create", json.dumps(CREATE), {},
+                                          at=app.dispatch.now())
+    token = TURN_EFFECT.set(effect)
+    try:
+        first = await app.dispatch.reminders.create(WHEN, "Walk the dog")
+        await app.dispatch.reminders.create("2026-01-01T18:00", "Walk the cat")
+    finally:
+        TURN_EFFECT.reset(token)
+    [row] = await app.store.turn_effects(OWNER)
+    assert row["object_id"] == first and row["object"]["text"] == "Walk the dog"
