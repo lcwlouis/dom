@@ -187,7 +187,7 @@ from datetime import timedelta  # noqa: E402
 from dom import selfwork  # noqa: E402
 from dom.desktop.fleet import DesktopFleet  # noqa: E402
 from dom.desktop.worker import OWN_BUILD_TOOLS  # noqa: E402
-from test_build_fixtures import NAMES as FIXTURE_NAMES, LocalBox, fill, free_port, load  # noqa: E402
+from test_build_fixtures import NAMES as FIXTURE_NAMES, Engine, LocalBox, fill, free_port, load  # noqa: E402
 from test_credentials_and_permissions import _wait_for_pending_perm  # noqa: E402
 from test_desktop_worker import Model, call  # noqa: E402
 from test_selfwork import CONTAINER, TASK, Idle, plan_reply, self_app  # noqa: E402
@@ -309,7 +309,8 @@ async def run_night(make_app, name, *, decide="once", setup=None, new=None):
         setup(app, folder)
     root = projects.container_path("own", name, app.box.projects_mount)
     steps = [call(step["tool"], **fill(step["args"], root, port)) for step in fixture.get("steps", [])]
-    app.client = Model(*steps, call("finish", result="Here is what I made.", outcome=fixture["claim"]))
+    # A finish Dom's checks hand back (a fix round) is claimed again unchanged: this engine never fixes anything.
+    app.client = Engine(steps, call("finish", result="Here is what I made.", outcome=fixture["claim"]))
     row = await plan_build(app, {**spec, "create": None}, goal=fixture["brief"])
     try:
         await app.self_work.tick()
@@ -366,8 +367,8 @@ async def test_the_measure_a_build_nights_done_always_matches_a_rerun_of_the_che
 
 
 async def test_a_done_receipt_whose_rerun_disagrees_is_not_done(make_app, tmp_path):
-    """A test that passes twice and then fails (it counts its runs in a file outside the project: the engine's own
-    run_tests, then Dom's checks): the first check says done, the re-run does not, so the night is not done and the receipt says why."""
+    """A test that passes three times and then fails (it counts its runs in a file outside the project: the engine's
+    own run_tests, the self-check before finish, then Dom's checks): the first check says done, the re-run does not, so the night is not done and the receipt says why."""
     counter = tmp_path / "runs"
 
     def flaky(app, folder):
@@ -377,7 +378,7 @@ async def test_a_done_receipt_whose_rerun_disagrees_is_not_done(make_app, tmp_pa
             f"        runs = pathlib.Path({str(counter)!r})\n"
             "        runs.write_text(runs.read_text() + 'x' if runs.exists() else 'x')\n"
             "        self.assertEqual(add(2, 3), 5)\n"
-            "        self.assertLessEqual(len(runs.read_text()), 2)\n"
+            "        self.assertLessEqual(len(runs.read_text()), 3)\n"
         )
 
     night, build, receipt, app, _ = await run_night(make_app, "fix-the-bug", setup=flaky)

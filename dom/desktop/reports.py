@@ -19,6 +19,7 @@ from dom.desktop.receipts import SHORT_OF_DONE, STATUS_LABELS, extension_note, r
 from dom.desktop.sandbox import DEFAULT
 from dom.desktop.tools import untrusted
 from dom.notice import dashboard_url, first_sentence, shorten
+from dom.plugins.tools import TRY_AGAIN, may_try_again
 from dom.prompt import report_messages
 from dom.telegram import executor
 from dom.traits import for_chat
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("dom.dispatch")
 
 HANDOFF_CARD = "desktop-handoff-card:"  # + task id -> the Telegram message id of its log-in card
+REASON_LIMIT = 240  # a line of a task's plain report: a receipt line, such as why a plugin was refused, whole
 BUDGET_CARD = "desktop-budget-card:"  # + task id -> the Telegram message id of its "keep going?" card
 
 
@@ -154,6 +156,7 @@ class DesktopReports:
         container = row.get("container", DEFAULT)
         where = "" if container == DEFAULT else f" on the {container} desktop"
         receipt = projects.receipt_of(row)
+        retry = may_try_again(row)  # a plugin build that made no card: the owner is offered one more
         checked = ""
         if row.get("project"):
             lines = projects.receipt_lines(receipt, names=False) if receipt is not None else ["No checks could be run."]
@@ -165,6 +168,10 @@ class DesktopReports:
             if receipt is not None and isinstance(receipt.get("plugin"), dict):
                 checked += ("It was a plugin build: say you made the plugin only if the receipt says done, and never "
                             "that it is live or on: it stays off until the owner reviews and approves its card. ")
+            if retry:
+                checked += ("No plugin card was made. Say plainly what failed and why, in the receipt's words (the "
+                            "plugin check's reason included), that no card was made, and offer to try again: he can "
+                            f"tap {TRY_AGAIN} on the card below or just reply. ")
         async with self.dispatch._dispatch_slot(chat_id, wait_media=False):
             note = (
                 f"Your desktop task #{ref}{where} {status}. Result: {untrusted(result)} "
@@ -235,6 +242,29 @@ class DesktopReports:
             else:
                 await self._plain_desktop_report(row, result, safe_error)
             await executor.send_files(app.bot, app.store, chat_id, files, sleep=app.sleep)
+            if retry:
+                await self._offer_try_again(row, receipt)
+
+    async def _offer_try_again(self, row: dict, receipt: dict | None) -> None:
+        """Under a plugin build that made no card: what failed, in Dom's own words from the receipt, that there is no
+        card, and one tap to start the same build again. Never the build's own words."""
+        app, ref = self.app, row["public_id"]
+        found = receipt.get("plugin") if isinstance(receipt, dict) else None
+        name = found.get("name") if isinstance(found, dict) and isinstance(found.get("name"), str) else "the plugin"
+        why = projects.plugin_lines(found, names=False)[:1] if isinstance(found, dict) else []
+        if not why or isinstance(found, dict) and found.get("error") is None:  # the plugin passed: another check failed
+            why = [line for line in projects.receipt_lines(receipt or {}, names=False)
+                   if line.startswith(("Tests: fail", "Tests: timed", "Tests: could", "Built: no", "Checks incomplete"))][:2]
+        details = [*why, projects.no_card(receipt or {}),
+                   f"{TRY_AGAIN} starts the same build once more, or reply to say what to change."]
+        try:
+            await notice.send_notice(
+                app, row["chat_id"], f"No card for {name}", details, path=f"/app/work?task={ref}",
+                buttons=[InlineKeyboardButton(text=TRY_AGAIN, callback_data=f"desktop:again:{ref}")],
+                max_lines=max(len(details), notice.MAX_DETAILS), line_limit=REASON_LIMIT,
+            )
+        except Exception as exc:
+            log.warning("could not offer to try desktop task %s again (%s)", row["id"], type(exc).__name__)
 
     async def _plain_desktop_report(self, row: dict, result: str, safe_error: str) -> None:
         """The owner's notice for a task that ended, in plain words and with no model call. The in-voice report goes
@@ -259,7 +289,7 @@ class DesktopReports:
         try:
             await notice.send_notice(
                 app, row["chat_id"], f"{word}: {shorten(row['brief'], 40)}", details, path=f"/app/work?task={ref}",
-                max_lines=max(len(details), notice.MAX_DETAILS),
+                max_lines=max(len(details), notice.MAX_DETAILS), line_limit=REASON_LIMIT,
             )
         except Exception as exc:
             log.error("could not tell the owner desktop task %s ended (%s)", task_id, type(exc).__name__)

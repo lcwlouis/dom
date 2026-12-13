@@ -1615,6 +1615,13 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
             elif decision in ("more", "wrap") and app.desktop_worker is not None and rest:
                 changed = await app.desktop_worker.extend(owner_id, task_id, rest, decision == "more")
                 await _toast(app, query, ("Keeping going" if decision == "more" else "Wrapping up") if changed else "already handled")
+            elif decision == "again" and not rest:
+                from dom.plugins.tools import try_again
+
+                started, message = await try_again(app, task_id)
+                await _toast(app, query, message)
+                if started:
+                    await _settle_confirm(app, query, "Started again")
             elif decision == "del":
                 error = await _confirm_delete_desktop_task(app, task_id, rest or None)
                 await _toast(app, query, error)

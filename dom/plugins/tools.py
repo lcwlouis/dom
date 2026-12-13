@@ -15,6 +15,7 @@ from dom.plugins import secrets as plugin_secrets
 from dom.plugins.manifest import Plugin, ToolManifest
 from dom.plugins.runner import MAX_OUTPUT, PluginBusy, PluginError, PluginsUnavailable
 from dom.tools import Tool, TurnCtx, _start_desktop_task
+from dom.turn_ledger import HELD_PLUGIN_RESULT, HELD_TASK_RESULT
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
 log = logging.getLogger(__name__)
@@ -55,7 +56,56 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
         task["sample_urls"] = args["sample_urls"]  # checked with the build spec: public https:// only
     if existing is None:  # a new plugin project: its one-line why, written to dom-project.toml
         task["why"] = " ".join((why or brief).split())[:projects.WHY_LIMIT]
-    return await _start_desktop_task(task, ctx)
+    result = await _start_desktop_task(task, ctx)
+    if result == HELD_TASK_RESULT:  # the start card, which is not the plugin's card: say which card exists
+        return HELD_PLUGIN_RESULT
+    try:
+        started = json.loads(result)
+    except ValueError:
+        return result
+    if isinstance(started, dict) and "id" in started:
+        started["note"] = " ".join(filter(None, [QUEUED_NOTE, started.get("note")]))
+        return json.dumps(started)
+    return result
+
+
+TRY_AGAIN = "Try again"  # the button under a plugin build that made no card (dom.desktop.reports)
+
+
+def may_try_again(row: dict) -> bool:
+    """Whether an ended task is a plugin build that made no card, which the owner may start once more with one tap."""
+    receipt = projects.receipt_of(row)
+    return (row.get("status") in ("done", "failed") and receipt is not None
+            and receipt.get("checks") == projects.PLUGIN_CHECKS and not projects.plugin_made(receipt))
+
+
+async def try_again(app: App, task_id: int) -> tuple[bool, str]:
+    """The owner's Try again under a plugin build that made no card: the same build, with the same brief and samples,
+    started once more. The tap is the owner's go-ahead, as a start card's Approve is. Only the project's latest build
+    can be tried again, so an old button never starts a second one. (started, what to say)."""
+    row = await app.store.get_desktop_task(app.owner_id, task_id)
+    if row is None or not may_try_again(row) or not row.get("build_json"):
+        return False, "already handled"
+    latest = await app.store.project_builds(row["project"], limit=1)
+    if not latest or latest[0]["id"] != task_id:
+        return False, "A newer build of this plugin was started since."
+    if app.desktop_worker is None or not app.config.desktop.builds.enabled:
+        return False, "Builds are off here, so it can't start."
+    try:
+        snapshot = json.loads(row["build_json"])
+        task = {"plugin": snapshot["manifest"]["plugin"], "sample_urls": snapshot.get("samples") or None}
+        build = projects.build_spec(task)
+        task_id = await app.desktop_worker.enqueue(app.owner_id, row["brief"], row.get("container"), build=build)
+    except (ValueError, KeyError, TypeError) as error:  # ProjectError too; a full or busy desktop says why
+        return False, f"Not started: {str(error)[:150]}"
+    ref = await app.store.public_id("d", task_id)
+    await app.store.record_owner_event(f"Started plugin build #{ref} again, from Try again")
+    return True, f"Started again as #{ref}"
+
+
+QUEUED_NOTE = ("A build was queued; it has not run yet. No plugin card exists: one appears only if the build ends done, "
+               "with a plugin that loads and passes your checks. Don't tell the owner a card is waiting; say the build "
+               "is on and that you'll tell him how it went.")
 
 
 DRAFT_PLUGIN_TOOL = Tool(
@@ -67,9 +117,9 @@ DRAFT_PLUGIN_TOOL = Tool(
         "plugin. A network plugin's build has no internet: give up to 3 public https:// sample_urls of the pages it "
         "reads, which Dom saves once before the internet is cut, for its offline tests. Use only public information. Leave out private notes, chat history, memory and credentials: a plugin "
         "that needs an API key names one of the owner's saved secrets (by its name, never its value), which only the "
-        "approved plugin reads. When the "
-        "build is done, your own code checks it, and a card waits for the owner's review. Say you made it only when "
-        "the build's receipt says done, and that it is live only once the owner has approved it."
+        "approved plugin reads. Starting it makes no plugin card: only a build that ends done, its plugin loading and "
+        "passing your own code's checks, makes the card the owner reviews. Say you made it, or that a card waits, only "
+        "when the build's receipt says so, and that it is live only once the owner has approved it."
     ),
     schema={
         "type": "object",

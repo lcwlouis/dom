@@ -1552,6 +1552,9 @@ class DesktopWorker:
             raise SandboxError("Dom's own projects are built only in his own container, and the owner's never there")
         build.test_seconds, build.serve_seconds = settings.test_seconds, settings.serve_seconds
         build.container, build.home = self.container, self.app.home.root
+        # What the self-check before finish (building.self_check) runs a plugin's trial and its page check in.
+        build.plugins = getattr(self.app, "plugin_runner", None) if build.manifest.plugin else None
+        build.checker = getattr(self.sandbox, "check_runner", None) or checks.Docker(self.app.config)
         await self._recover_staging()
         if build.samples:  # the only internet such a build sees: through the browser, before the cut (spec §4)
             build.fetched = await samples.fetch(
@@ -2023,6 +2026,8 @@ class DesktopWorker:
                                     raise ValueError("finish needs a result")
                                 if "outcome" not in args:
                                     raise SandboxError("finish needs outcome: done, partial or blocked")
+                                if run.build is not None and (held := await self._fix_round(client, run, args, steps)):
+                                    raise building.NotFinished(held)
                                 if args.get("files") and await self._secret_live(run, client):
                                     raise SandboxError(SECRET_LIVE)
                                 if run.guest:
@@ -2148,6 +2153,30 @@ class DesktopWorker:
             progress.paused = reason
             raise ModelCallSkipped
         raise LimitReached(why)
+
+    async def _fix_round(self, client: SandboxClient, run: Run, args: dict, steps: int) -> str | None:
+        """Before a build may finish: Dom's checks on it as it stands (building.self_check). While one fails and a fix
+        round is left, why, for the engine to fix and finish again; otherwise None, and the build ends as it is. No
+        round for an engine that says it is blocked, or with too few steps or no time left: the limits stay the
+        build's own, and the receipt's checks after it are what decide."""
+        build = run.build
+        assert build is not None
+        if (args.get("outcome") == "blocked" or build.fix_rounds >= building.FIX_ROUNDS
+                or run.max_steps - steps < building.FIX_STEPS or asyncio.get_running_loop().time() >= run.soft_deadline):
+            return None
+        try:
+            async with asyncio.timeout_at(run.soft_deadline):
+                problems = await building.self_check(client, build)
+        except TimeoutError:
+            return None
+        except (SandboxError, OSError, ValueError) as error:  # a check that could not run is not the engine's to fix
+            log.warning("build %s: the self-check before finish could not run (%s)", build.ref, type(error).__name__)
+            return None
+        if not problems:
+            return None
+        build.fix_rounds += 1
+        log.info("build %s: finish handed back for fix round %d (%d problems)", build.ref, build.fix_rounds, len(problems))
+        return self._redact(client, building.not_finished(problems, build.fix_rounds), run)
 
     async def _signature(self, client: SandboxClient, function: dict, text: str, run: Run) -> tuple:
         """What makes one tool call and its result the same as another's."""

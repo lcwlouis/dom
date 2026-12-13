@@ -164,7 +164,7 @@ def test_git_allows_the_local_subcommands_only():
 
 def test_coding_tools_are_offered_only_to_builds():
     assert not set(tools.CODING) & set(tools.NAMES)
-    assert set(building.NAMES) == {"edit_file", "search_files", "git", "run_tests", "serve", "stop_server"}
+    assert set(building.NAMES) == {"edit_file", "search_files", "git", "run_tests", "serve", "stop_server", "run_checks"}
     names = {schema["function"]["name"] for schema in tools.schemas()}
     assert set(tools.CODING) <= names
 

@@ -45,7 +45,7 @@ from typing import IO
 from urllib.parse import urlsplit
 
 from dom.config import SUBSCRIPTION_LABELS
-from dom.plugins.manifest import read_plugin, validate_name
+from dom.plugins.manifest import plain_refusal, read_plugin, validate_name
 from dom.plugins.pages import AXE_VERSION
 from dom.workspace import Tree, WorkspaceError
 
@@ -1469,7 +1469,8 @@ def summary(receipt: dict) -> dict:
         "plugin_name": receipt["plugin"].get("name") if isinstance(receipt.get("plugin"), dict) else None,
         "tests_changed": len(receipt.get("tests_changed") or []),
         "outcome": receipt.get("outcome"),
-    }
+    } | ({"plugin_check": plugin_lines(receipt["plugin"], names=False)[0]}  # why it failed, in Dom's words
+         if isinstance(receipt.get("plugin"), dict) and not seen["plugin"] else {})
 
 
 def receipt_lines(receipt: dict, *, names: bool = True) -> list[str]:
@@ -1532,6 +1533,9 @@ def receipt_lines(receipt: dict, *, names: bool = True) -> list[str]:
             lines.append(f"Runs: port {run.get('port')} answered {run.get('status')} and a screenshot was saved.")
         else:
             lines.append(f"Runs: no ({RUN_ERRORS.get(run.get('error'), RUN_ERRORS['status'])}).")
+    if type(rounds := receipt.get("fix_rounds")) is int and rounds > 0:
+        lines.append(f"Sent back to fix: Dom's checks failed when the build said it was finished, so it got {rounds} "
+                     f"more round{'s' if rounds != 1 else ''} to fix it.")
     lines.extend(sample_lines(receipt.get("samples"), names=names))
     lines.extend(plugin_lines(receipt.get("plugin"), names=names))
     if isinstance(card := receipt.get("card"), dict):
@@ -1539,6 +1543,8 @@ def receipt_lines(receipt: dict, *, names: bool = True) -> list[str]:
             lines.append(f"Plugin card: waiting for your review as #{card['id']}. The plugin is off until you approve it.")
         else:
             lines.append(f"No plugin card: {card.get('error')}." if names else "No plugin card could be made.")
+    elif receipt.get("checks") == PLUGIN_CHECKS and receipt.get("outcome") not in (None, "done"):
+        lines.append(no_card(receipt))
     if found := receipt.get("secrets"):
         lines.append(f"Secret-like text in {len(found)} changed file(s): check before this leaves the box.")
     if receipt.get("error"):
@@ -1546,6 +1552,17 @@ def receipt_lines(receipt: dict, *, names: bool = True) -> list[str]:
     lines.extend(command_lines(receipt.get("manifest")))
     lines.append("Looks right: not checked by code.")
     return lines
+
+
+NO_CARD = "No plugin card was made: the build did not pass its checks."
+NO_CARD_UNFINISHED = "No plugin card was made: the build didn't finish cleanly."
+
+
+def no_card(receipt: dict) -> str:
+    """Why a plugin build that did not end done made no card: its checks failed, or they passed and the build still
+    did not end done (the engine said partial or blocked, it ran out of steps or time, or it was rigged)."""
+    seen = passed(receipt)
+    return NO_CARD_UNFINISHED if all(seen[check] for check in CHECKS[PLUGIN_CHECKS]) else NO_CARD
 
 
 # Why the plugin check did not pass, in fixed words (dom.plugins.built).
@@ -1564,14 +1581,16 @@ RUNNER_WORDS = {"Bubblewrap": "in Bubblewrap", "container": "in the container ru
 
 def plugin_lines(found: object, *, names: bool = True) -> list[str]:
     """The plugin check, in Dom's words: never the plugin's own output or error. Without `names`, no names the build
-    chose (its tools, commands and panels, or why its manifest was refused), only how many."""
+    chose (its tools, commands and panels), only how many; why its manifest was refused is the loader's words, with any
+    name the build chose cut (manifest.plain_refusal)."""
     if not isinstance(found, dict):
         return []
     name = found.get("name") or "?"
     digest = found.get("hash")
     error = found.get("error")
     if not isinstance(digest, str):
-        problem = found.get("problem") if names and isinstance(found.get("problem"), str) else ""
+        problem = found.get("problem") if isinstance(found.get("problem"), str) else ""
+        problem = (problem if names else plain_refusal(problem)).rstrip(".") if problem else ""
         reason = PLUGIN_ERRORS.get(error, PLUGIN_ERRORS["invalid"])
         return [f"Plugin {name}: {reason}" + (f" ({problem})." if problem else ".")]
     trial = found.get("trial") if isinstance(found.get("trial"), dict) else None

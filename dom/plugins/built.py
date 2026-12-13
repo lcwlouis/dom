@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import tarfile
 import time
@@ -23,11 +24,10 @@ from dataclasses import dataclass, field
 from importlib.resources import files
 from typing import IO
 
-from dom.plugins.manifest import MAX_BYTES, MAX_FILES, MAX_PARAMETERS, Plugin, validate_plugin
+from dom.plugins.manifest import MAX_BYTES, MAX_FILES, MAX_PARAMETERS, Plugin, plain_refusal, read_files, validate_plugin
 from dom.plugins.pages import callable_tools
 from dom.plugins.runner import PluginBusy, PluginError, PluginRunner, PluginsUnavailable
 from dom.plugins.trial import test_run
-from dom.skills import _visible
 
 log = logging.getLogger(__name__)
 FOLDER = "plugin/"  # what ships: the plugin's own files in the project
@@ -35,7 +35,6 @@ TEST_FILE = re.compile(r"tests/(?:[^/]+/)*test_[^/]*\.py")
 TESTS_KEPT = 50  # test files listed on the review page
 TESTS_SHOWN = 128 * 1024  # of their text, in all
 BUSY_TRIES = 20  # one plugin process at a time: a trial waits up to this many seconds for a call to end
-PROBLEM_LIMIT = 160
 
 
 def lib() -> dict[str, str]:
@@ -76,18 +75,9 @@ def read_archive(archive: IO[bytes]) -> tuple[dict[str, bytes], dict[str, str]]:
     return plugin, tests
 
 
-QUOTED = re.compile(r"""(["'`]).*?(?:\1|$)""")
-DETAIL = re.compile(r":\s.*")
-LONG_WORD = re.compile(r"\S{33,}")
-
-
 def _problem(error: Exception) -> str:
-    """Why plugin/ was refused, for a receipt line. The plugin rules' words stay; what the engine wrote does not: quoted
-    text and anything after a colon (the names of unknown keys, the place of a TOML error) are cut, and so is any word
-    longer than a plugin name. So no instruction or link written into plugin.toml becomes Dom's words."""
-    text = " ".join("".join(char if _visible(char) else " " for char in str(error)).split())
-    text = LONG_WORD.sub("…", DETAIL.sub("", QUOTED.sub("…", text))).strip()
-    return text[:PROBLEM_LIMIT] or "it was refused"
+    """Why plugin/ was refused, for a receipt line: the loader's words, never the plugin's (manifest.plain_refusal)."""
+    return plain_refusal(error)
 
 
 def surfaces(plugin: Plugin) -> dict:
@@ -133,6 +123,13 @@ def check(runner: PluginRunner | None, archive: IO[bytes], name: str, *, sleep=t
         found["error"] = "unavailable"
         return checked
     found["runner"] = runner.kind
+    trial(runner, plugin, found, sleep=sleep)
+    return checked
+
+
+def trial(runner: PluginRunner, plugin: Plugin, found: dict, *, sleep=time.sleep) -> None:
+    """The trial of a valid plugin, as `registry.draft` runs it, into `found`: its `trial`, and `error` when it could
+    not run ("unavailable", "busy") or did not pass ("trial", "no_self_test"). Blocks: call it through a thread."""
     for attempt in range(BUSY_TRIES):
         try:
             found["trial"] = test_run(runner, plugin)
@@ -140,18 +137,86 @@ def check(runner: PluginRunner | None, archive: IO[bytes], name: str, *, sleep=t
         except PluginBusy:
             sleep(1)
         except PluginsUnavailable as error:
-            log.warning("the plugin check of %s could not run its trial (%s)", name, error)
+            log.warning("the plugin check of %s could not run its trial (%s)", plugin.manifest.name, error)
             found["error"] = "unavailable"
-            return checked
+            return
     else:
         found["error"] = "busy"
-        return checked
-    trial = found["trial"]
-    if trial["error"] is not None:
+        return
+    result = found["trial"]
+    if result["error"] is not None:
         found["error"] = "trial"
-    elif trial["label"] != "self-test":
+    elif result["label"] != "self-test":
         found["error"] = "no_self_test"
-    return checked
+
+
+# ---- the same checks on the working files, while the build is still on (dom.desktop.build.self_check) ---------------
+
+
+def _open_below(root: int, parts: tuple[str, ...]) -> int:
+    """A folder below an open one, each part opened without following a link. OSError when one is missing."""
+    fd = os.dup(root)
+    try:
+        for part in parts:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def read_working(project: int, name: str) -> Plugin:
+    """The plugin as the build left plugin/ in its project folder (an open descriptor), through the loader's own rules
+    (manifest.read_files and validate_plugin): ValueError says exactly why it would be refused. Blocks."""
+    try:
+        folder = _open_below(project, ("plugin",))
+    except FileNotFoundError:
+        raise ValueError("There is no plugin/ folder in the project.") from None
+    except NotADirectoryError:
+        raise ValueError("plugin/ must be a folder, not a file or a link.") from None
+    try:
+        return validate_plugin(name, read_files(folder))
+    finally:
+        os.close(folder)
+
+
+WALK_LIMIT = 2000  # entries looked at under tests/
+
+
+def working_tests(project: int) -> int:
+    """How many tests/test_*.py files the project folder (an open descriptor) has, as the receipt counts them; links
+    are not followed. Blocks."""
+    try:
+        top = _open_below(project, ("tests",))
+    except OSError:
+        return 0
+    count = seen = 0
+    stack = [(top, "tests/")]
+    try:
+        while stack:
+            folder, prefix = stack.pop()
+            try:
+                with os.scandir(folder) as listing:
+                    for entry in listing:
+                        seen += 1
+                        if seen > WALK_LIMIT:
+                            return count
+                        if entry.is_dir(follow_symlinks=False):
+                            try:
+                                child = os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder)
+                            except OSError:
+                                continue
+                            stack.append((child, f"{prefix}{entry.name}/"))
+                        elif entry.is_file(follow_symlinks=False) and TEST_FILE.fullmatch(prefix + entry.name):
+                            count += 1
+            finally:
+                os.close(folder)
+    finally:
+        for folder, _ in stack:
+            os.close(folder)
+    return count
 
 
 CALL_RESULT = 16 * 1024  # of a tool's text, back to the page

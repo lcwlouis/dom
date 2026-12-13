@@ -34,7 +34,8 @@ async def test_a_done_plugin_build_files_one_card_with_the_receipts_hash(make_ap
     assert staged.hash == found["hash"] and "tests" not in {path.split("/")[0] for path in staged.files}
     plugin_row, = await app.store.list_plugins()
     assert (plugin_row["status"], plugin_row["hash"]) == ("pending", found["hash"])
-    assert len(app.plugin_runner.trials) == 1
+    # Trialled by the self-check before finish and by the receipt's check, on the same bytes; never by the card.
+    assert [digest for digest, _ in app.plugin_runner.trials] == [found["hash"], found["hash"]]
     review = await app.plugins.review("dice_passes", found["hash"])
     assert review["test_run"]["label"] == "self-test" and review["build"]["task"] == body["build"]["task"]
     assert set(review["build"]["tests"]) == {"tests/test_roll.py"}  # shown on the review page, never shipped
@@ -50,7 +51,8 @@ async def test_a_build_that_is_not_done_files_no_card_and_stages_nothing(make_ap
     assert row["outcome"] != "done" and "card" not in receipt
     assert await app.proposals.pending() == []
     assert not (app.home.root / "plugins").exists() and await app.store.list_plugins() == []
-    assert not any(line.startswith(("Plugin card", "No plugin card")) for line in projects.receipt_lines(receipt))
+    assert not any(line.startswith("Plugin card") for line in projects.receipt_lines(receipt))
+    assert projects.NO_CARD in projects.receipt_lines(receipt)  # the owner hears that no card was made
 
 
 async def test_the_card_needs_the_review_and_the_very_bytes_the_build_checked(make_app):

@@ -63,6 +63,23 @@ PLUGIN_FORMAT = (
     "and `await dom.deleteUpload(id)` deletes the viewer's own. Give the page an html lang, a title and a main landmark. It must have no console errors, no attempted network requests and no "
     "serious accessibility problems: it is checked with axe-core at 390 px and 1280 px wide."
 )
+COMMAND_KEYS = ("name", "description", "scopes")
+PANEL_KEYS = ("id", "title")
+PAGE_KEYS = {"entry", "title", "scopes", "send", "uploads"}
+# The rules the loader refuses a plugin for most often, short and checkable, for whoever writes one. PLUGIN_FORMAT says
+# the rest; Dom's checks (run_checks in a build) are what enforce both.
+PLUGIN_RULES = (
+    "Hard rules: the loader refuses a plugin that breaks one, and no card is made. "
+    "1. In plugin.toml every top-level key (name, description, version, network, storage, secrets, timeout_seconds, "
+    "memory_mb) comes before the first [[tools]], [[commands]], [[panels]] or [page] table. "
+    f"2. [[commands]] take only {', '.join(COMMAND_KEYS)}; [[panels]] take only {' and '.join(PANEL_KEYS)} (a panel has "
+    f"no scopes); [page] takes only {', '.join(sorted(PAGE_KEYS))}. "
+    "3. A plugin with storage = true offers its commands in owner_dm only. One with network = true or secrets offers "
+    "its tools, commands and page in owner_dm only. "
+    "4. Scopes are owner_dm, friend_dm or group. Command names are lowercase and never a core command such as start, "
+    "help or settings. "
+    "5. main.py has a zero-argument function decorated with self_test and ends with run(); tests/test_*.py exist and pass."
+)
 _NAME = re.compile(r"[a-z][a-z0-9_]{1,31}")
 _TOOL_NAME = re.compile(r"[a-zA-Z0-9_-]+")
 _SURFACE_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")  # Telegram's command rule, also used for panel ids
@@ -76,6 +93,40 @@ RESERVED_COMMANDS = frozenset({
     "preset", "proposals", "plugins", "reminders", "skills", "ownwork", "t3", "tasks", "stickers", "import", "export",
     "cancel", "stop", "studio", "fresh", "assistant", "relay", "setup", "side",
 })
+
+
+# The words a refusal may name and still be only Dom's: the format's own keys, tables, scopes and core commands. A
+# name the plugin chose (an unknown key, a command or panel of its own) is never one of them.
+VOCABULARY = frozenset({
+    "name", "description", "version", "network", "storage", "secrets", "timeout_seconds", "memory_mb", "tools",
+    "commands", "panels", "page", "parameters", *COMMAND_KEYS, *PANEL_KEYS, *PAGE_KEYS, *SCOPES,
+    *(f"/{command}" for command in RESERVED_COMMANDS),
+})
+# An apostrophe inside a word ("A plugin's page") opens no quote.
+_QUOTED = re.compile(r"""(["`]|(?<![A-Za-z0-9])')(.*?)(?:\1|$)""")
+_LISTED = re.compile(r"(?P<head>[^:]*): (?P<items>[a-z_/]+(?:, [a-z_/]+)*)"
+                     r"(?P<tail>\. Top-level settings go (?:first|before \[page\])\.)?")
+_DETAIL = re.compile(r":\s.*")
+_LONG_WORD = re.compile(r"\S{33,}")
+REFUSAL_LIMIT = 200
+
+
+def plain_refusal(error: object) -> str:
+    """Why the loader refused a plugin, in Dom's own words only, fit for the owner and the receipt. The loader's
+    sentences stay; what the plugin wrote does not: quoted text is cut unless it is a word of the format
+    (VOCABULARY), and so is a listed detail ("Unknown panels keys: scopes") unless every item in it is. Anything else
+    after a colon (a TOML error's place, a name) is cut, as is any word longer than a plugin name. So no instruction
+    or link written into plugin.toml becomes Dom's words."""
+    text = " ".join("".join(char if _visible(char) else " " for char in str(error)).split())
+    text = _QUOTED.sub(lambda match: match[0] if match[2] in VOCABULARY and len(match[0]) > 1 and match[0][-1] == match[1]
+                       else "…", text)
+    listed = _LISTED.fullmatch(text)
+    if listed is not None and all(item in VOCABULARY for item in listed["items"].split(", ")):
+        text = f"{listed['head']}: {listed['items']}{listed['tail'] or '.'}"
+    else:
+        text = _DETAIL.sub("", text)
+    text = _LONG_WORD.sub("…", text).strip()
+    return text[:REFUSAL_LIMIT] or "it was refused"
 
 
 def validate_name(name: object) -> None:
@@ -230,9 +281,6 @@ def _secrets(value: object) -> tuple[str, ...]:
     return tuple(value)
 
 
-PAGE_KEYS = {"entry", "title", "scopes", "send", "uploads"}
-
-
 def _page(value: object) -> PageManifest:
     if not isinstance(value, dict):
         raise ValueError("page must be a [page] table.")
@@ -272,12 +320,12 @@ def _tables(value: object, field: str, keys: set[str], maximum: int) -> list[dic
 
 def _commands(value: object) -> tuple[CommandManifest, ...]:
     parsed: list[CommandManifest] = []
-    for table in _tables(value, "commands", {"name", "description", "scopes"}, MAX_COMMANDS):
+    for table in _tables(value, "commands", set(COMMAND_KEYS), MAX_COMMANDS):
         name = _surface_name(table.get("name"), "Command name")
         if name in RESERVED_COMMANDS:
-            raise ValueError(f"/{name} is a core command.")
+            raise ValueError(f'"/{name}" is a core command.')
         if any(previous.name == name for previous in parsed):
-            raise ValueError(f"duplicate command /{name}.")
+            raise ValueError(f'duplicate command "/{name}".')
         scopes = table.get("scopes", ["owner_dm"])
         if not isinstance(scopes, list) or not scopes or any(scope not in SCOPES for scope in scopes):
             raise ValueError("Command scopes must be a non-empty list of supported chat scopes.")
@@ -288,10 +336,10 @@ def _commands(value: object) -> tuple[CommandManifest, ...]:
 
 def _panels(value: object) -> tuple[PanelManifest, ...]:
     parsed: list[PanelManifest] = []
-    for table in _tables(value, "panels", {"id", "title"}, MAX_PANELS):
+    for table in _tables(value, "panels", set(PANEL_KEYS), MAX_PANELS):
         panel_id = _surface_name(table.get("id"), "Panel id")
         if any(previous.id == panel_id for previous in parsed):
-            raise ValueError(f"duplicate panel {panel_id}.")
+            raise ValueError(f'duplicate panel "{panel_id}".')
         parsed.append(PanelManifest(panel_id, _label(table.get("title"), "Panel title", 80)))
     return tuple(parsed)
 
@@ -359,11 +407,9 @@ def validate_plugin(name: str, files: dict[str, bytes]) -> Plugin:
     return Plugin(manifest, files, digest.hexdigest())
 
 
-def read_plugin(folder: Path, name: str | None = None) -> Plugin:
-    """Open only regular, non-linked files and bound reads before hashing or parsing. The plugin is named after its
-    folder unless `name` is given (a plugin project keeps it in plugin/)."""
-    name = folder.name if name is None else name
-    validate_name(name)
+def read_files(directory: int) -> dict[str, bytes]:
+    """A plugin folder's files, read from an open folder descriptor: only regular, non-linked files, with bounded reads
+    before anything is hashed or parsed. ValueError says what is wrong."""
     files: dict[str, bytes] = {}
     remaining = MAX_BYTES
     entries = 0
@@ -398,11 +444,20 @@ def read_plugin(folder: Path, name: str | None = None) -> Plugin:
                 if remaining < 0:
                     raise ValueError("Plugins are limited to 320 KB in total, with a page.")
 
+    walk(directory)
+    return files
+
+
+def read_plugin(folder: Path, name: str | None = None) -> Plugin:
+    """Open only regular, non-linked files and bound reads before hashing or parsing. The plugin is named after its
+    folder unless `name` is given (a plugin project keeps it in plugin/)."""
+    name = folder.name if name is None else name
+    validate_name(name)
     if folder.is_symlink():
         raise ValueError("Plugin folders cannot be links.")
     fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        walk(fd)
+        files = read_files(fd)
     finally:
         os.close(fd)
     return validate_plugin(name, files)

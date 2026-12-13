@@ -195,7 +195,12 @@ def test_the_plugin_receipt_lines_are_dom_words_only():
     assert "Secret plugin words" not in " ".join(failed)
     invalid = {"checks": "build_plugin", "plugin": {"name": "dice", "error": "invalid", "problem": "Unknown tools keys: x"}}
     assert "Plugin dice: plugin/ is not a plugin Dom can load (Unknown tools keys: x)." in projects.receipt_lines(invalid)
-    assert "Plugin dice: plugin/ is not a plugin Dom can load." in projects.receipt_lines(invalid, names=False)
+    # Without names the loader's reason stays, with the name the build chose cut.
+    assert "Plugin dice: plugin/ is not a plugin Dom can load (Unknown tools keys)." in projects.receipt_lines(invalid, names=False)
+    scopes = {"checks": "build_plugin", "plugin": {"name": "dice", "error": "invalid",
+                                                   "problem": "Unknown panels keys: scopes. Top-level settings go first."}}
+    assert ("Plugin dice: plugin/ is not a plugin Dom can load (Unknown panels keys: scopes. Top-level settings go "
+            "first)." in projects.receipt_lines(scopes, names=False))
 
 
 # ---- the check on the commit's tar ----------------------------------------------------------------------------------
