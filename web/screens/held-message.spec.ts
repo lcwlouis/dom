@@ -35,6 +35,21 @@ const openerCard = (revision: string): Proposal =>
     opener: { leak: "Checked by Jev" },
   }) as Proposal;
 
+const printerCard = (oldIp: string, newIp: string, revision: string): Proposal =>
+  ({
+    type: "proposal",
+    id: "p0000000000000a3",
+    kind: "lan_address",
+    label: "LAN address change",
+    title: "The printer moved",
+    revision,
+    old: oldIp,
+    new: newIp,
+    address_name: "printer",
+    places: ["config.toml"],
+    macs: [],
+  }) as Proposal;
+
 const settledRow = (card: Proposal, status: "approved" | "rejected") => ({
   id: card.id,
   label: card.label,
@@ -49,29 +64,32 @@ class FakeCrossChatWaiting {
     bookClubCard("Book club tonight at 19:30. Bring chapter 7 and the notes from Alex!", "book-r1"),
     openerCard("crew-r1"),
   ];
+  sending: WaitingData["sending"] = [];
   settled: WaitingData["settled"] = [];
   posts: { path: string; body: Record<string, unknown> }[] = [];
   effects: string[] = [];
+  reads = 0;
 
   constructor(readonly base: WaitingData) {}
 
-  view(linked: string | null = null): WaitingData {
+  view(linked: string | null = null, kind = "", source = ""): WaitingData {
+    const cards = this.cards.filter((card) => (!kind || card.kind === kind));
     return {
       ...this.base,
-      kind: "",
-      source: "",
-      kinds: ["cross_chat"],
+      kind,
+      source,
+      kinds: ["cross_chat", "lan_address"],
       sources: ["dm"],
       source_labels: { dm: "Your DM" },
       chats: [],
-      sending: [],
+      sending: kind && kind !== "cross_chat" ? [] : this.sending,
       desktop_permissions: [],
       secret_requests: [],
-      cards: this.cards,
+      cards,
       settled: this.settled,
-      count: this.cards.length,
-      decisions: this.cards.length,
-      automatic_sends: 0,
+      count: cards.length + this.sending.length,
+      decisions: cards.length,
+      automatic_sends: this.sending.length,
       linked,
     };
   }
@@ -99,20 +117,79 @@ class FakeCrossChatWaiting {
     };
   }
 
-  async install(page: Page, { legacyNumber = "42", lose = false }: { legacyNumber?: string; lose?: boolean | number } = {}) {
+  async install(
+    page: Page,
+    {
+      legacyNumber = "42",
+      lose = false,
+      failReads = false,
+      postStatus,
+      postOverride,
+      delivery = "queued",
+      holdRead = false,
+    }: {
+      legacyNumber?: string;
+      lose?: boolean | number;
+      failReads?: boolean;
+      postStatus?: number;
+      postOverride?: (body: { id: string; decision: string; revision?: string }) => object | null;
+      delivery?: "queued" | "pending" | "failed";
+      holdRead?: boolean;
+    } = {},
+  ) {
+    let heldResolve: (() => void) | null = null;
+    const heldState = {
+      failReads,
+      lose,
+      postStatus,
+      delivery,
+      holdNextRead: holdRead,
+      waitForHeldRead: async () => {
+        if (heldResolve) {
+          heldResolve();
+          heldResolve = null;
+        }
+      },
+    };
+
     await page.route(/\/api\/waiting(\?.*)?$/, async (route) => {
-      const id = new URL(route.request().url()).searchParams.get("id");
+      this.reads++;
+      if (heldState.holdNextRead) {
+        heldState.holdNextRead = false;
+        await new Promise<void>((resolve) => {
+          heldResolve = resolve;
+        });
+      }
+      if (heldState.failReads) {
+        return route.fulfill({ status: 500, json: { detail: "Server unavailable" } });
+      }
+      const url = new URL(route.request().url());
+      const id = url.searchParams.get("id");
+      const kind = url.searchParams.get("kind") ?? "";
+      const source = url.searchParams.get("source") ?? "";
       const resolved = id === legacyNumber ? "p0000000000000a1" : null;
-      await route.fulfill({ json: this.view(resolved) });
+      await route.fulfill({ json: this.view(resolved, kind, source) });
     });
     await page.route("**/api/waiting/decide", async (route) => {
       const body = route.request().postDataJSON();
       this.posts.push({ path: "/api/waiting/decide", body });
+      if (heldState.postStatus) {
+        return route.fulfill({ status: heldState.postStatus, json: { detail: "Validation failed for this item." } });
+      }
+      const override = postOverride?.(body);
+      if (override) {
+        return route.fulfill({ json: { ...this.view(), ...override } });
+      }
       const answer = this.decide(body);
-      if (lose === true) return route.abort("connectionreset");
-      if (typeof lose === "number") return route.fulfill({ status: lose, contentType: "text/html", body: "<h1>Bad gateway</h1>" });
+      if (answer.approval === "approved" && answer.delivery) {
+        answer.delivery = heldState.delivery;
+      }
+      if (heldState.lose === true) return route.abort("connectionreset");
+      if (typeof heldState.lose === "number") return route.fulfill({ status: heldState.lose, contentType: "text/html", body: "<h1>Bad gateway</h1>" });
       await route.fulfill({ json: answer });
     });
+
+    return heldState;
   }
 }
 
@@ -348,5 +425,194 @@ test.describe("held message entry points, deep links, refuse, and G1/G2", () => 
     await expect(dialog.getByRole("status")).toContainText("Connection dropped. Dom's records show this was settled: Refused.");
     expect(server.posts).toHaveLength(1);
     expect(server.effects).toEqual(["rejected:p0000000000000a1@book-r1"]);
+  });
+
+  test("P1: cached r1 refreshed to r2 while Inspect is open sends r1 (never r2 unseen) and refreshes both cross_chat and other proposals", async ({ page }) => {
+    await lookOn(page);
+    const server = await createServer(page);
+    server.cards.push(printerCard("192.0.2.10", "192.0.2.20", "printer-r1"));
+    const controls = await server.install(page);
+
+    // Populate remembered cache with r1
+    await page.goto("/app/waiting");
+    await expect(page.getByRole("button", { name: /Send a message to "Book club"/ })).toBeVisible();
+    await page.getByRole("link", { name: "Today" }).click();
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+
+    // Backend changes both cards to r2 while we navigate back; hold the fresh read so Inspect opens on cached r1 first
+    server.cards[0] = bookClubCard("Book club moved to Friday 19:30.", "book-r2");
+    server.cards[2] = printerCard("192.0.2.10", "192.0.2.99", "printer-r2");
+    controls.holdNextRead = true;
+    await page.getByRole("link", { name: /Waiting for you/ }).click();
+    await page.getByRole("button", { name: /Send a message to "Book club"/ }).click();
+
+    const dialog = page.getByRole("dialog", { name: 'Send a message to "Book club"' });
+    await expect(dialog.locator("blockquote")).toContainText("Bring chapter 7");
+
+    // Let the background refresh bring r2 in while Inspect is open on r1
+    await controls.waitForHeldRead();
+    await page.waitForTimeout(100);
+    // Visible Inspect still shows r1
+    await expect(dialog.locator("blockquote")).toContainText("Bring chapter 7");
+
+    // Approve MUST send r1 (never r2 unseen), triggering "changed" and refreshing Inspect to r2
+    await dialog.getByRole("button", { name: "Approve", exact: true }).click();
+    await expect(dialog.getByRole("alert")).toContainText("Changed since you looked");
+    await expect(dialog.locator("blockquote")).toContainText("moved to Friday");
+    expect(server.posts.map((p) => p.body.revision)).toEqual(["book-r1"]);
+    expect(server.effects).toEqual([]);
+
+    // Re-approve sends r2 and settles
+    await dialog.getByRole("button", { name: "Approve", exact: true }).click();
+    await expect(dialog.getByRole("status")).toContainText("Approved and queued to send.");
+    expect(server.posts.map((p) => p.body.revision)).toEqual(["book-r1", "book-r2"]);
+    await page.keyboard.press("Escape");
+
+    // Other proposal kind (lan_address) also updates its snapshot on "changed"
+    await page.getByRole("button", { name: /The printer moved/ }).click();
+    const printerDialog = page.getByRole("dialog", { name: "The printer moved" });
+    server.cards[1] = printerCard("192.0.2.10", "192.0.2.120", "printer-r3");
+    await printerDialog.getByRole("button", { name: "Approve", exact: true }).click();
+    await expect(printerDialog.getByRole("alert")).toContainText("Changed since you looked");
+    await expect(printerDialog).toContainText("192.0.2.120");
+    await printerDialog.getByRole("button", { name: "Approve", exact: true }).click();
+    await expect(printerDialog.getByRole("status")).toContainText("Approved");
+  });
+
+  test("P2 outcomes & P3 failed-delivery glyph: both fail, 4xx, approval=pending, confirmed still pending, and Not sent glyph", async ({ page }) => {
+    await lookOn(page);
+    const server = await createServer(page);
+    const controls = await server.install(page, { lose: 502, failReads: false });
+
+    await page.goto("/app/waiting");
+
+    // 1. Both POST (502) and reconcile GET (500) fail -> unconfirmed wording + P3 Refresh button
+    await page.getByRole("button", { name: /Send a message to "Book club"/ }).click();
+    const dialog = page.getByRole("dialog", { name: 'Send a message to "Book club"' });
+    controls.failReads = true;
+    await dialog.getByRole("button", { name: "Approve", exact: true }).click();
+    await expect(dialog.getByRole("status")).toHaveText("Couldn't confirm what happened. Reload to check.");
+    await expect(dialog.getByRole("status")).not.toContainText("still waiting");
+    await page.keyboard.press("Escape");
+
+    // P3: stale view has a >= 44px Refresh button that recovers when clicked
+    const refreshBtn = page.getByRole("button", { name: "Refresh", exact: true });
+    await expect(refreshBtn).toBeVisible();
+    expect(await refreshBtn.evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+    controls.failReads = false;
+    await refreshBtn.click();
+    await expect(refreshBtn).toBeHidden();
+
+    // 2. Lost POST where server did NOT apply (still pending in fresh GET) -> inspectProblem, Approve & Refuse stay visible
+    // Re-seed cards so Book club is still pending on server
+    server.cards = [bookClubCard("Book club tonight at 19:30. Bring chapter 7 and the notes from Alex!", "book-r1")];
+    server.settled = [];
+    await page.goto("/app/waiting");
+    await page.getByRole("button", { name: /Send a message to "Book club"/ }).click();
+    // Simulate POST dropping before reaching server by intercepting once
+    await page.route("**/api/waiting/decide", (route) => route.abort("connectionreset"), { times: 1 });
+    await dialog.getByRole("button", { name: "Approve", exact: true }).click();
+    await expect(dialog.getByRole("alert")).toContainText("Dom's records show this message is still waiting");
+    await expect(dialog.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Refuse", exact: true })).toBeVisible();
+
+    // 3. 4xx refusal -> inspectProblem, Approve & Refuse stay visible
+    await page.route("**/api/waiting/decide", (route) => route.fulfill({ status: 422, json: { detail: "Cannot send right now." } }), { times: 1 });
+    await dialog.getByRole("button", { name: "Approve", exact: true }).click();
+    await expect(dialog.getByRole("alert")).toContainText("Cannot send right now.");
+    await expect(dialog.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+
+    // 4. approval: "pending" -> inspectProblem, Approve & Refuse stay visible
+    await page.route(
+      "**/api/waiting/decide",
+      (route) => route.fulfill({ json: { ...server.view(), ok: false, approval: "pending", message: "Waiting on leak check." } }),
+      { times: 1 },
+    );
+    await dialog.getByRole("button", { name: "Approve", exact: true }).click();
+    await expect(dialog.getByRole("alert")).toContainText("Waiting on leak check.");
+    await expect(dialog.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+
+    // 5. Normal approval with delivery: "failed" -> P3 StatusGlyph must be "failed" (not "done")
+    controls.lose = false;
+    controls.delivery = "failed";
+    await dialog.getByRole("button", { name: "Approve", exact: true }).click();
+    await expect(dialog.getByRole("status")).toContainText("Approved, but the message will not be sent.");
+    await page.keyboard.press("Escape");
+    const settled = page.locator("#settled-p0000000000000a1");
+    await expect(settled).toContainText("Approved · Not sent");
+    await expect(settled.locator("[data-status]")).toHaveAttribute("data-status", "failed");
+  });
+
+  test("P2 Classic pendingSend link & new-look deep-link edge cases (in-page navigation, filter reset, cached onMount failure)", async ({ page }) => {
+    const server = await createServer(page);
+    server.sending = [
+      {
+        id: 7,
+        proposal_id: "p000000000000047",
+        title: "Book club",
+        text: "See you at 19:30!",
+        reason: "Alex asked in your DM.",
+        kind: "message",
+        seconds_left: 25,
+      },
+    ];
+    server.cards = server.cards.filter((card) => card.id !== "p0000000000000a2");
+    server.settled = [settledRow(openerCard("crew-r1"), "rejected")];
+    const controls = await server.install(page);
+
+    // 1. Classic look (default, dom-look unset): pendingSend deep link selects #waiting-send-7 without GoneNote
+    await page.goto("/app/waiting?proposal=p000000000000047");
+    await expect(page.locator("#waiting-send-7")).toBeFocused();
+    await expect(page.getByText("That proposal is gone")).toHaveCount(0);
+
+    // 2. New look deep-link edge cases
+    await lookOn(page);
+    await page.goto("/app/waiting");
+    // Apply a filter first
+    await page.getByRole("combobox", { name: "Kind" }).selectOption("lan_address");
+    await expect(page.getByRole("button", { name: /Send a message to "Book club"/ })).toHaveCount(0);
+
+    // In-page navigation to a deep link resets filters and opens Inspect
+    await page.evaluate(() => {
+      history.pushState({}, "", "/app/waiting?proposal=p0000000000000a1");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await expect(page.getByRole("dialog", { name: 'Send a message to "Book club"' })).toBeVisible();
+    await expect(page.getByRole("combobox", { name: "Kind" })).toHaveValue("");
+
+    // (a) In-page Back/Forward to a settled item closes previous Inspect and reveals settled row
+    await page.evaluate(() => {
+      history.pushState({}, "", "/app/waiting?proposal=p0000000000000a2");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.locator("#settled-p0000000000000a2")).toBeFocused();
+
+    // (a) In-page navigation back to pending then to malformed closes Inspect and shows GoneNote
+    await page.evaluate(() => {
+      history.pushState({}, "", "/app/waiting?proposal=p0000000000000a1");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await expect(page.getByRole("dialog", { name: 'Send a message to "Book club"' })).toBeVisible();
+    await page.evaluate(() => {
+      history.pushState({}, "", "/app/waiting?proposal=bad!");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.getByRole("status").filter({ hasText: "That proposal is gone." })).toBeVisible();
+
+    // (b) When remembered cache exists and a load fails on arrival via ?proposal=, do NOT falsely show GoneNote
+    await page.goto("/app/waiting");
+    await expect(page.getByRole("button", { name: /Send a message to "Book club"/ })).toBeVisible();
+    await page.getByRole("link", { name: "Today" }).click();
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    controls.failReads = true;
+    await page.evaluate(() => {
+      history.pushState({}, "", "/app/waiting?proposal=p0000000000000a1");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await page.waitForTimeout(150);
+    await expect(page.getByText("That proposal is gone.")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Refresh", exact: true })).toBeVisible();
   });
 });

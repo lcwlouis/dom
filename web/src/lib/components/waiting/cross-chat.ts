@@ -93,19 +93,27 @@ export function crossChatInspectEffect(card: Pick<CrossChatProposal, "title" | "
 }
 
 export type DecidedCrossChat =
-  | { kind: "changed"; message: string }
+  | { kind: "changed"; message: string; announcement: string }
+  | { kind: "problem"; message: string; announcement: string }
   | { kind: "settled"; result: InspectResult; deliveryNote?: string; announcement: string };
 
-/** Map `POST /api/waiting/decide` (or a reconciled settled state) into Inspect's result, settled note, and polite live announcement. */
+export type CrossChatOutcomeContext = {
+  settledRow?: Pick<SettledRow, "status" | "outcome" | "title">;
+  stillPending?: boolean;
+  reconcileFailed?: boolean;
+  refusal?: string | null;
+};
+
+/** Map `POST /api/waiting/decide` (or a reconciled state) into Inspect's outcome, settled note, and polite live announcement. */
 export function crossChatDecideOutcome(
   answer: { ok: boolean; message: string; approval?: string; delivery?: string | null } | null,
-  settledRow?: Pick<SettledRow, "status" | "outcome" | "title">,
+  context: CrossChatOutcomeContext = {},
 ): DecidedCrossChat {
+  const { settledRow, stillPending = false, reconcileFailed = false, refusal = null } = context;
+
   if (answer?.approval === "changed") {
-    return {
-      kind: "changed",
-      message: "Changed since you looked. Review this version, then decide again.",
-    };
+    const message = "Changed since you looked. Review this version, then decide again.";
+    return { kind: "changed", message, announcement: message };
   }
   if (answer?.approval === "approved") {
     if (answer.delivery === "failed") {
@@ -129,13 +137,24 @@ export function crossChatDecideOutcome(
     const text = "Expired. Nothing was sent.";
     return { kind: "settled", result: { tone: "refused", text }, announcement: text };
   }
+  if (answer?.approval === "pending") {
+    const message = answer.message || "Could not decide this message. It is still pending.";
+    return { kind: "problem", message, announcement: message };
+  }
   if (answer === null) {
-    if (settledRow) {
+    if (refusal) {
+      return { kind: "problem", message: refusal, announcement: refusal };
+    }
+    if (!reconcileFailed && settledRow) {
       const label = settledOutcomeLabel(settledRow);
       const text = `Connection dropped. Dom's records show this was settled: ${label}.`;
       return { kind: "settled", result: { tone: "unknown", text }, announcement: text };
     }
-    const text = "No answer came back from Dom. This message is still waiting.";
+    if (!reconcileFailed && stillPending) {
+      const message = "No answer came back, and Dom's records show this message is still waiting. Decide again.";
+      return { kind: "problem", message, announcement: message };
+    }
+    const text = "Couldn't confirm what happened. Reload to check.";
     return { kind: "settled", result: { tone: "unknown", text }, announcement: text };
   }
   if (settledRow) {
@@ -146,6 +165,10 @@ export function crossChatDecideOutcome(
       result: { tone: settledRow.status === "approved" ? "ok" : "unknown", text },
       announcement: text,
     };
+  }
+  if (!answer.ok && stillPending) {
+    const message = answer.message || "Could not decide this message. It is still pending.";
+    return { kind: "problem", message, announcement: message };
   }
   const text = answer.message || "Already handled.";
   return { kind: "settled", result: { tone: "unknown", text }, announcement: text };
@@ -161,7 +184,8 @@ export function settledOutcomeLabel(row: Pick<SettledRow, "status" | "outcome">,
 }
 
 /** Map a settled row to a StatusGlyph status. */
-export function settledStatusOf(row: Pick<SettledRow, "status" | "outcome">): Status {
+export function settledStatusOf(row: Pick<SettledRow, "status" | "outcome">, deliveryNote?: string): Status {
+  if (deliveryNote === "Not sent") return "failed";
   if (row.outcome === "Cancelled") return "cancelled";
   if (row.outcome === "Not sent" || row.outcome === "May not have been sent") return "failed";
   if (row.status === "approved") return "done";

@@ -131,7 +131,37 @@ describe("cross-chat held message helpers", () => {
     const changed = crossChatDecideOutcome({ ok: false, message: "Changed", approval: "changed", delivery: null });
     assert.equal(changed.kind, "changed");
 
-    const lostSettled = crossChatDecideOutcome(null, { status: "rejected", outcome: "rejected", title: "Send to Book club" });
+    const pendingApproval = crossChatDecideOutcome({ ok: false, message: "Hold on, check again.", approval: "pending", delivery: null });
+    assert.deepEqual(pendingApproval, {
+      kind: "problem",
+      message: "Hold on, check again.",
+      announcement: "Hold on, check again.",
+    });
+
+    const refusal4xx = crossChatDecideOutcome(null, { refusal: "Invalid request.", stillPending: true });
+    assert.deepEqual(refusal4xx, {
+      kind: "problem",
+      message: "Invalid request.",
+      announcement: "Invalid request.",
+    });
+
+    const lostStillPending = crossChatDecideOutcome(null, { stillPending: true, reconcileFailed: false });
+    assert.deepEqual(lostStillPending, {
+      kind: "problem",
+      message: "No answer came back, and Dom's records show this message is still waiting. Decide again.",
+      announcement: "No answer came back, and Dom's records show this message is still waiting. Decide again.",
+    });
+
+    const bothFailed = crossChatDecideOutcome(null, { stillPending: true, reconcileFailed: true });
+    assert.deepEqual(bothFailed, {
+      kind: "settled",
+      result: { tone: "unknown", text: "Couldn't confirm what happened. Reload to check." },
+      announcement: "Couldn't confirm what happened. Reload to check.",
+    });
+
+    const lostSettled = crossChatDecideOutcome(null, {
+      settledRow: { status: "rejected", outcome: "rejected", title: "Send to Book club" },
+    });
     assert.deepEqual(lostSettled, {
       kind: "settled",
       result: { tone: "unknown", text: "Connection dropped. Dom's records show this was settled: Refused." },
@@ -141,6 +171,8 @@ describe("cross-chat held message helpers", () => {
     assert.equal(settledOutcomeLabel({ status: "rejected", outcome: "rejected" }), "Refused");
     assert.equal(settledOutcomeLabel({ status: "approved", outcome: "approved" }, "Queued to send"), "Approved · Queued to send");
     assert.equal(settledStatusOf({ status: "approved", outcome: "approved" }), "done");
+    assert.equal(settledStatusOf({ status: "approved", outcome: "approved" }, "Not sent"), "failed");
+    assert.equal(settledStatusOf({ status: "approved", outcome: "Not sent" }), "failed");
     assert.equal(settledStatusOf({ status: "rejected", outcome: "rejected" }), "cancelled");
     assert.equal(settledStatusOf({ status: "expired", outcome: "expired" }), "held");
   });

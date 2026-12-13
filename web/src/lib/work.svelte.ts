@@ -15,6 +15,7 @@ export class WorkPage<T extends object> {
   data = $state<T | null>(null);
   failed = $state("");
   busy = $state(false); // one write at a time: each answer replaces the data
+  lastError = $state<{ message: string; lost: boolean } | null>(null);
 
   constructor(readonly path: string) {
     this.data = remembered<T>(path);
@@ -80,6 +81,7 @@ export class WorkPage<T extends object> {
   async answer<R extends object = object>(path: string, body: object): Promise<({ ok: boolean; message: string } & T & R) | null> {
     if (this.busy) return null;
     this.busy = true;
+    this.lastError = null;
     try {
       // quiet: a lost answer's toast says what the page found once it has read again, rather than stacking on send()'s
       const answer = await send<{ ok: boolean; message: string } & T & R>(path, body, { quiet: true });
@@ -88,8 +90,11 @@ export class WorkPage<T extends object> {
       toast.show(ok ? "ok" : "error", message);
       return answer;
     } catch (error) {
-      if (error instanceof ApiError && error.lost) await this.#reconcile();
-      else toast.show("error", error instanceof Error ? error.message : "Unknown error");
+      const lost = error instanceof ApiError && error.lost;
+      const message = error instanceof Error ? error.message : "Unknown error";
+      this.lastError = { message, lost };
+      if (lost) await this.#reconcile();
+      else toast.show("error", message);
       return null; // the toast says why
     } finally {
       this.busy = false;

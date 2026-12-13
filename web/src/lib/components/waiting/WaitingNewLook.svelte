@@ -165,13 +165,15 @@
   let lastSettledId = $state<string | null>(null);
   let triggerRowId = $state<string | null>(null);
 
-  // Snapshots kept only while Inspect shows a settled result so Title/Origin stay intact after the item leaves `cards`.
+  // Snapshots keep the exact reviewed version (including revision) so a background refresh never approves unseen edits.
   let inspectedSnapshot = $state<{
     kind: string;
     title: string;
     origin?: string;
     quote?: string;
     effect?: string;
+    revision?: string;
+    proposal?: Proposal;
   } | null>(null);
 
   const holds = (card: WaitingCard, id: string) =>
@@ -226,17 +228,27 @@
     (button ?? wrapper).focus({ preventScroll: true });
   }
 
-  async function applyDeepLink(target: string | null, { fetchIfMissing = false }: { fetchIfMissing?: boolean } = {}) {
+  async function applyDeepLink(
+    target: string | null,
+    { fetchIfMissing = false, loadedOk = true }: { fetchIfMissing?: boolean; loadedOk?: boolean } = {},
+  ) {
     gone = false;
+    inspectOpen = false;
+    inspected = null;
+    inspectedSnapshot = null;
+    inspectResult = undefined;
+    inspectProblem = "";
     if (target === null) return;
     if (target === "") {
       gone = true;
       return;
     }
     if (fetchIfMissing) {
-      await page.load(`?id=${encodeURIComponent(target)}`);
+      kind = "";
+      source = "";
+      loadedOk = await page.load(`?id=${encodeURIComponent(target)}`);
     }
-    if (!page.data) return;
+    if (!loadedOk || page.failed || !page.data) return;
     if (page.data.linked) {
       linked = page.data.linked;
     }
@@ -270,9 +282,13 @@
   onMount(async () => {
     const initial = linkedId("proposal", new URLSearchParams(route.search));
     linked = initial;
-    await page.load(initial ? `?id=${encodeURIComponent(initial)}` : "");
+    if (initial) {
+      kind = "";
+      source = "";
+    }
+    const loadedOk = await page.load(initial ? `?id=${encodeURIComponent(initial)}` : "");
     initialized = true;
-    await applyDeepLink(initial);
+    if (initial !== null) await applyDeepLink(initial, { loadedOk });
   });
 
   // Keep deep-link selection working if the user navigates to another ?proposal= while already on Waiting.
@@ -339,25 +355,32 @@
     inspectOpen = true;
   }
 
-  function openProposal(card: Proposal, liId = `waiting-proposal-${card.id}`) {
-    editingJob = null;
+  function snapshotForProposal(card: Proposal): NonNullable<typeof inspectedSnapshot> {
     if (card.kind === "cross_chat") {
-      beginInspect({ kind: "proposal", id: card.id }, liId, {
+      return {
         kind: card.opener ? "Held opener" : "Held message",
         title: card.title,
         origin: crossChatInspectOrigin(card),
         quote: card.text,
         effect: crossChatInspectEffect(card),
-      });
-      return;
+        revision: card.revision,
+        proposal: card,
+      };
     }
-    beginInspect({ kind: "proposal", id: card.id }, liId, {
+    return {
       kind: KINDS[card.kind] ?? card.label,
       title: card.title,
       origin: card.label !== KINDS[card.kind] && !ACTIVITY_KINDS.has(card.kind) ? card.label : undefined,
       quote: card.kind === "memory_fact" ? card.text : undefined,
       effect: undefined,
-    });
+      revision: card.revision,
+      proposal: card,
+    };
+  }
+
+  function openProposal(card: Proposal, liId = `waiting-proposal-${card.id}`) {
+    editingJob = null;
+    beginInspect({ kind: "proposal", id: card.id }, liId, snapshotForProposal(card));
   }
 
   function openImport(card: Imported, liId = `waiting-import-${card.id}`) {
@@ -412,33 +435,46 @@
 
   async function decideProposal(card: Proposal, approve: boolean) {
     if (editingJob === card.id) editingJob = null;
+    const shownRevision = inspectedSnapshot?.proposal?.id === card.id ? inspectedSnapshot.revision : card.revision;
     const answer = await page.answer<{ approval?: string; delivery?: string | null; current?: Proposal | null }>(
       "/api/waiting/decide",
       {
         id: card.id,
         decision: approve ? "approve" : "reject",
-        revision: revisionOf(card.id) ?? card.revision,
+        revision: shownRevision ?? card.revision,
         ...filter(),
       },
     );
 
+    const settledRow = page.data?.settled.find((row) => row.id === card.id);
+    const freshCard = answer?.current ?? proposals.find((item) => item.id === card.id);
+    const stillPending = Boolean(freshCard);
+    const reconcileFailed = Boolean(page.failed);
+    const refusal = page.lastError && !page.lastError.lost ? page.lastError.message : null;
+
     if (card.kind === "cross_chat") {
-      const settledRow = page.data?.settled.find((row) => row.id === card.id);
-      const outcome = crossChatDecideOutcome(answer, settledRow);
+      const outcome = crossChatDecideOutcome(answer, {
+        settledRow,
+        stillPending,
+        reconcileFailed,
+        refusal,
+      });
       if (outcome.kind === "changed") {
         inspectProblem = outcome.message;
         pending[card.id] = outcome.message;
-        const freshCard = proposals.find((item) => item.id === card.id);
         if (freshCard) {
-          inspectedSnapshot = {
-            kind: freshCard.opener ? "Held opener" : "Held message",
-            title: freshCard.title,
-            origin: crossChatInspectOrigin(freshCard),
-            quote: freshCard.text,
-            effect: crossChatInspectEffect(freshCard),
-          };
+          inspectedSnapshot = snapshotForProposal(freshCard);
         }
-        announce(`Changed since you looked: ${card.title}. Review again before deciding.`);
+        announce(`${card.title}: ${outcome.announcement}`);
+        return;
+      }
+      if (outcome.kind === "problem") {
+        inspectProblem = outcome.message;
+        inspectResult = undefined;
+        if (freshCard && answer === null && !refusal) {
+          inspectedSnapshot = snapshotForProposal(freshCard);
+        }
+        announce(`${card.title}: ${outcome.announcement}`);
         return;
       }
       delete pending[card.id];
@@ -458,14 +494,23 @@
 
     const changed = answer?.approval === "changed";
     if (changed) {
-      inspectProblem = "It changed since you looked. Review this version, then decide again.";
+      inspectProblem = "Changed since you looked. Review this version, then decide again.";
       pending[card.id] = "it changed since you looked. Review this version, then decide again.";
-      announce(`Changed since you looked: ${card.title}.`);
+      if (freshCard) {
+        inspectedSnapshot = snapshotForProposal(freshCard);
+      }
+      announce(`Changed since you looked: ${card.title}. Review again before deciding.`);
+      return;
+    }
+    if (answer?.approval === "pending" || refusal) {
+      const message = answer?.message || refusal || "Could not decide this item. It is still pending.";
+      inspectProblem = message;
+      inspectResult = undefined;
+      announce(`${card.title}: ${message}`);
       return;
     }
     delete pending[card.id];
     inspectProblem = "";
-    const settledRow = page.data?.settled.find((row) => row.id === card.id);
     if (answer?.ok) {
       const text = answer.message || (approve ? "Approved." : "Rejected.");
       inspectResult = { tone: approve ? "ok" : "refused", text };
@@ -476,36 +521,59 @@
       }
       announce(`${card.title}: ${text}`);
     } else if (answer === null) {
-      const text = settledRow
-        ? `Connection dropped. Dom's records show this was settled: ${settledOutcomeLabel(settledRow)}.`
-        : "No answer came back from Dom. Check the list to confirm.";
-      inspectResult = { tone: "unknown", text };
-      if (settledRow) {
+      if (!reconcileFailed && settledRow) {
+        const text = `Connection dropped. Dom's records show this was settled: ${settledOutcomeLabel(settledRow)}.`;
+        inspectResult = { tone: "unknown", text };
         settledOpen = true;
         settledProposalId = card.id;
         lastSettledId = card.id;
+        announce(text);
+      } else if (!reconcileFailed && stillPending) {
+        if (freshCard) inspectedSnapshot = snapshotForProposal(freshCard);
+        const text = "No answer came back, and Dom's records show this item is still waiting. Decide again.";
+        inspectProblem = text;
+        inspectResult = undefined;
+        announce(text);
+      } else {
+        const text = "Couldn't confirm what happened. Reload to check.";
+        inspectResult = { tone: "unknown", text };
+        announce(text);
       }
-      announce(text);
     } else if (settledRow) {
       const text = `Already settled: ${settledOutcomeLabel(settledRow)}.`;
       inspectResult = { tone: "unknown", text };
       settledOpen = true;
       settledProposalId = card.id;
+      lastSettledId = card.id;
+      announce(text);
+    } else if (stillPending) {
+      const text = answer.message || "Could not decide this item. It is still pending.";
+      inspectProblem = text;
+      inspectResult = undefined;
       announce(text);
     } else {
-      inspectProblem = answer.message || "Could not decide this item.";
-      announce(inspectProblem);
+      inspectResult = { tone: "unknown", text: answer.message || "Already handled." };
+      announce(inspectResult.text);
     }
   }
 
   async function saveJob(id: string, fields: { title: string; instruction: string; queries: string[]; days: number; at: string }) {
     if (await page.write("/api/waiting/job/edit", { id, ...fields, ...filter() })) {
       editingJob = null;
+      const freshCard = proposals.find((item) => item.id === id);
+      if (freshCard && inspected?.kind === "proposal" && inspected.id === id) {
+        inspectedSnapshot = snapshotForProposal(freshCard);
+      }
     }
   }
 
   async function previewJob(id: string) {
-    await page.write("/api/waiting/job/preview", { id, ...filter() });
+    if (await page.write("/api/waiting/job/preview", { id, ...filter() })) {
+      const freshCard = proposals.find((item) => item.id === id);
+      if (freshCard && inspected?.kind === "proposal" && inspected.id === id) {
+        inspectedSnapshot = snapshotForProposal(freshCard);
+      }
+    }
   }
 
   async function makeJob(id: string) {
@@ -623,7 +691,9 @@
   }
 
   const activeProposal = $derived(
-    inspected?.kind === "proposal" ? proposals.find((card) => card.id === inspected!.id) : undefined,
+    inspected?.kind === "proposal"
+      ? (inspectedSnapshot?.proposal ?? proposals.find((card) => card.id === inspected!.id))
+      : undefined,
   );
   const activeImport = $derived(
     inspected?.kind === "import" ? imports.find((card) => card.id === inspected!.id) : undefined,
@@ -720,9 +790,14 @@
     {@const data = page.data}
 
     <div class="flex flex-wrap items-end justify-between gap-4">
-      <p class="text-sm text-muted-foreground" role="status">
-        {totalPending ? `${queueSentence(data.decisions, data.automatic_sends)}.` : "Nothing is waiting for you right now."}
-      </p>
+      <div class="flex flex-wrap items-center gap-3">
+        <p class="text-sm text-muted-foreground" role="status">
+          {totalPending ? `${queueSentence(data.decisions, data.automatic_sends)}.` : "Nothing is waiting for you right now."}
+        </p>
+        {#if page.failed}
+          <Button variant="outline" class="min-h-11 shrink-0" disabled={page.busy} onclick={reload}>Refresh</Button>
+        {/if}
+      </div>
 
       {#if data.sources.length}
         {#if wide.current}
@@ -996,7 +1071,7 @@
               >
                 <div class="min-w-0 flex-1 space-y-1">
                   <div class="flex flex-wrap items-center gap-2 text-sm font-medium">
-                    <StatusGlyph status={settledStatusOf(row)} />
+                    <StatusGlyph status={settledStatusOf(row, deliveryNote)} />
                     <span>{row.label}</span>
                     <Badge variant={row.status === "approved" ? "secondary" : "outline"}>{settledOutcomeLabel(row, deliveryNote)}</Badge>
                   </div>
@@ -1086,6 +1161,11 @@
       actions={inspected.kind === "import" ? undefined : inspectActions}
     >
       {#snippet children()}
+        {#if page.failed && page.data && !inspectResult}
+          <div class="mb-3 flex justify-end">
+            <Button variant="outline" class="min-h-11" disabled={page.busy} onclick={reload}>Refresh</Button>
+          </div>
+        {/if}
         {#if inspectProblem}
           <p role="alert" class="mb-3 flex items-start gap-2 rounded-2xl bg-look-attention-tint p-3.5 text-sm text-look-attention-ink">
             <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />

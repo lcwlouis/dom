@@ -124,7 +124,10 @@
     const named = linked;
     const card = page.data.cards.find((item) => holds(item, named));
     if (card) reveal(`waiting-${card.type}-${card.id}`);
-    else if (page.data.settled.some((row) => row.id === named)) {
+    else if (page.data.sending.some((item) => item.proposal_id === named)) {
+      const sending = page.data.sending.find((item) => item.proposal_id === named)!;
+      reveal(`waiting-send-${sending.id}`);
+    } else if (page.data.settled.some((row) => row.id === named)) {
       settledOpen = true;
       reveal(`settled-${named}`);
     } else gone = true;
