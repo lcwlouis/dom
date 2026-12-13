@@ -612,21 +612,24 @@ class MessagesMixin:
         return [{**dict(row), "thread_id": row["topic"] or None} for row in rows]
 
     async def end_send(
-        self, chat_id: int | str, thread_id: int | None, *, read_through: int | None = None, told: bool = False,
+        self, chat_id: int | str, thread_id: int | None, *, read_through: int | None = None,
+        told_through: int | None = None,
     ) -> None:
         """The reply's send settled: forget it, and with `read_through`, mark the topic read through that message in
-        the same transaction (a reply settled after a cut-off still answered its messages). With `told`, every word of
-        it went out, so the confirmed changes its turn made (`turn_effects`, through `read_through`) are told, and
-        forgotten in that transaction too."""
-        await self._run(self._end_send, str(chat_id), thread_id, read_through, told)
+        the same transaction (a reply settled after a cut-off still answered its messages). With `told_through`, every
+        word of it went out, so the confirmed changes its turn made (`turn_effects`, for messages through that one) are
+        told, and forgotten in that transaction too."""
+        await self._run(self._end_send, str(chat_id), thread_id, read_through, told_through)
 
-    def _end_send(self, chat_id: str, thread_id: int | None, read_through: int | None, told: bool = False) -> None:
+    def _end_send(
+        self, chat_id: str, thread_id: int | None, read_through: int | None, told_through: int | None = None,
+    ) -> None:
         with self._tx() as conn:
             conn.execute("DELETE FROM pending_sends WHERE chat_id = ? AND topic = ?", (chat_id, _topic_key(thread_id)))
             if read_through is not None:
                 self._advance_read(conn, chat_id, read_through, thread_id, _now())
-            if told:
-                self._forget_effects(conn, chat_id, thread_id, read_through)
+            if told_through is not None:
+                self._forget_effects(conn, chat_id, thread_id, told_through)
 
     # ---- confirmed changes on their way to a reply (turn_effects; see dom.turn_effects) ------------------------------
 
@@ -653,8 +656,44 @@ class MessagesMixin:
         rows = await self._run(lambda: self._conn.execute(
             "SELECT * FROM turn_effects WHERE chat_id = ? ORDER BY id", (str(chat_id),),
         ).fetchall())
-        return [{**dict(row), "thread_id": row["topic"] or None, "before": json.loads(row["before_json"])}
+        return [{**dict(row), "thread_id": row["topic"] or None, "before": json.loads(row["before_json"]),
+                 "object": json.loads(row["object_json"]) if row["object_json"] else None}
                 for row in rows]
+
+    async def try_telling_effects(self, ids: Iterable[int], *, step: int = 1) -> int:
+        """One more message is about to tell these changes (`step` -1: that try never left, so it doesn't count): how
+        many tries that makes (the most of any of them)."""
+        ids = [(effect_id,) for effect_id in ids]
+
+        def count() -> int:
+            with self._tx() as conn:
+                conn.executemany("UPDATE turn_effects SET tell_attempts = MAX(0, tell_attempts + ?) WHERE id = ?",
+                                 [(step, effect_id) for (effect_id,) in ids])
+                marks = ",".join("?" * len(ids))
+                return conn.execute(
+                    f"SELECT COALESCE(MAX(tell_attempts), 0) FROM turn_effects WHERE id IN ({marks})",
+                    [effect_id for (effect_id,) in ids],
+                ).fetchone()[0]
+
+        return await self._run(count)
+
+    async def give_up_effects(
+        self, chat_id: int | str, thread_id: int | None, ids: Iterable[int], read_through: int, event: str,
+    ) -> None:
+        """Changes that can't be told in the chat (its message keeps failing, or they are too old to be news): the owner
+        hears them among his events, the messages that asked for them are read, and they are forgotten, in one
+        transaction, so the chat is never held up and a restart neither tells nor makes them again."""
+        ids = [(effect_id,) for effect_id in ids]
+
+        def give_up() -> None:
+            at = _now()
+            with self._tx() as conn:
+                conn.executemany("DELETE FROM turn_effects WHERE id = ?", ids)
+                self._advance_read(conn, str(chat_id), read_through, thread_id, at)
+                self._insert_owner_event(conn, event, at)
+            self._append_owner_event_transcript(event, at)
+
+        await self._run(give_up)
 
     async def forget_effects(self, chat_id: int | str, thread_id: int | None, through: int | None = None) -> None:
         """The turn settled without a reply to finish (it said nothing, or what it said all went out): its changes need

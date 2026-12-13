@@ -12,19 +12,24 @@ import sqlite3
 from datetime import timedelta
 
 import httpx
+import pytest
+from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError, TelegramRetryAfter
+from aiogram.methods import SendMessage
 
+from dom.dispatch import Dispatcher
 from dom.owner_time import day_label
 from dom.presence import Presence
-from dom.dispatch import Dispatcher
 from dom.telegram import handlers
-from dom.turn_effects import CUT_OFF_LEAD
+from dom.turn_effects import ASK_AGAIN, CUT_OFF_LEAD
 from dom.turn_ledger import receipt
 from test_agent import call, reply, said
+from test_owner_events import texts as owner_events
 from test_usage import chat, online
-from tghelpers import GROUP, FRIEND, OWNER, Clock, FixedRandom, drain_dispatch, no_sleep, tg
+from tghelpers import FRIEND, GROUP, OWNER, Clock, FixedRandom, drain_dispatch, no_sleep, tg
 
 WHEN = "2026-01-01T13:30"
 CREATE = {"action": "create", "text": "Walk the dog", "when": WHEN}
+ASK = "remind me to walk the dog at 1:30pm"
 
 
 class Model:
@@ -47,16 +52,32 @@ class Model:
         return self.responses.pop(0) if self.responses else reply(said("hmm"))
 
 
+class Jev:
+    """Scripted decisions: `answers` by question key; any other key has no answer."""
+
+    def __init__(self, **answers):
+        self.answers, self.calls = answers, []
+
+    async def decide(self, state, questions):
+        self.calls.append((state, questions))
+        return {key: self.answers.get(key) for key in questions}
+
+
 def use(app, model: Model) -> None:
     app.client = chat(httpx.AsyncClient(transport=httpx.MockTransport(model)), app)
 
 
-def restart(app, model: Model, **later) -> None:
+def restart(app, model: Model, jev=None, **later) -> None:
     """A process restart: a fresh dispatcher, `later` on, that knows only what the store kept."""
     clock = Clock(app.dispatch.now() + timedelta(**later))
     presence = Presence(app.store, app.dispatch.presence.tz, FixedRandom(), clock)
-    app.dispatch = Dispatcher(app, presence, None, no_sleep, clock)
+    app.dispatch = Dispatcher(app, presence, jev, no_sleep, clock)
     use(app, model)
+
+
+async def tick(app) -> None:
+    await app.dispatch.tick()
+    await drain_dispatch(app.dispatch)
 
 
 def owner_message(app, msg_id: int, text: str):
@@ -75,12 +96,50 @@ def due(at: str) -> str:
     return day_label(at, clock=True, year=False)
 
 
-async def cut_off_at(app, model: Model, text: str = "remind me to walk the dog at 1:30pm") -> None:
+SET = f'set "Walk the dog" for {due(WHEN + ":00+00:00")}.'
+
+
+def told(*lines: str, more: bool = True) -> list[str]:
+    """The one message a cut-off turn's changes are told in. With no Jev to say the owner's message asked only for
+    them, it ends by asking him to send anything else again (S6)."""
+    return ["\n".join([CUT_OFF_LEAD, *lines, *([ASK_AGAIN] if more else [])])]
+
+
+async def cut_off_at(app, model: Model, text: str = ASK) -> None:
     """The owner asks; the turn runs until the model request `model.hold_at`, and the process then stops."""
     use(app, model)
     await handlers.handle_message(app, owner_message(app, 1, text))
     await asyncio.wait_for(model.reached.wait(), timeout=5)  # a hang guard only
     await app.dispatch.close()
+
+
+def stop_inside(app, method: str, *, after_commit: bool) -> asyncio.Event:
+    """A reminders method the remind tool calls is stopped inside its store write: just after it committed, or just
+    before."""
+    target = app.dispatch.reminders
+    real, reached = getattr(target, method), asyncio.Event()
+
+    async def stopped(*args, **kwargs):
+        if after_commit:
+            await real(*args, **kwargs)
+        reached.set()
+        await asyncio.Future()
+
+    setattr(target, method, stopped)
+    return reached
+
+
+async def cut_off_mid_call(app, reached: asyncio.Event, args: dict, text: str = ASK) -> None:
+    use(app, Model(reply(tool_calls=[call("remind", args)])))
+    await handlers.handle_message(app, owner_message(app, 1, text))
+    await asyncio.wait_for(reached.wait(), timeout=5)
+    await app.dispatch.close()
+
+
+async def walk_at_two(app) -> tuple[int, dict]:
+    reminder_id = await app.dispatch.reminders.create("2026-01-01T14:00", "Walk the dog")
+    ref = (await app.store.get_reminder(OWNER, reminder_id))["public_id"]
+    return reminder_id, {"action": "update", "id": ref, "when": "2026-01-01T15:00"}
 
 
 # ---- after the change committed, before the reply --------------------------------------------------------------------
@@ -89,9 +148,8 @@ async def cut_off_at(app, model: Model, text: str = "remind me to walk the dog a
 async def test_control_an_uninterrupted_reminder_is_set_once_and_told_in_the_reply(make_app):
     app = make_app()
     await online(app, OWNER)
-    model = Model(reply(tool_calls=[call("remind", CREATE)]), reply(said("done, i'll ping you at 1:30pm.")))
-    use(app, model)
-    await handlers.handle_message(app, owner_message(app, 1, "remind me to walk the dog at 1:30pm"))
+    use(app, Model(reply(tool_calls=[call("remind", CREATE)]), reply(said("done, i'll ping you at 1:30pm."))))
+    await handlers.handle_message(app, owner_message(app, 1, ASK))
     await drain_dispatch(app.dispatch)
 
     assert len(await reminders(app)) == 1
@@ -110,21 +168,34 @@ async def test_a_reminder_set_then_cut_off_before_the_reply_is_told_once_and_nev
 
     after = Model(reply(tool_calls=[call("remind", CREATE)]), reply(said("set!")))  # what a replay would do
     restart(app, after, minutes=1)
-    await app.dispatch.tick()
-    await drain_dispatch(app.dispatch)
+    await tick(app)
 
     [row] = await reminders(app)  # set once, not twice
     assert row["status"] == "active"
-    assert sent_texts(app) == [f'{CUT_OFF_LEAD}\nset "Walk the dog" for {due(WHEN + ":00+00:00")}.']
+    assert sent_texts(app) == told(SET)
     assert after.requests == []  # told from the store: no model call, so nothing could make it again
     assert await app.store.turn_effects(OWNER) == []
     assert await app.store.pending_sends(OWNER) == []
     assert await app.store.get_unread(OWNER) == (0, None)
 
     restart(app, after, minutes=2)  # a second restart tells nothing again
-    await app.dispatch.tick()
-    await drain_dispatch(app.dispatch)
+    await tick(app)
     assert len(sent_texts(app)) == 1 and len(await reminders(app)) == 1
+
+
+@pytest.mark.parametrize(("answer", "more"), [("only", False), ("more", True)])
+async def test_the_ask_again_line_goes_only_when_jev_says_the_message_held_more(make_app, answer, more):
+    """S6: "remind me at 1:30. also what's a good puppy name?" is not answered by the telling message: it says so."""
+    app = make_app()
+    await online(app, OWNER)
+    await cut_off_at(app, Model(reply(tool_calls=[call("remind", CREATE)]), hold_at=2),
+                     "remind me to walk the dog at 1:30pm. also what's a good puppy name?")
+    jev = Jev(more={"type": "choice", "choice": answer, "confidence": 0.9})
+    restart(app, Model(), jev, minutes=1)
+    await tick(app)
+    assert sent_texts(app) == told(SET, more=more)
+    state, _ = next(call for call in jev.calls if "more" in call[1])
+    assert "puppy name" in state
 
 
 async def test_a_reminder_cancelled_after_the_cut_off_is_told_as_it_stands_and_never_brought_back(make_app):
@@ -135,19 +206,30 @@ async def test_a_reminder_cancelled_after_the_cut_off_is_told_as_it_stands_and_n
     assert await app.store.cancel_reminder(OWNER, row["id"])  # on the web page, while Dom was down
 
     restart(app, Model(), minutes=1)
-    await app.dispatch.tick()
-    await drain_dispatch(app.dispatch)
+    await tick(app)
     [row] = await reminders(app)
     assert row["status"] == "cancelled"
-    assert sent_texts(app) == [f'{CUT_OFF_LEAD}\nset "Walk the dog" earlier, but it\'s been cancelled since.']
+    assert sent_texts(app) == told(f"{SET} it's been cancelled since.")
+
+
+async def test_a_reminder_that_went_off_after_the_cut_off_is_said_to_have_gone_off_not_cancelled(make_app):
+    """R1/S4: a fired one-off is done, not cancelled."""
+    app = make_app()
+    await online(app, OWNER)
+    await cut_off_at(app, Model(reply(tool_calls=[call("remind", CREATE)]), hold_at=2))
+    [row] = await reminders(app)
+    await app.store.finish_reminder(row["id"], WHEN + ":00+00:00", None)
+
+    restart(app, Model(reply(tool_calls=[call("remind", CREATE)])), minutes=1)
+    await tick(app)
+    assert [row["status"] for row in await reminders(app)] == ["done"]
+    assert sent_texts(app) == told(f"{SET} it's already gone off.")
 
 
 async def test_a_move_overtaken_by_a_newer_edit_is_never_applied_over_it(make_app):
     app = make_app()
     await online(app, OWNER)
-    reminder_id = await app.dispatch.reminders.create("2026-01-01T14:00", "Walk the dog")
-    ref = (await app.store.get_reminder(OWNER, reminder_id))["public_id"]
-    move = {"action": "update", "id": ref, "when": "2026-01-01T15:00"}
+    reminder_id, move = await walk_at_two(app)
     await cut_off_at(app, Model(reply(tool_calls=[call("remind", move)]), hold_at=2), "move the dog walk to 3pm")
     moved = await app.store.get_reminder(OWNER, reminder_id)
     assert moved["due_at"] == "2026-01-01T15:00:00+00:00"
@@ -159,111 +241,120 @@ async def test_a_move_overtaken_by_a_newer_edit_is_never_applied_over_it(make_ap
 
     after = Model(reply(tool_calls=[call("remind", move)]), reply(said("moved!")))
     restart(app, after, minutes=1)
-    await app.dispatch.tick()
-    await drain_dispatch(app.dispatch)
+    await tick(app)
     now = await app.store.get_reminder(OWNER, reminder_id)
     assert now["due_at"] == "2026-01-01T18:00:00+00:00"  # the stale move never overwrote the newer one
     assert after.requests == []
-    assert sent_texts(app) == [
-        f'{CUT_OFF_LEAD}\nmoved "Walk the dog" earlier, and it\'s been changed since: it\'s due '
+    assert sent_texts(app) == told(
+        f'moved "Walk the dog" to {due("2026-01-01T15:00:00+00:00")}. it\'s been changed since: it\'s due '
         f'{due("2026-01-01T18:00:00+00:00")} now.'
-    ]
+    )
 
 
-# ---- cut off mid-call --------------------------------------------------------------------------------------------------
+# ---- cut off mid-call ------------------------------------------------------------------------------------------------
 
 
-def stop_inside_schedule(app, *, after_commit: bool) -> asyncio.Event:
-    """The remind tool is stopped inside its store write: just after the reminder row committed, or just before."""
-    reminders_ = app.dispatch.reminders
-    real, reached = reminders_.schedule, asyncio.Event()
-
-    async def schedule(*args, **kwargs):
-        if after_commit:
-            await real(*args, **kwargs)
-        reached.set()
-        await asyncio.Future()
-
-    reminders_.schedule = schedule
-    return reached
-
-
-async def test_a_call_stopped_after_its_row_committed_is_read_from_the_row_and_told_not_redone(make_app):
+async def test_a_call_stopped_after_its_row_committed_is_told_from_its_binding_not_redone(make_app):
     app = make_app()
     await online(app, OWNER)
-    reached = stop_inside_schedule(app, after_commit=True)
-    use(app, Model(reply(tool_calls=[call("remind", CREATE)])))
-    await handlers.handle_message(app, owner_message(app, 1, "remind me to walk the dog at 1:30pm"))
-    await asyncio.wait_for(reached.wait(), timeout=5)
-    await app.dispatch.close()
+    await cut_off_mid_call(app, stop_inside(app, "schedule", after_commit=True), CREATE)
     [effect] = await app.store.turn_effects(OWNER)
-    assert effect["result"] is None  # the tool started; no answer was kept
+    assert effect["result"] is None and effect["object_id"] is not None  # bound in the reminder's own commit
 
     after = Model(reply(tool_calls=[call("remind", CREATE)]), reply(said("set!")))
     restart(app, after, minutes=1)
-    await app.dispatch.tick()
-    await drain_dispatch(app.dispatch)
+    await tick(app)
     assert len(await reminders(app)) == 1
     assert after.requests == []
-    assert sent_texts(app) == [f'{CUT_OFF_LEAD}\nset "Walk the dog" for {due(WHEN + ":00+00:00")}.']
+    assert sent_texts(app) == told(SET)
+
+
+async def test_a_committed_set_cancelled_before_recovery_is_never_set_again(make_app):
+    """R1, the replay's first case: the active list no longer shows it, but its binding does."""
+    app = make_app()
+    await online(app, OWNER)
+    await cut_off_mid_call(app, stop_inside(app, "schedule", after_commit=True), CREATE)
+    [row] = await reminders(app)
+    assert await app.store.cancel_reminder(OWNER, row["id"])
+
+    after = Model(reply(tool_calls=[call("remind", CREATE)]), reply(said("set!")))
+    restart(app, after, minutes=1)
+    await tick(app)
+    assert [row["status"] for row in await reminders(app)] == ["cancelled"]  # one row, not a second one
+    assert after.requests == []
+    assert sent_texts(app) == told(f"{SET} it's been cancelled since.")
 
 
 async def test_a_call_stopped_before_its_row_committed_is_answered_again_and_set_once(make_app):
     app = make_app()
     await online(app, OWNER)
-    reached = stop_inside_schedule(app, after_commit=False)
-    use(app, Model(reply(tool_calls=[call("remind", CREATE)])))
-    await handlers.handle_message(app, owner_message(app, 1, "remind me to walk the dog at 1:30pm"))
-    await asyncio.wait_for(reached.wait(), timeout=5)
-    await app.dispatch.close()
+    await cut_off_mid_call(app, stop_inside(app, "schedule", after_commit=False), CREATE)
     assert await reminders(app) == []
 
     after = Model(reply(tool_calls=[call("remind", CREATE)]), reply(said("set for 1:30pm!")))
     restart(app, after, minutes=1)
-    await app.dispatch.tick()
-    await drain_dispatch(app.dispatch)
+    await tick(app)
     assert len(await reminders(app)) == 1  # nothing was made, so the turn ran again and made it once
     assert sent_texts(app) == ["set for 1:30pm!"]
     assert await app.store.turn_effects(OWNER) == []
 
 
-async def test_a_move_stopped_mid_call_with_the_row_changed_is_asked_about_once_never_redone(make_app):
+async def test_an_uncommitted_set_is_never_confirmed_by_another_reminder_with_its_words(make_app):
+    """R1, the replay's second case: a reminder with the same text at 18:00, made meanwhile, is not this 13:30 one."""
     app = make_app()
     await online(app, OWNER)
-    reminder_id = await app.dispatch.reminders.create("2026-01-01T14:00", "Walk the dog")
-    ref = (await app.store.get_reminder(OWNER, reminder_id))["public_id"]
-    move = {"action": "update", "id": ref, "when": "2026-01-01T15:00"}
-    reminders_ = app.dispatch.reminders
-    real, reached = reminders_.update, asyncio.Event()
+    await cut_off_mid_call(app, stop_inside(app, "schedule", after_commit=False), CREATE)
+    after = Model(reply(tool_calls=[call("remind", CREATE)]), reply(said("set for 1:30pm!")))
+    restart(app, after, minutes=1)
+    await app.dispatch.reminders.create("2026-01-01T18:00", "Walk the dog")  # unrelated, on the web page meanwhile
+    await tick(app)
+    assert sent_texts(app) == ["set for 1:30pm!"]  # never "set ... for 18:00"
+    assert sorted(row["due_at"] for row in await reminders(app)) == [
+        "2026-01-01T13:30:00+00:00", "2026-01-01T18:00:00+00:00",
+    ]
 
-    async def update(*args, **kwargs):
-        await real(*args, **kwargs)
-        reached.set()
-        await asyncio.Future()
 
-    reminders_.update = update
-    use(app, Model(reply(tool_calls=[call("remind", move)])))
-    await handlers.handle_message(app, owner_message(app, 1, "move the dog walk to 3pm"))
-    await asyncio.wait_for(reached.wait(), timeout=5)
-    await app.dispatch.close()
+async def test_a_move_stopped_after_its_commit_is_told_not_redone(make_app):
+    app = make_app()
+    await online(app, OWNER)
+    reminder_id, move = await walk_at_two(app)
+    await cut_off_mid_call(app, stop_inside(app, "update", after_commit=True), move, "move the dog walk to 3pm")
 
     after = Model(reply(tool_calls=[call("remind", move)]), reply(said("moved!")))
     restart(app, after, minutes=1)
-    await app.dispatch.tick()
-    await drain_dispatch(app.dispatch)
-    assert after.requests == []  # never resent blindly
+    await tick(app)
+    assert after.requests == []
     assert (await app.store.get_reminder(OWNER, reminder_id))["due_at"] == "2026-01-01T15:00:00+00:00"
-    assert sent_texts(app) == [
-        f'{CUT_OFF_LEAD}\ni got cut off while moving "Walk the dog" and can\'t tell if it went through. it\'s due '
-        f'{due("2026-01-01T15:00:00+00:00")} now. want me to move it?'
-    ]
-    restart(app, after, minutes=2)  # asked once
-    await app.dispatch.tick()
-    await drain_dispatch(app.dispatch)
-    assert len(sent_texts(app)) == 1
+    assert sent_texts(app) == told(f'moved "Walk the dog" to {due("2026-01-01T15:00:00+00:00")}.')
 
 
-# ---- a failed change -----------------------------------------------------------------------------------------------------
+async def test_a_move_stopped_before_its_commit_leaves_the_row_and_is_answered_again(make_app):
+    """The unchanged-row branch: nothing bound, the reminder as it was, and the turn runs again."""
+    app = make_app()
+    await online(app, OWNER)
+    reminder_id, move = await walk_at_two(app)
+    await cut_off_mid_call(app, stop_inside(app, "update", after_commit=False), move, "move the dog walk to 3pm")
+    assert (await app.store.get_reminder(OWNER, reminder_id))["due_at"] == "2026-01-01T14:00:00+00:00"
+
+    after = Model(reply(tool_calls=[call("remind", move)]), reply(said("moved it to 3pm!")))
+    restart(app, after, minutes=1)
+    await tick(app)
+    assert after.requests  # answered again
+    assert (await app.store.get_reminder(OWNER, reminder_id))["due_at"] == "2026-01-01T15:00:00+00:00"
+    assert sent_texts(app) == ["moved it to 3pm!"]
+
+
+async def test_the_unclear_kind_asks_once(make_app):
+    """A change with no binding to read (none today but a future kind) is asked about once, in plain words."""
+    from dom import turn_effects
+
+    app = make_app()
+    outcome = await turn_effects.outcome(app, {"tool": "jobs", "action": "pause", "arguments": "{}", "result": None,
+                                               "object_id": None, "object": None, "before": {}})
+    assert outcome.kind == "unclear" and outcome.line.endswith("want me to check and do it again?")
+
+
+# ---- a failed change -------------------------------------------------------------------------------------------------
 
 
 async def test_a_refused_change_cut_off_never_becomes_done_after_a_restart(make_app):
@@ -273,17 +364,17 @@ async def test_a_refused_change_cut_off_never_becomes_done_after_a_restart(make_
     await cut_off_at(app, Model(reply(tool_calls=[call("remind", past)]), hold_at=2))
     [effect] = await app.store.turn_effects(OWNER)
     assert receipt({"name": "remind", "arguments": effect["arguments"]}, effect["result"]).outcome == "refused"
+    assert effect["object_id"] is None
 
     after = Model(reply(said("all set, i'll remind you!")), reply(said("yep, it's set for 1:30pm!")))  # claims, no call
     restart(app, after, minutes=1)
-    await app.dispatch.tick()
-    await drain_dispatch(app.dispatch)
+    await tick(app)
     assert await reminders(app) == []
     assert after.requests  # answered again as usual, and the false claim corrected there
     assert sent_texts(app) == ["i haven't set that reminder yet."]  # never "done"
 
 
-# ---- audience ---------------------------------------------------------------------------------------------------------
+# ---- audience --------------------------------------------------------------------------------------------------------
 
 
 async def test_a_dm_change_cut_off_is_never_told_in_a_group_turn(make_app):
@@ -302,12 +393,11 @@ async def test_a_dm_change_cut_off_is_never_told_in_a_group_turn(make_app):
     assert all("Walk the dog" not in json.dumps(request) for request in after.requests)
     assert len(await app.store.turn_effects(OWNER)) == 1  # still the DM's to tell
 
-    await app.dispatch.tick()
-    await drain_dispatch(app.dispatch)
-    assert sent_texts(app) == [f'{CUT_OFF_LEAD}\nset "Walk the dog" for {due(WHEN + ":00+00:00")}.']
+    await tick(app)
+    assert sent_texts(app) == told(SET)
 
 
-# ---- the reply's own send cut off (pending_sends) ----------------------------------------------------------------------
+# ---- the reply's own send cut off (pending_sends) --------------------------------------------------------------------
 
 
 async def send_dies_recording(app, monkeypatch) -> None:
@@ -320,9 +410,8 @@ async def send_dies_recording(app, monkeypatch) -> None:
         return await real(message, **kwargs)
 
     monkeypatch.setattr(app.store, "record_new_message", record)
-    model = Model(reply(tool_calls=[call("remind", CREATE)]), reply(said("done, i'll ping you at 1:30pm.")))
-    use(app, model)
-    await handlers.handle_message(app, owner_message(app, 1, "remind me to walk the dog at 1:30pm"))
+    use(app, Model(reply(tool_calls=[call("remind", CREATE)]), reply(said("done, i'll ping you at 1:30pm."))))
+    await handlers.handle_message(app, owner_message(app, 1, ASK))
     await drain_dispatch(app.dispatch)
     monkeypatch.setattr(app.store, "record_new_message", real)
     assert len(await app.store.pending_sends(OWNER)) == 1 and len(await app.store.turn_effects(OWNER)) == 1
@@ -334,8 +423,7 @@ async def test_a_reply_resent_word_for_word_tells_the_change_and_nothing_more(ma
     await send_dies_recording(app, monkeypatch)
 
     restart(app, Model(), minutes=1)
-    await app.dispatch.tick()
-    await drain_dispatch(app.dispatch)
+    await tick(app)
     assert sent_texts(app) == ["done, i'll ping you at 1:30pm."] * 2  # the one resend, as before (#445)
     assert await app.store.turn_effects(OWNER) == [] and len(await reminders(app)) == 1
 
@@ -346,9 +434,181 @@ async def test_a_reply_too_old_to_resend_still_has_its_change_told(make_app, mon
     await send_dies_recording(app, monkeypatch)
 
     restart(app, Model(), minutes=11)
-    await app.dispatch.tick()
-    await drain_dispatch(app.dispatch)
-    assert sent_texts(app) == [
-        "done, i'll ping you at 1:30pm.", f'{CUT_OFF_LEAD}\nset "Walk the dog" for {due(WHEN + ":00+00:00")}.',
-    ]
+    await tick(app)
+    assert sent_texts(app) == ["done, i'll ping you at 1:30pm.", *told(SET, more=False)]  # its message is read now
     assert await app.store.turn_effects(OWNER) == [] and len(await reminders(app)) == 1
+
+
+async def test_a_delivered_reply_is_never_followed_by_cut_off_after_a_crash_before_the_turn_ends(make_app, monkeypatch):
+    """S1: the reply went out whole, and the process died before the turn finished: its send's own end told the
+    change, so the next start says nothing more."""
+    app = make_app()
+    await online(app, OWNER)
+
+    async def dies(*args, **kwargs):  # the process dies right after the send settled
+        raise sqlite3.OperationalError("disk I/O error")  # as a crash right there leaves it
+
+    monkeypatch.setattr(app.store, "forget_effects", dies)
+    use(app, Model(reply(tool_calls=[call("remind", CREATE)]), reply(said("done, i'll ping you at 1:30pm."))))
+    await handlers.handle_message(app, owner_message(app, 1, ASK))
+    await drain_dispatch(app.dispatch)
+    monkeypatch.undo()
+
+    restart(app, Model(), minutes=1)
+    await tick(app)
+    assert sent_texts(app) == ["done, i'll ping you at 1:30pm."]
+    assert await app.store.turn_effects(OWNER) == []
+
+
+# ---- the telling message itself --------------------------------------------------------------------------------------
+
+
+def failing_telling(app, make_error) -> dict:
+    real = app.bot.__dict__.setdefault("real_send", app.bot.send_message)
+    count = {"n": 0}
+
+    async def send(chat_id, text, **kw):
+        if text.startswith(CUT_OFF_LEAD) and make_error is not None:
+            count["n"] += 1
+            raise make_error(chat_id, text)
+        return await real(chat_id, text, **kw)
+
+    app.bot.send_message = send
+    return count
+
+
+async def test_a_telling_message_telegram_refuses_goes_to_the_owners_events_and_frees_the_chat(make_app):
+    """S2: a permanent refusal never holds the DM: one try, an event, and the next message is answered."""
+    app = make_app()
+    await online(app, OWNER)
+    await cut_off_at(app, Model(reply(tool_calls=[call("remind", CREATE)]), hold_at=2))
+    after = Model(reply(said("hey!")))
+    restart(app, after, minutes=1)
+    count = failing_telling(app, lambda chat_id, text: TelegramBadRequest(
+        method=SendMessage(chat_id=chat_id, text=text), message="Bad Request: no"))
+    await tick(app)
+    assert count["n"] == 1 and sent_texts(app) == []
+    assert await app.store.turn_effects(OWNER) == [] and await app.store.get_unread(OWNER) == (0, None)
+    events = await owner_events(app)
+    assert any(SET in line and "Telegram refused" in line for line in events)
+
+    await handlers.handle_message(app, owner_message(app, 2, "hello?"))
+    await drain_dispatch(app.dispatch)
+    assert sent_texts(app) == ["hey!"] and len(after.requests) == 1
+    await tick(app)
+    assert count["n"] == 1  # never tried again
+
+
+async def test_a_telling_message_that_keeps_failing_is_given_up_within_its_bound(make_app):
+    """S2: an uncertain failure every time: the chat is free after a bounded number of tries, with one event."""
+    app = make_app()
+    await online(app, OWNER)
+    await cut_off_at(app, Model(reply(tool_calls=[call("remind", CREATE)]), hold_at=2))
+    restart(app, Model(), minutes=1)
+    count = failing_telling(app, lambda chat_id, text: TelegramNetworkError(
+        method=SendMessage(chat_id=chat_id, text=text), message="request timed out"))
+    for _ in range(6):
+        await tick(app)
+        app.dispatch.now.advance(seconds=30)
+    assert 2 <= count["n"] <= 4
+    assert await app.store.turn_effects(OWNER) == [] and await app.store.pending_sends(OWNER) == []
+    assert await app.store.get_unread(OWNER) == (0, None)
+    assert sum(SET in line for line in await owner_events(app)) == 1
+    assert len(await reminders(app)) == 1
+
+
+async def test_a_flood_stopped_telling_message_keeps_its_changes_and_goes_out_next_time(make_app):
+    """S5: Telegram's flood limit stopped it before it went out: nothing is lost or read."""
+    app = make_app()
+    await online(app, OWNER)
+    await cut_off_at(app, Model(reply(tool_calls=[call("remind", CREATE)]), hold_at=2))
+    restart(app, Model(), minutes=1)
+    count = failing_telling(app, lambda chat_id, text: TelegramRetryAfter(
+        method=SendMessage(chat_id=chat_id, text=text), message="flood", retry_after=60))
+    await tick(app)
+    assert count["n"] == 1 and sent_texts(app) == []
+    assert len(await app.store.turn_effects(OWNER)) == 1 and (await app.store.get_unread(OWNER))[0] == 1
+
+    failing_telling(app, None)
+    app.dispatch.now.advance(minutes=2)
+    await tick(app)
+    assert sent_texts(app) == told(SET)
+    assert await app.store.turn_effects(OWNER) == []
+
+
+async def test_a_change_too_old_to_be_news_goes_to_the_owners_events(make_app):
+    """P3: after a long outage the change is told among his events, not as a fresh message in the chat."""
+    app = make_app()
+    await online(app, OWNER)
+    await cut_off_at(app, Model(reply(tool_calls=[call("remind", CREATE)]), hold_at=2))
+    restart(app, Model(), hours=25)
+    await tick(app)
+    assert not any(text.startswith(CUT_OFF_LEAD) for text in sent_texts(app))
+    assert any(SET in line and "too long ago" in line for line in await owner_events(app))
+    assert await app.store.turn_effects(OWNER) == [] and await app.store.get_unread(OWNER) == (0, None)
+
+
+async def test_the_telling_message_forgets_its_changes_in_its_own_record(make_app, monkeypatch):
+    """Its first record is what forgets the changes (`effects_told`): a crash right after it, before its send is
+    settled, never tells them a second time."""
+    app = make_app()
+    await online(app, OWNER)
+    await cut_off_at(app, Model(reply(tool_calls=[call("remind", CREATE)]), hold_at=2))
+    restart(app, Model(), minutes=1)
+    real = app.store.end_send
+
+    async def dies_after_the_record(chat_id, thread_id, **kwargs):
+        if kwargs.get("told_through") is not None:
+            raise sqlite3.OperationalError("disk I/O error")  # dies between the record and the send's end
+        return await real(chat_id, thread_id, **kwargs)
+
+    monkeypatch.setattr(app.store, "end_send", dies_after_the_record)
+    await tick(app)
+    assert sent_texts(app) == told(SET)
+    assert await app.store.turn_effects(OWNER) == []  # forgotten with the record, not with the end
+    monkeypatch.undo()
+
+    restart(app, Model(), minutes=2)
+    await tick(app)
+    assert sent_texts(app) == told(SET)  # said once
+    assert await app.store.pending_sends(OWNER) == []
+
+
+# ---- the same process ------------------------------------------------------------------------------------------------
+
+
+async def test_a_turn_that_failed_in_this_process_reuses_its_results_and_is_not_told_as_cut_off(make_app):
+    """The in-process skip: a failed turn's results live on in memory, so its retry composes again with them."""
+    app = make_app()
+    await online(app, OWNER)
+    use(app, Model(reply(tool_calls=[call("remind", CREATE)]), httpx.Response(400, json={"error": "bad"}),
+                   reply(tool_calls=[call("remind", CREATE)]), reply(said("set for 1:30pm!"))))
+    await handlers.handle_message(app, owner_message(app, 1, ASK))
+    await drain_dispatch(app.dispatch)
+    assert len(await app.store.turn_effects(OWNER)) == 1  # failed: still noted, and still carried in memory
+    assert app.dispatch._failed_tools
+
+    app.dispatch.now.advance(minutes=1)
+    await tick(app)
+    assert len(await reminders(app)) == 1
+    assert not any(text.startswith(CUT_OFF_LEAD) for text in sent_texts(app))
+    assert sent_texts(app)[-1:] == ["set for 1:30pm!"]
+    assert await app.store.turn_effects(OWNER) == []
+
+
+async def test_a_turn_superseded_in_this_process_reuses_its_results_and_is_not_told_as_cut_off(make_app):
+    """The in-process skip for an interrupted turn: a newer message cuts the turn off after its change, and the turn
+    that answers both composes with the change's result, never told as cut off and never made twice."""
+    app = make_app()
+    await online(app, OWNER)
+    model = Model(reply(tool_calls=[call("remind", CREATE)]), reply(tool_calls=[call("remind", CREATE)]),
+                  reply(said("set for 1:30pm!")), hold_at=2)
+    use(app, model)
+    await handlers.handle_message(app, owner_message(app, 1, ASK))
+    await asyncio.wait_for(model.reached.wait(), timeout=5)
+    assert len(await app.store.turn_effects(OWNER)) == 1
+    await handlers.handle_message(app, owner_message(app, 2, "thanks"))
+    await drain_dispatch(app.dispatch)
+    assert len(await reminders(app)) == 1
+    assert sent_texts(app) == ["set for 1:30pm!"]
+    assert await app.store.turn_effects(OWNER) == []

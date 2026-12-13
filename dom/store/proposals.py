@@ -20,6 +20,7 @@ from dom.store.store import (
     UNSEND_WINDOW,
     CrossChatFull,
     _iso,
+    bind_effect,
 )
 from dom.store.store import (
     _now_here as _now,
@@ -1073,11 +1074,20 @@ class ProposalsMixin:
                 if same is not None:
                     return same["id"], False
                 reminder_id = self._insert_reminder(conn, chat_id, text, due_at, importance, repeat, at, limit, source)
+                if reminder_id is not None:  # a turn's reminder set is bound to its effect in this same commit
+                    self._bind_reminder(conn, reminder_id)
                 if key and reminder_id is not None:
                     self._write_kv(conn, {kv_key: json.dumps({"id": reminder_id, "digest": digest})})
                 return reminder_id, reminder_id is not None
 
         return await self._run(insert)
+
+    @staticmethod
+    def _bind_reminder(conn: sqlite3.Connection, reminder_id: int) -> None:
+        """Bind the reminder a running turn effect just wrote to it, as it stands now, in the write's transaction."""
+        row = conn.execute("SELECT * FROM reminders WHERE id = ?", (reminder_id,)).fetchone()
+        if row is not None:
+            bind_effect(conn, "remind", reminder_id, {key: row[key] for key in ("text", "due_at", "status", "repeat")})
 
     @staticmethod
     def _insert_reminder(conn: sqlite3.Connection, chat_id: int, text: str, due_at: str, importance: str, repeat: str, at: str,
@@ -1205,11 +1215,14 @@ class ProposalsMixin:
                     ).fetchone()
                     if row is None or not stamp_matches(row["created_at"], expected_created_at):
                         return False
-                return conn.execute(
+                cancelled = conn.execute(
                     "UPDATE reminders SET status = 'cancelled', cancelled_by_owner = ? "
                     "WHERE chat_id = ? AND id = ? AND status = 'active'",
                     (int(by_owner), str(chat_id), reminder_id),
                 ).rowcount == 1
+                if cancelled:
+                    self._bind_reminder(conn, reminder_id)
+                return cancelled
 
         return await self._run(cancel)
 
@@ -1262,7 +1275,11 @@ class ProposalsMixin:
     ) -> dict[str, Any] | None:
         """Update the same active occurrence, preserving its id, links and delivery history."""
         def update() -> dict[str, Any] | None:
-            row = self._conn.execute(
+            with self._tx() as conn:
+                return changed(conn)
+
+        def changed(conn: sqlite3.Connection) -> dict[str, Any] | None:
+            row = conn.execute(
                 "UPDATE reminders SET text = ?, due_at = ?, importance = ?, repeat = ?, undeliverable = 0, "
                 "wall_time = CASE WHEN due_at = ? THEN wall_time END "  # a new time is the owner's own wall time
                 "WHERE chat_id = ? AND id = ? AND status = 'active' AND created_at = ? "
@@ -1273,6 +1290,8 @@ class ProposalsMixin:
                 (text, due_at, importance, repeat, due_at, str(chat_id), reminder_id, previous["created_at"],
                  previous["due_at"], previous["text"], previous["importance"], previous["repeat"], due_at, text, repeat),
             ).fetchone()
+            if row is not None:
+                self._bind_reminder(conn, row["id"])
             return dict(row) if row else None
 
         return await self._run(update)

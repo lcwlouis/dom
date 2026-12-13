@@ -17,6 +17,7 @@ import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
@@ -375,6 +376,24 @@ def _now() -> str:
 def _now_here() -> str:
     """`_now` as the mixins call it: looked up here on every call, so patching `dom.store.store._now` reaches them."""
     return _now()
+
+
+# The confirmed change (a `turn_effects` row, dom.turn_effects) whose tool runs in this task, if any. The reminder or
+# follow-up the tool writes is bound to it inside that write's own transaction (`bind_effect`), so after a crash the
+# row says exactly which object the change made, or that it made none. `asyncio.to_thread` carries it into `_run`.
+TURN_EFFECT: ContextVar[int | None] = ContextVar("turn_effect", default=None)
+
+
+def bind_effect(conn: sqlite3.Connection, tool: str, object_id: int, snapshot: dict[str, Any]) -> None:
+    """In the change's transaction: the running turn effect made this object, which stood as `snapshot` after it. Only
+    an effect of `tool`'s own kind is bound, so a write of another kind made in the same task (or one it spawned) never
+    stands in for the change."""
+    effect = TURN_EFFECT.get()
+    if effect is not None:
+        conn.execute(
+            "UPDATE turn_effects SET object_id = ?, object_json = ? WHERE id = ? AND tool = ?",
+            (object_id, json.dumps(snapshot, ensure_ascii=False, default=str), effect, tool),
+        )
 
 
 def _iso(at: datetime) -> str:

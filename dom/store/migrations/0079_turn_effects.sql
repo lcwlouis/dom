@@ -13,6 +13,11 @@ CREATE TABLE IF NOT EXISTS turn_effects (
     arguments TEXT NOT NULL,  -- the call's arguments, as the model gave them
     before_json TEXT NOT NULL,  -- what the tool's object looked like just before the call, to read the outcome against
     result TEXT,  -- the tool's answer: NULL while it runs, or when the turn was cut off mid-call
+    -- The object the change committed (a reminder's id, a follow-up's id) and how it stood right after, written in the
+    -- change's own transaction (Store.bind_effect): NULL means the change never committed, whatever the tool said.
+    object_id INTEGER,
+    object_json TEXT,
+    tell_attempts INTEGER NOT NULL DEFAULT 0,  -- messages tried to tell it: a refused or failing one is given up on
     started_at TEXT NOT NULL,
     finished_at TEXT
 );
