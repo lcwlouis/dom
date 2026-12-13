@@ -402,25 +402,30 @@ class Calls:
     """The page's calls, relayed to Dom over this container's stdout and stdin, one at a time: Dom runs the plugin's
     tool in its plugin sandbox and writes the answer back. No plugin code runs in this container."""
 
-    def __init__(self):
+    def __init__(self, limit=PAGE_CALLS):
         import threading
 
         self.lock = threading.Lock()
+        self.limit = limit
         self.count = 0
         self.last = time.monotonic()
         self.busy = 0
         self.broken = False  # Dom's answer was not one: the page thread can't stop the check, so `look` does
+        self.step = None  # the acceptance run: the step of Dom's script that is running (`accept`)
 
-    def ask(self, tool, args):
+    def ask(self, tool, args, tab=None):
         with self.lock:
             self.busy += 1
             try:
-                if self.count >= PAGE_CALLS:
+                if self.count >= self.limit:
                     return {"ok": False, "error": "Too many calls."}
                 self.count += 1
                 if self.broken:
                     return {"ok": False, "error": "The call failed."}
-                sys.stdout.write(json.dumps({"call": {"id": self.count, "tool": tool, "args": args}}) + "\n")
+                call = {"id": self.count, "tool": tool, "args": args}
+                if tab is not None:  # the acceptance run: which viewer asked, in which step, so Dom answers from their chat
+                    call.update(tab=tab, step=self.step)
+                sys.stdout.write(json.dumps({"call": call}) + "\n")
                 sys.stdout.flush()
                 # Dom's answer: a tool's text is at most 16 KB (built.CALL_RESULT) and Dom writes it as ASCII JSON, so
                 # at most 6 bytes a character.
@@ -440,8 +445,22 @@ class Calls:
                 self.last = time.monotonic()
 
 
+def _route(spec, path):
+    """What a path serves: (tab, "shell" | "frame" | "call"), or None. The page check has one shell, at /; the
+    acceptance run has one per viewer (`shells`), at /<tab>/, each with its own frame and calls."""
+    tab, rest = None, path
+    if "shells" in spec:
+        tab, slash, rest = path[1:].partition("/")
+        if tab not in spec["shells"] or not slash:
+            return None
+        rest = "/" + rest
+    what = {"/": "shell", "/f": "frame", "/api/call": "call"}.get(rest)
+    return (tab, what) if what else None
+
+
 def serve_page(spec, calls):
-    """The shell at /, the frame at /f and the calls at /api/call, on loopback. Anything else is a stray request."""
+    """The shell at /, the frame at /f and the calls at /api/call, on loopback (for the acceptance run, the same under
+    each viewer's /<tab>). Anything else is a stray request."""
     import http.server
     import threading
 
@@ -465,9 +484,11 @@ def serve_page(spec, calls):
             self.wfile.write(data)
 
         def do_GET(self):
-            if self.path == "/":
-                self.send(200, spec["shell"], "text/html; charset=utf-8", spec["shell_csp"])
-            elif self.path == "/f":
+            route = _route(spec, self.path)
+            if route and route[1] == "shell":
+                shell = spec["shells"][route[0]] if route[0] else spec["shell"]
+                self.send(200, shell, "text/html; charset=utf-8", spec["shell_csp"])
+            elif route and route[1] == "frame":
                 self.send(200, spec["frame"], "text/html; charset=utf-8", spec["frame_csp"])
             else:
                 strays.append(1)
@@ -475,7 +496,8 @@ def serve_page(spec, calls):
 
         def do_POST(self):
             size = int(self.headers.get("Content-Length") or 0)
-            if self.path != "/api/call":
+            route = _route(spec, self.path)
+            if not route or route[1] != "call":
                 strays.append(1)
                 self.send(404, "", "text/plain")
                 return
@@ -492,7 +514,7 @@ def serve_page(spec, calls):
                 self.send(200, json.dumps({"ok": False, "error": "A call needs a tool name and an object of args."}),
                           "application/json")
                 return
-            self.send(200, json.dumps(calls.ask(tool, args)), "application/json")
+            self.send(200, json.dumps(calls.ask(tool, args, route[0])), "application/json")
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
@@ -634,10 +656,8 @@ class Width:
                 self.requests += 1
 
 
-def look(cdp, origin, width, height, axe, calls):
-    """Open the shell at one width, let it settle, run axe-core on the frame in a world of its own (the page's scripts
-    can't reach or change it) and take a screenshot."""
-    found = Width(origin)
+def open_target(cdp, url, width, height, found):
+    """A new tab at `width`, its events going to `found`, navigating to `url`: (its target id, its session)."""
     target = cdp.call("Target.createTarget", {"url": "about:blank"})["targetId"]
     try:
         session = cdp.call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
@@ -648,20 +668,49 @@ def look(cdp, origin, width, height, axe, calls):
                  session=session)
         cdp.call("Emulation.setDeviceMetricsOverride", {"width": width, "height": height, "deviceScaleFactor": 1,
                                                         "mobile": width < 600}, session=session)
-        cdp.send("Page.navigate", {"url": f"{origin}/"}, session=session)  # the frame waits on us: no blocking
-        end = time.monotonic() + PAGE_LOAD_SECONDS
-        loaded_at = None
-        while time.monotonic() < end:
-            try:
-                found.event(cdp, cdp.events.get(timeout=0.1))
-            except queue.Empty:
-                pass
-            now = time.monotonic()
-            if found.loaded and loaded_at is None:
-                loaded_at = now
-            if loaded_at is not None and (now - loaded_at > PAGE_QUIET_LIMIT or (
-                    not calls.busy and now - max(loaded_at, calls.last) >= PAGE_SETTLE_SECONDS)):
-                break
+        cdp.send("Page.navigate", {"url": url}, session=session)  # the frame waits on us: no blocking
+    except BaseException:
+        close_target(cdp, target)  # a tab that never opened fully is never left behind
+        raise
+    return target, session
+
+
+def close_target(cdp, target):
+    try:
+        cdp.call("Target.closeTarget", {"targetId": target}, seconds=5)
+    except Exception:
+        pass
+
+
+def settle(cdp, watchers, calls, waiting=None):
+    """Hand the browser's events to every tab's `Width` until the tab `waiting` on (if any) has loaded and the page's
+    calls have been quiet a while, or the limits pass."""
+    end = time.monotonic() + PAGE_LOAD_SECONDS
+    since = None if waiting is not None else time.monotonic()
+    while time.monotonic() < end:
+        try:
+            message = cdp.events.get(timeout=0.1)
+        except queue.Empty:
+            message = None
+        if message is not None:
+            for found in watchers:
+                found.event(cdp, message)
+        now = time.monotonic()
+        if since is None and waiting.loaded:
+            since = now
+        if since is not None and (now - since > PAGE_QUIET_LIMIT or (
+                not calls.busy and now - max(since, calls.last) >= PAGE_SETTLE_SECONDS)):
+            break
+
+
+def look(cdp, origin, width, height, axe, calls):
+    """Open the shell at one width, let it settle, run axe-core on the frame in a world of its own (the page's scripts
+    can't reach or change it) and take a screenshot."""
+    found = Width(origin)
+    target = None
+    try:
+        target, session = open_target(cdp, f"{origin}/", width, height, found)
+        settle(cdp, [found], calls, found)
         result = {"width": width, "loaded": found.loaded, "axe": None, "png": None, "hung": False}
         if calls.broken:
             raise Failed("checks")
@@ -678,25 +727,32 @@ def look(cdp, origin, width, height, axe, calls):
         result.update(errors=found.errors, csp=found.csp, requests=found.requests)
         return result
     finally:
-        try:
-            cdp.call("Target.closeTarget", {"targetId": target}, seconds=5)
-        except Exception:
-            pass
+        if target is not None:
+            close_target(cdp, target)
 
 
-def look_closer(cdp, session, found, axe, result):
-    """axe-core on the frame, in a world of its own, and the screenshot."""
+def frame_world(cdp, session, found):
+    """A world of Dom's own in the page's frame (the page's scripts can't reach or change it, though it sees and can
+    press the same elements): (its context id, the session it is in), or None when the frame isn't there."""
     children = cdp.call("Page.getFrameTree", session=session)["frameTree"].get("childFrames") or []
     frame, where = None, session
     if found.frames:  # the frame runs in a process of its own (sandboxed frames do): its target is its frame
         frame, where = next(iter(found.frames.items()))
     elif children:
         frame = children[0]["frame"]["id"]
-    if frame is not None:
-        world = cdp.call("Page.createIsolatedWorld", {"frameId": frame, "worldName": "dom-check"},
-                         session=where)["executionContextId"]
-        cdp.call("Runtime.evaluate", {"expression": axe, "contextId": world}, session=where)
-        checked = cdp.call("Runtime.evaluate", {"expression": AXE_RUN, "contextId": world, "awaitPromise": True,
+    if frame is None:
+        return None
+    world = cdp.call("Page.createIsolatedWorld", {"frameId": frame, "worldName": "dom-check"},
+                     session=where)["executionContextId"]
+    return world, where
+
+
+def look_closer(cdp, session, found, axe, result):
+    """axe-core on the frame, in a world of its own, and the screenshot."""
+    if (world := frame_world(cdp, session, found)) is not None:
+        context, where = world
+        cdp.call("Runtime.evaluate", {"expression": axe, "contextId": context}, session=where)
+        checked = cdp.call("Runtime.evaluate", {"expression": AXE_RUN, "contextId": context, "awaitPromise": True,
                                                 "returnByValue": True}, session=where, seconds=60)
         value = (checked.get("result") or {}).get("value")
         if isinstance(value, list):
@@ -712,6 +768,17 @@ def look_closer(cdp, session, found, axe, result):
         result["png"] = base64.b64encode(data).decode()
 
 
+def open_browser(req, work):
+    """Headless Chromium with its own sandbox on, driven over its DevTools pipe."""
+    browser = req.get("browser") or "/usr/local/bin/chromium"
+    home = make_home(os.path.join(work, "browser"))
+    command = [browser, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
+               "--disable-dev-shm-usage", "--disable-extensions", "--disable-background-networking", "--disable-sync",
+               "--hide-scrollbars", "--mute-audio", "--deny-permission-prompts", "--no-proxy-server", "--remote-debugging-pipe",
+               f"--user-data-dir={os.path.join(work, 'profile')}", "about:blank"]
+    return CDP(command, command_env(home), work)
+
+
 def page(req):
     """The page check: Dom's shell and the plugin's frame, served on loopback in this container (no network), looked
     at in a headless browser with its own sandbox on, at a phone's and a desktop's width. The page's calls go to Dom
@@ -724,13 +791,7 @@ def page(req):
     calls = Calls()
     server, strays = serve_page(spec, calls)
     origin = f"http://127.0.0.1:{server.server_address[1]}"
-    browser = req.get("browser") or "/usr/local/bin/chromium"
-    home = make_home(os.path.join(work, "browser"))
-    command = [browser, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
-               "--disable-dev-shm-usage", "--disable-extensions", "--disable-background-networking", "--disable-sync",
-               "--hide-scrollbars", "--mute-audio", "--deny-permission-prompts", "--no-proxy-server", "--remote-debugging-pipe",
-               f"--user-data-dir={os.path.join(work, 'profile')}", "about:blank"]
-    cdp = CDP(command, command_env(home), work)
+    cdp = open_browser(req, work)
     try:
         for width, height in PAGE_WIDTHS:  # a line each: a screenshot is up to SHOT_BYTES
             result = look(cdp, origin, width, height, spec["axe"], calls)
@@ -747,7 +808,122 @@ def page(req):
     return None
 
 
-ACTIONS = {"inspect": inspect, "test": start_command, "serve": start_command, "probe": probe, "page": page}
+# ---- accept ----------------------------------------------------------------------------------------------------------
+
+ACCEPT_STEPS = 60
+ACCEPT_CALLS = 150  # every viewer's calls together, in one run
+ACCEPT_TEXT = 200_000  # of a frame's visible text, per read (a longer one is cut, and says so)
+# What a viewer does to press a button: first type a made-up value into each empty text, number or search field and
+# text area a person could use (as a person fills a form before pressing Add), firing input and change events, then
+# press the button whose label (its text, aria-label or value) is the one the owner's request names, from Dom's own
+# world in the frame. Only a control a person could press counts: not disabled (a disabled fieldset included), hidden
+# or inert; shown and not see-through; scrolled into view with a box in the viewport; the element at its centre is
+# the control itself (nothing over it, nothing clipping it); and a label given only as text must be visible (not in
+# transparent ink). Answers "pressed", "unusable" (the button is there but a person couldn't press it) or "missing".
+# The label goes in as JSON.
+PRESS = """((label) => {
+  const norm = (text) => String(text || '').replace(/\\s+/g, ' ').trim();
+  const clear = (color) => color === 'transparent' || /^rgba\\(.*,\\s*0(\\.0+)?\\)$/.test(color);
+  const usable = (item, byText) => {
+    if (item.matches(':disabled') || item.closest('[hidden], [aria-hidden=true], [inert]')) return false;
+    const style = getComputedStyle(item);
+    if (style.display === 'none' || style.visibility !== 'visible' || style.pointerEvents === 'none') return false;
+    if (item.checkVisibility && !item.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+    if (byText && clear(style.color)) return false;
+    item.scrollIntoView({ block: 'center', inline: 'center' });
+    const box = item.getBoundingClientRect();
+    const left = Math.max(box.left, 0), top = Math.max(box.top, 0);
+    const right = Math.min(box.right, innerWidth), bottom = Math.min(box.bottom, innerHeight);
+    if (box.width <= 0 || box.height <= 0 || right <= left || bottom <= top) return false;
+    const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+    return hit !== null && (hit === item || item.contains(hit));
+  };
+  for (const field of document.querySelectorAll(
+      'input:not([type]), input[type=text], input[type=search], input[type=number], textarea')) {
+    if (field.readOnly || field.value || !usable(field, false)) continue;
+    field.value = field.type === 'number' ? '1' : 'Sample item';
+    for (const kind of ['input', 'change']) field.dispatchEvent(new Event(kind, { bubbles: true }));
+  }
+  const named = [];
+  for (const item of document.querySelectorAll('button, [role=button], input[type=button], input[type=submit]')) {
+    const byName = [item.getAttribute('aria-label'), item.value].some((text) => norm(text) === label);
+    if (byName || norm(item.textContent) === label) named.push([item, !byName]);
+  }
+  const found = named.find(([item, byText]) => usable(item, byText));
+  if (!found) return named.length ? 'unusable' : 'missing';
+  found[0].click();
+  return 'pressed';
+})(%s)"""
+READ = "document.body ? document.body.innerText : null"
+
+
+def in_frame(cdp, session, found, expression):
+    """`expression`'s value in Dom's own world in the tab's frame, or None when the frame isn't there."""
+    world = frame_world(cdp, session, found)
+    if world is None:
+        return None
+    answer = cdp.call("Runtime.evaluate", {"expression": expression, "contextId": world[0], "returnByValue": True},
+                      session=world[1])
+    return (answer.get("result") or {}).get("value")
+
+
+def accept(req):
+    """The acceptance run (dom.desktop.acceptance): the plugin's page as several viewers use it, in a headless
+    browser. Dom's script says, step by step, which viewer's tab to open, press (a button, by its label), read (the frame's
+    visible text) or close; each viewer has its own shell (`shells`), and their calls go to Dom with the tab and step,
+    so Dom answers each from that viewer's chat. Prints the call lines, a line per press and read, then a last line."""
+    work = req["work"]
+    os.makedirs(work, 0o700, exist_ok=True)
+    spec = json.loads(sys.stdin.buffer.readline(PAGE_REQUEST_BYTES))
+    calls = Calls(ACCEPT_CALLS)
+    server, strays = serve_page(spec, calls)
+    origin = f"http://127.0.0.1:{server.server_address[1]}"
+    cdp = open_browser(req, work)
+    tabs = {}
+
+    def say(line):
+        with calls.lock:
+            sys.stdout.write(json.dumps(line) + "\n")
+            sys.stdout.flush()
+
+    try:
+        for index, step in enumerate(spec["steps"][:ACCEPT_STEPS]):
+            if calls.broken:
+                raise Failed("checks")
+            calls.step = index
+            tab, do = step["tab"], step["do"]
+            if do == "open":
+                found = Width(origin)
+                target, session = open_target(cdp, f"{origin}/{tab}/", 390, 844, found)
+                tabs[tab] = (target, session, found)
+                settle(cdp, [item[2] for item in tabs.values()], calls, found)
+            elif do == "close":
+                close_target(cdp, tabs.pop(tab)[0])
+            elif do == "press":
+                _, session, found = tabs[tab]
+                pressed = in_frame(cdp, session, found, PRESS % json.dumps(str(step.get("label") or "")))
+                settle(cdp, [item[2] for item in tabs.values()], calls)
+                say({"pressed": index, "found": pressed == "pressed", "unusable": pressed == "unusable"})
+            elif do == "read":
+                _, session, found = tabs[tab]
+                text = in_frame(cdp, session, found, READ)
+                text = " ".join(text.split()) if isinstance(text, str) else None
+                say({"read": index, "text": text[:ACCEPT_TEXT] if text is not None else None,
+                     "cut": text is not None and len(text) > ACCEPT_TEXT})
+    finally:
+        for target, _, _ in tabs.values():
+            close_target(cdp, target)
+        cdp.close()
+        server.shutdown()
+    with calls.lock:  # a page thread may still be in a call
+        calls.broken = True  # and no call after this one is relayed
+        sys.stdout.write(json.dumps({"done": True, "calls": calls.count, "strays": len(strays)}) + "\n")
+        sys.stdout.flush()
+    return None
+
+
+ACTIONS = {"inspect": inspect, "test": start_command, "serve": start_command, "probe": probe, "page": page,
+           "accept": accept}
 
 
 def main(req):

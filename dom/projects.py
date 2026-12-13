@@ -816,6 +816,81 @@ def read_manifest(home: Path, kind: str, name: str) -> Manifest | None:
     return manifest
 
 
+# What stored_page_spec answers when the newest page statement can't be read: no older one is used in its place.
+UNSTATED = {"unstated": True}
+
+
+def stored_page_spec(rows: list[dict]) -> dict | None:
+    """What the newest build of a plugin that stated anything about its page asked of it (`Store.project_builds`,
+    newest first): its page spec, NO_PAGE when it asked for none, UNSTATED when that statement (or the row) can't be
+    read, or None when no build of the project's current life stated anything. Kept by Dom in the build row, never in
+    the project folder (which the builder can write). The search ends at the first statement, readable or not, and at
+    the build that created the project, so a plugin made again under the same name inherits nothing and an
+    unreadable record is never skipped for an older one."""
+    for row in rows:
+        try:
+            snapshot = json.loads(row["build_json"])
+            page = snapshot.get("page")
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return dict(UNSTATED)
+        if page not in (None, False):
+            try:
+                return check_page_spec(page)
+            except ProjectError:
+                return dict(UNSTATED)
+        if snapshot.get("created"):
+            return None
+    return None
+
+
+def build_snapshot(row: dict | None) -> dict | None:
+    """A build row's snapshot, None without one; an unreadable one reads as a page statement that can't be read."""
+    if row is None or not row.get("build_json"):
+        return None
+    try:
+        snapshot = json.loads(row["build_json"])
+    except ValueError:
+        snapshot = None
+    return snapshot if isinstance(snapshot, dict) else {"page": dict(UNSTATED)}
+
+
+RESTATE_PAGE = "ask Dom to rebuild it with draft_plugin, stating what the owner asked its page to do"
+
+
+async def retried_page_spec(store, plugin: str, snapshot: dict | None) -> dict | None:
+    """The page spec for a retry of one build (Try again on it, or a fix of the version it made sent back from the
+    dashboard): what that build's own row stated, never another build's. None when it stated nothing and the plugin
+    has no page. ProjectError, before any build is spent, when its statement can't be read, or it stated nothing and
+    the plugin as Dom has it has a page."""
+    spec = None if snapshot is None else snapshot_page_spec(snapshot)
+    if spec is not None and not spec.get("unstated"):
+        return spec
+    if spec is not None or await plugin_has_page(store, plugin):
+        raise ProjectError(f"the build of the plugin {plugin} being retried didn't say, in a form Dom can read, what "
+                           f"the owner asked its page to do, so it could never be checked: {RESTATE_PAGE}")
+    return None
+
+
+async def plugin_has_page(store, plugin: str) -> bool:
+    """Whether the plugin as Dom last read it (its plugins row's manifest) has a page."""
+    for row in await store.list_plugins():
+        if row["name"] == plugin:
+            return bool(json.loads(row["manifest_json"] or "{}").get("page"))
+    return False
+
+
+def snapshot_page_spec(snapshot: dict) -> dict | None:
+    """A build snapshot's page spec for its acceptance run: None when it recorded none, and {"unstated": True} when it
+    recorded one that can't be read (an older shape), so acceptance says unverified rather than ignoring it."""
+    page = snapshot.get("page")
+    if page in (None, False):
+        return None
+    try:
+        return check_page_spec(page)
+    except ProjectError:
+        return {"unstated": True}
+
+
 def approved_from(rows: list[dict]) -> Manifest | None:
     """The manifest the latest build of a project used (`Store.project_builds`, newest first): the copy the owner last
     approved, kept by Dom, not the file the container could change. None before a project's first build."""
@@ -903,7 +978,8 @@ def prepare(home: Path, spec: dict, approved: Manifest | None = None) -> dict:
         snapshot |= {"engine": SUBSCRIPTION, "limits": check_limits(spec.get("limits")),
                      "policy": spec.get("policy"), "approved": spec.get("approved") is True,
                      "outside_content": spec.get("outside_content") is not False}
-    return snapshot | ({"samples": spec["samples"]} if spec.get("samples") else {})
+    return snapshot | ({"samples": spec["samples"]} if spec.get("samples") else {}) | (
+        {"page": spec["page"]} if isinstance(spec.get("page"), dict) else {})
 
 
 def _rewrite(parent: Path, name: str, manifest: bytes) -> None:
@@ -972,6 +1048,9 @@ def build_spec(args: dict) -> dict | None:
     samples = check_samples(args.get("sample_urls"))
     if samples and checks != PLUGIN_CHECKS:
         raise ProjectError("sample_urls only go with a plugin build")
+    page = check_page_spec(args.get("page"))  # what the owner asked the page to do: acceptance holds the plugin to it
+    if page and checks != PLUGIN_CHECKS:
+        raise ProjectError("page only goes with a plugin build")
     create = None
     if args.get("why") not in (None, ""):
         create = manifest_from({
@@ -990,7 +1069,97 @@ def build_spec(args: dict) -> dict | None:
             spec["limits"] = check_limits(args["limits"])
         if "policy" in args:  # the agent and its rules the card showed: no run goes ahead under others
             spec["policy"] = check_policy(args["policy"])
-    return spec | ({"samples": samples} if samples else {})
+    return spec | ({"samples": samples} if samples else {}) | ({"page": page} if page else {})
+
+
+PAGE_SPEC_SCOPES = ("owner_dm", "friend_dm", "group")
+PAGE_LABEL = 40
+PAGE_BUTTONS = 4
+PAGE_CHANGE = 1000
+
+
+# A page spec that says the owner asked for no page (a tool-only plugin): stated, unlike no spec at all.
+NO_PAGE = {"none": True}
+
+
+def check_page_spec(value: object) -> dict | None:
+    """What the owner asked a plugin's page to do, as `draft_plugin` states it from the request (never from what a
+    build makes): where people use it (`scope`), whether it keeps state shared by everyone in the chat and kept between
+    visits (`shared_state`), and, for such a page, the number it shows (`value_label`, the text just before it), where
+    that number starts (`start`) and the buttons that change it (`buttons`: each `label` and its `change`). The
+    acceptance run (dom.desktop.acceptance) checks the plugin against this. None when no page was asked for."""
+    if value in (None, False):
+        return None
+    if not isinstance(value, dict):
+        raise ProjectError("page is an object: scope, shared_state, and for a counter value_label, start and buttons")
+    if value.get("none") is not None:
+        if value != NO_PAGE:
+            raise ProjectError('page {"none": true} says the plugin has no page, and goes alone')
+        return dict(NO_PAGE)
+    unknown = set(value) - {"scope", "shared_state", "value_label", "start", "buttons"}
+    if unknown:
+        raise ProjectError(f"page has unknown keys: {', '.join(sorted(unknown))}")
+    scope = value.get("scope")
+    if scope not in PAGE_SPEC_SCOPES:
+        raise ProjectError(f"page scope must be one of {', '.join(PAGE_SPEC_SCOPES)}")
+    if not isinstance(value.get("shared_state"), bool):
+        raise ProjectError("page shared_state must be true or false")
+    spec: dict = {"scope": scope, "shared_state": value["shared_state"]}
+
+    def label(text: object, what: str) -> str:
+        if not isinstance(text, str) or not text.strip() or len(text) > PAGE_LABEL:
+            raise ProjectError(f"page {what} must be 1 to {PAGE_LABEL} characters")
+        return " ".join(text.split())
+
+    if value.get("value_label") is not None:
+        spec["value_label"] = label(value["value_label"], "value_label")
+    start = value.get("start", 0)
+    if type(start) is not int or abs(start) > PAGE_CHANGE:
+        raise ProjectError(f"page start must be a whole number within {PAGE_CHANGE}")
+    spec["start"] = start
+    buttons = value.get("buttons") or []
+    if not isinstance(buttons, list) or len(buttons) > PAGE_BUTTONS:
+        raise ProjectError(f"page buttons is a list of at most {PAGE_BUTTONS}")
+    spec["buttons"] = []
+    for button in buttons:
+        if not isinstance(button, dict) or set(button) != {"label", "change"}:
+            raise ProjectError("each page button has a label and a change")
+        change = button["change"]
+        if type(change) is not int or not 0 < abs(change) <= PAGE_CHANGE:
+            raise ProjectError(f"a page button's change is a whole number, not 0, within {PAGE_CHANGE}")
+        spec["buttons"].append({"label": label(button["label"], "button label"), "change": change})
+    if len({button["label"] for button in spec["buttons"]}) != len(spec["buttons"]):
+        raise ProjectError("page button labels must differ")
+    return spec
+
+
+# A separate restriction, owned here so it can be lifted on its own: Dom's acceptance run (dom.desktop.acceptance)
+# can only hold a shared-state page to a number changed by named buttons. Any other shared page (a list, a board, a
+# form whose result isn't a number) would be built and then never verified, so draft_plugin refuses it up front.
+ACCEPTANCE_DRIVES = "a number the page shows after a label, changed by named buttons"
+
+
+def page_unverifiable(spec: dict | None) -> str | None:
+    """Why a page spec asks for something the acceptance run can't verify yet, or None. Said before a build starts,
+    so no build is spent on a plugin that could never be called ready."""
+    if not spec or not spec.get("shared_state"):
+        return None
+    if not spec.get("value_label") or not spec.get("buttons"):
+        return (f"a page whose shared state isn't a counter can't be verified yet: Dom's acceptance check only drives "
+                f"{ACCEPTANCE_DRIVES}, so it would be built and never called ready")
+    return None
+
+
+def page_spec_words(spec: dict) -> str:
+    """The page the owner asked for, in Dom's words, for the start card."""
+    if spec.get("none"):
+        return "none asked for"
+    where = PAGE_SCOPES.get(spec.get("scope"), "your DM")
+    if not spec.get("shared_state"):
+        return f"used in {where}, keeping no state"
+    buttons = ", ".join(f"{button['label']} ({button['change']:+d})" for button in spec.get("buttons") or [])
+    shows = f", showing {spec['value_label']} from {spec.get('start', 0)}" if spec.get("value_label") else ""
+    return f"used in {where}, its state shared by the chat and kept{shows}" + (f"; buttons {buttons}" if buttons else "")
 
 
 def check_limits(limits: object) -> dict:
@@ -1103,7 +1272,7 @@ def check_spec(spec: object) -> dict:
     if create is not None and not isinstance(create, dict):
         raise ProjectError("the new project's details are not readable")
     fields = {"project": spec.get("name"), "checks": spec.get("checks"), "sample_urls": spec.get("samples"),
-              "engine": spec.get("engine")}
+              "engine": spec.get("engine"), "page": spec.get("page")}
     if spec.get("engine") == SUBSCRIPTION:
         fields["limits"] = spec.get("limits")
         if "policy" in spec:  # a card from before the policy was recorded has none, and its tap asks again
@@ -1144,6 +1313,8 @@ def spec_detail(spec: dict) -> str:
         lines.append(f"Plugin: {commands['plugin']}")
     if spec.get("samples"):
         lines.append(f"Sample URLs, fetched once before the internet is cut: {', '.join(spec['samples'])}")
+    if isinstance(spec.get("page"), dict):
+        lines.append(f"Page: {page_spec_words(spec['page'])}. Dom's acceptance run holds the plugin to it.")
     if spec.get("engine") == SUBSCRIPTION and isinstance(limits := spec.get("limits"), dict):
         policy = spec.get("policy")
         agent = f"{agent_label(policy)} on your subscription" if isinstance(policy, dict) else "your subscription coding agent"
@@ -1469,8 +1640,16 @@ def summary(receipt: dict) -> dict:
         "plugin_name": receipt["plugin"].get("name") if isinstance(receipt.get("plugin"), dict) else None,
         "tests_changed": len(receipt.get("tests_changed") or []),
         "outcome": receipt.get("outcome"),
-    } | ({"plugin_check": plugin_lines(receipt["plugin"], names=False)[0]}  # why it failed, in Dom's words
+    } | _acceptance_summary(receipt.get("plugin")) | ({"plugin_check": plugin_lines(receipt["plugin"], names=False)[0]}  # why it failed, in Dom's words
          if isinstance(receipt.get("plugin"), dict) and not seen["plugin"] else {})
+
+
+def _acceptance_summary(found: object) -> dict:
+    """The acceptance run's result and reason key, for the claim check and a reply's status line."""
+    accepted = found.get("acceptance") if isinstance(found, dict) else None
+    if not isinstance(accepted, dict) or not isinstance(accepted.get("result"), str):
+        return {}
+    return {"acceptance": accepted["result"], "acceptance_reason": accepted.get("reason")}
 
 
 def receipt_lines(receipt: dict, *, names: bool = True) -> list[str]:
@@ -1574,7 +1753,57 @@ PLUGIN_ERRORS = {
     "unavailable": "the plugin sandbox is not available on this computer, so the trial did not run",
     "busy": "the plugin sandbox stayed busy, so the trial did not run",
     "page": "its page check failed",
+    "acceptance": "it failed Dom's acceptance run",
+    "unverified": "Dom's acceptance run could not run, so it is unverified",
 }
+# The acceptance run (dom.desktop.acceptance): why it failed, could not run or was not run, in Dom's words. What the
+# receipt, the owner, a reply's status line and the builder's fix round say; never the page's own text.
+ACCEPTANCE_REASONS = {
+    "missing_page": "the request asked for a page and the plugin has none",
+    "wrong_scope": "the page isn't offered where the request says people use it",
+    "no_state": "the request needs state the chat shares and keeps, and the plugin keeps none",
+    "no_button": "the page has no button with a label the request names",
+    "missing_control": "a button the request names is on the page but hidden, disabled or otherwise unusable",
+    "no_value": "the page doesn't show the number after the label the request names",
+    "wrong_start": "the page didn't start at the number the request gives",
+    "inert": "pressing a button didn't change the number",
+    "wrong_change": "a button changed the number by something other than what the request says",
+    "lost_write": "a press was shown but not kept: reopened, the page showed the number from before",
+    "not_shared": "one viewer's press was not seen by another viewer in the same chat",
+    "leak": "a viewer in another chat saw or changed this chat's number",
+    "lost_update": "two viewers pressing at once lost one of the presses",
+    "retry": "a press retried after a dropped connection did not count exactly once",
+    "no_sandbox": "the plugin sandbox is not available here",
+    "no_browser": "the check container with its browser could not start here",
+    "incomplete": "the run stopped before the end",
+    "unsupported": "the request asks for state this check can't drive yet (it checks a number changed by named buttons)",
+    "no_spec": "the build didn't say what the page must do, so the page couldn't be checked: restate it with "
+               "draft_plugin's page (shared_state false for a page that keeps nothing)",
+    "busy": "the plugin sandbox stayed busy with other calls, so the run couldn't finish",
+    "no_drop": "no press changed the stored state, so there was no answer to drop and the retry check proved nothing",
+    "no_retry": "pressed again after the dropped connection, the page made no call, so the retry check proved nothing",
+    "stateless": "the request asks for a page that keeps no state",
+}
+# The checks a passed run made (dom.desktop.acceptance `script`): the receipt names only these.
+ACCEPTANCE_RAN = {
+    "values": "each button changed the number by what was asked",
+    "kept": "presses were kept after reopening",
+    "shared": "viewers in one group saw each other's presses",
+    "isolated": "another chat started fresh and stayed apart",
+    "race": "two presses at once both counted",
+    "retry": "a press retried after a dropped connection counted once",
+}
+
+
+def acceptance_words(found: object) -> str | None:
+    """The acceptance run's result in Dom's words (`ACCEPTANCE_REASONS`); None when there was none."""
+    if not isinstance(found, dict) or found.get("result") not in ("passed", "failed", "unverified", "skipped"):
+        return None
+    if found["result"] == "passed":
+        ran = [ACCEPTANCE_RAN[key] for key in found.get("ran") or [] if key in ACCEPTANCE_RAN]
+        return "passed: " + ("; ".join(ran) if ran else "the checks it made")
+    why = ACCEPTANCE_REASONS.get(found.get("reason"), "it could not run")
+    return {"failed": "failed", "unverified": "unverified", "skipped": "not run"}[found["result"]] + f": {why}"
 PAGE_SCOPES = {"owner_dm": "your DM", "friend_dm": "friends' DMs", "group": "groups"}
 RUNNER_WORDS = {"Bubblewrap": "in Bubblewrap", "container": "in the container runner"}
 
@@ -1602,7 +1831,11 @@ def plugin_lines(found: object, *, names: bool = True) -> list[str]:
         line = f"Plugin {name}: valid, trial passed{ran}, hash {digest[:12]}…."
     else:
         line = f"Plugin {name}: valid, hash {digest[:12]}…, but {PLUGIN_ERRORS.get(error, PLUGIN_ERRORS['trial'])}"
-        line += f"{ran}." if error in (None, "trial", "no_self_test") else "."
+        accepted = found.get("acceptance") if isinstance(found.get("acceptance"), dict) else {}
+        if error in ("acceptance", "unverified"):
+            line += f" ({ACCEPTANCE_REASONS.get(accepted.get('reason'), 'a step failed')})."
+        else:
+            line += f"{ran}." if error in (None, "trial", "no_self_test") else "."
     surfaces = found.get("surfaces") if isinstance(found.get("surfaces"), dict) else {}
     offers = []
     for key, word, mark in (("tools", "tool", ""), ("commands", "command", "/"), ("panels", "panel", "")):
@@ -1616,6 +1849,8 @@ def plugin_lines(found: object, *, names: bool = True) -> list[str]:
     if surfaces.get("network"):  # a build has no internet: the live check after review is the first real call
         lines.append("Network: not tried; offline tests only.")
     lines.extend(page_lines(surfaces.get("page"), found.get("page"), names=names))
+    if said := acceptance_words(found.get("acceptance")):
+        lines.append(f"Acceptance: {said}.")
     return lines
 
 
@@ -1922,7 +2157,10 @@ def status_line(item: dict, summaries: list[dict]) -> str:
         line = (f"{name} passed my checks. its card is waiting for your review, and it stays off until you approve it."
                 if item.get("review") else f"{name} passed my checks, but that version isn't live.")
     else:
+        reason = ACCEPTANCE_REASONS.get(item.get("acceptance_reason"), "a step failed")
         why = ("didn't finish cleanly" if item.get("plugin") == "pass" and item.get("tests") == "pass"
+               else f"isn't ready: acceptance failed ({reason})" if item.get("acceptance") == "failed"
+               else f"isn't ready: acceptance is unverified ({reason})" if item.get("acceptance") == "unverified"
                else "failed the plugin check" if item.get("plugin") == "fail"
                else "failed its tests" if item.get("tests") == "fail" else "didn't pass its checks")
         line = f"the latest {name} build {why}, so no plugin card was made and nothing new went live."

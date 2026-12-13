@@ -49,6 +49,17 @@ _PROBES: dict[tuple, tuple[bool, str, float]] = {}  # ok, failure reason, when c
 # escaped as a surrogate pair of \uXXXX, or URL-encoded as four %XX bytes; with the logged start, under 50 KB.
 STDERR_READ = 64 * 1024
 STDERR_LOGGED = 500
+# A storage blob held outside Dom's store: how to read it (JSON text, or None while empty) and how to write it.
+PageStorage = tuple[Callable[[], "str | None"], Callable[[str], None]]
+
+
+def storage_partition(scope: str, chat_id: int) -> int | None:
+    """Whose storage blob a call in `chat_id` uses: the owner's DM keeps the plugin's one blob (None, shared with his
+    panels); any other chat gets its own partition (spec §7, decision 6). Used by every call (dom.plugins.tools) and by
+    the acceptance run, so what acceptance checks is the rule live calls follow."""
+    return None if scope == "owner_dm" else chat_id
+
+
 # While a call that holds saved secrets runs: what removes them from text, for the operator's log lines too.
 _SCRUB: ContextVar[Callable[[str], str] | None] = ContextVar("dom_plugin_scrub", default=None)
 _PROBE_MAIN = """\
@@ -535,9 +546,10 @@ class PluginRunner:
         finally:
             _PROCESS.release()
 
-    def page_call(self, snapshot: Plugin, tool: str, args: dict) -> str:
+    def page_call(self, snapshot: Plugin, tool: str, args: dict, storage: PageStorage | None = None) -> str:
         """One of a staged plugin's tools, called by its page during the page check: offline, with disposable empty
-        storage (what it saves is dropped), as a trial is."""
+        storage (what it saves is dropped), as a trial is. The acceptance run (dom.desktop.acceptance) passes
+        `storage`, its own throwaway blob for the viewer's chat, read before the call and written after it."""
         if not self.self_test():
             raise PluginsUnavailable("Plugins are unavailable because the sandbox could not be verified.")
         if not _PROCESS.acquire(blocking=False):
@@ -547,8 +559,10 @@ class PluginRunner:
             if snapshot.manifest.secrets:
                 request["secrets"] = _trial_secrets(snapshot)
             if snapshot.manifest.storage:
-                return self._invoke(snapshot, {**request, "storage": None}, False, structured=False,
-                                    save_storage=lambda value: None)
+                load, save = storage if storage is not None else (lambda: None, lambda value: None)
+                value = load()
+                return self._invoke(snapshot, {**request, "storage": json.loads(value) if value is not None else None},
+                                    False, structured=False, save_storage=save)
             return self._invoke(snapshot, request, False, structured=False)
         except OSError:
             raise PluginError("Could not start the plugin.") from None

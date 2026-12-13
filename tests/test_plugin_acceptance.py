@@ -1,0 +1,466 @@
+"""The acceptance run (dom/desktop/acceptance.py, R2): the reference tally page passes the owner's page spec, and each
+deliberately broken control fails it although its own self-test passes. A run that cannot happen is unverified, never
+passed.
+
+The browser half is the real check helper (`accept` in dom/desktop/check_helper.py) driving a real headless Chromium
+on this machine, when one works here with its own sandbox on, as the helper starts it (`browser_works`). Without one they skip,
+except on CI or with DOM_REQUIRE_BROWSER=1, where they fail; the plugin's calls go through
+the real PluginRunner.page_call and its storage exchange, with the plugin started here instead of in Bubblewrap.
+Everything is throwaway: temp folders and in-memory blobs, loopback only.
+"""
+
+import asyncio
+import functools
+import json
+import os
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from dom import projects
+from dom.desktop import acceptance, checks
+from dom.plugins import built
+from dom.plugins.manifest import validate_plugin
+from dom.plugins.runner import PluginRunner, exchange
+
+FIXTURES = Path(__file__).parent / "fixtures" / "acceptance"
+
+
+def plugin_of(control: str = "tally"):
+    """The reference plugin, with a control's files over it (missing_page has no page at all)."""
+    files = {str(path.relative_to(FIXTURES / "tally")): path.read_bytes()
+             for path in (FIXTURES / "tally").rglob("*") if path.is_file()}
+    if control == "missing_page":
+        files = {name: data for name, data in files.items() if not name.startswith("page/")}
+    if control != "tally":
+        for path in (FIXTURES / control).rglob("*"):
+            if path.is_file():
+                files[str(path.relative_to(FIXTURES / control))] = path.read_bytes()
+    return validate_plugin("group_tally", files)
+
+
+class LocalPlugins(PluginRunner):
+    """PluginRunner with the plugin started here instead of in Bubblewrap (which needs Linux): its page_call, request
+    and storage exchange are the real ones."""
+
+    kind = "local"
+
+    def __init__(self):
+        super().__init__(home=Path(tempfile.mkdtemp(prefix="dom-plugin-home-")))
+
+    def self_test(self) -> bool:
+        return True
+
+    def _execute_locked(self, snapshot, request, network, *, structured=False, save_storage=None):
+        with tempfile.TemporaryDirectory(prefix="dom-plugin-") as directory:
+            folder = Path(directory)
+            for relative, content in {**snapshot.files, "_dom/__init__.py": built.lib()["_dom/__init__.py"].encode()}.items():
+                (folder / relative).parent.mkdir(parents=True, exist_ok=True)
+                (folder / relative).write_bytes(content)
+            boot = (f"import runpy, sys; sys.path.append({str(folder)!r}); "
+                    f"runpy.run_path({str(folder / 'main.py')!r}, run_name='__main__')")
+            process = subprocess.Popen([sys.executable, "-I", "-S", "-c", boot], cwd=folder, stdin=subprocess.PIPE,
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+            options = {"save_storage": save_storage} if save_storage is not None else {}
+            return exchange(process, request, snapshot.manifest.timeout_seconds, structured=structured, **options)
+
+
+def chromium() -> str | None:
+    """A headless Chromium on this machine, or None."""
+    if found := os.environ.get("DOM_TEST_CHROMIUM"):
+        return found if Path(found).is_file() else None
+    for cache in (Path.home() / "Library/Caches/ms-playwright", Path.home() / ".cache/ms-playwright"):
+        for path in sorted(cache.glob("chromium_headless_shell-*/chrome-headless-shell-*/chrome-headless-shell"),
+                           reverse=True):
+            return str(path)
+    return shutil.which("chromium") or shutil.which("chromium-browser")
+
+
+PROBE = """import sys, tempfile
+from dom.desktop import check_helper as helper
+cdp = helper.open_browser({"browser": sys.argv[1]}, tempfile.mkdtemp(prefix="dom-probe-"))
+try:
+    target = cdp.call("Target.createTarget", {"url": "about:blank"})["targetId"]
+    session = cdp.call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
+    print(cdp.call("Runtime.evaluate", {"expression": "6 * 7", "returnByValue": True}, session=session)["result"]["value"])
+finally:
+    cdp.close()
+"""
+
+
+def browser_works(path: str | None) -> tuple[bool, str]:
+    """Whether this Chromium starts as the helper starts it (headless, its own sandbox on) and runs a page's script:
+    the capability the browser tests need, and what went wrong if not. Some kernels keep its sandbox from starting;
+    the run is then unverified, as on such a host in production."""
+    if path is None:
+        return False, "no headless Chromium found"
+    try:
+        done = subprocess.run([sys.executable, "-c", PROBE, path], capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return False, "the browser probe timed out"
+    if done.returncode == 0 and done.stdout.strip() == b"42":
+        return True, ""
+    return False, (done.stderr or done.stdout).decode(errors="replace")[-2000:]
+
+
+BROWSER = chromium()
+# On CI (which allows Chromium's sandbox) or with DOM_REQUIRE_BROWSER=1, a browser that won't start is a failure, never
+# a skip: an open_browser regression must not hide behind one. Elsewhere (a laptop without Chromium) they skip.
+BROWSER_REQUIRED = bool(os.environ.get("CI")) or os.environ.get("DOM_REQUIRE_BROWSER") == "1"
+
+
+@functools.cache
+def probe() -> tuple[bool, str]:
+    """The browser probe, run once per process when a test first needs it (never at import, so a busy CI worker that
+    never runs these tests doesn't start a browser)."""
+    return browser_works(BROWSER)
+
+
+@pytest.fixture
+def working_browser():
+    works, problem = probe()
+    if not works:
+        if BROWSER_REQUIRED:
+            pytest.fail(f"the acceptance browser didn't start: {problem}")
+        pytest.skip("no headless Chromium that starts with its own sandbox on this machine")
+
+
+needs_browser = pytest.mark.usefixtures("working_browser")
+
+
+class LocalChecks:
+    """The check container, run here: the real check helper, each run in a process group of its own."""
+
+    def __init__(self, browser: str | None):
+        self.browser = browser
+        self.root = Path(tempfile.mkdtemp(prefix="dom-accept-"))
+        self.started: list[str] = []
+
+    async def start(self, action, request, *, user, limit, src=None, stdin=None, network="none"):
+        self.started.append(action)
+        request = {**request, "work": str(self.root / secrets.token_hex(4)), "browser": self.browser}
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, "-I", "-c", checks.HELPER, json.dumps(request), stdin=stdin,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, limit=checks.STREAM_LIMIT,
+            start_new_session=True,
+        )
+        return checks.Handle(process, "local")
+
+    async def stop(self, handle):
+        try:
+            os.killpg(handle.process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        await handle.process.wait()
+        shutil.rmtree(self.root, ignore_errors=True)
+
+
+# The owner's request, as draft_plugin states it: a tally the group shares, "Count: N", Add one and Take one.
+SPEC = projects.check_page_spec({"scope": "group", "shared_state": True, "value_label": "Count", "start": 0,
+                                 "buttons": [{"label": "Add one", "change": 1}, {"label": "Take one", "change": -1}]})
+
+
+def accept(plugin, *, plugins=None, browser=BROWSER, spec=SPEC, **options):
+    return asyncio.run(acceptance.run(LocalChecks(browser), plugin, (os.getuid(), os.getgid()),
+                                      plugins if plugins is not None else LocalPlugins(), spec=spec, **options))
+
+
+CONTROLS = ("tally", "missing_page", "no_storage", "inert", "local_only", "lost_write", "wrong_way", "minus_adds",
+            "double_display", "per_viewer", "absolute", "no_dedupe", "no_dedupe_read_first", "hidden_take",
+            "retry_read_only", "read_back")
+
+
+def test_every_control_passes_its_own_trial():
+    """The builder's own checks are green for every control: the loader takes it and its self-test passes."""
+    runner = LocalPlugins()
+    for control in CONTROLS:
+        found: dict = {"error": None}
+        built.trial(runner, plugin_of(control), found)
+        assert found["error"] is None, (control, found)
+
+
+@needs_browser
+def test_the_reference_tally_passes():
+    found = accept(plugin_of())
+    assert found["result"] == acceptance.PASSED, found
+    assert acceptance.passes(found) and found["ran"] == ["values", "kept", "shared", "isolated", "race", "retry"]
+    said = projects.acceptance_words(found)
+    assert "another chat started fresh" in said and "viewers in one group" in said
+
+
+@needs_browser
+def test_a_retry_that_reads_the_stored_count_back_passes():
+    """Recovering from a dropped answer by reading the stored state back and showing it is legitimate."""
+    found = accept(plugin_of("read_back"))
+    assert found["result"] == acceptance.PASSED, found
+
+
+TAKE = '<button id="take" type="button">Take one</button>'
+# A "Take one" no person could press, each in a way headless Chromium would still click programmatically.
+HOSTILE = {
+    "offscreen": '<button id="take" type="button" style="position:absolute;left:-9999px">Take one</button>',
+    "zero_wrapper": ('<span style="display:inline-block;width:0;height:0;overflow:hidden">'
+                     '<button id="take" type="button">Take one</button></span>'),
+    "covered": TAKE + '<div style="position:fixed;inset:0;background:transparent"></div>',
+    "clipped": '<button id="take" type="button" style="position:absolute;clip:rect(0,0,0,0)">Take one</button>',
+    "transparent_text": '<button id="take" type="button" style="color:transparent">Take one</button>',
+    "disabled_fieldset": ('<fieldset disabled style="display:inline;border:0;margin:0;padding:0">'
+                          '<button id="take" type="button">Take one</button></fieldset>'),
+}
+
+
+def hostile(layout: str):
+    """The reference tally with its "Take one" laid out as HOSTILE says."""
+    files = {str(path.relative_to(FIXTURES / "tally")): path.read_bytes()
+             for path in (FIXTURES / "tally").rglob("*") if path.is_file()}
+    page = files["page/index.html"].decode()
+    assert TAKE in page
+    files["page/index.html"] = page.replace(TAKE, HOSTILE[layout]).encode()
+    return validate_plugin("group_tally", files)
+
+
+def test_a_hostile_layout_still_passes_its_own_trial():
+    for layout in HOSTILE:
+        found: dict = {"error": None}
+        built.trial(LocalPlugins(), hostile(layout), found)
+        assert found["error"] is None, (layout, found)
+
+
+@needs_browser
+@pytest.mark.parametrize("layout", list(HOSTILE))
+def test_a_button_no_person_could_press_fails(layout):
+    found = accept(hostile(layout))
+    assert (found["result"], found["reason"]) == (acceptance.FAILED, "missing_control"), found
+
+
+@needs_browser
+def test_every_button_the_request_names_is_pressed():
+    """A spec with a third button the page doesn't have fails; nothing it names goes unpressed."""
+    spec = {**SPEC, "buttons": [*SPEC["buttons"], {"label": "Add five", "change": 5}]}
+    found = accept(plugin_of(), spec=spec)
+    assert (found["result"], found["reason"]) == (acceptance.FAILED, "no_button"), found
+
+
+@needs_browser
+@pytest.mark.parametrize(("control", "reason"), [
+    ("inert", "inert"),
+    ("local_only", "lost_write"),  # it showed 1 and 2, but reopened it was 0
+    ("lost_write", "lost_write"),
+    ("wrong_way", "wrong_change"),
+    ("minus_adds", "wrong_change"),
+    ("double_display", "wrong_change"),
+    ("per_viewer", "not_shared"),
+    ("absolute", "lost_update"),
+    ("no_dedupe", "retry"),
+    ("no_dedupe_read_first", "retry"),  # the dropped answer is the write's, not the read's before it
+    ("hidden_take", "missing_control"),  # pressed only as a person could: shown, enabled, in the layout
+    ("retry_read_only", "retry"),  # stored right, but the retried tab still shows the old count
+])
+def test_a_broken_control_fails(control, reason):
+    found = accept(plugin_of(control))
+    assert (found["result"], found["reason"]) == (acceptance.FAILED, reason), found
+    assert not acceptance.passes(found)
+    assert reason in projects.ACCEPTANCE_REASONS and acceptance.problem(found)
+
+
+@needs_browser
+def test_a_chat_that_sees_another_chats_state_fails():
+    """The other wrong partition: Dom's storage rule giving every chat one blob. Only Dom's code could do it, so the
+    run takes the rule live calls use, and a broken one fails."""
+    found = accept(plugin_of(), partition=lambda scope, chat: None)
+    assert (found["result"], found["reason"]) == (acceptance.FAILED, "leak"), found
+
+
+def test_the_request_decides_what_is_needed_never_the_manifest():
+    """What the owner asked for is the bar: a missing page, a page offered elsewhere, or a valid manifest that keeps no
+    state (with a dead button and stub tools) fails before anything runs. A page asked to keep no state passes on its
+    page check, and a spec that names no number to read is unverified."""
+    decide = lambda control, **spec: asyncio.run(acceptance.run(None, plugin_of(control), (0, 0), None,  # noqa: E731
+                                                                 spec={**SPEC, **spec}))
+    assert asyncio.run(acceptance.run(None, plugin_of("missing_page"), (0, 0), None)) is None  # nothing asked of a page
+    assert (decide("missing_page")["result"], decide("missing_page")["reason"]) == (acceptance.FAILED, "missing_page")
+    found = decide("no_storage")
+    assert (found["result"], found["reason"]) == (acceptance.FAILED, "no_state") and not acceptance.passes(found)
+    found = decide("tally", scope="friend_dm")
+    assert (found["result"], found["reason"]) == (acceptance.FAILED, "wrong_scope")
+    found = decide("no_storage", shared_state=False)  # a legitimately stateless page
+    assert found["result"] == acceptance.SKIPPED and acceptance.passes(found)
+    found = decide("tally", value_label=None, buttons=[])
+    assert (found["result"], found["reason"]) == (acceptance.UNVERIFIED, "unsupported") and not acceptance.passes(found)
+    assert acceptance.problem(found) is None  # not the builder's to rewrite: shown to the owner as unverified
+    found = asyncio.run(acceptance.run(None, plugin_of(), (0, 0), None))  # a rebuild that didn't restate the page
+    assert (found["result"], found["reason"]) == (acceptance.UNVERIFIED, "no_spec")
+    # No spec and a page that keeps nothing (a stub with a dead button): unchecked, so never ready either.
+    found = asyncio.run(acceptance.run(None, plugin_of("no_storage"), (0, 0), None))
+    assert (found["result"], found["reason"]) == (acceptance.UNVERIFIED, "no_spec") and not acceptance.passes(found)
+    # An older snapshot's page record that can't be read: unverified, even when the plugin has no page.
+    unstated = projects.snapshot_page_spec({"page": True})
+    found = asyncio.run(acceptance.run(None, plugin_of("missing_page"), (0, 0), None, spec=unstated))
+    assert (found["result"], found["reason"]) == (acceptance.UNVERIFIED, "no_spec")
+    assert projects.snapshot_page_spec({}) is None and projects.snapshot_page_spec({"page": SPEC}) == SPEC
+    # The owner asked for no page: a plugin without one has nothing to check, one with a page the build added is
+    # unchecked.
+    assert asyncio.run(acceptance.run(None, plugin_of("missing_page"), (0, 0), None, spec=projects.NO_PAGE)) is None
+    found = asyncio.run(acceptance.run(None, plugin_of(), (0, 0), None, spec=projects.NO_PAGE))
+    assert (found["result"], found["reason"]) == (acceptance.UNVERIFIED, "no_spec")
+
+
+def test_what_cannot_run_is_unverified_never_passed():
+    plugin = plugin_of()
+    found = asyncio.run(acceptance.run(LocalChecks(BROWSER), plugin, (0, 0), None, spec=SPEC))
+    assert (found["result"], found["reason"]) == (acceptance.UNVERIFIED, "no_sandbox")
+    found = asyncio.run(acceptance.run(None, plugin, (0, 0), LocalPlugins(), spec=SPEC))
+    assert (found["result"], found["reason"]) == (acceptance.UNVERIFIED, "no_browser")
+
+    class NoDocker(LocalChecks):
+        async def start(self, *args, **kwargs):
+            raise checks.CheckError("runner")
+
+    found = asyncio.run(acceptance.run(NoDocker(None), plugin, (0, 0), LocalPlugins(), spec=SPEC))
+    assert (found["result"], found["reason"]) == (acceptance.UNVERIFIED, "no_browser")
+    found = accept(plugin, browser=str(Path(tempfile.gettempdir()) / "no-such-browser"))  # the helper can't start it
+    assert (found["result"], found["reason"]) == (acceptance.UNVERIFIED, "incomplete")
+    assert not acceptance.passes(found)
+
+
+@needs_browser
+def test_a_plugin_sandbox_that_will_not_run_is_unverified(tmp_path):
+    """The real runner where Bubblewrap can't run (or can't be verified): every call is refused, and the run says so."""
+    class Unproven(PluginRunner):
+        def self_test(self) -> bool:
+            return False
+
+    found = accept(plugin_of(), plugins=Unproven(home=tmp_path))
+    assert (found["result"], found["reason"]) == (acceptance.UNVERIFIED, "no_sandbox"), found
+
+
+def answered(steps, values, *, upto=None):
+    """A run that pressed every button and read `values` (by read step, in order) as "Count: N"."""
+    run = acceptance.Run()
+    reads = iter(values)
+    for index, step in enumerate(steps[:upto]):
+        if step["do"] == "press":
+            run.pressed[index] = True
+            run.calls[index] = 1
+            if step.get("retry"):
+                run.retried.append(("change", {"by": 1}, True))
+        elif step["do"] == "read":
+            value = next(reads)
+            run.texts[index] = None if value is None else f"Group tally Count: {value} Add one Take one"
+    run.dropped, run.dropped_call = True, ("change", {"by": 1})
+    return run
+
+
+def test_judge_holds_each_read_to_the_exact_number():
+    viewers, steps, ran = acceptance.script(SPEC)
+    # A: 0, +1, +2, reopened 2; B sees 2, -1; A sees 1; C: 0, +1; A still 1; C reopened 1; race 2; retry 1 in the
+    # retried tab itself, and 1 reopened.
+    good = [0, 1, 2, 2, 2, 1, 1, 0, 1, 1, 1, 2, 1, 1]
+    assert acceptance.judge(answered(steps, good), steps, "Count") == (acceptance.PASSED, None)
+    for at, value, reason in ((0, 3, "wrong_start"), (1, 0, "inert"), (1, 2, "wrong_change"), (3, 0, "lost_write"),
+                              (4, 0, "not_shared"), (5, 3, "wrong_change"), (7, 1, "leak"), (8, 0, "inert"),
+                              (9, 2, "leak"), (10, 0, "lost_write"), (11, 1, "lost_update"), (12, 0, "retry"),
+                              (12, 2, "retry"), (13, 2, "retry")):
+        values = list(good)
+        values[at] = value
+        assert acceptance.judge(answered(steps, values), steps, "Count") == (acceptance.FAILED, reason), (at, value)
+    assert acceptance.judge(answered(steps, [*good[:3], None, *good[4:]]), steps, "Count") == (
+        acceptance.UNVERIFIED, "incomplete")
+    unkept = answered(steps, [0, 0, *good[2:]])
+    unkept.unkept.add(next(index for index, step in enumerate(steps) if step["do"] == "press"))
+    assert acceptance.judge(unkept, steps, "Count") == (acceptance.FAILED, "lost_write")
+    first_press = next(index for index, step in enumerate(steps) if step["do"] == "press")
+    hidden = answered(steps, good)
+    hidden.pressed[first_press] = False
+    assert acceptance.judge(hidden, steps, "Count") == (acceptance.FAILED, "no_button")
+    hidden.unusable.add(first_press)  # there, but hidden or disabled
+    assert acceptance.judge(hidden, steps, "Count") == (acceptance.FAILED, "missing_control")
+    unread = answered(steps, good)
+    unread.texts[next(iter(unread.texts))] = "Group tally Add one"
+    assert acceptance.judge(unread, steps, "Count") == (acceptance.FAILED, "no_value")
+
+
+def test_a_retry_check_with_no_dropped_write_or_no_retry_proves_nothing():
+    _, steps, _ = acceptance.script(SPEC)
+    run = answered(steps, [0, 1, 2, 2, 2, 1, 1, 0, 1, 1, 1, 2, 1, 1])
+    assert acceptance.retry_unproven(run, steps) is None  # the dropped call, replayed
+    run.dropped = False  # no press of the dropped step changed the stored state
+    assert acceptance.retry_unproven(run, steps) == "no_drop"
+    run.dropped = True
+    run.retried = []  # the page didn't call again
+    assert acceptance.retry_unproven(run, steps) == "no_retry"
+    run.retried = [("change", {"by": 1, "op": "new"}, True)]  # a new write, not the dropped one again
+    assert acceptance.retry_unproven(run, steps) == "no_retry"
+    run.retried = [("tally", {}, False)]  # read the stored state back to reconcile
+    assert acceptance.retry_unproven(run, steps) is None
+
+
+def test_the_script_puts_viewers_in_the_right_chats_and_names_only_what_runs():
+    viewers, steps, ran = acceptance.script(SPEC)
+    assert viewers["a1"].chat == viewers["b1"].chat != viewers["c1"].chat
+    assert viewers["a1"].id != viewers["b1"].id and viewers["a1"].id == viewers["a2"].id  # one person, one chat
+    assert {step["label"] for step in steps if step["do"] == "press"} == {"Add one", "Take one"}
+    wider = {**SPEC, "buttons": [*SPEC["buttons"], {"label": "Add five", "change": 5}, {"label": "Reset", "change": -9}]}
+    pressed = [step["label"] for step in acceptance.script(wider)[1] if step["do"] == "press"]
+    assert {"Add five", "Reset"} <= set(pressed)  # every button the request names, with its own change
+    assert ran == ["values", "kept", "shared", "isolated", "race", "retry"]
+    viewers, steps, ran = acceptance.script({**SPEC, "scope": "owner_dm"})
+    assert not any(tab.startswith("c") for tab in viewers) and ran == ["values", "kept", "race", "retry"]
+    words = projects.acceptance_words(acceptance.result(acceptance.PASSED, None, 9, ran))
+    assert "another chat" not in words and "group" not in words
+
+
+def test_the_number_is_read_after_its_label():
+    assert acceptance.value_of("Group tally Count: 12 Add one", "Count") == 12
+    assert acceptance.value_of("Count −3", "Count") == -3
+    assert acceptance.value_of("COUNT: 2", "Count") == 2  # innerText applies text-transform
+    assert acceptance.value_of("Recount: 4", "Count") is None and acceptance.value_of("Count: 1.5", "Count") is None
+
+
+# ---- the result reaches the receipt and what Dom may say ----------------------------------------------------------
+
+
+def receipt_with(accepted: dict, error: str | None) -> dict:
+    found = {"name": "group_tally", "hash": "a" * 64, "error": error, "runner": "Bubblewrap",
+             "trial": {"label": "self-test", "error": None, "elapsed_ms": 5},
+             "surfaces": {"tools": ["tally", "add"], "page": {"scopes": ["group"]}, "storage": True},
+             "acceptance": accepted}
+    receipt = {"project": "owner/plugin-group_tally", "checks": projects.PLUGIN_CHECKS, "built": True,
+               "tests": {"exit": 0, "passed": True}, "plugin": found, "engine": "done", "offline": {"held": True}}
+    receipt["outcome"] = projects.outcome(receipt, "done")
+    return receipt
+
+
+def test_a_failed_or_unverified_run_is_never_ready():
+    for accepted, error, said in (
+        (acceptance.result(acceptance.FAILED, "lost_update"), "acceptance",
+         "isn't ready: acceptance failed (two viewers pressing at once lost one of the presses)"),
+        (acceptance.result(acceptance.UNVERIFIED, "no_browser"), "unverified",
+         "isn't ready: acceptance is unverified (the check container with its browser could not start here)"),
+    ):
+        receipt = receipt_with(accepted, error)
+        assert receipt["outcome"] != "done" and not projects.plugin_made(receipt)
+        summary = {"id": "d1", **projects.summary(receipt)}
+        assert summary["plugin"] == "fail" and summary["acceptance"] == accepted["result"]
+        assert said in projects.status_line(summary, [summary])
+        assert projects.ACCEPTANCE_REASONS[accepted["reason"]] in summary["plugin_check"]
+        assert any(line.startswith("Acceptance: ") for line in projects.receipt_lines(receipt))
+
+
+def test_the_owners_page_spec_rides_the_build_and_its_card():
+    spec = projects.build_spec({"plugin": "group_tally", "page": SPEC})
+    assert spec["page"] == SPEC and projects.check_spec(spec)["page"] == SPEC
+    assert "Add one (+1), Take one (-1)" in "\n".join(projects.spec_detail(spec).splitlines())
+    assert "page" not in projects.build_spec({"plugin": "group_tally"})
+    for wrong in ({"scope": "everywhere", "shared_state": True}, {"scope": "group"},
+                  {**SPEC, "buttons": [{"label": "Add one", "change": 0}]}, {**SPEC, "extra": 1}):
+        with pytest.raises(projects.ProjectError):
+            projects.build_spec({"plugin": "group_tally", "page": wrong})
+    with pytest.raises(projects.ProjectError):
+        projects.build_spec({"project": "notes", "page": SPEC})

@@ -1,0 +1,407 @@
+"""The acceptance run (R2): before Dom calls a plugin with a page ready, his own code uses the page the way people
+will, and the builder never grades its own work.
+
+What the page must do comes from the owner's request, never from what the build made: `draft_plugin` states it as a
+page spec (projects.check_page_spec), which rides the build and its start card. The plugin's own manifest only says
+what it has. So a request for a shared tally fails a plugin whose manifest keeps no storage, offers the page elsewhere
+or has no page at all, before anything runs (`requirement`).
+
+Then the run, in the same kind of throwaway check container as the page check (dom.desktop.checks `run_page`; the
+browser half is `accept` in check_helper.py), with the plugin's calls answered in its plugin sandbox
+(PluginRunner.page_call). The state is throwaway: one JSON blob per chat partition, in memory here, written by the
+plugin exactly as a live call writes Dom's store, and split by the very rule live calls use
+(runner.storage_partition). Nothing is kept, and nothing but loopback is reached.
+
+The script presses the spec's buttons by their labels and reads the number the page shows after the spec's value
+label, and every read is held to the exact number the spec's changes make. Viewers A and B share a chat, C is in
+another one; each "world" starts empty. For a tally (+1, -1) in a group:
+
+1. A sees 0, presses + twice and sees 1 then 2; reopened, the page shows 2.
+2. B opens and sees 2, presses - and sees 1; A reopens and sees 1.
+3. C, in another group, starts at 0, presses + and sees 1, and A still sees 1; C reopened sees 1.
+4. A and B both look at 0 and press + one after the other: reopened, the page shows 2.
+5. A's press changes the stored state but its answer is lost (the connection dropped), and A presses again: A's own
+   tab then shows 1, and reopened the page shows 1. The lost answer is the press's first call that changed the
+   stored state (a read before it is answered); the check proves something only if such an answer was dropped and the
+   press after it replayed that very call or read the state back (`retry_unproven`): otherwise unverified.
+
+Every button the request names is pressed by its label, and only when a person could press it: in the layout, shown,
+enabled and not hidden from assistive technology. A named button that isn't there, or is there but unusable, fails.
+
+In a DM, B is A again in another tab, and in the owner's DM there is no C: the receipt names only the checks that ran.
+What viewers see is never shown or kept: the receipt says which check failed, in Dom's words. A run that could not
+happen (no plugin sandbox, no check container or browser, the run cut off) or a spec that names no number to read is
+"unverified", never "passed".
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import time
+from dataclasses import dataclass, field
+
+from dom import projects
+from dom.desktop import checks
+from dom.plugins import pages
+from dom.plugins.manifest import MAX_PARAMETERS, Plugin
+from dom.plugins.runner import PluginBusy, PluginError, PluginsUnavailable, storage_partition
+
+log = logging.getLogger(__name__)
+
+ACCEPT_SECONDS = 300  # the whole run: about fifteen page opens and ten presses
+CALL_RESULT = 16 * 1024  # of a tool's text, back to the page (as the page check)
+BUSY_TRIES = 20
+DROPPED = "The connection dropped. Try again."
+
+PASSED, FAILED, UNVERIFIED, SKIPPED = "passed", "failed", "unverified", "skipped"
+# Why it failed, could not run or was not run: keys of projects.ACCEPTANCE_REASONS, which says them in Dom's words.
+# What the builder is told to do about a failure, in its fix round (`problem`).
+FIXES = {
+    "missing_page": "Add the [page] the request asked for.",
+    "wrong_scope": "Offer the page, and the tools it calls, in the scope the request names.",
+    "no_state": "Set storage = true and keep the page's state with load_storage and save_storage.",
+    "no_button": "Give the page a button with each label the request names, exactly.",
+    "missing_control": "Show each button the request names: not hidden, disabled, invisible or aria-hidden.",
+    "no_value": "Show the number right after the value label the request names (such as \"Count: 2\").",
+    "wrong_start": "Start the number where the request says, for a chat that has nothing saved yet.",
+    "inert": "Each button must call a tool that changes the stored state, and show what the tool answers.",
+    "wrong_change": "Each button must change the number by exactly what the request says.",
+    "lost_write": "Save with save_storage in the tool a press calls, and show the saved state when the page opens "
+                  "(call a tool that reads it on dom:ready).",
+    "not_shared": "Keep the state per chat, not per viewer: everyone in the chat shares the one storage blob.",
+    "leak": "Keep each chat's state in its own storage: never key it by anything the page sends.",
+    "lost_update": "Let the tool change the stored state (add to what is stored), never set a value the page "
+                   "worked out from what it showed.",
+    "retry": "Send an id with each press and keep it until the call succeeds; have the tool ignore an id it has seen, "
+             "and show the count it answers.",
+}
+
+# Made-up chats: two groups, two friends' DMs, or the owner's DM (one chat, so C is left out there).
+CHATS = {"group": (-101, -102), "friend_dm": (201, 202), "owner_dm": (301, None)}
+
+
+@dataclass(frozen=True)
+class Viewer:
+    tab: str  # its browser tab and shell: letter and world, such as "a1"
+    world: int  # a fresh, empty set of storage blobs
+    chat: int
+    id: str  # what the page knows the viewer by (dom.viewer.id)
+
+
+def result(verdict: str, reason: str | None, calls: int = 0, ran: list[str] | None = None) -> dict:
+    """The receipt's record of the run: fixed keys only, never the page's text. `ran`: the checks that ran."""
+    return {"result": verdict, "reason": reason, "calls": calls, "ran": list(ran or [])}
+
+
+def requirement(plugin: Plugin, spec: dict | None) -> dict | None:
+    """What the request decides before anything runs: None when there is a run to make, or nothing was asked of a
+    page; otherwise the result. The request says what is needed and the manifest only what the plugin has, so a
+    plugin that lacks what is needed fails here."""
+    page = plugin.manifest.page
+    if spec is not None and spec.get("none"):  # the owner asked for no page: one the build added anyway is unchecked
+        return result(UNVERIFIED, "no_spec") if page is not None else None
+    if spec is None or spec.get("unstated"):
+        # No request says what the page must do (a build no one stated it for, or an old snapshot whose page record
+        # can't be read). A page is then never called ready unchecked, a stub as much as a counter: a page that keeps
+        # no state gets an explicit shared_state false from draft_plugin. A plugin with no page needs nothing here,
+        # unless a page was asked for.
+        if page is not None or (spec or {}).get("unstated"):
+            return result(UNVERIFIED, "no_spec")
+        return None
+    if page is None:
+        return result(FAILED, "missing_page")
+    if spec["scope"] not in page.scopes:
+        return result(FAILED, "wrong_scope")
+    if not spec["shared_state"]:
+        return result(SKIPPED, "stateless")  # the page check is all a page that keeps nothing needs
+    if not plugin.manifest.storage:
+        return result(FAILED, "no_state")
+    if not spec.get("value_label") or not spec.get("buttons"):
+        # This check drives a number changed by named buttons; a list, a form or a board it can't hold to exact values
+        # yet, so it is unverified (shown to the owner, never sent to the builder to rewrite), never a pass.
+        return result(UNVERIFIED, "unsupported")
+    return None
+
+
+def script(spec: dict) -> tuple[dict[str, Viewer], list[dict], list[str]]:
+    """The run for a page spec with a number and buttons: (the viewers by tab, the steps, the checks it makes). A
+    read step's "expect" is the exact number it must show and "reason" what a different one means ("press": inert
+    when unchanged, else the wrong change); a press names its button's label and may "drop" its first answer."""
+    scope = spec["scope"]
+    first, other = CHATS[scope]
+    group = scope == "group"  # in a DM, B is A again in another tab: only a group has two people in one chat
+    viewers: dict[str, Viewer] = {}
+
+    def viewer(letter: str, world: int) -> str:
+        who = "a" if letter == "b" and not group else letter
+        chat = other if letter == "c" else first
+        tab = f"{letter}{world}"
+        viewers[tab] = Viewer(tab, world, chat, f"viewer-{who}-{abs(chat)}")
+        return tab
+
+    up = spec["buttons"][0]
+    down = spec["buttons"][1] if len(spec["buttons"]) > 1 else up
+    start = spec.get("start", 0)
+    a1, b1, a2, b2, a3 = viewer("a", 1), viewer("b", 1), viewer("a", 2), viewer("b", 2), viewer("a", 3)
+    c1 = viewer("c", 1) if other is not None else None
+    steps: list[dict] = []
+    add = lambda do, tab, **more: steps.append({"do": do, "tab": tab, **more})  # noqa: E731
+
+    def read(tab: str, expect: int, reason: str, before: int | None = None) -> None:
+        add("read", tab, expect=expect, reason=reason, **({"before": before} if before is not None else {}))
+
+    def press(tab: str, button: dict, now: int, **more) -> int:
+        add("press", tab, label=button["label"], **more)
+        read(tab, now + button["change"], "press", before=now)
+        steps[-1]["press"] = len(steps) - 2  # the press this read follows
+        return now + button["change"]
+
+    def look(tab: str, expect: int, reason: str) -> None:
+        add("open", tab)
+        read(tab, expect, reason)
+        add("close", tab)
+
+    # World 1: A's presses are kept; B sees them and changes them; C's chat stays apart.
+    add("open", a1)
+    read(a1, start, "wrong_start")
+    value = press(a1, up, start)
+    value = press(a1, up, value)
+    add("close", a1)
+    look(a1, value, "lost_write")
+    add("open", b1)
+    read(b1, value, "not_shared")
+    value = press(b1, down, value)
+    for button in spec["buttons"][2:]:  # every other button the request names, once each
+        value = press(b1, button, value)
+    add("close", b1)
+    look(a1, value, "not_shared")
+    if c1:
+        add("open", c1)
+        read(c1, start, "leak")
+        mine = press(c1, up, start)
+        add("close", c1)
+        look(a1, value, "leak")
+        look(c1, mine, "lost_write")
+    # World 2: A and B both look at the empty state, then press one after the other.
+    add("open", a2)
+    add("open", b2)
+    add("press", a2, label=up["label"])
+    add("press", b2, label=up["label"])
+    add("close", a2)
+    add("close", b2)
+    look(a2, start + 2 * up["change"], "lost_update")
+    # World 3: A's first press reaches the plugin and its answer is lost; A presses again.
+    add("open", a3)
+    add("press", a3, label=up["label"], drop=True)
+    add("press", a3, label=up["label"], retry=True)
+    read(a3, start + up["change"], "retry")  # the retried tab itself recovers: it shows the stored count
+    add("close", a3)
+    look(a3, start + up["change"], "retry")
+    ran = ["values", "kept", *(["shared"] if group else []), *(["isolated"] if c1 else []), "race", "retry"]
+    return viewers, steps, ran
+
+
+# The signs a page may write a negative number with: a hyphen, a minus sign or an en dash (built from code points, so
+# no dash is typed in Dom's source).
+MINUS = "-" + chr(0x2212) + chr(0x2013)
+
+
+def value_of(text: str | None, label: str) -> int | None:
+    """The number a page shows right after `label` ("Count: 2", "Count 2", "Count: −1"), or None."""
+    if text is None:
+        return None
+    found = re.search(rf"(?<!\w){re.escape(label)}\s*:?\s*([{MINUS}]?)\s*(\d{{1,9}})(?![\d.])", text, re.IGNORECASE)
+    if found is None:
+        return None
+    return -int(found[2]) if found[1] else int(found[2])
+
+
+@dataclass
+class Run:
+    """What the run saw, step by step: whether each press found its button, and each read's text."""
+
+    pressed: dict[int, bool] = field(default_factory=dict)
+    texts: dict[int, str | None] = field(default_factory=dict)
+    calls: dict[int, int] = field(default_factory=dict)  # the pressing viewer's calls that reached the plugin, by step
+    cut: set[int] = field(default_factory=set)  # reads whose text was too long to send whole
+    unkept: set[int] = field(default_factory=set)  # presses with a call that answered ok and stored nothing
+    dropped: bool = False  # a state-changing answer was dropped (the retry check's first half)
+    dropped_call: tuple | None = None  # its tool and args, to tell a replay of it from a new write
+    # The retried press's calls that answered ok: (tool, args, whether it changed the stored state).
+    retried: list[tuple] = field(default_factory=list)
+    unusable: set[int] = field(default_factory=set)  # presses whose button is there but hidden or unusable
+    gap: str | None = None
+
+
+def judge(run: Run, steps: list[dict], label: str) -> tuple[str, str | None]:
+    """The verdict and its reason key: the first step of the script that went wrong, or unverified when one could not
+    run."""
+    if run.gap is not None:
+        return UNVERIFIED, run.gap
+    for index, step in enumerate(steps):
+        if step["do"] == "press" and not run.pressed.get(index):
+            if index not in run.pressed:
+                return UNVERIFIED, "incomplete"
+            return FAILED, "missing_control" if index in run.unusable else "no_button"
+        if step["do"] != "read":
+            continue
+        if index not in run.texts or run.texts[index] is None:
+            return UNVERIFIED, "incomplete"
+        value = value_of(run.texts[index], label)
+        if value is None:
+            return (UNVERIFIED, "incomplete") if index in run.cut else (FAILED, "no_value")
+        if value != step["expect"]:
+            if step["reason"] == "press":
+                if value != step["before"]:
+                    return FAILED, "wrong_change"
+                # Unchanged: the tool answered and kept nothing, or the press never reached it.
+                return FAILED, "lost_write" if step.get("press") in run.unkept else "inert"
+            return FAILED, step["reason"]
+    return PASSED, None
+
+
+async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: dict | None = None,
+              partition=storage_partition) -> dict | None:
+    """The acceptance run of a plugin whose trial and page check passed, against the owner's page spec. None when no
+    page was asked for. `runner` starts the check container (checks.Docker); `plugins` is the plugin runner the calls
+    run in. `partition` is the storage rule under test: live calls' own, unless a test swaps it."""
+    if (decided := requirement(plugin, spec)) is not None or spec is None or spec.get("none"):
+        return decided
+    if plugins is None:
+        return result(UNVERIFIED, "no_sandbox")
+    if runner is None:
+        return result(UNVERIFIED, "no_browser")
+    try:
+        frame = pages.frame_document(plugin)
+    except ValueError:
+        return result(UNVERIFIED, "incomplete")  # the page check refuses such a page first
+    scope, page = spec["scope"], plugin.manifest.page
+    viewers, steps, ran = script(spec)
+    shells = {tab: pages.shell_document(page.title, f"/{tab}/f", {
+        "call": f"/{tab}/api/call", "viewer": {"scope": scope, "owner": scope == "owner_dm", "id": viewer.id}})
+        for tab, viewer in viewers.items()}
+    spec_out = {"shells": shells, "shell_csp": pages.shell_csp("'self'"), "frame": frame,
+                "frame_csp": f"{pages.FRAME_CSP}; sandbox {pages.SANDBOX}",
+                "steps": [{key: step[key] for key in ("do", "tab", "label") if key in step} for step in steps]}
+    tools = pages.callable_tools(plugin, scope)
+    blobs: dict[tuple[int, int | None], str] = {}
+    seen = Run()
+
+    async def call(viewer: Viewer, tool: object, args: object) -> tuple[bool, str, bool]:
+        """The viewer's call, in their chat's blob: (ok, text, whether it changed the blob)."""
+        if not isinstance(tool, str) or tool not in tools:
+            return False, "This tool is not offered here.", False
+        if not isinstance(args, dict) or len(json.dumps(args, ensure_ascii=False).encode("utf-8")) > MAX_PARAMETERS:
+            return False, "A call's args must be an object of at most 4 KB.", False
+        key = (viewer.world, partition(scope, viewer.chat))
+        before = blobs.get(key)
+        storage = (lambda: blobs.get(key), lambda value: blobs.__setitem__(key, value))
+        for _ in range(BUSY_TRIES):
+            try:
+                text = await asyncio.to_thread(plugins.page_call, plugin, tool, args, storage)
+            except PluginBusy:  # one plugin process at a time: wait for the other call
+                await asyncio.sleep(1)
+                continue
+            except PluginsUnavailable:
+                seen.gap = seen.gap or "no_sandbox"
+                return False, "The plugin sandbox is not available.", False
+            except PluginError as error:
+                return False, str(error)[:300] or "The call failed.", False
+            return True, str(text)[:CALL_RESULT], blobs.get(key) != before
+        seen.gap = seen.gap or "busy"
+        return False, "The plugin sandbox stayed busy.", False
+
+    calls = 0
+    try:
+        if prepare := getattr(runner, "prepare", None):
+            await prepare()
+        handle = await runner.start("accept", {"action": "accept"}, user=user, stdin=asyncio.subprocess.PIPE,
+                                    limit=ACCEPT_SECONDS)
+    except checks.CheckError:
+        return result(UNVERIFIED, "no_browser")
+    try:
+        stdin = handle.process.stdin
+        stdin.write(json.dumps(spec_out).encode() + b"\n")
+        await stdin.drain()
+        end = time.monotonic() + ACCEPT_SECONDS
+        while True:
+            answer = await checks._line(handle, max(1.0, end - time.monotonic()))
+            if isinstance(request := answer.get("call"), dict):
+                index, viewer = request.get("step"), viewers.get(request.get("tab"))
+                step = steps[index] if type(index) is int and 0 <= index < len(steps) else None
+                if viewer is None or step is None:
+                    ok, text = False, "The call failed."
+                else:  # any open viewer's call is answered from their own chat: a tab may read while another presses
+                    ok, text, wrote = await call(viewer, request.get("tool"), request.get("args"))
+                    pressing = step["tab"] == viewer.tab
+                    if pressing:
+                        seen.calls[index] = seen.calls.get(index, 0) + 1
+                        if ok and not wrote:
+                            seen.unkept.add(index)
+                    # The first call of the dropped press that changed the stored state: it was kept, and the page
+                    # hears the line went down. A read before it is answered as usual.
+                    if pressing and step.get("retry") and ok:
+                        seen.retried.append((request.get("tool"), request.get("args"), wrote))
+                    if pressing and step.get("drop") and ok and wrote and not seen.dropped:
+                        seen.dropped = True
+                        seen.dropped_call = (request.get("tool"), request.get("args"))
+                        ok, text = False, DROPPED
+                calls += 1
+                stdin.write(json.dumps({"id": request.get("id"), "ok": ok, "result" if ok else "error": text}).encode()
+                            + b"\n")
+                await stdin.drain()
+            elif type(index := answer.get("pressed")) is int and 0 <= index < len(steps):
+                seen.pressed[index] = answer.get("found") is True
+                if answer.get("unusable") is True:
+                    seen.unusable.add(index)
+            elif type(index := answer.get("read")) is int and 0 <= index < len(steps):
+                seen.texts[index] = answer["text"] if isinstance(answer.get("text"), str) else None
+                if answer.get("cut") is True:
+                    seen.cut.add(index)
+                if judge(seen, steps[:index + 1], spec["value_label"])[0] == FAILED:
+                    break  # a failure decides it: the rest of the script can't undo it
+            elif answer.get("done") is True:
+                break
+            else:
+                raise checks._failure(answer)
+    except checks.CheckError as error:
+        log.info("plugin %s: the acceptance run stopped (%s)", plugin.manifest.name, error.key)
+        return result(UNVERIFIED, "no_browser" if error.key == "runner" else "incomplete", calls)
+    except (BrokenPipeError, ConnectionResetError):
+        return result(UNVERIFIED, "incomplete", calls)
+    finally:
+        await runner.stop(handle)
+    verdict, reason = judge(seen, steps, spec["value_label"])
+    if verdict == PASSED and (gap := retry_unproven(seen, steps)):
+        verdict, reason = UNVERIFIED, gap  # the retry check passed without a retry to judge: never a pass
+    return result(verdict, reason, calls, ran if verdict == PASSED else [])
+
+
+def retry_unproven(run: Run, steps: list[dict]) -> str | None:
+    """Why the retry check proves nothing, or None. It proves something only when a press's state-changing answer was
+    dropped, and the press after it either replayed that very call (same tool and args, so the plugin could tell it
+    was a retry) or read the stored state back to reconcile (a call that changed nothing). Any other call, or none,
+    is no proof. The retried tab's own number, and the reopened page's, are checked as values."""
+    if not run.dropped:
+        return "no_drop"
+    replayed = any((tool, args) == run.dropped_call or not wrote for tool, args, wrote in run.retried)
+    return None if replayed else "no_retry"
+
+
+def problem(found: dict | None) -> str | None:
+    """A failed run, for the builder's fix round: what failed and what to do about it. None unless it failed (an
+    unverified run is not the builder's to fix)."""
+    if not isinstance(found, dict) or found.get("result") != FAILED:
+        return None
+    reason = found.get("reason")
+    return (f"Dom's acceptance run, which holds the page to what the owner asked for and uses it as several viewers, "
+            f"failed: {projects.ACCEPTANCE_REASONS.get(reason, 'a step failed')}. {FIXES.get(reason, '')}").strip()
+
+
+def passes(found: object) -> bool:
+    """Whether a receipt's acceptance record lets the plugin be called ready: passed, or a page the owner asked to keep
+    no state. Unverified is never a pass."""
+    return isinstance(found, dict) and found.get("result") in (PASSED, SKIPPED)

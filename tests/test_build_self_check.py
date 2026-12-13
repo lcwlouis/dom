@@ -12,7 +12,7 @@ from aiogram.types import CallbackQuery, User
 
 from dom import projects
 from dom.desktop import build as building
-from dom.desktop import checks
+from dom.desktop import acceptance, checks
 from dom.plugins import built
 from dom.plugins import tools as plugin_tools
 from dom.plugins.manifest import plain_refusal
@@ -54,17 +54,34 @@ def finishes(app) -> int:
                if call["function"]["name"] == "finish")
 
 
-async def test_a_build_that_fixes_its_manifest_in_the_fix_rounds_ends_done_with_a_card(make_app):
-    write = "{root}/plugin/plugin.toml"
-    fixes = [
-        # Round 1: the panel's scopes go; it asks Dom's checks, which now name the second mistake.
-        [{"tool": "write_file", "args": {"path": write, "content": manifest(panel_scopes=False, group_command=True)}},
-         {"tool": "run_checks", "args": {}}],
-        # Round 2: the storage plugin's command goes back to owner_dm.
-        [{"tool": "write_file", "args": {"path": write, "content": manifest(panel_scopes=False, group_command=False)}}],
-    ]
-    row, receipt, box, app = await run_fixture(make_app, TALLY, fixes=fixes)
+WRITE = "{root}/plugin/plugin.toml"
+FIXES = [
+    # Round 1: the panel's scopes go; it asks Dom's checks, which now name the second mistake.
+    [{"tool": "write_file", "args": {"path": WRITE, "content": manifest(panel_scopes=False, group_command=True)}},
+     {"tool": "run_checks", "args": {}}],
+    # Round 2: the storage plugin's command goes back to owner_dm.
+    [{"tool": "write_file", "args": {"path": WRITE, "content": manifest(panel_scopes=False, group_command=False)}}],
+]
+
+
+def accepted_as(monkeypatch, verdict: str, reason: str | None = None) -> list:
+    """The acceptance run stood in (its browser half needs Chromium: tests/test_plugin_acceptance.py runs it for
+    real), answering `verdict` each time; the list of plugins it was asked about."""
+    asked = []
+
+    async def run(runner, plugin, user, plugins, *, spec=None, partition=None):
+        asked.append(plugin.manifest.name)
+        return acceptance.result(verdict, reason)
+
+    monkeypatch.setattr(acceptance, "run", run)
+    return asked
+
+
+async def test_a_build_that_fixes_its_manifest_in_the_fix_rounds_ends_done_with_a_card(make_app, monkeypatch):
+    asked = accepted_as(monkeypatch, acceptance.PASSED)
+    row, receipt, box, app = await run_fixture(make_app, TALLY, fixes=FIXES)
     assert row["outcome"] == "done" and receipt["plugin"]["error"] is None, receipt["plugin"]
+    assert receipt["plugin"]["acceptance"]["result"] == acceptance.PASSED and asked
     assert receipt["fix_rounds"] == 2 and receipt["card"]["id"]
     card, = await app.proposals.pending()
     assert json.loads(card["body_json"])["hash"] == receipt["plugin"]["hash"]
@@ -80,6 +97,34 @@ async def test_a_build_that_fixes_its_manifest_in_the_fix_rounds_ends_done_with_
     lines = projects.receipt_lines(receipt)
     assert any(line.startswith("Sent back to fix: Dom's checks failed") and "2 more rounds" in line for line in lines)
     assert projects.NO_CARD not in lines
+
+
+# The owner's page spec for the fixed tally: its page is offered in his DM (the manifest's default scope).
+PAGE = {"scope": "owner_dm", "shared_state": True, "value_label": "Count", "buttons": [{"label": "Add one", "change": 1}]}
+
+
+async def test_acceptance_that_cannot_run_leaves_the_plugin_unverified_with_no_card(make_app):
+    """The same fixed tally, where the check runner has no browser: acceptance is unverified, never passed, so the
+    build is not done, no card is made, and what Dom may say about it says why."""
+    row, receipt, box, app = await run_fixture(make_app, TALLY, fixes=FIXES, page=PAGE)
+    found = receipt["plugin"]
+    assert found["error"] == "unverified" and found["acceptance"]["result"] == acceptance.UNVERIFIED, found
+    assert row["outcome"] == "partial" and "card" not in receipt and await app.proposals.pending() == []
+    summary = {"id": row["public_id"], **projects.summary(receipt)}
+    assert "isn't ready: acceptance is unverified" in projects.status_line(summary, [summary])
+    assert any(line.startswith("Acceptance: unverified") for line in projects.receipt_lines(receipt))
+
+
+async def test_a_failed_acceptance_run_goes_back_to_fix_then_makes_no_card(make_app, monkeypatch):
+    accepted_as(monkeypatch, acceptance.FAILED, "lost_update")
+    # Both mistakes fixed in round 1, so round 2 is the acceptance run's.
+    fixes = [[{"tool": "write_file", "args": {"path": WRITE, "content": manifest(panel_scopes=False, group_command=False)}}]]
+    row, receipt, box, app = await run_fixture(make_app, TALLY, fixes=fixes, page=PAGE)
+    assert receipt["plugin"]["error"] == "acceptance" and row["outcome"] == "partial" and "card" not in receipt
+    said = projects.ACCEPTANCE_REASONS["lost_update"]
+    first, second = handed_back(app)
+    assert "Unknown panels keys" in first and "acceptance run" in second and said in second
+    assert said in projects.summary(receipt)["plugin_check"]
 
 
 async def test_a_build_that_never_fixes_it_ends_with_the_reason_no_card_and_a_try_again(make_app):
@@ -306,7 +351,7 @@ async def test_only_test_failures_the_engine_can_fix_are_handed_back(tmp_path, m
 
 
 def a_plugin_with_a_page(monkeypatch, trial_error, trials):
-    plugin = SimpleNamespace(manifest=SimpleNamespace(page=object(), name="tally"))
+    plugin = SimpleNamespace(manifest=SimpleNamespace(page=object(), name="tally", storage=False))
     monkeypatch.setattr(building, "_working", lambda build: (plugin, 1))
 
     def trial(runner, plugin, found):
@@ -342,7 +387,7 @@ async def test_the_page_check_runs_only_where_the_trial_could(tmp_path, monkeypa
 
 async def test_a_trial_cut_off_keeps_the_plugin_runner_until_it_ends_and_none_starts_beside_it(tmp_path, monkeypatch):
     release, trials = threading.Event(), []
-    monkeypatch.setattr(building, "_working", lambda build: (SimpleNamespace(manifest=SimpleNamespace(page=None)), 1))
+    monkeypatch.setattr(building, "_working", lambda build: (SimpleNamespace(manifest=SimpleNamespace(page=None, storage=False)), 1))
 
     def trial(runner, plugin, found):
         trials.append(plugin)
@@ -362,3 +407,223 @@ async def test_a_trial_cut_off_keeps_the_plugin_runner_until_it_ends_and_none_st
     release.set()
     await asyncio.wait_for(building.trial_settled(build), 5)
     assert not building.trial_running(build)
+
+
+# ---- the owner's page spec: what acceptance holds a plugin to rides every way a build starts ----------------------
+
+
+async def test_what_the_request_needs_and_the_plugin_lacks_goes_back_to_fix(make_app):
+    """The request decides, not the manifest: a page asked for in groups, on a plugin whose page is offered only in the
+    owner's DM, is handed back in a fix round (no browser needed) and, unfixed, fails acceptance with no card."""
+    fixes = [[{"tool": "write_file", "args": {"path": WRITE, "content": manifest(panel_scopes=False, group_command=False)}}]]
+    row, receipt, box, app = await run_fixture(make_app, TALLY, fixes=fixes, page={**PAGE, "scope": "group"})
+    first, second = handed_back(app)
+    assert projects.ACCEPTANCE_REASONS["wrong_scope"] in second and "Offer the page" in second
+    assert receipt["plugin"]["error"] == "acceptance" and receipt["plugin"]["acceptance"]["reason"] == "wrong_scope"
+    assert "card" not in receipt
+
+
+async def test_the_page_spec_rides_draft_plugin_the_snapshot_and_try_again(make_app):
+    app = make_app()
+    await worker_for(app, {"content": "not a tool call"})
+    started = []
+
+    async def enqueue(chat_id, brief, container=None, *, build=None, claim=None):
+        started.append(build)
+        return 7
+
+    app.desktop_worker.enqueue = enqueue
+    await DRAFT_PLUGIN_TOOL.handler({"name": "tally", "brief": "Keep a group tally with a page.", "why": "A tally",
+                                     "page": PAGE}, ctx(app))
+    spec = projects.check_page_spec(PAGE)
+    assert started[0]["page"] == spec
+    row = {"build_json": json.dumps({"kind": "owner", "name": "plugin-tally", "checks": projects.PLUGIN_CHECKS,
+                                     "manifest": projects.manifest_from({"name": "plugin-tally", "why": "A tally",
+                                                                         "plugin": "tally"}).as_dict(), "page": spec}),
+           "public_id": "d7"}
+    assert building.Build.from_row(row).page_spec == spec
+    assert building.Build.from_row({**row, "build_json": json.dumps({**json.loads(row["build_json"]), "page": None})}
+                                   ).page_spec is None
+
+
+async def test_a_shared_page_that_is_not_a_counter_is_refused_before_any_build(make_app):
+    """The acceptance run only drives a counter, so a shared page without a number and buttons would be built and never
+    called ready: draft_plugin says so up front (projects.page_unverifiable, a restriction of its own) and starts
+    nothing."""
+    app = make_app()
+    await worker_for(app, {"content": "not a tool call"})
+    started = []
+
+    async def enqueue(chat_id, brief, container=None, *, build=None, claim=None):
+        started.append(build)
+        return 7
+
+    app.desktop_worker.enqueue = enqueue
+    board = {"scope": "group", "shared_state": True}  # a shared list, say: no number, no buttons
+    said = await DRAFT_PLUGIN_TOOL.handler({"name": "board", "brief": "A shared list for the group.", "why": "A list",
+                                            "page": board}, ctx(app))
+    assert said.startswith("error: Not started:") and "can't be verified yet" in said and "Tell the owner" in said
+    assert started == []
+    assert projects.page_unverifiable(projects.check_page_spec(board))
+    assert projects.page_unverifiable(projects.check_page_spec({**board, "shared_state": False})) is None
+    assert projects.page_unverifiable(projects.check_page_spec(PAGE)) is None
+
+
+async def test_try_again_carries_the_page_spec(make_app):
+    row, receipt, box, app = await run_fixture(make_app, TALLY, page=PAGE)
+    assert plugin_tools.may_try_again(row)
+    started = []
+
+    async def enqueue(chat_id, brief, container=None, *, build=None, claim=None):
+        started.append(build)
+        return 99
+
+    app.desktop_worker.enqueue = enqueue
+    assert (await plugin_tools.try_again(app, row["id"]))[0]
+    assert started[0]["page"] == projects.check_page_spec(PAGE)
+
+
+async def test_live_calls_and_acceptance_split_storage_by_one_rule(monkeypatch, tmp_path):
+    """A live call of a plugin's tool stores by the same rule acceptance uses (runner.storage_partition): a group or
+    a friend's DM its own blob, the owner's DM the plugin's one."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from dom.plugins import tools as live
+    from dom.plugins.runner import storage_partition
+
+    assert storage_partition("owner_dm", 5) is None
+    assert storage_partition("group", -101) == -101 and storage_partition("friend_dm", 201) == 201
+    chats = []
+
+    async def approved_folder(plugin):
+        return tmp_path
+
+    async def options(*args, **kwargs):
+        return {}
+
+    async def not_held(*args):
+        return None
+
+    def run(folder, tool, args, manifest, *, approved_hash, chat, **options):
+        chats.append(chat)
+        return "ok"
+
+    monkeypatch.setattr(live, "check_local_private_text", lambda *args: None)
+    monkeypatch.setattr(live, "_held_by_leak_check", not_held)
+    monkeypatch.setattr(live.plugin_secrets, "refusal", lambda *args, **kwargs: None)
+    monkeypatch.setattr(live.plugin_secrets, "options", options)
+    app = SimpleNamespace(config=None, home=None, plugins=SimpleNamespace(approved_folder=approved_folder),
+                          plugin_runner=SimpleNamespace(active=lambda name: nullcontext(), run=run))
+    plugin = SimpleNamespace(manifest=SimpleNamespace(name="tally"), hash="h")
+    tool = SimpleNamespace(name="tally", scopes={"group", "friend_dm", "owner_dm"})
+    for scope, chat in (("group", -101), ("friend_dm", 201), ("owner_dm", 301)):
+        ctx = SimpleNamespace(scope=scope, chat_id=chat, tainted=False, is_owner_dm=lambda scope=scope: scope == "owner_dm")
+        assert await live.run_tool(app, plugin, tool, {}, ctx) == ("ok", "ok")
+    assert chats == [-101, 201, None]
+
+
+class PluginRows:
+    """The store's plugin rows, as retried_page_spec reads them."""
+
+    def __init__(self, page=None):
+        self.plugins = [{"name": "group_tally", "manifest_json": json.dumps({"page": page})}]
+
+    async def list_plugins(self):
+        return self.plugins
+
+
+def build_row(page=None, **more) -> dict:
+    return {"build_json": json.dumps({"page": page, **more})}
+
+
+def test_the_last_page_statement_ends_at_an_unreadable_one_or_the_projects_creation():
+    """What draft_plugin checks before reusing nothing unseen: the newest page statement of the project's current
+    life. An unreadable statement, a creation row's included, is never skipped for an older one."""
+    spec = projects.check_page_spec(PAGE)
+    stateless = projects.check_page_spec({"scope": "group", "shared_state": False})
+    assert projects.stored_page_spec([build_row(), build_row(spec), build_row(stateless)]) == spec
+    assert projects.stored_page_spec([build_row()]) is None
+    assert projects.stored_page_spec([build_row(projects.NO_PAGE), build_row(spec)]) == projects.NO_PAGE
+    assert projects.stored_page_spec([build_row(), build_row(created=True), build_row(spec)]) is None
+    assert projects.stored_page_spec([build_row(), build_row(spec, created=True)]) == spec
+    assert projects.stored_page_spec([build_row(True, created=True), build_row(stateless)]) == projects.UNSTATED
+    assert projects.stored_page_spec([build_row({**spec, "scope": "x"}), build_row(spec)]) == projects.UNSTATED
+    assert projects.stored_page_spec([{"build_json": "{"}, build_row(spec)]) == projects.UNSTATED
+    assert projects.build_spec({"plugin": "tally", "page": {"none": True}})["page"] == projects.NO_PAGE
+    with pytest.raises(projects.ProjectError):
+        projects.check_page_spec({"none": True, "scope": "group"})
+
+
+async def test_a_retry_keeps_only_its_own_builds_page():
+    """Try again, or a fix sent back from the dashboard, retries one build: it carries that build's own page
+    statement. Nothing readable stated there and a page on the plugin: refused before the build, to be restated."""
+    spec = projects.check_page_spec(PAGE)
+    assert await projects.retried_page_spec(PluginRows(), "group_tally", {"page": spec}) == spec
+    assert await projects.retried_page_spec(PluginRows(), "group_tally", {"page": projects.NO_PAGE}) == projects.NO_PAGE
+    assert await projects.retried_page_spec(PluginRows(), "group_tally", {}) is None  # no page, nothing to state
+    assert await projects.retried_page_spec(PluginRows(), "group_tally", None) is None
+    paged = PluginRows(page={"entry": "page/index.html"})
+    for snapshot in ({}, None, {"page": True}, projects.build_snapshot({"build_json": "{"})):
+        with pytest.raises(projects.ProjectError, match="draft_plugin"):
+            await projects.retried_page_spec(paged, "group_tally", snapshot)
+    with pytest.raises(projects.ProjectError, match="draft_plugin"):  # unreadable, with or without a page
+        await projects.retried_page_spec(PluginRows(), "group_tally", {"page": {"scope": "x"}})
+
+
+async def test_a_plain_start_never_inherits_an_earlier_page(make_app):
+    """The two repros, with real SQLite and the real prepare: group_tally was made as a stateless page, and a plain
+    start_desktop_task (no page) asks for a shared tally, on the same project and with the project moved aside. Neither
+    takes the old spec: both are refused, routed to draft_plugin, and nothing is queued."""
+    import shutil
+
+    from dom.tools import _start_desktop_task
+
+    app = make_app()
+    await worker_for(app, {"content": "not a tool call"})
+    started = []
+
+    async def enqueue(chat_id, brief, container=None, *, build=None, claim=None):
+        started.append(build)
+        return 7
+
+    app.desktop_worker.enqueue = enqueue
+    stateless = {"scope": "group", "shared_state": False}
+    first = projects.prepare(app.home.root, projects.build_spec({"plugin": "group_tally", "why": "A tally",
+                                                                 "page": stateless}))
+    assert first["created"] and first["page"] == projects.check_page_spec(stateless)
+    ask = {"plugin": "group_tally", "brief": "Make the group tally shared and save every change."}
+    said = await _start_desktop_task(ask, ctx(app))
+    assert said.startswith("error: Not started") and "draft_plugin" in said and started == []
+    shutil.move(projects.projects_dir(app.home.root) / projects.OWNER / "plugin-group-tally", app.home.root / "aside")
+    said = await _start_desktop_task({**ask, "why": "A shared tally"}, ctx(app))
+    assert said.startswith("error: Not started") and "draft_plugin" in said and started == []
+
+
+async def test_draft_plugin_states_the_page_on_every_build(make_app, monkeypatch):
+    """No page given: a new plugin is recorded as asked for none; a plugin whose last build had a page is refused until
+    Dom restates it (the same, changed, or none), so an old page is never reused unseen."""
+    app = make_app()
+    await worker_for(app, {"content": "not a tool call"})
+    started = []
+
+    async def enqueue(chat_id, brief, container=None, *, build=None, claim=None):
+        started.append(build)
+        return 7
+
+    app.desktop_worker.enqueue = enqueue
+    args = {"name": "tally", "brief": "Keep a group tally.", "why": "A tally"}
+    await DRAFT_PLUGIN_TOOL.handler(args, ctx(app))
+    assert started[-1]["page"] == projects.NO_PAGE
+    spec = projects.check_page_spec(PAGE)
+
+    async def builds(project, limit=5):
+        return [{"build_json": json.dumps({"page": spec})}]
+
+    monkeypatch.setattr(app.store, "project_builds", builds)
+    monkeypatch.setattr(plugin_tools.projects, "read_manifest", lambda *args: object())  # the project exists
+    said = await DRAFT_PLUGIN_TOOL.handler(args, ctx(app))
+    assert said.startswith("error: Not started:") and "Give page again" in said and len(started) == 1
+    monkeypatch.undo()
+    await DRAFT_PLUGIN_TOOL.handler({**args, "page": {"none": True}}, ctx(app))
+    assert started[-1]["page"] == projects.NO_PAGE

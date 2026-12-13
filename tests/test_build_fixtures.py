@@ -98,6 +98,8 @@ class LocalRunner:
         request = {**request, "work": str(work), **({"src": str(src)} if src is not None else {})}
         if action == "probe":
             request["browser"] = str(self.browser)
+        if action == "accept":  # no browser here, on any machine: the acceptance run can't start one (unverified)
+            request["browser"] = str(self.root / "no-browser")
         self.started.append((action, network))
         self.limits[action] = limit
         process = await asyncio.create_subprocess_exec(
@@ -325,10 +327,11 @@ def fill(value, root: str, port: int):
     return value
 
 
-async def run_fixture(make_app, name: str, setup=None, fixes=()) -> tuple[dict, dict | None, LocalBox, object]:
+async def run_fixture(make_app, name: str, setup=None, fixes=(), page=None) -> tuple[dict, dict | None, LocalBox, object]:
     """Run one fixture brief end to end; return its task row, its receipt (None when the build never started), the
     sandbox and the app. `setup` gets the sandbox before the task starts. `fixes`: the engine's calls in each fix round
-    (fixture-style steps), when Dom's checks hand its finish back; without one it claims finish again unchanged."""
+    (fixture-style steps), when Dom's checks hand its finish back; without one it claims finish again unchanged.
+    `page`: the owner's page spec (projects.check_page_spec), which the acceptance run holds the plugin to."""
     fixture = load(name)
     app = make_app()
     # A failing app is waited for as long as the probe lasts, so only a fixture that must come up gets the long wait:
@@ -343,6 +346,7 @@ async def run_fixture(make_app, name: str, setup=None, fixes=()) -> tuple[dict, 
         "project": name, "why": "A fixture.", "test_command": fixture.get("test", ""),
         "run_command": fixture.get("run", ""), "port": port if fixture.get("run") else None, "checks": fixture["checks"],
         "plugin": fixture.get("plugin"), "sample_urls": fixture.get("samples"),
+        "page": page if page is not None else fixture.get("page"),
     })
     projects.prepare(app.home.root, spec)  # the project as it was before the build: its manifest and files
     folder = projects.projects_dir(app.home.root) / "owner" / name

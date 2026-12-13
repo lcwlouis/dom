@@ -870,6 +870,11 @@ async def _start_desktop_task(args: dict, ctx: TurnCtx) -> str:
     if ctx.scope != "owner_dm" or ctx.chat_id != ctx.owner_id or ctx.desktop is None:
         return "error: desktop tasks are available only in the owner's DM"
     try:
+        if args.get("plugin") not in (None, "") and args.get("page") is None:
+            # A new request for a plugin states its page (or that it has none) through draft_plugin: a plain start
+            # never takes an earlier build's, which may not be what the owner asks for now.
+            raise projects.ProjectError("a plugin is built with draft_plugin, which states what the owner asked its "
+                                        "page to do, or that it has none; use draft_plugin")
         build = projects.build_spec(args)
         if build is not None and build.get("samples") and ctx.app is not None:  # checked again before each fetch
             await asyncio.to_thread(check_url_private_text, ctx.app.config, ctx.app.home, build["samples"])

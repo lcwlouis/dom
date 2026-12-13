@@ -1,0 +1,21 @@
+name = "group_tally"
+description = "A tally a group shares"
+version = "1"
+storage = true
+
+[[tools]]
+name = "tally"
+description = "The tally now"
+parameters = {type = "object", properties = {}}
+scopes = ["group"]
+
+[[tools]]
+name = "change"
+description = "Change the tally by one; op is the press's id, so a retried press counts once"
+parameters = {type = "object", properties = {op = {type = "string", maxLength = 64}, by = {type = "integer", enum = [1, -1]}}}
+scopes = ["group"]
+
+[page]
+entry = "page/index.html"
+title = "Group tally"
+scopes = ["group"]

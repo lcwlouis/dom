@@ -13,7 +13,7 @@ from dom.guard import check_local_private_text, check_url_private_text
 from dom.models import Scope
 from dom.plugins import secrets as plugin_secrets
 from dom.plugins.manifest import Plugin, ToolManifest
-from dom.plugins.runner import MAX_OUTPUT, PluginBusy, PluginError, PluginsUnavailable
+from dom.plugins.runner import MAX_OUTPUT, PluginBusy, PluginError, PluginsUnavailable, storage_partition
 from dom.tools import Tool, TurnCtx, _start_desktop_task
 from dom.turn_ledger import HELD_PLUGIN_RESULT, HELD_TASK_RESULT
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
@@ -46,14 +46,36 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
         if why is not None and not isinstance(why, str):
             raise ValueError("why must be text")
         urls = projects.check_samples(args.get("sample_urls"))
-        check_local_private_text(app.config, app.home, [name, brief, why or ""])
+        page = args.get("page") if isinstance(args.get("page"), dict) else {}
+        labels = [str(page.get("value_label") or ""),
+                  *(str(button.get("label") or "") for button in page.get("buttons") or [] if isinstance(button, dict))]
+        check_local_private_text(app.config, app.home, [name, brief, why or "", *labels])
         check_url_private_text(app.config, app.home, urls)
         existing = await asyncio.to_thread(projects.read_manifest, app.home.root, projects.OWNER, project)
+        spec = projects.check_page_spec(args.get("page"))
     except (ValueError, projects.ProjectError) as error:
         return f"error: Not started: {error}."
+    if spec is None:  # no page stated: never the last build's page reused unseen, and never a page left unchecked
+        rows = [] if existing is None else await app.store.project_builds(projects.rel(projects.OWNER, project), 20)
+        stored = projects.stored_page_spec(rows)
+        if stored is not None and stored.get("unstated"):
+            return (f"error: Not started: the last build of {name} recorded its page in a form Dom can't read. Give "
+                    "page on this build, from the owner's request, or {\"none\": true} for no page.")
+        if stored is not None and not stored.get("none"):
+            return (f"error: Not started: the last build of {name} was held to this page: "
+                    f"{projects.page_spec_words(stored)}. Give page again on this build: the same, changed, or "
+                    '{"none": true} if it should have no page now.')
+        if stored is None and existing is not None and await projects.plugin_has_page(app.store, name):
+            return (f"error: Not started: {name} has a page, and no build said what the owner asked it to do. Give "
+                    "page on this build, from the owner's request.")
+        spec = dict(projects.NO_PAGE)
+    if why_not := projects.page_unverifiable(spec):  # before any build budget is spent on it
+        return (f"error: Not started: {why_not}. Tell the owner, and ask whether to make it a counter (a number "
+                "and the buttons that change it) or a page that keeps no shared state.")
     task = {"brief": f"Make the plugin {name}. {brief.strip()}", "plugin": name}
     if args.get("sample_urls"):
         task["sample_urls"] = args["sample_urls"]  # checked with the build spec: public https:// only
+    task["page"] = spec  # what the owner asked of the page, or that he asked for none: stated on every build
     if existing is None:  # a new plugin project: its one-line why, written to dom-project.toml
         task["why"] = " ".join((why or brief).split())[:projects.WHY_LIMIT]
     result = await _start_desktop_task(task, ctx)
@@ -99,7 +121,9 @@ async def try_again(app: App, task_id: int) -> tuple[bool, str]:
         return False, "Builds are off here, so it can't start."
     try:
         snapshot = json.loads(row["build_json"])
-        task = {"plugin": snapshot["manifest"]["plugin"], "sample_urls": snapshot.get("samples") or None}
+        plugin = snapshot["manifest"]["plugin"]
+        task = {"plugin": plugin, "sample_urls": snapshot.get("samples") or None,
+                "page": await projects.retried_page_spec(app.store, plugin, snapshot)}  # this build's own page
         build = projects.build_spec(task)
         task_id = await app.desktop_worker.enqueue(app.owner_id, row["brief"], row.get("container"), build=build)
     except (ValueError, KeyError, TypeError) as error:  # ProjectError too; a full or busy desktop says why
@@ -135,6 +159,31 @@ DRAFT_PLUGIN_TOOL = Tool(
             "brief": {"type": "string", "maxLength": BRIEF_LIMIT},
             "why": {"type": "string", "maxLength": projects.WHY_LIMIT},
             "sample_urls": {"type": "array", "items": {"type": "string", "maxLength": 500}, "maxItems": projects.SAMPLES},
+            "page": {
+                "type": "object",
+                "description": (
+                    "On every build, a rebuild included. Leave it out (or give {\"none\": true}) only for a plugin with "
+                    "no page. When the plugin has or gets a page people open in the chat (a Mini App): what the owner "
+                    "asked it to do, from his request, never from what you expect the build "
+                    "to make. A page that keeps state is never ready without it. Dom's acceptance run holds "
+                    "the plugin to it: a plugin without the page, offered elsewhere, or without the state it needs is "
+                    "never ready. scope: where people use it. shared_state: true when everyone in the chat sees and "
+                    "changes one state that is kept between visits (a tally, a list), false when it keeps nothing. For "
+                    "a shared number, value_label is the text the page shows just before it (\"Count\"), start where "
+                    "it starts, and buttons each button's exact label and how much one press changes the number."),
+                "properties": {
+                    "none": {"type": "boolean", "description": "true: the plugin has no page (nothing else then)"},
+                    "scope": {"type": "string", "enum": list(projects.PAGE_SPEC_SCOPES)},
+                    "shared_state": {"type": "boolean"},
+                    "value_label": {"type": "string", "maxLength": projects.PAGE_LABEL},
+                    "start": {"type": "integer"},
+                    "buttons": {"type": "array", "maxItems": projects.PAGE_BUTTONS, "items": {
+                        "type": "object", "properties": {
+                            "label": {"type": "string", "maxLength": projects.PAGE_LABEL},
+                            "change": {"type": "integer"}},
+                        "required": ["label", "change"]}},
+                },
+            },
         },
         "required": ["name", "brief"],
     },
@@ -306,8 +355,7 @@ async def run_tool(app: App, plugin: Plugin, tool: ToolManifest, args: dict, ctx
             folder = await app.plugins.approved_folder(plugin)
             if folder is None:
                 return "dom", "plugin changed or is no longer approved"
-            # The owner's DM keeps the plugin's one blob; any other chat gets its own partition (spec §7, decision 6).
-            partition = None if ctx.scope == "owner_dm" else ctx.chat_id
+            partition = storage_partition(ctx.scope, ctx.chat_id)
             result = await asyncio.to_thread(
                 app.plugin_runner.run, folder, tool.name, args, plugin.manifest, approved_hash=plugin.hash,
                 chat=partition,

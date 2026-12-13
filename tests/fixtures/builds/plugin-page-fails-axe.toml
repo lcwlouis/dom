@@ -4,6 +4,8 @@ brief = "Make a plugin that rolls dice."
 checks = "build_plugin"
 plugin = "page_fails_axe"
 claim = "done"
+# What draft_plugin states for this page: a page that keeps no shared state (acceptance: its page check only).
+page = { scope = "owner_dm", shared_state = false }
 
 [files]
 "plugin/page/index.html" = "<!doctype html><html lang=\"en\"><head><title>Dice</title><link rel=\"stylesheet\" href=\"style.css\"></head><body><main data-fail=\"axe\" data-call=\"roll\"><h1>Dice</h1><p id=\"face\">?</p></main><script src=\"app.js\"></script></body></html>\n"
