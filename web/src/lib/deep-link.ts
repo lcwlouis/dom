@@ -32,3 +32,17 @@ export async function reveal(id: string, block: ScrollLogicalPosition = "center"
 
 /** The outline a linked item wears: a ring in the signal colour, from the tokens. */
 export const LINKED = "rounded-xl outline-none ring-2 ring-signal/70 ring-offset-2 ring-offset-canvas";
+
+export type WaitingTarget = { type: string; href?: string; publicId?: string; id?: number; proposalId?: string };
+
+/** Where a Waiting queue summary item opens: the exact proposal when known, otherwise the Waiting page. */
+export function waitingTargetHref(target: WaitingTarget | undefined, fallback = "/app/waiting"): string {
+  if (!target) return fallback;
+  if (target.type === "proposal" && target.publicId) {
+    return `/app/waiting?proposal=${encodeURIComponent(target.publicId)}`;
+  }
+  if (target.type === "pendingSend" && target.proposalId) {
+    return `/app/waiting?proposal=${encodeURIComponent(target.proposalId)}`;
+  }
+  return target.href || fallback;
+}
