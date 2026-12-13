@@ -574,6 +574,41 @@ async def test_the_telling_message_forgets_its_changes_in_its_own_record(make_ap
     assert await app.store.pending_sends(OWNER) == []
 
 
+@pytest.mark.parametrize("do_restart", [False, True])
+async def test_a_flood_stopped_reply_keeps_its_changes_and_never_makes_them_twice(make_app, do_restart):
+    """Flood control before bubble 1 leaves the trigger unread and keeps turn_effects, so a later tick tells once."""
+    app = make_app()
+    await online(app, OWNER)
+    use(app, Model(
+        reply(tool_calls=[call("remind", CREATE)]), reply(said("done, i'll ping you at 1:30pm.")),
+        reply(tool_calls=[call("remind", CREATE)]), reply(said("set again!")),
+    ))
+    real = app.bot.send_message
+
+    async def flood_send(chat_id, text, **kw):
+        raise TelegramRetryAfter(method=SendMessage(chat_id=chat_id, text=text), message="flood", retry_after=60)
+
+    app.bot.send_message = flood_send
+    await handlers.handle_message(app, owner_message(app, 1, ASK))
+    await drain_dispatch(app.dispatch)
+
+    assert len(await reminders(app)) == 1 and sent_texts(app) == []
+    assert (await app.store.get_unread(OWNER))[0] == 1
+    assert len(await app.store.turn_effects(OWNER)) == 1
+
+    app.bot.send_message = real
+    if do_restart:
+        restart(app, Model(reply(tool_calls=[call("remind", CREATE)]), reply(said("set again!"))), minutes=2)
+    else:
+        app.dispatch.now.advance(minutes=2)
+    await tick(app)
+
+    assert len(await reminders(app)) == 1
+    assert await app.store.get_unread(OWNER) == (0, None)
+    assert await app.store.turn_effects(OWNER) == []
+    assert sent_texts(app) == told(SET)
+
+
 # ---- the same process ------------------------------------------------------------------------------------------------
 
 

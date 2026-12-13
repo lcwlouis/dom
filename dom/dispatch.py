@@ -2227,7 +2227,10 @@ class Dispatcher:
                     attempt.commit()
                     completed = True
                     # Its reply is settled (or it chose silence): the changes it made need no telling at a restart.
-                    await _settled(store.forget_effects(chat_id, topic_thread_id, newest.msg_id))
+                    # When Telegram's flood limit stopped it (or the chat never went online), keep them so the next
+                    # dispatch tells anything undelivered instead of making the change twice.
+                    if result.online and not result.flood_limited:
+                        await _settled(store.forget_effects(chat_id, topic_thread_id, newest.msg_id))
                 finally:
                     arrivals = self._take_arrivals(chat_id, newest.msg_id, thread_id=topic_thread_id, filter_thread=True)
                     # Arrival work overlaps the debounce. Keep its call durations without adding them to the queue time.
