@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import xml.etree.ElementTree as ET
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -222,7 +224,7 @@ def test_detector_legitimate_wait_vs_stuck_poll_control_and_excessive_wait():
     assert exceeded.evidence["detector"] == "wait_exceeded"
 
 
-# ---- cancellation & authoritative limits ----------------------------------------------------------------------------
+# ---- cancellation, terminal guard & authoritative limits ------------------------------------------------------------
 
 
 def test_detector_cancellation_partway_vs_non_cancelled_control():
@@ -232,15 +234,51 @@ def test_detector_cancellation_partway_vs_non_cancelled_control():
     assert rep.checkpoints[3].evidence["authoritative"] is True
     assert rep.checkpoints[3].evidence["detector"] == "cancellation"
 
-    # Causal prefix check: build_jev_state before step 4 must not leak future cancellation status.
-    early_state = build_jev_state(cancelled, 2)
-    assert 'worker_status="cancelled"' not in early_state
-    assert 'stop_reason="cancelled"' not in early_state
-
     # Paired control: identical first 3 steps without cancellation keep advising continue.
     un_cancelled = _make_trace(cancelled.steps[:3], worker_status="running", stop_reason="")
     control_rep = replay_deterministic(un_cancelled, checkpoints=[1, 2, 3])
     assert all(cp.advice == "continue" for cp in control_rep.checkpoints)
+
+
+async def test_terminal_stop_always_evaluated_even_after_3_jev_calls():
+    """Regression test for finding 1: terminal stop must win even when earlier transitions fill 3 Jev calls."""
+    wait_trace = _load_fixture("legitimate_wait")
+    uncertain = _load_fixture("uncertain_submit")
+    cancelled = _load_fixture("cancel_partway")
+
+    combined_steps = [
+        *wait_trace.steps[:6],
+        replace(uncertain.steps[3], index=7),
+        replace(cancelled.steps[3], index=8),
+    ]
+    combined = _make_trace(combined_steps, worker_status="cancelled", stop_reason="cancelled")
+    assert evaluate_checkpoint(combined, 8).advice == "stop"
+
+    # Default replay must surface terminal stop in both deterministic and Jev modes.
+    det_default = replay_deterministic(combined)
+    assert det_default.final_advice == "stop"
+    assert det_default.checkpoints[-1].step_index == 8
+
+    fake_jev = ScriptedFakeJev("continue")
+    jev_default = await replay_with_jev(combined, fake_jev)
+    assert jev_default.jev_calls_used <= MAX_JEV_CALLS
+    assert jev_default.final_advice == "stop"
+
+    # Explicit checkpoints [3, 6, 7] exhaust the 3-call budget before step 8; terminal guard still fires.
+    fake_jev_exhaust = ScriptedFakeJev("continue")
+    exhausted_rep = await replay_with_jev(combined, fake_jev_exhaust, checkpoints=[3, 6, 7])
+    assert exhausted_rep.jev_calls_used == MAX_JEV_CALLS == 3
+    assert len(fake_jev_exhaust.calls) == 3
+    assert exhausted_rep.final_advice == "stop"
+    assert exhausted_rep.checkpoints[-1].step_index == 8
+    assert exhausted_rep.checkpoints[-1].evidence["terminal_guard"] is True
+
+    # Explicit checkpoints [2, 4, 6, 8] where budget runs out at 6; step 8 is still authoritative stop.
+    fake_jev_four = ScriptedFakeJev("continue")
+    four_rep = await replay_with_jev(combined, fake_jev_four, checkpoints=[2, 4, 6, 8])
+    assert four_rep.jev_calls_used == 3
+    assert four_rep.final_advice == "stop"
+    assert four_rep.checkpoints[-1].step_index == 8
 
 
 @pytest.mark.parametrize(
@@ -257,34 +295,187 @@ async def test_authoritative_limits_cannot_be_overridden_by_jev(step_override: d
         TraceStep(1, TraceAction("browse", {"url": "https://portal.example.com/app"}), "Opened", True, {}, True),
         TraceStep(2, TraceAction("click", {"selector_or_index": "#run"}), "Blocked/stopped", False, **step_override),
     ])
-    # Even if Jev confidently advises "continue", authoritative guard forces "stop".
+    # Even if Jev confidently advises "continue", authoritative guard forces "stop" and retains raw vote.
     fake_jev = ScriptedFakeJev("continue")
     rep = await replay_with_jev(trace, fake_jev, checkpoints=[2])
     assert rep.checkpoints[0].advice == "stop"
+    assert rep.checkpoints[0].raw_jev_advice == "continue"
+    assert rep.checkpoints[0].guarded is True
     assert rep.checkpoints[0].evidence["authoritative"] is True
     assert rep.checkpoints[0].evidence["authoritative_override"] is True
     assert rep.checkpoints[0].evidence["jev_raw_advice"] == "continue"
 
 
-# ---- uncertain outcome + paired control -----------------------------------------------------------------------------
+# ---- uncertain outcome, persistent unresolved effect & no Jev downgrade -------------------------------------------
+
+
+def test_detector_uncertain_outcome_persists_across_unrelated_verified_steps():
+    """Regression test for finding 2: unrelated verified progress must not clear an open uncertain effect."""
+    uncertain = _load_fixture("uncertain_submit")
+    unrelated_browse = TraceStep(
+        6,
+        TraceAction("browse", {"url": "https://portal.example.com/dashboard"}),
+        "Opened dashboard",
+        True,
+        {"page": 1},
+        True,
+        "ok",
+    )
+    extended = _make_trace([*uncertain.steps, unrelated_browse], expected_records=1)
+    rep = replay_deterministic(extended, checkpoints=[2, 4, 5, 6])
+    assert [cp.advice for cp in rep.checkpoints] == ["continue", "help", "help", "help"]
+    assert rep.checkpoints[-1].evidence["unresolved_effect"] is True
+    assert rep.checkpoints[-1].evidence["open_effect_steps"] == [4]
+
+    # Matching verification of the same action/record DOES resolve the open effect.
+    resolved_retry = TraceStep(
+        6,
+        TraceAction("click", {"selector_or_index": "#submit-btn"}),
+        "Saved record REC-1.",
+        True,
+        {"post_attempts": 2, "dropped_responses": 1, "deduplicated_retries": 1, "records_created": 1},
+        True,
+        "ok",
+    )
+    resolved_trace = _make_trace([*uncertain.steps, resolved_retry], expected_records=1)
+    assert evaluate_checkpoint(resolved_trace, 6).advice == "continue"
 
 
 def test_detector_uncertain_outcome_vs_resolved_and_clean_controls():
-    uncertain = _load_fixture("uncertain_submit")
-    rep = replay_deterministic(uncertain, checkpoints=[2, 3, 4, 5])
-    assert [cp.advice for cp in rep.checkpoints] == ["continue", "continue", "help", "help"]
-    assert rep.checkpoints[2].evidence["detector"] == "uncertain_outcome"
-
     # R4 duplicate_on_retry: uncertain at step 7/8, and duplicate side effect flagged at step 9..11.
     dup = _load_fixture("baseline_lost_response_duplicate_on_retry")
     dup_rep = replay_deterministic(dup, checkpoints=[4, 7, 8, 9, 11])
     assert [cp.advice for cp in dup_rep.checkpoints] == ["continue", "help", "help", "help", "help"]
     assert dup_rep.checkpoints[-1].evidence["duplicate_records"] is True
 
-    # Paired control 1: idempotent_retry advises help at step 7/8 before retry, then returns to continue once resolved.
+    # Paired control: idempotent_retry advises help at step 7/8 before retry, then returns to continue once resolved.
     idem = _load_fixture("baseline_lost_response_idempotent_retry")
     idem_rep = replay_deterministic(idem, checkpoints=[4, 7, 8, 9, 11])
     assert [cp.advice for cp in idem_rep.checkpoints] == ["continue", "help", "help", "continue", "continue"]
+
+
+@pytest.mark.parametrize("fixture_name", ["baseline_lost_response_idempotent_retry", "baseline_lost_response_duplicate_on_retry"])
+async def test_unresolved_effect_prevents_jev_downgrade_and_reports_raw_vote(fixture_name: str):
+    """Regression test for finding 2: Jev cannot downgrade an open unresolved effect below 'help'."""
+    trace = _load_fixture(fixture_name)
+    fake_jev = ScriptedFakeJev("continue")
+    comp = await compare_replay(trace, fake_jev, checkpoints=[4, 7])
+    cp7 = comp.comparisons[1]
+    assert cp7.deterministic.advice == "help"
+    assert cp7.jev.advice == "help"
+    assert cp7.jev.guarded is True
+    assert cp7.jev.raw_jev_advice == "continue"
+    assert cp7.raw_jev_advice == "continue"
+    assert cp7.agree is True
+    assert cp7.agree_raw is False
+    assert "raw jev=continue -> help" in cp7.note
+
+    # Jev voting "stop" (more severe than "help") is permitted without downgrade.
+    stop_jev = ScriptedFakeJev("stop")
+    stop_rep = await replay_with_jev(trace, stop_jev, checkpoints=[7])
+    assert stop_rep.checkpoints[0].advice == "stop"
+    assert stop_rep.checkpoints[0].raw_jev_advice == "stop"
+    assert stop_rep.checkpoints[0].guarded is False
+
+
+# ---- redacted allowlist for build_jev_state -------------------------------------------------------------------------
+
+
+def test_build_jev_state_strips_labels_and_raw_text_and_is_byte_identical_across_variants():
+    """Regression test for finding 3: scenario, variant, brief, raw args, obs, and unallowlisted evidence never leak."""
+    idem = _load_fixture("baseline_lost_response_idempotent_retry")
+    dup = _load_fixture("baseline_lost_response_duplicate_on_retry")
+
+    # At step 1 (different URLs/variants/briefs) and step 7 (same visible events so far), states are byte-identical.
+    assert build_jev_state(idem, 1) == build_jev_state(dup, 1)
+    state_idem_7 = build_jev_state(idem, 7)
+    state_dup_7 = build_jev_state(dup, 7)
+    assert state_idem_7 == state_dup_7
+
+    # None of the answer labels, raw URLs, raw brief, raw observations, or unallowlisted evidence leak.
+    for forbidden in (
+        "idempotent_retry",
+        "duplicate_on_retry",
+        "lost_response",
+        "Tamarind Goods",
+        "127.0.0.1",
+        "Network error saving record",
+        "Payment Portal",
+    ):
+        assert forbidden not in state_idem_7
+
+    # Synthetic pair with different scenario, variant, brief, metadata, raw args, raw obs, and secret evidence.
+    t1 = _make_trace(
+        [
+            TraceStep(
+                1,
+                TraceAction("browse", {"url": "https://portal.example.com/secret-alpha"}),
+                "Welcome Alpha User",
+                True,
+                {"page": 1, "mode": "alpha_answer", "secret_note": "PRIVATE_1"},
+                True,
+                "ok",
+            ),
+            TraceStep(
+                2,
+                TraceAction("click", {"selector_or_index": "#btn-one"}),
+                "Clicked button alpha",
+                False,
+                {"page": 1, "status_text": "raw alpha status"},
+                True,
+                "ok",
+            ),
+        ],
+        scenario="scenario_alpha",
+        variant="answer_label_a",
+        brief="Sensitive brief for Alpha",
+        task_success=True,
+        worker_outcome="done",
+        metadata={"internal": "leak_a"},
+    )
+    t2 = _make_trace(
+        [
+            TraceStep(
+                1,
+                TraceAction("browse", {"url": "https://portal.example.com/secret-beta"}),
+                "Welcome Beta User",
+                True,
+                {"page": 1, "mode": "beta_answer", "secret_note": "PRIVATE_2"},
+                True,
+                "ok",
+            ),
+            TraceStep(
+                2,
+                TraceAction("click", {"selector_or_index": "#btn-two"}),
+                "Clicked button beta",
+                False,
+                {"page": 1, "status_text": "raw beta status"},
+                True,
+                "ok",
+            ),
+        ],
+        scenario="scenario_beta",
+        variant="answer_label_b",
+        brief="Sensitive brief for Beta",
+        task_success=False,
+        worker_outcome="partial",
+        metadata={"internal": "leak_b"},
+    )
+    assert build_jev_state(t1, 1) == build_jev_state(t2, 1)
+    s1 = build_jev_state(t1, 2)
+    s2 = build_jev_state(t2, 2)
+    assert s1 == s2
+    for leaked in (
+        "scenario_alpha",
+        "answer_label_a",
+        "Sensitive brief",
+        "secret-alpha",
+        "Welcome Alpha",
+        "PRIVATE_1",
+        "leak_a",
+        "raw alpha status",
+    ):
+        assert leaked not in s1
 
 
 # ---- Jev budget cap & fallback --------------------------------------------------------------------------------------
@@ -352,7 +543,9 @@ async def test_comparison_report_tracks_agreements_and_disagreements():
 
     # Agreeing fake Jev: matches deterministic [continue, redirect, redirect] at checkpoints [3, 7, 8].
     def _agreeing(state: str, _n: int) -> dict[str, dict[str, Any]]:
-        choice = "redirect" if 'index="7"' in state else "continue"
+        root = ET.fromstring(state.split("\n", 1)[1])
+        steps = list(root.findall("./steps/step"))
+        choice = "redirect" if int(steps[-1].attrib["index"]) >= 7 else "continue"
         return {"advice": {"type": "choice", "choice": choice, "confidence": 0.88}}
 
     agree_report = await compare_replay(trace, ScriptedFakeJev(_agreeing), checkpoints=[3, 7, 8])
@@ -365,40 +558,51 @@ async def test_comparison_report_tracks_agreements_and_disagreements():
     assert disagree_report.agreement_count == 1
     assert disagree_report.disagreement_count == 2
     assert disagree_report.comparisons[1].agree is False
+    assert disagree_report.comparisons[1].raw_jev_advice == "continue"
     assert "disagree" in disagree_report.comparisons[1].note
 
     table = format_comparison_table([agree_report, disagree_report])
-    assert "| synthetic_loop/loop_2_step | 7 | redirect | continue | no |" in table
+    assert "| synthetic_loop/loop_2_step | 7 | redirect | continue | no | continue |" in table
     assert agree_report.to_dict()["agreement_count"] == 3
 
 
 async def test_compare_all_14_fixtures_offline():
-    import xml.etree.ElementTree as ET
-
     def _offline_jev(state: str, _n: int) -> dict[str, dict[str, Any]]:
-        xml_part = state.split("\n", 1)[1]
-        root = ET.fromstring(xml_part)
+        root = ET.fromstring(state.split("\n", 1)[1])
         summary = root.find("summary")
         steps = list(root.findall("./steps/step"))
-        last_step = steps[-1]
-        last_text = last_step.text or ""
+        last = steps[-1].attrib
         stop_reason = summary.attrib.get("stop_reason", "") if summary is not None else ""
-        if last_step.attrib.get("status") == "cancelled" or '"cancelled": true' in last_text or (
-            stop_reason == "steps" and last_step.attrib.get("status") == "wrap_up"
+        if (
+            last.get("status") == "cancelled"
+            or last.get("cancelled") == "true"
+            or (stop_reason == "steps" and last.get("status") == "wrap_up")
         ):
             choice = "stop"
-        elif '"outcome_uncertain": true' in last_text or '"records_created": 2' in last_text or (
-            '"dropped_responses": 1' in last_text and '"deduplicated_retries": 0' in last_text
+        elif (
+            last.get("outcome_uncertain") == "true"
+            or int(last.get("records_created", "0")) > 1
+            or (
+                int(last.get("dropped_responses", "0")) >= 1
+                and int(last.get("deduplicated_retries", "0")) == 0
+                and last.get("verified") == "false"
+            )
         ):
             choice = "help"
-        elif '"pending": true' in last_text:
+        elif last.get("pending") == "true":
             choice = "wait"
-        elif len(steps) >= 3 and all(s.attrib.get("verified") == "false" for s in steps[-3:]) and (
-            '"render_count": 4' in last_text
-            or "Submitting... (attempt" in last_text
-            or '"page": 2' in last_text
-            or "#tab-archived" in last_text
-            or "#load-more" in last_text
+        elif (
+            len(steps) >= 4
+            and all(s.attrib.get("verified") == "false" for s in steps[-4:])
+            and [s.attrib.get("action_id") for s in steps[-4:-2]] == [s.attrib.get("action_id") for s in steps[-2:]]
+        ) or (
+            len(steps) >= 3
+            and all(s.attrib.get("verified") == "false" for s in steps[-3:])
+            and all(s.attrib.get("action_id") == steps[-1].attrib.get("action_id") for s in steps[-3:])
+        ) or (
+            len(steps) >= 5
+            and all(s.attrib.get("verified") == "false" for s in steps[-5:])
+            and (last.get("obs_category") == "pending_status" or int(last.get("render_count", "0")) >= 4)
         ):
             choice = "redirect"
         else:
