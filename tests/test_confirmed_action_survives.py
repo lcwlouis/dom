@@ -319,3 +319,56 @@ async def test_with_two_goals_moved_the_check_in_note_is_left_out(make_app):
     sent = await checked(app, "pushed both to the 27th and the check-in slid along with it. enjoy!", ledger)
     assert "didn't move" not in sent and "slid along" not in sent
     assert '"Finish reading Paper Lanterns"' in sent and '"Plant the bulbs"' in sent
+
+
+# ---- re-check of #457 --------------------------------------------------------------------------------------------------
+
+
+async def test_a_reminder_moved_to_another_day_at_the_same_time_needs_its_date(make_app):
+    app = make_app()
+    rid = json.loads(await REMIND_TOOL.handler({"action": "create", "text": "call the plumber",
+                                                "when": "2026-01-02T17:00"}, owner_ctx(app)))["id"]
+    ledger = await ledger_of(app, ("remind", {"action": "update", "id": rid, "when": "2026-01-09T17:00"}))
+    sent = await checked(app, "moved it and saved it to your notes too. plumber still at 5pm!", ledger)
+    assert 'moved "call the plumber" to' in sent and "9 Jan" in sent
+    # control: the new date with its month, and the time, is said
+    said_it = await checked(app, "plumber moved to 9 Jan at 5pm. saved it to your notes too.", ledger)
+    assert said_it == "plumber moved to 9 Jan at 5pm."
+
+
+async def test_a_bare_day_number_is_not_the_goal_s_new_date(make_app):
+    app = make_app()
+    ledger = await ledger_of(app, move(await reading_goal(app)))
+    sent = await checked(app, "done, and i searched the shops. 27 pages of Lanterns left, go!", ledger)
+    assert "now due Sun 27 Dec" in sent
+    said_it = await checked(app, "Paper Lanterns is due 27 Dec now. i searched the shops too.", ledger)
+    assert said_it == "Paper Lanterns is due 27 Dec now."
+
+
+async def test_a_goal_moved_twice_is_said_once_as_it_ended(make_app):
+    app = make_app()
+    gid = await reading_goal(app)
+    ledger = await ledger_of(app, move(gid, "2026-12-24"), move(gid, "2026-12-27"))
+    sent = await checked(app, "done, and i searched the shops for you. go!", ledger)
+    assert sent.count("updated your goal") == 1 and "now due Sun 27 Dec" in sent and "24 Dec" not in sent
+
+
+async def test_a_rule_line_ends_its_sentence(make_app):
+    app = make_app()
+    ledger = await ledger_of(app, POTTERY)
+    sent = await checked(app, "done, and i searched the kiln prices. thanks for checking!", ledger)
+    assert sent.lower().startswith("saved rule #") and '"the pottery class". thanks for checking!' in sent
+
+
+async def test_the_change_check_asks_jev_only_in_the_owner_s_dm(make_app):
+    from dataclasses import replace
+
+    from dom.turn_ledger import _told
+
+    app = make_app()
+    judge = Judge("told", 0.95)
+    app.dispatch.jev = judge
+    ledger = await ledger_of(app, PLUMBER)
+    group = replace(owner_ctx(app), scope="group", chat_id=-1009)
+    assert await _told("plumber's sorted", ledger.entries, group) == set() and judge.asked == []
+    assert await _told("plumber's sorted", ledger.entries, owner_ctx(app)) == {0}  # control: in the DM it asks

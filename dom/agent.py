@@ -24,7 +24,7 @@ from dom.studio.policy import NUDGE_WITHDRAWN
 from dom import notes as notes_mod
 from dom import style as tone
 from dom.tools import REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, Taint, Tool, TurnCtx
-from dom.turn_ledger import TurnLedger, backed, draft_issue, memory_request, verify
+from dom.turn_ledger import UNSET_REMINDER, TurnLedger, backed, draft_issue, memory_request, verify
 from dom.usage import ModelCallSkipped
 
 if TYPE_CHECKING:
@@ -780,7 +780,9 @@ async def run_turn(
         if repair_state.put_back_used or not required_tool_missing():
             return False
         repair_state.put_back_used = True
-        if actions is not None and not actions.no_response and not actions.says_nothing():
+        # A first answer kept for a search is a guess with no search behind it ("the rovers won it 3-1"): never kept.
+        if (actions is not None and not actions.no_response and not actions.says_nothing()
+                and required_tool[0] != "web_search"):
             required_first = actions
         trace.append("required tool")
         turn_log.step("Required tool put back")
@@ -796,6 +798,13 @@ async def run_turn(
         trace.append("first answer")
         turn_log.step("Required tool retry gave nothing; the first answer goes out")
         log.info("chat %s: the required-tool retry gave %s; the first answer goes out", ctx.chat_id, why)
+        if required_reminder and not (ledger.reminder_created() or ledger.job_proposed()):
+            # The first answer was written before any reminder was set, and none was: it says so ("you're all sorted"
+            # is cut by the claim check; what is left never reads as set).
+            last = required_first.bubbles[-1]
+            if UNSET_REMINDER not in last.text:
+                bubbles = [*required_first.bubbles[:-1], last.model_copy(update={"text": f"{last.text}\n{UNSET_REMINDER}"})]
+                return required_first.model_copy(update={"bubbles": bubbles}), None
         return required_first, None
 
     def put_back_untaken_nudge(actions: Actions, reply: dict | None) -> bool:
@@ -881,6 +890,10 @@ async def run_turn(
                 result = await run_tool(call, offered, ctx)
                 record(call["function"], result)
                 messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": result})
+                if call["function"]["name"] in offered and not result.startswith("error:"):
+                    # A tool did something after the first answer was written ("can't do reminders right now", then
+                    # the retry set one): that answer is stale, so it is never sent in place of a later one.
+                    required_first = None
                 if result.startswith("error:") and call["function"]["name"] in offered:
                     key = (call["function"]["name"], result)
                     refusals[key] += 1

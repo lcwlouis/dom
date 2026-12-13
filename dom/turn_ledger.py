@@ -1091,6 +1091,7 @@ async def _judge(uncertain: list[tuple[int, int, str, str]], ledger: TurnLedger,
 
 
 NOT_DONE = "nah, i haven't got that done."
+UNSET_REMINDER = "i haven't set that reminder yet."
 NOTHING_TO_BACK = "i can't say that for sure from what i've got here."
 
 
@@ -1155,7 +1156,7 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> li
             return [Bubble(text="didn't manage to watch all of those.")]
         return [Bubble(text="i didn't see the picture on that one, only got the words.")]
     if reasons == {"unset reminder"} and not ledger.match("remind", "create", "update", "cancel"):
-        return [Bubble(text="i haven't set that reminder yet.")]
+        return [Bubble(text=UNSET_REMINDER)]
     # Never deny what a receipt shows went through: say what did, from the receipts alone.
     lines = [_receipt_line(item) for item in ledger.entries if item.mutation and item.outcome == "done"]
     if any(item.tool == "message_chat" and item.outcome == "pending" for item in ledger.entries):
@@ -1439,6 +1440,10 @@ _TOLD = {
 def _confirmed(ledger: TurnLedger) -> list[Receipt]:
     """This turn's confirmed changes that went through, a linked reminder a goal's date move moved among them."""
     done = [item for item in ledger.entries if item.tool in _CONFIRMED and item.mutation and item.outcome == "done"]
+    # A goal updated twice is said once, as it ended up: its last update.
+    last = {item.facts.get("id"): item for item in done if item.tool == "goals" and item.action == "update"}
+    done = [item for item in done if not (item.tool == "goals" and item.action == "update")
+            or last[item.facts.get("id")] is item]
     return done + ledger.goal_moved_reminders()
 
 
@@ -1450,25 +1455,38 @@ def _subject(item: Receipt) -> str:
     return str(item.facts.get("result") or "").partition(":")[2]
 
 
-def _key_said(text: str, item: Receipt) -> bool | None:
-    """Whether `text` gives the change's key value (a reminder's new time, a goal's new day of the month); None when
-    the change has none that code can match, so only Jev can say it was told."""
+def _date_said(text: str, day: datetime) -> bool:
+    """Whether `text` gives this date with its month ("27 Dec", "Dec 27th", "27 December") or in ISO form: a bare day
+    number ("27 pages left") is not a date."""
+    month = day.strftime("%b").lower()
+    n = rf"{day.day}(?:st|nd|rd|th)?"
+    pattern = rf"\b(?:{n}\s+(?:of\s+)?{month}[a-z]*|{month}[a-z]*\.?\s+{n})\b|\b{day.date().isoformat()}\b"
+    return re.search(pattern, text, re.I) is not None
+
+
+def _key_said(text: str, item: Receipt, ctx) -> bool | None:
+    """Whether `text` gives the change's key value: a reminder's new date (with its month) and time, or only its time
+    when it is due today; a goal's new date with its month. None when the change has none code can match, so only Jev
+    can say it was told."""
     if item.tool == "remind" and item.action in ("create", "update") and item.facts.get("when"):
         due = datetime.fromisoformat(item.facts["when"])
-        return (due.hour, due.minute) in clock_times(text)
+        if (due.hour, due.minute) not in clock_times(text):
+            return False
+        dispatch = getattr(getattr(ctx, "app", None), "dispatch", None)
+        today = dispatch is not None and due.date() == dispatch.now().astimezone(due.tzinfo).date()
+        return today or _date_said(text, due)
     if item.tool == "goals" and item.action == "update" and "reminders_moved" in item.facts and item.facts.get("target_date"):
-        day = datetime.fromisoformat(item.facts["target_date"]).day
-        return re.search(rf"\b{day}(?:st|nd|rd|th)?\b", text) is not None
+        return _date_said(text, datetime.fromisoformat(item.facts["target_date"]))
     return None
 
 
-def _said_in_code(text: str, item: Receipt) -> bool:
+def _said_in_code(text: str, item: Receipt, ctx) -> bool:
     """Code's own, strict reading: the text names the change (its id, or a non-everyday word of its subject) and gives
     its key value. A change with no key value is never said by code alone."""
     ident = item.facts.get("id")
     named = bool(ident) and str(ident).casefold() in text.casefold() or any(
         not everyday(word) for word in shared_words(topic_words(_subject(item)), topic_words(text)))
-    return named and _key_said(text, item) is True
+    return named and _key_said(text, item, ctx) is True
 
 
 async def _told(text: str, items: list[Receipt], ctx) -> set[int]:
@@ -1508,7 +1526,7 @@ async def _told(text: str, items: list[Receipt], ctx) -> set[int]:
 async def _unsaid(ledger: TurnLedger, text: str, ctx) -> list[Receipt]:
     """This turn's confirmed changes that `text`, what is left of a cut reply, does not tell the owner were made: not
     named with its key value, and not what Jev is sure it says."""
-    open_items = [item for item in _confirmed(ledger) if not _said_in_code(text, item)]
+    open_items = [item for item in _confirmed(ledger) if not _said_in_code(text, item, ctx)]
     told = await _told(text, open_items, ctx)
     return [item for i, item in enumerate(open_items) if i not in told]
 
@@ -1525,8 +1543,10 @@ def _check_in_stayed(ledger: TurnLedger, cut: str) -> Receipt | None:
 
 def _line(item: Receipt) -> str:
     """A confirmed change's line for the owner, never a bare "done: <tool> <action>"."""
-    line = _receipt_line(item)
-    return _PLAIN_LINE[item.tool] if line.startswith("done: ") else line
+    line = _receipt_line(item).rstrip()
+    if line.startswith("done: "):
+        return _PLAIN_LINE[item.tool]
+    return line if line.endswith((".", "!", "?")) else line + "."  # "saved rule #3: …" ends before the next words
 
 
 def confirmed_lines(unsaid: list[Receipt], ledger: TurnLedger, cut: str) -> list[str]:

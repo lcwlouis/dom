@@ -1241,7 +1241,9 @@ async def test_an_empty_or_failed_required_tool_retry_sends_the_first_answer(env
             make_client(script), [{"role": "user", "content": owner}], [a_tool("remind")],
             owner_ctx(env), required_tool=("remind", REMIND_REQUEST), **asked(owner),
         )
-    assert [bubble.text for bubble in actions.bubbles] == [first] and not actions.no_response
+    # the first answer, and since no reminder was set, a line that says so (review of #457)
+    assert [bubble.text for bubble in actions.bubbles] == [f"{first}\ni haven't set that reminder yet."]
+    assert not actions.no_response
     assert "Required tool retry gave nothing; the first answer goes out" in trace.steps
 
 
@@ -1862,8 +1864,8 @@ async def test_the_put_back_for_a_claimed_but_undone_request_names_the_tool_that
 class _FailingRetry:
     """Answers with the first reply, then raises on the retry (a timed-out call)."""
 
-    def __init__(self, first: dict, error: Exception):
-        self.steps, self.calls = [first, error], 0
+    def __init__(self, first: dict, error: Exception, *between: dict):
+        self.steps, self.calls = [first, *between, error], 0
 
     async def complete(self, messages, tools):
         self.calls += 1
@@ -1886,7 +1888,7 @@ async def test_a_required_tool_retry_that_raises_sends_the_first_answer(env):
         actions = await run_turn(client, [{"role": "user", "content": owner}], [a_tool("remind")], owner_ctx(env),
                                  required_tool=("remind", REMIND_REQUEST), **asked(owner))
     assert client.calls == 2
-    assert [bubble.text for bubble in actions.bubbles] == [first]
+    assert [bubble.text for bubble in actions.bubbles] == [f"{first}\ni haven't set that reminder yet."]
     assert "Required tool retry gave nothing; the first answer goes out" in trace.steps
 
 
@@ -1896,3 +1898,66 @@ async def test_a_failing_first_call_still_raises(env):
     client.steps.pop(0)
     with pytest.raises(httpx.ReadTimeout):
         await run_turn(client, [{"role": "user", "content": "hi"}], [a_tool("remind")], owner_ctx(env))
+
+
+def _tool_answering(name, result):
+    async def handler(args, ctx):
+        return result
+    return Tool(name, name, {"type": "object", "properties": {}}, handler, {"owner_dm"})
+
+
+@pytest.mark.parametrize(("result", "kept"), [
+    ('{"id": "r0123456789abcdef", "text": "buy bread", "when": "2026-01-02T17:00:00+00:00"}', False),  # it was set
+    ("error: when must be in the future", True),  # refused: nothing happened since the first answer
+])
+async def test_a_first_answer_written_before_a_tool_ran_is_never_sent_for_it(env, result, kept):
+    """Review of #457: "can't do reminders right now", then the retry set the reminder, then the next call timed out:
+    the stale first answer went out although the reminder existed."""
+    from dom.tools import REMIND_REQUEST
+
+    owner = "remind me tomorrow at 5pm to buy bread"
+    first = {"role": "assistant", "content": said("can't do reminders right now")}
+    called = {"role": "assistant", "content": None, "tool_calls": [call("remind", {"action": "create"})]}
+    client = _FailingRetry(first, httpx.ReadTimeout("slow"), called)
+    run = run_turn(client, [{"role": "user", "content": owner}], [_tool_answering("remind", result)], owner_ctx(env),
+                   required_tool=("remind", REMIND_REQUEST), **asked(owner))
+    if kept:
+        actions = await run
+        assert actions.bubbles[0].text.startswith("can't do reminders right now")
+    else:
+        with pytest.raises(httpx.ReadTimeout):
+            await run
+    assert client.calls == 3
+
+
+async def test_a_first_answer_is_never_kept_for_a_required_search(env):
+    """Review of #457: "the rovers won it 3-1." went out with no search behind it when the search retry timed out."""
+    owner = "who won the rovers game last night?"
+    client = _FailingRetry({"role": "assistant", "content": said("the rovers won it 3-1.")}, httpx.ReadTimeout("slow"))
+    with pytest.raises(httpx.ReadTimeout):
+        await run_turn(client, [{"role": "user", "content": owner}], [_tool_answering("web_search", "x")],
+                       owner_ctx(env), required_tool=("web_search", "Search first."))
+    assert client.calls == 2
+
+
+async def test_a_kept_first_answer_never_reads_as_a_reminder_set(env):
+    from dom.tools import REMIND_REQUEST
+
+    owner = "remind me tomorrow at 5pm to buy bread"
+    client = _FailingRetry({"role": "assistant", "content": said("you're all sorted.")}, httpx.ReadTimeout("slow"))
+    actions = await run_turn(client, [{"role": "user", "content": owner}], [a_tool("remind")], owner_ctx(env),
+                             required_tool=("remind", REMIND_REQUEST), **asked(owner))
+    text = "\n".join(bubble.text for bubble in actions.bubbles)
+    assert text.endswith("\ni haven't set that reminder yet.")  # the last word is what is true
+
+
+async def test_a_spend_cap_on_the_required_tool_retry_still_raises(env):
+    """The retry keeps the first answer only for a failed call: a spend cap stops the turn as it always did."""
+    from dom.llm import ChatBudgetExhausted
+    from dom.tools import REMIND_REQUEST
+
+    owner = "remind me yesterday at 5pm to buy bread"
+    client = _FailingRetry({"role": "assistant", "content": said("can't, that's in the past")}, ChatBudgetExhausted(()))
+    with pytest.raises(ChatBudgetExhausted):
+        await run_turn(client, [{"role": "user", "content": owner}], [a_tool("remind")], owner_ctx(env),
+                       required_tool=("remind", REMIND_REQUEST), **asked(owner))
