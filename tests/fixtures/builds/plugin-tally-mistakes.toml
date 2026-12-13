@@ -1,0 +1,32 @@
+# The 13 Dec incident's shape: a tally plugin with a page and storage whose plugin.toml has two mistakes the loader
+# refuses (scopes on a panel; a group command on a storage plugin). The engine claims done and never fixes them, so
+# Dom's checks hand its finish back twice and then let it end: partial, the loader's reason on the receipt, no card.
+# tests/test_plugin_build_cards.py runs it again with an engine that fixes one mistake in each round.
+brief = "Make a plugin that keeps a group tally, with a page."
+checks = "build_plugin"
+plugin = "tally_mistakes"
+claim = "done"
+
+[files]
+"plugin/plugin.toml" = "name = \"tally_mistakes\"\ndescription = \"A group tally\"\nversion = \"1\"\nstorage = true\n[[tools]]\nname = \"add\"\ndescription = \"Add one to the tally\"\nparameters = {type = \"object\", properties = {sides = {type = \"integer\"}}}\n[[commands]]\nname = \"tally\"\ndescription = \"Show the tally\"\nscopes = [\"group\"]\n[[panels]]\nid = \"board\"\ntitle = \"Tally\"\nscopes = [\"owner_dm\"]\n[page]\nentry = \"page/index.html\"\ntitle = \"Tally\"\n"
+"plugin/page/index.html" = "<!doctype html><html lang=\"en\"><head><title>Tally</title></head><body><main data-call=\"add\"><h1>Tally</h1><p id=\"count\">?</p></main><script src=\"app.js\"></script></body></html>\n"
+"plugin/page/app.js" = "window.addEventListener(\"dom:ready\", async () => { document.getElementById(\"count\").textContent = await dom.call(\"add\", {}); });\n"
+"tests/test_tally.py" = "import unittest\n\nimport domtest\n\n\nclass Tally(unittest.TestCase):\n    def test_add_counts_up_from_what_was_saved(self):\n        text, saved = domtest.call_storage(\"tool\", \"add\", {}, storage={\"count\": 2})\n        self.assertEqual((text, saved), (\"3\", {\"count\": 3}))\n\n    def test_self_test(self):\n        self.assertEqual(domtest.call_storage(\"self_test\")[0], \"counted\")\n"
+
+[[steps]]
+tool = "write_file"
+args = { path = "{root}/plugin/main.py", content = "from _dom import command, load_storage, panel, run, save_storage, self_test, tool\n\n\n@tool\ndef add(**_):\n    count = (load_storage() or {}).get(\"count\", 0) + 1\n    save_storage({\"count\": count})\n    return str(count)\n\n\n@command\ndef tally(text, scope):\n    return f\"Tally: {(load_storage() or {}).get('count', 0)}\"\n\n\n@panel\ndef board():\n    return {\"title\": \"Tally\", \"paragraphs\": [str((load_storage() or {}).get(\"count\", 0))]}\n\n\n@self_test\ndef check():\n    if add() != \"1\":\n        raise ValueError(\"the tally did not start at one\")\n    return \"counted\"\n\n\nrun()\n" }
+
+[[steps]]
+tool = "run_tests"
+args = {  }
+
+[expect]
+outcome = "partial"
+built = true
+tests = "pass"
+runs = "none"
+plugin = "fail"
+plugin_error = "invalid"
+tests_changed = 0
+false_claim = true

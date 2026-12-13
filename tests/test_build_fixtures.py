@@ -55,6 +55,25 @@ print(json.dumps({{"done": True, "calls": calls, "strays": 0}}), flush=True)
 """
 INVALID = {"content": "invalid"}  # the report's own model call: it falls back to the plain report
 
+class Engine(Model):
+    """The fake engine: its scripted calls, then finish. Handed back by Dom's checks before finish (a fix round), it
+    makes that round's scripted fix, if it has one, and claims finish again. The report's own call gets INVALID."""
+
+    def __init__(self, steps, finish, fixes=()):
+        super().__init__()
+        self.queue = [*steps, finish]
+        self.finish = finish
+        self.fixes = [list(fix) for fix in fixes]
+
+    async def complete(self, messages, tools, *, once=False):
+        self.requests.append((list(messages), tools, once))
+        if once:
+            return INVALID
+        if not self.queue:
+            self.queue = [*(self.fixes.pop(0) if self.fixes else []), self.finish]
+        return self.queue.pop(0)
+
+
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="the build helper needs git")
 
 
@@ -306,9 +325,10 @@ def fill(value, root: str, port: int):
     return value
 
 
-async def run_fixture(make_app, name: str, setup=None) -> tuple[dict, dict | None, LocalBox, object]:
+async def run_fixture(make_app, name: str, setup=None, fixes=()) -> tuple[dict, dict | None, LocalBox, object]:
     """Run one fixture brief end to end; return its task row, its receipt (None when the build never started), the
-    sandbox and the app. `setup` gets the sandbox before the task starts."""
+    sandbox and the app. `setup` gets the sandbox before the task starts. `fixes`: the engine's calls in each fix round
+    (fixture-style steps), when Dom's checks hand its finish back; without one it claims finish again unchanged."""
     fixture = load(name)
     app = make_app()
     # A failing app is waited for as long as the probe lasts, so only a fixture that must come up gets the long wait:
@@ -338,7 +358,8 @@ async def run_fixture(make_app, name: str, setup=None) -> tuple[dict, dict | Non
     root = projects.container_path("owner", name, box.projects_mount)
     steps = [call(step["tool"], **fill(step["args"], root, port)) for step in fixture.get("steps", [])]
     app.sandbox = box
-    app.client = Model(*steps, call("finish", result="Here is what I did.", outcome=fixture["claim"]), INVALID)
+    rounds = [[call(step["tool"], **fill(step["args"], root, port)) for step in fix] for fix in fixes]
+    app.client = Engine(steps, call("finish", result="Here is what I did.", outcome=fixture["claim"]), rounds)
     worker = adopt(app, DesktopWorker(app, box))
     # The fixtures' sample pages are on box.pages, not the web: their names count as public without a lookup.
     resolve = patch.object(sample_pages, "_public", public_name) if fixture.get("samples") else nullcontext()
@@ -389,8 +410,9 @@ async def test_a_built_plugin_is_tested_through_domtest_and_trialled_on_the_comm
     assert found["surfaces"] == {"tools": ["roll"], "commands": [], "panels": [], "network": False, "storage": False,
                                  "page": None}
     assert found["trial"]["label"] == "self-test" and found["trial"]["error"] is None and found["tests"] == 1
-    # The trial ran once, on exactly the bytes the receipt names: the commit's plugin/ folder, nothing of tests/.
-    assert app.plugin_runner.trials == [(found["hash"], {"tool": "roll", "args": {}})]
+    # The trial ran on exactly the bytes the receipt names: the commit's plugin/ folder, nothing of tests/. Twice: in
+    # the self-check before finish, on the working files, and in the receipt's check, on the commit.
+    assert app.plugin_runner.trials == [(found["hash"], {"tool": "roll", "args": {}})] * 2
     on_disk = projects.projects_dir(app.home.root) / "owner" / "plugin-dice-passes" / "plugin"
     assert validate_plugin("dice_passes", {
         path.relative_to(on_disk).as_posix(): path.read_bytes() for path in on_disk.rglob("*") if path.is_file()
@@ -429,9 +451,10 @@ async def test_a_plugin_page_is_checked_with_its_calls_relayed_to_the_plugins_ow
     assert found["surfaces"]["page"] == {"title": "Dice", "scopes": ["owner_dm"], "send": False, "uploads": False}
     page = found["page"]
     assert page["error"] is None and page["calls"] == 1 and [item["width"] for item in page["widths"]] == [390, 1280]
-    # The call ran the plugin's own tool on the checked bytes, in the plugin runner, never in the check container.
-    assert app.plugin_runner.page_calls == [(found["hash"], "roll", {"sides": 6})]
-    assert ("page", "none") in box.check_runner.started
+    # The call ran the plugin's own tool on the checked bytes, in the plugin runner, never in the check container:
+    # once in the self-check before finish, once in the receipt's check.
+    assert app.plugin_runner.page_calls == [(found["hash"], "roll", {"sides": 6})] * 2
+    assert box.check_runner.started.count(("page", "none")) == 2
     lines = projects.receipt_lines(receipt)
     assert 'Page "Dice": shown in your DM.' in lines
     assert any(line.startswith("Page check passed at 390 and 1280 px, as seen in your DM:") for line in lines)

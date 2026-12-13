@@ -101,6 +101,12 @@ _TOOLS = {
         {},
     ),
     "stop_server": ("Stop the app that serve started.", {}),
+    "run_checks": (
+        "Run Dom's own checks on the build as it stands: the project's tests, and for a plugin build Dom's plugin "
+        "loader on plugin/, its tests, its self_test trial and its page check. Returns exactly what fails, or that they "
+        "pass. finish runs them too.",
+        {},
+    ),
     "finish": ("Finish with a concise result, how it went and optional sandbox files to send. outcome is done only when "
                "everything the brief asked is done and you checked it, partial when some of it is left, and blocked when "
                "you could not do it.", {
@@ -119,7 +125,7 @@ _METHODS = {
 # Dom's own tasks (W13) only: the host runs the query through Dom's search providers, so the sandbox never reaches them.
 SEARCH = "search"
 # What a build adds; plain tasks are never offered these.
-CODING = ("edit_file", "search_files", "git", "run_tests", "serve", "stop_server")
+CODING = ("edit_file", "search_files", "git", "run_tests", "serve", "stop_server", "run_checks")
 NAMES = tuple(name for name in _TOOLS if name != SEARCH and name not in CODING)  # what the owner's own desktop tasks are offered
 MAX_SEARCHES = 5  # per self-directed task; each call is also a step
 QUERY_LIMIT = 120

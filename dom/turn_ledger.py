@@ -39,6 +39,13 @@ HELD_SUBSCRIPTION_RESULT = (
     "Waiting for the owner's OK on a card: a build on the owner's subscription always asks first, with the brief and "
     "its limits. It has not started and is not queued. Tell the owner it is waiting on their OK."
 )
+# The same for `draft_plugin` (dom.plugins.tools): the card is the build's start card, never the plugin's own.
+HELD_PLUGIN_RESULT = (
+    "Waiting for the owner's OK on a start card: this turn read outside content, so the plugin's build starts only if "
+    "he taps Approve. It has not started and is not queued. That card only starts the build: no plugin card exists, "
+    "and one appears only if the build ends done, with a plugin that loads and passes your checks. Tell him the build "
+    "is waiting on his OK to start."
+)
 WAITING_TASK_LINE = "that task is waiting on your ok before it starts."
 
 Outcome = Literal["done", "pending", "refused"]
@@ -109,7 +116,7 @@ def receipt(function: dict, result: str) -> Receipt:
                          for row in parsed if isinstance(row, dict)]
     if name == "message_chat" and result == HELD_RESULT:
         facts["held"] = True
-    if name == "start_desktop_task" and result in (HELD_TASK_RESULT, HELD_SUBSCRIPTION_RESULT):
+    if name == "start_desktop_task" and result in (HELD_TASK_RESULT, HELD_SUBSCRIPTION_RESULT, HELD_PLUGIN_RESULT):
         facts["held_task"] = True
     lower = result.strip().lower()
     if name == "watch_video":  # the result's first line is Dom's own code saying what he got of the video
