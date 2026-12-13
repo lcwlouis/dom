@@ -11,6 +11,7 @@ from dom.store.store import (
     _MESSAGE_COLUMNS,
     _iso,
     _row_to_message,
+    bind_effect,
 )
 
 
@@ -415,12 +416,27 @@ class MindMixin:
         its due time (once acted on, when Dom did it), its care level, its expiry and where it goes."""
         def update() -> bool:
             with self._tx() as conn:
-                return self._settle_follow_up(
+                settled = self._settle_follow_up(
                     conn, item_id, at, state=state, why=why, due_at=due_at, care=care, drop_reason=drop_reason,
                     expires_at=expires_at, target_chat_id=target_chat_id, kind=kind,
                 )
+                if settled:  # a turn's drop is bound to its effect in this same commit (dom.turn_effects)
+                    row = conn.execute("SELECT gist, state FROM mind WHERE id = ?", (item_id,)).fetchone()
+                    bind_effect(conn, "between_chats", item_id, {"gist": row["gist"], "state": row["state"]})
+                return settled
 
         return await self._run(update)
+
+    async def follow_ups_dropped(self, since: datetime, reason: str) -> list[str]:
+        """The gists of follow-ups closed since a time for one reason (the owner calling them off), newest first."""
+        def select() -> list[str]:
+            rows = self._conn.execute(
+                "SELECT gist FROM mind WHERE kind = 'follow_up' AND state = 'dropped' AND drop_reason = ? "
+                "AND updated_at >= ? ORDER BY updated_at DESC LIMIT 8", (reason, _iso(since)),
+            )
+            return [row[0] for row in rows]
+
+        return await self._run(select)
 
     @staticmethod
     def _settle_follow_up(

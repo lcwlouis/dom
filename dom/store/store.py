@@ -17,6 +17,7 @@ import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
@@ -126,6 +127,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (77, "0076_mind_message_chat.sql"),
     (78, "0077_memory_fact_uses.sql"),
     (79, "0078_pending_sends.sql"),
+    (80, "0079_turn_effects.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 UNSEND_WINDOW = timedelta(hours=48)  # Telegram lets a bot delete its own message for this long
@@ -306,6 +308,7 @@ def forget_old_bot_cards(conn: sqlite3.Connection, chats: Iterable[str], now: st
     for chat_id in chats:
         conn.execute("DELETE FROM pending_turns WHERE chat_id = ?", (chat_id,))
         conn.execute("DELETE FROM pending_sends WHERE chat_id = ?", (chat_id,))
+        conn.execute("DELETE FROM turn_effects WHERE chat_id = ?", (chat_id,))
         conn.execute("DELETE FROM menu_cards WHERE chat_id = ?", (chat_id,))
         conn.execute("UPDATE cross_chat SET sent_msg_id = NULL WHERE target_chat_id = ?", (chat_id,))
         if chat_id == owner_chat:
@@ -373,6 +376,24 @@ def _now() -> str:
 def _now_here() -> str:
     """`_now` as the mixins call it: looked up here on every call, so patching `dom.store.store._now` reaches them."""
     return _now()
+
+
+# The confirmed change (a `turn_effects` row, dom.turn_effects) whose tool runs in this task, if any. The reminder or
+# follow-up the tool writes is bound to it inside that write's own transaction (`bind_effect`), so after a crash the
+# row says exactly which object the change made, or that it made none. `asyncio.to_thread` carries it into `_run`.
+TURN_EFFECT: ContextVar[int | None] = ContextVar("turn_effect", default=None)
+
+
+def bind_effect(conn: sqlite3.Connection, tool: str, object_id: int, snapshot: dict[str, Any]) -> None:
+    """In the change's transaction: the running turn effect made this object, which stood as `snapshot` after it. Only
+    an effect of `tool`'s own kind is bound, and only once, so neither a write of another kind nor a second write made in
+    the same task (or one it spawned) ever stands in for the change."""
+    effect = TURN_EFFECT.get()
+    if effect is not None:
+        conn.execute(
+            "UPDATE turn_effects SET object_id = ?, object_json = ? WHERE id = ? AND tool = ? AND object_id IS NULL",
+            (object_id, json.dumps(snapshot, ensure_ascii=False, default=str), effect, tool),
+        )
 
 
 def _iso(at: datetime) -> str:

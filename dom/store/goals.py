@@ -260,6 +260,13 @@ class GoalsMixin:
 
         return await self._run(update)
 
+    async def reminder_goal(self, reminder_id: int) -> int | None:
+        """The goal a reminder is a check-in for, if any."""
+        row = await self._run(lambda: self._conn.execute(
+            "SELECT goal_id FROM goal_reminders WHERE reminder_id = ? ORDER BY goal_id LIMIT 1", (reminder_id,),
+        ).fetchone())
+        return row[0] if row is not None else None
+
     async def link_goal_reminder(
         self, owner_id: int, goal_id: int, reminder_id: int, at: str, *, source: str = "owner",
     ) -> str:

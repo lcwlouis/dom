@@ -611,16 +611,117 @@ class MessagesMixin:
         ).fetchall())
         return [{**dict(row), "thread_id": row["topic"] or None} for row in rows]
 
-    async def end_send(self, chat_id: int | str, thread_id: int | None, *, read_through: int | None = None) -> None:
+    async def end_send(
+        self, chat_id: int | str, thread_id: int | None, *, read_through: int | None = None,
+        told_through: int | None = None,
+    ) -> None:
         """The reply's send settled: forget it, and with `read_through`, mark the topic read through that message in
-        the same transaction (a reply settled after a cut-off still answered its messages)."""
-        await self._run(self._end_send, str(chat_id), thread_id, read_through)
+        the same transaction (a reply settled after a cut-off still answered its messages). With `told_through`, every
+        word of it went out, so the confirmed changes its turn made (`turn_effects`, for messages through that one) are
+        told, and forgotten in that transaction too."""
+        await self._run(self._end_send, str(chat_id), thread_id, read_through, told_through)
 
-    def _end_send(self, chat_id: str, thread_id: int | None, read_through: int | None) -> None:
+    def _end_send(
+        self, chat_id: str, thread_id: int | None, read_through: int | None, told_through: int | None = None,
+    ) -> None:
         with self._tx() as conn:
             conn.execute("DELETE FROM pending_sends WHERE chat_id = ? AND topic = ?", (chat_id, _topic_key(thread_id)))
             if read_through is not None:
                 self._advance_read(conn, chat_id, read_through, thread_id, _now())
+            if told_through is not None:
+                self._forget_effects(conn, chat_id, thread_id, told_through)
+
+    # ---- confirmed changes on their way to a reply (turn_effects; see dom.turn_effects) ------------------------------
+
+    async def begin_effect(
+        self, chat_id: int | str, thread_id: int | None, trigger_msg_id: int, tool: str, action: str, arguments: str,
+        before: dict[str, Any], *, at: datetime,
+    ) -> int:
+        """Note a confirmed change a turn's tool is about to make, with what its object looked like just before."""
+        return await self._run(lambda: self._conn.execute(
+            "INSERT INTO turn_effects (chat_id, topic, trigger_msg_id, tool, action, arguments, before_json, started_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (str(chat_id), _topic_key(thread_id), trigger_msg_id, tool, action, arguments,
+             json.dumps(before, ensure_ascii=False), at.isoformat()),
+        ).lastrowid)
+
+    async def finish_effect(self, effect_id: int, result: str, *, at: datetime) -> None:
+        """The tool answered: its result, done or refused, is what the change came to."""
+        await self._run(lambda: self._conn.execute(
+            "UPDATE turn_effects SET result = ?, finished_at = ? WHERE id = ?", (result, at.isoformat(), effect_id),
+        ))
+
+    async def turn_effects(self, chat_id: int | str) -> list[dict[str, Any]]:
+        """The chat's changes whose turn never settled, oldest first, with `thread_id` (None for General) and `before`."""
+        rows = await self._run(lambda: self._conn.execute(
+            "SELECT * FROM turn_effects WHERE chat_id = ? ORDER BY id", (str(chat_id),),
+        ).fetchall())
+        return [{**dict(row), "thread_id": row["topic"] or None, "before": json.loads(row["before_json"]),
+                 "object": json.loads(row["object_json"]) if row["object_json"] else None}
+                for row in rows]
+
+    async def try_telling_effects(self, ids: Iterable[int], *, step: int = 1) -> int:
+        """One more message is about to tell these changes (`step` -1: that try never left, so it doesn't count): how
+        many tries that makes (the most of any of them)."""
+        ids = [(effect_id,) for effect_id in ids]
+
+        def count() -> int:
+            with self._tx() as conn:
+                conn.executemany("UPDATE turn_effects SET tell_attempts = MAX(0, tell_attempts + ?) WHERE id = ?",
+                                 [(step, effect_id) for (effect_id,) in ids])
+                marks = ",".join("?" * len(ids))
+                return conn.execute(
+                    f"SELECT COALESCE(MAX(tell_attempts), 0) FROM turn_effects WHERE id IN ({marks})",
+                    [effect_id for (effect_id,) in ids],
+                ).fetchone()[0]
+
+        return await self._run(count)
+
+    async def give_up_effects(
+        self, chat_id: int | str, thread_id: int | None, ids: Iterable[int], read_through: int, event: str,
+    ) -> None:
+        """Changes that can't be told in the chat (its message keeps failing, or they are too old to be news): the owner
+        hears them among his events, the messages that asked for them are read, and they are forgotten, in one
+        transaction, so the chat is never held up and a restart neither tells nor makes them again."""
+        ids = [(effect_id,) for effect_id in ids]
+
+        def give_up() -> None:
+            at = _now()
+            with self._tx() as conn:
+                conn.executemany("DELETE FROM turn_effects WHERE id = ?", ids)
+                self._advance_read(conn, str(chat_id), read_through, thread_id, at)
+                self._insert_owner_event(conn, event, at)
+            self._append_owner_event_transcript(event, at)
+
+        await self._run(give_up)
+
+    async def forget_effects(self, chat_id: int | str, thread_id: int | None, through: int | None = None) -> None:
+        """The turn settled without a reply to finish (it said nothing, or what it said all went out): its changes need
+        no telling. `through` keeps a newer message's changes."""
+        await self._run(lambda: self._forget_effects(self._conn, str(chat_id), thread_id, through))
+
+    @staticmethod
+    def _forget_effects(conn: sqlite3.Connection, chat_id: str, thread_id: int | None, through: int | None) -> None:
+        conn.execute(
+            "DELETE FROM turn_effects WHERE chat_id = ? AND topic = ? AND (? IS NULL OR trigger_msg_id <= ?)",
+            (chat_id, _topic_key(thread_id), through, through),
+        )
+
+    async def drop_effects(self, ids: Iterable[int]) -> None:
+        """Changes that came to nothing (the tool refused, or never got to make them): nothing to tell, and the turn
+        that asked for them is answered again as usual."""
+        ids = [(effect_id,) for effect_id in ids]
+        await self._run(lambda: self._conn.executemany("DELETE FROM turn_effects WHERE id = ?", ids))
+
+    def effects_told(self, ids: Iterable[int]) -> RecordHook:
+        """For `commit_with`: the message telling (or asking) the owner about cut-off changes is recorded, and in that
+        same transaction they are forgotten, so a restart neither tells nor makes them again."""
+        ids = [(effect_id,) for effect_id in ids]
+
+        def forget(conn: sqlite3.Connection, _msg: StoredMessage) -> None:
+            conn.executemany("DELETE FROM turn_effects WHERE id = ?", ids)
+
+        return forget
 
     async def mark_chat_read(
         self, chat_id: int | str, up_to_msg_id: int, *, thread_id: int | None = None,

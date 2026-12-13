@@ -334,7 +334,10 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
             result = ctx.reminders.describe({**row, "status": "cancelled"})
         else:
             return "error: that reminder is no longer active"
-        return json.dumps({"action": action, **result}, ensure_ascii=False)
+        result = {"action": action, **result}
+        if ctx.app is not None and (goal_id := await ctx.app.store.reminder_goal(reminder_id)) is not None:
+            result["goal_id"] = await ctx.app.store.public_id("g", goal_id)  # a goal's check-in moved or cancelled
+        return json.dumps(result, ensure_ascii=False)
     if missing := [key for key in ("text", "when") if not (isinstance(args.get(key), str) and args[key].strip())]:
         return MISSING_REMINDER_FIELD.format(fields=" and ".join(missing), verb="is" if len(missing) == 1 else "are")
     goal_ref = args.get("goal_id")
@@ -1520,7 +1523,11 @@ async def _between_chats(args: dict, ctx: TurnCtx) -> str:
             "error: Not changed: you read outside content in this turn, so only the owner changes these rules. Tell "
             "him he can say it again in a new message, or change them on the Between chats page."
         )
-    return await ctx.app.dispatch.cross_chat.rule(args)
+    # Calling off one follow-up goes by the owner's own words this turn (ctx.owner_texts holds only what he wrote, never
+    # what he forwarded), read by Jev in the tool: the model's say-so never drops one. It only does less, so a turn that
+    # read outside content may still drop one, if his own words ask.
+    owner_texts = ctx.owner_texts if ctx.owner_texts_unread else None
+    return await ctx.app.dispatch.cross_chat.rule(args, owner_texts)
 
 
 BETWEEN_CHATS = Tool(
@@ -1530,18 +1537,21 @@ BETWEEN_CHATS = Tool(
         "someone elsewhere asks for him, passing his answers back, checking back on what people told you (follow-ups), and "
         "passing news from one chat to another (news). "
         "Save one whenever he tells you to stop, or that something is fine (\"stop pinging me from the book club\", "
-        "\"don't ping me about memes\", \"stop checking in on Sam\", \"never pass work stuff on\"), before you say you will. Without a description a rule is a switch kept exactly; with one (\"memes\") it is a lesson you weigh."
+        "\"don't ping me about memes\", \"stop checking in on Sam\", \"never pass work stuff on\"), before you say you will. Without a description a rule is a switch kept exactly; with one (\"memes\") it is a lesson you weigh. "
+        "When he waves off one thing you were going to check back on (\"no need to ask about the badminton\"), call drop "
+        "with that thing in `description`: it closes that one follow-up, not a rule. Say it is dropped only if the tool "
+        "says so; if it refuses, tell him what is open or ask which he means."
     ),
     schema={
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["add", "list", "remove"]},
+            "action": {"type": "string", "enum": ["add", "list", "remove", "drop"]},
             "effect": {"type": "string", "enum": ["never", "ask", "free"], "description": "add: never, ask him first, or fine (checking back and news take only never)"},
             "about": {"type": "string", "enum": ["pings", "follow_ups", "news", "everything"], "description": "add: what it covers (default pings)"},
             "chat": {"type": "string", "description": "add: the one chat it is about, by title or ID"},
             "person": {"type": "string", "description": "add: the one person it is about, by name or handle"},
-            "description": {"type": "string", "maxLength": 300, "description": "add: what kind of thing, in his words"},
-            "id": {"type": "integer", "description": "remove: the rule's number"},
+            "description": {"type": "string", "maxLength": 300, "description": "add: what kind of thing, in his words; drop: the follow-up he waves off, in his words"},
+            "id": {"type": "integer", "description": "remove: the rule's number; drop: the follow-up's number, when list showed several"},
         },
         "required": ["action"],
         "additionalProperties": False,
