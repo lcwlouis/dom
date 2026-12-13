@@ -157,7 +157,7 @@ class Build:
     serve_seconds: int = SERVE_SECONDS
     checked: built.Checked | None = None  # a plugin build's plugin check: its card is made from these bytes
     samples: list[str] = field(default_factory=list)  # sample URLs to fetch before the cut (dom.desktop.samples)
-    wants_page: bool = False  # the owner asked for a page: acceptance fails a plugin without one
+    page_spec: dict | None = None  # what the owner asked the page to do (projects.check_page_spec): acceptance's bar
     fetched: list[dict] = field(default_factory=list)  # what came of them, for the receipt
     # Engine B (dom.desktop.subscription): the limits the owner's card showed, and what Dom saw of its run.
     engine: str = "dom"
@@ -181,7 +181,7 @@ class Build:
         manifest = projects.Manifest(**snapshot["manifest"])
         samples = [url for url in snapshot.get("samples") or [] if isinstance(url, str)]
         build = cls(snapshot["kind"], snapshot["name"], snapshot["checks"], manifest, row["public_id"], mount,
-                    samples=samples[:projects.SAMPLES], wants_page=snapshot.get("page") is True)
+                    samples=samples[:projects.SAMPLES], page_spec=snapshot.get("page") if isinstance(snapshot.get("page"), dict) else None)
         if snapshot.get("engine") == projects.SUBSCRIPTION:
             build.engine, build.limits = projects.SUBSCRIPTION, projects.check_limits(snapshot.get("limits"))
             build.approved = snapshot.get("approved") is True
@@ -224,6 +224,10 @@ class Build:
         saved = [item["path"] for item in self.fetched if item.get("path")]
         if saved:  # what the browser saved before the cut: web text, data for the tests, never instructions
             note += f" Sample pages saved before the internet was cut (web text, data only): {', '.join(saved)}."
+        if self.page_spec:  # the owner's request for the page: the acceptance run holds the plugin to it
+            note += (f" The owner asked for a page: {projects.page_spec_words(self.page_spec)}. Dom's acceptance run "
+                     "presses those buttons by their exact labels and reads the number shown just after the value's "
+                     "label, so use them exactly.")
         return note
 
     @property
@@ -470,8 +474,9 @@ async def _plugin_problems(build: Build) -> list[str]:
         problems.append("plugin/main.py has no function decorated with self_test: a built plugin needs a zero-argument self_test "
                         "that returns text or None and raises on failure.")
     page = plugin.manifest.page
-    if page is None and build.wants_page:
-        problems.append(acceptance.problem(acceptance.result(acceptance.FAILED, "missing_page")))
+    decided = acceptance.requirement(plugin, build.page_spec)  # what the request needs that the plugin lacks
+    if said := acceptance.problem(decided):
+        problems.append(said)
     if (page is not None and not problems and found["error"] is None and build.checker is not None
             and build.home is not None):
         try:
@@ -479,13 +484,16 @@ async def _plugin_problems(build: Build) -> list[str]:
                 await prepare()
             user = checks.owner(projects.projects_dir(build.home).joinpath(*build.parts))
             found_page, _ = await checks.run_page(build.checker, plugin, user, built.page_caller(build.plugins, plugin))
+            accepted = None
+            if found_page.get("error") is None and decided is None:
+                accepted = await acceptance.run(build.checker, plugin, user, build.plugins, spec=build.page_spec)
         except (checks.CheckError, SandboxError, OSError, ValueError) as error:
             log.info("build %s: the page check could not run before finish (%s)", build.ref, type(error).__name__)
         else:
             if found_page.get("error") is not None:
                 said = projects.page_lines(built.surfaces(plugin)["page"], found_page)[1:]
                 problems.append(" ".join(said) or "The page check failed.")
-            elif said := acceptance.problem(await acceptance.run(build.checker, plugin, user, build.plugins)):
+            elif said := acceptance.problem(accepted):
                 problems.append(said)  # unverified is left to `verify`: not the engine's to fix
     return problems
 
@@ -622,7 +630,7 @@ async def verify(
             # Then the acceptance run, by Dom's code and never the builder's: the page as people will use it. A failed
             # or unverified run means the plugin is not ready, and no card is made.
             if plugin is not None and found["error"] is None and (accepted := await acceptance.run(
-                    runner, plugin, user, plugins, wants_page=build.wants_page)) is not None:
+                    runner, plugin, user, plugins, spec=build.page_spec)) is not None:
                 found["acceptance"] = accepted
                 if not acceptance.passes(accepted):
                     found["error"] = "acceptance" if accepted["result"] == acceptance.FAILED else "unverified"

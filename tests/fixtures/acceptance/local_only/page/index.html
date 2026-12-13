@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Group tally</title></head>
+<body>
+<main>
+  <h1>Group tally</h1>
+  <p>Count: <output id="count">0</output></p>
+  <button id="add" type="button">Add one</button>
+  <button id="take" type="button">Take one</button>
+  <p id="note" role="status"></p>
+</main>
+<script>
+  const count = document.getElementById("count"), note = document.getElementById("note");
+  const show = (text) => { count.textContent = String(JSON.parse(text).count); };
+  const pending = {};  // per button, the press waiting to be counted: a retry sends the same id
+  const press = async (by) => {
+    pending[by] = pending[by] || Math.random().toString(36).slice(2);
+    try {
+      show(await dom.call("change", { op: pending[by], by }));
+      delete pending[by];
+      note.textContent = "";
+    } catch (error) {
+      note.textContent = "Not saved. Press again.";
+    }
+  };
+  window.addEventListener("dom:ready", async () => { show(await dom.call("tally", {})); });
+  document.getElementById("add").addEventListener("click", () => { count.textContent = String(Number(count.textContent) + 1); });
+  document.getElementById("take").addEventListener("click", () => press(-1));
+</script>
+</body>
+</html>

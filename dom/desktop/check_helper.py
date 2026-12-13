@@ -659,15 +659,19 @@ class Width:
 def open_target(cdp, url, width, height, found):
     """A new tab at `width`, its events going to `found`, navigating to `url`: (its target id, its session)."""
     target = cdp.call("Target.createTarget", {"url": "about:blank"})["targetId"]
-    session = cdp.call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
-    found.sessions.add(session)
-    for domain in ("Page.enable", "Runtime.enable", "Log.enable", "Network.enable", "Audits.enable"):
-        cdp.call(domain, session=session)
-    cdp.call("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True},
-             session=session)
-    cdp.call("Emulation.setDeviceMetricsOverride", {"width": width, "height": height, "deviceScaleFactor": 1,
-                                                    "mobile": width < 600}, session=session)
-    cdp.send("Page.navigate", {"url": url}, session=session)  # the frame waits on us: no blocking
+    try:
+        session = cdp.call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
+        found.sessions.add(session)
+        for domain in ("Page.enable", "Runtime.enable", "Log.enable", "Network.enable", "Audits.enable"):
+            cdp.call(domain, session=session)
+        cdp.call("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True},
+                 session=session)
+        cdp.call("Emulation.setDeviceMetricsOverride", {"width": width, "height": height, "deviceScaleFactor": 1,
+                                                        "mobile": width < 600}, session=session)
+        cdp.send("Page.navigate", {"url": url}, session=session)  # the frame waits on us: no blocking
+    except BaseException:
+        close_target(cdp, target)  # a tab that never opened fully is never left behind
+        raise
     return target, session
 
 
@@ -808,10 +812,20 @@ def page(req):
 
 ACCEPT_STEPS = 60
 ACCEPT_CALLS = 150  # every viewer's calls together, in one run
-ACCEPT_TEXT = 4000  # of a frame's visible text, per read
-# What a viewer presses: the page's first button that is not disabled, from Dom's own world in the frame.
-PRESS = ("(() => { const button = Array.from(document.querySelectorAll('button')).find((item) => !item.disabled); "
-         "if (!button) return false; button.click(); return true; })()")
+ACCEPT_TEXT = 200_000  # of a frame's visible text, per read (a longer one is cut, and says so)
+# What a viewer does to press a button: first type a made-up value into each empty text, number or search field and
+# text area (as a person fills a form before pressing Add), firing input and change events, then press the button
+# whose label (its text, aria-label or value) is the one the owner's request names, from Dom's own world in the frame.
+# The label goes in as JSON.
+PRESS = ("((label) => { const norm = (text) => String(text || '').replace(/\\s+/g, ' ').trim(); "
+         "for (const field of document.querySelectorAll('input:not([type]), input[type=text], input[type=search], "
+         "input[type=number], textarea')) { if (field.disabled || field.readOnly || field.value) continue; "
+         "field.value = field.type === 'number' ? '1' : 'Sample item'; "
+         "for (const kind of ['input', 'change']) field.dispatchEvent(new Event(kind, { bubbles: true })); } "
+         "const button = Array.from(document.querySelectorAll('button, [role=button], input[type=button], "
+         "input[type=submit]')).find((item) => !item.disabled && [item.textContent, item.getAttribute('aria-label'), "
+         "item.value].some((text) => norm(text) === label)); "
+         "if (!button) return false; button.click(); return true; })(%s)")
 READ = "document.body ? document.body.innerText : null"
 
 
@@ -827,7 +841,7 @@ def in_frame(cdp, session, found, expression):
 
 def accept(req):
     """The acceptance run (dom.desktop.acceptance): the plugin's page as several viewers use it, in a headless
-    browser. Dom's script says, step by step, which viewer's tab to open, press (its first button), read (the frame's
+    browser. Dom's script says, step by step, which viewer's tab to open, press (a button, by its label), read (the frame's
     visible text) or close; each viewer has its own shell (`shells`), and their calls go to Dom with the tab and step,
     so Dom answers each from that viewer's chat. Prints the call lines, a line per press and read, then a last line."""
     work = req["work"]
@@ -859,13 +873,15 @@ def accept(req):
                 close_target(cdp, tabs.pop(tab)[0])
             elif do == "press":
                 _, session, found = tabs[tab]
-                pressed = in_frame(cdp, session, found, PRESS) is True
+                pressed = in_frame(cdp, session, found, PRESS % json.dumps(str(step.get("label") or ""))) is True
                 settle(cdp, [item[2] for item in tabs.values()], calls)
                 say({"pressed": index, "found": pressed})
             elif do == "read":
                 _, session, found = tabs[tab]
                 text = in_frame(cdp, session, found, READ)
-                say({"read": index, "text": " ".join(text.split())[:ACCEPT_TEXT] if isinstance(text, str) else None})
+                text = " ".join(text.split()) if isinstance(text, str) else None
+                say({"read": index, "text": text[:ACCEPT_TEXT] if text is not None else None,
+                     "cut": text is not None and len(text) > ACCEPT_TEXT})
     finally:
         for target, _, _ in tabs.values():
             close_target(cdp, target)

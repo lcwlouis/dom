@@ -904,7 +904,7 @@ def prepare(home: Path, spec: dict, approved: Manifest | None = None) -> dict:
                      "policy": spec.get("policy"), "approved": spec.get("approved") is True,
                      "outside_content": spec.get("outside_content") is not False}
     return snapshot | ({"samples": spec["samples"]} if spec.get("samples") else {}) | (
-        {"page": True} if spec.get("page") is True else {})
+        {"page": spec["page"]} if isinstance(spec.get("page"), dict) else {})
 
 
 def _rewrite(parent: Path, name: str, manifest: bytes) -> None:
@@ -973,7 +973,7 @@ def build_spec(args: dict) -> dict | None:
     samples = check_samples(args.get("sample_urls"))
     if samples and checks != PLUGIN_CHECKS:
         raise ProjectError("sample_urls only go with a plugin build")
-    page = args.get("page") is True  # the owner asked for a page: acceptance fails a plugin without one
+    page = check_page_spec(args.get("page"))  # what the owner asked the page to do: acceptance holds the plugin to it
     if page and checks != PLUGIN_CHECKS:
         raise ProjectError("page only goes with a plugin build")
     create = None
@@ -994,7 +994,70 @@ def build_spec(args: dict) -> dict | None:
             spec["limits"] = check_limits(args["limits"])
         if "policy" in args:  # the agent and its rules the card showed: no run goes ahead under others
             spec["policy"] = check_policy(args["policy"])
-    return spec | ({"samples": samples} if samples else {}) | ({"page": True} if page else {})
+    return spec | ({"samples": samples} if samples else {}) | ({"page": page} if page else {})
+
+
+PAGE_SPEC_SCOPES = ("owner_dm", "friend_dm", "group")
+PAGE_LABEL = 40
+PAGE_BUTTONS = 4
+PAGE_CHANGE = 1000
+
+
+def check_page_spec(value: object) -> dict | None:
+    """What the owner asked a plugin's page to do, as `draft_plugin` states it from the request (never from what a
+    build makes): where people use it (`scope`), whether it keeps state shared by everyone in the chat and kept between
+    visits (`shared_state`), and, for such a page, the number it shows (`value_label`, the text just before it), where
+    that number starts (`start`) and the buttons that change it (`buttons`: each `label` and its `change`). The
+    acceptance run (dom.desktop.acceptance) checks the plugin against this. None when no page was asked for."""
+    if value in (None, False):
+        return None
+    if not isinstance(value, dict):
+        raise ProjectError("page is an object: scope, shared_state, and for a counter value_label, start and buttons")
+    unknown = set(value) - {"scope", "shared_state", "value_label", "start", "buttons"}
+    if unknown:
+        raise ProjectError(f"page has unknown keys: {', '.join(sorted(unknown))}")
+    scope = value.get("scope")
+    if scope not in PAGE_SPEC_SCOPES:
+        raise ProjectError(f"page scope must be one of {', '.join(PAGE_SPEC_SCOPES)}")
+    if not isinstance(value.get("shared_state"), bool):
+        raise ProjectError("page shared_state must be true or false")
+    spec: dict = {"scope": scope, "shared_state": value["shared_state"]}
+
+    def label(text: object, what: str) -> str:
+        if not isinstance(text, str) or not text.strip() or len(text) > PAGE_LABEL:
+            raise ProjectError(f"page {what} must be 1 to {PAGE_LABEL} characters")
+        return " ".join(text.split())
+
+    if value.get("value_label") is not None:
+        spec["value_label"] = label(value["value_label"], "value_label")
+    start = value.get("start", 0)
+    if type(start) is not int or abs(start) > PAGE_CHANGE:
+        raise ProjectError(f"page start must be a whole number within {PAGE_CHANGE}")
+    spec["start"] = start
+    buttons = value.get("buttons") or []
+    if not isinstance(buttons, list) or len(buttons) > PAGE_BUTTONS:
+        raise ProjectError(f"page buttons is a list of at most {PAGE_BUTTONS}")
+    spec["buttons"] = []
+    for button in buttons:
+        if not isinstance(button, dict) or set(button) != {"label", "change"}:
+            raise ProjectError("each page button has a label and a change")
+        change = button["change"]
+        if type(change) is not int or not 0 < abs(change) <= PAGE_CHANGE:
+            raise ProjectError(f"a page button's change is a whole number, not 0, within {PAGE_CHANGE}")
+        spec["buttons"].append({"label": label(button["label"], "button label"), "change": change})
+    if len({button["label"] for button in spec["buttons"]}) != len(spec["buttons"]):
+        raise ProjectError("page button labels must differ")
+    return spec
+
+
+def page_spec_words(spec: dict) -> str:
+    """The page the owner asked for, in Dom's words, for the start card."""
+    where = PAGE_SCOPES.get(spec.get("scope"), "your DM")
+    if not spec.get("shared_state"):
+        return f"used in {where}, keeping no state"
+    buttons = ", ".join(f"{button['label']} ({button['change']:+d})" for button in spec.get("buttons") or [])
+    shows = f", showing {spec['value_label']} from {spec.get('start', 0)}" if spec.get("value_label") else ""
+    return f"used in {where}, its state shared by the chat and kept{shows}" + (f"; buttons {buttons}" if buttons else "")
 
 
 def check_limits(limits: object) -> dict:
@@ -1148,8 +1211,8 @@ def spec_detail(spec: dict) -> str:
         lines.append(f"Plugin: {commands['plugin']}")
     if spec.get("samples"):
         lines.append(f"Sample URLs, fetched once before the internet is cut: {', '.join(spec['samples'])}")
-    if spec.get("page") is True:
-        lines.append("Page: asked for. Dom's acceptance run uses it as several viewers before it can be ready.")
+    if isinstance(spec.get("page"), dict):
+        lines.append(f"Page: {page_spec_words(spec['page'])}. Dom's acceptance run holds the plugin to it.")
     if spec.get("engine") == SUBSCRIPTION and isinstance(limits := spec.get("limits"), dict):
         policy = spec.get("policy")
         agent = f"{agent_label(policy)} on your subscription" if isinstance(policy, dict) else "your subscription coding agent"
@@ -1594,18 +1657,37 @@ PLUGIN_ERRORS = {
 # The acceptance run (dom.desktop.acceptance): why it failed, could not run or was not run, in Dom's words. What the
 # receipt, the owner, a reply's status line and the builder's fix round say; never the page's own text.
 ACCEPTANCE_REASONS = {
-    "missing_page": "the brief asked for a page and the plugin has none",
-    "no_button": "the page has no button to press",
-    "inert": "pressing the page's first button changed nothing",
-    "lost_write": "a press answered but was not kept: reopened, the page showed what it did before",
+    "missing_page": "the request asked for a page and the plugin has none",
+    "wrong_scope": "the page isn't offered where the request says people use it",
+    "no_state": "the request needs state the chat shares and keeps, and the plugin keeps none",
+    "no_button": "the page has no button with a label the request names",
+    "no_value": "the page doesn't show the number after the label the request names",
+    "wrong_start": "the page didn't start at the number the request gives",
+    "inert": "pressing a button didn't change the number",
+    "wrong_change": "a button changed the number by something other than what the request says",
+    "lost_write": "a press was shown but not kept: reopened, the page showed the number from before",
     "not_shared": "one viewer's press was not seen by another viewer in the same chat",
-    "leak": "a viewer in another chat saw or changed this chat's state",
+    "leak": "a viewer in another chat saw or changed this chat's number",
     "lost_update": "two viewers pressing at once lost one of the presses",
     "retry": "a press retried after a dropped connection did not count exactly once",
     "no_sandbox": "the plugin sandbox is not available here",
     "no_browser": "the check container with its browser could not start here",
     "incomplete": "the run stopped before the end",
-    "stateless": "the page keeps no state, so there is nothing for viewers to share",
+    "unsupported": "the request asks for state this check can't drive yet (it checks a number changed by named buttons)",
+    "no_spec": "the request didn't say what the page must do, so a page that keeps state couldn't be checked",
+    "busy": "the plugin sandbox stayed busy with other calls, so the run couldn't finish",
+    "no_drop": "no press changed the stored state, so there was no answer to drop and the retry check proved nothing",
+    "no_retry": "pressed again after the dropped connection, the page made no call, so the retry check proved nothing",
+    "stateless": "the request asks for a page that keeps no state",
+}
+# The checks a passed run made (dom.desktop.acceptance `script`): the receipt names only these.
+ACCEPTANCE_RAN = {
+    "values": "each button changed the number by what was asked",
+    "kept": "presses were kept after reopening",
+    "shared": "viewers in one group saw each other's presses",
+    "isolated": "another chat started fresh and stayed apart",
+    "race": "two presses at once both counted",
+    "retry": "a press retried after a dropped connection counted once",
 }
 
 
@@ -1614,7 +1696,8 @@ def acceptance_words(found: object) -> str | None:
     if not isinstance(found, dict) or found.get("result") not in ("passed", "failed", "unverified", "skipped"):
         return None
     if found["result"] == "passed":
-        return "passed: viewers in one chat share the page's state, another chat stays apart, and racing or retried presses count once"
+        ran = [ACCEPTANCE_RAN[key] for key in found.get("ran") or [] if key in ACCEPTANCE_RAN]
+        return "passed: " + ("; ".join(ran) if ran else "the checks it made")
     why = ACCEPTANCE_REASONS.get(found.get("reason"), "it could not run")
     return {"failed": "failed", "unverified": "unverified", "skipped": "not run"}[found["result"]] + f": {why}"
 PAGE_SCOPES = {"owner_dm": "your DM", "friend_dm": "friends' DMs", "group": "groups"}

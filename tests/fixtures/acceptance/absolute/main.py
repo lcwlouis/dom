@@ -15,11 +15,11 @@ def tally():
 
 
 @tool
-def add(op=""):
+def change(op="", by=1):
     state = _state()
     if op and op in state["ops"]:
         return json.dumps({"count": state["count"]})
-    state["count"] += 1
+    state["count"] += 1 if by > 0 else -1
     if op:
         state["ops"] = (state["ops"] + [op])[-KEPT:]
     save_storage(state)
@@ -36,7 +36,7 @@ def set(count=0):
 
 @self_test
 def check():
-    assert json.loads(add(op="x"))["count"] == 1
+    assert json.loads(change(op="x", by=1))["count"] == 1
     return "ok"
 
 

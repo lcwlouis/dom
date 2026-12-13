@@ -10,9 +10,9 @@ parameters = {type = "object", properties = {}}
 scopes = ["group"]
 
 [[tools]]
-name = "add"
-description = "Add one to the tally; op is the press's id, so a retried press counts once"
-parameters = {type = "object", properties = {op = {type = "string", maxLength = 64}}}
+name = "change"
+description = "Change the tally by one; op is the press's id, so a retried press counts once"
+parameters = {type = "object", properties = {op = {type = "string", maxLength = 64}, by = {type = "integer", enum = [1, -1]}}}
 scopes = ["group"]
 
 [[tools]]

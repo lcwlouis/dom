@@ -46,7 +46,10 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
         if why is not None and not isinstance(why, str):
             raise ValueError("why must be text")
         urls = projects.check_samples(args.get("sample_urls"))
-        check_local_private_text(app.config, app.home, [name, brief, why or ""])
+        page = args.get("page") if isinstance(args.get("page"), dict) else {}
+        labels = [str(page.get("value_label") or ""),
+                  *(str(button.get("label") or "") for button in page.get("buttons") or [] if isinstance(button, dict))]
+        check_local_private_text(app.config, app.home, [name, brief, why or "", *labels])
         check_url_private_text(app.config, app.home, urls)
         existing = await asyncio.to_thread(projects.read_manifest, app.home.root, projects.OWNER, project)
     except (ValueError, projects.ProjectError) as error:
@@ -54,8 +57,8 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
     task = {"brief": f"Make the plugin {name}. {brief.strip()}", "plugin": name}
     if args.get("sample_urls"):
         task["sample_urls"] = args["sample_urls"]  # checked with the build spec: public https:// only
-    if args.get("page") is True:  # the owner asked for a page: acceptance fails a plugin without one
-        task["page"] = True
+    if args.get("page") is not None:  # what the owner asked the page to do, checked with the build spec
+        task["page"] = args["page"]
     if existing is None:  # a new plugin project: its one-line why, written to dom-project.toml
         task["why"] = " ".join((why or brief).split())[:projects.WHY_LIMIT]
     result = await _start_desktop_task(task, ctx)
@@ -102,7 +105,7 @@ async def try_again(app: App, task_id: int) -> tuple[bool, str]:
     try:
         snapshot = json.loads(row["build_json"])
         task = {"plugin": snapshot["manifest"]["plugin"], "sample_urls": snapshot.get("samples") or None,
-                "page": snapshot.get("page") is True}
+                "page": snapshot.get("page")}
         build = projects.build_spec(task)
         task_id = await app.desktop_worker.enqueue(app.owner_id, row["brief"], row.get("container"), build=build)
     except (ValueError, KeyError, TypeError) as error:  # ProjectError too; a full or busy desktop says why
@@ -138,9 +141,30 @@ DRAFT_PLUGIN_TOOL = Tool(
             "brief": {"type": "string", "maxLength": BRIEF_LIMIT},
             "why": {"type": "string", "maxLength": projects.WHY_LIMIT},
             "sample_urls": {"type": "array", "items": {"type": "string", "maxLength": 500}, "maxItems": projects.SAMPLES},
-            "page": {"type": "boolean", "description": (
-                "true when the owner asked for a page people open in the chat (a Mini App). Dom's acceptance run then "
-                "fails a plugin without one, and uses the page as several viewers before it can be ready.")},
+            "page": {
+                "type": "object",
+                "description": (
+                    "When the plugin has or gets a page people open in the chat (a Mini App), every build, a rebuild "
+                    "included: what the owner asked it to do, from his request, never from what you expect the build "
+                    "to make. A page that keeps state is never ready without it. Dom's acceptance run holds "
+                    "the plugin to it: a plugin without the page, offered elsewhere, or without the state it needs is "
+                    "never ready. scope: where people use it. shared_state: true when everyone in the chat sees and "
+                    "changes one state that is kept between visits (a tally, a list), false when it keeps nothing. For "
+                    "a shared number, value_label is the text the page shows just before it (\"Count\"), start where "
+                    "it starts, and buttons each button's exact label and how much one press changes the number."),
+                "properties": {
+                    "scope": {"type": "string", "enum": list(projects.PAGE_SPEC_SCOPES)},
+                    "shared_state": {"type": "boolean"},
+                    "value_label": {"type": "string", "maxLength": projects.PAGE_LABEL},
+                    "start": {"type": "integer"},
+                    "buttons": {"type": "array", "maxItems": projects.PAGE_BUTTONS, "items": {
+                        "type": "object", "properties": {
+                            "label": {"type": "string", "maxLength": projects.PAGE_LABEL},
+                            "change": {"type": "integer"}},
+                        "required": ["label", "change"]}},
+                },
+                "required": ["scope", "shared_state"],
+            },
         },
         "required": ["name", "brief"],
     },

@@ -69,7 +69,7 @@ def accepted_as(monkeypatch, verdict: str, reason: str | None = None) -> list:
     real), answering `verdict` each time; the list of plugins it was asked about."""
     asked = []
 
-    async def run(runner, plugin, user, plugins, *, wants_page=False, partition=None):
+    async def run(runner, plugin, user, plugins, *, spec=None, partition=None):
         asked.append(plugin.manifest.name)
         return acceptance.result(verdict, reason)
 
@@ -99,10 +99,14 @@ async def test_a_build_that_fixes_its_manifest_in_the_fix_rounds_ends_done_with_
     assert projects.NO_CARD not in lines
 
 
+# The owner's page spec for the fixed tally: its page is offered in his DM (the manifest's default scope).
+PAGE = {"scope": "owner_dm", "shared_state": True, "value_label": "Count", "buttons": [{"label": "Add one", "change": 1}]}
+
+
 async def test_acceptance_that_cannot_run_leaves_the_plugin_unverified_with_no_card(make_app):
     """The same fixed tally, where the check runner has no browser: acceptance is unverified, never passed, so the
     build is not done, no card is made, and what Dom may say about it says why."""
-    row, receipt, box, app = await run_fixture(make_app, TALLY, fixes=FIXES)
+    row, receipt, box, app = await run_fixture(make_app, TALLY, fixes=FIXES, page=PAGE)
     found = receipt["plugin"]
     assert found["error"] == "unverified" and found["acceptance"]["result"] == acceptance.UNVERIFIED, found
     assert row["outcome"] == "partial" and "card" not in receipt and await app.proposals.pending() == []
@@ -115,7 +119,7 @@ async def test_a_failed_acceptance_run_goes_back_to_fix_then_makes_no_card(make_
     accepted_as(monkeypatch, acceptance.FAILED, "lost_update")
     # Both mistakes fixed in round 1, so round 2 is the acceptance run's.
     fixes = [[{"tool": "write_file", "args": {"path": WRITE, "content": manifest(panel_scopes=False, group_command=False)}}]]
-    row, receipt, box, app = await run_fixture(make_app, TALLY, fixes=fixes)
+    row, receipt, box, app = await run_fixture(make_app, TALLY, fixes=fixes, page=PAGE)
     assert receipt["plugin"]["error"] == "acceptance" and row["outcome"] == "partial" and "card" not in receipt
     said = projects.ACCEPTANCE_REASONS["lost_update"]
     first, second = handed_back(app)
@@ -347,7 +351,7 @@ async def test_only_test_failures_the_engine_can_fix_are_handed_back(tmp_path, m
 
 
 def a_plugin_with_a_page(monkeypatch, trial_error, trials):
-    plugin = SimpleNamespace(manifest=SimpleNamespace(page=object(), name="tally"))
+    plugin = SimpleNamespace(manifest=SimpleNamespace(page=object(), name="tally", storage=False))
     monkeypatch.setattr(building, "_working", lambda build: (plugin, 1))
 
     def trial(runner, plugin, found):
@@ -383,7 +387,7 @@ async def test_the_page_check_runs_only_where_the_trial_could(tmp_path, monkeypa
 
 async def test_a_trial_cut_off_keeps_the_plugin_runner_until_it_ends_and_none_starts_beside_it(tmp_path, monkeypatch):
     release, trials = threading.Event(), []
-    monkeypatch.setattr(building, "_working", lambda build: (SimpleNamespace(manifest=SimpleNamespace(page=None)), 1))
+    monkeypatch.setattr(building, "_working", lambda build: (SimpleNamespace(manifest=SimpleNamespace(page=None, storage=False)), 1))
 
     def trial(runner, plugin, found):
         trials.append(plugin)
@@ -403,3 +407,65 @@ async def test_a_trial_cut_off_keeps_the_plugin_runner_until_it_ends_and_none_st
     release.set()
     await asyncio.wait_for(building.trial_settled(build), 5)
     assert not building.trial_running(build)
+
+
+# ---- the owner's page spec: what acceptance holds a plugin to rides every way a build starts ----------------------
+
+
+async def test_what_the_request_needs_and_the_plugin_lacks_goes_back_to_fix(make_app):
+    """The request decides, not the manifest: a page asked for in groups, on a plugin whose page is offered only in the
+    owner's DM, is handed back in a fix round (no browser needed) and, unfixed, fails acceptance with no card."""
+    fixes = [[{"tool": "write_file", "args": {"path": WRITE, "content": manifest(panel_scopes=False, group_command=False)}}]]
+    row, receipt, box, app = await run_fixture(make_app, TALLY, fixes=fixes, page={**PAGE, "scope": "group"})
+    first, second = handed_back(app)
+    assert projects.ACCEPTANCE_REASONS["wrong_scope"] in second and "Offer the page" in second
+    assert receipt["plugin"]["error"] == "acceptance" and receipt["plugin"]["acceptance"]["reason"] == "wrong_scope"
+    assert "card" not in receipt
+
+
+async def test_the_page_spec_rides_draft_plugin_the_snapshot_and_try_again(make_app):
+    app = make_app()
+    await worker_for(app, {"content": "not a tool call"})
+    started = []
+
+    async def enqueue(chat_id, brief, container=None, *, build=None, claim=None):
+        started.append(build)
+        return 7
+
+    app.desktop_worker.enqueue = enqueue
+    await DRAFT_PLUGIN_TOOL.handler({"name": "tally", "brief": "Keep a group tally with a page.", "why": "A tally",
+                                     "page": PAGE}, ctx(app))
+    spec = projects.check_page_spec(PAGE)
+    assert started[0]["page"] == spec
+    row = {"build_json": json.dumps({"kind": "owner", "name": "plugin-tally", "checks": projects.PLUGIN_CHECKS,
+                                     "manifest": projects.manifest_from({"name": "plugin-tally", "why": "A tally",
+                                                                         "plugin": "tally"}).as_dict(), "page": spec}),
+           "public_id": "d7"}
+    assert building.Build.from_row(row).page_spec == spec
+    assert building.Build.from_row({**row, "build_json": json.dumps({**json.loads(row["build_json"]), "page": None})}
+                                   ).page_spec is None
+
+
+async def test_try_again_carries_the_page_spec(make_app):
+    row, receipt, box, app = await run_fixture(make_app, TALLY, page=PAGE)
+    assert plugin_tools.may_try_again(row)
+    started = []
+
+    async def enqueue(chat_id, brief, container=None, *, build=None, claim=None):
+        started.append(build)
+        return 99
+
+    app.desktop_worker.enqueue = enqueue
+    assert (await plugin_tools.try_again(app, row["id"]))[0]
+    assert started[0]["page"] == projects.check_page_spec(PAGE)
+
+
+def test_live_calls_and_acceptance_split_storage_by_one_rule():
+    from dom.plugins.runner import storage_partition
+
+    assert storage_partition("owner_dm", 5) is None  # the owner's DM shares the plugin's one blob with his panels
+    assert storage_partition("group", -101) == -101 and storage_partition("friend_dm", 201) == 201
+    import inspect
+
+    assert "storage_partition(ctx.scope, ctx.chat_id)" in inspect.getsource(plugin_tools.run_tool)
+    assert acceptance.run.__kwdefaults__["partition"] is storage_partition
