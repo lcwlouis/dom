@@ -453,6 +453,11 @@ def never_reached(exc: BaseException) -> bool:
     return isinstance(exc, TelegramNetworkError) and isinstance(exc.__cause__, ClientConnectorError)
 
 
+def delivered(actions: Actions, sent: int) -> list[Bubble]:
+    """The delivery bubbles confirmed recorded so far, matching `unsent`."""
+    return _delivery_bubbles(actions.bubbles)[:max(0, sent)]
+
+
 def unsent(actions: Actions, sent: int, *, sticker_sent: bool, gif_sent: bool) -> Actions:
     """What `perform` had not confirmed of `actions`, for resending a reply whose send was cut off: the delivery chunks
     after the first `sent` (a long bubble goes as several messages), then a sticker and a GIF not yet sent. More text

@@ -23,6 +23,7 @@ from dom.proposals import (
     MEMORY_FILES,
     desktop_task_detail,
     opener_leak_line,
+    opener_leak_status,
     soul_edit_lines,
 )
 from dom.public_id import GONE
@@ -136,7 +137,7 @@ def _card(app, row: dict, *, sleep_start, sleep_end) -> dict:
     elif kind == "cross_chat":
         card |= {"text": body["text"], "reason": body["reason"], "leak_score": body.get("leak_score")}
         if isinstance(body.get("opener"), dict):  # an opener Dom asks about (K2): its leak check ran when it was written
-            card["opener"] = {"leak": opener_leak_line(body)}
+            card["opener"] = {"leak": opener_leak_line(body), "leak_status": opener_leak_status(body)}
     elif kind == "desktop_task":
         card["text"] = desktop_task_detail(body)
     elif kind == "memory_edit":

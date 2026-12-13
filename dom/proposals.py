@@ -10,7 +10,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from collections.abc import Mapping
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -64,8 +64,17 @@ OPENER_LEAK_LINES = {
 }
 
 
+OpenerLeakStatus = Literal["scored", "local", "off", "unchecked"]
+
+
 def opener_leak_line(body: dict) -> str:
     return OPENER_LEAK_LINES.get(body.get("leak_check"), "Leak check not run")  # type: ignore[arg-type]
+
+
+def opener_leak_status(body: dict) -> OpenerLeakStatus:
+    """Typed leak-check status for an opener card: unknown or missing values map to 'unchecked'."""
+    raw = body.get("leak_check")
+    return raw if raw in OPENER_LEAK_LINES else "unchecked"  # type: ignore[return-value]
 
 
 SETTLED_LABELS = {

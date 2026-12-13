@@ -94,14 +94,14 @@ describe("cross-chat held message helpers", () => {
       text: "Anyone reading chapter 8 this week?",
       reason: "Dom wants to start a conversation there",
       leak_score: null,
-      opener: { leak: "Checked by Jev" },
+      opener: { leak: "Leak check passed", leak_status: "scored" as const },
     };
     assert.equal(
       crossChatInspectOrigin(openerCard),
       "Dom wants to start a conversation there · Held under Ask first",
     );
     assert.deepEqual(holdReasonLines(openerCard), [
-      "Checked by Jev. Goes out only if nobody writes there first.",
+      "Leak check passed. Goes out only if nobody writes there first.",
       "Held under Ask first",
     ]);
     assert.equal(crossChatRiskWarning(openerCard), null);
@@ -118,9 +118,26 @@ describe("cross-chat held message helpers", () => {
       crossChatRiskWarning({ leak_score: 2, opener: undefined }),
       "Leak score 2/3 — review for private details.",
     );
+    for (const [leak, leak_status] of [
+      ["Only the local leak check ran", "local"],
+      ["Leak check off", "off"],
+      ["Leak check not run", "unchecked"],
+    ] as const) {
+      assert.equal(
+        crossChatRiskWarning({ leak_score: null, opener: { leak, leak_status } }),
+        `${leak} — review before approving.`,
+      );
+    }
     assert.equal(
-      crossChatRiskWarning({ leak_score: null, opener: { leak: "Backup leak check only" } }),
-      "Backup leak check only — review before approving.",
+      crossChatRiskWarning({ leak_score: null, opener: { leak: "Leak check not run" } }),
+      "Leak check not run — review before approving.",
+    );
+    assert.equal(
+      crossChatRiskWarning({
+        leak_score: null,
+        opener: { leak: "Leak check not run", leak_status: "unexpected" as unknown as "unchecked" },
+      }),
+      "Leak check not run — review before approving.",
     );
   });
 

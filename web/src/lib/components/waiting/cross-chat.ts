@@ -71,9 +71,9 @@ export function crossChatInspectOrigin(card: Pick<CrossChatProposal, "label" | "
 /** Visible risk warning when leak checking was unavailable, elevated, or partial; null when clean. */
 export function crossChatRiskWarning(card: Pick<CrossChatProposal, "leak_score" | "opener">): string | null {
   if (card.opener) {
-    return /no leak check|backup|unavailable/i.test(card.opener.leak)
-      ? `${card.opener.leak} — review before approving.`
-      : null;
+    return card.opener.leak_status === "scored"
+      ? null
+      : `${card.opener.leak} — review before approving.`;
   }
   if (card.leak_score === null || card.leak_score === undefined) {
     return "Leak check unavailable — review before approving.";

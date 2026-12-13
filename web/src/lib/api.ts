@@ -936,7 +936,7 @@ export type WaitingCard =
       reason?: string;
       leak_score?: number | null;
       /** An opener Dom asks about (`cross_chat`, Ask first): what its leak check was when it was written. */
-      opener?: { leak: string };
+      opener?: { leak: string; leak_status?: "scored" | "local" | "off" | "unchecked" };
       can_approve?: boolean;
       unavailable?: string;
       held?: string;

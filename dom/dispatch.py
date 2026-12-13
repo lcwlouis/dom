@@ -8,12 +8,13 @@ import logging
 import re
 import sqlite3
 from collections import Counter, deque
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import asdict, dataclass, field, replace
 from functools import partial
 from datetime import datetime, timedelta, timezone
 from time import monotonic
-from collections.abc import AsyncIterator, Coroutine, Iterator
+from collections.abc import AsyncIterator, Coroutine, Iterator, Sequence
+from types import SimpleNamespace
 from xml.sax.saxutils import escape, quoteattr
 from typing import TYPE_CHECKING, Any, AsyncContextManager, Awaitable, Callable, Literal, get_args
 from zoneinfo import ZoneInfo
@@ -25,7 +26,7 @@ from aiogram.exceptions import (
 
 from dom import (
     answers, asked_send, first_beat, guard, intent, news, notice, preferred_name, projects, room_style, salvage, secret_guard,
-    selftest, side_threads, turn_effects, turn_log, workspace,
+    selftest, side_threads, turn_effects, turn_ledger, turn_log, workspace,
 )
 from dom.secrets import redact_secrets  # noqa: F401  read from here by dom.desktop.reports, so patches here reach it
 from dom import window as chat_window
@@ -322,22 +323,27 @@ class _CutOff:
     follow_ups: list[int]  # the follow-up it was offered, settled once its first message goes out
     memory_check: tuple[int, str] | None
     pac: PacTurn | None  # the owner-status view it was composed with: a resend checks it again first (PAC §6.6)
+    tell_effects: tuple[int, ...] = ()  # cut-off changes this tell message reports (shared MAX_TELL_ATTEMPTS budget)
 
 
 def _reply_json(
     actions: Actions, *, pac_turn: PacTurn | None, follow_ups: list[int], memory_check: tuple[int, str] | None,
+    tell_effects: Sequence[int] = (),
 ) -> str:
     """What `_reconcile_send` needs of a reply whose send is cut off (see `_CutOff`)."""
     studio = (
         "voice note" if actions.voice else "video note" if actions.video_note else "image" if actions.image else None
     )
-    return json.dumps({
+    payload: dict[str, Any] = {
         "bubbles": [bubble.model_dump() for bubble in actions.bubbles], "sticker": actions.sticker, "gif": actions.gif,
         "studio": studio, "follow_ups": list(follow_ups), "memory_check": memory_check,
         "pac": None if pac_turn is None else {
             "lines": list(pac_turn.view.lines), "withdrawn_mark": pac_turn.withdrawn_mark,
         },
-    })
+    }
+    if tell_effects:
+        payload["tell_effects"] = list(tell_effects)
+    return json.dumps(payload)
 
 
 def _cut_off(chat_id: int, text: str) -> _CutOff:
@@ -355,6 +361,7 @@ def _cut_off(chat_id: int, text: str) -> _CutOff:
         pac=None if pac is None else PacTurn(
             chat_id, View(chat_id, lines=tuple(pac["lines"])), pac["withdrawn_mark"], "",
         ),
+        tell_effects=tuple(int(effect_id) for effect_id in (data.get("tell_effects") or ())),
     )
 
 
@@ -1879,12 +1886,13 @@ class Dispatcher:
 
     async def _give_up_effects(
         self, chat_id: int, thread_id: int | None, trigger: int, ids: list[int], outcomes: list[turn_effects.Outcome],
-        why: str,
+        why: str, *, clear_send: bool = False,
     ) -> None:
         lines = "; ".join(dict.fromkeys(item.line for item in outcomes if item.kind != "not_done"))
         log.warning("told a cut-off change among the owner's events in chat %s (%s)", chat_id, why)
         await self.app.store.give_up_effects(
             chat_id, thread_id, ids, trigger, f"A change I made before I got cut off, told here because {why}: {lines}",
+            clear_send=clear_send,
         )
 
     async def _asks_more(
@@ -1930,7 +1938,7 @@ class Dispatcher:
         actions = Actions(bubbles=[Bubble(text=text)])
         await _settled(store.begin_send(
             chat_id, thread_id, trigger, at=self.now(),
-            reply_json=_reply_json(actions, pac_turn=None, follow_ups=[], memory_check=None),
+            reply_json=_reply_json(actions, pac_turn=None, follow_ups=[], memory_check=None, tell_effects=ids),
         ))
         scope = store.scope_for(chat_id, "group" if chat_id < 0 else "private")
         settles = _both(
@@ -2030,6 +2038,9 @@ class Dispatcher:
         if why is not None:
             await self._give_up_send(chat_id, pending, cut, why)
             return False
+        if cut.tell_effects and await store.try_telling_effects(cut.tell_effects) > turn_effects.MAX_TELL_ATTEMPTS:
+            await self._give_up_send(chat_id, pending, cut, "telling you in the chat kept failing")
+            return False
         pac_heard = await app.active_context.heard_at_send(chat_id) if cut.pac is not None else ()
         await store.mark_resent(chat_id, thread_id)
         settled = False
@@ -2041,7 +2052,10 @@ class Dispatcher:
                 await self._settle_carried(chat_id, cut)
 
         scope = store.scope_for(chat_id, "group" if chat_id < 0 else "private")
-        settles = _both(store.marks_read(chat_id, trigger, thread_id), store.send_progress(chat_id, thread_id))
+        hooks = [store.marks_read(chat_id, trigger, thread_id), store.send_progress(chat_id, thread_id)]
+        if cut.tell_effects:
+            hooks.append(store.effects_told(cut.tell_effects))
+        settles = _both(*hooks)
         try:
             with self.protect_send() as commit:
                 commit()
@@ -2072,6 +2086,8 @@ class Dispatcher:
                 # tried again on the chat's next dispatch, until RESEND_CUTOFF.
                 log.warning("could not reach Telegram to finish a cut-off reply in chat %s", chat_id)
                 await store.mark_resent(chat_id, thread_id, False)
+                if cut.tell_effects:
+                    await store.try_telling_effects(cut.tell_effects, step=-1)
                 return True
             log.warning("sending the rest of a cut-off reply failed in chat %s (%s)", chat_id, type(exc).__name__)
             await self._give_up_send(chat_id, pending, cut, "sending it again failed too")
@@ -2086,9 +2102,66 @@ class Dispatcher:
             await self._tell_cut_off(chat_id, f"I sent the rest of its words again, but not its {cut.studio}.")
         return False
 
+    async def _drop_reported_effects(
+        self, chat_id: int, thread_id: int | None, through_msg_id: int, delivered: list[Bubble],
+    ) -> None:
+        """Drop confirmed changes already reported in `delivered` bubbles; leave unreported ones to be told.
+        Conservative rule: when no bubble went out (`delivered` is empty), nothing is dropped, so every change falls
+        through to `_reconcile_effects`. When some went out, a change is dropped only if those bubbles report it: its
+        receipt line standing whole on a line of its own, or Jev's reading (`turn_ledger.reported_in`). With Jev away
+        or unsure it is told once."""
+        if not delivered:
+            return
+        store = self.app.store
+        topic_key = thread_id or 0
+        effects = [
+            e for e in await store.turn_effects(chat_id)
+            if (e["thread_id"] or 0) == topic_key and e["trigger_msg_id"] <= through_msg_id
+        ]
+        if not effects:
+            return
+        text = "\n".join(bubble.text for bubble in delivered)
+        scope = store.scope_for(chat_id, "group" if chat_id < 0 else "private")
+        ctx = SimpleNamespace(app=self.app, chat_id=chat_id, scope=scope)
+        reportable = [
+            (e, receipt) for e in effects if (receipt := turn_effects.receipt_for(self.app, e)) is not None
+        ]
+        if not reportable:
+            return
+        said = await turn_ledger.reported_in([receipt for _, receipt in reportable], text, ctx)
+        reported_ids = [reportable[i][0]["id"] for i in said]
+        if reported_ids:
+            await store.drop_effects(reported_ids)
+
     async def _give_up_send(self, chat_id: int, pending: dict[str, Any], cut: _CutOff | None, why: str) -> None:
         """A cut-off reply's rest isn't sent: its messages are read, and the owner hears why."""
-        await self.app.store.end_send(chat_id, pending["thread_id"], read_through=pending["trigger_msg_id"])
+        store = self.app.store
+        thread_id, trigger = pending["thread_id"], pending["trigger_msg_id"]
+        if cut is None:
+            with suppress(Exception):
+                cut = _cut_off(chat_id, pending["reply_json"])
+        if cut is not None and cut.tell_effects:
+            # A tell message shares its two-attempt budget with its resend: when given up, settle its effects
+            # directly instead of clearing pending_sends and falling through to a fresh _tell_effects.
+            tell_ids = set(cut.tell_effects)
+            effects = [e for e in await store.turn_effects(chat_id) if e["id"] in tell_ids]
+            if effects:
+                outcomes = [await turn_effects.outcome(self.app, e) for e in effects]
+                ids = [e["id"] for e in effects]
+                if turn_effects.recovery(outcomes) is not None:
+                    await self._give_up_effects(chat_id, thread_id, trigger, ids, outcomes, why, clear_send=True)
+                    return
+                await store.drop_effects(ids)
+            await store.end_send(chat_id, thread_id, read_through=trigger)
+            return
+        live_pending = next(
+            (row for row in await store.pending_sends(chat_id) if row["thread_id"] == thread_id), pending,
+        )
+        if cut is not None and live_pending["sent"] > 0:
+            await self._drop_reported_effects(
+                chat_id, thread_id, trigger, executor.delivered(cut.actions, live_pending["sent"]),
+            )
+        await store.end_send(chat_id, thread_id, read_through=trigger)
         log.warning("gave up on a cut-off reply in chat %s (%s)", chat_id, why)
         media = f" Its {cut.studio} wasn't sent either." if cut is not None and cut.studio else ""
         await self._tell_cut_off(chat_id, f"I didn't send the rest again: {why}.{media}")
@@ -2227,7 +2300,10 @@ class Dispatcher:
                     attempt.commit()
                     completed = True
                     # Its reply is settled (or it chose silence): the changes it made need no telling at a restart.
-                    await _settled(store.forget_effects(chat_id, topic_thread_id, newest.msg_id))
+                    # When Telegram's flood limit stopped it (or the chat never went online), keep them so the next
+                    # dispatch tells anything undelivered instead of making the change twice.
+                    if result.online and not result.flood_limited:
+                        await _settled(store.forget_effects(chat_id, topic_thread_id, newest.msg_id))
                 finally:
                     arrivals = self._take_arrivals(chat_id, newest.msg_id, thread_id=topic_thread_id, filter_thread=True)
                     # Arrival work overlaps the debounce. Keep its call durations without adding them to the queue time.
@@ -2998,6 +3074,10 @@ class Dispatcher:
                     chat_id, thread_id, read_through=newest.msg_id if len(sent) else None,
                     told_through=None if sent.flood_limited else newest.msg_id,
                 ))
+                if sent.flood_limited and len(sent):
+                    await self._drop_reported_effects(
+                        chat_id, thread_id, newest.msg_id, executor.delivered(actions, len(sent)),
+                    )
             if actions.sticker and sent:
                 self._last_sticker[chat_id] = self.now()
             # Where the thread stands, said even on a turn that sent nothing. Outside the owner's DM it passes the same

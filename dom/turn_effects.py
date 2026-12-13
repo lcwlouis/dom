@@ -103,17 +103,33 @@ async def outcome(app, effect: dict) -> Outcome:
                               "check and do it again?")
 
 
+def receipt_for(app, effect: dict) -> Receipt | None:
+    """The `Receipt` a confirmed change produced when it committed, or None when uncommitted or of an unknown kind."""
+    if effect["object_id"] is None or not effect.get("object"):
+        return None
+    if effect["tool"] == "remind":
+        then = effect["object"]
+        return Receipt("remind", effect["action"], "done", {
+            "text": then["text"], "when": _local(app, then["due_at"]), "repeat": then["repeat"],
+        }, True)
+    if effect["tool"] == "between_chats":
+        gist = effect["object"].get("gist") or ""
+        return Receipt("between_chats", "drop", "done", {
+            "result": f'dropped the follow-up "{shorten(gist, 100)}".', "text": gist,
+        }, True)
+    return None
+
+
 async def _reminder(app, effect: dict) -> Outcome:
     action = effect["action"]
     args = json.loads(effect["arguments"] or "{}")
     past, _ = _VERB["remind", action]
     subject = _named(args.get("text") or effect["before"].get("text"))
-    if effect["object_id"] is None:  # no reminder write committed under this change, whatever the tool said
+    made = receipt_for(app, effect)
+    if made is None:  # no reminder write committed under this change, whatever the tool said
         return Outcome("not_done", f"couldn't {_INFINITIVE[past]} {subject}." if effect["result"] is not None
                        else f"didn't get to {_INFINITIVE[past]} {subject}.")
     then = effect["object"]
-    made = Receipt("remind", action, "done", {"text": then["text"], "when": _local(app, then["due_at"]),
-                                                "repeat": then["repeat"]}, True)
     line = _receipt_line(made)
     now = await app.store.get_reminder(app.owner_id, effect["object_id"])
     return Outcome("done", f"{line} {since}" if (since := _since(app, action, then, now)) else line)
