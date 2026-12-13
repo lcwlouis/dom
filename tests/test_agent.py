@@ -1846,3 +1846,14 @@ async def test_the_fallback_line_is_decided_after_a_promising_bubble_is_cut(env)
         media_offered=frozenset({"sticker"}), media_asked=frozenset({"sticker"}), stickers=STICKERS,
     )
     assert actions.sticker is None and [bubble.text for bubble in actions.bubbles] == [NO_STICKER]
+
+
+async def test_the_put_back_for_a_claimed_but_undone_request_names_the_tool_that_does_it(env):
+    """#418, live: told only "your tool can do it, call it now", the chat model answered with empty JSON. The put-back
+    names the tool the request needs."""
+    owner = "add dinner fri to my calendar"
+    script = Script(reply(said("added dinner to your calendar.")), reply(said("not yet, which time?")))
+    await run_turn(make_client(script), [{"role": "user", "content": owner}], [a_tool("calendar"), a_tool("remind")],
+                   owner_ctx(env), keep_word=True, **asked(owner))
+    put_back = script.requests[1]["messages"][-1]["content"]
+    assert "your tool (calendar) can do it" in put_back and "remind" not in put_back
