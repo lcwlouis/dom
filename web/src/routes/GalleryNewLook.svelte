@@ -52,6 +52,8 @@
     decide?: { approve: string; reject: string; approved: string; rejected: string };
     /** A send that is actually scheduled: the only thing that can be cancelled, and only by asking. */
     cancel?: string;
+    /** A proposed change, shown as diff lines in the inspector's body. */
+    lines?: string[];
   };
   const requests: Request[] = [
     {
@@ -120,6 +122,7 @@
     where: "A note · Your DM only",
     label: "Memory change",
     origin: "Asked in your DM at 08:40",
+    lines: ["- Takes tea with milk", "+ Takes tea with oat milk, no sugar", " Prefers mornings for calls"],
     effect: "Dom will use the new wording in every chat where this note can be used.",
     decide: {
       approve: "Approve change",
@@ -138,7 +141,13 @@
     origin: "Asked in Planning Circle at 07:55",
     quote: "Moving Thursday's meeting to the library annex.",
     effect: "Planning Circle gets this text from Dom, and all 11 members will see it.",
-    decide: requests[0].decide,
+    lines: ["- Meet in room 4B", "+ Meet in the library annex"],
+    decide: {
+      approve: "Approve send",
+      reject: "Reject",
+      approved: "Approved: the annex notice goes to Planning Circle (a demo).",
+      rejected: "Rejected: Planning Circle hears nothing about the annex (a demo).",
+    },
   };
   const hiddenNoOrigin: Request = {
     id: "q-902",
@@ -148,7 +157,13 @@
     label: "Shared file",
     quote: "December rota, second draft",
     effect: "Night Shift gets the rota file, and all 9 members can open it.",
-    decide: requests[0].decide,
+    lines: ["- Tuesday: Priya", "+ Tuesday: Marcus"],
+    decide: {
+      approve: "Approve send",
+      reject: "Reject",
+      approved: "Approved: the rota goes to Night Shift (a demo).",
+      rejected: "Rejected: Night Shift keeps the old rota (a demo).",
+    },
   };
   const requestRow = (request: Request): RowItem => ({
     ref: request.id,
@@ -217,29 +232,22 @@
   ];
 
   // Inspect, opened on one request in each of its states.
-  type Opened = { request: Request; variant: "dialog" | "sheet"; status?: "stale" | "denied" | "loading"; diff?: boolean; long?: boolean };
+  type Opened = { request: Request; variant: "dialog" | "sheet"; status?: "stale" | "denied" | "loading"; result?: InspectResult; long?: boolean; revocable?: boolean };
   let opened = $state<Opened | null>(null);
   let inspectOpen = $state(false);
   let result = $state<InspectResult | undefined>();
-  let revoke: ReturnType<typeof setTimeout> | undefined;
   function inspect(how: Opened) {
-    clearTimeout(revoke);
     opened = how;
-    result = undefined;
+    result = how.result;
     inspectOpen = true;
   }
-  // Access taken away while the inspector is open: it shows the item, then loses it.
-  function inspectThenRevoke() {
-    inspect({ request: hidden, variant: "dialog" });
-    revoke = setTimeout(() => {
-      if (opened?.request.id === hidden.id && inspectOpen) opened = { ...opened, status: "denied" };
-    }, 800);
+  // A denied item opened with everything a real one could carry (a body and an outcome), none of which may show.
+  const deniedWithAll = (request: Request): Opened => ({ request, variant: "dialog", status: "denied", result: { tone: "ok", text: request.decide!.approved } });
+  // Access taken away while the inspector is open: a demo control inside it withdraws access on the spot.
+  function withdraw() {
+    if (opened) opened = { ...opened, status: "denied" };
   }
-  $effect(() => {
-    if (!inspectOpen) clearTimeout(revoke);
-  });
   const longQuote = "This is a much longer draft, to show the dialog scrolling while its actions stay at its foot. ".repeat(8) + "https://example.com/an-unbroken-link-that-still-has-to-wrap";
-  const diff = ["- Takes tea with milk", "+ Takes tea with oat milk, no sugar", " Prefers mornings for calls"];
 
   const caption = "text-caption font-medium tracking-wide text-muted-foreground uppercase";
   const swatches = [
@@ -255,7 +263,12 @@
   ] as const;
 </script>
 
-{#snippet diffBody()}<DiffLines lines={diff} />{/snippet}
+{#snippet requestBody()}
+  {#if opened?.request.lines}<DiffLines lines={opened.request.lines} />{/if}
+  {#if opened?.revocable}
+    <Button variant="outline" class="mt-3 min-h-11" onclick={withdraw}>Withdraw my access (a demo)</Button>
+  {/if}
+{/snippet}
 
 <PageHeader kicker="Redesign / Slice A" title={galleryNewLook.label} subtitle="The new look's tokens and shared controls in every state, with invented data. Real pages don't use them yet.">
   {#snippet aside()}
@@ -434,13 +447,13 @@
       <p class="max-w-[62ch] text-sm text-muted-foreground">Inspect opens as a dialog or a sheet. Escape or Close puts focus back on the button that opened it, and closing never decides. Every action here is a demo: nothing is sent.</p>
       <div class="flex flex-wrap gap-2">
         <Button variant="outline" class="min-h-11" onclick={() => inspect({ request: requests[0], variant: "dialog" })}>Open a request</Button>
-        <Button variant="outline" class="min-h-11" onclick={() => inspect({ request: change, variant: "sheet", diff: true })}>Open a change in a sheet</Button>
+        <Button variant="outline" class="min-h-11" onclick={() => inspect({ request: change, variant: "sheet" })}>Open a change in a sheet</Button>
         <Button variant="outline" class="min-h-11" onclick={() => inspect({ request: scheduled, variant: "dialog" })}>A scheduled send</Button>
         <Button variant="outline" class="min-h-11" onclick={() => inspect({ request: requests[0], variant: "dialog", status: "stale" })}>Out of date</Button>
         <Button variant="outline" class="min-h-11" onclick={() => inspect({ request: scheduled, variant: "dialog", status: "stale" })}>Scheduled, out of date</Button>
-        <Button variant="outline" class="min-h-11" onclick={() => inspect({ request: hidden, variant: "dialog", status: "denied" })}>Not yours to see</Button>
-        <Button variant="outline" class="min-h-11" onclick={() => inspect({ request: hiddenNoOrigin, variant: "dialog", status: "denied" })}>Not yours, no origin</Button>
-        <Button variant="outline" class="min-h-11" onclick={inspectThenRevoke}>Access lost while open</Button>
+        <Button variant="outline" class="min-h-11" onclick={() => inspect(deniedWithAll(hidden))}>Not yours to see</Button>
+        <Button variant="outline" class="min-h-11" onclick={() => inspect(deniedWithAll(hiddenNoOrigin))}>Not yours, no origin</Button>
+        <Button variant="outline" class="min-h-11" onclick={() => inspect({ request: hidden, variant: "dialog", revocable: true })}>Access lost while open</Button>
         <Button variant="outline" class="min-h-11" onclick={() => inspect({ request: requests[0], variant: "dialog", status: "loading" })}>Still loading</Button>
         <Button variant="outline" class="min-h-11" onclick={() => inspect({ request: requests[0], variant: "dialog", long: true })}>Very long content</Button>
         <AlertDialog.Root>
@@ -495,7 +508,7 @@
         origin={request.origin}
         quote={opened.long ? longQuote : request.quote}
         effect={request.effect}
-        children={opened.diff ? diffBody : undefined}
+        children={request.lines || opened.revocable ? requestBody : undefined}
       >
         {#snippet actions({ blocked })}
           {#if request.decide}

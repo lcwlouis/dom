@@ -28,7 +28,9 @@
   //   denied:  not this viewer's to see: nothing about the item is rendered, not its kind, title, origin, quote, effect
   //            or result, in the text or in the dialog's accessible name and description. The dialog says only that
   //            something is hidden, and the same holds when an open inspector loses access;
-  //   loading: the item is still being read.
+  //            Losing access while open is announced, politely, as "Access withdrawn";
+  //   loading: the item is still being read. Its title and origin still show, so a real page passes only what it has
+  //            already confirmed this viewer may see: never cached values from before access was checked.
   let {
     open = $bindable(false),
     kind,
@@ -63,6 +65,19 @@
   });
   const outcome = { ok: CircleCheck, refused: OctagonX, unknown: CircleHelp };
   const denied = $derived(status === "denied");
+  // Said once when an item this inspector was already showing becomes denied; an item opened denied says nothing extra.
+  let withdrawn = $state("");
+  let shown: string | null = null;
+  $effect(() => {
+    if (!open) {
+      shown = null;
+      withdrawn = "";
+      return;
+    }
+    if (status === "denied" && shown !== null && shown !== "denied") withdrawn = "Access withdrawn. This is no longer yours to see.";
+    else if (status !== "denied") withdrawn = "";
+    shown = status ?? "ready";
+  });
 </script>
 
 <Dialog.Root bind:open>
@@ -86,6 +101,7 @@
           <X class="size-5" aria-hidden="true" />
         </Dialog.Close>
       </div>
+      <p class="sr-only" aria-live="polite">{withdrawn}</p>
       <div class="min-h-0 flex-1 overflow-y-auto px-6 pb-4">
         {#if denied}
           <!-- Neutral words only: the item's own fields never reach the DOM, so no name, description or tooltip can leak them. -->

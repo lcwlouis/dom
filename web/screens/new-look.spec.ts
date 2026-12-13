@@ -39,21 +39,25 @@ async function barsInCards(page: Page) {
   expect(escaped).toEqual([]);
 }
 
-/** The shelves' labels each fit on one line, clear of the check. */
-async function shelvesOnOneLine(page: Page) {
-  const wrapped = await page.evaluate(() =>
+/** The shelves whose shown label runs to more than one line or past its tile. Lines are counted from a Range over the
+ * label's text, so a wrap inside a block label counts (its own box is one rect however many lines it holds). */
+async function wrappedShelves(page: Page) {
+  return page.evaluate(() =>
     [...document.querySelectorAll<HTMLElement>("[data-shelf-label]")]
       .filter((label) => label.offsetParent)
       .flatMap((label) => {
         const shown = [...label.children].find((part) => (part as HTMLElement).offsetHeight > 1 && getComputedStyle(part).position !== "absolute") ?? label;
-        const lines = shown.getClientRects().length;
+        const range = document.createRange();
+        range.selectNodeContents(shown);
+        const rects = [...range.getClientRects()].filter((rect) => rect.width > 0);
+        const lines = new Set(rects.map((rect) => Math.round(rect.bottom))).size;
         const tile = label.closest("button")!.getBoundingClientRect();
-        const box = shown.getBoundingClientRect();
-        return lines > 1 || box.right > tile.right ? [`${shown.textContent}: ${lines} lines`] : [];
+        const right = Math.max(...rects.map((rect) => rect.right));
+        return lines > 1 || right > tile.right ? [`${shown.textContent}: ${lines} lines`] : [];
       }),
   );
-  expect(wrapped).toEqual([]);
 }
+const shelvesOnOneLine = async (page: Page) => expect(await wrappedShelves(page)).toEqual([]);
 
 /** A denied inspector: neutral words only, with none of the item's fields anywhere in the page or its accessibility tree. */
 async function expectNothingOf(page: Page, fields: string[]) {
@@ -174,9 +178,23 @@ test.describe("new look kit, interactions", () => {
     "Moving Thursday's meeting to the library annex.",
     "Planning Circle gets this text from Dom",
     "Planning Circle",
+    "Meet in room 4B",
+    "Meet in the library annex",
+    "the annex notice goes to",
+    "annex",
   ];
-  const hiddenNoOrigin = ["Shared file", "Share the rota with Night Shift", "December rota, second draft", "Night Shift gets the rota file", "Night Shift"];
+  const hiddenNoOrigin = [
+    "Shared file",
+    "Share the rota with Night Shift",
+    "December rota, second draft",
+    "Night Shift gets the rota file",
+    "Night Shift",
+    "Tuesday: Priya",
+    "Tuesday: Marcus",
+    "the rota goes to",
+  ];
 
+  // Both open with a body (diff lines) and an outcome passed in, so a leak through children or result fails too.
   test("denied: nothing of the item is shown or named, with or without an origin", async ({ page }) => {
     await openKit(page);
     await page.getByRole("button", { name: "Not yours to see" }).click();
@@ -190,37 +208,68 @@ test.describe("new look kit, interactions", () => {
     await page.keyboard.press("Escape");
   });
 
-  test("denied: an open inspector that loses access drops everything it showed", async ({ page }) => {
+  test("denied: an open inspector that loses access drops everything it showed, and says so", async ({ page }) => {
     await openKit(page);
     await page.getByRole("button", { name: "Access lost while open" }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toHaveAccessibleName("Send a message to Planning Circle");
     await expect(dialog.locator("blockquote")).toHaveText("Moving Thursday's meeting to the library annex.");
+    await expect(dialog.getByRole("group", { name: "Proposed changes" })).toContainText("Meet in the library annex");
+    await dialog.getByRole("button", { name: "Approve send" }).click();
+    await expect(dialog.getByRole("status")).toContainText("the annex notice goes to");
+    await dialog.getByRole("button", { name: "Withdraw my access (a demo)" }).click();
     await expect(dialog).toHaveAccessibleName("Not yours to see");
+    await expect(dialog.locator("[aria-live=polite]")).toHaveText("Access withdrawn. This is no longer yours to see.");
     await expectNothingOf(page, hidden);
     await expect(dialog.getByRole("button", { name: /Approve|Reject/ })).toHaveCount(0);
+  });
+
+  test("denied: opened that way, nothing is announced as withdrawn", async ({ page }) => {
+    await openKit(page);
+    await page.getByRole("button", { name: "Not yours to see" }).click();
+    await expect(page.getByRole("dialog")).toHaveAccessibleName("Not yours to see");
+    await expect(page.getByRole("dialog").locator("[aria-live=polite]")).toHaveText("");
   });
 
   test("each waiting request opens its own inspector, with its own actions and outcomes", async ({ page }) => {
     await openKit(page);
     const waiting = page.getByRole("region", { name: "Waiting for you" });
     const cases = [
-      { row: "Send a message to Example Group", kind: "Message", approve: "Approve send", reject: "Reject", done: "Approved. Delivery is reported separately", effect: "Example Group gets this text" },
-      { row: "Remember Alex's tea order", kind: "Note to remember", approve: "Remember it", reject: "Don't remember", done: "Remembered.", effect: "Dom keeps this note for your DM only" },
-      { row: "Join the book club chat", kind: "Group invite", approve: "Join the chat", reject: "Decline", done: "Joined.", effect: "Dom joins Book club" },
+      {
+        row: "Send a message to Example Group",
+        kind: "Message",
+        effect: "Example Group gets this text",
+        approve: ["Approve send", "Approved. Delivery is reported separately"],
+        reject: ["Reject", "Rejected. Nothing will be sent"],
+      },
+      {
+        row: "Remember Alex's tea order",
+        kind: "Note to remember",
+        effect: "Dom keeps this note for your DM only",
+        approve: ["Remember it", "Remembered."],
+        reject: ["Don't remember", "Not remembered. Nothing was saved"],
+      },
+      {
+        row: "Join the book club chat",
+        kind: "Group invite",
+        effect: "Dom joins Book club",
+        approve: ["Join the chat", "Joined."],
+        reject: ["Decline", "Declined. Dom stays out of Book club"],
+      },
     ];
-    for (const { row, kind, approve, reject, done, effect } of cases) {
-      await waiting.getByRole("button", { name: row }).click();
-      const dialog = page.getByRole("dialog", { name: row });
-      await expect(dialog).toBeVisible();
-      await expect(dialog).toContainText(kind);
-      await expect(dialog).toContainText(effect);
-      await expect(dialog.getByRole("button", { name: reject, exact: true })).toBeEnabled();
-      await expect(dialog.getByRole("button", { name: /cancel/i })).toHaveCount(0);
-      await dialog.getByRole("button", { name: approve }).click();
-      await expect(dialog.getByRole("status")).toContainText(done);
-      await page.keyboard.press("Escape");
-      await expect(dialog).toBeHidden();
+    for (const { row, kind, effect, approve, reject } of cases) {
+      for (const [action, outcome] of [approve, reject]) {
+        await waiting.getByRole("button", { name: row }).click();
+        const dialog = page.getByRole("dialog", { name: row });
+        await expect(dialog).toBeVisible();
+        await expect(dialog).toContainText(kind);
+        await expect(dialog).toContainText(effect);
+        await expect(dialog.getByRole("button", { name: /cancel/i })).toHaveCount(0);
+        await dialog.getByRole("button", { name: action, exact: true }).click();
+        await expect(dialog.getByRole("status")).toContainText(outcome);
+        await page.keyboard.press("Escape");
+        await expect(dialog).toBeHidden();
+      }
     }
   });
 
@@ -236,6 +285,38 @@ test.describe("new look kit, interactions", () => {
     for (let step = 0; step < 6; step++) await page.keyboard.press("Tab");
     await expect(bars.getByRole("button", { name: "Saturday 12 December, $0.12" })).toBeFocused();
     await barsInCards(page);
+  });
+
+  test("day bars in a host too narrow for them scroll, and the keyboard brings each one fully into view", async ({ page }) => {
+    await openKit(page);
+    const bars = page.getByRole("group", { name: "Spend this week", exact: true });
+    // A 300 px card leaves 266 px for seven 44 px bars: the strip has to scroll.
+    await bars.evaluate((group) => ((group.closest(".border") as HTMLElement).style.width = "300px"));
+    const strip = bars.locator("[data-day-strip]");
+    expect(await strip.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+    const buttons = bars.getByRole("button");
+    await buttons.first().focus();
+    for (let index = 0; index < 7; index++) {
+      if (index) await page.keyboard.press("Tab");
+      const bar = buttons.nth(index);
+      await expect(bar).toBeFocused();
+      // The bar and its ring (2 px outline, 2 px offset) are inside what the strip shows.
+      const clipped = await bar.evaluate((button) => {
+        const box = button.getBoundingClientRect();
+        const view = button.closest("[data-day-strip]")!.getBoundingClientRect();
+        return box.left - 4 < view.left - 0.5 || box.right + 4 > view.right + 0.5 ? `${Math.round(box.left)}-${Math.round(box.right)} in ${Math.round(view.left)}-${Math.round(view.right)}` : "";
+      });
+      expect(clipped, `${await bar.getAttribute("aria-label")} is clipped`).toBe("");
+    }
+  });
+
+  test("the one-line check sees a shelf label wrap", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 900 });
+    await openKit(page);
+    await shelvesOnOneLine(page);
+    // Force "Groups" onto two lines: the check has to notice.
+    await page.locator("[data-shelf-label]").filter({ hasText: /^Groups$/ }).first().evaluate((label) => (label.style.width = "3ch"));
+    expect(await wrappedShelves(page)).toEqual(["Groups: 2 lines"]);
   });
 
   test("confirm prompts and notifications take the kit's scope", async ({ page }) => {
