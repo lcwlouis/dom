@@ -671,23 +671,36 @@ test.describe("phone Inspect layout (390x844)", () => {
     await axe(page, '[role="dialog"]');
     await page.keyboard.press("Escape");
 
-    // 2. Long text + missing leak check: risk warning visible, body scrolls, action footer stays pinned
+    // 2. Long text + missing leak check: risk warning visible above quote on first open (no scroll), body scrolls, action footer pinned
     await page.getByRole("button", { name: /Please check the long agenda/ }).click();
     await expect(dialog).toBeVisible();
     await expect(dialog).toHaveCSS("opacity", "1");
-    await expect(dialog.getByRole("alert")).toContainText("Leak check unavailable");
+    const warning = dialog.getByRole("alert");
+    await expect(warning).toContainText("Leak check unavailable");
 
     const metrics = await dialog.evaluate((dlg) => {
       const scroller = dlg.querySelector<HTMLElement>(".overflow-y-auto")!;
+      const scrollerRect = scroller.getBoundingClientRect();
+      const warningRect = dlg.querySelector<HTMLElement>('[role="alert"]')!.getBoundingClientRect();
+      const quoteRect = dlg.querySelector<HTMLElement>("blockquote")!.getBoundingClientRect();
       const footer = dlg.querySelector<HTMLElement>(":scope > .border-t")!.getBoundingClientRect();
       return {
         scrollHeight: scroller.scrollHeight,
         clientHeight: scroller.clientHeight,
+        scrollerTop: scrollerRect.top,
+        warningTop: warningRect.top,
+        warningBottom: warningRect.bottom,
+        quoteTop: quoteRect.top,
+        footerTop: footer.top,
         footerBottom: footer.bottom,
         viewportHeight: window.innerHeight,
       };
     });
+    expect(metrics.warningTop).toBeGreaterThanOrEqual(metrics.scrollerTop);
+    expect(metrics.warningBottom).toBeLessThanOrEqual(metrics.footerTop);
+    expect(metrics.warningBottom).toBeLessThanOrEqual(metrics.quoteTop);
     expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
     expect(metrics.footerBottom).toBeLessThanOrEqual(metrics.viewportHeight);
+    await page.screenshot({ path: "/tmp/held-message-long-390x844.png" });
   });
 });

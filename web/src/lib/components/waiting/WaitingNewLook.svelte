@@ -696,6 +696,9 @@
       ? (inspectedSnapshot?.proposal ?? proposals.find((card) => card.id === inspected!.id))
       : undefined,
   );
+  const crossChatWarning = $derived(
+    activeProposal?.kind === "cross_chat" ? crossChatRiskWarning(activeProposal) : null,
+  );
   const activeImport = $derived(
     inspected?.kind === "import" ? imports.find((card) => card.id === inspected!.id) : undefined,
   );
@@ -1157,7 +1160,7 @@
       kind={inspectedSnapshot.kind}
       title={inspectedSnapshot.title}
       origin={inspectedSnapshot.origin}
-      quote={inspectedSnapshot.quote}
+      quote={crossChatWarning ? undefined : inspectedSnapshot.quote}
       effect={inspectedSnapshot.effect}
       actions={inspected.kind === "import" ? undefined : inspectActions}
     >
@@ -1176,18 +1179,22 @@
 
         {#if activeProposal?.kind === "cross_chat"}
           {@const dest = destinationChat(activeProposal)}
-          {@const warning = crossChatRiskWarning(activeProposal)}
+          {#if crossChatWarning}
+            {#if !inspectResult}
+              <p role="alert" class="flex items-start gap-2 rounded-2xl bg-look-attention-tint p-3.5 text-sm text-look-attention-ink">
+                <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                <span>{crossChatWarning}</span>
+              </p>
+            {/if}
+            <blockquote class={cn("rounded-2xl bg-raised p-4 font-serif text-[1.25rem] leading-snug [overflow-wrap:anywhere]", !inspectResult && "mt-4")}>
+              {activeProposal.text}
+            </blockquote>
+          {/if}
           {#if !inspectResult}
-            <p data-inspect-effect="" class="text-sm [overflow-wrap:anywhere]">{crossChatInspectEffect(activeProposal)}</p>
+            <p data-inspect-effect="" class={cn("text-sm [overflow-wrap:anywhere]", crossChatWarning && "mt-4")}>{crossChatInspectEffect(activeProposal)}</p>
           {/if}
           {#if activeProposal.opener && !inspectResult}
             <p class="mt-2 text-meta text-muted-foreground">{activeProposal.opener.leak} · Goes out only if nobody writes there first.</p>
-          {/if}
-          {#if warning && !inspectResult}
-            <p role="alert" class="mt-3 flex items-start gap-2 rounded-2xl bg-look-attention-tint p-3.5 text-sm text-look-attention-ink">
-              <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-              <span>{warning}</span>
-            </p>
           {/if}
           <details class="mt-3 rounded-2xl border bg-surface px-3.5 py-0.5">
             <summary class="flex min-h-11 cursor-pointer items-center justify-between text-sm font-medium select-none">
