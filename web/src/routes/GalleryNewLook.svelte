@@ -38,18 +38,124 @@
   // wrapper that shows that state at rest (app.css: look-hover, look-active).
 
   // A source's typed adapter: the rows' stable public refs come from the record, never from the title or position.
-  type Request = { id: string; kind: "send" | "memory" | "invite"; title: string; where: string };
+  // Each record carries what its inspector shows and what its own actions do, so opening a row opens that request.
+  type Request = {
+    id: string;
+    kind: "send" | "memory" | "invite" | "scheduled";
+    title: string;
+    where: string;
+    label: string;
+    origin?: string;
+    quote?: string;
+    effect: string;
+    /** A held request: approve or reject it. */
+    decide?: { approve: string; reject: string; approved: string; rejected: string };
+    /** A send that is actually scheduled: the only thing that can be cancelled, and only by asking. */
+    cancel?: string;
+  };
   const requests: Request[] = [
-    { id: "q-101", kind: "send", title: "Send a message to Example Group", where: "Telegram group · 6 members" },
-    { id: "q-102", kind: "memory", title: "Remember Alex's tea order", where: "A note · Your DM only" },
-    { id: "q-103", kind: "invite", title: "Join the book club chat", where: "Group invite · From Sam" },
+    {
+      id: "q-101",
+      kind: "send",
+      title: "Send a message to Example Group",
+      where: "Telegram group · 6 members",
+      label: "Message",
+      origin: "Asked in your DM at 08:42",
+      quote: "See you at the park at eleven. I'll bring the snacks!",
+      effect: "Example Group gets this text from Dom word for word, and all 6 members will see it.",
+      decide: {
+        approve: "Approve send",
+        reject: "Reject",
+        approved: "Approved. Delivery is reported separately once it happens (a demo: nothing was sent).",
+        rejected: "Rejected. Nothing will be sent (a demo).",
+      },
+    },
+    {
+      id: "q-102",
+      kind: "memory",
+      title: "Remember Alex's tea order",
+      where: "A note · Your DM only",
+      label: "Note to remember",
+      origin: "Asked in your DM at 08:40",
+      quote: "Alex takes tea with oat milk, no sugar.",
+      effect: "Dom keeps this note for your DM only. No group sees it or has it used there.",
+      decide: {
+        approve: "Remember it",
+        reject: "Don't remember",
+        approved: "Remembered. Dom can use it in your DM (a demo: nothing was saved).",
+        rejected: "Not remembered. Nothing was saved (a demo).",
+      },
+    },
+    {
+      id: "q-103",
+      kind: "invite",
+      title: "Join the book club chat",
+      where: "Group invite · From Sam",
+      label: "Group invite",
+      origin: "Sam invited Dom at 08:15",
+      effect: "Dom joins Book club and can read and answer new messages there. Its 4 members will see Dom join.",
+      decide: {
+        approve: "Join the chat",
+        reject: "Decline",
+        approved: "Joined. Dom is in Book club now (a demo: nothing was joined).",
+        rejected: "Declined. Dom stays out of Book club (a demo).",
+      },
+    },
   ];
+  const scheduled: Request = {
+    id: "s-201",
+    kind: "scheduled",
+    title: "Send the weekly reminder to Book club",
+    where: "Scheduled · 18:00",
+    label: "Scheduled message",
+    origin: "Scheduled by you · sends at 18:00",
+    quote: "Book club tonight at 19:30. Bring chapter 7!",
+    effect: "Unless it's cancelled first, Dom sends this to Book club at 18:00 and its 4 members will see it.",
+    cancel: "Cancellation requested. It counts once Dom confirms it; until then the send can still go out (a demo: nothing was sent).",
+  };
+  const change: Request = {
+    id: "m-301",
+    kind: "memory",
+    title: "Update Alex's tea order",
+    where: "A note · Your DM only",
+    label: "Memory change",
+    origin: "Asked in your DM at 08:40",
+    effect: "Dom will use the new wording in every chat where this note can be used.",
+    decide: {
+      approve: "Approve change",
+      reject: "Reject",
+      approved: "Approved. Dom uses the new wording from now on (a demo: nothing changed).",
+      rejected: "Rejected. The note stays as it was (a demo).",
+    },
+  };
+  // Items this viewer may not see: the inspector must not show a word of them (screens/new-look.spec.ts checks).
+  const hidden: Request = {
+    id: "q-901",
+    kind: "send",
+    title: "Send a message to Planning Circle",
+    where: "Telegram group · 11 members",
+    label: "Group message",
+    origin: "Asked in Planning Circle at 07:55",
+    quote: "Moving Thursday's meeting to the library annex.",
+    effect: "Planning Circle gets this text from Dom, and all 11 members will see it.",
+    decide: requests[0].decide,
+  };
+  const hiddenNoOrigin: Request = {
+    id: "q-902",
+    kind: "send",
+    title: "Share the rota with Night Shift",
+    where: "Telegram group · 9 members",
+    label: "Shared file",
+    quote: "December rota, second draft",
+    effect: "Night Shift gets the rota file, and all 9 members can open it.",
+    decide: requests[0].decide,
+  };
   const requestRow = (request: Request): RowItem => ({
     ref: request.id,
     title: request.title,
     context: request.where,
-    icon: { send: Send, memory: BookOpen, invite: Users }[request.kind],
-    tone: ({ send: "attention", memory: "green", invite: "access" } as const)[request.kind],
+    icon: { send: Send, memory: BookOpen, invite: Users, scheduled: Send }[request.kind],
+    tone: ({ send: "attention", memory: "green", invite: "access", scheduled: "attention" } as const)[request.kind],
   });
   const waiting = requests.map(requestRow);
   const upcoming: RowItem[] = [
@@ -110,16 +216,29 @@
     { name: "Disabled (a write is pending)", disabled: true },
   ];
 
-  // Inspect, opened in each of its states.
-  type Opened = { variant: "dialog" | "sheet"; status?: "stale" | "denied" | "loading"; diff?: boolean; long?: boolean };
+  // Inspect, opened on one request in each of its states.
+  type Opened = { request: Request; variant: "dialog" | "sheet"; status?: "stale" | "denied" | "loading"; diff?: boolean; long?: boolean };
   let opened = $state<Opened | null>(null);
   let inspectOpen = $state(false);
   let result = $state<InspectResult | undefined>();
+  let revoke: ReturnType<typeof setTimeout> | undefined;
   function inspect(how: Opened) {
+    clearTimeout(revoke);
     opened = how;
     result = undefined;
     inspectOpen = true;
   }
+  // Access taken away while the inspector is open: it shows the item, then loses it.
+  function inspectThenRevoke() {
+    inspect({ request: hidden, variant: "dialog" });
+    revoke = setTimeout(() => {
+      if (opened?.request.id === hidden.id && inspectOpen) opened = { ...opened, status: "denied" };
+    }, 800);
+  }
+  $effect(() => {
+    if (!inspectOpen) clearTimeout(revoke);
+  });
+  const longQuote = "This is a much longer draft, to show the dialog scrolling while its actions stay at its foot. ".repeat(8) + "https://example.com/an-unbroken-link-that-still-has-to-wrap";
   const diff = ["- Takes tea with milk", "+ Takes tea with oat milk, no sugar", " Prefers mornings for calls"];
 
   const caption = "text-caption font-medium tracking-wide text-muted-foreground uppercase";
@@ -233,7 +352,7 @@
         <Panel id="nl-waiting" title="Waiting for you" count={waiting.length} action={{ label: "See the queue", href: "/app/waiting" }}>
           <ul class="divide-y">
             {#each waiting as item (item.ref)}
-              <li><Row {item} onopen={() => inspect({ variant: "dialog" })} /></li>
+              <li><Row {item} onopen={() => inspect({ request: requests.find((request) => request.id === item.ref)!, variant: "dialog" })} /></li>
             {/each}
           </ul>
         </Panel>
@@ -299,7 +418,8 @@
     <section aria-labelledby="nl-days" class="grid gap-4">
       <h2 id="nl-days" class="text-heading font-semibold tracking-tight">Day bars</h2>
       <p class="max-w-[62ch] text-sm text-muted-foreground">The picked day keeps its fill, bold label and dot while another is looked at; the readout names both.</p>
-      <div class="grid gap-4 @min-[42rem]:grid-cols-2">
+      <!-- Side by side only with 48rem of room: two cards of seven 44 px bars, their padding and the gap need 748 px. -->
+      <div class="grid gap-4 @min-[48rem]:grid-cols-2">
         <div class="rounded-[var(--radius)] border bg-surface p-4"><DayBars label="Spend this week" {days} bind:selected={day} /></div>
         <div class="rounded-[var(--radius)] border bg-surface p-4">
           <p class="{caption} mb-1">Inspecting Monday while Wednesday stays selected</p>
@@ -313,12 +433,16 @@
       <h2 id="nl-inspect" class="text-heading font-semibold tracking-tight">Inspect, confirm and notify</h2>
       <p class="max-w-[62ch] text-sm text-muted-foreground">Inspect opens as a dialog or a sheet. Escape or Close puts focus back on the button that opened it, and closing never decides. Every action here is a demo: nothing is sent.</p>
       <div class="flex flex-wrap gap-2">
-        <Button variant="outline" class="min-h-11" onclick={() => inspect({ variant: "dialog" })}>Open a request</Button>
-        <Button variant="outline" class="min-h-11" onclick={() => inspect({ variant: "sheet", diff: true })}>Open a change in a sheet</Button>
-        <Button variant="outline" class="min-h-11" onclick={() => inspect({ variant: "dialog", status: "stale" })}>Out of date</Button>
-        <Button variant="outline" class="min-h-11" onclick={() => inspect({ variant: "dialog", status: "denied" })}>Not yours to see</Button>
-        <Button variant="outline" class="min-h-11" onclick={() => inspect({ variant: "dialog", status: "loading" })}>Still loading</Button>
-        <Button variant="outline" class="min-h-11" onclick={() => inspect({ variant: "dialog", long: true })}>Very long content</Button>
+        <Button variant="outline" class="min-h-11" onclick={() => inspect({ request: requests[0], variant: "dialog" })}>Open a request</Button>
+        <Button variant="outline" class="min-h-11" onclick={() => inspect({ request: change, variant: "sheet", diff: true })}>Open a change in a sheet</Button>
+        <Button variant="outline" class="min-h-11" onclick={() => inspect({ request: scheduled, variant: "dialog" })}>A scheduled send</Button>
+        <Button variant="outline" class="min-h-11" onclick={() => inspect({ request: requests[0], variant: "dialog", status: "stale" })}>Out of date</Button>
+        <Button variant="outline" class="min-h-11" onclick={() => inspect({ request: scheduled, variant: "dialog", status: "stale" })}>Scheduled, out of date</Button>
+        <Button variant="outline" class="min-h-11" onclick={() => inspect({ request: hidden, variant: "dialog", status: "denied" })}>Not yours to see</Button>
+        <Button variant="outline" class="min-h-11" onclick={() => inspect({ request: hiddenNoOrigin, variant: "dialog", status: "denied" })}>Not yours, no origin</Button>
+        <Button variant="outline" class="min-h-11" onclick={inspectThenRevoke}>Access lost while open</Button>
+        <Button variant="outline" class="min-h-11" onclick={() => inspect({ request: requests[0], variant: "dialog", status: "loading" })}>Still loading</Button>
+        <Button variant="outline" class="min-h-11" onclick={() => inspect({ request: requests[0], variant: "dialog", long: true })}>Very long content</Button>
         <AlertDialog.Root>
           <AlertDialog.Trigger>
             {#snippet child({ props })}
@@ -328,7 +452,7 @@
           <AlertDialog.Content>
             <AlertDialog.Header>
               <AlertDialog.Title>Forget "Alex's tea order"?</AlertDialog.Title>
-              <AlertDialog.Description>Dom stops using it in every chat. You can undo this for 30 days.</AlertDialog.Description>
+              <AlertDialog.Description>Dom deletes it and stops using it in every chat. This can't be undone.</AlertDialog.Description>
             </AlertDialog.Header>
             <AlertDialog.Footer>
               <AlertDialog.Cancel variant="outline" class="min-h-11">Keep it</AlertDialog.Cancel>
@@ -360,23 +484,30 @@
     </section>
 
     {#if opened}
+      {@const request = opened.request}
       <Inspect
         bind:open={inspectOpen}
         variant={opened.variant}
         status={opened.status}
         {result}
-        kind={opened.diff ? "Memory change" : "Message"}
-        title={opened.long ? long.title : opened.diff ? "Update Alex's tea order" : "Send a message to Example Group"}
-        origin={opened.diff ? "Asked in your DM at 08:40" : "Asked in your DM at 08:42"}
-        quote={opened.diff ? undefined : opened.long ? "This is a much longer draft, to show the dialog scrolling while its actions stay at its foot. ".repeat(8) + "https://example.com/an-unbroken-link-that-still-has-to-wrap" : "See you at the park at eleven. I'll bring the snacks!"}
-        effect={opened.diff ? "Dom will use the new wording in every chat where this note can be used." : "Example Group gets this text from Dom word for word, and all 6 members will see it."}
+        kind={request.label}
+        title={opened.long ? long.title : request.title}
+        origin={request.origin}
+        quote={opened.long ? longQuote : request.quote}
+        effect={request.effect}
         children={opened.diff ? diffBody : undefined}
       >
         {#snippet actions({ blocked })}
-          <Button variant="outline" class="min-h-11" onclick={() => (result = blocked ? { tone: "unknown", text: "Cancellation asked for. It counts once Dom confirms it (a demo: nothing was sent)." } : { tone: "refused", text: "Rejected. Nothing was sent (a demo)." })}>{blocked ? "Cancel the send" : "Reject"}</Button>
-          <Button class="min-h-11" disabled={blocked} onclick={() => (result = { tone: "ok", text: "Approved. Delivery is reported separately once it happens (a demo: nothing was sent)." })}>
-            {opened?.diff ? "Approve change" : "Approve send"}
-          </Button>
+          {#if request.decide}
+            {@const decide = request.decide}
+            <!-- Out of date: nothing can be decided until a fresh read, and a held request never turns into a cancel. -->
+            <Button variant="outline" class="min-h-11" disabled={blocked} onclick={() => (result = { tone: "refused", text: decide.rejected })}>{decide.reject}</Button>
+            <Button class="min-h-11" disabled={blocked} onclick={() => (result = { tone: "ok", text: decide.approved })}>{decide.approve}</Button>
+          {:else if request.cancel}
+            {@const asked = request.cancel}
+            <!-- Asking to cancel a scheduled send stays possible when out of date: it can only stop a send. -->
+            <Button variant="outline" class="min-h-11" onclick={() => (result = { tone: "unknown", text: asked })}>Request cancellation</Button>
+          {/if}
         {/snippet}
       </Inspect>
     {/if}
