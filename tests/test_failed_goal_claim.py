@@ -279,3 +279,42 @@ async def test_control_a_goal_check_in_move_that_was_refused_is_corrected(make_a
                                                                "when": "2026-12-14T20:00:00"})]),
                              reply(said("moved your goal check-in to 8pm.")))
     assert sent != "moved your goal check-in to 8pm."
+
+
+# ---- a refused move whose own date never parsed, with no answer from Jev ---------------------------------------------
+
+UNPARSED_MOVE = "the 27th"
+
+
+class TimedOutJev:
+    async def decide(self, state, questions):
+        raise TimeoutError
+
+
+async def unparsed_move_turn(app, draft: str) -> str:
+    gid = await reading_goal(app)
+    return await turn(app, OWNER_TEXT,
+                      reply(tool_calls=[call("goals", {"action": "update", "goal_id": gid, "target_date": UNPARSED_MOVE})]),
+                      reply(said(draft)))
+
+
+@pytest.mark.parametrize("jev", [None, TimedOutJev()], ids=["no-jev", "jev-timed-out"])
+async def test_a_refused_move_with_an_unparsed_date_said_as_now_due_fails_closed(make_app, jev):
+    app = make_app()
+    app.dispatch.jev = jev
+    sent = await unparsed_move_turn(app, "Paper Lanterns is now due Sun 27 Dec.")
+    assert await target(app) == "2026-12-20"
+    assert sent == GOAL_UNCHANGED
+
+
+@pytest.mark.parametrize("jev", [None, TimedOutJev()], ids=["no-jev", "jev-timed-out"])
+@pytest.mark.parametrize("draft", [
+    "Paper Lanterns is still due Sun 20 Dec.",  # a recap of the real date
+    "so it's now due Sun 20 Dec, same as before.",  # the stored target, even in the words of a change
+    "your dentist is on Mon 28 Dec.",  # an unrelated date
+    "nice, 50 pages done toward your goal!",  # progress talk
+])
+async def test_control_a_recap_an_unrelated_date_and_progress_stand_beside_an_unparsed_move(make_app, jev, draft):
+    app = make_app()
+    app.dispatch.jev = jev
+    assert await unparsed_move_turn(app, draft) == draft
