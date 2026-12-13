@@ -816,44 +816,59 @@ def read_manifest(home: Path, kind: str, name: str) -> Manifest | None:
     return manifest
 
 
+# What stored_page_spec answers when the newest page statement can't be read: no older one is used in its place.
+UNSTATED = {"unstated": True}
+
+
 def stored_page_spec(rows: list[dict]) -> dict | None:
     """What the newest build of a plugin that stated anything about its page asked of it (`Store.project_builds`,
-    newest first): its page spec, or NO_PAGE when it asked for none. Kept by Dom in the build row, never in the project
-    folder (which the builder can write). Only the project's current life counts: the search stops at the build that
-    created the project, so a plugin deleted and made again under the same name inherits nothing. None when no build
-    of it stated anything."""
+    newest first): its page spec, NO_PAGE when it asked for none, UNSTATED when that statement (or the row) can't be
+    read, or None when no build of the project's current life stated anything. Kept by Dom in the build row, never in
+    the project folder (which the builder can write). The search ends at the first statement, readable or not, and at
+    the build that created the project, so a plugin made again under the same name inherits nothing and an
+    unreadable record is never skipped for an older one."""
     for row in rows:
         try:
             snapshot = json.loads(row["build_json"])
-            spec = check_page_spec(snapshot.get("page"))
-        except (KeyError, TypeError, ValueError, AttributeError):  # ProjectError too: an older or broken record
-            continue
-        if spec is not None:
-            return spec
+            page = snapshot.get("page")
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return dict(UNSTATED)
+        if page not in (None, False):
+            try:
+                return check_page_spec(page)
+            except ProjectError:
+                return dict(UNSTATED)
         if snapshot.get("created"):
             return None
     return None
 
 
-async def with_stored_page_spec(store, task: dict) -> dict:
-    """A plugin build's task with its page spec, for an entry point that doesn't state one (a fix sent back from the
-    dashboard, a pitch, Try again, a plain start_desktop_task): the one the plugin's last stated build carried. When
-    none is stored and the plugin as Dom has it has a page, ProjectError: the build would end unverified, so it isn't
-    spent; Dom restates the page with draft_plugin."""
-    if task.get("page") is not None or task.get("plugin") in (None, ""):
-        return task
+def build_snapshot(row: dict | None) -> dict | None:
+    """A build row's snapshot, None without one; an unreadable one reads as a page statement that can't be read."""
+    if row is None or not row.get("build_json"):
+        return None
     try:
-        project = rel(OWNER, plugin_project(check_plugin(task["plugin"])))
-    except ProjectError:
-        return task  # build_spec names the problem
-    spec = stored_page_spec(await store.project_builds(project, limit=20))
-    if spec is not None:
-        return {**task, "page": spec}
-    if await plugin_has_page(store, task["plugin"]):
-        raise ProjectError(f"the plugin {task['plugin']} has a page, and no build said what the owner asked it to "
-                           "do, so it could never be checked: ask Dom to rebuild it with draft_plugin, restating "
-                           "the page")
-    return task
+        snapshot = json.loads(row["build_json"])
+    except ValueError:
+        snapshot = None
+    return snapshot if isinstance(snapshot, dict) else {"page": dict(UNSTATED)}
+
+
+RESTATE_PAGE = "ask Dom to rebuild it with draft_plugin, stating what the owner asked its page to do"
+
+
+async def retried_page_spec(store, plugin: str, snapshot: dict | None) -> dict | None:
+    """The page spec for a retry of one build (Try again on it, or a fix of the version it made sent back from the
+    dashboard): what that build's own row stated, never another build's. None when it stated nothing and the plugin
+    has no page. ProjectError, before any build is spent, when its statement can't be read, or it stated nothing and
+    the plugin as Dom has it has a page."""
+    spec = None if snapshot is None else snapshot_page_spec(snapshot)
+    if spec is not None and not spec.get("unstated"):
+        return spec
+    if spec is not None or await plugin_has_page(store, plugin):
+        raise ProjectError(f"the build of the plugin {plugin} being retried didn't say, in a form Dom can read, what "
+                           f"the owner asked its page to do, so it could never be checked: {RESTATE_PAGE}")
+    return None
 
 
 async def plugin_has_page(store, plugin: str) -> bool:

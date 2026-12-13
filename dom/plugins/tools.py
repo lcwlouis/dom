@@ -58,6 +58,9 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
     if spec is None:  # no page stated: never the last build's page reused unseen, and never a page left unchecked
         rows = [] if existing is None else await app.store.project_builds(projects.rel(projects.OWNER, project), 20)
         stored = projects.stored_page_spec(rows)
+        if stored is not None and stored.get("unstated"):
+            return (f"error: Not started: the last build of {name} recorded its page in a form Dom can't read. Give "
+                    "page on this build, from the owner's request, or {\"none\": true} for no page.")
         if stored is not None and not stored.get("none"):
             return (f"error: Not started: the last build of {name} was held to this page: "
                     f"{projects.page_spec_words(stored)}. Give page again on this build: the same, changed, or "
@@ -118,10 +121,10 @@ async def try_again(app: App, task_id: int) -> tuple[bool, str]:
         return False, "Builds are off here, so it can't start."
     try:
         snapshot = json.loads(row["build_json"])
-        page = projects.snapshot_page_spec(snapshot)  # an unreadable older record: the plugin's last stated one
-        task = {"plugin": snapshot["manifest"]["plugin"], "sample_urls": snapshot.get("samples") or None,
-                "page": None if page is None or page.get("unstated") else page}
-        build = projects.build_spec(await projects.with_stored_page_spec(app.store, task))
+        plugin = snapshot["manifest"]["plugin"]
+        task = {"plugin": plugin, "sample_urls": snapshot.get("samples") or None,
+                "page": await projects.retried_page_spec(app.store, plugin, snapshot)}  # this build's own page
+        build = projects.build_spec(task)
         task_id = await app.desktop_worker.enqueue(app.owner_id, row["brief"], row.get("container"), build=build)
     except (ValueError, KeyError, TypeError) as error:  # ProjectError too; a full or busy desktop says why
         return False, f"Not started: {str(error)[:150]}"

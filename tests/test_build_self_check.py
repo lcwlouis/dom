@@ -523,44 +523,81 @@ async def test_live_calls_and_acceptance_split_storage_by_one_rule(monkeypatch, 
     assert chats == [-101, 201, None]
 
 
-async def test_a_build_that_does_not_restate_the_page_keeps_the_last_stated_one():
-    """Fix, pitch and plain-task entry points start a plugin build without a page spec: what the owner last stated,
-    from Dom's build rows (never the project folder), goes with it, "no page" included, and only from the project's
-    current life. With nothing stated and a page on the plugin, the build isn't spent: Dom must restate it."""
+class PluginRows:
+    """The store's plugin rows, as retried_page_spec reads them."""
+
+    def __init__(self, page=None):
+        self.plugins = [{"name": "group_tally", "manifest_json": json.dumps({"page": page})}]
+
+    async def list_plugins(self):
+        return self.plugins
+
+
+def build_row(page=None, **more) -> dict:
+    return {"build_json": json.dumps({"page": page, **more})}
+
+
+def test_the_last_page_statement_ends_at_an_unreadable_one_or_the_projects_creation():
+    """What draft_plugin checks before reusing nothing unseen: the newest page statement of the project's current
+    life. An unreadable statement, a creation row's included, is never skipped for an older one."""
     spec = projects.check_page_spec(PAGE)
-    row = lambda page=None, **more: {"build_json": json.dumps({"page": page, **more})}  # noqa: E731
-    assert projects.stored_page_spec([row(), row(True), row(spec), row({**spec, "scope": "x"})]) == spec
-    assert projects.stored_page_spec([row(), row(True)]) is None
-    assert projects.stored_page_spec([row(projects.NO_PAGE), row(spec)]) == projects.NO_PAGE  # newest statement wins
-    # Deleted and made again under the same name: the search ends at the build that created the project.
-    assert projects.stored_page_spec([row(), row(created=True), row(spec)]) is None
-    assert projects.stored_page_spec([row(), row(spec, created=True)]) == spec
-
-    class Store:
-        def __init__(self, rows, page=None):
-            self.rows, self.asked = rows, []
-            self.plugins = [{"name": "tally", "manifest_json": json.dumps({"page": page})}]
-
-        async def project_builds(self, project, limit=5):
-            self.asked.append(project)
-            return self.rows
-
-        async def list_plugins(self):
-            return self.plugins
-
-    store = Store([row(spec)])
-    task = await projects.with_stored_page_spec(store, {"plugin": "tally"})
-    assert task["page"] == spec and store.asked == ["owner/plugin-tally"]
-    assert projects.build_spec(task)["page"] == spec
-    stated = {"plugin": "tally", "page": {**PAGE, "shared_state": False}}
-    assert await projects.with_stored_page_spec(store, stated) == stated  # what Dom states wins
-    assert await projects.with_stored_page_spec(Store([]), {"plugin": "tally"}) == {"plugin": "tally"}
-    with pytest.raises(projects.ProjectError, match="restating the page"):  # a page, and nothing ever stated for it
-        await projects.with_stored_page_spec(Store([], page={"entry": "page/index.html"}), {"plugin": "tally"})
-    assert await projects.with_stored_page_spec(store, {"project": "notes"}) == {"project": "notes"}
+    stateless = projects.check_page_spec({"scope": "group", "shared_state": False})
+    assert projects.stored_page_spec([build_row(), build_row(spec), build_row(stateless)]) == spec
+    assert projects.stored_page_spec([build_row()]) is None
+    assert projects.stored_page_spec([build_row(projects.NO_PAGE), build_row(spec)]) == projects.NO_PAGE
+    assert projects.stored_page_spec([build_row(), build_row(created=True), build_row(spec)]) is None
+    assert projects.stored_page_spec([build_row(), build_row(spec, created=True)]) == spec
+    assert projects.stored_page_spec([build_row(True, created=True), build_row(stateless)]) == projects.UNSTATED
+    assert projects.stored_page_spec([build_row({**spec, "scope": "x"}), build_row(spec)]) == projects.UNSTATED
+    assert projects.stored_page_spec([{"build_json": "{"}, build_row(spec)]) == projects.UNSTATED
     assert projects.build_spec({"plugin": "tally", "page": {"none": True}})["page"] == projects.NO_PAGE
     with pytest.raises(projects.ProjectError):
         projects.check_page_spec({"none": True, "scope": "group"})
+
+
+async def test_a_retry_keeps_only_its_own_builds_page():
+    """Try again, or a fix sent back from the dashboard, retries one build: it carries that build's own page
+    statement. Nothing readable stated there and a page on the plugin: refused before the build, to be restated."""
+    spec = projects.check_page_spec(PAGE)
+    assert await projects.retried_page_spec(PluginRows(), "group_tally", {"page": spec}) == spec
+    assert await projects.retried_page_spec(PluginRows(), "group_tally", {"page": projects.NO_PAGE}) == projects.NO_PAGE
+    assert await projects.retried_page_spec(PluginRows(), "group_tally", {}) is None  # no page, nothing to state
+    assert await projects.retried_page_spec(PluginRows(), "group_tally", None) is None
+    paged = PluginRows(page={"entry": "page/index.html"})
+    for snapshot in ({}, None, {"page": True}, projects.build_snapshot({"build_json": "{"})):
+        with pytest.raises(projects.ProjectError, match="draft_plugin"):
+            await projects.retried_page_spec(paged, "group_tally", snapshot)
+    with pytest.raises(projects.ProjectError, match="draft_plugin"):  # unreadable, with or without a page
+        await projects.retried_page_spec(PluginRows(), "group_tally", {"page": {"scope": "x"}})
+
+
+async def test_a_plain_start_never_inherits_an_earlier_page(make_app):
+    """The two repros, with real SQLite and the real prepare: group_tally was made as a stateless page, and a plain
+    start_desktop_task (no page) asks for a shared tally, on the same project and with the project moved aside. Neither
+    takes the old spec: both are refused, routed to draft_plugin, and nothing is queued."""
+    import shutil
+
+    from dom.tools import _start_desktop_task
+
+    app = make_app()
+    await worker_for(app, {"content": "not a tool call"})
+    started = []
+
+    async def enqueue(chat_id, brief, container=None, *, build=None, claim=None):
+        started.append(build)
+        return 7
+
+    app.desktop_worker.enqueue = enqueue
+    stateless = {"scope": "group", "shared_state": False}
+    first = projects.prepare(app.home.root, projects.build_spec({"plugin": "group_tally", "why": "A tally",
+                                                                 "page": stateless}))
+    assert first["created"] and first["page"] == projects.check_page_spec(stateless)
+    ask = {"plugin": "group_tally", "brief": "Make the group tally shared and save every change."}
+    said = await _start_desktop_task(ask, ctx(app))
+    assert said.startswith("error: Not started") and "draft_plugin" in said and started == []
+    shutil.move(projects.projects_dir(app.home.root) / projects.OWNER / "plugin-group-tally", app.home.root / "aside")
+    said = await _start_desktop_task({**ask, "why": "A shared tally"}, ctx(app))
+    assert said.startswith("error: Not started") and "draft_plugin" in said and started == []
 
 
 async def test_draft_plugin_states_the_page_on_every_build(make_app, monkeypatch):
