@@ -126,6 +126,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (77, "0076_mind_message_chat.sql"),
     (78, "0077_memory_fact_uses.sql"),
     (79, "0078_pending_sends.sql"),
+    (80, "0079_turn_effects.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 UNSEND_WINDOW = timedelta(hours=48)  # Telegram lets a bot delete its own message for this long
@@ -306,6 +307,7 @@ def forget_old_bot_cards(conn: sqlite3.Connection, chats: Iterable[str], now: st
     for chat_id in chats:
         conn.execute("DELETE FROM pending_turns WHERE chat_id = ?", (chat_id,))
         conn.execute("DELETE FROM pending_sends WHERE chat_id = ?", (chat_id,))
+        conn.execute("DELETE FROM turn_effects WHERE chat_id = ?", (chat_id,))
         conn.execute("DELETE FROM menu_cards WHERE chat_id = ?", (chat_id,))
         conn.execute("UPDATE cross_chat SET sent_msg_id = NULL WHERE target_chat_id = ?", (chat_id,))
         if chat_id == owner_chat:

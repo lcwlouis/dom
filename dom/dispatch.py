@@ -25,7 +25,7 @@ from aiogram.exceptions import (
 
 from dom import (
     answers, asked_send, first_beat, guard, intent, news, notice, preferred_name, projects, room_style, salvage, secret_guard,
-    selftest, side_threads, turn_log, workspace,
+    selftest, side_threads, turn_effects, turn_log, workspace,
 )
 from dom.secrets import redact_secrets  # noqa: F401  read from here by dom.desktop.reports, so patches here reach it
 from dom import window as chat_window
@@ -241,6 +241,7 @@ class TurnAttempt:
         key = (*invocation, self.tool_calls[invocation])
         if key in self.tool_results:
             return self.tool_results[key]
+        effect = await self._note_effect(function, offered, ctx)
         task = asyncio.create_task(execute_tool_call(call, offered, ctx))
         try:
             result = await asyncio.shield(task)
@@ -248,15 +249,51 @@ class TurnAttempt:
             if self.trace.superseded:
                 # Finish an already-started tool once, then let the new generation reuse its result.
                 result = self.tool_results[key] = await task
+                await self._finish_effect(effect, result, ctx)
                 entry = self.repair_state.ledger.record(function, result, key)
                 if entry.tool in offered and entry.outcome == "done":
                     self.repair_state.tools_succeeded.add(entry.tool)
             else:
+                # Stopped mid-call (a shutdown, a sleep): its note keeps no answer, so the next start reads the
+                # change's outcome from the store rather than calling the tool again (dom.turn_effects).
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
             raise
-        self.tool_results[key] = result
+        self.tool_results[key] = result  # kept first: a restart of this turn reuses it even if the note below is cut
+        await self._finish_effect(effect, result, ctx)
         return result
+
+    async def _note_effect(self, function: dict, offered: dict[str, Tool], ctx: TurnCtx) -> int | None:
+        """Note a confirmed change before its tool makes it (dom.turn_effects): a turn cut off after the change and
+        before its reply then tells it at the next start, instead of making it again. None for any other call."""
+        name = function.get("name", "")
+        if ctx.app is None or name not in offered or (found := turn_effects.journaled(name, function.get("arguments"))) is None:
+            return None
+        action, args = found
+        try:
+            before = await turn_effects.before(ctx.app, name, action, args)
+            return await _settled(ctx.store.begin_effect(
+                ctx.chat_id, self.thread_id, self.msg_id, name, action, function.get("arguments") or "{}", before,
+                at=self._now(),
+            ))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("could not note a confirmed change in chat %s", ctx.chat_id)
+            return None
+
+    async def _finish_effect(self, effect: int | None, result: str, ctx: TurnCtx) -> None:
+        if effect is None:
+            return
+        try:
+            await _settled(ctx.store.finish_effect(effect, result, at=self._now()))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("could not note a confirmed change's outcome in chat %s", ctx.chat_id)
+
+    def _now(self) -> datetime:
+        return self.trace.now() if self.trace.now is not None else datetime.now(timezone.utc)
 
 
 def _send_uncertain(exc: BaseException) -> bool:
@@ -1792,7 +1829,75 @@ class Dispatcher:
                 except Exception:
                     log.exception("could not give up on a cut-off reply in chat %s", chat_id)
                     held = True
+        if held:
+            return True
+        return await self._reconcile_effects(chat_id)
+
+    async def _reconcile_effects(self, chat_id: int) -> bool:
+        """Settle each confirmed change in the chat whose turn was cut off between making it and replying (a crash, a
+        shutdown, a sleep), before anything new is answered there (dom.turn_effects). A turn this process still holds
+        the results of (a restarted or failed attempt) composes again with them, so only a change no attempt carries
+        is read here: from the store as it stands now, never by calling its tool again. What was done, or is in doubt,
+        is told (or asked) once, in one message answering the turn's messages; a turn whose changes all came to nothing
+        is answered again as usual. True when that message is still waiting for Telegram, as `_reconcile_sends`."""
+        store = self.app.store
+        groups: dict[tuple[int | None, int], list[dict[str, Any]]] = {}
+        for effect in await store.turn_effects(chat_id):
+            thread_id = effect["thread_id"]
+            if self._failed_tools.get(chat_id, {}).get(thread_id) or self._interrupted_in(chat_id, thread_id):
+                continue  # this process still carries the turn: its next attempt reuses those results
+            groups.setdefault((thread_id, effect["trigger_msg_id"]), []).append(effect)
+        held = False
+        for (thread_id, trigger), effects in groups.items():
+            try:
+                outcomes = [await turn_effects.outcome(self.app, effect) for effect in effects]
+                text = turn_effects.recovery(outcomes)
+                if text is None:
+                    await store.drop_effects(effect["id"] for effect in effects)
+                    continue
+                held |= await self._tell_effects(chat_id, thread_id, trigger, text, [effect["id"] for effect in effects])
+            except TelegramMigrateToChat:
+                raise
+            except Exception:
+                log.exception("could not settle a cut-off change in chat %s", chat_id)
         return held
+
+    async def _tell_effects(self, chat_id: int, thread_id: int | None, trigger: int, text: str, ids: list[int]) -> bool:
+        """Send the message telling the owner about a cut-off turn's changes. It is noted like any reply first, so a
+        crash while sending it finishes it as one (`_reconcile_send`); its first record forgets the changes and reads
+        the turn's messages in one transaction."""
+        app, store = self.app, self.app.store
+        actions = Actions(bubbles=[Bubble(text=text)])
+        await _settled(store.begin_send(
+            chat_id, thread_id, trigger, at=self.now(),
+            reply_json=_reply_json(actions, pac_turn=None, follow_ups=[], memory_check=None),
+        ))
+        scope = store.scope_for(chat_id, "group" if chat_id < 0 else "private")
+        settles = _both(
+            store.marks_read(chat_id, trigger, thread_id), store.send_progress(chat_id, thread_id), store.effects_told(ids),
+        )
+        try:
+            with self.protect_send() as commit:
+                commit()
+                async with turn_log.capture(store, self.now(), chat_id, scope):
+                    turn_log.step("Telling the owner about changes a cut-off turn made")
+                    sent = await executor.perform(
+                        app.bot, store, chat_id, trigger, actions, sleep=app.sleep, now=self.now, thread_id=thread_id,
+                        stickers=app.stickers.sendable(), sticker_description=app.stickers.known_description,
+                        gifs=app.gifs, typed_already=executor.MAX_REPLY_TYPING_SECONDS, commit_with=settles,
+                        stand_in=False,
+                    )
+                    turn_log.outcome(f"Told the changes of a cut-off turn ({len(sent)})")
+        except TelegramMigrateToChat:
+            raise
+        except Exception as exc:
+            if executor.never_reached(exc):
+                await store.end_send(chat_id, thread_id)  # nothing went out: told at the next dispatch, the same way
+            else:  # its note stays: the next dispatch finishes it as a cut-off reply
+                log.warning("telling a cut-off turn's changes failed in chat %s (%s)", chat_id, type(exc).__name__)
+            return True  # either way the turn's messages wait: answering them again could make the change twice
+        await store.end_send(chat_id, thread_id, read_through=trigger, told=True)
+        return False
 
     def _send_age(self, pending: dict[str, Any]) -> tuple[timedelta, bool]:
         """How long a cut-off reply has waited, and whether that counts from Dom's wake (it was held while he slept)
@@ -1832,7 +1937,7 @@ class Dispatcher:
             cut.actions, pending["sent"], sticker_sent=bool(pending["sticker_sent"]), gif_sent=bool(pending["gif_sent"]),
         )
         if rest.says_nothing():  # every message was recorded: only the note's end was missed
-            await store.end_send(chat_id, thread_id, read_through=trigger)
+            await store.end_send(chat_id, thread_id, read_through=trigger, told=True)
             await self._settle_carried(chat_id, cut)  # its `on_sent` may not have run
             if cut.studio:
                 await self._tell_cut_off(chat_id, f"Its words all went out, but its {cut.studio} didn't.")
@@ -1904,7 +2009,7 @@ class Dispatcher:
         if sent.flood_limited:  # Telegram's flood control stopped it: the rest is given up on, as a first send's is
             await self._give_up_send(chat_id, pending, cut, "Telegram's flood limit stopped it again")
             return False
-        await store.end_send(chat_id, thread_id, read_through=trigger)
+        await store.end_send(chat_id, thread_id, read_through=trigger, told=True)
         self._failures.pop((chat_id, 0 if thread_id is None else thread_id), None)
         self._take_failed_tools(chat_id, thread_id)  # the failed turn it finished is not retried: nothing to reuse
         if cut.studio:
@@ -2051,6 +2156,8 @@ class Dispatcher:
                     )
                     attempt.commit()
                     completed = True
+                    # Its reply is settled (or it chose silence): the changes it made need no telling at a restart.
+                    await _settled(store.forget_effects(chat_id, topic_thread_id, newest.msg_id))
                 finally:
                     arrivals = self._take_arrivals(chat_id, newest.msg_id, thread_id=topic_thread_id, filter_thread=True)
                     # Arrival work overlaps the debounce. Keep its call durations without adding them to the queue time.
