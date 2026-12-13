@@ -816,24 +816,44 @@ ACCEPT_TEXT = 200_000  # of a frame's visible text, per read (a longer one is cu
 # What a viewer does to press a button: first type a made-up value into each empty text, number or search field and
 # text area a person could use (as a person fills a form before pressing Add), firing input and change events, then
 # press the button whose label (its text, aria-label or value) is the one the owner's request names, from Dom's own
-# world in the frame. Only a control a person could press counts: in the layout with a box, shown, enabled, and not
-# hidden from assistive technology. Answers "pressed", "unusable" (the button is there but a person couldn't press
-# it) or "missing". The label goes in as JSON.
-PRESS = ("((label) => { const norm = (text) => String(text || '').replace(/\\s+/g, ' ').trim(); "
-         "const usable = (item) => { if (item.disabled || item.closest('[hidden], [aria-hidden=true], [inert]')) "
-         "return false; const style = getComputedStyle(item); if (style.display === 'none' || "
-         "style.visibility !== 'visible' || style.pointerEvents === 'none') return false; "
-         "if (item.checkVisibility && !item.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) "
-         "return false; const box = item.getBoundingClientRect(); return box.width > 0 && box.height > 0; }; "
-         "for (const field of document.querySelectorAll('input:not([type]), input[type=text], input[type=search], "
-         "input[type=number], textarea')) { if (field.readOnly || field.value || !usable(field)) continue; "
-         "field.value = field.type === 'number' ? '1' : 'Sample item'; "
-         "for (const kind of ['input', 'change']) field.dispatchEvent(new Event(kind, { bubbles: true })); } "
-         "const named = Array.from(document.querySelectorAll('button, [role=button], input[type=button], "
-         "input[type=submit]')).filter((item) => [item.textContent, item.getAttribute('aria-label'), "
-         "item.value].some((text) => norm(text) === label)); "
-         "const button = named.find(usable); if (!button) return named.length ? 'unusable' : 'missing'; "
-         "button.click(); return 'pressed'; })(%s)")
+# world in the frame. Only a control a person could press counts: not disabled (a disabled fieldset included), hidden
+# or inert; shown and not see-through; scrolled into view with a box in the viewport; the element at its centre is
+# the control itself (nothing over it, nothing clipping it); and a label given only as text must be visible (not in
+# transparent ink). Answers "pressed", "unusable" (the button is there but a person couldn't press it) or "missing".
+# The label goes in as JSON.
+PRESS = """((label) => {
+  const norm = (text) => String(text || '').replace(/\\s+/g, ' ').trim();
+  const clear = (color) => color === 'transparent' || /^rgba\\(.*,\\s*0(\\.0+)?\\)$/.test(color);
+  const usable = (item, byText) => {
+    if (item.matches(':disabled') || item.closest('[hidden], [aria-hidden=true], [inert]')) return false;
+    const style = getComputedStyle(item);
+    if (style.display === 'none' || style.visibility !== 'visible' || style.pointerEvents === 'none') return false;
+    if (item.checkVisibility && !item.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+    if (byText && clear(style.color)) return false;
+    item.scrollIntoView({ block: 'center', inline: 'center' });
+    const box = item.getBoundingClientRect();
+    const left = Math.max(box.left, 0), top = Math.max(box.top, 0);
+    const right = Math.min(box.right, innerWidth), bottom = Math.min(box.bottom, innerHeight);
+    if (box.width <= 0 || box.height <= 0 || right <= left || bottom <= top) return false;
+    const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+    return hit !== null && (hit === item || item.contains(hit));
+  };
+  for (const field of document.querySelectorAll(
+      'input:not([type]), input[type=text], input[type=search], input[type=number], textarea')) {
+    if (field.readOnly || field.value || !usable(field, false)) continue;
+    field.value = field.type === 'number' ? '1' : 'Sample item';
+    for (const kind of ['input', 'change']) field.dispatchEvent(new Event(kind, { bubbles: true }));
+  }
+  const named = [];
+  for (const item of document.querySelectorAll('button, [role=button], input[type=button], input[type=submit]')) {
+    const byName = [item.getAttribute('aria-label'), item.value].some((text) => norm(text) === label);
+    if (byName || norm(item.textContent) === label) named.push([item, !byName]);
+  }
+  const found = named.find(([item, byText]) => usable(item, byText));
+  if (!found) return named.length ? 'unusable' : 'missing';
+  found[0].click();
+  return 'pressed';
+})(%s)"""
 READ = "document.body ? document.body.innerText : null"
 
 

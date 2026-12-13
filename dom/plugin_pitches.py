@@ -402,6 +402,10 @@ async def start_build(app: App, row: dict, claim) -> str:
     task: dict = {"brief": f"Make the plugin {name}. {brief}", "plugin": name}
     if existing is None:
         task["why"] = " ".join(str(body.get("gap") or brief).split())[:projects.WHY_LIMIT]
+        # A pitch states no page, so the new plugin gets none: a page is asked for through draft_plugin, with what the
+        # owner wants it to do, or it could never be checked.
+        task["brief"] += " Give it no page."
+        task["page"] = dict(projects.NO_PAGE)
     if samples := body.get("sample_urls"):  # checked again with the build spec: public https:// only
         task["sample_urls"] = samples
         await asyncio.to_thread(guard.check_url_private_text, app.config, app.home, projects.check_samples(samples))

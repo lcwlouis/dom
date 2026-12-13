@@ -524,27 +524,69 @@ async def test_live_calls_and_acceptance_split_storage_by_one_rule(monkeypatch, 
 
 
 async def test_a_build_that_does_not_restate_the_page_keeps_the_last_stated_one():
-    """Fix, pitch and plain-task entry points start a plugin build without a page spec: the owner's last stated one,
-    from Dom's build rows (never the project folder), goes with it. With none stored, nothing is made up."""
+    """Fix, pitch and plain-task entry points start a plugin build without a page spec: what the owner last stated,
+    from Dom's build rows (never the project folder), goes with it, "no page" included, and only from the project's
+    current life. With nothing stated and a page on the plugin, the build isn't spent: Dom must restate it."""
     spec = projects.check_page_spec(PAGE)
-    rows = [{"build_json": json.dumps({"page": None})}, {"build_json": json.dumps({"page": True})},
-            {"build_json": json.dumps({"page": spec})}, {"build_json": json.dumps({"page": {**spec, "scope": "x"}})}]
-    assert projects.stored_page_spec(rows) == spec
-    assert projects.stored_page_spec(rows[:2]) is None
+    row = lambda page=None, **more: {"build_json": json.dumps({"page": page, **more})}  # noqa: E731
+    assert projects.stored_page_spec([row(), row(True), row(spec), row({**spec, "scope": "x"})]) == spec
+    assert projects.stored_page_spec([row(), row(True)]) is None
+    assert projects.stored_page_spec([row(projects.NO_PAGE), row(spec)]) == projects.NO_PAGE  # newest statement wins
+    # Deleted and made again under the same name: the search ends at the build that created the project.
+    assert projects.stored_page_spec([row(), row(created=True), row(spec)]) is None
+    assert projects.stored_page_spec([row(), row(spec, created=True)]) == spec
 
     class Store:
-        def __init__(self, rows):
+        def __init__(self, rows, page=None):
             self.rows, self.asked = rows, []
+            self.plugins = [{"name": "tally", "manifest_json": json.dumps({"page": page})}]
 
         async def project_builds(self, project, limit=5):
             self.asked.append(project)
             return self.rows
 
-    store = Store(rows)
+        async def list_plugins(self):
+            return self.plugins
+
+    store = Store([row(spec)])
     task = await projects.with_stored_page_spec(store, {"plugin": "tally"})
     assert task["page"] == spec and store.asked == ["owner/plugin-tally"]
     assert projects.build_spec(task)["page"] == spec
     stated = {"plugin": "tally", "page": {**PAGE, "shared_state": False}}
     assert await projects.with_stored_page_spec(store, stated) == stated  # what Dom states wins
     assert await projects.with_stored_page_spec(Store([]), {"plugin": "tally"}) == {"plugin": "tally"}
+    with pytest.raises(projects.ProjectError, match="restating the page"):  # a page, and nothing ever stated for it
+        await projects.with_stored_page_spec(Store([], page={"entry": "page/index.html"}), {"plugin": "tally"})
     assert await projects.with_stored_page_spec(store, {"project": "notes"}) == {"project": "notes"}
+    assert projects.build_spec({"plugin": "tally", "page": {"none": True}})["page"] == projects.NO_PAGE
+    with pytest.raises(projects.ProjectError):
+        projects.check_page_spec({"none": True, "scope": "group"})
+
+
+async def test_draft_plugin_states_the_page_on_every_build(make_app, monkeypatch):
+    """No page given: a new plugin is recorded as asked for none; a plugin whose last build had a page is refused until
+    Dom restates it (the same, changed, or none), so an old page is never reused unseen."""
+    app = make_app()
+    await worker_for(app, {"content": "not a tool call"})
+    started = []
+
+    async def enqueue(chat_id, brief, container=None, *, build=None, claim=None):
+        started.append(build)
+        return 7
+
+    app.desktop_worker.enqueue = enqueue
+    args = {"name": "tally", "brief": "Keep a group tally.", "why": "A tally"}
+    await DRAFT_PLUGIN_TOOL.handler(args, ctx(app))
+    assert started[-1]["page"] == projects.NO_PAGE
+    spec = projects.check_page_spec(PAGE)
+
+    async def builds(project, limit=5):
+        return [{"build_json": json.dumps({"page": spec})}]
+
+    monkeypatch.setattr(app.store, "project_builds", builds)
+    monkeypatch.setattr(plugin_tools.projects, "read_manifest", lambda *args: object())  # the project exists
+    said = await DRAFT_PLUGIN_TOOL.handler(args, ctx(app))
+    assert said.startswith("error: Not started:") and "Give page again" in said and len(started) == 1
+    monkeypatch.undo()
+    await DRAFT_PLUGIN_TOOL.handler({**args, "page": {"none": True}}, ctx(app))
+    assert started[-1]["page"] == projects.NO_PAGE

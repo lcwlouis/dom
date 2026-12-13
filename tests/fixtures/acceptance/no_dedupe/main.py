@@ -2,7 +2,7 @@ import json
 
 from _dom import load_storage, run, save_storage, self_test, tool
 
-KEPT = 50  # the press ids kept, to count a retried press once
+KEPT = 50  # the press ids are kept, but never checked: a retried press counts again
 
 
 def _state():
@@ -17,8 +17,6 @@ def tally():
 @tool
 def change(op="", by=1):
     state = _state()
-    if False:
-        return json.dumps({"count": state["count"]})
     state["count"] += 1 if by > 0 else -1
     if op:
         state["ops"] = (state["ops"] + [op])[-KEPT:]

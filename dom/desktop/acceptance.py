@@ -101,6 +101,8 @@ def requirement(plugin: Plugin, spec: dict | None) -> dict | None:
     page; otherwise the result. The request says what is needed and the manifest only what the plugin has, so a
     plugin that lacks what is needed fails here."""
     page = plugin.manifest.page
+    if spec is not None and spec.get("none"):  # the owner asked for no page: one the build added anyway is unchecked
+        return result(UNVERIFIED, "no_spec") if page is not None else None
     if spec is None or spec.get("unstated"):
         # No request says what the page must do (a build no one stated it for, or an old snapshot whose page record
         # can't be read). A page is then never called ready unchecked, a stub as much as a counter: a page that keeps
@@ -266,7 +268,7 @@ async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: d
     """The acceptance run of a plugin whose trial and page check passed, against the owner's page spec. None when no
     page was asked for. `runner` starts the check container (checks.Docker); `plugins` is the plugin runner the calls
     run in. `partition` is the storage rule under test: live calls' own, unless a test swaps it."""
-    if (decided := requirement(plugin, spec)) is not None or spec is None:
+    if (decided := requirement(plugin, spec)) is not None or spec is None or spec.get("none"):
         return decided
     if plugins is None:
         return result(UNVERIFIED, "no_sandbox")

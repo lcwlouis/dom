@@ -55,14 +55,24 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
         spec = projects.check_page_spec(args.get("page"))
     except (ValueError, projects.ProjectError) as error:
         return f"error: Not started: {error}."
+    if spec is None:  # no page stated: never the last build's page reused unseen, and never a page left unchecked
+        rows = [] if existing is None else await app.store.project_builds(projects.rel(projects.OWNER, project), 20)
+        stored = projects.stored_page_spec(rows)
+        if stored is not None and not stored.get("none"):
+            return (f"error: Not started: the last build of {name} was held to this page: "
+                    f"{projects.page_spec_words(stored)}. Give page again on this build: the same, changed, or "
+                    '{"none": true} if it should have no page now.')
+        if stored is None and existing is not None and await projects.plugin_has_page(app.store, name):
+            return (f"error: Not started: {name} has a page, and no build said what the owner asked it to do. Give "
+                    "page on this build, from the owner's request.")
+        spec = dict(projects.NO_PAGE)
     if why_not := projects.page_unverifiable(spec):  # before any build budget is spent on it
         return (f"error: Not started: {why_not}. Tell the owner, and ask whether to make it a counter (a number "
-                "and the buttons that change it) or as a page that keeps no shared state.")
+                "and the buttons that change it) or a page that keeps no shared state.")
     task = {"brief": f"Make the plugin {name}. {brief.strip()}", "plugin": name}
     if args.get("sample_urls"):
         task["sample_urls"] = args["sample_urls"]  # checked with the build spec: public https:// only
-    if args.get("page") is not None:  # what the owner asked the page to do, checked with the build spec
-        task["page"] = args["page"]
+    task["page"] = spec  # what the owner asked of the page, or that he asked for none: stated on every build
     if existing is None:  # a new plugin project: its one-line why, written to dom-project.toml
         task["why"] = " ".join((why or brief).split())[:projects.WHY_LIMIT]
     result = await _start_desktop_task(task, ctx)
@@ -149,8 +159,9 @@ DRAFT_PLUGIN_TOOL = Tool(
             "page": {
                 "type": "object",
                 "description": (
-                    "When the plugin has or gets a page people open in the chat (a Mini App), every build, a rebuild "
-                    "included: what the owner asked it to do, from his request, never from what you expect the build "
+                    "On every build, a rebuild included. Leave it out (or give {\"none\": true}) only for a plugin with "
+                    "no page. When the plugin has or gets a page people open in the chat (a Mini App): what the owner "
+                    "asked it to do, from his request, never from what you expect the build "
                     "to make. A page that keeps state is never ready without it. Dom's acceptance run holds "
                     "the plugin to it: a plugin without the page, offered elsewhere, or without the state it needs is "
                     "never ready. scope: where people use it. shared_state: true when everyone in the chat sees and "
@@ -158,6 +169,7 @@ DRAFT_PLUGIN_TOOL = Tool(
                     "a shared number, value_label is the text the page shows just before it (\"Count\"), start where "
                     "it starts, and buttons each button's exact label and how much one press changes the number."),
                 "properties": {
+                    "none": {"type": "boolean", "description": "true: the plugin has no page (nothing else then)"},
                     "scope": {"type": "string", "enum": list(projects.PAGE_SPEC_SCOPES)},
                     "shared_state": {"type": "boolean"},
                     "value_label": {"type": "string", "maxLength": projects.PAGE_LABEL},
@@ -168,7 +180,6 @@ DRAFT_PLUGIN_TOOL = Tool(
                             "change": {"type": "integer"}},
                         "required": ["label", "change"]}},
                 },
-                "required": ["scope", "shared_state"],
             },
         },
         "required": ["name", "brief"],

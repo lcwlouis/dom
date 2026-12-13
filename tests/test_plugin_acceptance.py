@@ -10,6 +10,7 @@ Everything is throwaway: temp folders and in-memory blobs, loopback only.
 """
 
 import asyncio
+import functools
 import json
 import os
 import secrets
@@ -109,17 +110,28 @@ def browser_works(path: str | None) -> tuple[bool, str]:
 
 
 BROWSER = chromium()
-BROWSER_WORKS, BROWSER_PROBLEM = browser_works(BROWSER)
 # On CI (which allows Chromium's sandbox) or with DOM_REQUIRE_BROWSER=1, a browser that won't start is a failure, never
 # a skip: an open_browser regression must not hide behind one. Elsewhere (a laptop without Chromium) they skip.
 BROWSER_REQUIRED = bool(os.environ.get("CI")) or os.environ.get("DOM_REQUIRE_BROWSER") == "1"
-needs_browser = pytest.mark.skipif(not BROWSER_WORKS and not BROWSER_REQUIRED,
-                                   reason="no headless Chromium that starts with its own sandbox on this machine")
 
 
-def test_the_browser_starts_where_it_is_required():
-    if BROWSER_REQUIRED:
-        assert BROWSER_WORKS, f"the acceptance browser didn't start: {BROWSER_PROBLEM}"
+@functools.cache
+def probe() -> tuple[bool, str]:
+    """The browser probe, run once per process when a test first needs it (never at import, so a busy CI worker that
+    never runs these tests doesn't start a browser)."""
+    return browser_works(BROWSER)
+
+
+@pytest.fixture
+def working_browser():
+    works, problem = probe()
+    if not works:
+        if BROWSER_REQUIRED:
+            pytest.fail(f"the acceptance browser didn't start: {problem}")
+        pytest.skip("no headless Chromium that starts with its own sandbox on this machine")
+
+
+needs_browser = pytest.mark.usefixtures("working_browser")
 
 
 class LocalChecks:
@@ -189,6 +201,44 @@ def test_a_retry_that_reads_the_stored_count_back_passes():
     assert found["result"] == acceptance.PASSED, found
 
 
+TAKE = '<button id="take" type="button">Take one</button>'
+# A "Take one" no person could press, each in a way headless Chromium would still click programmatically.
+HOSTILE = {
+    "offscreen": '<button id="take" type="button" style="position:absolute;left:-9999px">Take one</button>',
+    "zero_wrapper": ('<span style="display:inline-block;width:0;height:0;overflow:hidden">'
+                     '<button id="take" type="button">Take one</button></span>'),
+    "covered": TAKE + '<div style="position:fixed;inset:0;background:transparent"></div>',
+    "clipped": '<button id="take" type="button" style="position:absolute;clip:rect(0,0,0,0)">Take one</button>',
+    "transparent_text": '<button id="take" type="button" style="color:transparent">Take one</button>',
+    "disabled_fieldset": ('<fieldset disabled style="display:inline;border:0;margin:0;padding:0">'
+                          '<button id="take" type="button">Take one</button></fieldset>'),
+}
+
+
+def hostile(layout: str):
+    """The reference tally with its "Take one" laid out as HOSTILE says."""
+    files = {str(path.relative_to(FIXTURES / "tally")): path.read_bytes()
+             for path in (FIXTURES / "tally").rglob("*") if path.is_file()}
+    page = files["page/index.html"].decode()
+    assert TAKE in page
+    files["page/index.html"] = page.replace(TAKE, HOSTILE[layout]).encode()
+    return validate_plugin("group_tally", files)
+
+
+def test_a_hostile_layout_still_passes_its_own_trial():
+    for layout in HOSTILE:
+        found: dict = {"error": None}
+        built.trial(LocalPlugins(), hostile(layout), found)
+        assert found["error"] is None, (layout, found)
+
+
+@needs_browser
+@pytest.mark.parametrize("layout", list(HOSTILE))
+def test_a_button_no_person_could_press_fails(layout):
+    found = accept(hostile(layout))
+    assert (found["result"], found["reason"]) == (acceptance.FAILED, "missing_control"), found
+
+
 @needs_browser
 def test_every_button_the_request_names_is_pressed():
     """A spec with a third button the page doesn't have fails; nothing it names goes unpressed."""
@@ -254,6 +304,11 @@ def test_the_request_decides_what_is_needed_never_the_manifest():
     found = asyncio.run(acceptance.run(None, plugin_of("missing_page"), (0, 0), None, spec=unstated))
     assert (found["result"], found["reason"]) == (acceptance.UNVERIFIED, "no_spec")
     assert projects.snapshot_page_spec({}) is None and projects.snapshot_page_spec({"page": SPEC}) == SPEC
+    # The owner asked for no page: a plugin without one has nothing to check, one with a page the build added is
+    # unchecked.
+    assert asyncio.run(acceptance.run(None, plugin_of("missing_page"), (0, 0), None, spec=projects.NO_PAGE)) is None
+    found = asyncio.run(acceptance.run(None, plugin_of(), (0, 0), None, spec=projects.NO_PAGE))
+    assert (found["result"], found["reason"]) == (acceptance.UNVERIFIED, "no_spec")
 
 
 def test_what_cannot_run_is_unverified_never_passed():

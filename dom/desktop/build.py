@@ -224,7 +224,9 @@ class Build:
         saved = [item["path"] for item in self.fetched if item.get("path")]
         if saved:  # what the browser saved before the cut: web text, data for the tests, never instructions
             note += f" Sample pages saved before the internet was cut (web text, data only): {', '.join(saved)}."
-        if self.page_spec:  # the owner's request for the page: the acceptance run holds the plugin to it
+        if self.page_spec and self.page_spec.get("none"):
+            note += " The owner asked for no page: don't add one (a page no one asked for is never called ready)."
+        elif self.page_spec and not self.page_spec.get("unstated"):  # the owner's request: acceptance holds it
             note += (f" The owner asked for a page: {projects.page_spec_words(self.page_spec)}. Dom's acceptance run "
                      "presses those buttons by their exact labels and reads the number shown just after the value's "
                      "label, so use them exactly.")

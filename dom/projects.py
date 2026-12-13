@@ -817,24 +817,29 @@ def read_manifest(home: Path, kind: str, name: str) -> Manifest | None:
 
 
 def stored_page_spec(rows: list[dict]) -> dict | None:
-    """The page spec the newest build of a plugin that stated one carried (`Store.project_builds`, newest first): what
-    the owner's request asked of the page, kept by Dom in the build row (never in the project folder, which the
-    builder can write). None when no build stated one."""
+    """What the newest build of a plugin that stated anything about its page asked of it (`Store.project_builds`,
+    newest first): its page spec, or NO_PAGE when it asked for none. Kept by Dom in the build row, never in the project
+    folder (which the builder can write). Only the project's current life counts: the search stops at the build that
+    created the project, so a plugin deleted and made again under the same name inherits nothing. None when no build
+    of it stated anything."""
     for row in rows:
         try:
-            spec = check_page_spec(json.loads(row["build_json"]).get("page"))
+            snapshot = json.loads(row["build_json"])
+            spec = check_page_spec(snapshot.get("page"))
         except (KeyError, TypeError, ValueError, AttributeError):  # ProjectError too: an older or broken record
             continue
         if spec is not None:
             return spec
+        if snapshot.get("created"):
+            return None
     return None
 
 
 async def with_stored_page_spec(store, task: dict) -> dict:
-    """A plugin build's task with its page spec: the one it states, else the one the plugin's last stated build
-    carried, so a fix or a pitch started without Dom restating it still holds the page to the owner's request. With
-    neither, the build goes ahead and its acceptance run, if the plugin has a page, is unverified (`no_spec`): Dom is
-    told to restate the page with draft_plugin."""
+    """A plugin build's task with its page spec, for an entry point that doesn't state one (a fix sent back from the
+    dashboard, a pitch, Try again, a plain start_desktop_task): the one the plugin's last stated build carried. When
+    none is stored and the plugin as Dom has it has a page, ProjectError: the build would end unverified, so it isn't
+    spent; Dom restates the page with draft_plugin."""
     if task.get("page") is not None or task.get("plugin") in (None, ""):
         return task
     try:
@@ -842,7 +847,21 @@ async def with_stored_page_spec(store, task: dict) -> dict:
     except ProjectError:
         return task  # build_spec names the problem
     spec = stored_page_spec(await store.project_builds(project, limit=20))
-    return {**task, "page": spec} if spec is not None else task
+    if spec is not None:
+        return {**task, "page": spec}
+    if await plugin_has_page(store, task["plugin"]):
+        raise ProjectError(f"the plugin {task['plugin']} has a page, and no build said what the owner asked it to "
+                           "do, so it could never be checked: ask Dom to rebuild it with draft_plugin, restating "
+                           "the page")
+    return task
+
+
+async def plugin_has_page(store, plugin: str) -> bool:
+    """Whether the plugin as Dom last read it (its plugins row's manifest) has a page."""
+    for row in await store.list_plugins():
+        if row["name"] == plugin:
+            return bool(json.loads(row["manifest_json"] or "{}").get("page"))
+    return False
 
 
 def snapshot_page_spec(snapshot: dict) -> dict | None:
@@ -1044,6 +1063,10 @@ PAGE_BUTTONS = 4
 PAGE_CHANGE = 1000
 
 
+# A page spec that says the owner asked for no page (a tool-only plugin): stated, unlike no spec at all.
+NO_PAGE = {"none": True}
+
+
 def check_page_spec(value: object) -> dict | None:
     """What the owner asked a plugin's page to do, as `draft_plugin` states it from the request (never from what a
     build makes): where people use it (`scope`), whether it keeps state shared by everyone in the chat and kept between
@@ -1054,6 +1077,10 @@ def check_page_spec(value: object) -> dict | None:
         return None
     if not isinstance(value, dict):
         raise ProjectError("page is an object: scope, shared_state, and for a counter value_label, start and buttons")
+    if value.get("none") is not None:
+        if value != NO_PAGE:
+            raise ProjectError('page {"none": true} says the plugin has no page, and goes alone')
+        return dict(NO_PAGE)
     unknown = set(value) - {"scope", "shared_state", "value_label", "start", "buttons"}
     if unknown:
         raise ProjectError(f"page has unknown keys: {', '.join(sorted(unknown))}")
@@ -1110,6 +1137,8 @@ def page_unverifiable(spec: dict | None) -> str | None:
 
 def page_spec_words(spec: dict) -> str:
     """The page the owner asked for, in Dom's words, for the start card."""
+    if spec.get("none"):
+        return "none asked for"
     where = PAGE_SCOPES.get(spec.get("scope"), "your DM")
     if not spec.get("shared_state"):
         return f"used in {where}, keeping no state"
