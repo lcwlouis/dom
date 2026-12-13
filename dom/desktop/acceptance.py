@@ -59,7 +59,7 @@ FIXES = {
 }
 
 # Made-up chats: two groups, two friends' DMs, or the owner's DM (one chat, so C is left out there).
-CHATS = {"group": (-1000000000101, -1000000000102), "friend_dm": (71001, 71002), "owner_dm": (70001, None)}
+CHATS = {"group": (-101, -102), "friend_dm": (201, 202), "owner_dm": (301, None)}
 
 
 @dataclass(frozen=True)
