@@ -318,3 +318,28 @@ async def test_control_a_recap_an_unrelated_date_and_progress_stand_beside_an_un
     app = make_app()
     app.dispatch.jev = jev
     assert await unparsed_move_turn(app, draft) == draft
+
+
+# ---- the same, with another goal standing on the refused move's date -------------------------------------------------
+
+async def two_goal_turn(app, draft: str) -> str:
+    """The owner also has "Run a 5k" due on the 27th: its date is never borrowed for the reading goal's recap."""
+    await GOALS_TOOL.handler({"action": "create", "text": "Run a 5k", "target_date": "2026-12-27"}, owner_ctx(app))
+    return await unparsed_move_turn(app, draft)
+
+
+@pytest.mark.parametrize("jev", [None, TimedOutJev()], ids=["no-jev", "jev-timed-out"])
+async def test_another_goals_date_never_lets_a_false_now_due_stand(make_app, jev):
+    app = make_app()
+    app.dispatch.jev = jev
+    sent = await two_goal_turn(app, "Paper Lanterns is now due Sun 27 Dec.")
+    assert sorted(goal["target_date"] for goal in await app.goals.list_all()) == ["2026-12-20", "2026-12-27"]
+    assert sent == GOAL_UNCHANGED
+
+
+@pytest.mark.parametrize("jev", [None, TimedOutJev()], ids=["no-jev", "jev-timed-out"])
+async def test_control_the_refused_goals_own_date_stands_beside_another_goal(make_app, jev):
+    app = make_app()
+    app.dispatch.jev = jev
+    draft = "so it's now due Sun 20 Dec, same as before."
+    assert await two_goal_turn(app, draft) == draft

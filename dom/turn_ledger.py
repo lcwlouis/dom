@@ -111,6 +111,8 @@ def receipt(function: dict, result: str) -> Receipt:
     facts = {key: data[key] for key in _RECEIPT_FIELDS if key in data}
     if name == "goals" and isinstance(args.get("target_date"), str):
         facts["asked_date"] = args["target_date"]  # the date asked for, so a refused move's date can be recognised
+    if name == "goals" and isinstance(args.get("goal_id"), str):
+        facts["asked_goal"] = args["goal_id"]  # the goal asked about, kept even when the call was refused
     for key in ("tasks", "reminders"):
         if isinstance(data.get(key), list):
             facts[key] = [{field: row[field] for field in _RECEIPT_FIELDS if field in row}
@@ -987,22 +989,24 @@ _GOAL_CLAIM = {
 
 
 # A goal's new due state, said as how it stands after a change ("is now due Sun 27 Dec", "due date is now the 27th"):
-# without Jev, on a turn whose goal update was refused, such a sentence fails closed unless it gives a stored target.
+# without Jev, on a turn whose goal update was refused, such a sentence fails closed unless it gives the refused goal's
+# stored target.
 _NOW_DUE = re.compile(r"\b(?:now\s+due|due\s+date\s+is\s+now)\b", re.I)
 
 
-async def _goal_targets(ctx) -> list[datetime]:
-    """The target dates the owner's goals stand at in the store, which a recap may say."""
-    goals = getattr(getattr(ctx, "app", None), "goals", None)
-    if goals is None:
+async def _refused_goal_target(ctx, refused: list[Receipt]) -> list[datetime]:
+    """The target date the one goal a refused update asked about still stands at, which a recap may say. Another goal's
+    date is never borrowed: with no goal named, or several refused, there is none, so any new due date said is false."""
+    asked = {str(item.facts.get("asked_goal") or "") for item in refused}
+    app = getattr(ctx, "app", None)
+    if len(asked) != 1 or not (ref := asked.pop()) or app is None or getattr(app, "goals", None) is None:
         return []
-    targets = []
-    for goal in await goals.list_all():
-        try:
-            targets.append(datetime.fromisoformat(str(goal.get("target_date"))))
-        except ValueError:
-            pass
-    return targets
+    goal_id = await app.store.resolve("g", ref)
+    goal = await app.goals.get(goal_id) if goal_id is not None else None
+    try:
+        return [datetime.fromisoformat(str(goal["target_date"]))] if goal is not None else []
+    except ValueError:
+        return []
 
 
 async def _goal_claims(
@@ -1012,8 +1016,8 @@ async def _goal_claims(
     """The sentences that say a goal changed when it didn't (R3, S8): on a goal-change turn where no goal changed, or
     where a goals call was refused, each sentence code left standing is read by Jev, never a sentence about a reminder
     or one naming a goal that did change. Without a usable answer it fails closed only where the sentence gives the
-    refused change's own date, or, beside a refused update, says a goal is now due on a date none of the goals stands
-    at; any other sentence stands, as progress talk must."""
+    refused change's own date, or, beside a refused update, says a goal is now due on any date but the one the refused
+    goal stands at; any other sentence stands, as progress talk must."""
     if ctx.scope != "owner_dm" or not _goal_turn(ledger, requested):
         return set()
     done, refused = _goal_changes(ledger), _goal_refused(ledger)
@@ -1032,8 +1036,9 @@ async def _goal_claims(
             pass
     closed = {place for place in at if any(_date_said(sentences[place[0]][place[1]], day) for day in dates)}
     if refused:  # a refused move's date may not have parsed ("the 27th"): a new due date said is false all the same
+        targets = await _refused_goal_target(ctx, refused)
         closed |= {place for place in at if _NOW_DUE.search(sentences[place[0]][place[1]])
-                   and not any(_date_said(sentences[place[0]][place[1]], day) for day in await _goal_targets(ctx))}
+                   and not any(_date_said(sentences[place[0]][place[1]], day) for day in targets)}
     dispatch = getattr(getattr(ctx, "app", None), "dispatch", None)
     jev = getattr(dispatch, "jev", None)
     if jev is None:
