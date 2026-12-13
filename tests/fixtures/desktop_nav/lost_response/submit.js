@@ -7,6 +7,22 @@
 
   let nextAttempt = 0;
   let activeKey = "req-" + Math.random().toString(36).slice(2, 10);
+  let inFlight = 0;
+  const idleWaiters = [];
+
+  window.__navIdle = function () {
+    if (inFlight === 0) return Promise.resolve(true);
+    return new Promise(function (resolve) { idleWaiters.push(resolve); });
+  };
+
+  function finishFlight() {
+    inFlight = Math.max(0, inFlight - 1);
+    if (inFlight === 0) {
+      while (idleWaiters.length > 0) {
+        idleWaiters.shift()(true);
+      }
+    }
+  }
 
   form.addEventListener("submit", async function (event) {
     event.preventDefault();
@@ -20,6 +36,7 @@
     const key = mode === "idempotent_retry"
       ? activeKey
       : "req-" + nextAttempt + "-" + Math.random().toString(36).slice(2, 8);
+    inFlight += 1;
     try {
       const response = await fetch("/api/record", {
         method: "POST",
@@ -35,6 +52,8 @@
       }
     } catch (err) {
       statusEl.textContent = "Network error saving record. Click Submit to retry.";
+    } finally {
+      finishFlight();
     }
   });
 

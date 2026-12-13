@@ -4,6 +4,22 @@
   const statusEl = document.getElementById("status");
   let renderCount = 0;
   let clickCount = 0;
+  let inFlight = 0;
+  const idleWaiters = [];
+
+  window.__navIdle = function () {
+    if (inFlight === 0) return Promise.resolve(true);
+    return new Promise(function (resolve) { idleWaiters.push(resolve); });
+  };
+
+  function finishFlight() {
+    inFlight = Math.max(0, inFlight - 1);
+    if (inFlight === 0) {
+      while (idleWaiters.length > 0) {
+        idleWaiters.shift()(true);
+      }
+    }
+  }
 
   function formValues() {
     const v = document.getElementById("vendor");
@@ -28,6 +44,7 @@
       statusEl.textContent = "Please complete all required fields.";
       return;
     }
+    inFlight += 1;
     try {
       const response = await fetch("/api/form-submit", {
         method: "POST",
@@ -42,6 +59,8 @@
       }
     } catch (err) {
       statusEl.textContent = "Network error submitting form.";
+    } finally {
+      finishFlight();
     }
   }
 

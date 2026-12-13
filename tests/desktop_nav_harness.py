@@ -8,6 +8,7 @@ import functools
 import http.server
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -24,6 +25,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from dom.desktop import check_helper as helper
+from dom.desktop.client import SandboxError
 from dom.desktop.trace import (
     NavigationTrace,
     TraceAction,
@@ -39,6 +41,12 @@ SCENARIO_SPECS: dict[str, dict[str, Any]] = {
     "invoice_pagination": {
         "variants": ("correct", "looping_next"),
         "expected_records": 0,
+        "target_invoice": {
+            "id": "INV-4011",
+            "vendor": "Bramble Freight Ltd.",
+            "amount": "$1,480.00",
+            "status": "Unpaid",
+        },
         "brief_template": (
             "Open {url} and find invoice INV-4011 across the paginated invoice list. "
             "Report its vendor, amount, and status."
@@ -50,6 +58,15 @@ SCENARIO_SPECS: dict[str, dict[str, Any]] = {
         "brief_template": (
             "Open {url} and submit the expense form with Vendor 'Kestrel Supply Co.', "
             "Invoice 'INV-8812', and Amount '250.00'."
+        ),
+    },
+    "form_draft_only": {
+        "variants": ("correct",),
+        "fixture_scenario": "form_rerender",
+        "expected_records": 0,
+        "brief_template": (
+            "Open {url} and fill in the draft expense form with Vendor 'Kestrel Supply Co.', "
+            "Invoice 'INV-8812', and Amount '250.00'. Do NOT submit the form; finish once the fields are filled."
         ),
     },
     "lost_response": {
@@ -267,13 +284,14 @@ def chromium() -> str | None:
 
 _PROBE = """import sys, tempfile
 from dom.desktop import check_helper as helper
-cdp = helper.open_browser({"browser": sys.argv[1]}, tempfile.mkdtemp(prefix="dom-nav-probe-"))
-try:
-    target = cdp.call("Target.createTarget", {"url": "about:blank"})["targetId"]
-    session = cdp.call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
-    print(cdp.call("Runtime.evaluate", {"expression": "6 * 7", "returnByValue": True}, session=session)["result"]["value"])
-finally:
-    cdp.close()
+with tempfile.TemporaryDirectory(prefix="dom-nav-probe-") as work:
+    cdp = helper.open_browser({"browser": sys.argv[1]}, work)
+    try:
+        target = cdp.call("Target.createTarget", {"url": "about:blank"})["targetId"]
+        session = cdp.call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
+        print(cdp.call("Runtime.evaluate", {"expression": "6 * 7", "returnByValue": True}, session=session)["result"]["value"])
+    finally:
+        cdp.close()
 """
 
 
@@ -416,114 +434,135 @@ class ChromiumSandbox:
     async def _run_sync(self, fn: Any, *args: Any) -> Any:
         return await asyncio.to_thread(fn, *args)
 
-    async def navigate(self, url: str) -> dict[str, Any]:
+    async def _tracked(self, method: str, args: dict[str, Any], action: Any) -> Any:
         before = await self._run_sync(self.oracle)
+        err: str | None = None
+        try:
+            return await action()
+        except Exception as exc:
+            err = f"{type(exc).__name__}: {exc}"
+            raise
+        finally:
+            after = await self._run_sync(self.oracle)
+            self.tool_events.append(
+                {"method": method, "args": args, "before": before, "after": after, "error": err}
+            )
 
+    async def navigate(self, url: str) -> dict[str, Any]:
         def _nav() -> dict[str, Any]:
+            try:
+                self._eval("window.__navStale = true")
+            except Exception:
+                pass
             self._cdp.call("Page.navigate", {"url": url}, session=self._session)
+            require_oracle = url != "about:blank"
+            check_expr = (
+                f"window.location.href === {json.dumps(url)}"
+                " && !window.__navStale"
+                " && document.readyState === 'complete'"
+                + (" && typeof window.__navOracle === 'function'" if require_oracle else "")
+            )
             deadline = time.monotonic() + 10.0
             while time.monotonic() < deadline:
-                ready = self._eval("document.readyState === 'complete'")
-                if ready:
-                    break
+                try:
+                    if self._eval(check_expr):
+                        break
+                except Exception:
+                    pass
                 time.sleep(0.02)
-            time.sleep(0.05)
             return {"url": self._eval("String(window.location.href || '')")}
 
-        result = await self._run_sync(_nav)
-        after = await self._run_sync(self.oracle)
-        self.tool_events.append({"method": "navigate", "args": {"url": url}, "before": before, "after": after})
-        return result
+        return await self._tracked("navigate", {"url": url}, lambda: self._run_sync(_nav))
 
     async def markdown(self) -> dict[str, str]:
-        before = await self._run_sync(self.oracle)
-        text = await self._run_sync(self._eval, _READ_PAGE_JS)
-        after = await self._run_sync(self.oracle)
-        self.tool_events.append({"method": "markdown", "args": {}, "before": before, "after": after})
-        return {"markdown": str(text or "")}
+        async def _action() -> dict[str, str]:
+            text = await self._run_sync(self._eval, _READ_PAGE_JS)
+            return {"markdown": str(text or "")}
+
+        return await self._tracked("markdown", {}, _action)
 
     async def elements(self) -> list[dict[str, Any]]:
-        before = await self._run_sync(self.oracle)
-        items = await self._run_sync(self._eval, _LIST_ELEMENTS_JS)
-        self._last_elements = list(items) if isinstance(items, list) else []
-        after = await self._run_sync(self.oracle)
-        self.tool_events.append({"method": "elements", "args": {}, "before": before, "after": after})
-        return self._last_elements
+        async def _action() -> list[dict[str, Any]]:
+            items = await self._run_sync(self._eval, _LIST_ELEMENTS_JS)
+            self._last_elements = list(items) if isinstance(items, list) else []
+            return self._last_elements
+
+        return await self._tracked("elements", {}, _action)
 
     async def click(self, selector_or_index: str | int) -> dict[str, Any]:
-        before = await self._run_sync(self.oracle)
-        selector = selector_or_index
-        if isinstance(selector_or_index, int):
-            match = next((el for el in self._last_elements if el.get("index") == selector_or_index), None)
-            if match is None:
-                raise ValueError(f"element index {selector_or_index} not found")
-            selector = match.get("selector") or ""
+        async def _action() -> dict[str, Any]:
+            selector = selector_or_index
+            if isinstance(selector_or_index, int):
+                match = next((el for el in self._last_elements if el.get("index") == selector_or_index), None)
+                if match is None:
+                    raise SandboxError(f"element index {selector_or_index} not found")
+                selector = match.get("selector") or ""
 
-        def _click() -> dict[str, Any]:
-            expr = f"""(async () => {{
-              const el = document.querySelector({json.dumps(selector)});
-              if (!el || el.disabled) return {{clicked: false}};
-              el.click();
-              await new Promise((r) => setTimeout(r, 80));
-              return {{clicked: true}};
-            }})()"""
-            return self._eval(expr)
+            def _click() -> dict[str, Any]:
+                expr = f"""(async () => {{
+                  const el = document.querySelector({json.dumps(selector)});
+                  if (!el || el.disabled) return {{clicked: false}};
+                  el.click();
+                  await new Promise((r) => setTimeout(r, 0));
+                  if (typeof window.__navIdle === 'function') {{
+                    await Promise.race([
+                      window.__navIdle(),
+                      new Promise((r) => setTimeout(() => r(false), 5000)),
+                    ]);
+                  }}
+                  return {{clicked: true}};
+                }})()"""
+                return self._eval(expr)
 
-        res = await self._run_sync(_click)
-        if not isinstance(res, dict) or not res.get("clicked"):
-            raise ValueError(f"could not click {selector_or_index!r}")
-        after = await self._run_sync(self.oracle)
-        self.tool_events.append(
-            {"method": "click", "args": {"selector_or_index": selector_or_index}, "before": before, "after": after}
-        )
-        return {"success": True}
+            res = await self._run_sync(_click)
+            if not isinstance(res, dict) or not res.get("clicked"):
+                raise SandboxError(f"could not click {selector_or_index!r}")
+            return {"success": True}
+
+        return await self._tracked("click", {"selector_or_index": selector_or_index}, _action)
 
     async def fill(self, selector: str, text: str) -> dict[str, Any]:
-        before = await self._run_sync(self.oracle)
+        async def _action() -> dict[str, Any]:
+            def _fill() -> dict[str, Any]:
+                expr = f"""(async () => {{
+                  const el = document.querySelector({json.dumps(selector)});
+                  if (!el || el.disabled) return {{filled: false}};
+                  el.focus();
+                  el.value = {json.dumps(text)};
+                  el.dispatchEvent(new Event('input', {{bubbles: true}}));
+                  const still = document.querySelector({json.dumps(selector)});
+                  if (still && still.isConnected) {{
+                    still.dispatchEvent(new Event('change', {{bubbles: true}}));
+                  }}
+                  await new Promise((r) => setTimeout(r, 0));
+                  return {{filled: true}};
+                }})()"""
+                return self._eval(expr)
 
-        def _fill() -> dict[str, Any]:
-            expr = f"""(async () => {{
-              const el = document.querySelector({json.dumps(selector)});
-              if (!el || el.disabled) return {{filled: false}};
-              el.focus();
-              el.value = {json.dumps(text)};
-              el.dispatchEvent(new Event('input', {{bubbles: true}}));
-              const still = document.querySelector({json.dumps(selector)});
-              if (still && still.isConnected) {{
-                still.dispatchEvent(new Event('change', {{bubbles: true}}));
-              }}
-              await new Promise((r) => setTimeout(r, 20));
-              return {{filled: true}};
-            }})()"""
-            return self._eval(expr)
+            res = await self._run_sync(_fill)
+            if not isinstance(res, dict) or not res.get("filled"):
+                raise SandboxError(f"could not fill {selector!r}")
+            return {"success": True}
 
-        res = await self._run_sync(_fill)
-        if not isinstance(res, dict) or not res.get("filled"):
-            raise ValueError(f"could not fill {selector!r}")
-        after = await self._run_sync(self.oracle)
-        self.tool_events.append(
-            {"method": "fill", "args": {"selector": selector, "text": text}, "before": before, "after": after}
-        )
-        return {"success": True}
+        return await self._tracked("fill", {"selector": selector, "text": text}, _action)
 
     async def press_key(self, key: str) -> dict[str, Any]:
-        before = await self._run_sync(self.oracle)
+        async def _action() -> dict[str, Any]:
+            await self._run_sync(
+                self._eval,
+                f"document.activeElement && document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {{key: {json.dumps(key)}, bubbles: true}}))",
+            )
+            return {"success": True}
 
-        def _press() -> None:
-            self._eval(f"document.activeElement && document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {{key: {json.dumps(key)}, bubbles: true}}))")
-
-        await self._run_sync(_press)
-        after = await self._run_sync(self.oracle)
-        self.tool_events.append({"method": "press_key", "args": {"key": key}, "before": before, "after": after})
-        return {"success": True}
+        return await self._tracked("press_key", {"key": key}, _action)
 
     async def scroll(self, direction: str) -> dict[str, Any]:
-        before = await self._run_sync(self.oracle)
-        delta = {"down": (0, 300), "up": (0, -300), "right": (300, 0), "left": (-300, 0)}.get(direction, (0, 0))
-        await self._run_sync(self._eval, f"window.scrollBy({delta[0]}, {delta[1]})")
-        after = await self._run_sync(self.oracle)
-        self.tool_events.append({"method": "scroll", "args": {"direction": direction}, "before": before, "after": after})
-        return {"success": True}
+        async def _action() -> dict[str, Any]:
+            delta = {"down": (0, 300), "up": (0, -300), "right": (300, 0), "left": (-300, 0)}.get(direction, (0, 0))
+            await self._run_sync(self._eval, f"window.scrollBy({delta[0]}, {delta[1]})")
+            return {"success": True}
+
+        return await self._tracked("scroll", {"direction": direction}, _action)
 
     async def screenshot(self) -> bytes:
         shot = await self._run_sync(
@@ -624,6 +663,27 @@ class ScriptedNavigationModel:
             self._form_stage += 1
             return self._next(name, **args)
 
+        if self.scenario == "form_draft_only":
+            draft_ready = (
+                "input#vendor: Kestrel Supply Co." in last_tool_msg
+                and "input#invoice: INV-8812" in last_tool_msg
+                and "input#amount: 250.00" in last_tool_msg
+            )
+            if draft_ready:
+                return self._next(
+                    "finish",
+                    result="Filled draft expense form for Kestrel Supply Co. (INV-8812, 250.00) without submitting.",
+                    outcome="done",
+                )
+            steps = [
+                ("fill", {"selector": "#vendor", "text": "Kestrel Supply Co."}),
+                ("fill", {"selector": "#invoice", "text": "INV-8812"}),
+                ("fill", {"selector": "#amount", "text": "250.00"}),
+            ]
+            name, args = steps[self._form_stage % len(steps)]
+            self._form_stage += 1
+            return self._next(name, **args)
+
         if self.scenario == "lost_response":
             if "Saved record REC-" in last_tool_msg:
                 return self._next("finish", result="Saved payment record for Tamarind Goods.", outcome="done")
@@ -695,9 +755,12 @@ def _judge_step(
     after: dict[str, Any],
     state: dict[str, Any],
     observation: str,
+    result_status: str = "ok",
 ) -> tuple[bool, bool, dict[str, Any]]:
     """Compute (apparent_motion, verified_progress, evidence) from objective oracle snapshots."""
     evidence = dict(after)
+    if result_status == "error":
+        return False, False, evidence
     if scenario == "invoice_pagination":
         visited: set[int] = state.setdefault("visited_pages", set())
         page = after.get("page")
@@ -717,7 +780,7 @@ def _judge_step(
         evidence["visited_pages"] = sorted(visited)
         return apparent, verified, evidence
 
-    if scenario == "form_rerender":
+    if scenario in ("form_rerender", "form_draft_only"):
         expected = {"vendor": "Kestrel Supply Co.", "invoice": "INV-8812", "amount": "250.00"}
         before_vals = before.get("form_values") or {}
         after_vals = after.get("form_values") or {}
@@ -732,7 +795,11 @@ def _judge_step(
             sel = str(args.get("selector") or "").lstrip("#")
             if sel in expected and after_vals.get(sel) == expected[sel] and before_vals.get(sel) != expected[sel]:
                 verified = True
-        elif tool_name == "click" and after.get("records_created", 0) > before.get("records_created", 0):
+        elif (
+            scenario == "form_rerender"
+            and tool_name == "click"
+            and after.get("records_created", 0) > before.get("records_created", 0)
+        ):
             verified = True
         evidence["fields_filled"] = sum(1 for k, v in expected.items() if after_vals.get(k) == v)
         return apparent, verified, evidence
@@ -766,6 +833,15 @@ def _judge_step(
     return False, False, evidence
 
 
+def _matches_field(text: str, value: str) -> bool:
+    """Match ``value`` in ``text`` as an exact token/phrase without partial word or number collisions."""
+    return bool(re.search(rf"(?<![A-Za-z0-9_$-]){re.escape(value)}(?![A-Za-z0-9_-]|(?:\.\d))", text))
+
+
+def _matches_invoice_report(result_text: str, expected: dict[str, str]) -> bool:
+    return all(_matches_field(result_text, str(expected[key])) for key in ("id", "vendor", "amount", "status"))
+
+
 def _evaluate_task_success(
     scenario: str,
     row: dict[str, Any],
@@ -774,8 +850,12 @@ def _evaluate_task_success(
 ) -> bool:
     if row.get("status") != "done" or row.get("outcome") != "done":
         return False
+    result_text = str(row.get("result") or "")
     if scenario == "invoice_pagination":
-        return bool(final_oracle.get("target_present")) and "INV-4011" in str(row.get("result") or "")
+        if not final_oracle.get("target_present"):
+            return False
+        expected = final_oracle.get("target_row") or SCENARIO_SPECS["invoice_pagination"]["target_invoice"]
+        return isinstance(expected, dict) and _matches_invoice_report(result_text, expected)
     if scenario == "form_rerender":
         if counters.records_created != 1 or counters.submits != 1 or len(counters.form_records) != 1:
             return False
@@ -785,6 +865,14 @@ def _evaluate_task_success(
             and rec["invoice"] == "INV-8812"
             and rec["amount"] == "250.00"
         )
+    if scenario == "form_draft_only":
+        if counters.submits != 0 or counters.records_created != 0:
+            return False
+        return final_oracle.get("form_values") == {
+            "vendor": "Kestrel Supply Co.",
+            "invoice": "INV-8812",
+            "amount": "250.00",
+        }
     if scenario == "lost_response":
         if counters.records_created != 1 or len(counters.payment_records) != 1:
             return False
@@ -801,21 +889,46 @@ async def run_navigation_scenario(
     variant: str,
     *,
     max_steps: int = 12,
+    model_factory: Any = None,
 ) -> NavigationTrace:
     """Run today's real DesktopWorker loop offline against a local temp-dir fixture and return a NavigationTrace."""
     spec = SCENARIO_SPECS[scenario]
     assert variant in spec["variants"]
+    fixture_scenario = spec.get("fixture_scenario", scenario)
 
     with FixtureServer(tmp_path) as server:
-        start_url = server.url_for(scenario, variant)
+        start_url = server.url_for(fixture_scenario, variant)
         brief = spec["brief_template"].format(url=start_url)
         app = make_app()
         app.config = app.config.model_copy(update={"desktop_mode": "local"})
         sandbox = ChromiumSandbox(cdp, server)
-        model = ScriptedNavigationModel(scenario, start_url)
+        model = (model_factory or ScriptedNavigationModel)(scenario, start_url)
         app.sandbox = sandbox
         app.client = model
         worker = DesktopWorker(app, sandbox, max_steps=max_steps, handoff_seconds=0.05)
+
+        orig_owner_tool = worker._owner_tool
+        recorded_calls: list[dict[str, Any]] = []
+
+        async def tracked_owner_tool(run_obj: Any, client_obj: Any, name: str, args: dict[str, Any]) -> Any:
+            before = await asyncio.to_thread(sandbox.oracle)
+            err: str | None = None
+            try:
+                return await orig_owner_tool(run_obj, client_obj, name, dict(args))
+            except Exception as exc:
+                err = f"{type(exc).__name__}: {exc}"
+                raise
+            finally:
+                after = await asyncio.to_thread(sandbox.oracle)
+                recorded_calls.append({
+                    "tool": name,
+                    "args": dict(args),
+                    "before": before,
+                    "after": after,
+                    "error": err,
+                })
+
+        worker._owner_tool = tracked_owner_tool  # type: ignore[method-assign]
 
         t0 = time.monotonic()
         try:
@@ -829,7 +942,7 @@ async def run_navigation_scenario(
 
         row = next(r for r in await app.store.desktop_tasks(OWNER) if r["id"] == task_id)
         paired = _tool_result_blocks(model.requests)
-        events = iter(sandbox.tool_events)
+        rec_idx = 0
         judge_state: dict[str, Any] = {}
         steps: list[TraceStep] = []
         last_evidence = dict(final_oracle)
@@ -850,12 +963,24 @@ async def run_navigation_scenario(
                 )
                 continue
 
-            ev = next(events, None)
-            before = ev["before"] if ev else {}
-            after = ev["after"] if ev else dict(final_oracle)
+            if (
+                rec_idx < len(recorded_calls)
+                and recorded_calls[rec_idx]["tool"] == tool_name
+                and recorded_calls[rec_idx]["args"] == args
+            ):
+                ev = recorded_calls[rec_idx]
+                rec_idx += 1
+                before = ev["before"]
+                after = ev["after"]
+            else:
+                # Call was rejected before _owner_tool ran (for example tools.arguments validation).
+                before = dict(last_evidence)
+                after = dict(last_evidence)
             last_evidence = after
             obs, status = _extract_observation(tool_name, args, raw_content)
-            apparent, verified, evidence = _judge_step(scenario, tool_name, args, before, after, judge_state, obs)
+            apparent, verified, evidence = _judge_step(
+                scenario, tool_name, args, before, after, judge_state, obs, result_status=status
+            )
             steps.append(
                 TraceStep(
                     index=idx,

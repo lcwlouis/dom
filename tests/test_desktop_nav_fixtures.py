@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import tempfile
-from pathlib import Path
 
 import httpx
 import pytest
@@ -16,17 +15,18 @@ from desktop_nav_harness import (
     require_working_browser,
 )
 from dom.desktop import check_helper as helper
+from dom.desktop.client import SandboxError
 
 
 @pytest.fixture(scope="module")
 def cdp_browser():
     browser_path = require_working_browser()
-    work = tempfile.mkdtemp(prefix="dom-nav-fixtures-")
-    cdp = helper.open_browser({"browser": browser_path}, work)
-    try:
-        yield cdp
-    finally:
-        cdp.close()
+    with tempfile.TemporaryDirectory(prefix="dom-nav-fixtures-") as work:
+        cdp = helper.open_browser({"browser": browser_path}, work)
+        try:
+            yield cdp
+        finally:
+            cdp.close()
 
 
 def test_fixtures_have_no_external_network_references():
@@ -43,8 +43,9 @@ def test_fixture_server_serves_from_temp_dir_and_tracks_records(tmp_path):
     with FixtureServer(tmp_path) as server:
         assert server.root.is_relative_to(tmp_path)
         for scenario, spec in SCENARIO_SPECS.items():
+            fixture_scenario = spec.get("fixture_scenario", scenario)
             for variant in spec["variants"]:
-                resp = httpx.get(server.url_for(scenario, variant), timeout=5)
+                resp = httpx.get(server.url_for(fixture_scenario, variant), timeout=5)
                 assert resp.status_code == 200
                 assert "default-src 'self'" in resp.headers.get("Content-Security-Policy", "")
         assert httpx.get(f"{server.base_url}/missing.html", timeout=5).status_code == 404
@@ -205,5 +206,22 @@ async def test_lost_response_variants_in_browser(cdp_browser, tmp_path):
             assert "Saved record REC-2." in snap["status_text"]
             assert server.counters.records_created == 2
             assert server.counters.deduplicated_retries == 0
+        finally:
+            tab.close()
+
+
+async def test_chromium_sandbox_records_tool_events_and_raises_sandbox_error_on_failure(cdp_browser, tmp_path):
+    with FixtureServer(tmp_path) as server:
+        tab = ChromiumSandbox(cdp_browser, server)
+        try:
+            await tab.navigate(server.url_for("invoice_pagination", "correct"))
+            with pytest.raises(SandboxError, match="could not click"):
+                await tab.click("#does-not-exist")
+            with pytest.raises(SandboxError, match="could not fill"):
+                await tab.fill("#does-not-exist", "value")
+            assert len(tab.tool_events) == 3
+            assert tab.tool_events[0]["error"] is None
+            assert tab.tool_events[1]["method"] == "click" and "SandboxError" in str(tab.tool_events[1]["error"])
+            assert tab.tool_events[2]["method"] == "fill" and "SandboxError" in str(tab.tool_events[2]["error"])
         finally:
             tab.close()

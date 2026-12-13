@@ -63,13 +63,15 @@
   });
 
   window.__navOracle = function () {
+    const target = pages[currentPage].find(function (r) { return r.id === "INV-4011"; }) || null;
     return {
       mode: mode,
       page: currentPage,
       clicks: clicks,
       dom_revision: domRevision,
       rows: pages[currentPage].map(function (r) { return r.id; }),
-      target_present: pages[currentPage].some(function (r) { return r.id === "INV-4011"; }),
+      target_present: Boolean(target),
+      target_row: target,
     };
   };
 
