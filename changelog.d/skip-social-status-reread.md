@@ -1,1 +1,1 @@
-- Dom skips the extra build status check when a casual reply like “all done” is about something else. Build updates and approval cards still get a fresh check.
+- **Fewer needless status checks.** Dom skips the extra build status check when a casual reply like "all done" is about something else. Build updates and approval cards still get a fresh check.
