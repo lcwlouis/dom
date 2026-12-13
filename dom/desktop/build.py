@@ -170,6 +170,9 @@ class Build:
     plugins: Any = None
     checker: Any = None
     fix_rounds: int = 0
+    # The self-check's plugin trial, in its thread: it holds the plugin runner's one slot until it ends, even when
+    # the check that started it was cut off, so no second one starts and the receipt's own trial waits for it.
+    trialling: asyncio.Future | None = field(default=None, repr=False, compare=False)
 
     @classmethod
     def from_row(cls, row: dict, mount: str = projects.MOUNT) -> Build:
@@ -390,7 +393,9 @@ async def tool(client: SandboxClient, build: Build, name: str, args: dict) -> An
             f"look. Log (end):\n{answer.get('log', '')}"
         )
     if name == "run_checks":
-        return checks_text(await self_check(client, build))
+        running = trial_running(build)
+        text = checks_text(await self_check(client, build))
+        return text + (f" {STILL_CHECKING}" if running else "")
     if name == "stop_server":
         answer = await stop(client, build)
         return "Stopped the app." if answer.get("stopped") else "No app was running."
@@ -410,14 +415,18 @@ async def self_check(client: SandboxClient, build: Build) -> list[str]:
     instead of the commit that `close` makes from them: the test command, and for a plugin build the loader on plugin/
     (manifest.read_files and validate_plugin), the tests a plugin needs, its trial and its page check. What failed,
     each in words the engine can act on: the loader's and the checks' own messages, exactly. [] when every check that
-    could run here passed; one that cannot run here (no plugin sandbox, no check runner) is left to `verify`."""
+    could run here passed; one that cannot run here (no plugin sandbox, no check runner, a test command that does not
+    start) is left to `verify`, since the engine cannot fix it. Where the tests are not required (build_run), only
+    tests that ran and failed count."""
     problems: list[str] = []
     if build.manifest.test:
         result = await run_tests(client, build)
+        required = "tests" in projects.CHECKS.get(build.checks, ())
         if result.get("error"):
-            problems.append("The test command could not be started.")
+            pass  # run_tests logged it; not the engine's to fix
         elif result.get("timed_out"):
-            problems.append(f"The tests timed out after {result.get('seconds', 0)}s.")
+            if required:
+                problems.append(f"The tests timed out after {result.get('seconds', 0)}s.")
         elif result.get("exit") != 0:
             tail = str(result.get("tail") or "")[-OUTPUT_SHOWN:]
             problems.append(f"The tests fail (exit {result.get('exit')}). The end of their output:\n{tail}")
@@ -446,17 +455,22 @@ async def _plugin_problems(build: Build) -> list[str]:
     if not tests:
         problems.append("There is no tests/test_*.py: a built plugin needs standard-library unittest tests that call it "
                         "through domtest.")
-    if build.plugins is not None:
-        found: dict = {"error": None}
-        await asyncio.to_thread(built.trial, build.plugins, plugin, found)
-        trial = found.get("trial") or {}
-        if found["error"] == "trial":
-            problems.append(f"The plugin's trial ({trial.get('label')}) in Dom's plugin sandbox failed: {trial.get('error')}")
-        elif found["error"] == "no_self_test":
-            problems.append("plugin/main.py has no function decorated with self_test: a built plugin needs a zero-argument self_test "
-                            "that returns text or None and raises on failure.")
+    # The trial and the page check both need the plugin sandbox. Without it, while an earlier trial still holds it, or
+    # when the trial could not run ("unavailable", "busy"), neither runs here: `verify` runs them on the commit.
+    if build.plugins is None or trial_running(build):
+        return problems
+    found: dict = {"error": None}
+    build.trialling = asyncio.ensure_future(asyncio.to_thread(built.trial, build.plugins, plugin, found))
+    await asyncio.shield(build.trialling)  # cut off, the thread still ends, and `verify` waits for it
+    trial = found.get("trial") or {}
+    if found["error"] == "trial":
+        problems.append(f"The plugin's trial ({trial.get('label')}) in Dom's plugin sandbox failed: {trial.get('error')}")
+    elif found["error"] == "no_self_test":
+        problems.append("plugin/main.py has no function decorated with self_test: a built plugin needs a zero-argument self_test "
+                        "that returns text or None and raises on failure.")
     page = plugin.manifest.page
-    if page is not None and not problems and build.checker is not None and build.home is not None:
+    if (page is not None and not problems and found["error"] is None and build.checker is not None
+            and build.home is not None):
         try:
             if prepare := getattr(build.checker, "prepare", None):
                 await prepare()
@@ -469,6 +483,22 @@ async def _plugin_problems(build: Build) -> list[str]:
                 said = projects.page_lines(built.surfaces(plugin)["page"], found_page)[1:]
                 problems.append(" ".join(said) or "The page check failed.")
     return problems
+
+
+def trial_running(build: Build) -> bool:
+    """Whether the self-check's plugin trial from before is still running in its thread."""
+    return build.trialling is not None and not build.trialling.done()
+
+
+async def trial_settled(build: Build) -> None:
+    """Wait for the self-check's plugin trial to end, if one is still running: until then it holds the plugin
+    runner's one slot, and the receipt's trial would find the runner busy."""
+    if build.trialling is not None:
+        await asyncio.wait([build.trialling])
+
+
+STILL_CHECKING = ("A plugin check from before is still running, so the plugin's trial and page check were not run "
+                  "again this time: run run_checks again in a moment.")
 
 
 def checks_text(problems: list[str]) -> str:
@@ -573,6 +603,7 @@ async def verify(
             receipt["tests"] = await checks.run_tests(runner, archive, build.manifest.test, build.test_seconds, user,
                                                       build.lib)
         if build.manifest.plugin:
+            await trial_settled(build)
             build.checked = await asyncio.to_thread(built.check, plugins, archive, build.manifest.plugin)
             receipt["plugin"] = build.checked.found
             plugin = build.checked.plugin

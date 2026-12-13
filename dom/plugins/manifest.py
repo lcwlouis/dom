@@ -102,7 +102,8 @@ VOCABULARY = frozenset({
     "commands", "panels", "page", "parameters", *COMMAND_KEYS, *PANEL_KEYS, *PAGE_KEYS, *SCOPES,
     *(f"/{command}" for command in RESERVED_COMMANDS),
 })
-_QUOTED = re.compile(r"""(["'`])(.*?)(?:\1|$)""")
+# An apostrophe inside a word ("A plugin's page") opens no quote.
+_QUOTED = re.compile(r"""(["`]|(?<![A-Za-z0-9])')(.*?)(?:\1|$)""")
 _LISTED = re.compile(r"(?P<head>[^:]*): (?P<items>[a-z_/]+(?:, [a-z_/]+)*)"
                      r"(?P<tail>\. Top-level settings go (?:first|before \[page\])\.)?")
 _DETAIL = re.compile(r":\s.*")

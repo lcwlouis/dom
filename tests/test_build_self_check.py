@@ -4,20 +4,25 @@ with a card; one that never does ends with an honest receipt, the loader's reaso
 
 import asyncio
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
+from aiogram.types import CallbackQuery, User
 
 from dom import projects
 from dom.desktop import build as building
+from dom.desktop import checks
+from dom.plugins import built
 from dom.plugins import tools as plugin_tools
 from dom.plugins.manifest import plain_refusal
 from dom.plugins.tools import DRAFT_PLUGIN_TOOL
+from dom.telegram.handlers import handle_callback
 from dom.tools import TurnCtx
 from dom.turn_ledger import HELD_PLUGIN_RESULT
 from test_build_fixtures import load, run_fixture
 from test_desktop_worker import wait_task, worker_for
-from tghelpers import OWNER
+from tghelpers import FRIEND, GROUP, OWNER, ref, tg
 
 TALLY = "plugin-tally-mistakes"
 NOT_FINISHED = "Not finished: Dom's checks fail"
@@ -113,6 +118,10 @@ async def test_a_build_that_passes_is_never_handed_back(make_app):
     row, receipt, box, app = await run_fixture(make_app, "plugin-dice-passes")
     assert row["outcome"] == "done" and "fix_rounds" not in receipt and handed_back(app) == []
     assert not plugin_tools.may_try_again(row)
+    # Had the engine said partial (or run out of steps or time), its checks still passed: the receipt says so.
+    unfinished = {key: value for key, value in receipt.items() if key != "card"} | {"outcome": "partial"}
+    lines = projects.receipt_lines(unfinished)
+    assert projects.NO_CARD_UNFINISHED in lines and projects.NO_CARD not in lines
 
 
 @pytest.mark.parametrize("change, rounds", [
@@ -168,3 +177,188 @@ async def test_the_draft_tool_never_claims_a_card_exists(make_app):
     assert held == HELD_PLUGIN_RESULT and "Waiting for the owner's OK" in held and "no plugin card exists" in held
     for text in (DRAFT_PLUGIN_TOOL.description, held, queued["note"]):
         assert "a card waits for the owner's review" not in text
+
+
+# ---- Try again: only the owner's tap, on the project's latest build, once, while builds are on ------------------------
+
+
+async def failed_tally(make_app):
+    """The tally build that never fixes its manifest, and its app with new builds queued but never launched."""
+    row, receipt, box, app = await run_fixture(make_app, TALLY)
+    assert plugin_tools.may_try_again(row)
+    app.desktop_worker._launch = lambda task_id, chat_id, **options: None  # queued is enough: nothing runs
+    return row, app
+
+
+async def builds_of(app, row) -> list[dict]:
+    return await app.store.project_builds(row["project"], limit=10)
+
+
+async def test_try_again_from_an_older_card_is_refused_once_a_newer_build_exists(make_app):
+    row, app = await failed_tally(make_app)
+    ok, said = await plugin_tools.try_again(app, row["id"])
+    assert ok
+    newer, older = await builds_of(app, row)
+    assert older["id"] == row["id"] and newer["status"] in ("queued", "running")
+    # The newer build ends too: nothing is active on the project, so only the card's age stands in the way.
+    await app.store._run(lambda: app.store._conn.execute(
+        "UPDATE desktop_tasks SET status = 'failed' WHERE id = ?", (newer["id"],)))
+    assert await plugin_tools.try_again(app, row["id"]) == (False, "A newer build of this plugin was started since.")
+    assert len(await builds_of(app, row)) == 2
+
+
+async def test_a_double_tap_on_try_again_queues_one_build(make_app):
+    row, app = await failed_tally(make_app)
+    first, second = await asyncio.gather(plugin_tools.try_again(app, row["id"]), plugin_tools.try_again(app, row["id"]))
+    assert sorted([first[0], second[0]]) == [False, True], (first, second)
+    newer, older = await builds_of(app, row)
+    assert newer["status"] in ("queued", "running") and older["id"] == row["id"]
+
+
+async def test_try_again_is_refused_while_builds_are_off(make_app):
+    row, app = await failed_tally(make_app)
+    builds = app.config.desktop.builds.model_copy(update={"enabled": False})
+    app.config = app.config.model_copy(update={"desktop": app.config.desktop.model_copy(update={"builds": builds})})
+    assert await plugin_tools.try_again(app, row["id"]) == (False, "Builds are off here, so it can't start.")
+    assert len(await builds_of(app, row)) == 1
+
+
+@pytest.mark.parametrize("chat, reached", [
+    (OWNER, True),  # the owner's own DM
+    (FRIEND, False),  # someone else's DM
+    (GROUP, False),  # a group, even with the owner tapping
+])
+async def test_only_the_owners_tap_in_his_dm_reaches_try_again(make_app, monkeypatch, chat, reached):
+    app = make_app()
+    task_id = await app.store.enqueue_desktop_task(OWNER, "Build tally.")
+    tapped = []
+
+    async def try_again(app, task_id):
+        tapped.append(task_id)
+        return False, "already handled"
+
+    monkeypatch.setattr(plugin_tools, "try_again", try_again)
+    await handle_callback(app, CallbackQuery(
+        id="callback", chat_instance="instance", data=f"desktop:again:{ref(app, 'd', task_id)}",
+        from_user=User(id=OWNER, is_bot=False, first_name="Owner"), message=tg(chat, OWNER),
+    ))
+    assert tapped == ([task_id] if reached else [])
+
+
+# ---- the fix round's time bound ---------------------------------------------------------------------------------------
+
+
+async def fix_round(make_app, monkeypatch, check, seconds_left):
+    app = make_app()
+    worker = await worker_for(app)
+    build = SimpleNamespace(fix_rounds=0, ref="d1")
+    monkeypatch.setattr(building, "self_check", check)
+    monkeypatch.setattr(worker, "_redact", lambda client, text, run=None: text)
+    run = SimpleNamespace(build=build, max_steps=20, soft_deadline=asyncio.get_running_loop().time() + seconds_left,
+                          redactions=set())
+    return await worker._fix_round(None, run, {"outcome": "done"}, 5), build
+
+
+async def test_no_fix_round_once_the_builds_time_is_up(make_app, monkeypatch):
+    checked = []
+
+    async def failing(client, build):
+        checked.append(build)
+        return ["The tests fail (exit 1)."]
+
+    held, build = await fix_round(make_app, monkeypatch, failing, -1)
+    assert held is None and build.fix_rounds == 0 and checked == []  # not even started: the build ends as it is
+
+
+async def test_a_self_check_cut_off_by_the_builds_time_hands_nothing_back(make_app, monkeypatch):
+    async def slow(client, build):
+        await asyncio.sleep(2)
+        return ["The tests fail (exit 1)."]
+
+    held, build = await fix_round(make_app, monkeypatch, slow, 0.05)
+    assert held is None and build.fix_rounds == 0
+
+
+# ---- what the self-check runs, and what it leaves to the receipt ------------------------------------------------------
+
+
+def a_build(tmp_path, *, checks_="build_plugin", test="", plugin="tally", plugins=None) -> building.Build:
+    manifest = projects.Manifest(name="tally", why="A tally.", test=test, plugin=plugin)
+    return building.Build("owner", "tally", checks_, manifest, "d1", home=tmp_path, plugins=plugins, checker=object())
+
+
+@pytest.mark.parametrize("checks_, result, handed_back", [
+    ("build_test", {"error": "start"}, False),  # the test command did not start: not the engine's to fix
+    ("build_test", {"exit": 1, "timed_out": False, "tail": "boom"}, True),
+    ("build_test", {"exit": None, "timed_out": True, "seconds": 30}, True),
+    ("build_run", {"exit": 1, "timed_out": False, "tail": "boom"}, True),  # tests that ran and failed
+    ("build_run", {"exit": None, "timed_out": True, "seconds": 30}, False),  # not required: a hang is not handed back
+    ("build_run", {"error": "start"}, False),
+])
+async def test_only_test_failures_the_engine_can_fix_are_handed_back(tmp_path, monkeypatch, checks_, result,
+                                                                      handed_back):
+    async def run_tests(client, build):
+        return {"command": "pytest", **result}
+
+    monkeypatch.setattr(building, "run_tests", run_tests)
+    problems = await building.self_check(None, a_build(tmp_path, checks_=checks_, test="pytest", plugin=""))
+    assert bool(problems) == handed_back, problems
+
+
+def a_plugin_with_a_page(monkeypatch, trial_error, trials):
+    plugin = SimpleNamespace(manifest=SimpleNamespace(page=object(), name="tally"))
+    monkeypatch.setattr(building, "_working", lambda build: (plugin, 1))
+
+    def trial(runner, plugin, found):
+        trials.append(plugin)
+        found["error"] = trial_error
+
+    monkeypatch.setattr(built, "trial", trial)
+    monkeypatch.setattr(built, "page_caller", lambda runner, plugin: None)
+    monkeypatch.setattr(checks, "owner", lambda folder: (0, 0))
+
+
+@pytest.mark.parametrize("plugins, trial_error, paged", [
+    (object(), None, True),
+    (object(), "unavailable", False),  # the trial could not run: neither can the page's calls
+    (object(), "busy", False),
+    (None, None, False),  # no plugin sandbox here
+])
+async def test_the_page_check_runs_only_where_the_trial_could(tmp_path, monkeypatch, plugins, trial_error, paged):
+    trials, pages = [], []
+    a_plugin_with_a_page(monkeypatch, trial_error, trials)
+
+    async def run_page(runner, plugin, user, call):
+        pages.append(plugin)
+        return {"error": "call"}, {}
+
+    monkeypatch.setattr(checks, "run_page", run_page)
+    monkeypatch.setattr(projects, "page_lines", lambda surface, found: ["Page", "A call failed."])
+    monkeypatch.setattr(built, "surfaces", lambda plugin: {"page": None})
+    problems = await building._plugin_problems(a_build(tmp_path, plugins=plugins))
+    assert bool(pages) == paged and len(trials) == (plugins is not None)
+    assert problems == (["A call failed."] if paged else [])  # a check that cannot run here is never handed back
+
+
+async def test_a_trial_cut_off_keeps_the_plugin_runner_until_it_ends_and_none_starts_beside_it(tmp_path, monkeypatch):
+    release, trials = threading.Event(), []
+    monkeypatch.setattr(building, "_working", lambda build: (SimpleNamespace(manifest=SimpleNamespace(page=None)), 1))
+
+    def trial(runner, plugin, found):
+        trials.append(plugin)
+        release.wait(5)
+        found["error"] = None
+
+    monkeypatch.setattr(built, "trial", trial)
+    build = a_build(tmp_path, plugins=object())
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.05):
+            await building._plugin_problems(build)
+    assert building.trial_running(build)
+    # Asked again while it runs: no second trial, and run_checks says one is still running.
+    said = await building.tool(None, build, "run_checks", {})
+    assert len(trials) == 1 and building.STILL_CHECKING in said
+    # The receipt's trial waits for it to end, rather than finding the runner busy.
+    release.set()
+    await asyncio.wait_for(building.trial_settled(build), 5)
+    assert not building.trial_running(build)

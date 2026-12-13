@@ -1544,7 +1544,7 @@ def receipt_lines(receipt: dict, *, names: bool = True) -> list[str]:
         else:
             lines.append(f"No plugin card: {card.get('error')}." if names else "No plugin card could be made.")
     elif receipt.get("checks") == PLUGIN_CHECKS and receipt.get("outcome") not in (None, "done"):
-        lines.append(NO_CARD)
+        lines.append(no_card(receipt))
     if found := receipt.get("secrets"):
         lines.append(f"Secret-like text in {len(found)} changed file(s): check before this leaves the box.")
     if receipt.get("error"):
@@ -1555,6 +1555,16 @@ def receipt_lines(receipt: dict, *, names: bool = True) -> list[str]:
 
 
 NO_CARD = "No plugin card was made: the build did not pass its checks."
+NO_CARD_UNFINISHED = "No plugin card was made: the build didn't finish cleanly."
+
+
+def no_card(receipt: dict) -> str:
+    """Why a plugin build that did not end done made no card: its checks failed, or they passed and the build still
+    did not end done (the engine said partial or blocked, it ran out of steps or time, or it was rigged)."""
+    seen = passed(receipt)
+    return NO_CARD_UNFINISHED if all(seen[check] for check in CHECKS[PLUGIN_CHECKS]) else NO_CARD
+
+
 # Why the plugin check did not pass, in fixed words (dom.plugins.built).
 PLUGIN_ERRORS = {
     "invalid": "plugin/ is not a plugin Dom can load",

@@ -255,7 +255,7 @@ class DesktopReports:
         if not why or isinstance(found, dict) and found.get("error") is None:  # the plugin passed: another check failed
             why = [line for line in projects.receipt_lines(receipt or {}, names=False)
                    if line.startswith(("Tests: fail", "Tests: timed", "Tests: could", "Built: no", "Checks incomplete"))][:2]
-        details = [*why, projects.NO_CARD,
+        details = [*why, projects.no_card(receipt or {}),
                    f"{TRY_AGAIN} starts the same build once more, or reply to say what to change."]
         try:
             await notice.send_notice(
