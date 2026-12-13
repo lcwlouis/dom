@@ -327,7 +327,7 @@ async def test_remind_and_goals_take_and_return_public_ids(make_app):
     assert noted["id"] == goal["id"]
     unlinked = json.loads(await GOALS_TOOL.handler(
         {"action": "unlink_reminder", "goal_id": goal["id"], "reminder_id": reminder["id"]}, ctx))
-    assert unlinked == {"goal_id": goal["id"], "reminder_id": reminder["id"], "linked": False}
+    assert unlinked == {"goal_id": goal["id"], "reminder_id": reminder["id"], "text": "Run a 10k", "linked": False}
     # Junk, an integer this code never issued, and the wrong kind of id are errors the model can read.
     for bad in (7, "7", "r" + goal["id"][1:], "nonsense"):
         assert (await GOALS_TOOL.handler({"action": "note", "goal_id": bad, "note": "x"}, ctx)).startswith("error")

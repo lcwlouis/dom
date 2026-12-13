@@ -706,20 +706,22 @@ async def _goals(args: dict, ctx: TurnCtx) -> str:
             return json.dumps(result, ensure_ascii=False)
         if action == "set_status":
             goal = await app.goals.set_status(gid, args.get("status"), note=args.get("note", ""), source="owner")
-            return json.dumps({"id": goal["public_id"], "status": goal["status"]}, ensure_ascii=False)
+            # the goal's text too, so a reply cut for another reason can still say which goal changed (R3)
+            return json.dumps({"id": goal["public_id"], "text": goal["text"], "status": goal["status"]}, ensure_ascii=False)
         if action == "note":
             goal = await app.goals.add_progress(gid, args.get("note"), source="owner")
-            return json.dumps({"id": goal["public_id"], "progress_note": goal["progress_note"]}, ensure_ascii=False)
+            return json.dumps({"id": goal["public_id"], "text": goal["text"], "progress_note": goal["progress_note"]},
+                              ensure_ascii=False)
         if action in ("link_reminder", "unlink_reminder"):
             rid = await app.store.resolve("r", args.get("reminder_id"))
             if rid is None:
                 return "error: reminder_id must be a reminder's id"
             ids = {"goal_id": await app.store.public_id("g", gid), "reminder_id": await app.store.public_id("r", rid)}
             if action == "link_reminder":
-                await app.goals.link_reminder(gid, rid, source="owner")
-                return json.dumps({**ids, "linked": True})
-            await app.goals.unlink_reminder(gid, rid, source="owner")
-            return json.dumps({**ids, "linked": False})
+                goal = await app.goals.link_reminder(gid, rid, source="owner")
+                return json.dumps({**ids, "text": goal["text"], "linked": True}, ensure_ascii=False)
+            goal = await app.goals.unlink_reminder(gid, rid, source="owner")
+            return json.dumps({**ids, "text": goal["text"], "linked": False}, ensure_ascii=False)
         return "error: action must be list, create, update, set_status, note, link_reminder or unlink_reminder"
     except ValueError as exc:
         return f"error: {exc}"
