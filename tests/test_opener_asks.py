@@ -583,4 +583,28 @@ async def test_the_waiting_page_marks_an_opener_card(make_app, monkeypatch, brow
     async with browser(app) as client:
         [card] = (await client.get("/api/waiting")).json()["cards"]
     assert card["kind"] == "cross_chat" and card["text"] == "hey"
-    assert card["opener"] == {"leak": "Leak check off"}
+    assert card["opener"] == {"leak": "Leak check off", "leak_status": "off"}
+
+
+@pytest.mark.parametrize(("leak_check", "expected_leak", "expected_status"), [
+    ("scored", "Leak check passed", "scored"),
+    ("local", "Only the local leak check ran", "local"),
+    ("off", "Leak check off", "off"),
+    (None, "Leak check not run", "unchecked"),
+    ("unknown_mode", "Leak check not run", "unchecked"),
+])
+async def test_the_waiting_api_emits_typed_opener_leak_status(
+    make_app, monkeypatch, browser, leak_check, expected_leak, expected_status,
+):
+    app = await asking(make_app, monkeypatch)
+    await tick(app)
+    card = await the_card(app)
+    body = json.loads(card["body_json"])
+    if leak_check is None:
+        body.pop("leak_check", None)
+    else:
+        body["leak_check"] = leak_check
+    app.store._conn.execute("UPDATE proposals SET body_json = ? WHERE id = ?", (json.dumps(body), card["id"]))
+    async with browser(app) as client:
+        [loaded] = (await client.get("/api/waiting")).json()["cards"]
+    assert loaded["opener"] == {"leak": expected_leak, "leak_status": expected_status}
