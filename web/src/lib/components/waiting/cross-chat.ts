@@ -52,10 +52,36 @@ function holdCue(card: Pick<CrossChatProposal, "label" | "leak_score" | "opener"
   return `Leak score ${card.leak_score}/3`;
 }
 
-/** Origin subtitle shown beneath the title in Inspect. */
-export function crossChatInspectOrigin(card: Pick<CrossChatProposal, "label" | "reason">): string {
+/** Brief one-clause hold reason for the Inspect subtitle, with no duplicated title/destination. */
+export function briefHoldReason(card: Pick<CrossChatProposal, "label" | "opener">): string {
+  const lower = card.label.toLowerCase();
+  if (card.opener) return "Held under Ask first";
+  if (lower.includes("outside content")) return "Drafted after Dom read outside content";
+  if (lower.includes("could not send by itself")) return "Could not go out by itself";
+  return "Held for your approval";
+}
+
+/** One brief origin line and one hold reason shown beneath the title in Inspect. */
+export function crossChatInspectOrigin(card: Pick<CrossChatProposal, "label" | "reason" | "opener">): string {
   const reason = card.reason?.trim();
-  return reason ? `${card.label} · ${reason}` : card.label;
+  const hold = briefHoldReason(card);
+  return reason ? `${reason} · ${hold}` : hold;
+}
+
+/** Visible risk warning when leak checking was unavailable, elevated, or partial; null when clean. */
+export function crossChatRiskWarning(card: Pick<CrossChatProposal, "leak_score" | "opener">): string | null {
+  if (card.opener) {
+    return /no leak check|backup|unavailable/i.test(card.opener.leak)
+      ? `${card.opener.leak} — review before approving.`
+      : null;
+  }
+  if (card.leak_score === null || card.leak_score === undefined) {
+    return "Leak check unavailable — review before approving.";
+  }
+  if (card.leak_score >= 1) {
+    return `Leak score ${card.leak_score}/3 — review for private details.`;
+  }
+  return null;
 }
 
 /** Why the message was held, from the fields the API returns. */
@@ -64,7 +90,7 @@ export function holdReasonLines(card: Pick<CrossChatProposal, "label" | "leak_sc
   if (card.opener) {
     return [
       `${card.opener.leak}. Goes out only if nobody writes there first.`,
-      "Held under Ask first · Expires in 2 h",
+      "Held under Ask first",
     ];
   }
   const lines: string[] = [];
@@ -78,7 +104,7 @@ export function holdReasonLines(card: Pick<CrossChatProposal, "label" | "leak_sc
   const leak = card.leak_score === null || card.leak_score === undefined
     ? "Leak check unavailable"
     : `Leak score ${card.leak_score}/3`;
-  lines.push(`${leak} · Expires in 2 h`);
+  lines.push(leak);
   return lines;
 }
 

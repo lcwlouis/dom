@@ -242,13 +242,25 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(dialog).toHaveCSS("opacity", "1");
       await expect(dialog).toHaveAttribute("data-look", "new");
       await expect(dialog.locator("blockquote")).toHaveText("Book club tonight at 19:30. Bring chapter 7 and the notes from Alex!");
-      await expect(dialog).toContainText("Destination chat");
-      await expect(dialog).toContainText("Book club");
-      await expect(dialog).toContainText("Why it is held");
-      await expect(dialog).toContainText("outside content");
-      await expect(dialog).toContainText("Leak score 0/3");
-      await expect(dialog).toContainText("Triggered by");
+      await expect(dialog.locator("[data-inspect-effect]")).toHaveText(
+        'Approving queues this exact text to send to “Book club”. Refusing sends nothing.',
+      );
       await expect(dialog).toContainText("Alex asked in your DM to let Book club know.");
+      await expect(dialog).toContainText("Drafted after Dom read outside content");
+      await expect(dialog).not.toContainText("Expires in 2 h");
+
+      // Secondary diagnostics sit collapsed under Details
+      const details = dialog.locator("details");
+      await expect(details).not.toHaveAttribute("open", "");
+      await details.locator("summary").click();
+      await expect(details).toHaveAttribute("open", "");
+      await expect(details).toContainText("Destination chat");
+      await expect(details).toContainText("Book club");
+      await expect(details).toContainText("Leak score 0/3");
+      await expect(details).toContainText("Triggered by");
+      await details.locator("summary").click();
+      await expect(details).not.toHaveAttribute("open", "");
+
       await expect(dialog.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
       await expect(dialog.getByRole("button", { name: "Refuse", exact: true })).toBeVisible();
 
@@ -614,5 +626,68 @@ test.describe("held message entry points, deep links, refuse, and G1/G2", () => 
     await page.waitForTimeout(150);
     await expect(page.getByText("That proposal is gone.")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Refresh", exact: true })).toBeVisible();
+  });
+});
+
+test.describe("phone Inspect layout (390x844)", () => {
+  test.use({ viewport: { width: 390, height: 844 }, colorScheme: "light" });
+
+  test("effect sits above the pinned action footer on first open, long text scrolls inside its region, and risk warnings stay visible", async ({ page }) => {
+    await lookOn(page);
+    const server = await createServer(page);
+    server.cards = [
+      bookClubCard("Book club tonight at 19:30. Bring chapter 7 and the notes from Alex!", "book-r1"),
+      {
+        type: "proposal",
+        id: "p0000000000000a9",
+        kind: "cross_chat",
+        label: "Message to another chat",
+        title: 'Send a message to "Book club"',
+        revision: "long-r1",
+        text: "Please check the long agenda before tonight: ".repeat(14) + "see you at the library annex.",
+        reason: "Alex asked in your DM to share the full agenda.",
+        leak_score: null,
+      } as Proposal,
+    ];
+    await server.install(page);
+
+    await page.goto("/app/waiting");
+    await page.getByRole("button", { name: /Bring chapter 7/ }).click();
+
+    const dialog = page.getByRole("dialog", { name: 'Send a message to "Book club"' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveCSS("opacity", "1");
+
+    // 1. Short fixture: effect's bottom edge sits strictly above the action footer's top edge
+    const effect = dialog.locator("[data-inspect-effect]");
+    const approve = dialog.getByRole("button", { name: "Approve", exact: true });
+    await expect(effect).toBeVisible();
+    await expect(approve).toBeVisible();
+    const effectBox = await effect.boundingBox();
+    const footerBox = await approve.evaluate((btn) => btn.parentElement!.getBoundingClientRect());
+    expect(effectBox).not.toBeNull();
+    expect(effectBox!.y + effectBox!.height).toBeLessThanOrEqual(footerBox.top);
+    await expect(dialog.locator("details")).not.toHaveAttribute("open", "");
+    await axe(page, '[role="dialog"]');
+    await page.keyboard.press("Escape");
+
+    // 2. Long text + missing leak check: risk warning visible, body scrolls, action footer stays pinned
+    await page.getByRole("button", { name: /Please check the long agenda/ }).click();
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveCSS("opacity", "1");
+    await expect(dialog.getByRole("alert")).toContainText("Leak check unavailable");
+
+    const metrics = await dialog.evaluate((dlg) => {
+      const scroller = dlg.querySelector<HTMLElement>(".overflow-y-auto")!;
+      const footer = dlg.querySelector<HTMLElement>(":scope > .border-t")!.getBoundingClientRect();
+      return {
+        scrollHeight: scroller.scrollHeight,
+        clientHeight: scroller.clientHeight,
+        footerBottom: footer.bottom,
+        viewportHeight: window.innerHeight,
+      };
+    });
+    expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
+    expect(metrics.footerBottom).toBeLessThanOrEqual(metrics.viewportHeight);
   });
 });

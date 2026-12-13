@@ -4,6 +4,7 @@ import {
   crossChatDecideOutcome,
   crossChatInspectEffect,
   crossChatInspectOrigin,
+  crossChatRiskWarning,
   crossChatRowContext,
   destinationChat,
   holdReasonLines,
@@ -73,19 +74,20 @@ describe("cross-chat held message helpers", () => {
     );
     assert.equal(
       crossChatInspectOrigin(card),
-      "Message to another chat, drafted after Dom read outside content · Alex asked in your DM to let Book club know.",
+      "Alex asked in your DM to let Book club know. · Drafted after Dom read outside content",
     );
     assert.deepEqual(holdReasonLines(card), [
       "Drafted after Dom read outside content, so it waits for your OK.",
-      "Leak score 0/3 · Expires in 2 h",
+      "Leak score 0/3",
     ]);
+    assert.equal(crossChatRiskWarning(card), null);
     assert.equal(
       crossChatInspectEffect(card),
       'Approving queues this exact text to send to “Book club”. Refusing sends nothing.',
     );
   });
 
-  it("handles opener and unavailable leak-check hold reasons", () => {
+  it("handles opener, risk warnings, and unavailable leak-check hold reasons without fake expiry", () => {
     const openerCard = {
       title: 'Start a conversation in "Book club"',
       label: "Message to another chat",
@@ -94,13 +96,31 @@ describe("cross-chat held message helpers", () => {
       leak_score: null,
       opener: { leak: "Checked by Jev" },
     };
+    assert.equal(
+      crossChatInspectOrigin(openerCard),
+      "Dom wants to start a conversation there · Held under Ask first",
+    );
     assert.deepEqual(holdReasonLines(openerCard), [
       "Checked by Jev. Goes out only if nobody writes there first.",
-      "Held under Ask first · Expires in 2 h",
+      "Held under Ask first",
     ]);
+    assert.equal(crossChatRiskWarning(openerCard), null);
     assert.equal(
       crossChatInspectEffect(openerCard),
       'Approving sends this opener to “Book club” only if nobody writes there first. Refusing drops it.',
+    );
+
+    assert.equal(
+      crossChatRiskWarning({ leak_score: null, opener: undefined }),
+      "Leak check unavailable — review before approving.",
+    );
+    assert.equal(
+      crossChatRiskWarning({ leak_score: 2, opener: undefined }),
+      "Leak score 2/3 — review for private details.",
+    );
+    assert.equal(
+      crossChatRiskWarning({ leak_score: null, opener: { leak: "Backup leak check only" } }),
+      "Backup leak check only — review before approving.",
     );
   });
 

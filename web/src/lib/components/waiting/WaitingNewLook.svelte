@@ -54,6 +54,7 @@
     crossChatDecideOutcome,
     crossChatInspectEffect,
     crossChatInspectOrigin,
+    crossChatRiskWarning,
     crossChatRowContext,
     destinationChat,
     holdReasonLines,
@@ -362,7 +363,7 @@
         title: card.title,
         origin: crossChatInspectOrigin(card),
         quote: card.text,
-        effect: crossChatInspectEffect(card),
+        effect: undefined,
         revision: card.revision,
         proposal: card,
       };
@@ -1175,28 +1176,47 @@
 
         {#if activeProposal?.kind === "cross_chat"}
           {@const dest = destinationChat(activeProposal)}
-          <dl class="grid gap-2.5 rounded-2xl border bg-surface p-3.5 text-sm">
-            <div class="grid gap-0.5">
-              <dt class="text-caption font-medium tracking-wide text-muted-foreground uppercase">Destination chat</dt>
-              <dd class="font-medium [overflow-wrap:anywhere]">{dest ?? activeProposal.title}</dd>
-            </div>
-            <div class="grid gap-0.5">
-              <dt class="text-caption font-medium tracking-wide text-muted-foreground uppercase">Kind</dt>
-              <dd>{messageKindLabel(activeProposal)}</dd>
-            </div>
-            <div class="grid gap-0.5">
-              <dt class="text-caption font-medium tracking-wide text-muted-foreground uppercase">Why it is held</dt>
-              <dd class="space-y-1 text-muted-foreground">
-                {#each holdReasonLines(activeProposal) as line, index (index)}
-                  <p>{line}</p>
-                {/each}
-              </dd>
-            </div>
-            <div class="grid gap-0.5">
-              <dt class="text-caption font-medium tracking-wide text-muted-foreground uppercase">Triggered by</dt>
-              <dd class="text-muted-foreground [overflow-wrap:anywhere]">{activeProposal.reason || activeProposal.label}</dd>
-            </div>
-          </dl>
+          {@const warning = crossChatRiskWarning(activeProposal)}
+          {#if !inspectResult}
+            <p data-inspect-effect="" class="text-sm [overflow-wrap:anywhere]">{crossChatInspectEffect(activeProposal)}</p>
+          {/if}
+          {#if activeProposal.opener && !inspectResult}
+            <p class="mt-2 text-meta text-muted-foreground">{activeProposal.opener.leak} · Goes out only if nobody writes there first.</p>
+          {/if}
+          {#if warning && !inspectResult}
+            <p role="alert" class="mt-3 flex items-start gap-2 rounded-2xl bg-look-attention-tint p-3.5 text-sm text-look-attention-ink">
+              <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <span>{warning}</span>
+            </p>
+          {/if}
+          <details class="mt-3 rounded-2xl border bg-surface px-3.5 py-0.5">
+            <summary class="flex min-h-11 cursor-pointer items-center justify-between text-sm font-medium select-none">
+              <span>Details</span>
+              <ChevronDown class="size-4 text-muted-foreground" aria-hidden="true" />
+            </summary>
+            <dl class="grid gap-2.5 border-t py-3 text-sm">
+              <div class="grid gap-0.5">
+                <dt class="text-caption font-medium tracking-wide text-muted-foreground uppercase">Destination chat</dt>
+                <dd class="font-medium [overflow-wrap:anywhere]">{dest ?? activeProposal.title}</dd>
+              </div>
+              <div class="grid gap-0.5">
+                <dt class="text-caption font-medium tracking-wide text-muted-foreground uppercase">Kind</dt>
+                <dd>{messageKindLabel(activeProposal)}</dd>
+              </div>
+              <div class="grid gap-0.5">
+                <dt class="text-caption font-medium tracking-wide text-muted-foreground uppercase">Why it is held</dt>
+                <dd class="space-y-1 text-muted-foreground">
+                  {#each holdReasonLines(activeProposal) as line, index (index)}
+                    <p>{line}</p>
+                  {/each}
+                </dd>
+              </div>
+              <div class="grid gap-0.5">
+                <dt class="text-caption font-medium tracking-wide text-muted-foreground uppercase">Triggered by</dt>
+                <dd class="text-muted-foreground [overflow-wrap:anywhere]">{activeProposal.reason || activeProposal.label}</dd>
+              </div>
+            </dl>
+          </details>
         {:else if activeProposal?.kind === "soul_edit" || activeProposal?.kind === "memory_edit"}
           {#if activeProposal.diff?.length}
             <ScrollRegion label={`Changes in ${activeProposal.title}`}>
