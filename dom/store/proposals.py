@@ -847,9 +847,11 @@ class ProposalsMixin:
         """A proposal row with the revision a decision on it must bring back (dom/review.py)."""
         return {**dict(row), "revision": proposal_revision(self._conn, row)}
 
-    async def pending_proposals(self) -> list[dict[str, Any]]:
+    async def pending_proposals(self, kind: str | None = None) -> list[dict[str, Any]]:
+        """The waiting proposals, oldest first: every kind, or only `kind`."""
+        where, args = ("status = 'pending' AND kind = ?", (kind,)) if kind else ("status = 'pending'", ())
         return await self._run(lambda: [
-            self._reviewable(row) for row in self._conn.execute("SELECT * FROM proposals WHERE status = 'pending' ORDER BY id")
+            self._reviewable(row) for row in self._conn.execute(f"SELECT * FROM proposals WHERE {where} ORDER BY id", args)
         ])
 
     async def rejected_import_facts(self) -> list[str]:

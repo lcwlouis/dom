@@ -86,7 +86,7 @@ async def test_a_named_other_project_still_reports_its_own_true_success():
 
 
 async def test_a_live_earlier_version_never_makes_a_held_new_one_built():
-    assert await said("I've built the plugin", HELD, [WORKED]) == [HELD_LINE]
+    assert await said("I've built the plugin", HELD, [WORKED]) == [HELD_LINE + STILL_LIVE]
 
 
 @pytest.mark.parametrize("draft", ["the plugin is still live", "the earlier version is still live."])
@@ -334,28 +334,183 @@ QUEUED = {"project": PROJECT, "status": "queued", "id": "d123456789abcdef", "tit
 STARTED_LINE = "you've approved it, so the score_board build is on now. i'll tell you what my checks say when it's done."
 
 
+CARD = [{"project": PROJECT, "proposal": 7}]
+
+
+def card(state, **more):
+    async def now(proposal_id):
+        assert proposal_id == 7  # the very card this turn filed
+        return {"state": state, **more}
+    return now
+
+
 async def test_a_held_card_approved_while_composing_is_no_longer_waiting():
-    now = fresh(tasks=[QUEUED])
-    assert await said("it's waiting on your OK before I start", HELD, work_now=now) == [STARTED_LINE]
-    assert await said("I started the build", HELD, work_now=now) == ["I started the build"]
-    assert await said("the plugin is ready", HELD, work_now=now) == [
+    now = card("started", task={"id": QUEUED["id"], "project": PROJECT, "status": "queued"})
+    held = dict(held_cards=CARD, card_now=now)
+    assert await said("it's waiting on your OK before I start", HELD, **held) == [STARTED_LINE]
+    assert await said("I started the build", HELD, **held) == ["I started the build"]
+    assert await said("the plugin is ready", HELD, **held) == [
         "it's still running, so nothing is built or tested yet. i'll tell you what my checks say when it's done."]
 
 
-async def test_a_held_build_that_finished_while_composing_may_be_called_ready():
-    waiting = WORKED | {"live": False, "review": True}
-    assert await said("the plugin is ready", HELD, work_now=fresh(builds=[waiting])) == ["the plugin is ready"]
+async def test_a_held_build_whose_own_task_finished_while_composing_may_be_called_ready():
+    new = WORKED | {"id": "d222222222222222", "live": False, "review": True}
+    assert await said("the plugin is ready", HELD, held_cards=CARD, card_now=card("finished", build=new)) == [
+        "the plugin is ready"]
+
+
+@pytest.mark.parametrize("changed", [{"review": False}, {"live": True, "review": False}])
+async def test_a_changed_earlier_row_is_never_the_held_builds_outcome(changed):
+    # v1 (d111…) was there when the turn began and changed meanwhile; this turn's card was declined: no new task.
+    old = WORKED | {"id": "d111111111111111", "live": False, "review": True}
+    out = await said("the plugin is ready", HELD, [old], work_now=fresh(builds=[old | changed]),
+                     held_cards=CARD, card_now=card("closed"))
+    assert out[0].startswith(NOT_STARTED_LINE)
+
+
+async def test_without_its_card_a_project_level_change_proves_nothing_either():
+    old = WORKED | {"id": "d111111111111111", "live": False, "review": True}
+    out = await said("the plugin is ready", HELD, [old], work_now=fresh(builds=[old | {"review": False}]))
+    assert out == [HELD_LINE]  # no word on this card: it is still held as far as Dom knows
 
 
 async def test_an_earlier_version_never_counts_as_the_held_build_finishing():
-    # v1 was there when the turn began; the held card was then declined. Nothing new finished.
-    out = await said("the plugin is ready", HELD, [WORKED | {"live": False}], work_now=fresh(builds=[WORKED | {"live": False}]))
+    out = await said("the plugin is ready", HELD, [WORKED | {"live": False}], held_cards=CARD, card_now=card("closed"))
     assert out == [NOT_STARTED_LINE]
-    assert await said("it's waiting on your OK before I start", HELD, work_now=fresh()) == [NOT_STARTED_LINE]
+    assert await said("it's waiting on your OK before I start", HELD, held_cards=CARD, card_now=card("closed")) == [
+        NOT_STARTED_LINE]
 
 
 async def test_a_held_card_still_waiting_after_the_reread_keeps_waiting():
-    still = {"project": PROJECT, "plugin_name": "score_board", "state": projects.HELD}
-    now = fresh(builds=[still])
-    assert await said("it's waiting on your OK before I start", HELD, work_now=now) == ["it's waiting on your OK before I start"]
-    assert await said("I've built the plugin", HELD, work_now=now) == [HELD_LINE]
+    held = dict(held_cards=CARD, card_now=card("waiting"))
+    assert await said("it's waiting on your OK before I start", HELD, **held) == ["it's waiting on your OK before I start"]
+    assert await said("I've built the plugin", HELD, **held) == [HELD_LINE]
+
+
+# ---- review round 2 ------------------------------------------------------------------------------------------------
+
+
+async def test_approve_on_a_plugin_card_that_was_never_made_is_dropped():
+    out = await said("tap approve on the plugin card.", builds=[FAILED, WORKED], owner="did the score board build work?")
+    assert out == [FAILED_LINE + STILL_LIVE]
+
+
+@pytest.mark.parametrize("draft", ["tap approve on the plugin card.", "approve the reminder card when you can."])
+async def test_approve_for_a_card_that_exists_is_kept(draft):
+    waiting = WORKED | {"live": False, "review": True}
+    builds = [waiting] if "plugin" in draft else [FAILED, WORKED]
+    assert await said(draft, builds=builds, owner="did the score board build work?") == [draft]
+
+
+@pytest.mark.parametrize("draft", ["all done!", "finished it, loved the ending", "that's all done, enjoy dinner",
+                                   "it's complete, the list has 5 items", "it's done, anything else?", "dinner is ready"])
+async def test_plain_words_are_not_build_claims_when_the_build_isnt_the_subject(draft):
+    assert await said(draft, builds=[FAILED, WORKED], owner="ok the shopping list is sorted") == [draft]
+
+
+async def test_done_still_counts_when_the_owner_asks_about_the_build():
+    assert await said("all done!", builds=[FAILED, WORKED], owner="is the score board ready?") == [FAILED_LINE + STILL_LIVE]
+
+
+async def test_done_about_a_change_this_turn_made_is_not_a_build_claim():
+    ledger = record(json.dumps({"id": "r0123456789abcdef", "text": "Call the plumber", "when": "2026-12-14T09:00:00+08:00"}),
+                    tool="remind", args={"action": "create", "text": "Call the plumber"})
+    assert await said("it's done, i set the reminder", ledger, [FAILED, WORKED], owner="did the score board build work?") == [
+        "it's done, i set the reminder"]
+
+
+async def test_nothing_running_is_claimed_about_plain_words():
+    running = {"id": "d333333333333333", "project": PROJECT, "status": "running", "title": "Make the plugin score_board."}
+    assert await said("all done, enjoy dinner", owner="dinner's here", active_desktop_tasks=(running,)) == [
+        "all done, enjoy dinner"]
+    assert await said("the plugin is done", owner="dinner's here", active_desktop_tasks=(running,)) == [
+        "it's still running, so nothing is built or tested yet. i'll tell you what my checks say when it's done."]
+
+
+async def test_a_held_v2_still_says_the_live_v1_is_live():
+    assert await said("the plugin is live", HELD, [WORKED]) == [HELD_LINE + STILL_LIVE]  # v1, never the held v2
+    held = {"project": PROJECT, "plugin_name": "score_board", "state": projects.HELD}
+    assert projects.status_line(held, [held, WORKED]) == HELD_LINE + STILL_LIVE
+    gone = held | {"state": projects.NOT_STARTED}
+    assert projects.status_line(gone, [gone, WORKED]) == NOT_STARTED_LINE + STILL_LIVE
+
+
+async def test_another_projects_held_card_never_answers_an_unnamed_claim_about_the_latest_build():
+    dice = {"project": "owner/plugin-dice-cup", "plugin_name": "dice_cup", "state": projects.HELD}
+    waiting = WORKED | {"live": False, "review": True}
+    # Most recently changed first (dispatch sorts by time): score_board passed after dice_cup's card went up.
+    assert await said("the plugin is ready", builds=[waiting, dice], owner="how's it going?") == ["the plugin is ready"]
+    # The project the owner asks about comes first, whatever changed last.
+    assert await said("the plugin is ready", builds=[dice, waiting], owner="is the score board ready?") == [
+        "the plugin is ready"]
+
+
+async def test_the_earlier_version_rule_is_what_backs_still_live():
+    assert projects.claimed("the old plugin is still live") == {"live"}  # not vacuous: it is a live claim
+    assert projects.summary_backs("the old plugin is still live", [FAILED, WORKED]) is True
+    assert projects.summary_backs("the plugin is live", [FAILED, WORKED]) is False
+
+
+@pytest.mark.parametrize("draft", ["it's ready to use", "it's all set up", "it's good to go", "it's installed",
+                                   "the build finished", "score_board is ready",
+                                   "the plugin is ready — want to try it?", "the plugin is ready 🎉 want to try it?"])
+async def test_more_ways_of_saying_ready_are_checked_in_build_context(draft):
+    assert await said(draft, builds=[FAILED, WORKED], owner="did the score board build work?") == [FAILED_LINE + STILL_LIVE]
+
+
+async def test_ready_words_pass_for_a_build_that_is_ready():
+    waiting = WORKED | {"live": False, "review": True}
+    assert await said("it's ready to use", builds=[waiting], owner="did the score board build work?") == ["it's ready to use"]
+
+
+async def test_the_reread_is_skipped_for_a_reply_about_nothing_of_the_kind():
+    calls = []
+
+    async def now():
+        calls.append(1)
+        return (), ()
+
+    assert await said("haha nice, enjoy the movie", work_now=now, owner="movie night") == ["haha nice, enjoy the movie"]
+    assert calls == []
+
+
+async def test_recent_builds_sort_by_change_and_skip_a_start_card_past_its_life(make_app):
+    from datetime import timedelta
+
+    from dom.cross_chat import CARD_LIFETIME
+
+    app = make_app()
+    await worker_for(app, "not a tool call")
+    await DRAFT_PLUGIN_TOOL.handler({"name": "dice_cup", "brief": "Roll dice.", "why": "Dice"}, owner_turn(app, outside=True))
+    first, = await app.dispatch._recent_builds(OWNER)
+    assert first["project"] == "owner/plugin-dice-cup"
+    later = app.dispatch.now() + CARD_LIFETIME + timedelta(minutes=1)
+    app.dispatch.now = lambda: later
+    assert await app.dispatch._recent_builds(OWNER) == []  # it can only expire now
+
+
+async def test_an_approved_card_answers_with_the_very_task_it_queued(make_app):
+    app = make_app()
+    worker = await worker_for(app, "not a tool call")
+    worker._launch = lambda task_id, chat_id, **options: None
+    turn = owner_turn(app, outside=True)
+    await DRAFT_PLUGIN_TOOL.handler({"name": "dice_cup", "brief": "Roll dice.", "why": "Dice"}, turn)
+    (held,) = turn.held_cards
+    assert await app.dispatch._card_now(held["proposal"]) == {"state": "waiting"}
+    row = await app.store.get_proposal(held["proposal"])
+    assert (await app.proposals.decide(row["id"], True, revision=row["revision"])).approval == "approved"
+    now = await app.dispatch._card_now(held["proposal"])
+    task, = await app.store.desktop_tasks(OWNER, limit=5)
+    assert now == {"state": "started", "task": {"id": task["public_id"], "project": "owner/plugin-dice-cup",
+                                                "status": task["status"]}}
+
+
+async def test_a_declined_card_is_closed_whatever_else_ran_on_the_project(make_app):
+    app = make_app()
+    await worker_for(app, "not a tool call")
+    turn = owner_turn(app, outside=True)
+    await DRAFT_PLUGIN_TOOL.handler({"name": "dice_cup", "brief": "Roll dice.", "why": "Dice"}, turn)
+    (held,) = turn.held_cards
+    row = await app.store.get_proposal(held["proposal"])
+    await app.proposals.decide(row["id"], False, revision=row["revision"])
+    assert await app.dispatch._card_now(held["proposal"]) == {"state": "closed"}

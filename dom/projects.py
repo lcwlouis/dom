@@ -1769,7 +1769,9 @@ RUN_ERRORS = {
 CLAIMS = {
     "built": re.compile(r"\b(?:built it|(?:it'?s|it is|the build is) built|build (?:passed|succeeded|worked|is green)|committed (?:it|the change|the fix))\b", re.I),
     # Done is the receipt's outcome, every required check passed: built with a failed check is partial, never done.
-    "done": re.compile(r"\b(?:(?:it'?s|it is|that'?s|that is|the build(?:'s| is)) (?:all )?(?:done|finished|complete)|all done|finished it)\b", re.I),
+    "done": re.compile(r"\b(?:(?:it'?s|it is|that'?s|that is|the build(?:'s| is)) (?:all )?(?:done|finished|complete)|all done|finished it|"
+                       r"ready to use|all set up|good to go|(?:is|'s|got|been) installed|the build (?:finished|completed)|"
+                       r"(?:'s|is) (?:now |all )?ready(?! to (?!use)))\b", re.I),
     "tests": re.compile(r"\b(?:(?:all |the )?tests? (?:all |now )?(?:pass(?:ed|es|ing)?|(?:are|is) (?:green|passing))|all green|green tests)\b", re.I),
     "runs": re.compile(r"\b(?:it runs|it'?s running|(?:the )?app (?:is )?(?:running|up)|(?:it'?s|it is) (?:up|live) on|serving on)\b", re.I),
     # A plugin is made when its build's receipt says done, and live only once the owner approved it: no receipt says so.
@@ -1797,14 +1799,18 @@ _ASKS = re.compile(
 )
 
 
+# Where a statement ends and a question after it begins: a comma, colon, semicolon, dash or emoji.
+_BEFORE_QUESTION = re.compile(r"[,:;\u2013\u2014]|\s-\s|[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+
+
 def _claim_clauses(text: str):
     """Each check a reply claims passed, with the clause that claims it. A claim counts unless a denial, condition or
     doubt comes before it in its own clause; a question claims nothing, though a statement put ahead of one ("the
     plugin is ready, want to try it?") still does."""
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
         if sentence.rstrip().endswith("?"):
-            stated, comma, _ = sentence.partition(",")
-            if not comma or _ASKS.match(stated):
+            stated, *rest = _BEFORE_QUESTION.split(sentence, 1)
+            if not rest or _ASKS.match(stated):
                 continue
             sentence = stated
         for clause in _CLAUSES.split(sentence):
@@ -1900,15 +1906,16 @@ def status_line(item: dict, summaries: list[dict]) -> str:
     more than they back. It never offers a step that has no target: no approval for a plugin that made no card."""
     project = str(item.get("project") or "")
     name = item.get("plugin_name") or project.rsplit("/", 1)[-1].removeprefix(PLUGIN_PREFIX) or "that"
+    live = _live_version(item, summaries)
+    still = " the earlier version is still live." if live is not None and live is not item else ""
     if item.get("state") == HELD:
-        return f"the {name} build is waiting on your ok to start. nothing is built yet."
+        return f"the {name} build is waiting on your ok to start. nothing is built yet.{still}"
     if item.get("state") == NOT_STARTED:
-        return f"the {name} build didn't start, so nothing is built."
+        return f"the {name} build didn't start, so nothing is built.{still}"
     if item.get("plugin") in (None, "none") and not project.startswith(f"{OWNER}/{PLUGIN_PREFIX}"):
         ended = "" if item.get("outcome") in (None, "done") else f", ended {item.get('outcome')}"
         return (f"going by what my own checks found on {project}: built {'yes' if item.get('built') else 'no'}, "
                 f"tests {item.get('tests')}, runs {item.get('runs')}{ended}.")
-    live = _live_version(item, summaries)
     if live is item:
         return f"{name} is live."
     if item.get("plugin") == "pass" and item.get("outcome") == "done":
@@ -1919,7 +1926,7 @@ def status_line(item: dict, summaries: list[dict]) -> str:
                else "failed the plugin check" if item.get("plugin") == "fail"
                else "failed its tests" if item.get("tests") == "fail" else "didn't pass its checks")
         line = f"the latest {name} build {why}, so no plugin card was made and nothing new went live."
-    return f"{line} the earlier version is still live." if live is not None else line
+    return line + still
 
 
 def scan_secrets(home: Path, parts: tuple[str, ...], paths: list[str], is_secret) -> list[str]:

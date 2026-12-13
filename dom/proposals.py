@@ -483,6 +483,11 @@ def summary(row: dict, *, number: int | None = None) -> str:
     return heading
 
 
+def card_task_key(proposal_id: int) -> str:
+    """Where the task an approved start card queued is kept: what ties a held build to the very task it became."""
+    return f"card-task:{proposal_id}"
+
+
 def version_key(kind: str, body: dict) -> str | None:
     """What a card is a version of: a plugin's name, or the project a held build builds. None for anything else."""
     if kind == "plugin":
@@ -637,15 +642,14 @@ class Proposals:
         key = version_key(kind, body)
         if key is None:
             return []
-        return [row for row in await self.app.store.pending_proposals()
-                if row["kind"] == kind and version_key(kind, _body(row)) == key]
+        return [row for row in await self.app.store.pending_proposals(kind) if version_key(kind, _body(row)) == key]
 
     async def close_start_cards(self, project: str) -> int:
         """A build of `project` started another way (asked for outright, or Try again): close the start cards still
         waiting for it, so no old brief starts a second build. Answers how many closed. Never raises."""
         try:
-            stale = [row for row in await self.app.store.pending_proposals()
-                     if row["kind"] == "desktop_task" and version_key("desktop_task", _body(row)) == project]
+            stale = [row for row in await self.app.store.pending_proposals("desktop_task")
+                     if version_key("desktop_task", _body(row)) == project]
             closed = [row for row in stale if await self._close(row, "superseded")]
             if closed:
                 await self.settle_cards()
@@ -656,8 +660,8 @@ class Proposals:
 
     async def start_card_waiting(self, project: str) -> bool:
         """Whether a build of `project` waits on its start card."""
-        return any(row["kind"] == "desktop_task" and version_key("desktop_task", _body(row)) == project
-                   for row in await self.app.store.pending_proposals())
+        return any(version_key("desktop_task", _body(row)) == project
+                   for row in await self.app.store.pending_proposals("desktop_task"))
 
     async def _on_facts(self, request: dict) -> bool:
         """Whether a memory-edit request changes layered memory's facts: layered memory is ready and the request names
@@ -1439,7 +1443,7 @@ class Proposals:
             build = body.get("build")
             if build is not None:  # the card's warning goes into the task's snapshot, for a re-ask at run time
                 build = {**build, "outside_content": bool(body.get("outside_content"))}
-            await app.desktop_worker.enqueue(app.owner_id, body["brief"], body["container"], claim=claim, build=build)
+            task_id = await app.desktop_worker.enqueue(app.owner_id, body["brief"], body["container"], claim=claim, build=build)
         except ValueError as error:
             if isinstance(changed, SettingsChanged):
                 return await self._ask_again(row, body, str(changed))
@@ -1452,6 +1456,10 @@ class Proposals:
             if str(error) == "already handled" or again is None or again["status"] != "pending":
                 return Decision("already handled", "handled")  # another tap took it meanwhile
             return Decision(f"Still pending, not started: {error}"[:200], "pending")
+        try:  # which task this card became: a reply about the build it held is measured against that task alone
+            await app.store.kv_set(card_task_key(row["id"]), str(task_id))
+        except Exception:
+            log.exception("could not note the task of proposal %s", row["id"])
         await app.store.record_owner_event(f"Approved proposal #{row['public_id']}")
         return Decision("Approved", "approved", "started")
 

@@ -11,7 +11,7 @@ from collections import Counter, deque
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from functools import partial
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from time import monotonic
 from collections.abc import AsyncIterator, Coroutine, Iterator
 from xml.sax.saxutils import escape, quoteattr
@@ -337,6 +337,15 @@ async def _settled(write: Awaitable[Any]) -> Any:
 def _recent_texts(window: list[StoredMessage]) -> list[str]:
     """The window's latest texts, as the fact filter checks a line against them (dom.attention.filter_fact)."""
     return [text for message in window[-20:] for text in (message.text, message.previous_seen_text) if text]
+
+
+def _when(at: str | None) -> datetime:
+    """A stored time as an aware UTC datetime (the oldest possible when it is missing or unreadable)."""
+    try:
+        when = datetime.fromisoformat(at or "")
+    except ValueError:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
 
 class Dispatcher:
@@ -3180,34 +3189,69 @@ class Dispatcher:
         return reminders, tasks
 
     async def _recent_builds(self, chat_id: int) -> list[dict]:
-        """What Dom's code knows of the latest builds: what a reply may say about them (turn_ledger). First the builds
-        still waiting on their start card, which nothing about them has happened to yet, then what his code checked on
-        the latest finished ones. A plugin build's plugin is live only while the registry runs the hash its receipt
-        checked: approved, and those bytes on disk; its card waits for review while the registry has that hash
-        pending."""
+        """What Dom's code knows of the latest builds, most recently changed first: what a reply may say about them
+        (turn_ledger). A build still waiting on its start card (one younger than a card lives) has nothing built yet;
+        a finished one has what his code checked."""
+        from dom.proposals import _body
+        from dom.cross_chat import CARD_LIFETIME
+
         app = self.app
+        now = self.now().astimezone(timezone.utc)
         held = []
-        for card in reversed(await app.store.pending_proposals()):
-            build = json.loads(card["body_json"]).get("build") if card["kind"] == "desktop_task" else None
-            if isinstance(build, dict) and isinstance(build.get("name"), str):
-                held.append({"id": card["public_id"], "project": projects.rel(build.get("kind", projects.OWNER), build["name"]),
-                             "plugin_name": (build.get("create") or {}).get("plugin"), "state": projects.HELD})
+        for card in await app.store.pending_proposals("desktop_task"):
+            build = _body(card).get("build")
+            if not isinstance(build, dict) or not isinstance(build.get("name"), str):
+                continue
+            if now - _when(card["created_at"]) >= CARD_LIFETIME:
+                continue  # it can only expire now: nothing waits on it
+            held.append({"id": card["public_id"], "project": projects.rel(build.get("kind") or projects.OWNER, build["name"]),
+                         "plugin_name": (build.get("create") or {}).get("plugin"), "state": projects.HELD,
+                         "at": card["created_at"]})
         rows = await app.store.desktop_tasks(chat_id, limit=15)
         found = [
             (row, receipt) for row in rows if row.get("project") and (receipt := projects.receipt_of(row)) is not None
         ][:3]
-        live, pending = set(), set()  # the registry's approved plugins (the approved bytes, verified on disk), and those waiting
+        builds = [*held, *await self._build_summaries(found)]
+        return sorted(builds, key=lambda item: _when(item["at"]), reverse=True)
+
+    async def _build_summaries(self, found: list[tuple[dict, dict]]) -> list[dict]:
+        """Each finished build's receipt as a reply is checked against it. A plugin build's plugin is live only while
+        the registry runs the hash its receipt checked: approved, and those bytes on disk (read only when a plugin
+        build is among them); its card waits for review while the registry has that hash pending."""
+        app = self.app
+        live, pending = set(), set()
         if any(isinstance(receipt.get("plugin"), dict) for _, receipt in found):
             live = {(plugin.manifest.name, plugin.hash) for plugin in await app.plugins.approved()}
             pending = {(row["name"], row["hash"]) for row in await app.store.list_plugins() if row["status"] == "pending"}
         builds = []
         for row, receipt in found:
-            summary = {"id": row["public_id"], **projects.summary(receipt)}
+            summary = {"id": row["public_id"], **projects.summary(receipt),
+                       "at": row.get("finished_at") or row.get("created_at")}
+            summary["project"] = summary.get("project") or row.get("project")
             if isinstance(plugin := receipt.get("plugin"), dict):
                 summary["live"] = (plugin.get("name"), plugin.get("hash")) in live
                 summary["review"] = (plugin.get("name"), plugin.get("hash")) in pending
             builds.append(summary)
-        return [*held, *builds]
+        return builds
+
+    async def _card_now(self, proposal_id: int) -> dict:
+        """What became of one start card this turn filed, read now: still waiting, started (the very task its approval
+        queued), finished (that task's receipt) or closed without starting. Never another task of the same project."""
+        from dom.proposals import card_task_key
+
+        app = self.app
+        card = await app.store.get_proposal(proposal_id)
+        if card is not None and card["status"] == "pending":
+            return {"state": "waiting"}
+        raw = await app.store.kv_get(card_task_key(proposal_id)) if card is not None and card["status"] == "approved" else None
+        task = await app.store.get_desktop_task(app.owner_id, int(raw)) if raw and raw.isdigit() else None
+        if task is None:
+            return {"state": "closed"}  # declined, expired, replaced, or approved and still not started
+        if task["status"] in ("queued", "running", "waiting_owner"):
+            return {"state": "started", "task": {"id": task["public_id"], "project": task.get("project"), "status": task["status"]}}
+        receipt = projects.receipt_of(task) or {}
+        summary, = await self._build_summaries([(task, receipt)])
+        return {"state": "finished", "build": summary}
 
     async def _work_now(self, chat_id: int) -> tuple[tuple[dict, ...], tuple[dict, ...]]:
         """The owner's desktop tasks and builds as they stand now, read again just before a reply goes out: a build
@@ -3650,7 +3694,8 @@ class Dispatcher:
             owner_texts_unread=answers_unread and attempt is not None,
             active_reminders=tuple(active_reminders), active_desktop_tasks=tuple(active_desktop_tasks),
             recent_builds=tuple(recent_builds),
-            work_now=partial(self._work_now, chat_id) if recent_builds or active_desktop_tasks else None,
+            work_now=partial(self._work_now, chat_id) if scope == "owner_dm" and chat_id == app.owner_id else None,
+            card_now=self._card_now if scope == "owner_dm" and chat_id == app.owner_id else None,
             scheduled_job=scheduled_job,
             taint=attempt.repair_state.taint if attempt is not None else Taint(),
             unwatched_videos=await app.video_links.unwatched(chat_id, [item.text for item in unread], window),
