@@ -870,6 +870,8 @@ async def _start_desktop_task(args: dict, ctx: TurnCtx) -> str:
     if ctx.scope != "owner_dm" or ctx.chat_id != ctx.owner_id or ctx.desktop is None:
         return "error: desktop tasks are available only in the owner's DM"
     try:
+        if ctx.app is not None:  # a plugin build Dom didn't restate the page for keeps the owner's last request
+            args = await projects.with_stored_page_spec(ctx.app.store, args)
         build = projects.build_spec(args)
         if build is not None and build.get("samples") and ctx.app is not None:  # checked again before each fetch
             await asyncio.to_thread(check_url_private_text, ctx.app.config, ctx.app.home, build["samples"])

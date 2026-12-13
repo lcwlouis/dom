@@ -446,6 +446,29 @@ async def test_the_page_spec_rides_draft_plugin_the_snapshot_and_try_again(make_
                                    ).page_spec is None
 
 
+async def test_a_shared_page_that_is_not_a_counter_is_refused_before_any_build(make_app):
+    """The acceptance run only drives a counter, so a shared page without a number and buttons would be built and never
+    called ready: draft_plugin says so up front (projects.page_unverifiable, a restriction of its own) and starts
+    nothing."""
+    app = make_app()
+    await worker_for(app, {"content": "not a tool call"})
+    started = []
+
+    async def enqueue(chat_id, brief, container=None, *, build=None, claim=None):
+        started.append(build)
+        return 7
+
+    app.desktop_worker.enqueue = enqueue
+    board = {"scope": "group", "shared_state": True}  # a shared list, say: no number, no buttons
+    said = await DRAFT_PLUGIN_TOOL.handler({"name": "board", "brief": "A shared list for the group.", "why": "A list",
+                                            "page": board}, ctx(app))
+    assert said.startswith("error: Not started:") and "can't be verified yet" in said and "Tell the owner" in said
+    assert started == []
+    assert projects.page_unverifiable(projects.check_page_spec(board))
+    assert projects.page_unverifiable(projects.check_page_spec({**board, "shared_state": False})) is None
+    assert projects.page_unverifiable(projects.check_page_spec(PAGE)) is None
+
+
 async def test_try_again_carries_the_page_spec(make_app):
     row, receipt, box, app = await run_fixture(make_app, TALLY, page=PAGE)
     assert plugin_tools.may_try_again(row)
@@ -460,12 +483,68 @@ async def test_try_again_carries_the_page_spec(make_app):
     assert started[0]["page"] == projects.check_page_spec(PAGE)
 
 
-def test_live_calls_and_acceptance_split_storage_by_one_rule():
+async def test_live_calls_and_acceptance_split_storage_by_one_rule(monkeypatch, tmp_path):
+    """A live call of a plugin's tool stores by the same rule acceptance uses (runner.storage_partition): a group or
+    a friend's DM its own blob, the owner's DM the plugin's one."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from dom.plugins import tools as live
     from dom.plugins.runner import storage_partition
 
-    assert storage_partition("owner_dm", 5) is None  # the owner's DM shares the plugin's one blob with his panels
+    assert storage_partition("owner_dm", 5) is None
     assert storage_partition("group", -101) == -101 and storage_partition("friend_dm", 201) == 201
-    import inspect
+    chats = []
 
-    assert "storage_partition(ctx.scope, ctx.chat_id)" in inspect.getsource(plugin_tools.run_tool)
-    assert acceptance.run.__kwdefaults__["partition"] is storage_partition
+    async def approved_folder(plugin):
+        return tmp_path
+
+    async def options(*args, **kwargs):
+        return {}
+
+    async def not_held(*args):
+        return None
+
+    def run(folder, tool, args, manifest, *, approved_hash, chat, **options):
+        chats.append(chat)
+        return "ok"
+
+    monkeypatch.setattr(live, "check_local_private_text", lambda *args: None)
+    monkeypatch.setattr(live, "_held_by_leak_check", not_held)
+    monkeypatch.setattr(live.plugin_secrets, "refusal", lambda *args, **kwargs: None)
+    monkeypatch.setattr(live.plugin_secrets, "options", options)
+    app = SimpleNamespace(config=None, home=None, plugins=SimpleNamespace(approved_folder=approved_folder),
+                          plugin_runner=SimpleNamespace(active=lambda name: nullcontext(), run=run))
+    plugin = SimpleNamespace(manifest=SimpleNamespace(name="tally"), hash="h")
+    tool = SimpleNamespace(name="tally", scopes={"group", "friend_dm", "owner_dm"})
+    for scope, chat in (("group", -101), ("friend_dm", 201), ("owner_dm", 301)):
+        ctx = SimpleNamespace(scope=scope, chat_id=chat, tainted=False, is_owner_dm=lambda scope=scope: scope == "owner_dm")
+        assert await live.run_tool(app, plugin, tool, {}, ctx) == ("ok", "ok")
+    assert chats == [-101, 201, None]
+
+
+async def test_a_build_that_does_not_restate_the_page_keeps_the_last_stated_one():
+    """Fix, pitch and plain-task entry points start a plugin build without a page spec: the owner's last stated one,
+    from Dom's build rows (never the project folder), goes with it. With none stored, nothing is made up."""
+    spec = projects.check_page_spec(PAGE)
+    rows = [{"build_json": json.dumps({"page": None})}, {"build_json": json.dumps({"page": True})},
+            {"build_json": json.dumps({"page": spec})}, {"build_json": json.dumps({"page": {**spec, "scope": "x"}})}]
+    assert projects.stored_page_spec(rows) == spec
+    assert projects.stored_page_spec(rows[:2]) is None
+
+    class Store:
+        def __init__(self, rows):
+            self.rows, self.asked = rows, []
+
+        async def project_builds(self, project, limit=5):
+            self.asked.append(project)
+            return self.rows
+
+    store = Store(rows)
+    task = await projects.with_stored_page_spec(store, {"plugin": "tally"})
+    assert task["page"] == spec and store.asked == ["owner/plugin-tally"]
+    assert projects.build_spec(task)["page"] == spec
+    stated = {"plugin": "tally", "page": {**PAGE, "shared_state": False}}
+    assert await projects.with_stored_page_spec(store, stated) == stated  # what Dom states wins
+    assert await projects.with_stored_page_spec(Store([]), {"plugin": "tally"}) == {"plugin": "tally"}
+    assert await projects.with_stored_page_spec(store, {"project": "notes"}) == {"project": "notes"}

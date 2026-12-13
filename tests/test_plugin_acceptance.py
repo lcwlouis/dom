@@ -3,8 +3,8 @@ deliberately broken control fails it although its own self-test passes. A run th
 passed.
 
 The browser half is the real check helper (`accept` in dom/desktop/check_helper.py) driving a real headless Chromium
-on this machine, when one works here with its own sandbox on, as the helper starts it (`browser_works`: on a CI runner
-whose kernel keeps Chromium's sandbox from starting, these tests skip); the plugin's calls go through
+on this machine, when one works here with its own sandbox on, as the helper starts it (`browser_works`). Without one they skip,
+except on CI or with DOM_REQUIRE_BROWSER=1, where they fail; the plugin's calls go through
 the real PluginRunner.page_call and its storage exchange, with the plugin started here instead of in Bubblewrap.
 Everything is throwaway: temp folders and in-memory blobs, loopback only.
 """
@@ -93,22 +93,33 @@ finally:
 """
 
 
-def browser_works(path: str | None) -> bool:
+def browser_works(path: str | None) -> tuple[bool, str]:
     """Whether this Chromium starts as the helper starts it (headless, its own sandbox on) and runs a page's script:
-    the capability the browser tests need. Some CI kernels keep its sandbox from starting; the run is then
-    unverified, as on such a host in production, and these tests skip rather than assert something else."""
+    the capability the browser tests need, and what went wrong if not. Some kernels keep its sandbox from starting;
+    the run is then unverified, as on such a host in production."""
     if path is None:
-        return False
+        return False, "no headless Chromium found"
     try:
         done = subprocess.run([sys.executable, "-c", PROBE, path], capture_output=True, timeout=60)
     except subprocess.TimeoutExpired:
-        return False
-    return done.returncode == 0 and done.stdout.strip() == b"42"
+        return False, "the browser probe timed out"
+    if done.returncode == 0 and done.stdout.strip() == b"42":
+        return True, ""
+    return False, (done.stderr or done.stdout).decode(errors="replace")[-2000:]
 
 
 BROWSER = chromium()
-needs_browser = pytest.mark.skipif(not browser_works(BROWSER),
+BROWSER_WORKS, BROWSER_PROBLEM = browser_works(BROWSER)
+# On CI (which allows Chromium's sandbox) or with DOM_REQUIRE_BROWSER=1, a browser that won't start is a failure, never
+# a skip: an open_browser regression must not hide behind one. Elsewhere (a laptop without Chromium) they skip.
+BROWSER_REQUIRED = bool(os.environ.get("CI")) or os.environ.get("DOM_REQUIRE_BROWSER") == "1"
+needs_browser = pytest.mark.skipif(not BROWSER_WORKS and not BROWSER_REQUIRED,
                                    reason="no headless Chromium that starts with its own sandbox on this machine")
+
+
+def test_the_browser_starts_where_it_is_required():
+    if BROWSER_REQUIRED:
+        assert BROWSER_WORKS, f"the acceptance browser didn't start: {BROWSER_PROBLEM}"
 
 
 class LocalChecks:
@@ -149,7 +160,8 @@ def accept(plugin, *, plugins=None, browser=BROWSER, spec=SPEC, **options):
 
 
 CONTROLS = ("tally", "missing_page", "no_storage", "inert", "local_only", "lost_write", "wrong_way", "minus_adds",
-            "double_display", "per_viewer", "absolute", "no_dedupe", "no_dedupe_read_first")
+            "double_display", "per_viewer", "absolute", "no_dedupe", "no_dedupe_read_first", "hidden_take",
+            "retry_read_only", "read_back")
 
 
 def test_every_control_passes_its_own_trial():
@@ -171,6 +183,21 @@ def test_the_reference_tally_passes():
 
 
 @needs_browser
+def test_a_retry_that_reads_the_stored_count_back_passes():
+    """Recovering from a dropped answer by reading the stored state back and showing it is legitimate."""
+    found = accept(plugin_of("read_back"))
+    assert found["result"] == acceptance.PASSED, found
+
+
+@needs_browser
+def test_every_button_the_request_names_is_pressed():
+    """A spec with a third button the page doesn't have fails; nothing it names goes unpressed."""
+    spec = {**SPEC, "buttons": [*SPEC["buttons"], {"label": "Add five", "change": 5}]}
+    found = accept(plugin_of(), spec=spec)
+    assert (found["result"], found["reason"]) == (acceptance.FAILED, "no_button"), found
+
+
+@needs_browser
 @pytest.mark.parametrize(("control", "reason"), [
     ("inert", "inert"),
     ("local_only", "lost_write"),  # it showed 1 and 2, but reopened it was 0
@@ -182,6 +209,8 @@ def test_the_reference_tally_passes():
     ("absolute", "lost_update"),
     ("no_dedupe", "retry"),
     ("no_dedupe_read_first", "retry"),  # the dropped answer is the write's, not the read's before it
+    ("hidden_take", "missing_control"),  # pressed only as a person could: shown, enabled, in the layout
+    ("retry_read_only", "retry"),  # stored right, but the retried tab still shows the old count
 ])
 def test_a_broken_control_fails(control, reason):
     found = accept(plugin_of(control))
@@ -217,6 +246,14 @@ def test_the_request_decides_what_is_needed_never_the_manifest():
     assert acceptance.problem(found) is None  # not the builder's to rewrite: shown to the owner as unverified
     found = asyncio.run(acceptance.run(None, plugin_of(), (0, 0), None))  # a rebuild that didn't restate the page
     assert (found["result"], found["reason"]) == (acceptance.UNVERIFIED, "no_spec")
+    # No spec and a page that keeps nothing (a stub with a dead button): unchecked, so never ready either.
+    found = asyncio.run(acceptance.run(None, plugin_of("no_storage"), (0, 0), None))
+    assert (found["result"], found["reason"]) == (acceptance.UNVERIFIED, "no_spec") and not acceptance.passes(found)
+    # An older snapshot's page record that can't be read: unverified, even when the plugin has no page.
+    unstated = projects.snapshot_page_spec({"page": True})
+    found = asyncio.run(acceptance.run(None, plugin_of("missing_page"), (0, 0), None, spec=unstated))
+    assert (found["result"], found["reason"]) == (acceptance.UNVERIFIED, "no_spec")
+    assert projects.snapshot_page_spec({}) is None and projects.snapshot_page_spec({"page": SPEC}) == SPEC
 
 
 def test_what_cannot_run_is_unverified_never_passed():
@@ -256,21 +293,25 @@ def answered(steps, values, *, upto=None):
         if step["do"] == "press":
             run.pressed[index] = True
             run.calls[index] = 1
+            if step.get("retry"):
+                run.retried.append(("change", {"by": 1}, True))
         elif step["do"] == "read":
             value = next(reads)
             run.texts[index] = None if value is None else f"Group tally Count: {value} Add one Take one"
-    run.dropped = True
+    run.dropped, run.dropped_call = True, ("change", {"by": 1})
     return run
 
 
 def test_judge_holds_each_read_to_the_exact_number():
     viewers, steps, ran = acceptance.script(SPEC)
-    # A: 0, +1, +2, reopened 2; B sees 2, -1; A sees 1; C: 0, +1; A still 1; C reopened 1; race 2; retry 1.
-    good = [0, 1, 2, 2, 2, 1, 1, 0, 1, 1, 1, 2, 1]
+    # A: 0, +1, +2, reopened 2; B sees 2, -1; A sees 1; C: 0, +1; A still 1; C reopened 1; race 2; retry 1 in the
+    # retried tab itself, and 1 reopened.
+    good = [0, 1, 2, 2, 2, 1, 1, 0, 1, 1, 1, 2, 1, 1]
     assert acceptance.judge(answered(steps, good), steps, "Count") == (acceptance.PASSED, None)
     for at, value, reason in ((0, 3, "wrong_start"), (1, 0, "inert"), (1, 2, "wrong_change"), (3, 0, "lost_write"),
                               (4, 0, "not_shared"), (5, 3, "wrong_change"), (7, 1, "leak"), (8, 0, "inert"),
-                              (9, 2, "leak"), (10, 0, "lost_write"), (11, 1, "lost_update"), (12, 2, "retry")):
+                              (9, 2, "leak"), (10, 0, "lost_write"), (11, 1, "lost_update"), (12, 0, "retry"),
+                              (12, 2, "retry"), (13, 2, "retry")):
         values = list(good)
         values[at] = value
         assert acceptance.judge(answered(steps, values), steps, "Count") == (acceptance.FAILED, reason), (at, value)
@@ -279,6 +320,12 @@ def test_judge_holds_each_read_to_the_exact_number():
     unkept = answered(steps, [0, 0, *good[2:]])
     unkept.unkept.add(next(index for index, step in enumerate(steps) if step["do"] == "press"))
     assert acceptance.judge(unkept, steps, "Count") == (acceptance.FAILED, "lost_write")
+    first_press = next(index for index, step in enumerate(steps) if step["do"] == "press")
+    hidden = answered(steps, good)
+    hidden.pressed[first_press] = False
+    assert acceptance.judge(hidden, steps, "Count") == (acceptance.FAILED, "no_button")
+    hidden.unusable.add(first_press)  # there, but hidden or disabled
+    assert acceptance.judge(hidden, steps, "Count") == (acceptance.FAILED, "missing_control")
     unread = answered(steps, good)
     unread.texts[next(iter(unread.texts))] = "Group tally Add one"
     assert acceptance.judge(unread, steps, "Count") == (acceptance.FAILED, "no_value")
@@ -286,13 +333,17 @@ def test_judge_holds_each_read_to_the_exact_number():
 
 def test_a_retry_check_with_no_dropped_write_or_no_retry_proves_nothing():
     _, steps, _ = acceptance.script(SPEC)
-    run = answered(steps, [0, 1, 2, 2, 2, 1, 1, 0, 1, 1, 1, 2, 1])
-    assert acceptance.retry_unproven(run, steps) is None
+    run = answered(steps, [0, 1, 2, 2, 2, 1, 1, 0, 1, 1, 1, 2, 1, 1])
+    assert acceptance.retry_unproven(run, steps) is None  # the dropped call, replayed
     run.dropped = False  # no press of the dropped step changed the stored state
     assert acceptance.retry_unproven(run, steps) == "no_drop"
     run.dropped = True
-    run.calls.pop(next(index for index, step in enumerate(steps) if step.get("retry")))  # the page didn't call again
+    run.retried = []  # the page didn't call again
     assert acceptance.retry_unproven(run, steps) == "no_retry"
+    run.retried = [("change", {"by": 1, "op": "new"}, True)]  # a new write, not the dropped one again
+    assert acceptance.retry_unproven(run, steps) == "no_retry"
+    run.retried = [("tally", {}, False)]  # read the stored state back to reconcile
+    assert acceptance.retry_unproven(run, steps) is None
 
 
 def test_the_script_puts_viewers_in_the_right_chats_and_names_only_what_runs():
@@ -300,6 +351,9 @@ def test_the_script_puts_viewers_in_the_right_chats_and_names_only_what_runs():
     assert viewers["a1"].chat == viewers["b1"].chat != viewers["c1"].chat
     assert viewers["a1"].id != viewers["b1"].id and viewers["a1"].id == viewers["a2"].id  # one person, one chat
     assert {step["label"] for step in steps if step["do"] == "press"} == {"Add one", "Take one"}
+    wider = {**SPEC, "buttons": [*SPEC["buttons"], {"label": "Add five", "change": 5}, {"label": "Reset", "change": -9}]}
+    pressed = [step["label"] for step in acceptance.script(wider)[1] if step["do"] == "press"]
+    assert {"Add five", "Reset"} <= set(pressed)  # every button the request names, with its own change
     assert ran == ["values", "kept", "shared", "isolated", "race", "retry"]
     viewers, steps, ran = acceptance.script({**SPEC, "scope": "owner_dm"})
     assert not any(tab.startswith("c") for tab in viewers) and ran == ["values", "kept", "race", "retry"]
@@ -310,6 +364,7 @@ def test_the_script_puts_viewers_in_the_right_chats_and_names_only_what_runs():
 def test_the_number_is_read_after_its_label():
     assert acceptance.value_of("Group tally Count: 12 Add one", "Count") == 12
     assert acceptance.value_of("Count −3", "Count") == -3
+    assert acceptance.value_of("COUNT: 2", "Count") == 2  # innerText applies text-transform
     assert acceptance.value_of("Recount: 4", "Count") is None and acceptance.value_of("Count: 1.5", "Count") is None
 
 

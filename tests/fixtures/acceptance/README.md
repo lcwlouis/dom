@@ -16,6 +16,13 @@ reference's files of the same name, and its own self-test still passes, so only 
 - `absolute`: the page sets the count it worked out from what it showed, so two viewers pressing at once lose one.
 - `no_dedupe`: a press retried after a dropped connection counts twice.
 - `no_dedupe_read_first`: the same, with a read before each change (so the first call of a press is not the write).
+- `hidden_take`: "Take one" is in the page but `hidden`, so no one could press it.
+- `retry_read_only`: `no_dedupe`, but a retried press only reads the count and shows nothing: the stored count is right,
+  while the tab still shows the old count and "Not saved".
+- `read_back` (passes): `no_dedupe`, but a retried press reads the stored count back and shows it, a legitimate way to
+  recover from a dropped answer.
+
+A spec that names a button the page doesn't have ("Add five") is tested against the reference with a wider spec.
 
 The other wrong partition, a chat seeing another chat's state, can only come from Dom's own storage rule
 (runner.storage_partition): the tests swap that rule for a broken one.

@@ -181,7 +181,7 @@ class Build:
         manifest = projects.Manifest(**snapshot["manifest"])
         samples = [url for url in snapshot.get("samples") or [] if isinstance(url, str)]
         build = cls(snapshot["kind"], snapshot["name"], snapshot["checks"], manifest, row["public_id"], mount,
-                    samples=samples[:projects.SAMPLES], page_spec=snapshot.get("page") if isinstance(snapshot.get("page"), dict) else None)
+                    samples=samples[:projects.SAMPLES], page_spec=projects.snapshot_page_spec(snapshot))
         if snapshot.get("engine") == projects.SUBSCRIPTION:
             build.engine, build.limits = projects.SUBSCRIPTION, projects.check_limits(snapshot.get("limits"))
             build.approved = snapshot.get("approved") is True

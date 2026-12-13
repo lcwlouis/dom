@@ -345,7 +345,8 @@ async def run_fixture(make_app, name: str, setup=None, fixes=(), page=None) -> t
     spec = projects.build_spec({
         "project": name, "why": "A fixture.", "test_command": fixture.get("test", ""),
         "run_command": fixture.get("run", ""), "port": port if fixture.get("run") else None, "checks": fixture["checks"],
-        "plugin": fixture.get("plugin"), "sample_urls": fixture.get("samples"), "page": page,
+        "plugin": fixture.get("plugin"), "sample_urls": fixture.get("samples"),
+        "page": page if page is not None else fixture.get("page"),
     })
     projects.prepare(app.home.root, spec)  # the project as it was before the build: its manifest and files
     folder = projects.projects_dir(app.home.root) / "owner" / name

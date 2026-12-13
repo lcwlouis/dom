@@ -52,8 +52,12 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
         check_local_private_text(app.config, app.home, [name, brief, why or "", *labels])
         check_url_private_text(app.config, app.home, urls)
         existing = await asyncio.to_thread(projects.read_manifest, app.home.root, projects.OWNER, project)
+        spec = projects.check_page_spec(args.get("page"))
     except (ValueError, projects.ProjectError) as error:
         return f"error: Not started: {error}."
+    if why_not := projects.page_unverifiable(spec):  # before any build budget is spent on it
+        return (f"error: Not started: {why_not}. Tell the owner, and ask whether to make it a counter (a number "
+                "and the buttons that change it) or as a page that keeps no shared state.")
     task = {"brief": f"Make the plugin {name}. {brief.strip()}", "plugin": name}
     if args.get("sample_urls"):
         task["sample_urls"] = args["sample_urls"]  # checked with the build spec: public https:// only
@@ -104,9 +108,10 @@ async def try_again(app: App, task_id: int) -> tuple[bool, str]:
         return False, "Builds are off here, so it can't start."
     try:
         snapshot = json.loads(row["build_json"])
+        page = projects.snapshot_page_spec(snapshot)  # an unreadable older record: the plugin's last stated one
         task = {"plugin": snapshot["manifest"]["plugin"], "sample_urls": snapshot.get("samples") or None,
-                "page": snapshot.get("page")}
-        build = projects.build_spec(task)
+                "page": None if page is None or page.get("unstated") else page}
+        build = projects.build_spec(await projects.with_stored_page_spec(app.store, task))
         task_id = await app.desktop_worker.enqueue(app.owner_id, row["brief"], row.get("container"), build=build)
     except (ValueError, KeyError, TypeError) as error:  # ProjectError too; a full or busy desktop says why
         return False, f"Not started: {str(error)[:150]}"

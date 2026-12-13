@@ -406,7 +406,7 @@ async def start_build(app: App, row: dict, claim) -> str:
         task["sample_urls"] = samples
         await asyncio.to_thread(guard.check_url_private_text, app.config, app.home, projects.check_samples(samples))
     await asyncio.to_thread(guard.check_local_private_text, app.config, app.home, [name, brief, task.get("why", "")])
-    build = projects.build_spec(task)
+    build = projects.build_spec(await projects.with_stored_page_spec(app.store, task))
     task_id = await app.desktop_worker.enqueue(app.owner_id, task["brief"], None, claim=claim, build=build)
     ref = await app.store.public_id("d", task_id)
     return f"Started building the plugin {name} (#{ref}). When it's done and checks out, its card waits for your review."

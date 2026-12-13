@@ -20,9 +20,13 @@ another one; each "world" starts empty. For a tally (+1, -1) in a group:
 2. B opens and sees 2, presses - and sees 1; A reopens and sees 1.
 3. C, in another group, starts at 0, presses + and sees 1, and A still sees 1; C reopened sees 1.
 4. A and B both look at 0 and press + one after the other: reopened, the page shows 2.
-5. A's press changes the stored state but its answer is lost (the connection dropped), and A presses again: 1. The
-   lost answer is the press's first call that changed the stored state (a read before it is answered), and the check
-   counts only if such an answer was dropped and the press after it reached the plugin again: otherwise unverified.
+5. A's press changes the stored state but its answer is lost (the connection dropped), and A presses again: A's own
+   tab then shows 1, and reopened the page shows 1. The lost answer is the press's first call that changed the
+   stored state (a read before it is answered); the check proves something only if such an answer was dropped and the
+   press after it replayed that very call or read the state back (`retry_unproven`): otherwise unverified.
+
+Every button the request names is pressed by its label, and only when a person could press it: in the layout, shown,
+enabled and not hidden from assistive technology. A named button that isn't there, or is there but unusable, fails.
 
 In a DM, B is A again in another tab, and in the owner's DM there is no C: the receipt names only the checks that ran.
 What viewers see is never shown or kept: the receipt says which check failed, in Dom's words. A run that could not
@@ -60,6 +64,7 @@ FIXES = {
     "wrong_scope": "Offer the page, and the tools it calls, in the scope the request names.",
     "no_state": "Set storage = true and keep the page's state with load_storage and save_storage.",
     "no_button": "Give the page a button with each label the request names, exactly.",
+    "missing_control": "Show each button the request names: not hidden, disabled, invisible or aria-hidden.",
     "no_value": "Show the number right after the value label the request names (such as \"Count: 2\").",
     "wrong_start": "Start the number where the request says, for a chat that has nothing saved yet.",
     "inert": "Each button must call a tool that changes the stored state, and show what the tool answers.",
@@ -70,7 +75,8 @@ FIXES = {
     "leak": "Keep each chat's state in its own storage: never key it by anything the page sends.",
     "lost_update": "Let the tool change the stored state (add to what is stored), never set a value the page "
                    "worked out from what it showed.",
-    "retry": "Send an id with each press and keep it until the call succeeds; have the tool ignore an id it has seen.",
+    "retry": "Send an id with each press and keep it until the call succeeds; have the tool ignore an id it has seen, "
+             "and show the count it answers.",
 }
 
 # Made-up chats: two groups, two friends' DMs, or the owner's DM (one chat, so C is left out there).
@@ -95,10 +101,14 @@ def requirement(plugin: Plugin, spec: dict | None) -> dict | None:
     page; otherwise the result. The request says what is needed and the manifest only what the plugin has, so a
     plugin that lacks what is needed fails here."""
     page = plugin.manifest.page
-    if spec is None:
-        # No request says what the page must do. A page that keeps no state needs only its page check; one that keeps
-        # state (a rebuild Dom started without restating the page) is never called ready unchecked.
-        return result(UNVERIFIED, "no_spec") if page is not None and plugin.manifest.storage else None
+    if spec is None or spec.get("unstated"):
+        # No request says what the page must do (a build no one stated it for, or an old snapshot whose page record
+        # can't be read). A page is then never called ready unchecked, a stub as much as a counter: a page that keeps
+        # no state gets an explicit shared_state false from draft_plugin. A plugin with no page needs nothing here,
+        # unless a page was asked for.
+        if page is not None or (spec or {}).get("unstated"):
+            return result(UNVERIFIED, "no_spec")
+        return None
     if page is None:
         return result(FAILED, "missing_page")
     if spec["scope"] not in page.scopes:
@@ -162,6 +172,8 @@ def script(spec: dict) -> tuple[dict[str, Viewer], list[dict], list[str]]:
     add("open", b1)
     read(b1, value, "not_shared")
     value = press(b1, down, value)
+    for button in spec["buttons"][2:]:  # every other button the request names, once each
+        value = press(b1, button, value)
     add("close", b1)
     look(a1, value, "not_shared")
     if c1:
@@ -183,17 +195,23 @@ def script(spec: dict) -> tuple[dict[str, Viewer], list[dict], list[str]]:
     add("open", a3)
     add("press", a3, label=up["label"], drop=True)
     add("press", a3, label=up["label"], retry=True)
+    read(a3, start + up["change"], "retry")  # the retried tab itself recovers: it shows the stored count
     add("close", a3)
     look(a3, start + up["change"], "retry")
     ran = ["values", "kept", *(["shared"] if group else []), *(["isolated"] if c1 else []), "race", "retry"]
     return viewers, steps, ran
 
 
+# The signs a page may write a negative number with: a hyphen, a minus sign or an en dash (built from code points, so
+# no dash is typed in Dom's source).
+MINUS = "-" + chr(0x2212) + chr(0x2013)
+
+
 def value_of(text: str | None, label: str) -> int | None:
     """The number a page shows right after `label` ("Count: 2", "Count 2", "Count: −1"), or None."""
     if text is None:
         return None
-    found = re.search(rf"(?<!\w){re.escape(label)}\s*:?\s*([-−–]?)\s*(\d{{1,9}})(?![\d.])", text)
+    found = re.search(rf"(?<!\w){re.escape(label)}\s*:?\s*([{MINUS}]?)\s*(\d{{1,9}})(?![\d.])", text, re.IGNORECASE)
     if found is None:
         return None
     return -int(found[2]) if found[1] else int(found[2])
@@ -209,6 +227,10 @@ class Run:
     cut: set[int] = field(default_factory=set)  # reads whose text was too long to send whole
     unkept: set[int] = field(default_factory=set)  # presses with a call that answered ok and stored nothing
     dropped: bool = False  # a state-changing answer was dropped (the retry check's first half)
+    dropped_call: tuple | None = None  # its tool and args, to tell a replay of it from a new write
+    # The retried press's calls that answered ok: (tool, args, whether it changed the stored state).
+    retried: list[tuple] = field(default_factory=list)
+    unusable: set[int] = field(default_factory=set)  # presses whose button is there but hidden or unusable
     gap: str | None = None
 
 
@@ -219,7 +241,9 @@ def judge(run: Run, steps: list[dict], label: str) -> tuple[str, str | None]:
         return UNVERIFIED, run.gap
     for index, step in enumerate(steps):
         if step["do"] == "press" and not run.pressed.get(index):
-            return (FAILED, "no_button") if index in run.pressed else (UNVERIFIED, "incomplete")
+            if index not in run.pressed:
+                return UNVERIFIED, "incomplete"
+            return FAILED, "missing_control" if index in run.unusable else "no_button"
         if step["do"] != "read":
             continue
         if index not in run.texts or run.texts[index] is None:
@@ -317,8 +341,11 @@ async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: d
                             seen.unkept.add(index)
                     # The first call of the dropped press that changed the stored state: it was kept, and the page
                     # hears the line went down. A read before it is answered as usual.
+                    if pressing and step.get("retry") and ok:
+                        seen.retried.append((request.get("tool"), request.get("args"), wrote))
                     if pressing and step.get("drop") and ok and wrote and not seen.dropped:
                         seen.dropped = True
+                        seen.dropped_call = (request.get("tool"), request.get("args"))
                         ok, text = False, DROPPED
                 calls += 1
                 stdin.write(json.dumps({"id": request.get("id"), "ok": ok, "result" if ok else "error": text}).encode()
@@ -326,6 +353,8 @@ async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: d
                 await stdin.drain()
             elif type(index := answer.get("pressed")) is int and 0 <= index < len(steps):
                 seen.pressed[index] = answer.get("found") is True
+                if answer.get("unusable") is True:
+                    seen.unusable.add(index)
             elif type(index := answer.get("read")) is int and 0 <= index < len(steps):
                 seen.texts[index] = answer["text"] if isinstance(answer.get("text"), str) else None
                 if answer.get("cut") is True:
@@ -350,12 +379,14 @@ async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: d
 
 
 def retry_unproven(run: Run, steps: list[dict]) -> str | None:
-    """Why the retry check proves nothing, or None: no press of the dropped step changed the stored state (so no
-    answer was lost), or the press after it made no call (so nothing was retried)."""
+    """Why the retry check proves nothing, or None. It proves something only when a press's state-changing answer was
+    dropped, and the press after it either replayed that very call (same tool and args, so the plugin could tell it
+    was a retry) or read the stored state back to reconcile (a call that changed nothing). Any other call, or none,
+    is no proof. The retried tab's own number, and the reopened page's, are checked as values."""
     if not run.dropped:
         return "no_drop"
-    retried = next(index for index, step in enumerate(steps) if step.get("retry"))
-    return None if run.calls.get(retried) else "no_retry"
+    replayed = any((tool, args) == run.dropped_call or not wrote for tool, args, wrote in run.retried)
+    return None if replayed else "no_retry"
 
 
 def problem(found: dict | None) -> str | None:

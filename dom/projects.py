@@ -816,6 +816,47 @@ def read_manifest(home: Path, kind: str, name: str) -> Manifest | None:
     return manifest
 
 
+def stored_page_spec(rows: list[dict]) -> dict | None:
+    """The page spec the newest build of a plugin that stated one carried (`Store.project_builds`, newest first): what
+    the owner's request asked of the page, kept by Dom in the build row (never in the project folder, which the
+    builder can write). None when no build stated one."""
+    for row in rows:
+        try:
+            spec = check_page_spec(json.loads(row["build_json"]).get("page"))
+        except (KeyError, TypeError, ValueError, AttributeError):  # ProjectError too: an older or broken record
+            continue
+        if spec is not None:
+            return spec
+    return None
+
+
+async def with_stored_page_spec(store, task: dict) -> dict:
+    """A plugin build's task with its page spec: the one it states, else the one the plugin's last stated build
+    carried, so a fix or a pitch started without Dom restating it still holds the page to the owner's request. With
+    neither, the build goes ahead and its acceptance run, if the plugin has a page, is unverified (`no_spec`): Dom is
+    told to restate the page with draft_plugin."""
+    if task.get("page") is not None or task.get("plugin") in (None, ""):
+        return task
+    try:
+        project = rel(OWNER, plugin_project(check_plugin(task["plugin"])))
+    except ProjectError:
+        return task  # build_spec names the problem
+    spec = stored_page_spec(await store.project_builds(project, limit=20))
+    return {**task, "page": spec} if spec is not None else task
+
+
+def snapshot_page_spec(snapshot: dict) -> dict | None:
+    """A build snapshot's page spec for its acceptance run: None when it recorded none, and {"unstated": True} when it
+    recorded one that can't be read (an older shape), so acceptance says unverified rather than ignoring it."""
+    page = snapshot.get("page")
+    if page in (None, False):
+        return None
+    try:
+        return check_page_spec(page)
+    except ProjectError:
+        return {"unstated": True}
+
+
 def approved_from(rows: list[dict]) -> Manifest | None:
     """The manifest the latest build of a project used (`Store.project_builds`, newest first): the copy the owner last
     approved, kept by Dom, not the file the container could change. None before a project's first build."""
@@ -1048,6 +1089,23 @@ def check_page_spec(value: object) -> dict | None:
     if len({button["label"] for button in spec["buttons"]}) != len(spec["buttons"]):
         raise ProjectError("page button labels must differ")
     return spec
+
+
+# A separate restriction, owned here so it can be lifted on its own: Dom's acceptance run (dom.desktop.acceptance)
+# can only hold a shared-state page to a number changed by named buttons. Any other shared page (a list, a board, a
+# form whose result isn't a number) would be built and then never verified, so draft_plugin refuses it up front.
+ACCEPTANCE_DRIVES = "a number the page shows after a label, changed by named buttons"
+
+
+def page_unverifiable(spec: dict | None) -> str | None:
+    """Why a page spec asks for something the acceptance run can't verify yet, or None. Said before a build starts,
+    so no build is spent on a plugin that could never be called ready."""
+    if not spec or not spec.get("shared_state"):
+        return None
+    if not spec.get("value_label") or not spec.get("buttons"):
+        return (f"a page whose shared state isn't a counter can't be verified yet: Dom's acceptance check only drives "
+                f"{ACCEPTANCE_DRIVES}, so it would be built and never called ready")
+    return None
 
 
 def page_spec_words(spec: dict) -> str:
@@ -1661,6 +1719,7 @@ ACCEPTANCE_REASONS = {
     "wrong_scope": "the page isn't offered where the request says people use it",
     "no_state": "the request needs state the chat shares and keeps, and the plugin keeps none",
     "no_button": "the page has no button with a label the request names",
+    "missing_control": "a button the request names is on the page but hidden, disabled or otherwise unusable",
     "no_value": "the page doesn't show the number after the label the request names",
     "wrong_start": "the page didn't start at the number the request gives",
     "inert": "pressing a button didn't change the number",
@@ -1674,7 +1733,8 @@ ACCEPTANCE_REASONS = {
     "no_browser": "the check container with its browser could not start here",
     "incomplete": "the run stopped before the end",
     "unsupported": "the request asks for state this check can't drive yet (it checks a number changed by named buttons)",
-    "no_spec": "the request didn't say what the page must do, so a page that keeps state couldn't be checked",
+    "no_spec": "the build didn't say what the page must do, so the page couldn't be checked: restate it with "
+               "draft_plugin's page (shared_state false for a page that keeps nothing)",
     "busy": "the plugin sandbox stayed busy with other calls, so the run couldn't finish",
     "no_drop": "no press changed the stored state, so there was no answer to drop and the retry check proved nothing",
     "no_retry": "pressed again after the dropped connection, the page made no call, so the retry check proved nothing",

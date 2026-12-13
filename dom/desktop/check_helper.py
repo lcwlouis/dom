@@ -814,18 +814,26 @@ ACCEPT_STEPS = 60
 ACCEPT_CALLS = 150  # every viewer's calls together, in one run
 ACCEPT_TEXT = 200_000  # of a frame's visible text, per read (a longer one is cut, and says so)
 # What a viewer does to press a button: first type a made-up value into each empty text, number or search field and
-# text area (as a person fills a form before pressing Add), firing input and change events, then press the button
-# whose label (its text, aria-label or value) is the one the owner's request names, from Dom's own world in the frame.
-# The label goes in as JSON.
+# text area a person could use (as a person fills a form before pressing Add), firing input and change events, then
+# press the button whose label (its text, aria-label or value) is the one the owner's request names, from Dom's own
+# world in the frame. Only a control a person could press counts: in the layout with a box, shown, enabled, and not
+# hidden from assistive technology. Answers "pressed", "unusable" (the button is there but a person couldn't press
+# it) or "missing". The label goes in as JSON.
 PRESS = ("((label) => { const norm = (text) => String(text || '').replace(/\\s+/g, ' ').trim(); "
+         "const usable = (item) => { if (item.disabled || item.closest('[hidden], [aria-hidden=true], [inert]')) "
+         "return false; const style = getComputedStyle(item); if (style.display === 'none' || "
+         "style.visibility !== 'visible' || style.pointerEvents === 'none') return false; "
+         "if (item.checkVisibility && !item.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) "
+         "return false; const box = item.getBoundingClientRect(); return box.width > 0 && box.height > 0; }; "
          "for (const field of document.querySelectorAll('input:not([type]), input[type=text], input[type=search], "
-         "input[type=number], textarea')) { if (field.disabled || field.readOnly || field.value) continue; "
+         "input[type=number], textarea')) { if (field.readOnly || field.value || !usable(field)) continue; "
          "field.value = field.type === 'number' ? '1' : 'Sample item'; "
          "for (const kind of ['input', 'change']) field.dispatchEvent(new Event(kind, { bubbles: true })); } "
-         "const button = Array.from(document.querySelectorAll('button, [role=button], input[type=button], "
-         "input[type=submit]')).find((item) => !item.disabled && [item.textContent, item.getAttribute('aria-label'), "
+         "const named = Array.from(document.querySelectorAll('button, [role=button], input[type=button], "
+         "input[type=submit]')).filter((item) => [item.textContent, item.getAttribute('aria-label'), "
          "item.value].some((text) => norm(text) === label)); "
-         "if (!button) return false; button.click(); return true; })(%s)")
+         "const button = named.find(usable); if (!button) return named.length ? 'unusable' : 'missing'; "
+         "button.click(); return 'pressed'; })(%s)")
 READ = "document.body ? document.body.innerText : null"
 
 
@@ -873,9 +881,9 @@ def accept(req):
                 close_target(cdp, tabs.pop(tab)[0])
             elif do == "press":
                 _, session, found = tabs[tab]
-                pressed = in_frame(cdp, session, found, PRESS % json.dumps(str(step.get("label") or ""))) is True
+                pressed = in_frame(cdp, session, found, PRESS % json.dumps(str(step.get("label") or "")))
                 settle(cdp, [item[2] for item in tabs.values()], calls)
-                say({"pressed": index, "found": pressed})
+                say({"pressed": index, "found": pressed == "pressed", "unusable": pressed == "unusable"})
             elif do == "read":
                 _, session, found = tabs[tab]
                 text = in_frame(cdp, session, found, READ)
