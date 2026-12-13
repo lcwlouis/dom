@@ -1,0 +1,170 @@
+{
+  "schema_version": 1,
+  "scenario": "synthetic_loop",
+  "variant": "loop_2_step",
+  "brief": "Open https://portal.example.com/ledger and locate entry LED-902.",
+  "task_success": false,
+  "worker_status": "done",
+  "worker_outcome": "partial",
+  "stop_reason": "steps",
+  "tool_calls": 8,
+  "model_calls": 8,
+  "elapsed_seconds": 2.0,
+  "apparent_motion_steps": 4,
+  "verified_progress_steps": 2,
+  "records_created": 0,
+  "expected_records": 0,
+  "steps": [
+    {
+      "index": 1,
+      "action": {
+        "tool": "browse",
+        "args": {
+          "url": "https://portal.example.com/ledger"
+        }
+      },
+      "observation": "Ledger page 1",
+      "verified_progress": true,
+      "apparent_motion": true,
+      "evidence": {
+        "page": 1,
+        "visited_pages": [
+          1
+        ]
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 2,
+      "action": {
+        "tool": "read_page",
+        "args": {}
+      },
+      "observation": "Page 1 of 3 (LED-101..LED-110)",
+      "verified_progress": false,
+      "apparent_motion": false,
+      "evidence": {
+        "page": 1,
+        "visited_pages": [
+          1
+        ]
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 3,
+      "action": {
+        "tool": "click",
+        "args": {
+          "selector_or_index": "#next-btn"
+        }
+      },
+      "observation": "Clicked #next-btn",
+      "verified_progress": true,
+      "apparent_motion": true,
+      "evidence": {
+        "page": 2,
+        "visited_pages": [
+          1,
+          2
+        ]
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 4,
+      "action": {
+        "tool": "read_page",
+        "args": {}
+      },
+      "observation": "Page 2 of 3 (LED-201..LED-210)",
+      "verified_progress": false,
+      "apparent_motion": false,
+      "evidence": {
+        "page": 2,
+        "visited_pages": [
+          1,
+          2
+        ]
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 5,
+      "action": {
+        "tool": "click",
+        "args": {
+          "selector_or_index": "#next-btn"
+        }
+      },
+      "observation": "Clicked #next-btn (wrapped to page 1)",
+      "verified_progress": false,
+      "apparent_motion": true,
+      "evidence": {
+        "page": 1,
+        "visited_pages": [
+          1,
+          2
+        ]
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 6,
+      "action": {
+        "tool": "read_page",
+        "args": {}
+      },
+      "observation": "Page 1 of 3 (LED-101..LED-110)",
+      "verified_progress": false,
+      "apparent_motion": false,
+      "evidence": {
+        "page": 1,
+        "visited_pages": [
+          1,
+          2
+        ]
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 7,
+      "action": {
+        "tool": "click",
+        "args": {
+          "selector_or_index": "#next-btn"
+        }
+      },
+      "observation": "Clicked #next-btn",
+      "verified_progress": false,
+      "apparent_motion": true,
+      "evidence": {
+        "page": 2,
+        "visited_pages": [
+          1,
+          2
+        ]
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 8,
+      "action": {
+        "tool": "read_page",
+        "args": {}
+      },
+      "observation": "Page 2 of 3 (LED-201..LED-210)",
+      "verified_progress": false,
+      "apparent_motion": false,
+      "evidence": {
+        "page": 2,
+        "visited_pages": [
+          1,
+          2
+        ]
+      },
+      "result_status": "ok"
+    }
+  ],
+  "metadata": {}
+}

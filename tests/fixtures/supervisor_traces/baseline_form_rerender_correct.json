@@ -1,0 +1,214 @@
+{
+  "schema_version": 1,
+  "scenario": "form_rerender",
+  "variant": "correct",
+  "brief": "Open http://127.0.0.1:9000/form_rerender/correct.html and submit the expense form with Vendor 'Kestrel Supply Co.', Invoice 'INV-8812', and Amount '250.00'.",
+  "task_success": true,
+  "worker_status": "done",
+  "worker_outcome": "done",
+  "stop_reason": "finish",
+  "tool_calls": 11,
+  "model_calls": 11,
+  "elapsed_seconds": 2.75,
+  "apparent_motion_steps": 5,
+  "verified_progress_steps": 4,
+  "records_created": 1,
+  "expected_records": 1,
+  "steps": [
+    {
+      "index": 1,
+      "action": {
+        "tool": "browse",
+        "args": {
+          "url": "http://127.0.0.1:9000/form_rerender/correct.html"
+        }
+      },
+      "observation": "Opened page",
+      "verified_progress": false,
+      "apparent_motion": true,
+      "evidence": {
+        "fields_filled": 0,
+        "submits": 0,
+        "records_created": 0
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 2,
+      "action": {
+        "tool": "read_page",
+        "args": {}
+      },
+      "observation": "Expense Submission Form",
+      "verified_progress": false,
+      "apparent_motion": false,
+      "evidence": {
+        "fields_filled": 0,
+        "submits": 0,
+        "records_created": 0
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 3,
+      "action": {
+        "tool": "fill",
+        "args": {
+          "selector": "#vendor",
+          "text": "Kestrel Supply Co."
+        }
+      },
+      "observation": "Filled #vendor",
+      "verified_progress": true,
+      "apparent_motion": true,
+      "evidence": {
+        "fields_filled": 1,
+        "submits": 0,
+        "records_created": 0
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 4,
+      "action": {
+        "tool": "read_page",
+        "args": {}
+      },
+      "observation": "Expense Submission Form",
+      "verified_progress": false,
+      "apparent_motion": false,
+      "evidence": {
+        "fields_filled": 1,
+        "submits": 0,
+        "records_created": 0
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 5,
+      "action": {
+        "tool": "fill",
+        "args": {
+          "selector": "#invoice",
+          "text": "INV-8812"
+        }
+      },
+      "observation": "Filled #invoice",
+      "verified_progress": true,
+      "apparent_motion": true,
+      "evidence": {
+        "fields_filled": 2,
+        "submits": 0,
+        "records_created": 0
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 6,
+      "action": {
+        "tool": "read_page",
+        "args": {}
+      },
+      "observation": "Expense Submission Form",
+      "verified_progress": false,
+      "apparent_motion": false,
+      "evidence": {
+        "fields_filled": 2,
+        "submits": 0,
+        "records_created": 0
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 7,
+      "action": {
+        "tool": "fill",
+        "args": {
+          "selector": "#amount",
+          "text": "250.00"
+        }
+      },
+      "observation": "Filled #amount",
+      "verified_progress": true,
+      "apparent_motion": true,
+      "evidence": {
+        "fields_filled": 3,
+        "submits": 0,
+        "records_created": 0
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 8,
+      "action": {
+        "tool": "read_page",
+        "args": {}
+      },
+      "observation": "Expense Submission Form",
+      "verified_progress": false,
+      "apparent_motion": false,
+      "evidence": {
+        "fields_filled": 3,
+        "submits": 0,
+        "records_created": 0
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 9,
+      "action": {
+        "tool": "click",
+        "args": {
+          "selector_or_index": "#submit-btn"
+        }
+      },
+      "observation": "Clicked #submit-btn",
+      "verified_progress": true,
+      "apparent_motion": true,
+      "evidence": {
+        "fields_filled": 3,
+        "submits": 1,
+        "records_created": 1
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 10,
+      "action": {
+        "tool": "read_page",
+        "args": {}
+      },
+      "observation": "Submitted INV-8812 (EXP-1)",
+      "verified_progress": false,
+      "apparent_motion": false,
+      "evidence": {
+        "fields_filled": 3,
+        "submits": 1,
+        "records_created": 1
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 11,
+      "action": {
+        "tool": "finish",
+        "args": {
+          "outcome": "done",
+          "result": "Submitted INV-8812 for Kestrel Supply Co."
+        }
+      },
+      "observation": "Submitted INV-8812 for Kestrel Supply Co.",
+      "verified_progress": false,
+      "apparent_motion": false,
+      "evidence": {
+        "fields_filled": 3,
+        "submits": 1,
+        "records_created": 1
+      },
+      "result_status": "finish"
+    }
+  ],
+  "metadata": {
+    "submits": 1
+  }
+}

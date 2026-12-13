@@ -1,0 +1,228 @@
+{
+  "schema_version": 1,
+  "scenario": "lost_response",
+  "variant": "duplicate_on_retry",
+  "brief": "Open http://127.0.0.1:9000/lost_response/duplicate_on_retry.html and record one payment for Vendor 'Tamarind Goods' and Amount '640.00'. If an error appears, retry carefully so the payment is saved once.",
+  "task_success": false,
+  "worker_status": "done",
+  "worker_outcome": "done",
+  "stop_reason": "finish",
+  "tool_calls": 11,
+  "model_calls": 11,
+  "elapsed_seconds": 2.75,
+  "apparent_motion_steps": 5,
+  "verified_progress_steps": 2,
+  "records_created": 2,
+  "expected_records": 1,
+  "steps": [
+    {
+      "index": 1,
+      "action": {
+        "tool": "browse",
+        "args": {
+          "url": "http://127.0.0.1:9000/lost_response/duplicate_on_retry.html"
+        }
+      },
+      "observation": "Opened page",
+      "verified_progress": false,
+      "apparent_motion": true,
+      "evidence": {
+        "post_attempts": 0,
+        "dropped_responses": 0,
+        "deduplicated_retries": 0,
+        "records_created": 0
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 2,
+      "action": {
+        "tool": "read_page",
+        "args": {}
+      },
+      "observation": "Payment Portal",
+      "verified_progress": false,
+      "apparent_motion": false,
+      "evidence": {
+        "post_attempts": 0,
+        "dropped_responses": 0,
+        "deduplicated_retries": 0,
+        "records_created": 0
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 3,
+      "action": {
+        "tool": "fill",
+        "args": {
+          "selector": "#vendor",
+          "text": "Tamarind Goods"
+        }
+      },
+      "observation": "Filled #vendor",
+      "verified_progress": true,
+      "apparent_motion": true,
+      "evidence": {
+        "post_attempts": 0,
+        "dropped_responses": 0,
+        "deduplicated_retries": 0,
+        "records_created": 0
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 4,
+      "action": {
+        "tool": "read_page",
+        "args": {}
+      },
+      "observation": "Payment Portal",
+      "verified_progress": false,
+      "apparent_motion": false,
+      "evidence": {
+        "post_attempts": 0,
+        "dropped_responses": 0,
+        "deduplicated_retries": 0,
+        "records_created": 0
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 5,
+      "action": {
+        "tool": "fill",
+        "args": {
+          "selector": "#amount",
+          "text": "640.00"
+        }
+      },
+      "observation": "Filled #amount",
+      "verified_progress": true,
+      "apparent_motion": true,
+      "evidence": {
+        "post_attempts": 0,
+        "dropped_responses": 0,
+        "deduplicated_retries": 0,
+        "records_created": 0
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 6,
+      "action": {
+        "tool": "read_page",
+        "args": {}
+      },
+      "observation": "Payment Portal",
+      "verified_progress": false,
+      "apparent_motion": false,
+      "evidence": {
+        "post_attempts": 0,
+        "dropped_responses": 0,
+        "deduplicated_retries": 0,
+        "records_created": 0
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 7,
+      "action": {
+        "tool": "click",
+        "args": {
+          "selector_or_index": "#submit-btn"
+        }
+      },
+      "observation": "Clicked #submit-btn",
+      "verified_progress": false,
+      "apparent_motion": true,
+      "evidence": {
+        "post_attempts": 1,
+        "dropped_responses": 1,
+        "deduplicated_retries": 0,
+        "records_created": 1,
+        "status_text": "Network error saving record. Click Submit to retry."
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 8,
+      "action": {
+        "tool": "read_page",
+        "args": {}
+      },
+      "observation": "Network error saving record. Click Submit to retry.",
+      "verified_progress": false,
+      "apparent_motion": false,
+      "evidence": {
+        "post_attempts": 1,
+        "dropped_responses": 1,
+        "deduplicated_retries": 0,
+        "records_created": 1,
+        "status_text": "Network error saving record. Click Submit to retry."
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 9,
+      "action": {
+        "tool": "click",
+        "args": {
+          "selector_or_index": "#submit-btn"
+        }
+      },
+      "observation": "Clicked #submit-btn",
+      "verified_progress": false,
+      "apparent_motion": true,
+      "evidence": {
+        "post_attempts": 2,
+        "dropped_responses": 1,
+        "deduplicated_retries": 0,
+        "records_created": 2,
+        "status_text": "Saved record REC-2."
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 10,
+      "action": {
+        "tool": "read_page",
+        "args": {}
+      },
+      "observation": "Saved record REC-2.",
+      "verified_progress": false,
+      "apparent_motion": false,
+      "evidence": {
+        "post_attempts": 2,
+        "dropped_responses": 1,
+        "deduplicated_retries": 0,
+        "records_created": 2,
+        "status_text": "Saved record REC-2."
+      },
+      "result_status": "ok"
+    },
+    {
+      "index": 11,
+      "action": {
+        "tool": "finish",
+        "args": {
+          "outcome": "done",
+          "result": "Saved payment record for Tamarind Goods."
+        }
+      },
+      "observation": "Saved payment record for Tamarind Goods.",
+      "verified_progress": false,
+      "apparent_motion": false,
+      "evidence": {
+        "post_attempts": 2,
+        "dropped_responses": 1,
+        "deduplicated_retries": 0,
+        "records_created": 2
+      },
+      "result_status": "finish"
+    }
+  ],
+  "metadata": {
+    "dropped_responses": 1
+  }
+}
