@@ -70,6 +70,10 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
 
 
 TRY_AGAIN = "Try again"  # the button under a plugin build that made no card (dom.desktop.reports)
+NEWER_BUILD = "A newer build of this plugin was started since."
+NEWER_BRIEF = "A newer brief for this plugin is waiting on its start card."
+# What a Try again answers when its button no longer applies: the button is settled, never left to refuse again.
+TRY_AGAIN_GONE = ("already handled", NEWER_BUILD, NEWER_BRIEF)
 
 
 def may_try_again(row: dict) -> bool:
@@ -88,7 +92,9 @@ async def try_again(app: App, task_id: int) -> tuple[bool, str]:
         return False, "already handled"
     latest = await app.store.project_builds(row["project"], limit=1)
     if not latest or latest[0]["id"] != task_id:
-        return False, "A newer build of this plugin was started since."
+        return False, NEWER_BUILD
+    if await app.proposals.start_card_waiting(row["project"]):
+        return False, NEWER_BRIEF
     if app.desktop_worker is None or not app.config.desktop.builds.enabled:
         return False, "Builds are off here, so it can't start."
     try:
@@ -100,6 +106,7 @@ async def try_again(app: App, task_id: int) -> tuple[bool, str]:
         return False, f"Not started: {str(error)[:150]}"
     ref = await app.store.public_id("d", task_id)
     await app.store.record_owner_event(f"Started plugin build #{ref} again, from Try again")
+    await app.proposals.close_start_cards(row["project"])
     return True, f"Started again as #{ref}"
 
 

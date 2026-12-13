@@ -85,7 +85,9 @@ class TurnCtx:
     owner_texts_unread: bool = False  # they are what this turn answers, not an answered message it is going back to
     active_reminders: tuple[dict, ...] = ()
     active_desktop_tasks: tuple[dict, ...] = ()
-    recent_builds: tuple[dict, ...] = ()  # receipts of the latest finished builds, as dom.projects.summary gives them
+    recent_builds: tuple[dict, ...] = ()  # builds waiting on a start card, then the latest receipts (dom.projects.summary)
+    # Reads the two above again, as they stand now: the claim check uses it just before a reply goes out.
+    work_now: Callable[[], Awaitable[tuple[tuple[dict, ...], tuple[dict, ...]]]] | None = None
     scheduled_job: bool = False  # a tool-free scheduled job: its text reports screened sources (turn_ledger.job_claim)
     unwatched_videos: tuple[str, ...] = ()  # video links this turn is about that Dom hasn't watched in this chat
     taint: Taint = field(default_factory=Taint)
@@ -892,6 +894,8 @@ async def _start_desktop_task(args: dict, ctx: TurnCtx) -> str:
     started = {"id": await ctx.store.public_id("d", task_id), "status": "pending"}
     if build is not None:
         started["project"] = projects.rel(build["kind"], build["name"])
+        if ctx.app is not None:  # a start card still waiting for this build holds an older brief: it no longer applies
+            await ctx.app.proposals.close_start_cards(started["project"])
         if drift:
             started["note"] = drift
     return json.dumps(started)

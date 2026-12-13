@@ -3180,23 +3180,40 @@ class Dispatcher:
         return reminders, tasks
 
     async def _recent_builds(self, chat_id: int) -> list[dict]:
-        """What Dom's code checked on the latest finished builds: what a reply may say about them (turn_ledger). A
-        plugin build's plugin is live only while the registry runs the hash its receipt checked: approved, and those
-        bytes on disk."""
-        rows = await self.app.store.desktop_tasks(chat_id, limit=15)
+        """What Dom's code knows of the latest builds: what a reply may say about them (turn_ledger). First the builds
+        still waiting on their start card, which nothing about them has happened to yet, then what his code checked on
+        the latest finished ones. A plugin build's plugin is live only while the registry runs the hash its receipt
+        checked: approved, and those bytes on disk; its card waits for review while the registry has that hash
+        pending."""
+        app = self.app
+        held = []
+        for card in reversed(await app.store.pending_proposals()):
+            build = json.loads(card["body_json"]).get("build") if card["kind"] == "desktop_task" else None
+            if isinstance(build, dict) and isinstance(build.get("name"), str):
+                held.append({"id": card["public_id"], "project": projects.rel(build.get("kind", projects.OWNER), build["name"]),
+                             "plugin_name": (build.get("create") or {}).get("plugin"), "state": projects.HELD})
+        rows = await app.store.desktop_tasks(chat_id, limit=15)
         found = [
             (row, receipt) for row in rows if row.get("project") and (receipt := projects.receipt_of(row)) is not None
         ][:3]
-        live = set()  # the registry's approved plugins: the approved bytes, verified on disk
+        live, pending = set(), set()  # the registry's approved plugins (the approved bytes, verified on disk), and those waiting
         if any(isinstance(receipt.get("plugin"), dict) for _, receipt in found):
-            live = {(plugin.manifest.name, plugin.hash) for plugin in await self.app.plugins.approved()}
+            live = {(plugin.manifest.name, plugin.hash) for plugin in await app.plugins.approved()}
+            pending = {(row["name"], row["hash"]) for row in await app.store.list_plugins() if row["status"] == "pending"}
         builds = []
         for row, receipt in found:
             summary = {"id": row["public_id"], **projects.summary(receipt)}
             if isinstance(plugin := receipt.get("plugin"), dict):
                 summary["live"] = (plugin.get("name"), plugin.get("hash")) in live
+                summary["review"] = (plugin.get("name"), plugin.get("hash")) in pending
             builds.append(summary)
-        return builds
+        return [*held, *builds]
+
+    async def _work_now(self, chat_id: int) -> tuple[tuple[dict, ...], tuple[dict, ...]]:
+        """The owner's desktop tasks and builds as they stand now, read again just before a reply goes out: a build
+        that ended, or a card approved, while Dom was composing changes what he may say (turn_ledger.verify)."""
+        _, tasks = await self._active_work(chat_id)
+        return tuple(tasks), tuple(await self._recent_builds(chat_id))
 
     @staticmethod
     def _active_work_note(reminders: list[dict], tasks: list[dict]) -> str:
@@ -3633,6 +3650,7 @@ class Dispatcher:
             owner_texts_unread=answers_unread and attempt is not None,
             active_reminders=tuple(active_reminders), active_desktop_tasks=tuple(active_desktop_tasks),
             recent_builds=tuple(recent_builds),
+            work_now=partial(self._work_now, chat_id) if recent_builds or active_desktop_tasks else None,
             scheduled_job=scheduled_job,
             taint=attempt.repair_state.taint if attempt is not None else Taint(),
             unwatched_videos=await app.video_links.unwatched(chat_id, [item.text for item in unread], window),

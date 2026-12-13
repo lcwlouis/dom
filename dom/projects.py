@@ -1767,12 +1767,14 @@ RUN_ERRORS = {
 
 # Words in a reply that claim a check. A claim stands only when the receipt shows that check passed.
 CLAIMS = {
-    "built": re.compile(r"\b(?:built it|(?:it'?s|it is|the build is) (?:built|done)|build (?:passed|succeeded|worked|is green)|committed (?:it|the change|the fix))\b", re.I),
+    "built": re.compile(r"\b(?:built it|(?:it'?s|it is|the build is) built|build (?:passed|succeeded|worked|is green)|committed (?:it|the change|the fix))\b", re.I),
+    # Done is the receipt's outcome, every required check passed: built with a failed check is partial, never done.
+    "done": re.compile(r"\b(?:(?:it'?s|it is|that'?s|that is|the build(?:'s| is)) (?:all )?(?:done|finished|complete)|all done|finished it)\b", re.I),
     "tests": re.compile(r"\b(?:(?:all |the )?tests? (?:all |now )?(?:pass(?:ed|es|ing)?|(?:are|is) (?:green|passing))|all green|green tests)\b", re.I),
     "runs": re.compile(r"\b(?:it runs|it'?s running|(?:the )?app (?:is )?(?:running|up)|(?:it'?s|it is) (?:up|live) on|serving on)\b", re.I),
     # A plugin is made when its build's receipt says done, and live only once the owner approved it: no receipt says so.
     "plugin": re.compile(r"\b(?:(?:made|built|finished|wrote)(?: you)? (?:the |your |a |that |this )?(?:[\w-]+ )?plugin|(?:the |your |that |this )?"
-                         r"plugin(?:'s| is) (?:ready|made|built|done|finished))\b", re.I),
+                         r"plugin(?:'s| is| was| got| has been)? (?:ready|made|built|done|finished|drafted))\b", re.I),
     "live": re.compile(r"\b(?:(?:the |your |that |this )?plugin(?:'s| is) (?:now )?(?:live|on|enabled|approved|active|working)|"
                        r"(?:it'?s|it is) (?:now )?(?:live(?! on)|enabled|approved|switched on|turned on)|"
                        r"(?:turned|switched) (?:it|the plugin|your plugin) on)\b", re.I),
@@ -1783,19 +1785,29 @@ CLAIMS = {
 _UNCLAIM = re.compile(
     r"\b(?:not|no|never|none|nothing|without|n't|didn'?t|don'?t|doesn'?t|isn'?t|aren'?t|wasn'?t|weren'?t|won'?t|can'?t|"
     r"cannot|couldn'?t|haven'?t|hasn'?t|fail(?:ed|s|ing)?|if|whether|once|until|unless|when|before|after|hope|hoping|"
-    r"expect|should|would|might|may|maybe|check|checking|see|make sure|confirm|verify)\b",
+    r"expect|should|would|might|may|maybe|check|checking|see|make sure|confirm|verify|will|'ll|gonna|going to|get|getting)\b",
     re.I,
 )
 _CLAUSES = re.compile(r"[,;:()\u2014\u2013]|\s-\s|\b(?:but|and|though|although|while|yet|so)\b", re.I)
 
 
+_ASKS = re.compile(
+    r"\s*(?:is|are|was|were|did|does|do|can|could|should|shall|will|would|has|have|had|how|what|why|when|where|who|which|"
+    r"want|wanna|ready|right|ok|okay|yes|no|or)\b", re.I,
+)
+
+
 def claimed(text: str) -> set[str]:
     """The checks a reply claims passed. A claim counts unless a denial, condition or doubt comes before it in its own
-    clause; a question claims nothing."""
+    clause; a question claims nothing, though a statement put ahead of one ("the plugin is ready, want to try it?")
+    still does."""
     found = set()
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
         if sentence.rstrip().endswith("?"):
-            continue
+            stated, comma, _ = sentence.partition(",")
+            if not comma or _ASKS.match(stated):
+                continue
+            sentence = stated
         for clause in _CLAUSES.split(sentence):
             for check, pattern in CLAIMS.items():
                 for match in pattern.finditer(clause):
@@ -1810,7 +1822,7 @@ def unbacked(text: str, receipt: dict | None) -> set[str]:
     claims = claimed(text)
     if receipt is None:
         return claims
-    seen = passed(receipt) | {"plugin": plugin_made(receipt), "live": False}
+    seen = passed(receipt) | {"plugin": plugin_made(receipt), "live": False, "done": receipt.get("outcome") == "done"}
     return {check for check in claims if not seen[check]}
 
 
@@ -1828,29 +1840,77 @@ def named(text: str, project: object, plugin: object = None) -> bool:
     return re.search(rf"(?<![a-z0-9_-]){spelled}(?![a-z0-9_-])", text, re.I) is not None
 
 
+# A build the owner asked for that has no receipt yet (a summary's "state"): its start card waits, or it did not start.
+HELD = "held"
+NOT_STARTED = "not started"
+# Words that say the live version is an earlier one than the build a reply is about ("the old one is still live").
+_EARLIER = re.compile(r"\b(?:still|earlier|previous|older|old|existing|v1)\b", re.I)
+
+
+def about(text: str, summaries: list[dict]) -> list[dict]:
+    """The builds a reply is about, the latest of each project: the ones it names, or else the latest build only
+    (`summaries` newest first, a build still waiting on its start card or one that did not start this turn ahead of
+    the finished ones). Another project's receipt is never what an unnamed reply is about."""
+    picked = [item for item in summaries if named(text, item.get("project"), item.get("plugin_name"))] or summaries[:1]
+    latest: dict[object, dict] = {}
+    for item in picked:
+        latest.setdefault(item.get("project") or id(item), item)
+    return list(latest.values())
+
+
+def _live_version(item: dict, summaries: list[dict]) -> dict | None:
+    """The newest build of the same project whose plugin the registry runs now, if any."""
+    project = item.get("project")
+    return next((row for row in summaries if row.get("live") is True and (row is item or project and row.get("project") == project)), None)
+
+
 def summary_backs(text: str, summaries: list[dict]) -> bool | None:
-    """Whether the receipts a reply is about back every check it claims; None when it claims none. A reply is about the
-    builds whose projects it names, or else the latest build only (`summaries` newest first): another project's
-    passing receipt never backs it."""
+    """Whether the receipts a reply is about (`about`) back every check it claims; None when it claims none. Another
+    project's passing receipt never backs it, nor does an earlier version's: a build waiting on its start card, or one
+    that did not start, backs nothing. "Live" stands on the version the registry runs, and when that is an earlier
+    version than the one the reply is about, only if the reply says so ("the old one is still live")."""
     claims = claimed(text)
     if not claims:
         return None
-    about = [item for item in summaries if named(text, item.get("project"), item.get("plugin_name"))]
-    if about:
-        latest: dict[str, dict] = {}
-        for item in about:
-            latest.setdefault(item.get("project"), item)
-        about = list(latest.values())
-    else:
-        about = summaries[:1]
-    if not about:
+    picked = about(text, summaries)
+    if not picked:
         return False
-    for item in about:
+    for item in picked:
+        live = _live_version(item, summaries)
         seen = {"built": item.get("built") is True, "tests": item.get("tests") == "pass", "runs": item.get("runs") == "yes",
-                "plugin": item.get("plugin") == "pass" and item.get("outcome") == "done", "live": item.get("live") is True}
+                "plugin": item.get("plugin") == "pass" and item.get("outcome") == "done",
+                "done": item.get("outcome") == "done",
+                "live": live is not None and (live is item or bool(_EARLIER.search(text)))}
         if not all(seen[check] for check in claims):
             return False
     return True
+
+
+def status_line(item: dict, summaries: list[dict]) -> str:
+    """Where one build stands, in Dom's words from his own records only: what the owner hears when a reply claimed
+    more than they back. It never offers a step that has no target: no approval for a plugin that made no card."""
+    project = str(item.get("project") or "")
+    name = item.get("plugin_name") or project.rsplit("/", 1)[-1].removeprefix(PLUGIN_PREFIX) or "that"
+    if item.get("state") == HELD:
+        return f"the {name} build is waiting on your ok to start. nothing is built yet."
+    if item.get("state") == NOT_STARTED:
+        return f"the {name} build didn't start, so nothing is built."
+    if item.get("plugin") in (None, "none") and not project.startswith(f"{OWNER}/{PLUGIN_PREFIX}"):
+        ended = "" if item.get("outcome") in (None, "done") else f", ended {item.get('outcome')}"
+        return (f"going by what my own checks found on {project}: built {'yes' if item.get('built') else 'no'}, "
+                f"tests {item.get('tests')}, runs {item.get('runs')}{ended}.")
+    live = _live_version(item, summaries)
+    if live is item:
+        return f"{name} is live."
+    if item.get("plugin") == "pass" and item.get("outcome") == "done":
+        line = (f"{name} passed my checks. its card is waiting for your review, and it stays off until you approve it."
+                if item.get("review") else f"{name} passed my checks, but that version isn't live.")
+    else:
+        why = ("didn't finish cleanly" if item.get("plugin") == "pass" and item.get("tests") == "pass"
+               else "failed the plugin check" if item.get("plugin") == "fail"
+               else "failed its tests" if item.get("tests") == "fail" else "didn't pass its checks")
+        line = f"the latest {name} build {why}, so no plugin card was made and nothing new went live."
+    return f"{line} the earlier version is still live." if live is not None else line
 
 
 def scan_secrets(home: Path, parts: tuple[str, ...], paths: list[str], is_secret) -> list[str]:

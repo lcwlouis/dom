@@ -1,0 +1,286 @@
+"""A build's status is one answer, bound to the request it is about (R1): a build held on its start card, one that did
+not start, an older build or another project's success, and a partial build are never reported as done; the line Dom
+says instead is where that build stands; and a card or button for a version the owner has moved on from goes. Every
+failure has a legitimate-success control beside it. Names and data are made up."""
+
+import json
+
+import pytest
+from aiogram.types import CallbackQuery, User
+
+from dom import projects, proposals, turn_ledger
+from dom.actions import Actions, Bubble, requested_actions
+from dom.plugins import tools as plugin_tools
+from dom.plugins.tools import DRAFT_PLUGIN_TOOL
+from dom.telegram.handlers import handle_callback
+from dom.tools import TurnCtx
+from test_build_self_check import failed_tally
+from test_desktop_worker import worker_for
+from tghelpers import OWNER, ref, tg
+
+PROJECT = "owner/plugin-score-board"
+ASK = "make a score board page for the group"
+WORKED = {"project": PROJECT, "plugin_name": "score_board", "built": True, "tests": "pass", "runs": "none",
+          "plugin": "pass", "outcome": "done", "live": True}
+FAILED = WORKED | {"plugin": "fail", "outcome": "partial", "live": False}
+OTHER = {"project": "owner/kettle-clock", "plugin_name": None, "built": True, "tests": "pass", "runs": "yes",
+         "plugin": "none", "outcome": "done"}
+HELD_LINE = "the score_board build is waiting on your ok to start. nothing is built yet."
+NOT_STARTED_LINE = "the score_board build didn't start, so nothing is built."
+FAILED_LINE = "the latest score_board build failed the plugin check, so no plugin card was made and nothing new went live."
+STILL_LIVE = " the earlier version is still live."
+
+
+def record(result: str, tool: str = "draft_plugin", args: dict | None = None) -> turn_ledger.TurnLedger:
+    ledger = turn_ledger.TurnLedger()
+    ledger.record({"name": tool, "arguments": json.dumps(args or {"name": "score_board", "brief": ASK})}, result,
+                  (tool, "", 0))
+    return ledger
+
+
+HELD = record(turn_ledger.HELD_PLUGIN_RESULT)
+REFUSED = record("error: Not started: plugins are made by builds on the desktop, and builds are off here.")
+
+
+async def said(draft: str, ledger=None, builds=(), owner=ASK, **more) -> list[str]:
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, None, None, OWNER, owner_texts=(owner,), recent_builds=tuple(builds), **more)
+    out = await turn_ledger.verify(Actions(bubbles=[Bubble(text=draft)]), ledger or turn_ledger.TurnLedger(),
+                                   requested_actions(owner), ctx, False)
+    return [bubble.text for bubble in out.bubbles]
+
+
+# ---- 1. held: only the start card waits -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("draft", [
+    "the plugin is ready",
+    "the plugin is ready, want to try it?",
+    "I've built the plugin",
+    "score board plugin built into a draft, it's waiting on your OK card.",
+    "it's done",
+])
+async def test_a_held_plugin_build_is_never_reported_made(draft):
+    assert await said(draft, HELD) == [HELD_LINE]
+
+
+async def test_a_held_plugin_build_keeps_a_true_waiting_line():
+    assert await said("it's waiting on your OK before I start", HELD) == ["it's waiting on your OK before I start"]
+
+
+async def test_a_build_held_on_an_earlier_turns_card_is_not_made_either():
+    held = {"id": "p1234567890abcde", "project": PROJECT, "plugin_name": "score_board", "state": projects.HELD}
+    assert await said("I've built the plugin", builds=[held], owner="is it ready?") == [HELD_LINE]
+
+
+# ---- 2. never someone else's success ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("draft", ["the plugin is ready", "it's done", "I've built the plugin"])
+async def test_another_projects_success_never_answers_a_held_request(draft):
+    out = await said(draft, HELD, [OTHER])
+    assert out == [HELD_LINE] and "kettle" not in " ".join(out)
+
+
+async def test_a_named_other_project_still_reports_its_own_true_success():
+    assert await said("kettle-clock is built and the tests pass.", HELD, [OTHER]) == ["kettle-clock is built and the tests pass."]
+
+
+async def test_a_live_earlier_version_never_makes_a_held_new_one_built():
+    assert await said("I've built the plugin", HELD, [WORKED]) == [HELD_LINE]
+
+
+@pytest.mark.parametrize("draft", ["the plugin is still live", "the earlier version is still live."])
+async def test_a_live_earlier_version_is_still_reported_live(draft):
+    assert await said(draft, HELD, [WORKED]) == [draft]
+
+
+@pytest.mark.parametrize("draft", ["the plugin is ready", "it's done"])
+async def test_a_build_that_did_not_start_never_claims_or_borrows_success(draft):
+    for _ in range(2):  # the same answer every time
+        assert await said(draft, REFUSED, [OTHER]) == [NOT_STARTED_LINE]
+
+
+async def test_a_draft_refused_with_builds_off_claims_nothing_the_same_way_twice(make_app):
+    app = make_app()
+    await worker_for(app, "not a tool call")
+    off = app.config.desktop.builds.model_copy(update={"enabled": False})
+    app.config = app.config.model_copy(update={"desktop": app.config.desktop.model_copy(update={"builds": off})})
+    args = {"name": "score_board", "brief": ASK}
+    result = await DRAFT_PLUGIN_TOOL.handler(args, owner_turn(app))
+    assert result.startswith("error: Not started")
+    ledger = record(result)
+    assert [(item.outcome, item.facts.get("project")) for item in ledger.entries] == [("refused", PROJECT)]
+    runs = [[await said(draft, ledger, [OTHER]) for draft in ("the plugin is ready", "it's done", "I couldn't start the build.")]
+            for _ in range(2)]
+    assert runs[0] == runs[1] == [[NOT_STARTED_LINE], [NOT_STARTED_LINE], ["I couldn't start the build."]]
+
+
+async def test_a_build_that_did_not_start_keeps_the_true_line():
+    assert await said("I couldn't start the build.", REFUSED, [OTHER]) == ["I couldn't start the build."]
+
+
+async def test_a_not_started_build_with_a_name_the_tool_refused_backs_nothing_either():
+    ledger = record("error: Not started: name must be lowercase.", args={"name": "Score Board!", "brief": ASK})
+    out = await said("the plugin is ready", ledger, [OTHER])
+    assert out == ["the Score Board! build didn't start, so nothing is built."]
+
+
+# ---- 3. partial is not done -------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("draft", ["it's done", "the plugin is ready", "the plugin is live"])
+async def test_a_partial_plugin_build_is_reported_as_it_stands(draft):
+    out = await said(draft, builds=[FAILED], owner="did it work?")
+    assert out == [FAILED_LINE] and "approve" not in out[0]  # no card, so nothing to approve
+
+
+async def test_true_words_beside_a_cut_claim_keep_the_status_with_them():
+    out = await said("the plugin is ready. tests passed.", builds=[FAILED, WORKED], owner="did it work?")
+    assert out == [f"tests passed.\n{FAILED_LINE}{STILL_LIVE}"]
+
+
+async def test_a_failed_new_version_is_not_live_while_the_old_one_is():
+    out = await said("the plugin is live", builds=[FAILED, WORKED], owner="is the new build live?")
+    assert out == [FAILED_LINE + STILL_LIVE]
+
+
+@pytest.mark.parametrize("draft,builds", [
+    ("the plugin is ready", [WORKED | {"live": False, "review": True}]),
+    ("the plugin is live", [WORKED]),
+    ("it's done", [WORKED]),
+    ("the old version is still live", [FAILED, WORKED]),
+])
+async def test_a_real_success_is_reported_done(draft, builds):
+    assert await said(draft, builds=builds, owner="how did it go?") == [draft]
+
+
+async def test_a_partial_ordinary_build_is_not_done_either():
+    partial = OTHER | {"runs": "no", "outcome": "partial"}
+    assert await said("it's done", builds=[partial], owner="how's the kettle clock?") == [
+        "going by what my own checks found on owner/kettle-clock: built yes, tests pass, runs no, ended partial."]
+    assert await said("it's done", builds=[OTHER], owner="how's the kettle clock?") == ["it's done"]
+
+
+def test_a_worker_report_may_say_done_only_on_a_done_receipt():
+    done = {"outcome": "done", "checks": "build_plugin", "plugin": {"hash": "c0ffee", "trial": {"error": None}, "error": None}}
+    assert projects.unbacked("It's done.", done) == set()
+    assert projects.unbacked("It's done.", done | {"outcome": "partial"}) == {"done"}
+
+
+def test_the_status_line_of_a_card_waiting_for_review_and_of_one_that_was_not_kept():
+    waiting = WORKED | {"live": False, "review": True}
+    assert projects.status_line(waiting, [waiting]) == (
+        "score_board passed my checks. its card is waiting for your review, and it stays off until you approve it.")
+    assert projects.status_line(waiting | {"review": False}, [waiting]) == "score_board passed my checks, but that version isn't live."
+
+
+# ---- 4. status changes while Dom composes ---------------------------------------------------------------------------
+
+
+async def test_a_card_filed_while_composing_is_read_before_the_reply_goes():
+    held = {"project": PROJECT, "plugin_name": "score_board", "state": projects.HELD}
+
+    async def now():
+        return (), (held,)
+
+    assert await said("the plugin is ready", owner="is it ready?", work_now=now) == [HELD_LINE]
+
+
+async def test_a_build_that_passed_while_composing_may_be_called_ready():
+    waiting = WORKED | {"live": False, "review": True}
+    held = {"project": PROJECT, "plugin_name": "score_board", "state": projects.HELD}
+
+    async def now():
+        return (), (waiting,)
+
+    assert await said("the plugin is ready", builds=[held], owner="is it ready?", work_now=now) == ["the plugin is ready"]
+
+
+async def test_a_failed_reread_keeps_the_turns_own_reading():
+    async def broken():
+        raise OSError("disk")
+
+    assert await said("the plugin is ready", builds=[FAILED], owner="is it ready?", work_now=broken) == [FAILED_LINE]
+
+
+# ---- 5. no button for a version the owner moved on from -----------------------------------------------------------
+
+
+def owner_turn(app, *, outside=False):
+    turn = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, desktop=app.desktop_worker, app=app)
+    if outside:
+        turn.mark_untrusted()
+    return turn
+
+
+async def test_a_new_brief_closes_the_older_start_card_for_the_same_plugin(make_app):
+    app = make_app()
+    await worker_for(app, "not a tool call")
+    args = {"name": "score_board", "brief": "Keep a score for the group.", "why": "Scores in the group"}
+    assert await DRAFT_PLUGIN_TOOL.handler(args, owner_turn(app, outside=True)) == turn_ledger.HELD_PLUGIN_RESULT
+    first, = await app.proposals.pending()
+    await DRAFT_PLUGIN_TOOL.handler({**args, "brief": "Keep a score; never below zero."}, owner_turn(app, outside=True))
+    second, = await app.proposals.pending()
+    assert second["id"] != first["id"] and "never below zero" in second["body_json"]
+    assert json.loads((await app.store.get_proposal(first["id"]))["body_json"])["closed"] == "superseded"
+    decision = await app.proposals.decide(first["id"], True, revision=first["revision"])
+    # The old Approve starts nothing, and says why; its card settles as superseded.
+    assert (decision.approval, decision.message) == ("handled", proposals.SUPERSEDED)
+    assert await app.store.desktop_tasks(OWNER, limit=5) == []
+    assert (await app.store.proposal_statuses([first["id"]]))[first["id"]] == "superseded"
+    assert proposals.SETTLED_LABELS["superseded"] == "Superseded"
+    # A different plugin's card is not touched.
+    await DRAFT_PLUGIN_TOOL.handler({**args, "name": "dice_cup"}, owner_turn(app, outside=True))
+    assert len(await app.proposals.pending()) == 2
+
+
+async def test_a_build_started_outright_closes_its_waiting_start_card(make_app):
+    app = make_app()
+    worker = await worker_for(app, "not a tool call")
+    worker._launch = lambda task_id, chat_id, **options: None  # queued is enough
+    args = {"name": "score_board", "brief": "Keep a score for the group.", "why": "Scores in the group"}
+    await DRAFT_PLUGIN_TOOL.handler(args, owner_turn(app, outside=True))
+    card, = await app.proposals.pending()
+    started = json.loads(await DRAFT_PLUGIN_TOOL.handler(args, owner_turn(app)))
+    assert started["project"] == PROJECT and await app.proposals.pending() == []
+    assert json.loads((await app.store.get_proposal(card["id"]))["body_json"])["closed"] == "superseded"
+
+
+async def test_a_new_plugin_version_supersedes_the_older_card_waiting_for_review(make_app):
+    app = make_app()
+    at = "2026-12-13T00:00:00+00:00"
+    old = await app.store.create_proposal("plugin", "Plugin: score_board", {"name": "score_board", "hash": "a" * 64}, "build", at)
+    other = await app.store.create_proposal("plugin", "Plugin: dice_cup", {"name": "dice_cup", "hash": "b" * 64}, "build", at)
+    stale = await app.proposals._earlier_versions("plugin", {"name": "score_board", "hash": "c" * 64})
+    assert [row["id"] for row in stale] == [old] and other != old
+
+
+async def test_try_again_is_refused_and_its_button_goes_while_a_newer_brief_waits(make_app):
+    row, app = await failed_tally(make_app)
+    held = await DRAFT_PLUGIN_TOOL.handler({"name": "tally_mistakes", "brief": "Count mistakes, never below zero."},
+                                           owner_turn(app, outside=True))
+    assert held == turn_ledger.HELD_PLUGIN_RESULT
+    assert await plugin_tools.try_again(app, row["id"]) == (False, plugin_tools.NEWER_BRIEF)
+    assert len(await app.store.project_builds(row["project"], limit=10)) == 1  # nothing started
+    await handle_callback(app, CallbackQuery(
+        id="callback", chat_instance="instance", data=f"desktop:again:{row['public_id']}",
+        from_user=User(id=OWNER, is_bot=False, first_name="Owner"), message=tg(OWNER, OWNER),
+    ))
+    assert "No longer applies" in str(app.bot.calls)
+
+
+async def test_try_again_starts_the_build_and_closes_nothing_else_when_no_brief_waits(make_app):
+    row, app = await failed_tally(make_app)
+    ok, message = await plugin_tools.try_again(app, row["id"])
+    assert ok and message.startswith("Started again as #")
+
+
+async def test_recent_builds_put_a_waiting_start_card_first(make_app):
+    app = make_app()
+    await worker_for(app, "not a tool call")
+    await DRAFT_PLUGIN_TOOL.handler({"name": "score_board", "brief": "Keep a score.", "why": "Scores"},
+                                    owner_turn(app, outside=True))
+    first, *_ = await app.dispatch._recent_builds(OWNER)
+    assert (first["project"], first["state"], first["plugin_name"]) == (PROJECT, projects.HELD, "score_board")
+    assert first["id"] == ref(app, "p", (await app.proposals.pending())[0]["id"])
+
