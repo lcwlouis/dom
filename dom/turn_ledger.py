@@ -785,8 +785,9 @@ def _build_claim(clean: str, ledger: TurnLedger, ctx, owner_text: str = "") -> t
     running, receipts = _build_receipts(ctx, ledger)
     if not running and not receipts:
         return None
-    # Tests passing, a plugin made or live, "built it": build words already. Done, ready or running may be anything.
-    if not claims & {"tests", "plugin", "live", "built"} and not _build_context(clean, ledger, owner_text, running, receipts):
+    # Tests passing, a plugin made: build words already. Done, ready, running, "built it" or "it's turned on" may be
+    # anything (a sent email, a light switched on), so they need the build context.
+    if not claims & {"tests", "plugin"} and not _build_context(clean, ledger, owner_text, running, receipts):
         return None
     if claims == {"done"} and not ledger.asked_builds() and any(
         item.mutation and item.outcome == "done" for item in ledger.entries

@@ -615,3 +615,19 @@ def in_flight_states():
 async def test_a_question_with_its_own_subject_is_not_about_the_build(owner, draft):
     for state in in_flight_states():
         assert await said(draft, owner=owner, **state) == [draft]
+
+
+# ---- review round 5: switched on, approved or enabled is not a build claim on its own ---------------------------------
+
+STALE = FAILED | {"tests": "fail", "at": "2026-12-01T00:00:00+00:00"}
+
+
+@pytest.mark.parametrize("draft", ["yep, it's approved and sent", "yep, it's turned on", "yes it's enabled",
+                                   "it's approved, saved it", "it's switched on", "I built it from the kit last night"])
+async def test_everyday_on_and_approved_words_survive_a_stale_failed_build(draft):
+    assert await said(draft, builds=[STALE], owner="did you sort the lamp?") == [draft]
+
+
+async def test_tests_passing_is_a_build_claim_even_with_nothing_else_about_builds():
+    out = await said("the tests pass now", builds=[STALE], owner="anyway")
+    assert out != ["the tests pass now"] and "score_board" in out[0]
