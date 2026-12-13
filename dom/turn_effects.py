@@ -1,13 +1,13 @@
 """Confirmed changes that outlive their turn (R3, i144).
 
-A turn that sets, moves or cancels a reminder commits the change the moment the tool runs, but the owner hears of it
+A turn that sets, moves or cancels a reminder, or calls off a follow-up, commits the change the moment the tool runs, but the owner hears of it
 only with the reply, which comes later. A crash, a shutdown or a sleep in between used to lose that: the turn's tool
 results lived only in memory, so the next start composed the turn again and made the change again (a second reminder),
 or overwrote a newer edit with the old request.
 
 Each such call is noted in the store (`turn_effects`) before it runs, with what its object looked like, and finished
 with the tool's answer. The note is forgotten once the turn's reply is settled. A note left behind is read, at the
-chat's next dispatch, against the durable evidence (the reminder's row as it is now), never by running the tool
+chat's next dispatch, against the durable evidence (the reminder's or follow-up's row as it is now), never by running the tool
 again:
 
 - done: the owner is told what was done, in the receipt's own words (#457), or, when the object changed after (a
@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
+from dom.cross_chat import DROPPED_BY_OWNER
 from dom.notice import shorten
 from dom.owner_time import day_label
 from dom.turn_ledger import Receipt, _receipt_line, receipt
@@ -34,6 +35,7 @@ log = logging.getLogger(__name__)
 # The confirmed changes a turn notes before making them, by tool and action.
 JOURNALED: dict[str, frozenset[str]] = {
     "remind": frozenset({"create", "update", "cancel"}),
+    "between_chats": frozenset({"drop"}),
 }
 
 CUT_OFF_LEAD = "sorry, got cut off there."
@@ -74,6 +76,8 @@ async def before(app, tool: str, action: str, args: dict) -> dict[str, Any]:
         reminder_id = await store.resolve("r", args.get("id"))
         row = await store.get_reminder(app.owner_id, reminder_id) if reminder_id is not None else None
         return {"row": _snapshot(row)} if row is not None else {}
+    if tool == "between_chats":
+        return {"open": [item["id"] for item in await app.dispatch.cross_chat._open_follow_ups()]}
     return {}
 
 
@@ -97,6 +101,8 @@ async def outcome(app, effect: dict) -> Outcome:
     """What a noted change came to, read from the store as it is now (see the module's note)."""
     if effect["tool"] == "remind":
         return await _reminder(app, effect)
+    if effect["tool"] == "between_chats":
+        return await _dropped(app, effect)
     return Outcome("unclear", "i got cut off partway through a change and can't tell if it went through. want me to "
                               "check and do it again?")
 
@@ -136,6 +142,28 @@ async def _reminder(app, effect: dict) -> Outcome:
         return Outcome("not_done", f"didn't get to {_INFINITIVE[past]} {subject}.")
     return Outcome("unclear", f"i got cut off while {doing} {subject} and can't tell if it went through. want me to "
                               f"{_INFINITIVE[past]} it?")
+
+
+async def _dropped(app, effect: dict) -> Outcome:
+    """A follow-up called off: told as its receipt says; or, cut off mid-call, read from the follow-ups that were open
+    before it and are closed now, by the owner's word, since it started."""
+    if effect["result"] is not None:
+        entry = receipt({"name": "between_chats", "arguments": effect["arguments"]}, effect["result"])
+        if entry.outcome != "done":
+            return Outcome("not_done", "couldn't drop that follow-up.")
+        return Outcome("done", _receipt_line(entry))
+    closed = []
+    for item_id in effect["before"].get("open", ()):
+        item = await app.store.mind_item(item_id)
+        if (item is not None and item["state"] == "dropped" and item["drop_reason"] == DROPPED_BY_OWNER
+                and datetime.fromisoformat(item["updated_at"]) >= datetime.fromisoformat(effect["started_at"])):
+            closed.append(item)
+    if not closed:
+        return Outcome("not_done", "didn't get to drop that follow-up.")
+    if len(closed) == 1:
+        return Outcome("done", f'dropped the follow-up "{shorten(closed[0]["gist"], 100)}", so no checking back on it.')
+    return Outcome("unclear", "i got cut off while dropping a follow-up and can't tell which one went. want me to check "
+                              "what's still open?")
 
 
 def _as_receipt(app, action: str, row: dict) -> Receipt:
