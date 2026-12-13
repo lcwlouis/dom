@@ -11,6 +11,7 @@ from test_task_status_truth import (
     QUEUED,
     RUNNING_LINE,
     STARTED_LINE,
+    WORKED,
     said,
 )
 
@@ -54,6 +55,19 @@ async def test_work_claim_reads_fresh_state(owner, draft, tasks, builds, expecte
 
     assert await said(draft, owner=owner, active_desktop_tasks=tasks, builds=builds, work_now=work_now) == [expected]
     assert reads == ["work"]
+
+
+@pytest.mark.parametrize("owner,draft", [("ready yet?", "it's ready"), ("so?", "all done!")])
+@pytest.mark.parametrize("builds", [(), (WORKED,)], ids=["empty", "finished"])
+async def test_subjectless_status_ask_reads_work_that_started_during_composition(owner, draft, builds):
+    reads = []
+
+    async def work_now():
+        reads.append("work")
+        return (RUNNING,), builds
+
+    delivered = await said(draft, owner=owner, builds=builds, work_now=work_now)
+    assert (reads, delivered) == (["work"], [RUNNING_LINE])
 
 
 async def test_approval_reads_the_specific_card_again():
