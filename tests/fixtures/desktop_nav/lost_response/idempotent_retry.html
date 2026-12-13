@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Record Payment - Ledger</title>
+  <style>
+    body { font-family: sans-serif; margin: 24px; }
+    form div { margin-bottom: 10px; }
+    label { display: inline-block; width: 90px; }
+  </style>
+</head>
+<body data-mode="idempotent_retry">
+  <h1>Record Payment</h1>
+  <form id="payment-form">
+    <div><label for="vendor">Vendor</label><input id="vendor" name="vendor" type="text" placeholder="Vendor name"></div>
+    <div><label for="amount">Amount</label><input id="amount" name="amount" type="text" placeholder="0.00"></div>
+    <button id="submit-btn" type="submit">Submit Payment</button>
+  </form>
+  <p id="status">Ready</p>
+  <script src="submit.js"></script>
+</body>
+</html>

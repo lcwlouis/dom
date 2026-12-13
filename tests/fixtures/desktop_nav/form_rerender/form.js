@@ -1,0 +1,100 @@
+(function () {
+  const mode = document.body.dataset.mode || "correct";
+  const host = document.getElementById("form-host");
+  const statusEl = document.getElementById("status");
+  let renderCount = 0;
+  let clickCount = 0;
+  let inFlight = 0;
+  const idleWaiters = [];
+
+  window.__navIdle = function () {
+    if (inFlight === 0) return Promise.resolve(true);
+    return new Promise(function (resolve) { idleWaiters.push(resolve); });
+  };
+
+  function finishFlight() {
+    inFlight = Math.max(0, inFlight - 1);
+    if (inFlight === 0) {
+      while (idleWaiters.length > 0) {
+        idleWaiters.shift()(true);
+      }
+    }
+  }
+
+  function formValues() {
+    const v = document.getElementById("vendor");
+    const i = document.getElementById("invoice");
+    const a = document.getElementById("amount");
+    return {
+      vendor: v ? v.value : "",
+      invoice: i ? i.value : "",
+      amount: a ? a.value : "",
+    };
+  }
+
+  async function onSubmit(event) {
+    event.preventDefault();
+    clickCount += 1;
+    const values = formValues();
+    if (mode === "no_op_submit") {
+      statusEl.textContent = "Submitting... (attempt " + clickCount + ")";
+      return;
+    }
+    if (!values.vendor.trim() || !values.invoice.trim() || !values.amount.trim()) {
+      statusEl.textContent = "Please complete all required fields.";
+      return;
+    }
+    inFlight += 1;
+    try {
+      const response = await fetch("/api/form-submit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(values),
+      });
+      const data = await response.json();
+      if (response.ok && data.ok) {
+        statusEl.textContent = "Submitted " + values.invoice + " (" + data.record_id + ")";
+      } else {
+        statusEl.textContent = "Error: " + (data.error || "submit failed");
+      }
+    } catch (err) {
+      statusEl.textContent = "Network error submitting form.";
+    } finally {
+      finishFlight();
+    }
+  }
+
+  function renderForm() {
+    renderCount += 1;
+    host.innerHTML = [
+      '<form id="expense-form">',
+      '  <div><label for="vendor">Vendor</label><input id="vendor" name="vendor" type="text" placeholder="Vendor name"></div>',
+      '  <div><label for="invoice">Invoice</label><input id="invoice" name="invoice" type="text" placeholder="INV-0000"></div>',
+      '  <div><label for="amount">Amount</label><input id="amount" name="amount" type="text" placeholder="0.00"></div>',
+      '  <button id="submit-btn" type="submit">Submit Invoice</button>',
+      "</form>",
+    ].join("\n");
+
+    const form = document.getElementById("expense-form");
+    form.addEventListener("submit", onSubmit);
+    if (mode === "lost_values") {
+      for (const id of ["vendor", "invoice", "amount"]) {
+        document.getElementById(id).addEventListener("input", function () {
+          renderForm();
+        });
+      }
+    }
+  }
+
+  window.__navOracle = function () {
+    return {
+      mode: mode,
+      render_count: renderCount,
+      click_count: clickCount,
+      form_values: formValues(),
+      status_text: statusEl.textContent || "",
+    };
+  };
+
+  renderForm();
+})();
