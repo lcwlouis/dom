@@ -101,6 +101,12 @@ def test_navigation_trace_rejects_unknown_schema_version():
         records_created=1,
         expected_records=1,
     ).to_dict()
-    payload["schema_version"] = 99
+    for bad in (99, None, True, False, "1"):
+        bad_payload = {**payload, "schema_version": bad}
+        with pytest.raises(ValueError, match="schema_version"):
+            NavigationTrace.from_dict(bad_payload)
+
+    missing = dict(payload)
+    missing.pop("schema_version")
     with pytest.raises(ValueError, match="schema_version"):
-        NavigationTrace.from_dict(payload)
+        NavigationTrace.from_dict(missing)

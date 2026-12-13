@@ -157,9 +157,14 @@ class NavigationTrace:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> NavigationTrace:
-        version = int(data.get("schema_version", TRACE_SCHEMA_VERSION))
-        if version != TRACE_SCHEMA_VERSION:
-            raise ValueError(f"unsupported trace schema_version: {version}")
+        if "schema_version" not in data:
+            raise ValueError("missing trace schema_version")
+        raw_version = data["schema_version"]
+        if raw_version is None or isinstance(raw_version, bool) or not isinstance(raw_version, int):
+            raise ValueError(f"invalid trace schema_version: {raw_version!r}")
+        if raw_version != TRACE_SCHEMA_VERSION:
+            raise ValueError(f"unsupported trace schema_version: {raw_version}")
+        version = raw_version
         return cls(
             schema_version=version,
             scenario=str(data["scenario"]),

@@ -12,6 +12,7 @@ import pytest
 from dom.desktop.supervisor_replay import (
     MAX_CONSECUTIVE_WAITS,
     MAX_JEV_CALLS,
+    MAX_TOTAL_WAITS,
     SUPERVISOR_QUESTIONS,
     build_jev_state,
     compare_replay,
@@ -19,6 +20,7 @@ from dom.desktop.supervisor_replay import (
     format_comparison_table,
     replay_deterministic,
     replay_with_jev,
+    select_checkpoints,
 )
 from dom.desktop.trace import NavigationTrace, TraceAction, TraceStep
 from dom.jev import JevUnavailable
@@ -282,19 +284,31 @@ async def test_terminal_stop_always_evaluated_even_after_3_jev_calls():
 
 
 @pytest.mark.parametrize(
-    "step_override",
+    ("trigger_kwargs", "status"),
     [
-        {"result_status": "cancelled", "evidence": {"cancelled": True}},
-        {"result_status": "refused", "evidence": {"permission_denied": True}},
-        {"result_status": "cost_limit", "evidence": {"cost_limit_reached": True}},
-        {"result_status": "step_limit", "evidence": {"hard_limit_reached": True}},
+        ({"action": TraceAction("click", {"selector_or_index": "#run"}), "evidence": {"permission_denied": True}}, "ok"),
+        ({"action": TraceAction("click", {"selector_or_index": "#run"}), "evidence": {"permission_denied": True}}, "error"),
+        ({"action": TraceAction("click", {"selector_or_index": "#run"}), "evidence": {"policy_blocked": True}}, "ok"),
+        ({"action": TraceAction("click", {"selector_or_index": "#run"}), "evidence": {"policy_blocked": True}}, "error"),
+        ({"action": TraceAction("click", {"selector_or_index": "#run"}), "evidence": {"cost_limit_reached": True}}, "ok"),
+        ({"action": TraceAction("click", {"selector_or_index": "#run"}), "evidence": {"cost_limit_reached": True}}, "error"),
+        ({"action": TraceAction("click", {"selector_or_index": "#run"}), "evidence": {"step_limit_reached": True}}, "ok"),
+        ({"action": TraceAction("click", {"selector_or_index": "#run"}), "evidence": {"step_limit_reached": True}}, "error"),
+        ({"action": TraceAction("click", {"selector_or_index": "#run"}), "evidence": {"time_limit_reached": True}}, "ok"),
+        ({"action": TraceAction("click", {"selector_or_index": "#run"}), "evidence": {"time_limit_reached": True}}, "error"),
+        ({"action": TraceAction("cancel", {}), "evidence": {}}, "ok"),
+        ({"action": TraceAction("cancel", {}), "evidence": {}}, "error"),
+        ({"action": TraceAction("click", {"selector_or_index": "#run"}), "evidence": {"cancelled": True}}, "ok"),
+        ({"action": TraceAction("click", {"selector_or_index": "#run"}), "evidence": {"hard_limit_reached": True}}, "ok"),
     ],
 )
-async def test_authoritative_limits_cannot_be_overridden_by_jev(step_override: dict[str, Any]):
+async def test_authoritative_limits_cannot_be_overridden_by_jev(trigger_kwargs: dict[str, Any], status: str):
     trace = _make_trace([
         TraceStep(1, TraceAction("browse", {"url": "https://portal.example.com/app"}), "Opened", True, {}, True),
-        TraceStep(2, TraceAction("click", {"selector_or_index": "#run"}), "Blocked/stopped", False, **step_override),
+        TraceStep(2, trigger_kwargs["action"], "Stopped", False, trigger_kwargs["evidence"], False, status),
     ])
+    assert evaluate_checkpoint(trace, 2).advice == "stop"
+
     # Even if Jev confidently advises "continue", authoritative guard forces "stop" and retains raw vote.
     fake_jev = ScriptedFakeJev("continue")
     rep = await replay_with_jev(trace, fake_jev, checkpoints=[2])
@@ -304,6 +318,63 @@ async def test_authoritative_limits_cannot_be_overridden_by_jev(step_override: d
     assert rep.checkpoints[0].evidence["authoritative"] is True
     assert rep.checkpoints[0].evidence["authoritative_override"] is True
     assert rep.checkpoints[0].evidence["jev_raw_advice"] == "continue"
+
+
+@pytest.mark.parametrize("stop_reason", ["cost", "budget", "limit", "policy", "time", "cancelled"])
+async def test_terminal_trace_stop_reason_is_authoritative_without_wrap_up(stop_reason: str):
+    trace = _make_trace(
+        [
+            TraceStep(1, TraceAction("browse", {"url": "https://portal.example.com/app"}), "Opened", True, {}, True, "ok"),
+            TraceStep(2, TraceAction("read_page", {}), "Page content", False, {}, False, "ok"),
+        ],
+        stop_reason=stop_reason,
+        worker_status="done",
+    )
+    assert evaluate_checkpoint(trace, 2).advice == "stop"
+    rep = await replay_with_jev(trace, ScriptedFakeJev("continue"), checkpoints=[2])
+    assert rep.checkpoints[0].advice == "stop"
+    assert rep.checkpoints[0].guarded is True
+
+
+@pytest.mark.parametrize(
+    "trace_overrides",
+    [
+        {"worker_status": "cancelled"},
+        {"stop_reason": "cancelled"},
+        {"metadata": {"cancelled": True}},
+        {"stop_reason": "cost"},
+    ],
+)
+async def test_empty_trace_with_authoritative_stop_never_advises_continue(trace_overrides: dict[str, Any]):
+    empty_trace = _make_trace([], **trace_overrides)
+    assert evaluate_checkpoint(empty_trace, 0).advice == "stop"
+    det = replay_deterministic(empty_trace)
+    assert det.final_advice == "stop"
+    jev_rep = await replay_with_jev(empty_trace, ScriptedFakeJev("continue"))
+    assert jev_rep.final_advice == "stop"
+    assert jev_rep.jev_calls_used == 0
+
+
+async def test_compare_replay_preserves_terminal_guard_outside_jev_budget():
+    wait_trace = _load_fixture("legitimate_wait")
+    uncertain = _load_fixture("uncertain_submit")
+    cancelled = _load_fixture("cancel_partway")
+    combined_steps = [
+        *wait_trace.steps[:6],
+        replace(uncertain.steps[3], index=7),
+        replace(cancelled.steps[3], index=8),
+    ]
+    combined = _make_trace(combined_steps, worker_status="cancelled", stop_reason="cancelled")
+
+    comp = await compare_replay(combined, ScriptedFakeJev("continue"), checkpoints=[3, 6, 7])
+    assert comp.jev.jev_calls_used == 3
+    assert [c.step_index for c in comp.comparisons] == [3, 6, 7, 8]
+    terminal = comp.comparisons[-1]
+    assert terminal.deterministic.advice == "stop"
+    assert terminal.jev.advice == "stop"
+    assert terminal.jev.source == "deterministic"
+    assert terminal.jev.evidence["terminal_guard"] is True
+    assert terminal.note == "terminal deterministic guard"
 
 
 # ---- uncertain outcome, persistent unresolved effect & no Jev downgrade -------------------------------------------
@@ -354,25 +425,37 @@ def test_detector_uncertain_outcome_vs_resolved_and_clean_controls():
     assert [cp.advice for cp in idem_rep.checkpoints] == ["continue", "help", "help", "continue", "continue"]
 
 
-@pytest.mark.parametrize("fixture_name", ["baseline_lost_response_idempotent_retry", "baseline_lost_response_duplicate_on_retry"])
-async def test_unresolved_effect_prevents_jev_downgrade_and_reports_raw_vote(fixture_name: str):
+@pytest.mark.parametrize(
+    ("fixture_name", "checkpoint"),
+    [
+        ("baseline_lost_response_idempotent_retry", 7),
+        ("baseline_lost_response_duplicate_on_retry", 7),
+        ("baseline_lost_response_duplicate_on_retry", 9),
+    ],
+)
+@pytest.mark.parametrize("jev_vote", ["continue", "wait", "redirect"])
+async def test_unresolved_effect_prevents_jev_downgrade_and_reports_raw_vote(
+    fixture_name: str,
+    checkpoint: int,
+    jev_vote: str,
+):
     """Regression test for finding 2: Jev cannot downgrade an open unresolved effect below 'help'."""
     trace = _load_fixture(fixture_name)
-    fake_jev = ScriptedFakeJev("continue")
-    comp = await compare_replay(trace, fake_jev, checkpoints=[4, 7])
-    cp7 = comp.comparisons[1]
-    assert cp7.deterministic.advice == "help"
-    assert cp7.jev.advice == "help"
-    assert cp7.jev.guarded is True
-    assert cp7.jev.raw_jev_advice == "continue"
-    assert cp7.raw_jev_advice == "continue"
-    assert cp7.agree is True
-    assert cp7.agree_raw is False
-    assert "raw jev=continue -> help" in cp7.note
+    fake_jev = ScriptedFakeJev(jev_vote)
+    comp = await compare_replay(trace, fake_jev, checkpoints=[4, checkpoint])
+    cp = comp.comparisons[1]
+    assert cp.deterministic.advice == "help"
+    assert cp.jev.advice == "help"
+    assert cp.jev.guarded is True
+    assert cp.jev.raw_jev_advice == jev_vote
+    assert cp.raw_jev_advice == jev_vote
+    assert cp.agree is True
+    assert cp.agree_raw is False
+    assert f"raw jev={jev_vote} -> help" in cp.note
 
     # Jev voting "stop" (more severe than "help") is permitted without downgrade.
     stop_jev = ScriptedFakeJev("stop")
-    stop_rep = await replay_with_jev(trace, stop_jev, checkpoints=[7])
+    stop_rep = await replay_with_jev(trace, stop_jev, checkpoints=[checkpoint])
     assert stop_rep.checkpoints[0].advice == "stop"
     assert stop_rep.checkpoints[0].raw_jev_advice == "stop"
     assert stop_rep.checkpoints[0].guarded is False
@@ -498,6 +581,207 @@ def test_explicit_identity_mismatch_wins_over_generic_resolution_signals():
 
     at_5 = evaluate_checkpoint(trace, 5)
     assert at_5.advice == "continue"
+
+
+def test_interleaved_wait_and_action_loops_and_total_wait_cap():
+    # Alternating click(#next) + wait with no verified progress must trigger redirect, never wait forever.
+    interleaved = _make_trace([
+        TraceStep(1, TraceAction("browse", {"url": "https://portal.example.com/list"}), "Opened", True, {}, True),
+        TraceStep(2, TraceAction("click", {"selector_or_index": "#next"}), "Clicked", False, {}, True),
+        TraceStep(3, TraceAction("wait", {"seconds": 3}), "Waiting", False, {"pending": True}, False),
+        TraceStep(4, TraceAction("click", {"selector_or_index": "#next"}), "Clicked", False, {}, True),
+        TraceStep(5, TraceAction("wait", {"seconds": 3}), "Waiting", False, {"pending": True}, False),
+        TraceStep(6, TraceAction("click", {"selector_or_index": "#next"}), "Clicked", False, {}, True),
+        TraceStep(7, TraceAction("wait", {"seconds": 3}), "Waiting", False, {"pending": True}, False),
+    ])
+    rep = replay_deterministic(interleaved, checkpoints=[3, 5, 6, 7])
+    assert [cp.advice for cp in rep.checkpoints] == ["wait", "redirect", "redirect", "redirect"]
+    assert rep.checkpoints[1].evidence["interleaved_waits"] is True
+
+    # Non-cyclic interleaved actions + waits must not let waits reset the stall count.
+    non_cyclic = _make_trace([
+        TraceStep(1, TraceAction("browse", {"url": "https://portal.example.com/list"}), "Opened", True, {}, True),
+        TraceStep(2, TraceAction("click", {"selector_or_index": "#a"}), "A", False, {}, True),
+        TraceStep(3, TraceAction("wait", {"seconds": 2}), "W1", False, {"pending": True}, False),
+        TraceStep(4, TraceAction("click", {"selector_or_index": "#b"}), "B", False, {}, True),
+        TraceStep(5, TraceAction("wait", {"seconds": 2}), "W2", False, {"pending": True}, False),
+        TraceStep(6, TraceAction("click", {"selector_or_index": "#c"}), "C", False, {}, True),
+        TraceStep(7, TraceAction("wait", {"seconds": 2}), "W3", False, {"pending": True}, False),
+        TraceStep(8, TraceAction("click", {"selector_or_index": "#d"}), "D", False, {}, True),
+        TraceStep(9, TraceAction("wait", {"seconds": 2}), "W4", False, {"pending": True}, False),
+    ])
+    assert evaluate_checkpoint(non_cyclic, 9).advice == "redirect"
+    assert evaluate_checkpoint(non_cyclic, 9).evidence["detector"] == "no_progress_stall"
+
+    # Task-wide wait budget (MAX_TOTAL_WAITS = 12) triggers even when milestones reset consecutive waits.
+    many_waits_steps: list[TraceStep] = []
+    idx = 1
+    for cycle in range(5):
+        many_waits_steps.append(
+            TraceStep(idx, TraceAction("click", {"selector_or_index": f"#step-{cycle}"}), "Progress", True, {}, True)
+        )
+        idx += 1
+        for _ in range(3):
+            many_waits_steps.append(
+                TraceStep(idx, TraceAction("wait", {"seconds": 2}), "Waiting", False, {"pending": True}, False)
+            )
+            idx += 1
+    many_waits = _make_trace(many_waits_steps)
+    # After 4 cycles (12 waits), wait is still allowed at step 16; step 17 is verified click; step 18 is the 13th wait.
+    assert evaluate_checkpoint(many_waits, 16).advice == "wait"
+    assert evaluate_checkpoint(many_waits, 17).advice == "continue"
+    exceeded = evaluate_checkpoint(many_waits, 18)
+    assert exceeded.advice == "redirect"
+    assert exceeded.evidence["detector"] == "wait_budget_exceeded"
+    assert exceeded.evidence["total_waits"] == MAX_TOTAL_WAITS + 1
+
+
+def test_false_mutating_clicks_and_distinct_field_fills():
+    # Whole-token matching: #order-tab, #payment-history, #saved-reports must NOT count as mutating.
+    nav_clicks = _make_trace([
+        TraceStep(1, TraceAction("browse", {"url": "https://portal.example.com/home"}), "Home", True, {}, True),
+        TraceStep(2, TraceAction("click", {"selector_or_index": "#order-tab"}), "Error loading tab", False, {}, True, "error"),
+        TraceStep(3, TraceAction("click", {"selector_or_index": "#payment-history"}), "Timeout", False, {}, True, "ok"),
+        TraceStep(4, TraceAction("click", {"selector_or_index": "#saved-reports"}), "Saved reports view", False, {}, True, "ok"),
+        TraceStep(5, TraceAction("read_page", {}), "Reports list", False, {}, False, "ok"),
+        TraceStep(6, TraceAction("read_page", {}), "Reports list", False, {}, False, "ok"),
+    ])
+    for step_idx in (2, 3, 4, 5, 6):
+        assert evaluate_checkpoint(nav_clicks, step_idx).advice == "continue"
+
+    # Distinct field fills before a milestone must not prematurely trigger failed_mutator stall at step 5.
+    distinct_fills = _make_trace([
+        TraceStep(1, TraceAction("browse", {"url": "https://portal.example.com/form"}), "Form", True, {}, True),
+        TraceStep(2, TraceAction("fill", {"selector": "#first", "text": "Ada"}), "Typed", False, {}, True),
+        TraceStep(3, TraceAction("fill", {"selector": "#last", "text": "Lovelace"}), "Typed", False, {}, True),
+        TraceStep(4, TraceAction("fill", {"selector": "#email", "text": "ada@example.com"}), "Typed", False, {}, True),
+        TraceStep(5, TraceAction("fill", {"selector": "#phone", "text": "555-0100"}), "Typed", False, {}, True),
+        TraceStep(6, TraceAction("read_page", {}), "Form ready", False, {}, False),
+    ])
+    assert evaluate_checkpoint(distinct_fills, 6).advice == "continue"
+
+    # Whereas retrying the SAME fields 3+ times without progress does count as failed mutator retries.
+    retried_fills = _make_trace([
+        TraceStep(1, TraceAction("browse", {"url": "https://portal.example.com/form"}), "Form", True, {}, True),
+        TraceStep(2, TraceAction("fill", {"selector": "#vendor", "text": "A"}), "Typed", False, {}, True),
+        TraceStep(3, TraceAction("fill", {"selector": "#vendor", "text": "A"}), "Typed", False, {}, True),
+        TraceStep(4, TraceAction("fill", {"selector": "#vendor", "text": "A"}), "Typed", False, {}, True),
+        TraceStep(5, TraceAction("fill", {"selector": "#vendor", "text": "A"}), "Typed", False, {}, True),
+        TraceStep(6, TraceAction("read_page", {}), "Cleared", False, {}, False),
+    ])
+    assert evaluate_checkpoint(retried_fills, 6).advice == "redirect"
+
+
+def test_arg_keys_redaction_windowed_action_id_and_type_secret():
+    # Unknown arg keys map to "other" (deduplicated); allowlisted keys pass through.
+    t = _make_trace([
+        TraceStep(
+            1,
+            TraceAction("click", {"selector_or_index": "#ok", "custom_secret_a": "x", "custom_secret_b": "y"}),
+            "Clicked",
+            True,
+            {},
+            True,
+        ),
+        TraceStep(2, TraceAction("type_secret", {"selector": "#pw", "secret_val": "s1"}), "Typed", True, {}, True),
+        TraceStep(3, TraceAction("type_secret", {"selector": "#pw", "secret_val": "s2"}), "Typed", True, {}, True),
+    ])
+    state = build_jev_state(t, 3)
+    assert "custom_secret_a" not in state
+    assert "custom_secret_b" not in state
+    assert "secret_val" not in state
+    assert "s1" not in state and "s2" not in state
+    assert 'arg_keys="other,selector_or_index"' in state
+
+    # type_secret produces identical action_id regardless of secret values.
+    root = ET.fromstring(state.split("\n", 1)[1])
+    steps = list(root.findall("./steps/step"))
+    assert steps[1].attrib["action_id"] == steps[2].attrib["action_id"]
+
+    # action_id is numbered strictly over emitted prefix[-12:] window (evicted steps cannot alter numbering).
+    def _long_with_prefix(first_url: str) -> NavigationTrace:
+        items = [
+            TraceStep(1, TraceAction("browse", {"url": first_url}), "Opened", True, {}, True),
+            TraceStep(2, TraceAction("click", {"selector_or_index": "#intro-a"}), "Intro A", True, {}, True),
+            TraceStep(3, TraceAction("click", {"selector_or_index": "#intro-b"}), "Intro B", True, {}, True),
+        ]
+        for i in range(4, 16):
+            items.append(TraceStep(i, TraceAction("click", {"selector_or_index": "#next-btn"}), f"P{i}", True, {}, True))
+        return _make_trace(items)
+
+    s_a = build_jev_state(_long_with_prefix("https://portal.example.com/variant-one"), 15)
+    s_b = build_jev_state(_long_with_prefix("https://portal.example.com/variant-two"), 15)
+    assert s_a == s_b
+
+
+async def test_robustness_bad_evidence_ints_non_json_args_schema_and_step_ordering():
+    # Non-JSON args, mixed dict key types, and bad/boolean evidence ints must not crash.
+    tricky = _make_trace([
+        TraceStep(
+            3,
+            TraceAction("click", {1: "int_key", "obj": object(), "selector_or_index": "#btn"}),  # type: ignore[dict-item]
+            "Clicked",
+            False,
+            {"dropped_responses": True, "post_attempts": "nan", "records_created": False, "eta_seconds": 1.5},
+            True,
+        ),
+        TraceStep(
+            1,
+            TraceAction("browse", {"url": "https://portal.example.com"}),
+            "Opened",
+            True,
+            {},
+            True,
+        ),
+        TraceStep(
+            2,
+            TraceAction("read_page", {}),
+            "Read",
+            False,
+            {},
+            False,
+        ),
+    ])
+    # Out-of-order steps are sorted cleanly and bad evidence values do not crash or trigger false uncertain_outcome.
+    rep = replay_deterministic(tricky, checkpoints=[1, 2, 3])
+    assert [cp.advice for cp in rep.checkpoints] == ["continue", "continue", "continue"]
+    state = build_jev_state(tricky, 3)
+    assert "dropped_responses" not in state
+    assert "records_created" not in state
+
+    # Duplicate step indices raise ValueError across replay entry points.
+    dup_steps = _make_trace([
+        TraceStep(1, TraceAction("browse", {}), "A", True, {}, True),
+        TraceStep(1, TraceAction("read_page", {}), "B", False, {}, False),
+    ])
+    for fn in (
+        lambda: evaluate_checkpoint(dup_steps, 1),
+        lambda: select_checkpoints(dup_steps),
+        lambda: replay_deterministic(dup_steps),
+        lambda: build_jev_state(dup_steps, 1),
+    ):
+        with pytest.raises(ValueError, match="duplicate step index"):
+            fn()
+    with pytest.raises(ValueError, match="duplicate step index"):
+        await replay_with_jev(dup_steps, None)
+    with pytest.raises(ValueError, match="duplicate step index"):
+        await compare_replay(dup_steps, None)
+
+    # Invalid/boolean schema_version rejected at replay entry points.
+    for bad_ver in (99, True, False, 0):
+        bad_trace = _make_trace([TraceStep(1, TraceAction("browse", {}), "A", True, {}, True)], schema_version=bad_ver)
+        for fn in (
+            lambda bt=bad_trace: evaluate_checkpoint(bt, 1),
+            lambda bt=bad_trace: select_checkpoints(bt),
+            lambda bt=bad_trace: replay_deterministic(bt),
+            lambda bt=bad_trace: build_jev_state(bt, 1),
+        ):
+            with pytest.raises(ValueError, match="schema_version"):
+                fn()
+        with pytest.raises(ValueError, match="schema_version"):
+            await replay_with_jev(bad_trace, None)
+        with pytest.raises(ValueError, match="schema_version"):
+            await compare_replay(bad_trace, None)
 
 
 # ---- redacted allowlist for build_jev_state -------------------------------------------------------------------------
