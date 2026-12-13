@@ -1807,11 +1807,10 @@ async def _unsaid(ledger: TurnLedger, text: str, ctx) -> list[Receipt]:
 
 
 async def reported_in(items: Sequence[Receipt], text: str, ctx) -> set[int]:
-    """Indices of `items` already reported in `text` (verbatim receipt line, code subject+schedule match, or Jev)."""
-    said = {
-        i for i, item in enumerate(items)
-        if _receipt_line(item).casefold() in text.casefold() or _said_in_code(text, item, ctx)
-    }
+    """Indices of `items` already reported in `text`: its verbatim receipt line, or Jev's reading. Dropping a report
+    loses the change silently, so code never reads one from a subject word and a time alone (an echo like "checking
+    your 1:30 dog walk" confirms nothing), and with Jev away or unsure the change is told."""
+    said = {i for i, item in enumerate(items) if _receipt_line(item).casefold() in text.casefold()}
     remaining = [(i, item) for i, item in enumerate(items) if i not in said]
     if remaining:
         for pos in await _told(text, [item for _, item in remaining], ctx):

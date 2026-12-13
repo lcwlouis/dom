@@ -664,6 +664,8 @@ async def test_a_flood_stopped_reply_keeps_its_changes_and_never_makes_them_twic
     # Rule: when some bubbles went out, only changes already reported in the delivered bubbles are dropped;
     # any change whose reporting bubble did not go out (or when zero bubbles went out) is still told once.
     (["one sec, checking your schedule.", SET], False),
+    # An echo that names the subject and the time but confirms nothing: never read as a report by code alone.
+    ([f'one sec, checking your dog walk slot for {due(WHEN + ":00+00:00")}...', SET], False),
     ([SET, "anything else you need?"], True),
 ])
 async def test_a_partially_delivered_reply_tells_only_unreported_changes(make_app, bubbles, delivered_report):

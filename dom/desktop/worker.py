@@ -1527,7 +1527,7 @@ class DesktopWorker:
                 "engine": projects.SUBSCRIPTION, "shown": build.manifest.as_dict()}
         if build.samples:
             spec["samples"] = list(build.samples)
-        if isinstance(build.page_spec, dict):
+        if isinstance(build.page_spec, dict) and not build.page_spec.get("unstated"):  # unstated: not a page spec
             spec["page"] = dict(build.page_spec)
         filed = await self.app.proposals.ask_build_again(
             row["brief"], self.container, spec, why, outside=build.outside_content)
