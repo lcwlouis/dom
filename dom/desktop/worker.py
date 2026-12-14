@@ -2173,9 +2173,9 @@ class DesktopWorker:
                 if not run.guest:
                     run.deadline += run.work_seconds * granted / run.base_steps
                 messages.append({"role": "user", "content": f"The budget was extended.\n[{run.budget_left(steps)}]"})
-            if run.navigation is not None and (problem := run.navigation.finish_problem("")):
+            if run.navigation is not None and (problem := run.navigation.pending_problem()):
                 if run.navigation.blocked is None:
-                    await self._wrap_up(client, run, messages, progress, "loop")
+                    await self._wrap_up(client, run, messages, progress, why)
                 progress.outcome = "blocked"
                 return navigation.message(problem), (), None
             reason = progress.paused
@@ -2700,11 +2700,16 @@ class DesktopWorker:
             state.form_url = url
 
         probe = getattr(client, "navigation_probe", None)
+        if name == "read_page":
+            if not url:
+                return "Tool error: the browser address could not be checked. Try reading the page again."
+            if (refusal := await self._landing_refusal(run, client, name, landed=url)) is not None:
+                return refusal
         element = {}
         snapshot = None
         next_page = submits = False
         if probe is not None and name in ("click", "fill", "press"):
-            if (refusal := await self._landing_refusal(run, client, name)) is not None:
+            if (refusal := await self._landing_refusal(run, client, name, landed=url)) is not None:
                 return refusal
             if isinstance(target, int):
                 items = await self._tool(client, "list_elements", {})
@@ -2712,12 +2717,11 @@ class DesktopWorker:
                 if (not element or url != state.listed_url
                         or state.listed.get(target) != navigation.target_identity(element)):
                     return "Tool error: the element index is stale. Call list_elements and choose the current target."
-            else:
-                snapshot = await self._navigation_probe(client, target, [], url)
-                element = (snapshot or {}).get("target") or {}
+            snapshot = await self._navigation_probe(client, target, [], url)
+            element = (snapshot or {}).get("target") or element
 
             next_page = name == "click" and navigation.is_next(element)
-            if next_page:
+            if next_page and url:
                 state.page(url, await self._navigation_text(client))
             key = args.get("key", "").casefold()
             submits = name == "click" and navigation.is_submit(element)
@@ -2728,19 +2732,20 @@ class DesktopWorker:
             if submits:
                 if state.submit_url is not None or state.repeats_completed(url, target):
                     return navigation.message(navigation.Blocked.SUBMIT_UNVERIFIED)
-                snapshot = await self._navigation_probe(client, target if isinstance(target, str) else None, [], url,
+                snapshot = await self._navigation_probe(client, target, [], url,
                                                         baseline=True)
             if url != (await self._browser_url(client) or ""):
                 return "Tool error: the browser moved. Read the current page and choose a fresh target."
 
         result = await self._tool(client, name, dict(args))
-        if isinstance(result, dict) and result.get("success") is False:
-            return result
-        if submits:
-            state.begin_submit(url, (snapshot or {}).get("baseline"), target)
-        if (refusal := await self._landing_refusal(run, client, name)) is not None:
-            return refusal
         landed = await self._browser_url(client) or ""
+        failed = isinstance(result, dict) and result.get("success") is False
+        if submits and not failed:
+            state.begin_submit(url, (snapshot or {}).get("baseline"), target)
+        if (refusal := await self._landing_refusal(run, client, name, landed=landed)) is not None:
+            return refusal
+        if failed:
+            return result
         if name == "list_elements":
             state.listed = navigation.indexed_targets(result)
             state.listed_url = landed
@@ -2759,7 +2764,7 @@ class DesktopWorker:
             if name == "click":
                 text = str(element.get("text", ""))
                 if element.get("download") is not None or (
-                    element.get("tag") == "a" and re.match(r"^download\b", text, re.I)
+                    landed and landed == url and element.get("tag") == "a" and re.match(r"^download\b", text, re.I)
                 ):
                     state.download_name = element.get("download") or PurePosixPath(
                         urlsplit(str(element.get("href", ""))).path
@@ -2768,18 +2773,20 @@ class DesktopWorker:
                     state.export_sample = True
             if name == "browse":
                 state.export_sample = True
-            text = navigation.page_text(result) if name == "read_page" else await self._navigation_text(client)
+            text = navigation.page_text(result)
+            if name != "read_page" and landed:
+                text = await self._navigation_text(client)
             state.page(landed, text, next_page=next_page)
             if name == "read_page" and text:
                 state.handoff_unread = False
                 state.export(text, asyncio.get_running_loop().time())
-            if state.submit_url and landed == await self._browser_url(client):
+            if state.submit_url and landed:
                 if submits and navigation.is_validation_error(text) and navigation.page_key(url) == navigation.page_key(landed):
-                    checked = await self._navigation_probe(client, target if isinstance(target, str) else None, [], landed,
+                    checked = await self._navigation_probe(client, target, [], landed,
                                                            baseline=True)
                     baseline = (checked or {}).get("baseline")
                     same_rows = isinstance(baseline, dict) and {
-                        navigation.normalized(row) for row in baseline.get("rows", []) if isinstance(row, str)
+                        navigation.receipt_row(row) for row in baseline.get("rows", [])[:navigation.RECEIPT_ROWS] if isinstance(row, str)
                     } == state.baseline_rows
                     if (same_rows and baseline.get("url") == state.baseline_url
                             or ((checked or {}).get("target") or {}).get("invalid")):
@@ -2790,7 +2797,7 @@ class DesktopWorker:
                         return self._redact(client, text, run)
         return result
 
-    async def _navigation_probe(self, client: SandboxClient, selector: str | None, fields: list[str],
+    async def _navigation_probe(self, client: SandboxClient, selector: str | int | None, fields: list[str],
                                 expected_url: str, *, baseline: bool = False) -> dict | None:
         if (probe := getattr(client, "navigation_probe", None)) is not None:
             try:
@@ -2814,7 +2821,7 @@ class DesktopWorker:
             snapshot = await self._navigation_probe(client, target, selectors, url)
             if not snapshot:
                 return True  # Optional observation unavailable.
-            if snapshot.get("href") != url:
+            if snapshot.get("href") != url[:256]:
                 return False
             values = snapshot.get("values")
             if not isinstance(values, list) or len(values) != len(selectors):
@@ -2847,7 +2854,7 @@ class DesktopWorker:
             run.sites.add(canonical)
         return refusal
 
-    async def _landing_refusal(self, run: Run, client: SandboxClient, name: str) -> str | None:
+    async def _landing_refusal(self, run: Run, client: SandboxClient, name: str, *, landed: str | None = None) -> str | None:
         """After a page action, why the page the browser is on now may not be there, or None. A link, a form, a
         redirect or a late navigation can reach a site this run was not cleared for: it gets the same Ask, Allow or
         Never as opening it with browse (credentials spec §5.1). Checked after every page tool, so a host that could
@@ -2861,7 +2868,7 @@ class DesktopWorker:
                     return None
                 await self._close_page(client)
                 return building.LOCAL_REFUSAL.format(port=run.build.manifest.port or "(none)") + " The page was closed."
-        host = await self._browser_host(client)
+        host = await self._browser_host(client) if landed is None else url_host(landed)
         canonical = normalize_site(host) or host if host else None  # an IP literal is its own site, as for browse
         if not canonical:
             if run.guest:  # a task for a chat never keeps a page whose site could not be checked

@@ -41,7 +41,7 @@
       statusEl.textContent = "Validation error: please retry.";
       return;
     }
-    if (mode === "no_op_submit") {
+    if ((mode === "no_op_submit" || mode === "redirect_no_op")) {
       statusEl.textContent = "Submitting... (attempt " + clickCount + ")";
       return;
     }
@@ -59,6 +59,10 @@
       const data = await response.json();
       if (response.ok && data.ok) {
         statusEl.textContent = "Submitted " + values.invoice + " (" + data.record_id + ")";
+        if (mode === "redirect" || mode === "no_fill_receipt") {
+          window.__navRedirect = "/orders/" + data.record_id;
+          setTimeout(() => location.assign(window.__navRedirect), 100);
+        }
       } else {
         statusEl.textContent = "Error: " + (data.error || "submit failed");
       }
@@ -82,6 +86,12 @@
 
     const form = document.getElementById("expense-form");
     form.addEventListener("submit", onSubmit);
+    if (mode === "no_fill_receipt") {
+      document.getElementById("vendor").value = "Kestrel Supply Co.";
+      document.getElementById("invoice").value = "INV-8812";
+      document.getElementById("amount").value = "250.00";
+      form.insertAdjacentHTML("afterbegin", '<label><input type="checkbox" checked> Confirm order</label>');
+    }
     if (mode === "lost_values" || mode === "recoverable") {
       for (const id of ["vendor", "invoice", "amount"]) {
         document.getElementById(id).value = retained[id] || "";

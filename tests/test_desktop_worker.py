@@ -734,3 +734,64 @@ def test_the_worker_prompts_say_what_to_do_on_a_canvas_page():
     assert "<canvas>" in WORKER_SYSTEM_PROMPT and "call look" in WORKER_SYSTEM_PROMPT
     assert "instead of" in WORKER_SYSTEM_PROMPT.split("<canvas>")[1]
     assert "<canvas>" in GUEST_SYSTEM_PROMPT and "look" not in GUEST_SYSTEM_PROMPT.lower().split("<canvas>")[1].split(".")[0]
+
+
+@pytest.mark.parametrize("navigates", [True, False])
+async def test_download_links_only_require_the_requested_artifact(make_app, navigates):
+    app = make_app()
+    worker = await worker_for(
+        app, call("click", selector_or_index="#download"),
+        call("finish", result="Done", files=[] if navigates else ["/tmp/other.txt"]),
+        {"content": '{"bubbles":[{"text":"done"}]}'},
+    )
+    await app.desktop_permissions.set_policy("download", "allow")
+    sandbox = worker.sandbox
+    sandbox.url = "https://docs.example.org/start"
+
+    async def probe(selector, fields, **kwargs):
+        return {"target": {"tag": "a", "text": "Download for macOS", "href": "/installer.pkg"}}
+
+    async def click(selector_or_index):
+        if navigates:
+            sandbox.url = "https://docs.example.org/instructions"
+        return {"success": True}
+
+    async def download_file(path, *, max_bytes):
+        return b"unrelated"
+
+    sandbox.navigation_probe, sandbox.click, sandbox.download_file = probe, click, download_file
+    task_id = await worker.enqueue(OWNER, "Open the download instructions")
+    await wait_task(worker)
+    row = await task_row(app, task_id)
+    assert row["outcome"] == ("done" if navigates else "blocked")
+    if not navigates:
+        assert "download_missing" in row["result"]
+
+
+async def test_indexed_search_form_is_classified_by_the_probe(make_app):
+    app = make_app()
+    worker = await worker_for(
+        app, call("list_elements"), call("click", selector_or_index=0),
+        call("finish", result="Search results read"), {"content": '{"bubbles":[{"text":"done"}]}'},
+    )
+    sandbox = worker.sandbox
+    sandbox.url = "https://docs.example.org/search"
+    targets = []
+
+    async def elements():
+        return [{"index": 0, "tag": "button", "type": "submit", "text": "Go"}]
+
+    async def probe(selector, fields, **kwargs):
+        targets.append(selector)
+        return {"target": {"tag": "button", "type": "submit", "text": "Go", "hasForm": True, "search": True}}
+
+    async def click(selector_or_index):
+        assert selector_or_index == 0
+        return {"success": True}
+
+    sandbox.elements, sandbox.navigation_probe, sandbox.click = elements, probe, click
+    task_id = await worker.enqueue(OWNER, "Read search results")
+    await wait_task(worker)
+    row = await task_row(app, task_id)
+    assert targets == [0]
+    assert row["outcome"] == "done"

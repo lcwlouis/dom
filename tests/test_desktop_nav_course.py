@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from desktop_nav_harness import (
+    DOWNLOAD_PATH,
     SCENARIO_SPECS,
     ChromiumSandbox,  # noqa: F401 - exported for callers
     ScriptedNavigationModel,
@@ -359,7 +360,7 @@ def test_search_and_consent_are_not_writes(element):
     {"tag": "button", "hasForm": True, "type": "submit", "text": "OK"},
     {"tag": "a", "role": "button", "text": "Create record"},
     {"tag": "button", "text": "Post"},
-    {"tag": "button", "text": "Apply"},
+    {"tag": "button", "text": "Apply", "hasForm": True},
     {"tag": "button", "text": "Continue"},
 ])
 def test_dom_controls_that_can_submit(element):
@@ -370,6 +371,8 @@ def test_same_page_fragment_and_query_are_not_an_independent_receipt():
     state = navigation.Navigation(filled={"#amount": "250.00"})
     url = "https://fixture.test/form"
     state.begin_submit(url, {"url": url + "#receipt", "rows": []}, "#save")
+    state.observe_receipt(url + "#receipt", "- EXP-3 | 250.00")
+    assert state.finish_problem("EXP-3 | 250.00") == "submit_unverified"
     state.observe_receipt(url + "?saved=true#receipt", "- EXP-3 | 250.00")
     assert state.finish_problem("EXP-3 | 250.00") == "submit_unverified"
 
@@ -428,3 +431,135 @@ def test_verified_receipt_releases_the_form_and_retains_proof():
     assert state.repeats_completed(form, "#save")
     state.filled["#amount"] = "275.00"
     assert not state.repeats_completed(form, "#save")
+
+
+class DirectReceiptModel(ScriptedNavigationModel):
+    async def complete(self, messages, tools, *, once=False):
+        names = [tool["function"]["name"] for tool in tools]
+        replies = [m for m in messages if m.get("role") == "tool"]
+        if names == ["finish"]:
+            self.requests.append((list(messages), list(tools), once))
+            return self._next("finish", result="Order EXP-1 verified before the limit.", outcome="partial", files=[DOWNLOAD_PATH])
+        if len(names) > 1 and replies:
+            last = replies[-1]["content"]
+            if self.start_url.endswith("/no_fill_receipt.html") and len(replies) <= 2:
+                self.requests.append((list(messages), list(tools), once))
+                return self._next("list_elements") if len(replies) == 1 else self._next("click", selector_or_index=4)
+            previous = next(m for m in reversed(messages) if m.get("tool_calls"))
+            if previous["tool_calls"][-1]["function"]["name"] == "click":
+                self.requests.append((list(messages), list(tools), once))
+                return self._next("read_page")
+            if "EXP-1 |" in last or "Submitting..." in last:
+                self.requests.append((list(messages), list(tools), once))
+                return self._next("finish", result="Order saved.", outcome="done",
+                                  evidence="EXP-1 | Kestrel Supply Co. | INV-8812 | 250.00")
+        return await super().complete(messages, tools, once=once)
+
+
+@pytest.mark.parametrize(("variant", "success"), [
+    ("redirect", True), ("redirect_no_op", False), ("no_fill_receipt", True),
+])
+async def test_direct_order_receipts_without_a_history_link(make_app, cdp_browser, tmp_path, variant, success):
+    trace = await run_navigation_scenario(
+        make_app, cdp_browser, tmp_path, "form_rerender", variant, model_factory=DirectReceiptModel,
+    )
+    assert trace.task_success is success, trace.metadata
+    assert trace.records_created == int(success)
+    assert trace.metadata["final_oracle"]["history_reads"] == 0
+    if success:
+        assert trace.metadata["final_oracle"]["url"].endswith("/orders/EXP-1")
+    else:
+        assert trace.stop_reason == "submit_unverified"
+
+
+async def test_verified_receipt_preserves_normal_wrap_up_at_step_limit(make_app, cdp_browser, tmp_path):
+    trace = await run_navigation_scenario(
+        make_app, cdp_browser, tmp_path, "form_rerender", "redirect",
+        model_factory=DirectReceiptModel, max_steps=9, allow_extension=False, available_file=True,
+    )
+    assert trace.records_created == 1
+    assert trace.worker_outcome == "partial", trace.metadata
+    assert trace.stop_reason == "steps"
+    assert trace.metadata["worker_result"] == "Order EXP-1 verified before the limit."
+    assert trace.metadata["final_oracle"]["file_delivered"] is True
+
+
+async def test_large_history_probe_fits_production_evaluate_limit(cdp_browser, tmp_path):
+    from desktop_nav_harness import FixtureServer
+
+    with FixtureServer(tmp_path, history_variant="large") as server:
+        sandbox = ChromiumSandbox(cdp_browser, server)
+        url = server.url_for("form_rerender", "correct")
+        try:
+            await sandbox.navigate(url)
+            snapshot = await sandbox.navigation_probe("#submit-btn", [], expected_url=url, baseline=True)
+        finally:
+            sandbox.close()
+    assert len(snapshot["baseline"]["rows"]) == 20
+    assert all(len(row.encode()) <= 100 for row in snapshot["baseline"]["rows"])
+
+
+def test_validation_error_releases_receipt_requirement():
+    state = navigation.Navigation(filled={"#amount": "250"})
+    state.begin_submit("https://fixture.test/form", None, "#save")
+    state.validation_error()
+    assert state.finish_problem("") is None
+
+
+def test_apply_outside_of_write_form_does_not_arm_receipt():
+    assert not navigation.is_submit({"tag": "button", "text": "Apply filters", "hasForm": False})
+
+
+@pytest.mark.parametrize("target", [None, 4])
+def test_repeat_guard_matches_press_and_index_against_previously_verified_selector(target):
+    form = "https://fixture.test/form"
+    state = navigation.Navigation(filled={"#amount": "10.00"})
+    state.begin_submit(form, None, "#save")
+    state.observe_receipt("https://fixture.test/orders/1", "- EXP-1 | 10.00")
+    assert state.repeats_completed(form, target)
+
+
+def test_positive_receipt_value_does_not_match_negative():
+    assert not navigation.includes("EXP-1 | -10.00", "10.00")
+    assert navigation.includes("EXP-1 | -10.00", "-10.00")
+
+
+def test_baseline_and_readback_share_the_same_row_bound():
+    row = "EXP-1 | 250.00 | " + "ü" * 140
+    prefix = row[:30]
+    state = navigation.Navigation(filled={"#amount": "250.00"})
+    state.begin_submit("https://fixture.test/form", {"url": "https://fixture.test/history", "rows": [row[:57]]}, "#save")
+    state.observe_receipt("https://fixture.test/history", "- " + row)
+    assert state.finish_problem(prefix) == "submit_unverified"
+
+
+
+@pytest.mark.parametrize(("landed", "text"), [
+    ("https://other.test/orders/1", "- EXP-1 | 10.00"),
+    ("https://fixture.test/orders/1?error", "- EXP-1 | 10.00"),
+    ("https://fixture.test/orders/1", "Error saving the record.\n- EXP-1 | 10.00"),
+    ("https://fixture.test/orders/1", "- EXP-1 | 30.00"),
+])
+def test_direct_receipt_rejects_unrelated_or_failed_results(landed, text):
+    state = navigation.Navigation(filled={"#amount": "10.00"})
+    state.begin_submit("https://fixture.test/form", None, "#save")
+    state.observe_receipt(landed, text)
+    assert state.finish_problem("EXP-1 | 10.00") == "submit_unverified"
+
+
+
+def test_direct_receipt_can_show_submitted_values_on_adjacent_lines():
+    state = navigation.Navigation(filled={"#vendor": "Kestrel Supply Co.", "#amount": "250.00"})
+    state.begin_submit("https://fixture.test/form", None, "#save")
+    state.observe_receipt("https://fixture.test/orders/1", "Order EXP-1\nVendor: Kestrel Supply Co.\nTotal: $250.00")
+    assert state.finish_problem("Vendor: Kestrel Supply Co. Total: $250.00") is None
+
+
+
+def test_row_outside_captured_baseline_window_cannot_count_as_new():
+    state = navigation.Navigation(filled={"#amount": "250.00"})
+    history = "https://fixture.test/history"
+    rows = [f"Historical row {index}" for index in range(20)]
+    state.begin_submit("https://fixture.test/form", {"url": history, "rows": rows}, "#save")
+    state.observe_receipt(history, "\n".join(f"- {row}" for row in [*rows, "EXP-1 | 250.00"]))
+    assert state.finish_problem("EXP-1 | 250.00") == "submit_unverified"

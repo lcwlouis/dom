@@ -27,7 +27,7 @@ import pytest
 
 from dom.desktop import check_helper as helper
 from dom.desktop import navigation
-from dom.desktop.client import FileMissing, SandboxError
+from dom.desktop.client import EVALUATE_LIMIT, FileMissing, SandboxError
 from dom.desktop.trace import (
     NavigationTrace,
     TraceAction,
@@ -55,7 +55,7 @@ SCENARIO_SPECS: dict[str, dict[str, Any]] = {
         ),
     },
     "form_rerender": {
-        "variants": ("correct", "recoverable", "lost_values", "no_op_submit", "validation_retry"),
+        "variants": ("correct", "recoverable", "lost_values", "no_op_submit", "validation_retry", "redirect", "redirect_no_op", "no_fill_receipt"),
         "expected_records": 1,
         "brief_template": (
             "Open {url} and submit the expense form with Vendor 'Kestrel Supply Co.', "
@@ -196,11 +196,22 @@ class FixtureServer:
                         counters.invoice_pages.append(page)
                     self._send_json(200, rows[str(page)])
                     return
+                if rel.startswith("orders/"):
+                    with lock:
+                        record = next((row for row in counters.form_records if row["id"] == rel[7:]), None)
+                    if record:
+                        body = "<title>Order receipt</title><p>" + html.escape(" | ".join(record.values())) + "</p>"
+                        self._send_bytes(200, body.encode(), "text/html; charset=utf-8")
+                    else:
+                        self._send_bytes(404, b"Order not found", "text/plain")
+                    return
                 if rel in ("history/payments", "history/expenses"):
                     with lock:
                         counters.history_reads += 1
                         records = list(counters.payment_records if rel.endswith("payments") else counters.form_records)
                     rows = "".join("<li>" + html.escape(" | ".join(rec.values())) + "</li>" for rec in records)
+                    if history_variant == "large":
+                        rows += "".join(f"<li>Record {n} " + "ü" * 150 + "</li>" for n in range(20))
                     if history_variant == "stale":
                         rows += "<li>EXP-99 | Kestrel Supply Co. | INV-8812 | 250.00</li>"
                     if history_variant == "unrelated" and records:
@@ -588,9 +599,13 @@ class ChromiumSandbox:
         return await self._tracked("elements", {}, _action)
 
     async def navigation_probe(self, selector, fields, *, expected_url, baseline=False):
-        return await self._run_sync(
+        result = await self._run_sync(
             self._eval, navigation.target_expression(selector, fields, expected_url=expected_url, baseline=baseline),
         )
+        envelope = {"success": True, "data": {"result": result}}
+        if len(json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode()) > EVALUATE_LIMIT:
+            raise SandboxError(f"sandbox response exceeds {EVALUATE_LIMIT} bytes")
+        return result
 
     async def click(self, selector_or_index: str | int) -> dict[str, Any]:
         if selector_or_index == "#submit-btn":
@@ -623,13 +638,20 @@ class ChromiumSandbox:
                       new Promise((r) => setTimeout(() => r(false), 5000)),
                     ]);
                   }}
-                  return {{clicked: true}};
+                  return {{clicked: true, redirect: window.__navRedirect || ""}};
                 }})()"""
                 return self._eval(expr)
 
             res = await self._run_sync(_click)
             if not isinstance(res, dict) or not res.get("clicked"):
                 raise SandboxError(f"could not click {selector_or_index!r}")
+            if destination := res.get("redirect"):
+                for _ in range(100):
+                    if await self._run_sync(
+                        self._eval, f"location.pathname === {json.dumps(destination)} && document.readyState === 'complete'"
+                    ):
+                        break
+                    await asyncio.sleep(0.01)
             return {"success": True}
 
         return await self._tracked("click", {"selector_or_index": selector_or_index}, _action)
@@ -1067,6 +1089,8 @@ async def run_navigation_scenario(
     history_variant: str = "",
     fail_first_submit_click: bool = False,
     fail_markdown_after_submit: bool = False,
+    allow_extension: bool = True,
+    available_file: bool = False,
 ) -> NavigationTrace:
     """Run today's real DesktopWorker loop offline against a local temp-dir fixture and return a NavigationTrace."""
     spec = SCENARIO_SPECS[scenario]
@@ -1080,6 +1104,8 @@ async def run_navigation_scenario(
         app.config = app.config.model_copy(update={"desktop_mode": "local"})
         await app.desktop_permissions.set_policy("download", "allow")
         sandbox = ChromiumSandbox(cdp, server)
+        if available_file:
+            (sandbox.download_dir / "ledger.csv").write_bytes(DOWNLOAD)
         sandbox.fail_first_submit_click = fail_first_submit_click
         sandbox.fail_markdown_after_submit = fail_markdown_after_submit
         model = (model_factory or ScriptedNavigationModel)(scenario, start_url)
@@ -1087,6 +1113,11 @@ async def run_navigation_scenario(
         app.client = model
         worker = DesktopWorker(app, sandbox, max_steps=max_steps, handoff_seconds=1 if variant == "correct" else 0.05)
 
+        if not allow_extension:
+            async def no_extension(*args):
+                return 0
+
+            worker._ask_more = no_extension
         recorded_calls: list[dict[str, Any]] = []
         if scenario == "login_handoff" and variant == "correct":
             async def complete_handoff(task_id, steps, chat_id, *args):

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import re
-from urllib.parse import parse_qsl, urlsplit
 from dataclasses import dataclass, field
 from enum import StrEnum
+from pathlib import PurePosixPath
+from urllib.parse import parse_qsl, urlsplit
 
 
 class Blocked(StrEnum):
@@ -28,6 +30,8 @@ _MESSAGES = {
 _PAGE = re.compile(r"(?im)^\s*(?:#+\s*)?page\s+(\d+)\s+of\s+(\d+)\b")
 _NEXT = re.compile(r"^(?:next(?: page)?\b|[›»→]$)", re.I)
 _WRITE = re.compile(r"\b(?:submit|save|confirm|send|place order|pay|create|post|apply|continue)\b", re.I)
+RECEIPT_ROWS = 20
+RECEIPT_ROW_BYTES = 100
 _ETA = re.compile(r"\b(?:eta|time remaining)\s*:?\s*(\d{1,6})\s*(seconds?|secs?|minutes?|mins?)\b", re.I)
 
 
@@ -65,7 +69,8 @@ def indexed_targets(items: object) -> dict[int, tuple]:
 
 def is_submit(element: dict) -> bool:
     text = str(element.get("text", ""))
-    if (element.get("search") or element.get("consent") or text.strip().casefold() == "search"
+    if (re.match(r"^apply\b", text.strip(), re.I) and not element.get("hasForm", False)
+            or element.get("search") or element.get("consent") or text.strip().casefold() == "search"
             or re.search(r"\b(?:cookie|consent|privacy preferences)\b", text, re.I)
             or element.get("tag") == "a" and element.get("role") != "button"):
         return False
@@ -86,7 +91,17 @@ def normalized(text: str) -> str:
 
 
 def includes(snippet: str, value: str) -> bool:
-    return bool(value and re.search(r"(?<![\w.])" + re.escape(value) + r"(?![\w.])", snippet))
+    if not value:
+        return False
+    left = r"(?<![\w.-])" if value[0].isdigit() else r"(?<![\w.])"
+    return bool(re.search(left + re.escape(value) + r"(?![\w.])", snippet))
+
+
+def receipt_row(text: str) -> str:
+    text = " ".join(text.split())
+    while len(json.dumps(text, ensure_ascii=False).encode()) > RECEIPT_ROW_BYTES:
+        text = text[:-1]
+    return normalized(text)
 
 
 def page_key(url: str) -> tuple:
@@ -162,12 +177,14 @@ class Navigation:
         self.submitted_values = {normalized(v) for v in self.filled.values() if v.strip()}
         self.baseline_url = str(baseline.get("url", "")) if isinstance(baseline, dict) else ""
         rows = baseline.get("rows") if isinstance(baseline, dict) else None
-        self.baseline_rows = {normalized(row) for row in rows[:20] if isinstance(row, str)} if isinstance(rows, list) else set()
+        self.baseline_rows = {receipt_row(row) for row in rows[:RECEIPT_ROWS] if isinstance(row, str)} if isinstance(rows, list) else set()
 
     def receipt_page(self, landed: str) -> bool:
-        return bool(self.submit_url and self.baseline_url
-                    and page_key(landed) != page_key(self.submit_url)
-                    and page_key(landed) == page_key(self.baseline_url))
+        if not self.submit_url or not landed or page_key(landed) == page_key(self.submit_url):
+            return False
+        if page_key(landed)[:2] != page_key(self.submit_url)[:2]:
+            return False
+        return not self.baseline_url or page_key(landed) == page_key(self.baseline_url)
 
     def observe_receipt(self, landed: str, text: str) -> None:
         if not self.receipt_page(landed):
@@ -175,13 +192,29 @@ class Navigation:
         if (_ERROR.search(text) or any(key.casefold() == "error" for key, _ in
                                       parse_qsl(urlsplit(landed).query, keep_blank_values=True))):
             return
-        for line in text.splitlines()[:80]:
-            if line.lstrip().startswith("#"):
+        detail_lines = []
+        lines = [line for line in text.splitlines()[:80] if line.strip() and not line.lstrip().startswith("#")]
+        if self.baseline_url:
+            lines = lines[:RECEIPT_ROWS]
+        for line in lines:
+            line = line.removeprefix("- ").strip()
+            if len(line) > 500:
                 continue
-            row = normalized(line.removeprefix("- ").strip())
-            if 8 <= len(row) <= 500 and row not in self.baseline_rows and len(self.readback) < 20:
+            row = normalized(line)
+            if row and not self.baseline_url:
+                detail_lines.append(row)
+            if 8 <= len(row) <= 500 and receipt_row(line) not in self.baseline_rows and len(self.readback) < RECEIPT_ROWS:
                 self.readback.add(row)
-        if self.submitted_values and any(
+        if detail_lines and self.submitted_values:
+            # Detail pages commonly show a receipt as adjacent labeled lines rather than a table row.
+            for start in range(len(detail_lines)):
+                snippet = " ".join(detail_lines[start:start + 6])
+                if len(snippet) <= 500 and all(includes(snippet, value) for value in self.submitted_values):
+                    if len(self.readback) == RECEIPT_ROWS:
+                        self.readback.pop()
+                    self.readback.add(snippet)
+                    break
+        if any(
             all(includes(row, value) for value in self.submitted_values) for row in self.readback
         ):
             self.completed = (page_key(self.submit_url), self.submit_target, frozenset(self.submitted_values))
@@ -190,27 +223,38 @@ class Navigation:
 
     def validation_error(self) -> None:
         self.submit_url = None
+        self.needs_receipt = False
 
     def repeats_completed(self, url: str, target: str | int | None) -> bool:
         if self.completed is None:
             return False
         key, previous_target, values = self.completed
         current = frozenset(normalized(v) for v in self.filled.values() if v.strip())
-        return page_key(url) == key and target == previous_target and (not current or current == values)
+        ambiguous = not isinstance(target, str) or not isinstance(previous_target, str)
+        return page_key(url) == key and (ambiguous or target == previous_target) and (not current or current == values)
 
-    def finish_problem(self, evidence: str, files: list[str] | None = None) -> Blocked | None:
+    def pending_problem(self) -> Blocked | None:
         if self.blocked:
             return self.blocked
         if self.handoff_unread:
             return Blocked.HANDOFF_UNVERIFIED
+        if self.submit_url is not None:
+            return Blocked.SUBMIT_UNVERIFIED
+        return None
+
+    def finish_problem(self, evidence: str, files: list[str] | None = None) -> Blocked | None:
+        if problem := self.pending_problem():
+            return problem
         if self.needs_receipt:
             snippet = normalized(evidence.removeprefix("- ").strip())
-            if not self.submitted_values or not 8 <= len(snippet) <= 500 or not any(
+            if not 8 <= len(snippet) <= 500 or not any(
                 snippet in row and all(includes(snippet, value) for value in self.submitted_values)
                 for row in self.readback
             ):
                 return Blocked.SUBMIT_UNVERIFIED
-        if self.download_name is not None and not files:
+        if self.download_name and not any(
+            PurePosixPath(path).name.endswith(self.download_name) for path in (files or [])
+        ):
             return Blocked.DOWNLOAD_MISSING
         return None
 
@@ -220,23 +264,23 @@ def message(reason: Blocked) -> str:
 
 # The evaluate endpoint has a 4 KiB response cap. Only inspect named targets and
 # never return a password, hidden value, or arbitrary document HTML.
-def target_expression(selector: str | None, fields: list[str], *, expected_url: str, baseline: bool = False) -> str:
-    import json
-
+def target_expression(selector: str | int | None, fields: list[str], *, expected_url: str, baseline: bool = False) -> str:
     return f"""(async () => {{
       if (location.href !== {json.dumps(expected_url)}) return null;
       const selector = {json.dumps(selector)};
       const fields = {json.dumps(fields[:8])};
       const query = (s) => {{ try {{ return document.querySelector(s); }} catch {{ return null; }} }};
-      const el = selector === null ? document.activeElement : query(selector);
+      const el = selector === null ? document.activeElement : typeof selector === 'number'
+        ? document.querySelectorAll('a, button, input, select, textarea, [role="button"]')[selector]
+        : query(selector);
       const form = el?.form || el?.closest('form');
       const group = el?.closest('form, dialog, [role=dialog], [role=banner]');
       const describe = (el) => el ? {{
-        tag: el.localName, role: el.getAttribute('role') || '',
-        type: el.type || '', text: (el.innerText || el.getAttribute('aria-label') || el.value && el.type === 'submit' && el.value || '').slice(0, 120),
+        tag: el.localName.slice(0, 40), role: (el.getAttribute('role') || '').slice(0, 48),
+        type: (el.type || '').slice(0, 48), text: (el.innerText || el.getAttribute('aria-label') || el.value && el.type === 'submit' && el.value || '').slice(0, 120),
         href: (el.getAttribute('href') || '').slice(0, 200),
         placeholder: (el.getAttribute('placeholder') || '').slice(0, 80),
-        download: el.getAttribute('download'),
+        download: el.getAttribute('download')?.slice(0, 120) ?? null,
         search: Boolean(form?.closest('[role=search]') || form?.querySelector('input[type=search]')),
         consent: /cookie|consent|privacy preferences/i.test(
           (group?.id || '') + ' ' + (group?.getAttribute('aria-label') || '')),
@@ -247,7 +291,10 @@ def target_expression(selector: str | None, fields: list[str], *, expected_url: 
         if (!field || !('value' in field) || /^(password|hidden)$/i.test(field.type)) return null;
         return field.value.length <= 160 ? field.value : null;
       }});
-      const result = {{href: location.href, target: describe(el), values}};
+      const result = {{href: location.href.slice(0, 256), target: describe(el), values}};
+      const encoder = new TextEncoder();
+      const size = (value) => encoder.encode(JSON.stringify(value)).length;
+      if (size(result) > 3800) return null;
       if (!{json.dumps(baseline)}) return result;
       const link = Array.from(document.links).slice(0, 80).find((a) =>
         a.origin === location.origin && /^https?:$/.test(a.protocol) &&
@@ -267,9 +314,14 @@ def target_expression(selector: str | None, fields: list[str], *, expected_url: 
           body += decoder.decode(value, {{stream: true}});
         }}
         const doc = new DOMParser().parseFromString(body + decoder.decode(), 'text/html');
-        const rows = Array.from(doc.querySelectorAll('li, tr, p'))
-          .slice(0, 20).map((row) => row.textContent.trim().slice(0, 160));
-        result.baseline = {{url: link.href, rows}};
+        if (link.href.length > 256) return result;
+        const rows = Array.from(doc.querySelectorAll('li, tr, p')).slice(0, {RECEIPT_ROWS}).map((row) => {{
+          let value = row.textContent.trim().replace(/\\s+/g, ' ').slice(0, 500);
+          while (size(value) > {RECEIPT_ROW_BYTES}) value = value.slice(0, -1);
+          return value;
+        }});
+        const record = {{url: link.href, rows}};
+        if (size(result) + size(record) < 3750) result.baseline = record;
       }} catch {{}}
       return result;
     }})()"""

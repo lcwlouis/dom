@@ -497,11 +497,11 @@ class SandboxClient:
         return None
 
     async def navigation_probe(
-        self, selector: str | None, fields: list[str], *, expected_url: str, baseline: bool = False,
+        self, selector: str | int | None, fields: list[str], *, expected_url: str, baseline: bool = False,
     ) -> dict[str, Any] | None:
         from dom.desktop.navigation import target_expression
 
-        if (selector is not None and len(selector) > 180) or len(expected_url) > 2048:
+        if (isinstance(selector, str) and len(selector) > 180) or len(expected_url) > 2048:
             return None
         return await self._eval_dict(target_expression(selector, fields, expected_url=expected_url, baseline=baseline))
 
