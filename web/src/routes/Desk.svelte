@@ -4,29 +4,49 @@
   import CircleStop from "@lucide/svelte/icons/circle-stop";
   import Download from "@lucide/svelte/icons/download";
   import ExternalLink from "@lucide/svelte/icons/external-link";
+  import Eye from "@lucide/svelte/icons/eye";
   import Globe from "@lucide/svelte/icons/globe";
   import Monitor from "@lucide/svelte/icons/monitor";
   import ShieldAlert from "@lucide/svelte/icons/shield-alert";
   import Trash from "@lucide/svelte/icons/trash-2";
   import RowMenu from "$lib/components/kit/RowMenu.svelte";
   import * as DropdownMenu from "$lib/components/ui/dropdown-menu";
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import type { DeskData, OwnData, StepBudget } from "$lib/api";
   import PageHeader from "$lib/components/PageHeader.svelte";
   import PageTabs from "$lib/components/PageTabs.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
   import GoneNote from "$lib/components/kit/GoneNote.svelte";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
+  import LookScope from "$lib/components/kit/LookScope.svelte";
+  import StatusGlyph from "$lib/components/kit/StatusGlyph.svelte";
   import StripList from "$lib/components/kit/StripList.svelte";
   import type { Status } from "$lib/components/kit/status";
   import { Badge } from "$lib/components/ui/badge";
   import { Button } from "$lib/components/ui/button";
   import * as Card from "$lib/components/ui/card";
+  import BuildInspector from "$lib/components/work/BuildInspector.svelte";
+  import {
+    compactInspectLine,
+    formatObservationAge,
+    formatStepBudget,
+    guardDeskData,
+    isTerminalTaskStatus,
+    lifecycleLabel,
+    markDisconnected,
+    parseAttemptParam,
+    reconcileDeskSnapshot,
+    type InspectSnapshot,
+    type InspectTarget,
+    type InspectorTabId,
+  } from "$lib/components/work/build-inspector";
   import Confirm from "$lib/components/work/Confirm.svelte";
-  import type { Destination, Tab } from "$lib/nav";
   import { linkedId } from "$lib/deep-link";
+  import { look } from "$lib/look.svelte";
+  import type { Destination, Tab } from "$lib/nav";
+  import { shell } from "$lib/shell.svelte";
   import { WorkPage } from "$lib/work.svelte";
-  import { deskKey, ownKey, workItems, type WorkItem } from "$lib/work-items";
+  import { deskKey, ownKey, shortTitle, workItems, type WorkItem } from "$lib/work-items";
 
   let { destination, tab }: { destination: Destination; tab: Tab } = $props();
 
@@ -40,6 +60,7 @@
   // himself. The page asks for it by name, so an older one than the first page still comes, and opens it.
   // An ID no row can have (empty, too long, not an id) is gone at once, without a query the API would refuse.
   const taskId = linkedId("task", params);
+  const linkedAttempt = parseAttemptParam(params.get("attempt"));
   const ownId = taskId === null ? linkedId("own", params) : null;
   let linked = $state<string | null>(taskId ? deskKey(taskId) : ownId ? ownKey(ownId) : null); // a link made before v0.9.2 names the task by its number: the answer says its public id
   let selected = $state<string | null>(null);
@@ -47,28 +68,109 @@
   let ending = $state<WorkItem | null>(null); // a cancel waiting on its confirm
   let deleting = $state<WorkItem | null>(null);
 
+  let guardedDesk = $state<DeskData | null>(desk.data);
+  let inspectTarget = $state<InspectTarget | null>(null);
+  let inspectOpen = $state(false);
+  let inspectTab = $state<InspectorTabId>("activity");
+  let inspectSnapshot = $state<InspectSnapshot | null>(null);
+
   function query() {
     const out = new URLSearchParams();
     if (container) out.set("container", container);
-    if (linked?.startsWith("task-") && selected === linked) out.set("task", linked.slice(5));
+    if (inspectOpen && inspectTarget) {
+      out.set("task", inspectTarget.taskId);
+      out.set("attempt", String(inspectTarget.attempt));
+    } else if (linked?.startsWith("task-") && selected === linked) {
+      out.set("task", linked.slice(5));
+      if (linkedAttempt !== null) out.set("attempt", String(linkedAttempt));
+    }
     const text = out.toString();
     return text ? `?${text}` : "";
   }
   const ownQuery = () => (linked?.startsWith("own-") ? `?own=${linked.slice(4)}` : "");
   // Both lists refresh: an Own work task starts, finishes or appears while the page is open, too.
   const refresh = () => {
+    if (shell.expired) return;
     if (!desk.busy) desk.load(query());
     if (!own.busy) own.load(ownQuery());
   };
 
+  function openInspect(id: string, attempt: number, initialTab: InspectorTabId = "activity") {
+    const sameTarget = inspectTarget?.taskId === id && inspectTarget?.attempt === attempt;
+    if (!sameTarget) {
+      inspectTab = initialTab;
+    }
+    inspectTarget = { taskId: id, attempt };
+    inspectOpen = true;
+    let next: InspectSnapshot | null = null;
+    if (activeDesk) {
+      next = reconcileDeskSnapshot(sameTarget ? inspectSnapshot : null, activeDesk, inspectTarget);
+      if (next) inspectSnapshot = next;
+    }
+    if (!next?.inspect && !desk.busy) {
+      void desk.load(query());
+    }
+  }
+
+  function closeInspect() {
+    inspectOpen = false;
+    inspectTarget = null;
+    inspectSnapshot = null;
+    const url = new URL(location.href);
+    if (url.searchParams.has("task") || url.searchParams.has("attempt")) {
+      url.searchParams.delete("task");
+      url.searchParams.delete("attempt");
+      history.replaceState(history.state, "", url);
+    }
+  }
+
+  $effect(() => {
+    if (shell.expired) {
+      guardedDesk = null;
+      inspectOpen = false;
+      inspectTarget = null;
+      inspectSnapshot = null;
+      selected = null;
+      desk.data = null;
+      own.data = null;
+      return;
+    }
+    const incoming = desk.data;
+    if (incoming) {
+      const nextDesk = guardDeskData(untrack(() => guardedDesk), incoming);
+      guardedDesk = nextDesk;
+      if (inspectTarget) {
+        const reconciled = reconcileDeskSnapshot(untrack(() => inspectSnapshot), nextDesk, inspectTarget);
+        if (reconciled) inspectSnapshot = reconciled;
+      }
+    }
+  });
+
+  $effect(() => {
+    if (desk.failed && inspectSnapshot) {
+      inspectSnapshot = markDisconnected(untrack(() => inspectSnapshot));
+    }
+  });
+
   onMount(() => {
     if (linked) selected = linked; // so the first read asks for it
     Promise.all([desk.load(query()), own.load(ownQuery())]).then(() => {
-      if (!linked) return;
+      if (shell.expired || !linked) return;
       if (desk.data?.linked) linked = deskKey(desk.data.linked);
       else if (own.data?.linked) linked = ownKey(own.data.linked);
-      if (items.some((item) => item.key === linked)) selected = linked;
-      else if (desk.data && own.data) {
+      if (items.some((item) => item.key === linked)) {
+        selected = linked;
+        if (look.on && linked.startsWith("task-") && activeDesk) {
+          const resolvedId = linked.slice(5);
+          const active = activeDesk.task?.id === resolvedId ? activeDesk.task : null;
+          const hist = activeDesk.history.find((row) => row.id === resolvedId) ?? null;
+          if (active) {
+            openInspect(active.id, linkedAttempt ?? active.attempt ?? 1, "activity");
+          } else if (hist) {
+            openInspect(hist.id, linkedAttempt ?? hist.attempt ?? 1, "receipt");
+          }
+        }
+      } else if (desk.data && own.data) {
         selected = null;
         gone = true;
       }
@@ -84,23 +186,30 @@
 
   // Closing a linked item drops it from the address, so a reload doesn't open it again.
   $effect(() => {
-    if (selected !== null || !linked) return;
+    if (selected !== null || inspectOpen || !linked) return;
     const url = new URL(location.href);
-    if (!url.searchParams.has("task") && !url.searchParams.has("own")) return;
+    if (!url.searchParams.has("task") && !url.searchParams.has("own") && !url.searchParams.has("attempt")) return;
     url.searchParams.delete("task");
     url.searchParams.delete("own");
+    url.searchParams.delete("attempt");
     history.replaceState(history.state, "", url);
   });
 
-  const items = $derived(workItems(desk.data?.task ?? null, desk.data?.history ?? [], own.data?.tasks ?? []));
+  const activeDesk = $derived(guardedDesk ?? desk.data);
+  const items = $derived(workItems(activeDesk?.task ?? null, activeDesk?.history ?? [], own.data?.tasks ?? []));
   const statuses: Status[] = ["running", "waiting", "queued", "done", "partial", "held", "blocked", "failed", "cancelled"];
+  const deskStatusMap: Record<string, Status> = {
+    queued: "queued",
+    running: "running",
+    waiting_owner: "waiting",
+  };
 
   function choose(name: string) {
     container = name;
     desk.load(query());
   }
 
-  const computer = (action: "start" | "stop") => desk.write("/api/work/desk/computer", { action, container: desk.data?.container ?? "" });
+  const computer = (action: "start" | "stop") => desk.write("/api/work/desk/computer", { action, container: activeDesk?.container ?? "" });
   // "12 of 50 steps", and who added steps: the task itself (its first extension) or the owner with Keep going. Tasks
   // from before v0.8.3 show only the count.
   const stepsLabel = (task: StepBudget & { steps: number }) => {
@@ -123,24 +232,13 @@
   }
   async function remove(item: WorkItem) {
     if (selected === item.key) selected = null;
+    if (inspectTarget?.taskId === item.task.id) closeInspect();
     if (item.kind === "desk") await desk.write("/api/work/desk/delete", { id: item.task.id, expected: item.task.created_at });
     else await own.write("/api/work/own/delete", { id: item.task.id, expected: item.task.announced_at });
   }
 </script>
 
-<PageHeader kicker={destination.label} title={tab.label} subtitle={tab.blurb} />
-<PageTabs {destination} {tab} />
-
-{#if gone}<GoneNote text="That task is gone. It may have been deleted." ondismiss={() => (gone = false)} />{/if}
-
-{#if desk.data === null && desk.failed}
-  <StatusNote tone="error" title="Couldn't load the desk" detail={`Dom's dashboard answered: ${desk.failed}.`}>
-    <Button variant="outline" onclick={() => desk.load(query())}>Try again</Button>
-  </StatusNote>
-{:else if desk.data === null}
-  <Skeleton shape="rows" count={5} />
-{:else}
-  {@const data = desk.data}
+{#snippet mainDesk(data: DeskData, newLook: boolean)}
   {#if desk.failed}
     <p role="alert" class="mb-4 text-sm text-coral">Couldn't refresh: {desk.failed}. Showing what Dom last said.</p>
   {/if}
@@ -209,6 +307,43 @@
         {#if data.error}
           <p role="alert" class="rounded-lg border border-coral/45 bg-coral-tint p-3 text-sm break-words text-coral">{data.error}</p>
         {/if}
+
+        {#if newLook && data.task}
+          {@const activeTask = data.task}
+          {@const activeItem = items.find((i) => i.kind === "desk" && i.task.id === activeTask.id)}
+          {@const age = formatObservationAge(activeTask.inspect)}
+          <div
+            data-active-build-row=""
+            class="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-surface px-4 py-3"
+          >
+            <div class="min-w-0 flex-1 grid gap-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <StatusGlyph status={deskStatusMap[activeTask.status] ?? "running"} />
+                <span class="font-medium text-foreground [overflow-wrap:anywhere]">{shortTitle(activeTask.brief)}</span>
+                <Badge variant="outline" class="font-mono text-[0.75rem]">Attempt {activeTask.attempt ?? 1}</Badge>
+              </div>
+              <p class="text-sm text-foreground [overflow-wrap:anywhere]">{compactInspectLine(activeTask)}</p>
+              <p class="text-xs text-muted-foreground tabular-nums">
+                {lifecycleLabel(activeTask.status)}{age ? ` · ${age}` : ""} · {formatStepBudget(activeTask)}
+              </p>
+            </div>
+            <div class="flex shrink-0 flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                variant="default"
+                onclick={() => openInspect(activeTask.id, activeTask.attempt ?? 1, "activity")}
+              >
+                <Eye data-icon="inline-start" aria-hidden="true" /> Inspect
+              </Button>
+              {#if activeItem?.live}
+                <Button size="sm" variant="outline" disabled={desk.busy} onclick={() => (ending = activeItem)}>
+                  <CircleStop data-icon="inline-start" aria-hidden="true" /> Cancel task
+                </Button>
+              {/if}
+            </div>
+          </div>
+        {/if}
+
         {#if data.task?.status === "waiting_owner"}
           {@const task = data.task}
           <div class="rounded-xl border border-status-waiting/50 bg-tint p-4">
@@ -243,7 +378,15 @@
     <StripList
       {items}
       key={(item) => item.key}
-      strip={(item) => ({ status: item.status, title: item.title, at: item.at, line: item.outcome, chip: true })}
+      strip={(item) => ({
+        status: item.status,
+        title: item.title,
+        at: item.at,
+        line: newLook && item.kind === "desk" && item.live && "inspect" in item.task
+          ? compactInspectLine(item.task)
+          : item.outcome,
+        chip: true,
+      })}
       label="Tasks, newest first"
       bind:selected
       search="Filter tasks"
@@ -254,9 +397,27 @@
     >
       {#snippet actions(item)}
         {#if item.live}
-          <span class="size-8" aria-hidden="true"></span>
+          {#if newLook && item.kind === "desk"}
+            <Button
+              size="sm"
+              variant="ghost"
+              onclick={(event) => {
+                event.stopPropagation();
+                openInspect(item.task.id, item.task.attempt ?? 1, "activity");
+              }}
+            >
+              Inspect
+            </Button>
+          {:else}
+            <span class="size-8" aria-hidden="true"></span>
+          {/if}
         {:else}
           <RowMenu label={`Actions for ${nameOf(item)}`} disabled={desk.busy || own.busy}>
+            {#if newLook && item.kind === "desk"}
+              <DropdownMenu.Item onSelect={() => openInspect(item.task.id, item.task.attempt ?? 1, "receipt")}>
+                <Eye aria-hidden="true" /> View receipt
+              </DropdownMenu.Item>
+            {/if}
             <DropdownMenu.Item variant="destructive" onSelect={() => (deleting = item)}>
               <Trash aria-hidden="true" /> Delete task
             </DropdownMenu.Item>
@@ -310,6 +471,12 @@
             {#each item.task.build.lines as line, index (index)}<li class="break-words">{line}</li>{/each}
           </ul>
         {/if}
+        {#if "receipt_lines" in item.task && item.task.receipt_lines?.length}
+          <h3 class="mt-4 text-meta font-medium text-muted-foreground">Receipt, checked by Dom's code</h3>
+          <ul class="mt-1.5 grid gap-0.5 text-sm" aria-label={`Receipt for task ${item.task.id}`}>
+            {#each item.task.receipt_lines as line, index (index)}<li class="break-words">{line}</li>{/each}
+          </ul>
+        {/if}
         {#if "result" in item.task && item.task.result}
           <!-- What a task brings back is text from the web (or a build's own account): it stays marked as unchecked. -->
           <figure class="mt-4 grid gap-1.5">
@@ -345,6 +512,20 @@
         {/if}
 
         <div class="mt-5 flex flex-wrap gap-2">
+          {#if newLook && item.kind === "desk"}
+            <Button
+              size="sm"
+              variant="secondary"
+              onclick={() =>
+                openInspect(
+                  item.task.id,
+                  item.task.attempt ?? 1,
+                  isTerminalTaskStatus(item.task.status) ? "receipt" : "activity",
+                )}
+            >
+              <Eye data-icon="inline-start" aria-hidden="true" /> {isTerminalTaskStatus(item.task.status) ? "Open receipt" : "Inspect"}
+            </Button>
+          {/if}
           {#if item.live}
             <Button size="sm" variant="outline" disabled={desk.busy || own.busy} onclick={() => (ending = item)}>
               <CircleStop data-icon="inline-start" aria-hidden="true" /> Cancel task
@@ -359,6 +540,38 @@
       {#snippet empty()}<StatusNote title="No tasks yet" detail="Ask Dom to do something on the desktop, or let him plan his own work." />{/snippet}
     </StripList>
   </section>
+{/snippet}
+
+<PageHeader kicker={destination.label} title={tab.label} subtitle={tab.blurb} />
+<PageTabs {destination} {tab} />
+
+{#if gone}<GoneNote text="That task is gone. It may have been deleted." ondismiss={() => (gone = false)} />{/if}
+
+{#if activeDesk === null && desk.failed}
+  <StatusNote tone="error" title="Couldn't load the desk" detail={`Dom's dashboard answered: ${desk.failed}.`}>
+    <Button variant="outline" onclick={() => desk.load(query())}>Try again</Button>
+  </StatusNote>
+{:else if activeDesk === null}
+  <Skeleton shape="rows" count={5} />
+{:else if look.on}
+  <LookScope>
+    <div class={inspectOpen && inspectSnapshot ? "grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_24rem] xl:grid-cols-[minmax(0,1fr)_26rem]" : ""}>
+      <div class="min-w-0">
+        {@render mainDesk(activeDesk, true)}
+      </div>
+      {#if inspectOpen && inspectSnapshot}
+        <BuildInspector
+          snapshot={inspectSnapshot}
+          bind:open={inspectOpen}
+          bind:activeTab={inspectTab}
+          refreshError={desk.failed}
+          onclose={closeInspect}
+        />
+      {/if}
+    </div>
+  </LookScope>
+{:else}
+  {@render mainDesk(activeDesk, false)}
 {/if}
 
 <Confirm

@@ -1,0 +1,293 @@
+import { expect, test, type Page } from "@playwright/test";
+import type { DeskData } from "../src/lib/api";
+
+const PREVIEW_NOW = new Date("2026-11-22T20:30:00Z");
+const lookOn = (page: Page) => page.addInitScript(() => localStorage.setItem("dom-look", "new"));
+
+function buildDeskFixture(opts: { empty?: boolean; finished?: boolean; steps?: number } = {}): DeskData {
+  const empty = opts.empty ?? false;
+  const finished = opts.finished ?? false;
+  const steps = opts.steps ?? (finished ? 18 : 14);
+  const observations = empty
+    ? []
+    : [
+        {
+          attempt: 1,
+          seq: 2,
+          kind: "accept",
+          phase: "group_sync",
+          outcome: "changed" as const,
+          artifact_kind: "window_a",
+          reason: null,
+          at: "2026-11-22T20:29:45+00:00",
+          action_label: "Testing group sync",
+          outcome_label: "Window A changed",
+          summary: "Testing group sync · Window A changed",
+          reason_label: null,
+        },
+        {
+          attempt: 1,
+          seq: 1,
+          kind: "run_check",
+          phase: "unit_tests",
+          outcome: "failed" as const,
+          artifact_kind: "tests",
+          reason: "tests",
+          at: "2026-11-22T20:29:10+00:00",
+          action_label: "Running project tests",
+          outcome_label: "Tests failed",
+          summary: "Running project tests · Tests failed",
+          reason_label: "Project tests failed",
+        },
+      ];
+  const inspect = empty
+    ? {
+        attempt: 1,
+        active_attempt: 1,
+        is_active_attempt: true,
+        headline: "No activity reported yet",
+        summary: "No activity reported yet.",
+        last_action: null,
+        last_outcome: null,
+        last_result: null,
+        last_at: null,
+        age_seconds: null,
+        age_label: null,
+        observations: [],
+      }
+    : {
+        attempt: 1,
+        active_attempt: 1,
+        is_active_attempt: true,
+        headline: "Testing group sync · Window A changed",
+        summary: "Testing group sync: window a changed.",
+        last_action: "Testing group sync",
+        last_outcome: "changed" as const,
+        last_result: "Window A changed",
+        last_at: "2026-11-22T20:29:45+00:00",
+        age_seconds: 15,
+        age_label: "15s ago",
+        observations,
+      };
+
+  return {
+    linked: finished ? "d000000000000042" : null,
+    enabled: true,
+    status: "stopped",
+    container: "default",
+    on_this_machine: true,
+    error: null,
+    handoff_host: null,
+    viewer: "",
+    containers: [
+      {
+        name: "default",
+        host: "local",
+        status: "stopped",
+        state: finished ? "Stopped" : "Running",
+        tone: finished ? "off" : "running",
+        detail: "Build group tally plugin",
+        selected: true,
+        task: finished ? null : { id: "d000000000000042", status: "running", attempt: 1, brief: "Build group tally plugin" },
+      },
+    ],
+    hosts: [{ name: "local", running: 0, max_containers: 1, memory_floor: "" }],
+    task: finished
+      ? null
+      : {
+          id: "d000000000000042",
+          status: "running",
+          attempt: 1,
+          steps,
+          steps_budget: 50,
+          extra_steps: 15,
+          auto_extra_steps: 15,
+          total_steps_budget: 65,
+          brief: "Build group tally plugin",
+          error: null,
+          created_at: "2026-11-22T20:25:00+00:00",
+          project: "owner/plugin-tally",
+          is_build: true,
+          headless: true,
+          inspect,
+        },
+    history: finished
+      ? [
+          {
+            id: "d000000000000042",
+            status: "done",
+            container: "default",
+            steps,
+            attempt: 1,
+            project: "owner/plugin-tally",
+            is_build: true,
+            receipt_lines: ["Tests: pass", "Plugin: tally, checks passed"],
+            inspect,
+            steps_budget: 50,
+            extra_steps: 15,
+            auto_extra_steps: 15,
+            total_steps_budget: 65,
+            brief: "Build group tally plugin",
+            result: "Built the shared tally plugin.",
+            error: "",
+            finished: "Sun 22 Nov 20:30",
+            created_at: "2026-11-22T20:25:00+00:00",
+            finished_at: "2026-11-22T20:30:00+00:00",
+          },
+        ]
+      : [],
+  };
+}
+
+for (const [device, width] of [
+  ["phone", 390],
+  ["desktop", 1280],
+] as const) {
+  test.describe(`build inspector (${device})`, () => {
+    test.use({ viewport: { width, height: 900 } });
+
+    test("opens Inspect from compact active row, keeps failed checks visible, and handles disconnect", async ({ page }) => {
+      await lookOn(page);
+      await page.clock.install({ time: PREVIEW_NOW });
+      let failNext = false;
+      let emptyMode = true;
+      await page.route("**/api/work/desk*", async (route) => {
+        if (failNext) {
+          return route.fulfill({ status: 500, json: { detail: "Offline" } });
+        }
+        return route.fulfill({ json: buildDeskFixture({ empty: emptyMode }) });
+      });
+
+      await page.goto("/app/work");
+      const row = page.locator("[data-active-build-row]");
+      await expect(row).toContainText("No activity reported yet");
+      await expect(row).toContainText("14 of 65 steps");
+
+      emptyMode = false;
+      await page.clock.runFor(4500);
+      await expect(row).toContainText("Testing group sync · Window A changed");
+
+      await row.getByRole("button", { name: "Inspect" }).click();
+      const inspector = device === "phone"
+        ? page.getByRole("dialog")
+        : page.getByRole("complementary", { name: /Build inspector/ });
+      await expect(inspector).toBeVisible();
+      await expect(inspector).toContainText("Build group tally plugin");
+      await expect(inspector).toContainText("Headless");
+      await expect(inspector).toContainText("Budget: 14 of 65 steps");
+      await expect(inspector).toContainText("Testing group sync");
+      await expect(inspector).toContainText("Running project tests");
+      await expect(inspector).toContainText("Project tests failed");
+      await expect(inspector.locator("iframe")).toHaveCount(0);
+
+      // No horizontal overflow on phone or desktop.
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      expect(overflow).toBeLessThanOrEqual(0);
+
+      // Disconnected refresh keeps dated safe observations.
+      failNext = true;
+      await page.clock.runFor(4500);
+      await expect(inspector).toContainText("Disconnected");
+      await expect(inspector).toContainText("Testing group sync");
+
+      // Closing Inspect never cancels the task.
+      const closeBtn = inspector.getByRole("button", { name: /Close/ });
+      await closeBtn.click();
+      await expect(inspector).toBeHidden();
+      await expect(row).toBeVisible();
+    });
+  });
+}
+
+test.describe("build inspector deep links, tab persistence, Waiting, and session expiry", () => {
+  test.use({ viewport: { width: 1280, height: 900 } });
+
+  test("Waiting links to exact active attempt, keeps selected tab on refresh, and session expiry clears private text", async ({ page }) => {
+    await lookOn(page);
+    await page.clock.install({ time: PREVIEW_NOW });
+    let finished = false;
+    await page.route("**/api/waiting*", async (route) => {
+      const real = await route.fetch();
+      const base = await real.json();
+      await route.fulfill({
+        json: {
+          ...base,
+          active_builds: [
+            {
+              id: "d000000000000042",
+              attempt: 1,
+              status: "running",
+              brief: "Build group tally plugin",
+              project: "owner/plugin-tally",
+              container: "default",
+              headline: "Testing group sync · Window A changed",
+              last_at: "2026-11-22T20:29:45+00:00",
+            },
+          ],
+        },
+      });
+    });
+    await page.route("**/api/work/desk*", (route) => route.fulfill({ json: buildDeskFixture({ finished }) }));
+
+    await page.goto("/app/waiting");
+    const buildLink = page.getByRole("link", { name: /Build group tally plugin/ });
+    await expect(buildLink).toHaveAttribute("href", "/app/work?task=d000000000000042&attempt=1");
+    await buildLink.click();
+
+    await expect(page).toHaveURL(/\/app\/work\?task=d000000000000042&attempt=1$/);
+    const panel = page.getByRole("complementary", { name: /Build inspector/ });
+    await expect(panel).toBeVisible();
+
+    // Transition to finished and verify Receipt tab stays selected across a later refresh.
+    finished = true;
+    await page.clock.runFor(4500);
+    const receiptTab = panel.getByRole("tab", { name: "Receipt" });
+    await receiptTab.click();
+    await expect(receiptTab).toHaveAttribute("aria-selected", "true");
+    await page.clock.runFor(4500);
+    await expect(receiptTab).toHaveAttribute("aria-selected", "true");
+    await expect(panel).toContainText("Plugin: tally, checks passed");
+    expect(await panel.innerText()).not.toContain("Built the shared tally plugin.");
+
+    // Session expiry hides all private build content immediately.
+    await page.route("**/api/shell", (route) =>
+      route.fulfill({ status: 403, contentType: "text/plain", headers: { "X-Dom-Session": "expired" }, body: "Forbidden" }),
+    );
+    await page.clock.fastForward(10_500);
+    await expect(page.getByRole("alert")).toContainText("Dashboard access expired");
+    expect(await page.locator("body").innerText()).not.toContain("Build group tally plugin");
+    expect(await page.locator("body").innerText()).not.toContain("Plugin: tally, checks passed");
+  });
+});
+
+test.describe("build inspector history receipt fetch and query priority", () => {
+  test.use({ viewport: { width: 1280, height: 900 } });
+
+  test("opening Inspect on a history item without telemetry loads ?task=...&attempt=... even with another linked item", async ({ page }) => {
+    await lookOn(page);
+    await page.clock.install({ time: PREVIEW_NOW });
+    const askedQueries: string[] = [];
+    await page.route("**/api/work/desk*", (route) => {
+      const url = new URL(route.request().url());
+      askedQueries.push(url.search);
+      const base = buildDeskFixture({ finished: true });
+      const secondHistory = {
+        ...base.history[0],
+        id: "d000000000000099",
+        attempt: 2,
+        brief: "Second finished build",
+        inspect: url.searchParams.get("task") === "d000000000000099" ? { ...base.history[0].inspect!, attempt: 2 } : undefined,
+      };
+      const firstHistory = { ...base.history[0], inspect: undefined };
+      return route.fulfill({ json: { ...base, history: [firstHistory, secondHistory] } });
+    });
+
+    await page.goto("/app/work?task=d000000000000042&attempt=1");
+    await page.getByRole("button", { name: /Second finished build/ }).click();
+    await page.getByRole("button", { name: "Open receipt" }).click();
+
+    await expect.poll(() => askedQueries.some((q) => q.includes("task=d000000000000099") && q.includes("attempt=2"))).toBe(true);
+    const panel = page.getByRole("complementary", { name: /Build inspector/ });
+    await expect(panel).toContainText("Attempt 2");
+  });
+});
