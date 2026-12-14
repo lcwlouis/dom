@@ -139,7 +139,11 @@ async def _inspect_payload(app, row: dict, *, requested_attempt: int | None = No
     return summary
 
 
-def _task(row: dict | None, *, inspect_payload: dict | None = None, headless: bool = False) -> dict | None:
+def _headless(row: dict) -> bool:
+    return (projects.build_snapshot(row) or {}).get("engine") == projects.SUBSCRIPTION
+
+
+def _task(row: dict | None, *, inspect_payload: dict | None = None) -> dict | None:
     if row is None:
         return None
     return {
@@ -150,7 +154,7 @@ def _task(row: dict | None, *, inspect_payload: dict | None = None, headless: bo
         "started_at": row.get("started_at"),
         "project": row.get("project"),
         "is_build": bool(row.get("project") or row.get("build_json")),
-        "headless": headless,
+        "headless": _headless(row),
         **_budget(row),
         **_guest(row),
         **({"inspect": inspect_payload} if inspect_payload is not None else {}),
@@ -199,7 +203,6 @@ async def _desk(app, lane, focus: int | None = None, *, attempt: int | None = No
         focused_row = next((row for row in history if row["id"] == focus), None)
         if focused_row is not None:
             focus_history_inspect = await _inspect_payload(app, focused_row, requested_attempt=attempt)
-    headless = (not state["enabled"]) or state["status"] != "ready"
     return {
         "linked": await linked_ref(app, "d", focus),
         "focused_inspect": focused_inspect,
@@ -209,7 +212,7 @@ async def _desk(app, lane, focus: int | None = None, *, attempt: int | None = No
         "on_this_machine": state["local"],
         "error": state["error"],
         "handoff_host": state["handoff_host"],
-        "task": _task(active_row, inspect_payload=active_inspect, headless=headless),
+        "task": _task(active_row, inspect_payload=active_inspect),
         "viewer": f"/desktop/vnc/index.html{state['q']}" if state["enabled"] else "",
         "containers": [{
             "name": item["name"], "host": item["host"], "status": item["status"], "state": item["state"],
@@ -228,6 +231,7 @@ async def _desk(app, lane, focus: int | None = None, *, attempt: int | None = No
             "id": row["public_id"], "status": shown_status(row), "container": row["container"], "steps": row["steps"],
             "attempt": int(row.get("attempt") or 1), "project": row.get("project"),
             "is_build": bool(row.get("project") or row.get("build_json")),
+            "headless": _headless(row),
             "receipt_lines": _receipt_lines(row),
             **_budget(row), **_guest(row), "brief": row["brief"], "result": _short(row.get("result")), "error": _short(row.get("error")),
             "finished": row["finished_local"], "created_at": row["created_at"],
