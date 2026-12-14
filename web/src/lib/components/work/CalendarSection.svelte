@@ -1,0 +1,82 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { getJSON, onWrite, type CalendarData, type Upcoming } from "$lib/api";
+  import { dated } from "./agenda";
+
+  let { local, now }: { local?: Upcoming[]; now: number } = $props();
+  const today = $derived(local !== undefined);
+  let calendar = $state<CalendarData | null>(null);
+  let failed = $state(false);
+  const events = $derived((calendar?.events ?? []).filter(event =>
+    Date.parse(event.end) > now && (!today || event.all_day || Date.parse(event.at) >= now)));
+  const rows = $derived(today
+    ? [...(local ?? []), ...events].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).slice(0, 3)
+    : events);
+
+  onMount(() => {
+    let request: AbortController | undefined;
+    function refresh() {
+      request?.abort();
+      const current = request = new AbortController();
+      getJSON<CalendarData>("/api/home/calendar" + (today ? "" : "?limit=20"), current.signal).then(result => {
+        if (current.signal.aborted) return;
+        calendar = result.status === "ok" || result.status === "partial" ? result : { ...result, events: [] };
+        failed = false;
+      }).catch(() => {
+        if (current.signal.aborted) return;
+        calendar = null;
+        failed = true;
+      });
+    }
+    const visible = () => { if (document.visibilityState === "visible") refresh(); };
+    // Avoid showing a previous title while permissions are being rechecked.
+    const off = onWrite(() => { calendar = null; refresh(); });
+    refresh();
+    const timer = setInterval(visible, 60000);
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      off();
+      request?.abort();
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", visible);
+    };
+  });
+</script>
+
+<section class="rounded-2xl border bg-surface px-4 py-3" aria-labelledby="schedule-title">
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <h2 id="schedule-title" class="text-title font-semibold">{today ? "Coming up" : "Calendar"}</h2>
+    {#if today}<a class="inline-flex min-h-11 items-center font-medium text-signal-strong" href="/app/work/reminders">Agenda →</a>{/if}
+  </div>
+  <p class="text-sm text-muted-foreground">Shows your main calendar and Dom's calendars{today ? "." : " · Today and tomorrow, up to 20 events."}</p>
+  {#if failed || calendar?.reason}
+    <p role="status" class="mt-2 rounded-xl bg-tint px-3 py-2 text-sm">
+      {failed ? "Couldn't read Google Calendar." : calendar?.reason}
+      {#if calendar?.status === "disconnected" || calendar?.status === "off"}
+        <a href="/app/system?section=services" class="inline-flex min-h-11 items-center font-medium underline">Settings → Services</a>
+      {/if}
+    </p>
+  {:else if !calendar}
+    <p role="status" class="py-2 text-sm">Checking calendar…</p>
+  {:else if !events.length}
+    <p class="py-2 text-sm">{today ? "No upcoming events." : "No events today or tomorrow."}</p>
+  {/if}
+  {#if rows.length}
+    <ul class="mt-2 divide-y">
+      {#each rows as row, index (index)}
+        <li class="py-2">
+          <p class="font-medium">{row.text}</p>
+          <p class="text-sm text-muted-foreground">
+            {#if row.kind !== "calendar"}{row.kind} · {/if}
+            {#if "all_day" in row && row.all_day}
+              {row.when}
+            {:else}
+              {#if Date.parse(row.at) < now}{row.kind === "calendar" ? "Now" : "Overdue"} · {/if}
+              {calendar ? dated(row.at, now, calendar.timezone) : row.when}
+            {/if}
+          </p>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+</section>

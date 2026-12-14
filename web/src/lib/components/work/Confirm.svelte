@@ -1,5 +1,8 @@
 <script lang="ts">
+  import { useLookScope } from "$lib/look.svelte";
   import * as AlertDialog from "$lib/components/ui/alert-dialog";
+
+  const look = useLookScope();
 
   // The confirm dialog every destructive Work action goes through. `onconfirm` runs first, while the caller still holds what is being confirmed.
   let {
@@ -14,7 +17,7 @@
 </script>
 
 <AlertDialog.Root bind:open>
-  <AlertDialog.Content>
+  <AlertDialog.Content class={look() === "new" ? "max-h-[calc(100dvh-1.5rem)] overflow-y-auto [overflow-wrap:anywhere] [&_button]:min-h-11" : undefined}>
     <AlertDialog.Header>
       <AlertDialog.Title>{title}</AlertDialog.Title>
       <AlertDialog.Description>{description}</AlertDialog.Description>
