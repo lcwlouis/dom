@@ -270,12 +270,15 @@ async def test_positive_int_and_store_methods_reject_booleans(tmp_path):
         task_id = await store.enqueue_desktop_task(OWNER, "Bool check")
         assert task_id is not None
 
-        with pytest.raises(ValueError):
+        for flag in (True, False):
+            with pytest.raises(ValueError, match="invalid inspect_events task_id"):
+                inspect_events._require_positive_int(flag, "task_id")
+        with pytest.raises(ValueError, match="invalid inspect_events task_id"):
             await inspect_events.record(
                 store, chat_id=OWNER, task_id=True, attempt=1,
                 kind="read", phase="explore", outcome="ok",
             )
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="invalid inspect_events attempt"):
             await inspect_events.record(
                 store, chat_id=OWNER, task_id=task_id, attempt=True,
                 kind="read", phase="explore", outcome="ok",
