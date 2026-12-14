@@ -136,9 +136,18 @@ function topSeq(inspect: TaskInspect | null | undefined): number {
   return inspect?.observations?.[0]?.seq ?? 0;
 }
 
-function buildSnapshotFromActive(task: DeskTask, target: InspectTarget): InspectSnapshot {
+function buildSnapshotFromActive(
+  task: DeskTask,
+  target: InspectTarget,
+  focusedInspect?: TaskInspect | null,
+): InspectSnapshot {
   const activeAttempt = task.attempt ?? 1;
-  const scopedInspect = task.inspect && task.inspect.attempt === target.attempt ? task.inspect : null;
+  const scopedInspect =
+    focusedInspect && focusedInspect.attempt === target.attempt
+      ? focusedInspect
+      : task.inspect && task.inspect.attempt === target.attempt
+        ? task.inspect
+        : null;
   return {
     taskId: task.id,
     attempt: target.attempt,
@@ -214,10 +223,14 @@ export function reconcileDeskSnapshot(
       next = { ...next, inspect: previous.inspect };
     }
   } else if (activeCandidate) {
-    next = buildSnapshotFromActive(activeCandidate, target);
+    next = buildSnapshotFromActive(activeCandidate, target, desk.focused_inspect);
   }
 
-  if (!next) return previous && previous.taskId === target.taskId && previous.attempt === target.attempt ? previous : null;
+  if (!next) {
+    return previous && previous.taskId === target.taskId && previous.attempt === target.attempt
+      ? { ...previous, disconnected: false }
+      : null;
+  }
 
   if (previous && previous.taskId === target.taskId && previous.attempt === target.attempt) {
     // Terminal result arriving before an old poll must win.
@@ -252,11 +265,17 @@ export function guardDeskData(previous: DeskData | null, incoming: DeskData): De
     if (previous.task && previous.task.id === incoming.task.id) {
       const prevAttempt = previous.task.attempt ?? 1;
       const nextAttempt = incoming.task.attempt ?? 1;
+      if (nextAttempt < prevAttempt) {
+        return { ...incoming, task: previous.task };
+      }
       if (isTerminalTaskStatus(previous.task.status) && !isTerminalTaskStatus(incoming.task.status)) {
         return { ...incoming, task: previous.task };
       }
+      const prevInspectAttempt = previous.task.inspect?.attempt ?? prevAttempt;
+      const nextInspectAttempt = incoming.task.inspect?.attempt ?? nextAttempt;
       if (
         prevAttempt === nextAttempt &&
+        prevInspectAttempt === nextInspectAttempt &&
         !isTerminalTaskStatus(incoming.task.status) &&
         (topSeq(incoming.task.inspect) < topSeq(previous.task.inspect) ||
           (topSeq(incoming.task.inspect) === topSeq(previous.task.inspect) && incoming.task.steps < previous.task.steps))
@@ -274,12 +293,7 @@ export function markDisconnected(previous: InspectSnapshot | null): InspectSnaps
 
 export function inspectorTabs(snapshot: InspectSnapshot): InspectorTabDef[] {
   const tabs: InspectorTabDef[] = [{ id: "activity", label: "Activity" }];
-  if (
-    isTerminalTaskStatus(snapshot.status) ||
-    snapshot.receiptLines.length > 0 ||
-    Boolean(snapshot.result) ||
-    Boolean(snapshot.error && snapshot.status !== "waiting_owner")
-  ) {
+  if (isTerminalTaskStatus(snapshot.status) || snapshot.receiptLines.length > 0) {
     tabs.push({ id: "receipt", label: "Receipt" });
   }
   return tabs;

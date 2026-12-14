@@ -118,7 +118,10 @@ def _receipt_lines(row: dict) -> list[str]:
     if not row.get("project"):
         return []
     receipt = projects.receipt_of(row)
-    return projects.receipt_lines(receipt) if receipt is not None else []
+    if receipt is None:
+        return []
+    safe_receipt = {key: value for key, value in receipt.items() if key != "manifest"}
+    return projects.receipt_lines(safe_receipt, names=False)
 
 
 async def _inspect_payload(app, row: dict, *, requested_attempt: int | None = None) -> dict:
@@ -181,12 +184,16 @@ async def _desk(app, lane, focus: int | None = None, *, attempt: int | None = No
         if row is not None and row["status"] not in DESKTOP_ACTIVE:
             history = [*history, {**row, "finished_local": ""}]
     active_row = state["task"]
-    active_inspect = (
-        await _inspect_payload(
-            app, active_row, requested_attempt=attempt if focus == active_row["id"] else None,
-        )
-        if active_row is not None else None
-    )
+    active_inspect = await _inspect_payload(app, active_row) if active_row is not None else None
+    focused_inspect = None
+    if (
+        focus is not None
+        and attempt is not None
+        and active_row is not None
+        and active_row["id"] == focus
+        and attempt != int(active_row.get("attempt") or 1)
+    ):
+        focused_inspect = await _inspect_payload(app, active_row, requested_attempt=attempt)
     focus_history_inspect = None
     if focus is not None and (active_row is None or active_row["id"] != focus):
         focused_row = next((row for row in history if row["id"] == focus), None)
@@ -195,6 +202,7 @@ async def _desk(app, lane, focus: int | None = None, *, attempt: int | None = No
     headless = (not state["enabled"]) or state["status"] != "ready"
     return {
         "linked": await linked_ref(app, "d", focus),
+        "focused_inspect": focused_inspect,
         "enabled": state["enabled"],
         "status": state["status"],
         "container": state["container"],
@@ -238,9 +246,13 @@ async def read_desk(
 ) -> dict:
     app = owner_app(request)
     focus = await ref_key(app, "d", task)
-    if not container and focus is not None and app.owner_id is not None:
+    if not container and focus is not None and app.owner_id is not None and app.desktop_worker is not None:
         focus_row = await app.store.get_desktop_task(app.owner_id, focus)
-        if focus_row is not None and focus_row["status"] in DESKTOP_ACTIVE:
+        if (
+            focus_row is not None
+            and focus_row["status"] in DESKTOP_ACTIVE
+            and focus_row["container"] in app.desktop_worker.lanes
+        ):
             container = focus_row["container"]
     return await _desk(app, _lane(app, container), focus, attempt=attempt)
 

@@ -1,8 +1,6 @@
 <script lang="ts">
   import Clock from "@lucide/svelte/icons/clock";
-  import Globe from "@lucide/svelte/icons/globe";
   import ShieldCheck from "@lucide/svelte/icons/shield-check";
-  import ResultText from "$lib/components/code/ResultText.svelte";
   import { ago, moment } from "$lib/components/kit/status";
   import { Badge } from "$lib/components/ui/badge";
   import type { InspectOutcome } from "$lib/api";
@@ -143,7 +141,7 @@
         <p class="rounded-xl border border-dashed px-3.5 py-4 text-sm text-muted-foreground">{NO_ACTIVITY_COPY}</p>
       {:else}
         <ol class="grid gap-2" aria-label="Observed build activity, newest first">
-          {#each observations as obs (`${obs.task_id}-${obs.attempt}-${obs.seq}`)}
+          {#each observations as obs (`${snapshot.taskId}-${obs.attempt}-${obs.seq}`)}
             <li
               class={cn(
                 "grid gap-1 rounded-xl border px-3 py-2.5 text-sm",
@@ -182,25 +180,7 @@
             {/each}
           </ul>
         </section>
-      {/if}
-
-      {#if snapshot.result}
-        <figure class="grid gap-1.5">
-          <figcaption class="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <Globe class="size-3.5" aria-hidden="true" />
-            {snapshot.isBuild ? "In his own words (not checked)" : "Result, as the web gave it (not checked)"}
-          </figcaption>
-          <ResultText text={snapshot.result} class="max-h-72 overflow-auto rounded-xl border border-dashed bg-canvas/50 p-3 text-sm" />
-        </figure>
-      {/if}
-
-      {#if snapshot.error && snapshot.status !== "waiting_owner"}
-        <p class="max-h-60 overflow-auto rounded-xl border border-coral/45 bg-coral-tint p-3 text-sm wrap-anywhere whitespace-pre-wrap text-coral">
-          {snapshot.error}
-        </p>
-      {/if}
-
-      {#if !snapshot.receiptLines.length && !snapshot.result && (!snapshot.error || snapshot.status === "waiting_owner")}
+      {:else}
         <p class="rounded-xl border border-dashed px-3.5 py-4 text-sm text-muted-foreground">
           No receipt recorded for attempt {snapshot.attempt} yet.
         </p>

@@ -704,7 +704,6 @@ export type StepBudget = {
 };
 export type InspectOutcome = "ok" | "changed" | "no_change" | "failed" | "blocked" | "waiting_owner" | "unknown";
 export type InspectObservation = {
-  task_id: number;
   attempt: number;
   seq: number;
   kind: string;
@@ -778,6 +777,7 @@ export type DeskHistory = {
 } & StepBudget & GuestOrigin;
 export type DeskData = {
   linked?: string | null;
+  focused_inspect?: TaskInspect | null;
   enabled: boolean;
   status: string;
   container: string | null;

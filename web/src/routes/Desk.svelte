@@ -77,12 +77,12 @@
   function query() {
     const out = new URLSearchParams();
     if (container) out.set("container", container);
-    if (linked?.startsWith("task-") && (selected === linked || inspectTarget?.taskId === linked.slice(5))) {
-      out.set("task", linked.slice(5));
-      if (linkedAttempt !== null) out.set("attempt", String(linkedAttempt));
-    } else if (inspectOpen && inspectTarget) {
+    if (inspectOpen && inspectTarget) {
       out.set("task", inspectTarget.taskId);
       out.set("attempt", String(inspectTarget.attempt));
+    } else if (linked?.startsWith("task-") && selected === linked) {
+      out.set("task", linked.slice(5));
+      if (linkedAttempt !== null) out.set("attempt", String(linkedAttempt));
     }
     const text = out.toString();
     return text ? `?${text}` : "";
@@ -102,9 +102,13 @@
     }
     inspectTarget = { taskId: id, attempt };
     inspectOpen = true;
-    if (guardedDesk) {
-      const next = reconcileDeskSnapshot(sameTarget ? inspectSnapshot : null, guardedDesk, inspectTarget);
+    let next: InspectSnapshot | null = null;
+    if (activeDesk) {
+      next = reconcileDeskSnapshot(sameTarget ? inspectSnapshot : null, activeDesk, inspectTarget);
       if (next) inspectSnapshot = next;
+    }
+    if (!next?.inspect && !desk.busy) {
+      void desk.load(query());
     }
   }
 
@@ -156,10 +160,10 @@
       else if (own.data?.linked) linked = ownKey(own.data.linked);
       if (items.some((item) => item.key === linked)) {
         selected = linked;
-        if (look.on && linked.startsWith("task-") && guardedDesk) {
+        if (look.on && linked.startsWith("task-") && activeDesk) {
           const resolvedId = linked.slice(5);
-          const active = guardedDesk.task?.id === resolvedId ? guardedDesk.task : null;
-          const hist = guardedDesk.history.find((row) => row.id === resolvedId) ?? null;
+          const active = activeDesk.task?.id === resolvedId ? activeDesk.task : null;
+          const hist = activeDesk.history.find((row) => row.id === resolvedId) ?? null;
           if (active) {
             openInspect(active.id, linkedAttempt ?? active.attempt ?? 1, "activity");
           } else if (hist) {

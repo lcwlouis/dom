@@ -747,6 +747,8 @@ async def test_desk_inspect_isolates_attempts_reused_containers_and_finished_rec
         "project": "owner/plugin-tally",
         "outcome": "done",
         "checks": ["tests", "plugin"],
+        "manifest": {"test": "pytest -q tests/secret_path.py", "run": "python3 -m app"},
+        "tests_changed": ["tests/secret_path.py"],
         "tests": {"status": "pass", "seconds": 1.2},
         "plugin": {"name": "tally", "tests": "pass", "trial": "pass", "page": "pass"},
     }
@@ -774,15 +776,18 @@ async def test_desk_inspect_isolates_attempts_reused_containers_and_finished_rec
             kind="browse", phase="explore", outcome="ok", artifact_kind="page",
         )
         mismatched = (await client.get("/api/work/desk", params={"task": ref(app, "d", second_id), "attempt": 2})).json()
-        assert mismatched["task"]["inspect"]["attempt"] == 2
-        assert mismatched["task"]["inspect"]["is_active_attempt"] is False
-        assert mismatched["task"]["inspect"]["observations"] == []
+        assert mismatched["task"]["inspect"]["attempt"] == 1
+        assert len(mismatched["task"]["inspect"]["observations"]) == 1
+        assert mismatched["focused_inspect"]["attempt"] == 2
+        assert mismatched["focused_inspect"]["is_active_attempt"] is False
+        assert mismatched["focused_inspect"]["observations"] == []
 
         # Finished task deep link includes receipt lines and attempt observations (including the earlier failed check).
         finished = (await client.get("/api/work/desk", params={"task": ref(app, "d", first_id), "attempt": 1})).json()
         hist = next(row for row in finished["history"] if row["id"] == ref(app, "d", first_id))
         assert hist["attempt"] == 1
         assert hist["receipt_lines"]
+        assert all("pytest" not in line and "secret_path.py" not in line for line in hist["receipt_lines"])
         assert [obs["outcome"] for obs in hist["inspect"]["observations"]] == ["ok", "failed"]
 
 
@@ -796,9 +801,10 @@ async def test_waiting_and_dm_notices_link_to_exact_task_and_attempt(make_app, b
     task_id = await app.store.enqueue_desktop_task(OWNER, "Build helper plugin")
     assert task_id is not None
     app.store._conn.execute(
-        "UPDATE desktop_tasks SET project = 'owner/plugin-helper', build_json = '{\"kind\":\"owner\",\"name\":\"plugin-helper\"}', attempt = 2 WHERE id = ?",
+        "UPDATE desktop_tasks SET project = 'owner/plugin-helper', build_json = '{\"kind\":\"owner\",\"name\":\"plugin-helper\"}' WHERE id = ?",
         (task_id,),
     )
+    assert await app.store.bump_desktop_task_attempt(task_id, OWNER) == 2
     await app.store.update_desktop_task(task_id, OWNER, ("queued",), "running")
     await inspect_events.record(
         app.store, chat_id=OWNER, task_id=task_id, attempt=2,
@@ -823,3 +829,42 @@ async def test_waiting_and_dm_notices_link_to_exact_task_and_attempt(make_app, b
         for button in row_buttons if button.url
     ]
     assert budget_buttons == [f"https://example.org/app/work?task={task_ref}&attempt=2"]
+
+
+async def test_desk_active_task_inspect_never_leaks_other_attempt_and_missing_container_does_not_404(make_app, browser):
+    from dom.desktop import inspect_events
+
+    app = make_app()
+    two_containers(app)
+    task_id = await app.store.enqueue_desktop_task(OWNER, "Retryable build")
+    assert task_id is not None
+    await app.store.update_desktop_task(task_id, OWNER, ("queued",), "running")
+    await inspect_events.record(
+        app.store, chat_id=OWNER, task_id=task_id, attempt=1,
+        kind="run_check", phase="unit_tests", outcome="failed", artifact_kind="tests", reason="tests",
+    )
+    assert await app.store.bump_desktop_task_attempt(task_id, OWNER) == 2
+    task_ref = ref(app, "d", task_id)
+
+    # Second task on a container not present in desktop_worker.lanes (missing container deep link).
+    orphan_id = await app.store.enqueue_desktop_task(OWNER, "Orphan container task", "missing_lane")
+    assert orphan_id is not None
+    await app.store.update_desktop_task(orphan_id, OWNER, ("queued",), "running")
+    orphan_ref = ref(app, "d", orphan_id)
+
+    async with browser(app) as client:
+        # Requesting attempt=1 while active attempt is 2 must NOT put attempt 1 into task["inspect"].
+        res = (await client.get("/api/work/desk", params={"task": task_ref, "attempt": 1})).json()
+        assert res["task"]["attempt"] == 2
+        assert res["task"]["inspect"]["attempt"] == 2
+        assert res["task"]["inspect"]["headline"] == "No activity reported yet"
+        assert res["task"]["inspect"]["observations"] == []
+        assert res["focused_inspect"]["attempt"] == 1
+        assert res["focused_inspect"]["is_active_attempt"] is False
+        assert [obs["outcome"] for obs in res["focused_inspect"]["observations"]] == ["failed"]
+        assert all("task_id" not in obs for obs in res["focused_inspect"]["observations"])
+
+        # Deep link to a task on a missing container must return 200 (not 404).
+        orphan_res = await client.get("/api/work/desk", params={"task": orphan_ref, "attempt": 1})
+        assert orphan_res.status_code == 200
+        assert orphan_res.json()["container"] == "default"

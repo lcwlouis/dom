@@ -12,7 +12,6 @@ function buildDeskFixture(opts: { empty?: boolean; finished?: boolean; steps?: n
     ? []
     : [
         {
-          task_id: 42,
           attempt: 1,
           seq: 2,
           kind: "accept",
@@ -27,7 +26,6 @@ function buildDeskFixture(opts: { empty?: boolean; finished?: boolean; steps?: n
           reason_label: null,
         },
         {
-          task_id: 42,
           attempt: 1,
           seq: 1,
           kind: "run_check",
@@ -249,6 +247,7 @@ test.describe("build inspector deep links, tab persistence, Waiting, and session
     await page.clock.runFor(4500);
     await expect(receiptTab).toHaveAttribute("aria-selected", "true");
     await expect(panel).toContainText("Plugin: tally, checks passed");
+    expect(await panel.innerText()).not.toContain("Built the shared tally plugin.");
 
     // Session expiry hides all private build content immediately.
     await page.route("**/api/shell", (route) =>
@@ -258,5 +257,37 @@ test.describe("build inspector deep links, tab persistence, Waiting, and session
     await expect(page.getByRole("alert")).toContainText("Dashboard access expired");
     expect(await page.locator("body").innerText()).not.toContain("Build group tally plugin");
     expect(await page.locator("body").innerText()).not.toContain("Plugin: tally, checks passed");
+  });
+});
+
+test.describe("build inspector history receipt fetch and query priority", () => {
+  test.use({ viewport: { width: 1280, height: 900 } });
+
+  test("opening Inspect on a history item without telemetry loads ?task=...&attempt=... even with another linked item", async ({ page }) => {
+    await lookOn(page);
+    await page.clock.install({ time: PREVIEW_NOW });
+    const askedQueries: string[] = [];
+    await page.route("**/api/work/desk*", (route) => {
+      const url = new URL(route.request().url());
+      askedQueries.push(url.search);
+      const base = buildDeskFixture({ finished: true });
+      const secondHistory = {
+        ...base.history[0],
+        id: "d000000000000099",
+        attempt: 2,
+        brief: "Second finished build",
+        inspect: url.searchParams.get("task") === "d000000000000099" ? { ...base.history[0].inspect!, attempt: 2 } : undefined,
+      };
+      const firstHistory = { ...base.history[0], inspect: undefined };
+      return route.fulfill({ json: { ...base, history: [firstHistory, secondHistory] } });
+    });
+
+    await page.goto("/app/work?task=d000000000000042&attempt=1");
+    await page.getByRole("button", { name: /Second finished build/ }).click();
+    await page.getByRole("button", { name: "Open receipt" }).click();
+
+    await expect.poll(() => askedQueries.some((q) => q.includes("task=d000000000000099") && q.includes("attempt=2"))).toBe(true);
+    const panel = page.getByRole("complementary", { name: /Build inspector/ });
+    await expect(panel).toContainText("Attempt 2");
   });
 });

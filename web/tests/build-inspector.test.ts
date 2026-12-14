@@ -29,7 +29,6 @@ function makeInspect(overrides: Partial<TaskInspect> = {}): TaskInspect {
     age_label: "15s ago",
     observations: [
       {
-        task_id: 1,
         attempt: 1,
         seq: 2,
         kind: "accept",
@@ -44,7 +43,6 @@ function makeInspect(overrides: Partial<TaskInspect> = {}): TaskInspect {
         reason_label: null,
       },
       {
-        task_id: 1,
         attempt: 1,
         seq: 1,
         kind: "run_check",
@@ -170,25 +168,180 @@ describe("build-inspector stale-response and isolation guards", () => {
     assert.equal(guarded.task, null);
   });
 
-  it("ignores out-of-order older observation sequences on the active attempt", () => {
+  it("ignores lower seq independently even when steps increased", () => {
+    const target = { taskId: "d000000000000001", attempt: 1 };
+    const newer = reconcileDeskSnapshot(null, makeDesk({ task: makeTask({ steps: 10 }) }), target);
+    assert.ok(newer);
+    const lowerSeqHigherSteps = makeInspect({
+      observations: [makeInspect().observations[1]], // seq 1 < seq 2
+      headline: "Running project tests · Tests failed",
+    });
+    const out = reconcileDeskSnapshot(
+      newer,
+      makeDesk({ task: makeTask({ steps: 15, inspect: lowerSeqHigherSteps }) }),
+      target,
+    );
+    assert.ok(out);
+    assert.equal(out.inspect?.observations[0]?.seq, 2);
+    assert.equal(out.steps, 10);
+  });
+
+  it("ignores lower steps independently when observation seq is equal", () => {
     const target = { taskId: "d000000000000001", attempt: 1 };
     const newer = reconcileDeskSnapshot(null, makeDesk({ task: makeTask({ steps: 14 }) }), target);
     assert.ok(newer);
-    const olderInspect = makeInspect({
-      observations: [makeInspect().observations[1]],
-      headline: "Running project tests · Tests failed",
-    });
-    const older = reconcileDeskSnapshot(
+    const out = reconcileDeskSnapshot(
       newer,
-      makeDesk({ task: makeTask({ steps: 11, inspect: olderInspect }) }),
+      makeDesk({ task: makeTask({ steps: 9, inspect: makeInspect() }) }), // same seq 2, lower steps
       target,
     );
-    assert.ok(older);
-    assert.equal(older.steps, 14);
-    assert.equal(older.inspect?.observations[0]?.seq, 2);
+    assert.ok(out);
+    assert.equal(out.steps, 14);
   });
 
-  it("isolates reused containers, mismatched attempts, and preserves dated observations when disconnected", () => {
+  it("filters mixed attempts inside one inspect payload in selectScopedObservations", () => {
+    const mixed = makeInspect({
+      attempt: 1,
+      observations: [
+        ...makeInspect().observations,
+        {
+          attempt: 2,
+          seq: 1,
+          kind: "browse",
+          phase: "explore",
+          outcome: "ok",
+          artifact_kind: "page",
+          reason: null,
+          at: "2026-11-22T20:29:50+00:00",
+          action_label: "Opening page",
+          outcome_label: "Page confirmed",
+          summary: "Opening page · Page confirmed",
+          reason_label: null,
+        },
+      ],
+    });
+    const scoped = selectScopedObservations(mixed, { taskId: "d000000000000001", attempt: 1 });
+    assert.equal(scoped.length, 2);
+    assert.ok(scoped.every((obs) => obs.attempt === 1));
+    assert.deepEqual(selectScopedObservations(makeInspect({ attempt: 2 }), { taskId: "d000000000000001", attempt: 1 }), []);
+  });
+
+  it("rejects mismatched inspect attempts in buildSnapshotFromActive and buildSnapshotFromHistory", () => {
+    const target = { taskId: "d000000000000001", attempt: 1 };
+    const wrongActive = reconcileDeskSnapshot(
+      null,
+      makeDesk({ task: makeTask({ attempt: 2, inspect: makeInspect({ attempt: 2 }) }) }),
+      target,
+    );
+    assert.ok(wrongActive);
+    assert.equal(wrongActive.inspect, null);
+
+    const wrongHistory = reconcileDeskSnapshot(
+      null,
+      makeDesk({
+        history: [
+          {
+            id: "d000000000000001",
+            status: "done",
+            container: "default",
+            steps: 18,
+            attempt: 2,
+            steps_budget: 50,
+            extra_steps: 0,
+            total_steps_budget: 50,
+            brief: "Build tally plugin",
+            result: "Done.",
+            error: "",
+            finished: "Sun 22 Nov 20:30",
+            created_at: "2026-11-22T20:25:00+00:00",
+            finished_at: "2026-11-22T20:30:00+00:00",
+            receipt_lines: ["Tests: pass"],
+            inspect: makeInspect({ attempt: 2 }),
+          },
+        ],
+      }),
+      target,
+    );
+    assert.ok(wrongHistory);
+    assert.equal(wrongHistory.inspect, null);
+  });
+
+  it("keeps pinned older attempt inspect frozen even when active attempt advances", () => {
+    const target = { taskId: "d000000000000001", attempt: 1 };
+    const pinned = reconcileDeskSnapshot(null, makeDesk({ task: makeTask({ attempt: 1, steps: 12 }) }), target);
+    assert.ok(pinned);
+
+    const nextActive = reconcileDeskSnapshot(
+      pinned,
+      makeDesk({
+        task: makeTask({
+          attempt: 2,
+          steps: 40,
+          inspect: makeInspect({ attempt: 2, active_attempt: 2, headline: "Opening page · Page confirmed" }),
+        }),
+      }),
+      target,
+    );
+    assert.ok(nextActive);
+    assert.equal(nextActive.attempt, 1);
+    assert.equal(nextActive.steps, 12);
+    assert.equal(nextActive.inspect?.headline, "Testing group sync · Window A changed");
+  });
+
+  it("uses focused_inspect when requesting an older attempt while a newer attempt is active", () => {
+    const target = { taskId: "d000000000000001", attempt: 1 };
+    const snap = reconcileDeskSnapshot(
+      null,
+      makeDesk({
+        task: makeTask({
+          attempt: 2,
+          steps: 3,
+          inspect: makeInspect({ attempt: 2, active_attempt: 2, headline: "No activity reported yet", observations: [] }),
+        }),
+        focused_inspect: makeInspect({ attempt: 1, active_attempt: 2, is_active_attempt: false }),
+      }),
+      target,
+    );
+    assert.ok(snap);
+    assert.equal(snap.attempt, 1);
+    assert.equal(snap.activeAttempt, 2);
+    assert.equal(snap.inspect?.attempt, 1);
+    assert.equal(snap.inspect?.headline, "Testing group sync · Window A changed");
+  });
+
+  it("guards active-task stale responses and compares inspect attempts in guardDeskData", () => {
+    const prev = makeDesk({ task: makeTask({ attempt: 1, steps: 12 }) });
+    const staleLowerSeq = makeDesk({
+      task: makeTask({
+        attempt: 1,
+        steps: 15,
+        inspect: makeInspect({ attempt: 1, observations: [makeInspect().observations[1]] }),
+      }),
+    });
+    assert.equal(guardDeskData(prev, staleLowerSeq).task?.inspect?.observations[0]?.seq, 2);
+
+    const terminalPrev = makeDesk({ task: makeTask({ status: "done", steps: 20 }) });
+    const staleRunning = makeDesk({ task: makeTask({ status: "running", steps: 10 }) });
+    assert.equal(guardDeskData(terminalPrev, staleRunning).task?.status, "done");
+
+    // Newer attempt starting at seq 1 / steps 1 must NOT be dropped by attempt 1's higher seq/steps.
+    const olderAttempt = makeDesk({ task: makeTask({ attempt: 1, steps: 20 }) });
+    const newerAttempt = makeDesk({
+      task: makeTask({
+        attempt: 2,
+        steps: 1,
+        inspect: makeInspect({ attempt: 2, active_attempt: 2, observations: [makeInspect().observations[1]] }),
+      }),
+    });
+    const accepted = guardDeskData(olderAttempt, newerAttempt);
+    assert.equal(accepted.task?.attempt, 2);
+    assert.equal(accepted.task?.steps, 1);
+
+    // Stale older-attempt poll must not overwrite newer attempt.
+    assert.equal(guardDeskData(newerAttempt, olderAttempt).task?.attempt, 2);
+  });
+
+  it("isolates reused containers and clears disconnected when the task is gone", () => {
     const target = { taskId: "d000000000000001", attempt: 1 };
     const snap1 = reconcileDeskSnapshot(null, makeDesk({ task: makeTask() }), target);
     assert.ok(snap1);
@@ -209,13 +362,14 @@ describe("build-inspector stale-response and isolation guards", () => {
     assert.equal(reused.taskId, "d000000000000001");
     assert.equal(reused.inspect?.headline, "Testing group sync · Window A changed");
 
-    // Mismatched attempt returns no observations from another attempt.
-    assert.deepEqual(selectScopedObservations(makeInspect({ attempt: 2 }), { taskId: "d000000000000001", attempt: 1 }), []);
-
-    // Disconnected keeps the dated safe observations.
+    // Disconnected keeps the dated safe observations, and clears once the task is gone on a fresh response.
     const disc = markDisconnected(snap1);
     assert.ok(disc);
     assert.equal(disc.disconnected, true);
     assert.equal(disc.inspect?.observations.length, 2);
+
+    const recoveredGone = reconcileDeskSnapshot(disc, makeDesk({ task: null, history: [] }), target);
+    assert.ok(recoveredGone);
+    assert.equal(recoveredGone.disconnected, false);
   });
 });
