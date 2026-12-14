@@ -13,11 +13,21 @@ function normalise(path: string): string {
 
 export const route = new Route();
 
+// popstate arrives after the address changes. Keep the rendered entry's position
+// so cancelling Back or Forward can return to it without losing forward history.
+let position = history.state?.routeIndex ?? 0;
+history.replaceState({ ...history.state, routeIndex: position }, "");
+const guards = new Set<() => boolean>();
+export function guardHistory(allow: () => boolean) {
+  guards.add(allow);
+  return () => { guards.delete(allow); };
+}
+
 /** Go to an /app page in place. `replace` swaps the current history entry (a link that only forwards). */
 export function navigate(href: string, { replace = false }: { replace?: boolean } = {}) {
   const url = new URL(href, location.href);
-  if (replace) history.replaceState({}, "", url);
-  else history.pushState({}, "", url);
+  if (replace) history.replaceState({routeIndex: position}, "", url);
+  else history.pushState({routeIndex: ++position}, "", url);
   route.path = normalise(url.pathname);
   route.search = url.search;
   window.scrollTo({ top: 0 });
@@ -41,7 +51,13 @@ export function interceptLinks(event: MouseEvent) {
   }
 }
 
-addEventListener("popstate", () => {
+addEventListener("popstate", (event) => {
+  const target = event.state?.routeIndex ?? 0;
+  if (target !== position && [...guards].some(allow => !allow())) {
+    history.go(position - target);
+    return;
+  }
+  position = target;
   route.path = normalise(location.pathname);
   route.search = location.search;
 });

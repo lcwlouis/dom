@@ -144,3 +144,47 @@ test("a second query aborts the previous search without replacing the new result
   release();
   await expect(page.locator("main")).toContainText("Results for “second”");
 });
+
+test("Classic journal proposals cannot be filed", async ({page}) => {
+  await page.route("**/layered/inbox", route => route.fulfill({json:{pages:[],items:[
+    {id:93,kind:"journal_check",kind_label:"Journal",text:"A fictional walk",state:"needs_owner"}
+  ]}}));
+  await page.goto(layered+"/inbox");
+  await expect(page.getByText("A fictional walk")).toBeVisible();
+  await expect(page.getByRole("button",{name:"File it"})).toHaveCount(0);
+});
+
+test("Back protects unsaved Library notes", async ({page}) => {
+  await enable(page);
+  await page.goto("/app/memory");
+  await page.locator('a[href="/app/memory?file=SOUL.md"]').first().click();
+  await page.getByRole("tab",{name:"Edit",exact:true}).click();
+  await page.locator("#memory-text").fill("Keep this draft");
+  page.once("dialog", dialog => dialog.dismiss());
+  await page.evaluate(() => new Promise<void>(resolve => {
+    window.addEventListener("popstate", () => resolve(), {once:true});
+    history.back();
+  }));
+  await expect(page).toHaveURL(/file=SOUL.md/);
+  await expect(page.locator("#memory-text")).toHaveValue("Keep this draft");
+  page.once("dialog", dialog => dialog.accept());
+  await page.evaluate(() => history.back());
+  await expect(page.locator("[data-shelf-label]")).toHaveCount(3);
+});
+
+test("a stalled media refresh expires the open preview and thumbnail", async ({page}) => {
+  await enable(page);
+  await page.clock.install();
+  let stall = false;
+  await page.route("**/api/media/files", route => stall ? undefined : route.fulfill({json:{next:null,
+    files:[2,3].map(id => ({chat_id:7,msg_id:id,kind:"photo",chat:"Test room",at:"2026-01-01",text:"Gate "+id,stored:true,url:"/api/media/files/7/"+id}))}}));
+  await page.route("**/api/media/files/7/*", route => route.fulfill({contentType:"image/svg+xml",body:'<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"/>'}));
+  await page.goto("/app/work/library");
+  await page.getByAltText("Gate 2").click();
+  await expect(page.locator('a[download][href*="/api/media/"]')).toBeVisible();
+  stall = true;
+  await page.clock.fastForward(30000);
+  await page.clock.fastForward(12000);
+  await expect(page.getByAltText(/^Gate/)).toHaveCount(0);
+  await expect(page.locator('a[download][href*="/api/media/"]')).toHaveCount(0);
+});
