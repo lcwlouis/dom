@@ -42,6 +42,7 @@
   import ReviewItem from "$lib/components/waiting/ReviewItem.svelte";
   import { approveAllMessage, approveInBatches, groupByNote, outcomes, problems, type Outcome } from "$lib/components/waiting/review";
   import Confirm from "$lib/components/work/Confirm.svelte";
+  import { deskTaskDeepLink } from "$lib/components/work/build-inspector";
   import { LINKED, linkedId, reveal } from "$lib/deep-link";
   import { queueSentence } from "$lib/queue";
   import { shell } from "$lib/shell.svelte";
@@ -492,6 +493,16 @@
                     <ScrollRegion label={`Details of ${perm.action_label}`} class="max-h-48">
                       <p class="break-words whitespace-pre-line text-muted-foreground">{perm.detail}</p>
                     </ScrollRegion>
+                  {/if}
+                  {#if perm.task}
+                    <p class="text-sm">
+                      <a
+                        href={deskTaskDeepLink(perm.task.id, perm.task.attempt)}
+                        class="font-medium text-signal-strong underline underline-offset-2"
+                      >
+                        Inspect task #{perm.task.id}
+                      </a>
+                    </p>
                   {/if}
                   {#snippet actions()}
                     <Button disabled={page.busy} onclick={() => decideDesktopPermission(perm.id, "once")}>{perm.can_allow_session ? "Allow for today" : "Allow once"}</Button>

@@ -696,10 +696,59 @@ export type ChatsData = {
 /** GET /api/work/* and the Work writes (dom/web/api_work.py). Every write answers { ok, message, ...the tab's data }. */
 // steps_budget: the step budget the task started with (null on tasks from before v0.8.3); extra_steps: steps added since;
 // auto_extra_steps: those of them the task added by itself.
-export type StepBudget = { steps_budget: number | null; extra_steps: number; auto_extra_steps?: number };
+export type StepBudget = {
+  steps_budget: number | null;
+  extra_steps: number;
+  auto_extra_steps?: number;
+  total_steps_budget?: number | null;
+};
+export type InspectOutcome = "ok" | "changed" | "no_change" | "failed" | "blocked" | "waiting_owner" | "unknown";
+export type InspectObservation = {
+  task_id: number;
+  attempt: number;
+  seq: number;
+  kind: string;
+  phase: string;
+  outcome: InspectOutcome;
+  artifact_kind: string | null;
+  reason: string | null;
+  at: string;
+  action_label: string;
+  outcome_label: string;
+  summary: string;
+  reason_label: string | null;
+};
+export type TaskInspect = {
+  attempt: number;
+  active_attempt?: number;
+  is_active_attempt?: boolean;
+  headline: string;
+  summary: string;
+  last_action: string | null;
+  last_outcome: InspectOutcome | null;
+  last_result: string | null;
+  last_at: string | null;
+  age_seconds: number | null;
+  age_label: string | null;
+  observations: InspectObservation[];
+};
 // guest_chat and guest_asker are set only on a task that a group or a friend asked for (after the owner's OK).
 export type GuestOrigin = { guest_chat?: string; guest_asker?: string };
-export type DeskTask = { id: string; status: string; steps: number; brief: string; error: string | null; created_at: string } & StepBudget & GuestOrigin;
+export type DeskTask = {
+  id: string;
+  status: string;
+  attempt?: number;
+  container?: string;
+  steps: number;
+  brief: string;
+  error: string | null;
+  created_at: string;
+  started_at?: string | null;
+  project?: string | null;
+  is_build?: boolean;
+  headless?: boolean;
+  inspect?: TaskInspect;
+} & StepBudget & GuestOrigin;
 export type DeskContainer = {
   name: string;
   host: string;
@@ -708,13 +757,18 @@ export type DeskContainer = {
   tone: "waiting" | "starting" | "running" | "refused" | "error" | "off";
   detail: string;
   selected: boolean;
-  task: { id: string; status: string } | null;
+  task: { id: string; status: string; attempt?: number; brief?: string } | null;
 };
 export type DeskHistory = {
   id: string;
   status: string;
   container: string;
   steps: number;
+  attempt?: number;
+  project?: string | null;
+  is_build?: boolean;
+  receipt_lines?: string[];
+  inspect?: TaskInspect;
   brief: string;
   result: string;
   error: string;
@@ -1016,6 +1070,17 @@ export type PendingPermission = {
   dashboard_only?: boolean;
   /** The guests a calendar change emails: decision "invites" allows it once and allows invites to them from now on. */
   invitees?: string[];
+  task?: { id: string; attempt: number; status: string; brief: string };
+};
+export type ActiveBuildSummary = {
+  id: string;
+  attempt: number;
+  status: string;
+  brief: string;
+  project: string | null;
+  container: string;
+  headline: string;
+  last_at: string | null;
 };
 /** The button that answers a guest card with decision "invites". */
 export function invitesLabel(count: number): string {
@@ -1118,6 +1183,7 @@ export type WaitingData = {
   sending: PendingSend[];
   cards: WaitingCard[];
   desktop_permissions?: PendingPermission[];
+  active_builds?: ActiveBuildSummary[];
   secret_requests?: PendingSecretRequest[];
   settled: { id: string; label: string; status: string; outcome: string; title: string; created_at: string }[];
   notices: { network: string; storage: string };

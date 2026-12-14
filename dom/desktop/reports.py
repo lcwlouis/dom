@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from dom import notice, projects, salvage
 from dom.actions import MAX_BUBBLES, Actions, Bubble, SendFile
 from dom.agent import malformed_shape, parse_actions
+from dom.desktop import inspect_events
 from dom.desktop.receipts import SHORT_OF_DONE, STATUS_LABELS, extension_note, record_task_receipt, shown_status
 from dom.desktop.sandbox import DEFAULT
 from dom.desktop.tools import untrusted
@@ -97,6 +98,8 @@ class DesktopReports:
         where = "" if container == DEFAULT or for_chat else f" on the {container} desktop"
         whose = f" for {for_chat}" if for_chat else ""
         ref = await app.store.public_id("d", task_id)
+        task_row = await app.store.get_desktop_task(chat_id, task_id)
+        attempt = int(task_row.get("attempt") or 1) if task_row else 1
         buttons = [
             InlineKeyboardButton(text=f"Keep going (+{extra} steps)", callback_data=f"desktop:more:{ref}:{token}"),
             InlineKeyboardButton(text="Wrap up now", callback_data=f"desktop:wrap:{ref}:{token}"),
@@ -105,7 +108,7 @@ class DesktopReports:
             app, chat_id, f"Desktop task #{ref}{whose} is out of {why}",
             [f"It used {steps} steps{where}, extended itself once, and isn't done.",
              "Keep going, or wrap up? No answer wraps up."],
-            path=f"/app/work?task={ref}", buttons=buttons,
+            path=inspect_events.task_path(ref, attempt), buttons=buttons,
         )
         if not isinstance(message_id := getattr(sent, "message_id", None), int):
             return False
@@ -259,7 +262,8 @@ class DesktopReports:
                    f"{TRY_AGAIN} starts the same build once more, or reply to say what to change."]
         try:
             await notice.send_notice(
-                app, row["chat_id"], f"No card for {name}", details, path=f"/app/work?task={ref}",
+                app, row["chat_id"], f"No card for {name}", details,
+                path=inspect_events.task_path(ref, int(row.get("attempt") or 1)),
                 buttons=[InlineKeyboardButton(text=TRY_AGAIN, callback_data=f"desktop:again:{ref}")],
                 max_lines=max(len(details), notice.MAX_DETAILS), line_limit=REASON_LIMIT,
             )
@@ -288,7 +292,8 @@ class DesktopReports:
             details += projects.receipt_lines(receipt)
         try:
             await notice.send_notice(
-                app, row["chat_id"], f"{word}: {shorten(row['brief'], 40)}", details, path=f"/app/work?task={ref}",
+                app, row["chat_id"], f"{word}: {shorten(row['brief'], 40)}", details,
+                path=inspect_events.task_path(ref, int(row.get("attempt") or 1)),
                 max_lines=max(len(details), notice.MAX_DETAILS), line_limit=REASON_LIMIT,
             )
         except Exception as exc:
