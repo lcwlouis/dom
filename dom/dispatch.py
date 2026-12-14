@@ -706,7 +706,8 @@ class Dispatcher:
                 ):
                     earlier = self._last_beat.get(chat_id)
                     self._last_beat[chat_id] = self.now()  # held while it is on its way; set again when it lands
-                    arrival.beat = self._spawn(self._first_beat(arrival, verdict.emoji, earlier))
+                    with turn_log.track(arrival.trace):
+                        arrival.beat = self._spawn(self._first_beat(arrival, verdict.emoji, earlier))
         # The owner's DM answers an offline Dom after its whole 2-4 s wait, as it did when only urgency was asked, so a
         # burst of messages is one turn; online, Jev's "done" ends the wait early.
         if verdict.ready and not (state == "offline" and scope == "owner_dm") \
