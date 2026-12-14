@@ -48,19 +48,24 @@
   let newTime = $state("");
 
   let creating = $state(false);
-  let clock = $state(Date.now());
-  let received = $state(Date.now());
-  $effect(() => {
-    if (page.data) received = Date.now();
-  });
-  const now = $derived(page.data ? Date.parse(page.data.now) + Math.max(0, clock - received) : clock);
+  // Classify reminders against the server clock from the same snapshot as their status and due time.
+  const now = $derived(page.data ? Date.parse(page.data.now) : Date.now());
   const zone = $derived(page.data?.timezone ?? "UTC");
   const today = $derived(ownerDate(now, zone));
 
   onMount(() => {
     void initial();
-    const timer = setInterval(() => { clock = Date.now(); }, 15000);
-    return () => clearInterval(timer);
+    function refresh() {
+      if (!document.hidden && !page.busy) void page.load(linked ? `?id=${linked}` : "");
+    }
+    const timer = setInterval(refresh, 15000);
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", refresh);
+    };
   });
 
   async function initial() {

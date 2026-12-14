@@ -1,1 +1,1 @@
-- **Today and work in the New look.** Review decisions and upcoming events, preview reminders before saving, resume handoffs and inspect scheduled jobs.
+- **Today and work in the New look.** Review decisions and upcoming events, preview reminders before saving, resume handoffs and preview the displayed job revision. Agenda refreshes reminders while open and on return.

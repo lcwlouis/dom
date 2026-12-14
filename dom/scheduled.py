@@ -618,7 +618,7 @@ class ScheduledJobs:
         state, _ = app.dispatch.presence.peek(await app.store.get_presence(owner), read_habits(app.home))
         return "asleep" if state == "asleep" else ""
 
-    async def preview(self, job_or_spec: str | JobSpec) -> dict:
+    async def preview(self, job_or_spec: str | JobSpec, *, expected: str | None = None) -> dict:
         """Preview a saved job (including paused jobs) or the validated fields of a pending card."""
         owner = self._owner()
         if owner is None or not self.app.config.jobs.enabled:
@@ -630,6 +630,8 @@ class ScheduledJobs:
             await self._recover(owner)
             if isinstance(job_or_spec, str):
                 job = await self.app.store.get_job(job_or_spec)
+                if expected is not None and (job is None or job["updated_at"] != expected):
+                    return {"state": "stale", "text": None, "cost": 0.0, "detail": STALE_MESSAGE}
                 if job is None:
                     return {"state": "off", "text": None, "cost": 0.0, "detail": "job no longer exists"}
             else:

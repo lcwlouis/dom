@@ -55,10 +55,6 @@ class JobUpdate(JobSpec):
     expected: str = Field(min_length=1, max_length=64)
 
 
-class JobAction(Strict):
-    id: JobRef
-
-
 class JobRevision(Strict):
     id: JobRef
     expected: str = Field(min_length=1, max_length=64)
@@ -360,11 +356,15 @@ async def delete_job(request: Request) -> dict:
 @router.post(PREFIX + "/preview")
 async def preview_job(request: Request) -> dict:
     app = owner_app(request)
-    action = await _input(request, JobAction)
+    action = await _input(request, JobRevision)
     job = await app.store.get_job(action.id)
     if job is None:
         raise HTTPException(404, "Job not found.")
-    result = await app.scheduled.preview(action.id)
+    if job["updated_at"] != action.expected:
+        raise HTTPException(409, STALE_MESSAGE)
+    result = await app.scheduled.preview(action.id, expected=action.expected)
+    if result["state"] == "stale":
+        raise HTTPException(409, STALE_MESSAGE)
     return {
         "ok": result["state"] == "preview",
         "state": result["state"],

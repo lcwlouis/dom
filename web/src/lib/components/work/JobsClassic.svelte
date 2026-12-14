@@ -49,7 +49,7 @@
   let editingId = $state<string | null>(null);
   let deleting = $state<ScheduledJob | null>(null);
   let previewingId = $state<string | null>(null);
-  let previews = $state<Record<string, { state: string; text: string | null; cost: number; detail: string }>>({});
+  let previews = $state<Record<string, { revision: string; state: string; text: string | null; cost: number; detail: string }>>({});
   let expanded = $state<Record<string, boolean>>({});
   let runsByJob = $state<Record<string, JobRun[]>>({});
   let loadingRuns = $state<Record<string, boolean>>({});
@@ -202,10 +202,10 @@
     if (previewingId !== null || page.busy) return;
     previewingId = job.id;
     try {
-      const answer = await send<JobPreviewAnswer>("/api/work/jobs/preview", { id: job.id });
+      const answer = await send<JobPreviewAnswer>("/api/work/jobs/preview", { id: job.id, expected: job.updated_at });
       const { ok, state, text, cost, detail, ...fresh } = answer;
       page.data = fresh;
-      previews = { ...previews, [job.id]: { state, text, cost, detail } };
+      previews = { ...previews, [job.id]: { revision: job.updated_at, state, text, cost, detail } };
       const label = runStateLabel(state as JobRun["state"]);
       if (ok) toast.show("ok", `Preview ready (${money(cost)}).`);
       else if (state === "nothing") toast.show("ok", detail ? `${label}: ${detail}.` : `${label}.`);
@@ -313,7 +313,7 @@
         {@const isEditing = editingId === job.id}
         {@const isExpanded = Boolean(expanded[job.id])}
         {@const isPreviewing = previewingId === job.id}
-        {@const preview = previews[job.id]}
+        {@const preview = previews[job.id]?.revision === job.updated_at ? previews[job.id] : undefined}
         {@const allRuns = runsByJob[job.id] ?? []}
         {@const visibleRuns = showAllRuns[job.id] ? allRuns : allRuns.slice(0, 10)}
         <li id={`job-row-${job.id}`} tabindex="-1" class={job.id === linked ? LINKED : "rounded-xl outline-none"}>

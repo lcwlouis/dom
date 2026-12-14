@@ -372,3 +372,60 @@ test("calendar permission changes clear previously shown titles on both pages", 
     await expect(page.getByText(event.text)).toHaveCount(0);
   }
 });
+
+test("Preview binds output to the displayed job revision", async ({ page }) => {
+  await look(page);
+  const data = await read(page, "/api/work/jobs");
+  data.enabled = true;
+  const job = data.jobs.find((row: { status: string }) => row.status === "active");
+  const first = job.updated_at;
+  await page.route("**/api/work/jobs", route => route.fulfill({ json: data }));
+  let expected: string | undefined;
+  await page.route("**/api/work/jobs/preview", route => {
+    expected = route.request().postDataJSON().expected;
+    job.updated_at = "edited";
+    job.next_run = "Tomorrow 09:07";
+    return route.fulfill({ json: { ...data, ok: true, state: "preview", text: "Old output", cost: 0, detail: "" } });
+  });
+  await page.goto("/app/work/jobs");
+  await page.getByRole("list", { name: "Scheduled jobs" }).getByRole("button", { name: new RegExp(job.title) }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: /^Preview / }).click();
+  await expect(dialog.getByText(/Tomorrow 09:07/)).toBeVisible();
+  expect.soft(expected).toBe(first);
+  await expect(dialog.getByText("Old output")).toHaveCount(0);
+});
+
+test("Agenda refreshes settled and advanced reminders on tick and return", async ({ page }) => {
+  await look(page);
+  await page.clock.install();
+  const data = await read(page, "/api/work/reminders");
+  const row = { ...data.reminders[0], status: "active", due_at: "2027-01-15T23:30:00+08:00" };
+  const reminders = ["Fired sample", "Cancelled sample", "Repeat sample"].map((text, i) =>
+    ({ ...row, text, id: "r00000000000000" + i, repeat: i === 2 ? "daily" : "" }));
+  await page.route("**/api/work/reminders", route => route.fulfill({ json: { ...data, now, reminders } }));
+  await page.goto(agenda);
+  const late = page.getByRole("list", { name: "Overdue" });
+  await expect(late).toContainText("Fired sample");
+  reminders[0].status = "done";
+  reminders[2].due_at = "2027-01-17T23:30:00+08:00";
+  await page.clock.fastForward(15001);
+  await expect(late).not.toContainText("Fired sample");
+  await expect(late).not.toContainText("Repeat sample");
+  await expect(page.getByRole("list", { name: "Repeating" })).toContainText("Repeat sample");
+  reminders[1].status = "cancelled";
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(late).toHaveCount(0);
+});
+
+test("Today distinguishes no upcoming events from incomplete coverage", async ({ page }) => {
+  await look(page);
+  for (const reason of ["", "Calendar results are incomplete."]) {
+    await page.route("**/api/home/calendar*", route => route.fulfill({ json: {
+      status: reason ? "partial" : "ok", reason, now, timezone: zone, events: [],
+    }}));
+    await page.goto("/app/today");
+    await expect(page.getByText(reason || "No upcoming events.")).toBeVisible();
+    if (reason) await expect(page.getByText("No upcoming events.")).toHaveCount(0);
+  }
+});

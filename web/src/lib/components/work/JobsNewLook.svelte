@@ -79,7 +79,7 @@
   }
   let deleting = $state<ScheduledJob | null>(null);
   let previewingId = $state<string | null>(null);
-  let previews = $state<Record<string, { state: string; text: string | null; cost: number; detail: string }>>({});
+  let previews = $state<Record<string, { revision: string; state: string; text: string | null; cost: number; detail: string }>>({});
   let runsByJob = $state<Record<string, JobRun[]>>({});
   let loadingRuns = $state<Record<string, boolean>>({});
   let runsError = $state<Record<string, string>>({});
@@ -226,10 +226,10 @@
     if (previewingId !== null || page.busy) return;
     previewingId = job.id;
     try {
-      const answer = await send<JobPreviewAnswer>("/api/work/jobs/preview", { id: job.id });
+      const answer = await send<JobPreviewAnswer>("/api/work/jobs/preview", { id: job.id, expected: job.updated_at });
       const { ok, state, text, cost, detail, ...fresh } = answer;
       page.data = fresh;
-      previews = { ...previews, [job.id]: { state, text, cost, detail } };
+      previews = { ...previews, [job.id]: { revision: job.updated_at, state, text, cost, detail } };
       const label = runStateLabel(state as JobRun["state"]);
       if (ok) toast.show("ok", `Preview ready (${money(cost)}).`);
       else if (state === "nothing") toast.show("ok", detail ? `${label}: ${detail}.` : `${label}.`);
@@ -353,7 +353,7 @@
     </ul>
     {#each jobs.filter(item => item.id === inspecting) as job (job.id)}
         {@const isPreviewing = previewingId === job.id}
-        {@const preview = previews[job.id]}
+        {@const preview = previews[job.id]?.revision === job.updated_at ? previews[job.id] : undefined}
         {@const allRuns = runsByJob[job.id] ?? []}
         {@const visibleRuns = showAllRuns[job.id] ? allRuns : allRuns.slice(0, 10)}
         <Inspect bind:open={() => inspecting === job.id, (open) => !open && close()} kind="Scheduled job" title={job.title}
