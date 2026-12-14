@@ -367,6 +367,11 @@ async def test_clicking_and_moving_on_are_allowed_and_end_the_live_secret(make_a
     ) as worker:
         await worker.enqueue(OWNER, "Put my key in")
         await wait_task(worker)
+    requests_before_browse = [url for url, _ in page.requests]
+    requests_before_browse = requests_before_browse[:next(
+        i for i, url in enumerate(requests_before_browse) if url.endswith("/page/navigate")
+    )]
+    assert not any(url.endswith(("/page/elements", "/page/markdown")) for url in requests_before_browse)
     replies = _tool_messages(app)
     assert LIVE not in replies[1]  # the click ran
     assert LIVE in replies[2]  # the page has not changed and the field still holds it
@@ -510,6 +515,11 @@ async def test_a_popup_does_not_end_the_live_secret(make_app, vnc):
     ) as worker:
         await worker.enqueue(OWNER, "Put my key in")
         await wait_task(worker)
+    requests_before_browse = [url for url, _ in page.requests]
+    requests_before_browse = requests_before_browse[:next(
+        i for i, url in enumerate(requests_before_browse) if url.endswith("/page/navigate")
+    )]
+    assert not any(url.endswith(("/page/elements", "/page/markdown")) for url in requests_before_browse)
     replies = _tool_messages(app)
     assert LIVE not in replies[1]  # the click ran
     assert LIVE in replies[2] and LIVE in replies[3], replies

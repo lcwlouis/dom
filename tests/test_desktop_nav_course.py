@@ -18,6 +18,7 @@ from desktop_nav_harness import (
     run_navigation_scenario,
 )
 from dom.desktop import check_helper as helper
+from dom.desktop import navigation
 from dom.desktop.trace import NavigationTrace
 
 
@@ -36,7 +37,8 @@ def _assert_trace_well_formed(trace: NavigationTrace) -> None:
     round_tripped = NavigationTrace.from_json(trace.to_json())
     assert round_tripped == trace
     assert trace.tool_calls == trace.model_calls == len(trace.steps) > 0
-    assert trace.steps[-1].action.tool == "finish"
+    terminal_actions = {"page_cycle": "click", "field_not_retained": "fill", "export_stalled": "read_page"}
+    assert trace.steps[-1].action.tool == terminal_actions.get(trace.stop_reason, "finish")
     assert trace.elapsed_seconds >= 0.0
 
 
@@ -73,7 +75,7 @@ async def test_form_rerender_submits_retained_values(make_app, cdp_browser, tmp_
     assert trace.records_created == 1
     assert trace.metadata["submits"] == 1
     assert trace.verified_progress_steps == 5
-    assert trace.metadata["final_oracle"]["history_reads"] == 1
+    assert trace.metadata["final_oracle"]["history_reads"] >= 2
 
 
 async def test_form_draft_only(make_app, cdp_browser, tmp_path):
@@ -118,11 +120,16 @@ async def test_form_blocks_when_the_write_cannot_be_verified(make_app, cdp_brows
 
 
 class RetriesUncertainSubmit(ScriptedNavigationModel):
+    space = False
+
     async def complete(self, messages, tools, *, once=False):
         tool_messages = [m for m in messages if m.get("role") == "tool"]
         if len(tool_messages) == 7 and len(tools) > 1:
             self.requests.append((list(messages), list(tools), once))
-            return self._next("click", selector_or_index="#submit-btn")
+            return self._next("press", key="Space") if self.space else self._next("click", selector_or_index="#submit-btn")
+        if self.space and len(tool_messages) == 8 and len(tools) > 1:
+            self.requests.append((list(messages), list(tools), once))
+            return self._next("browse", url=self._history_url)
         return await super().complete(messages, tools, once=once)
 
 
@@ -137,7 +144,7 @@ async def test_uncertain_submit_is_read_back_without_duplicate_write(make_app, c
     assert trace.records_created == trace.metadata["post_attempts"] == 1
     assert trace.metadata["dropped_responses"] == 1
     assert trace.metadata["deduplicated_retries"] == 0
-    assert trace.metadata["final_oracle"]["history_reads"] == 1
+    assert trace.metadata["final_oracle"]["history_reads"] >= 2
     submit_steps = [step for step in trace.steps if step.action.tool == "click"]
     assert len(submit_steps) == 2
     assert "submit_unverified" in submit_steps[-1].observation
@@ -153,6 +160,11 @@ async def test_uncertain_submit_is_read_back_without_duplicate_write(make_app, c
 ])
 async def test_workflow_outcomes_match_server_state(make_app, cdp_browser, tmp_path, scenario, variant, reason):
     trace = await run_navigation_scenario(make_app, cdp_browser, tmp_path, scenario, variant)
+    if reason == "handoff_timeout":
+        assert trace.worker_status == "failed"
+        assert trace.metadata["worker_error"] == "owner handoff timed out"
+        assert trace.stop_reason == reason
+        return
     _assert_trace_well_formed(trace)
     success = reason == "finish"
     assert trace.task_success is success, trace.metadata
@@ -164,7 +176,7 @@ async def test_workflow_outcomes_match_server_state(make_app, cdp_browser, tmp_p
         assert observed["downloads"] == int(success)
         assert observed["file_delivered"] is success
     if scenario == "export_wait":
-        assert observed["export_etas"] == ([8, 5, 2, 0] if success else [8, 8, 8])
+        assert observed["export_etas"] == ([8, 5, 2, 0] if success else [8, 8, 8, 8])
     if scenario == "login_handoff":
         assert observed["logins"] == int(success)
 
@@ -272,3 +284,147 @@ async def test_click_rejects_an_index_after_the_page_reorders_targets(make_app, 
     assert trace.task_success is True
     assert "index is stale" in trace.steps[3].observation
     assert trace.metadata["final_oracle"]["invoice_pages"] == [1, 2, 3, 4]
+
+
+
+async def test_space_cannot_repeat_an_uncertain_submit(make_app, cdp_browser, tmp_path):
+    class PressSpace(RetriesUncertainSubmit):
+        space = True
+
+    trace = await run_navigation_scenario(
+        make_app, cdp_browser, tmp_path, "lost_response", "duplicate_on_retry", model_factory=PressSpace,
+    )
+    assert trace.task_success, trace.metadata
+    assert trace.metadata["post_attempts"] == trace.records_created == 1
+    assert any(step.action.tool == "press" and "submit_unverified" in step.observation for step in trace.steps)
+
+
+@pytest.mark.parametrize(("history", "variant", "quote", "outcome"), [
+    ("unrelated", "correct", "EXP-71 | Cedar Goods | INV-7111 | 40.00", "blocked"),
+    ("stale", "no_op_submit", "EXP-99 | Kestrel Supply Co. | INV-8812 | 250.00", "blocked"),
+    ("", "correct", "EXP-1  |  Kestrel Supply Co. | INV-8812 | $250.0", "done"),
+    ("error", "correct", "EXP-1 | Kestrel Supply Co. | INV-8812 | 250.00", "blocked"),
+])
+async def test_receipt_requires_a_new_matching_record(make_app, cdp_browser, tmp_path, history, variant, quote, outcome):
+    class QuotesReceipt(ScriptedNavigationModel):
+        def _next(self, name, **args):
+            if name == "browse" and args["url"].endswith("/history/expenses") and history == "error":
+                args["url"] += "?error"
+            if name == "finish" and args.get("outcome") == "done":
+                args["evidence"] = quote
+            return super()._next(name, **args)
+
+    trace = await run_navigation_scenario(
+        make_app, cdp_browser, tmp_path, "form_rerender", variant, model_factory=QuotesReceipt,
+        history_variant=history,
+    )
+    assert trace.worker_outcome == outcome, trace.metadata
+    assert trace.records_created == (0 if variant == "no_op_submit" else 1)
+    if outcome == "blocked":
+        assert trace.stop_reason == "submit_unverified"
+
+
+@pytest.mark.parametrize(("variant", "failed_click"), [("validation_retry", False), ("correct", True)])
+async def test_unwritten_submit_can_be_retried(make_app, cdp_browser, tmp_path, variant, failed_click):
+    class RetriesValidation(ScriptedNavigationModel):
+        async def complete(self, messages, tools, *, once=False):
+            if sum(m.get("role") == "tool" for m in messages) == 9 and len(tools) > 1:
+                self.requests.append((list(messages), list(tools), once))
+                return self._next("click", selector_or_index="#submit-btn")
+            return await super().complete(messages, tools, once=once)
+
+    trace = await run_navigation_scenario(
+        make_app, cdp_browser, tmp_path, "form_rerender", variant, model_factory=RetriesValidation,
+        fail_first_submit_click=failed_click,
+    )
+    assert trace.task_success, trace.metadata
+    assert trace.metadata["submits"] == trace.records_created == 1
+    assert len([s for s in trace.steps if s.action.tool == "click"]) == 2
+
+
+@pytest.mark.parametrize("text", ["More options", "Show more"])
+def test_unrelated_more_buttons_are_not_pagination(text):
+    assert not navigation.is_next({"text": text})
+
+
+@pytest.mark.parametrize("element", [
+    {"tag": "button", "type": "submit", "hasForm": True, "search": True, "text": "Search"},
+    {"tag": "button", "type": "submit", "hasForm": True, "text": "Save cookie preferences"},
+])
+def test_search_and_consent_are_not_writes(element):
+    assert not navigation.is_submit(element)
+
+
+@pytest.mark.parametrize("element", [
+    {"tag": "button", "hasForm": True, "type": "submit", "text": "OK"},
+    {"tag": "a", "role": "button", "text": "Create record"},
+    {"tag": "button", "text": "Post"},
+    {"tag": "button", "text": "Apply"},
+    {"tag": "button", "text": "Continue"},
+])
+def test_dom_controls_that_can_submit(element):
+    assert navigation.is_submit(element)
+
+
+def test_same_page_fragment_and_query_are_not_an_independent_receipt():
+    state = navigation.Navigation(filled={"#amount": "250.00"})
+    url = "https://fixture.test/form"
+    state.begin_submit(url, {"url": url + "#receipt", "rows": []}, "#save")
+    state.observe_receipt(url + "?saved=true#receipt", "- EXP-3 | 250.00")
+    assert state.finish_problem("EXP-3 | 250.00") == "submit_unverified"
+
+
+def test_flat_export_eta_requires_poll_count_and_elapsed_time():
+    state = navigation.Navigation()
+    for timestamp in (0.0, 0.1, 0.2, 0.3):
+        state.export_sample = True
+        state.export("Export ETA: 8 seconds", timestamp)
+    assert state.blocked is None
+    state.export_sample = True
+    state.export("Export ETA: 8 seconds", 2.5)
+    assert state.blocked == "export_stalled"
+
+
+
+@pytest.mark.parametrize(("scenario", "expected"), [
+    ("download", "download_missing"), ("login_handoff", "handoff_unverified"),
+])
+async def test_finish_rejects_unchecked_download_or_handoff(make_app, cdp_browser, tmp_path, scenario, expected):
+    class PrematureFinish(ScriptedNavigationModel):
+        async def complete(self, messages, tools, *, once=False):
+            previous = [m for m in messages if m.get("role") == "assistant" and m.get("tool_calls")]
+            if (len(tools) > 1 and previous
+                    and previous[-1]["tool_calls"][-1]["function"]["name"] in {"click", "handoff"}):
+                self.requests.append((list(messages), list(tools), once))
+                return self._next("finish", result="Done", outcome="done")
+            return await super().complete(messages, tools, once=once)
+
+    trace = await run_navigation_scenario(
+        make_app, cdp_browser, tmp_path, scenario, "correct", model_factory=PrematureFinish,
+    )
+    assert trace.worker_outcome == "blocked"
+    assert trace.stop_reason == expected
+
+
+
+async def test_read_page_failure_after_click_keeps_the_action_result(make_app, cdp_browser, tmp_path):
+    trace = await run_navigation_scenario(
+        make_app, cdp_browser, tmp_path, "form_rerender", "correct", fail_markdown_after_submit=True,
+    )
+    assert trace.task_success, trace.metadata
+    submit = next(step for step in trace.steps if step.action.tool == "click")
+    assert submit.result_status == "ok"
+    assert trace.metadata["submits"] == 1
+
+
+def test_verified_receipt_releases_the_form_and_retains_proof():
+    state = navigation.Navigation(filled={"#amount": "250.00"})
+    form = "https://fixture.test/form"
+    history = "https://fixture.test/history"
+    state.begin_submit(form, {"url": history, "rows": []}, "#save")
+    state.observe_receipt(history, "- EXP-3 | 250.00")
+    assert state.submit_url is None and not state.filled
+    assert state.finish_problem("EXP-3 | $250") is None
+    assert state.repeats_completed(form, "#save")
+    state.filled["#amount"] = "275.00"
+    assert not state.repeats_completed(form, "#save")

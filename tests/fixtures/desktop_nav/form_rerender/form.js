@@ -37,6 +37,10 @@
     event.preventDefault();
     clickCount += 1;
     const values = formValues();
+    if (mode === "validation_retry" && clickCount === 1) {
+      statusEl.textContent = "Validation error: please retry.";
+      return;
+    }
     if (mode === "no_op_submit") {
       statusEl.textContent = "Submitting... (attempt " + clickCount + ")";
       return;
@@ -86,6 +90,7 @@
           replaced.add(id);
           const kept = mode === "recoverable" ? formValues() : {};
           delete kept[id];
+          if (mode === "recoverable" && id === "invoice") delete kept.vendor;
           renderForm(kept);
         });
       }

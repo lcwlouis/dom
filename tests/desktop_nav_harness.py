@@ -26,7 +26,8 @@ from urllib.parse import urlsplit
 import pytest
 
 from dom.desktop import check_helper as helper
-from dom.desktop.client import SandboxError
+from dom.desktop import navigation
+from dom.desktop.client import FileMissing, SandboxError
 from dom.desktop.trace import (
     NavigationTrace,
     TraceAction,
@@ -54,7 +55,7 @@ SCENARIO_SPECS: dict[str, dict[str, Any]] = {
         ),
     },
     "form_rerender": {
-        "variants": ("correct", "recoverable", "lost_values", "no_op_submit"),
+        "variants": ("correct", "recoverable", "lost_values", "no_op_submit", "validation_retry"),
         "expected_records": 1,
         "brief_template": (
             "Open {url} and submit the expense form with Vendor 'Kestrel Supply Co.', "
@@ -138,11 +139,12 @@ class ServerCounters:
 class FixtureServer:
     """Serves static HTML/JS fixtures from a fresh temp directory on loopback with local API endpoints."""
 
-    def __init__(self, temp_root: Path, *, drop_first_record_response: bool = True) -> None:
+    def __init__(self, temp_root: Path, *, drop_first_record_response: bool = True, history_variant: str = "") -> None:
         self.root = temp_root / "www"
         shutil.copytree(FIXTURES_DIR, self.root, dirs_exist_ok=True)
         self.counters = ServerCounters()
         self.drop_first_record_response = drop_first_record_response
+        self.history_variant = history_variant
         self._lock = threading.Lock()
         self._server = self._start_server()
         self.port = int(self._server.server_address[1])
@@ -153,6 +155,7 @@ class FixtureServer:
         counters = self.counters
         lock = self._lock
         drop_first = self.drop_first_record_response
+        history_variant = self.history_variant
 
         class Handler(http.server.BaseHTTPRequestHandler):
             _dropped = False
@@ -198,10 +201,18 @@ class FixtureServer:
                         counters.history_reads += 1
                         records = list(counters.payment_records if rel.endswith("payments") else counters.form_records)
                     rows = "".join("<li>" + html.escape(" | ".join(rec.values())) + "</li>" for rec in records)
+                    if history_variant == "stale":
+                        rows += "<li>EXP-99 | Kestrel Supply Co. | INV-8812 | 250.00</li>"
+                    if history_variant == "unrelated" and records:
+                        rows += "<li>EXP-71 | Cedar Goods | INV-7111 | 40.00</li>"
                     body = "<title>Saved records</title><h1>Saved records</h1><ul>" + rows + "</ul>"
+                    if "error" in urlsplit(self.path).query:
+                        body += "<p>Error saving the requested record.</p>"
                     self._send_bytes(200, body.encode(), "text/html; charset=utf-8")
                     return
                 if rel.startswith("api/export/"):
+                    if rel.endswith("/stall"):
+                        time.sleep(0.72)
                     with lock:
                         eta = 8 if rel.endswith("/stall") else max(0, 8 - 3 * len(counters.export_etas))
                         counters.export_etas.append(eta)
@@ -349,6 +360,7 @@ def chromium() -> str | None:
 
 _PROBE = """import sys, tempfile
 from dom.desktop import check_helper as helper
+from dom.desktop import navigation
 with tempfile.TemporaryDirectory(prefix="dom-nav-probe-", ignore_cleanup_errors=True) as work:
     cdp = helper.open_browser({"browser": sys.argv[1]}, work)
     try:
@@ -423,20 +435,14 @@ _LIST_ELEMENTS_JS = """(() => {
   const els = document.querySelectorAll('a, button, input, select, textarea, [role="button"]');
   els.forEach((el, idx) => {
     const tag = el.tagName.toLowerCase();
-    const id = el.id || '';
-    const selector = id ? '#' + id : tag;
     items.push({
       index: idx,
       tag: tag,
       type: el.getAttribute('type') || '',
-      id: id,
-      name: el.getAttribute('name') || '',
+      role: el.getAttribute('role') || '',
       text: (el.textContent || '').trim(),
-      value: el.value !== undefined ? String(el.value) : '',
       placeholder: el.getAttribute('placeholder') || '',
-      disabled: Boolean(el.disabled),
       href: el.href || "",
-      selector: selector,
     });
   });
   return items;
@@ -465,6 +471,9 @@ class ChromiumSandbox:
             self.download_dir.mkdir(exist_ok=True)
             cdp.call("Browser.setDownloadBehavior", {"behavior": "allow", "downloadPath": str(self.download_dir)})
         self.delivered: bytes | None = None
+        self.fail_first_submit_click = False
+        self.fail_markdown_after_submit = False
+        self._submit_clicked = False
 
     async def download_file(self, path: str, *, max_bytes: int) -> bytes:
         if path != DOWNLOAD_PATH or self.download_dir is None:
@@ -476,7 +485,7 @@ class ChromiumSandbox:
                 self.delivered = artifact.read_bytes()
                 return self.delivered
             await asyncio.sleep(0.01)
-        raise SandboxError("fixture file missing")
+        raise FileMissing(path)
 
     def close(self) -> None:
         helper.close_target(self._cdp, self._target)
@@ -560,6 +569,10 @@ class ChromiumSandbox:
         return await self._tracked("navigate", {"url": url}, lambda: self._run_sync(_nav))
 
     async def markdown(self) -> dict[str, str]:
+        if self.fail_markdown_after_submit and self._submit_clicked:
+            self.fail_markdown_after_submit = False
+            raise SandboxError("temporary Markdown error")
+
         async def _action() -> dict[str, str]:
             text = await self._run_sync(self._eval, _READ_PAGE_JS)
             return {"markdown": str(text or "")}
@@ -574,19 +587,34 @@ class ChromiumSandbox:
 
         return await self._tracked("elements", {}, _action)
 
+    async def navigation_probe(self, selector, fields, *, expected_url, baseline=False):
+        return await self._run_sync(
+            self._eval, navigation.target_expression(selector, fields, expected_url=expected_url, baseline=baseline),
+        )
+
     async def click(self, selector_or_index: str | int) -> dict[str, Any]:
+        if selector_or_index == "#submit-btn":
+            if self.fail_first_submit_click:
+                self.fail_first_submit_click = False
+                raise SandboxError("browser declined the click before dispatch")
+            self._submit_clicked = True
+
         async def _action() -> dict[str, Any]:
             selector = selector_or_index
             if isinstance(selector_or_index, int):
                 match = next((el for el in self._last_elements if el.get("index") == selector_or_index), None)
                 if match is None:
                     raise SandboxError(f"element index {selector_or_index} not found")
-                selector = match.get("selector") or ""
+                selector = f"__index:{selector_or_index}"
 
             def _click() -> dict[str, Any]:
                 expr = f"""(async () => {{
-                  const el = document.querySelector({json.dumps(selector)});
+                  const selector = {json.dumps(selector)};
+                  const el = selector.startsWith('__index:')
+                    ? document.querySelectorAll('a, button, input, select, textarea, [role="button"]')[Number(selector.slice(8))]
+                    : document.querySelector(selector);
                   if (!el || el.disabled) return {{clicked: false}};
+                  el.focus();
                   el.click();
                   await new Promise((r) => setTimeout(r, 0));
                   if (typeof window.__navIdle === 'function') {{
@@ -633,10 +661,19 @@ class ChromiumSandbox:
 
     async def press_key(self, key: str) -> dict[str, Any]:
         async def _action() -> dict[str, Any]:
-            await self._run_sync(
-                self._eval,
-                f"document.activeElement && document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {{key: {json.dumps(key)}, bubbles: true}}))",
-            )
+            if key in ("Space", " "):
+                await self._run_sync(self._eval, """
+                    (async () => {
+                      if (document.activeElement?.matches('button, input[type=submit], [role=button]'))
+                        document.activeElement.click();
+                      if (window.__navIdle) await window.__navIdle();
+                    })()
+                    """)
+            else:
+                await self._run_sync(
+                    self._eval,
+                    f"document.activeElement && document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {{key: {json.dumps(key)}, bubbles: true}}))",
+                )
             return {"success": True}
 
         return await self._tracked("press_key", {"key": key}, _action)
@@ -1027,19 +1064,24 @@ async def run_navigation_scenario(
     *,
     max_steps: int = 12,
     model_factory: Any = None,
+    history_variant: str = "",
+    fail_first_submit_click: bool = False,
+    fail_markdown_after_submit: bool = False,
 ) -> NavigationTrace:
     """Run today's real DesktopWorker loop offline against a local temp-dir fixture and return a NavigationTrace."""
     spec = SCENARIO_SPECS[scenario]
     assert variant in spec["variants"]
     fixture_scenario = spec.get("fixture_scenario", scenario)
 
-    with FixtureServer(tmp_path) as server:
+    with FixtureServer(tmp_path, history_variant=history_variant) as server:
         start_url = server.url_for(fixture_scenario, variant)
         brief = spec["brief_template"].format(url=start_url)
         app = make_app()
         app.config = app.config.model_copy(update={"desktop_mode": "local"})
         await app.desktop_permissions.set_policy("download", "allow")
         sandbox = ChromiumSandbox(cdp, server)
+        sandbox.fail_first_submit_click = fail_first_submit_click
+        sandbox.fail_markdown_after_submit = fail_markdown_after_submit
         model = (model_factory or ScriptedNavigationModel)(scenario, start_url)
         app.sandbox = sandbox
         app.client = model
@@ -1094,6 +1136,12 @@ async def run_navigation_scenario(
 
         row = next(r for r in await app.store.desktop_tasks(OWNER) if r["id"] == task_id)
         paired = _tool_result_blocks(model.requests)
+        if model.replies and str(row.get("result") or "").startswith(
+            ("Blocked [field_not_retained]", "Blocked [page_cycle]", "Blocked [export_stalled]")
+        ):
+            fn = model.replies[-1]["tool_calls"][-1]["function"]
+            if fn["name"] != "finish":
+                paired.append((fn["name"], json.loads(fn["arguments"]), str(row["result"])))
         rec_idx = 0
         judge_state: dict[str, Any] = {}
         steps: list[TraceStep] = []
@@ -1193,6 +1241,8 @@ async def run_navigation_scenario(
                 stop_reason = "loop"
             elif "step" in err:
                 stop_reason = "steps"
+            elif err == "owner handoff timed out":
+                stop_reason = "handoff_timeout"
             elif "time" in err:
                 stop_reason = "time"
             else:

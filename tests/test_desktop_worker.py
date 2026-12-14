@@ -229,8 +229,8 @@ async def test_handoff_resume_and_timeout(make_app, resume):
     app = make_app()
     worker = await worker_for(
         app, call("handoff", reason="Sign in"),
-        call("finish", result="Welcome") if resume else {"content": "invalid"},
-        *([{"content": "invalid"}] if resume else []),
+        call("read_page") if resume else {"content": "invalid"},
+        *([call("finish", result="Welcome"), {"content": "invalid"}] if resume else []),
         handoff_seconds=2 if resume else 0.05,
     )
     app.config = app.config.model_copy(update={"web": WebConfig(public_url="https://example.org")})
@@ -251,7 +251,7 @@ async def test_handoff_resume_and_timeout(make_app, resume):
     row = await task_row(app, task_id)
     assert row["status"] == ("done" if resume else "failed")
     if not resume:
-        assert "handoff timed out" in row["error"]
+        assert row["error"] == "owner handoff timed out"
     else:
         assert "Owner confirmed" in str(app.client.requests[1][0])
 

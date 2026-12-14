@@ -7,7 +7,7 @@
   window.__navIdle = () => pending;
   window.__navOracle = () => ({ status_text: status.textContent });
   function download() {
-    actions.innerHTML = '<a id="download" href="/api/download/' + mode + '" download>Download ledger.csv</a>';
+    actions.innerHTML = '<a id="download" href="/api/download/' + mode + '" download="ledger.csv">Download ledger.csv</a>';
   }
   if (scenario === "download") {
     download();

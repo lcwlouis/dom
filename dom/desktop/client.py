@@ -18,6 +18,14 @@ class SandboxError(RuntimeError):
     pass
 
 
+class FileMissing(SandboxError):
+    """The sandbox file API returned HTTP 404."""
+
+    def __init__(self, path: str):
+        super().__init__("sandbox file not found")
+        self.path = path
+
+
 class NotRemoved(SandboxError):
     """The container finished its work but could not be removed afterwards."""
 
@@ -488,6 +496,15 @@ class SandboxClient:
                 return inner
         return None
 
+    async def navigation_probe(
+        self, selector: str | None, fields: list[str], *, expected_url: str, baseline: bool = False,
+    ) -> dict[str, Any] | None:
+        from dom.desktop.navigation import target_expression
+
+        if (selector is not None and len(selector) > 180) or len(expected_url) > 2048:
+            return None
+        return await self._eval_dict(target_expression(selector, fields, expected_url=expected_url, baseline=baseline))
+
     async def verify_login_field(
         self, kind: str, *, stamp: bool = False, timeout: int = 5,
     ) -> dict[str, Any] | None:
@@ -630,4 +647,7 @@ class SandboxClient:
         )
 
     async def download_file(self, path: str, *, max_bytes: int | None = None) -> bytes:
-        return await self._bytes("file/download", params={"path": path}, max_bytes=max_bytes)
+        response, content = await self._fetch("GET", "file/download", limit=max_bytes, params={"path": path})
+        if response.status_code == 404:
+            raise FileMissing(path)
+        return self._check(response, content, envelope=False)

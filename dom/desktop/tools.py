@@ -112,7 +112,7 @@ _TOOLS = {
                "you could not do it.", {
         "result": _STRING, "outcome": {"type": "string", "enum": ["done", "partial", "blocked"]},
         "files": {"type": "array", "items": _STRING, "maxItems": MAX_RESULT_FILES},
-        "evidence": {"type": "string", "description": "After submitting a form, quote one exact line from the saved record on the site’s read-only history or detail page, including its identifier and submitted values."},
+        "evidence": {"type": "string", "description": "After submitting a form, quote the relevant snippet from the saved record on the site’s read-only history or detail page, including its identifier and submitted values."},
     }),
 }
 

@@ -30,7 +30,7 @@ import httpx
 from dom.actions import SendFile
 from dom.agent import _well_formed
 from dom.desktop import build as building, checks, guest_files, navigation, network, offline, samples, subscription, tools
-from dom.desktop.client import DEFAULT_RESOLUTION, PHONE_RESOLUTION, NotRemoved, SandboxClient, SandboxError, url_host
+from dom.desktop.client import DEFAULT_RESOLUTION, PHONE_RESOLUTION, FileMissing, NotRemoved, SandboxClient, SandboxError, url_host
 from dom.desktop.receipts import record_task_receipt
 from dom.desktop.files import (
     OUTBOX_DIR, bind_inbox, discard_bound, download_results, drop_stale, inbox_dir, safe_filename, upload_inbox,
@@ -1278,7 +1278,7 @@ class DesktopWorker:
             else:
                 safe_result = redact_secrets(result, self.app.config, extra=progress.redactions)
                 row = await store.update_desktop_task(
-                    task_id, chat_id, ("running", "waiting_owner"), "done", result=safe_result, outcome=progress.outcome,
+                    task_id, chat_id, ("running",), "done", result=safe_result, outcome=progress.outcome,
                 )
             if row:
                 await self._report(row, files)
@@ -2036,8 +2036,8 @@ class DesktopWorker:
                                     raise ValueError("finish needs a result")
                                 if "outcome" not in args:
                                     raise SandboxError("finish needs outcome: done, partial or blocked")
-                                if run.navigation is not None:
-                                    problem = run.navigation.finish_problem(args.get("evidence", ""))
+                                if run.navigation is not None and args["outcome"] == "done":
+                                    problem = run.navigation.finish_problem(args.get("evidence", ""), args.get("files"))
                                     if problem is not None:
                                         progress.outcome = "blocked"
                                         return navigation.message(problem), (), None
@@ -2066,8 +2066,9 @@ class DesktopWorker:
                                 try:
                                     async with asyncio.timeout_at(run.deadline):
                                         documents = await download_results(client, requested_files)
-                                except SandboxError:
-                                    if run.navigation is None or not requested_files:
+                                except FileMissing as exc:
+                                    expected = run.navigation.download_name if run.navigation is not None else None
+                                    if not expected or exc.path != f"{OUTBOX_DIR}/{expected}":
                                         raise
                                     progress.outcome = "blocked"
                                     return navigation.message(navigation.Blocked.DOWNLOAD_MISSING), (), None
@@ -2124,21 +2125,14 @@ class DesktopWorker:
                         else:
                             if name == "handoff":
                                 before = clock()
-                                try:
-                                    await self._wait_for_owner(run.task_id, run.chat_id, steps, reason, host, observed)
-                                except SandboxError:
-                                    if run.navigation is None:
-                                        raise
-                                    run.navigation.blocked = navigation.Blocked.HANDOFF_TIMEOUT
-                                    why = "loop"
+                                await self._wait_for_owner(run.task_id, run.chat_id, steps, reason, host, observed)
                                 run.deadline += clock() - before
-                                # Where the owner left the browser is the owner's choice: the task is cleared for it.
+                                # Only a successful handoff clears the site where the owner left the browser.
                                 if landed := await self._browser_host(client):
                                     run.sites.add(normalize_site(landed) or landed)
-                                if not why:
-                                    result = "Owner confirmed the handoff is done. Verify the page after sign-in."
-                                else:
-                                    result = navigation.message(navigation.Blocked.HANDOFF_TIMEOUT)
+                                if run.navigation is not None:
+                                    run.navigation.handoff_unread = True
+                                result = "Owner confirmed the handoff is done. Verify the page after sign-in."
                         text = self._result_text(client, result, run)
                         content = tools.untrusted(text)
                         if run.navigation is not None:
@@ -2180,7 +2174,8 @@ class DesktopWorker:
                     run.deadline += run.work_seconds * granted / run.base_steps
                 messages.append({"role": "user", "content": f"The budget was extended.\n[{run.budget_left(steps)}]"})
             if run.navigation is not None and (problem := run.navigation.finish_problem("")):
-                await self._wrap_up(client, run, messages, progress, "loop")
+                if run.navigation.blocked is None:
+                    await self._wrap_up(client, run, messages, progress, "loop")
                 progress.outcome = "blocked"
                 return navigation.message(problem), (), None
             reason = progress.paused
@@ -2685,11 +2680,14 @@ class DesktopWorker:
             run.screenshots[path] = hashlib.sha256(data).digest()
             return {"path": path}
         state = run.navigation
-        if state is not None and name in PAGE_TOOLS:
+        if (state is not None and run.secret_pages is None and name in PAGE_TOOLS
+                and getattr(client, "navigation_probe", None) is not None):
             return await self._navigate_owner(run, client, name, args, state)
         result = await self._tool(client, name, args)
         if name in PAGE_TOOLS and (refusal := await self._landing_refusal(run, client, name)) is not None:
             return refusal
+        if state is not None and name == "read_page" and navigation.page_text(result):
+            state.handoff_unread = False
         return result
 
     async def _navigate_owner(
@@ -2697,77 +2695,145 @@ class DesktopWorker:
     ) -> object:
         target = args.get("selector_or_index") if name == "click" else args.get("selector")
         url = await self._browser_url(client) or ""
-        next_page = False
         if url != state.form_url and state.submit_url is None:
             state.filled.clear()
             state.form_url = url
-        if name in ("click", "fill", "press"):
+
+        probe = getattr(client, "navigation_probe", None)
+        element = {}
+        snapshot = None
+        next_page = submits = False
+        if probe is not None and name in ("click", "fill", "press"):
             if (refusal := await self._landing_refusal(run, client, name)) is not None:
                 return refusal
-            items = await self._tool(client, "list_elements", {})
-            element = navigation.element_for(items, target) or {}
             if isinstance(target, int):
+                items = await self._tool(client, "list_elements", {})
+                element = navigation.element_for(items, target) or {}
                 if (not element or url != state.listed_url
                         or state.listed.get(target) != navigation.target_identity(element)):
                     return "Tool error: the element index is stale. Call list_elements and choose the current target."
+            else:
+                snapshot = await self._navigation_probe(client, target, [], url)
+                element = (snapshot or {}).get("target") or {}
+
             next_page = name == "click" and navigation.is_next(element)
             if next_page:
-                state.page(url, navigation.page_text(await self._tool(client, "read_page", {})))
+                state.page(url, await self._navigation_text(client))
+            key = args.get("key", "").casefold()
             submits = name == "click" and navigation.is_submit(element)
-            submits |= name == "press" and args.get("key") == "Enter" and (
-                state.submit_url is not None or any(
-                    (field := navigation.element_for(items, selector)) and not tools.search_box(field)
-                    for selector in state.filled
-                )
-            )
+            if name == "press" and key in ("enter", "space", "spacebar", " "):
+                submits = navigation.is_submit(element)
+                if key == "enter" and element.get("hasForm") and not element.get("search"):
+                    submits |= element.get("tag") == "input" and bool(state.filled or state.submit_url)
             if submits:
-                if state.submit_url is not None:
+                if state.submit_url is not None or state.repeats_completed(url, target):
                     return navigation.message(navigation.Blocked.SUBMIT_UNVERIFIED)
-                state.submit_url = url
+                snapshot = await self._navigation_probe(client, target if isinstance(target, str) else None, [], url,
+                                                        baseline=True)
+            if url != (await self._browser_url(client) or ""):
+                return "Tool error: the browser moved. Read the current page and choose a fresh target."
+
         result = await self._tool(client, name, dict(args))
+        if isinstance(result, dict) and result.get("success") is False:
+            return result
+        if submits:
+            state.begin_submit(url, (snapshot or {}).get("baseline"), target)
         if (refusal := await self._landing_refusal(run, client, name)) is not None:
             return refusal
+        landed = await self._browser_url(client) or ""
         if name == "list_elements":
             state.listed = navigation.indexed_targets(result)
-            state.listed_url = await self._browser_url(client) or ""
-        elif name == "fill":
-            if element and "value" in element and element.get("type") != "password":
-                for retry in range(2):
-                    fields = await self._tool(client, "list_elements", {})
-                    fresh = navigation.element_for(fields, target)
-                    state.filled[target] = args["text"]
-                    if fresh and all(
-                        (current := navigation.element_for(fields, selector)) and current.get("value") == value
-                        for selector, value in state.filled.items()
-                    ):
-                        break
-                    if (retry == 0 and fresh and navigation.target_identity(fresh) == navigation.target_identity(element)
-                            and url == await self._browser_url(client)):
-                        await self._tool(client, "fill", dict(args))
-                        if (refusal := await self._landing_refusal(run, client, name)) is not None:
-                            return refusal
-                else:
-                    state.blocked = navigation.Blocked.FIELD_NOT_RETAINED
-                    return navigation.message(state.blocked)
-        elif name in ("browse", "click", "press", "read_page"):
-            if name == "browse":
+            state.listed_url = landed
+        elif name == "fill" and element.get("tag") in ("input", "textarea", "select"):
+            if element.get("search") or re.search(r"\b(?:filter|sort|search)\b", element.get("placeholder", ""), re.I):
                 state.seen_pages.clear()
-            landed = await self._browser_url(client) or ""
-            text = navigation.page_text(result if name == "read_page" else await self._tool(client, "read_page", {}))
-            state.page(landed, text, next_page=next_page)
-            if name != "read_page":
+            if element.get("type") not in ("password", "hidden") and isinstance(target, str) and landed == url:
+                if len(state.filled) < 8 and len(target) <= 180 and len(args["text"]) <= 160:
+                    state.filled[target] = args["text"]
+                    if not await self._verify_fills(run, client, state, target, url):
+                        state.blocked = navigation.Blocked.FIELD_NOT_RETAINED
+                        return navigation.message(state.blocked)
+        elif name in ("browse", "click", "press", "read_page"):
+            if name != "read_page" and not next_page and not submits:
+                state.seen_pages.clear()
+            if name == "click":
+                text = str(element.get("text", ""))
+                if element.get("download") is not None or (
+                    element.get("tag") == "a" and re.match(r"^download\b", text, re.I)
+                ):
+                    state.download_name = element.get("download") or PurePosixPath(
+                        urlsplit(str(element.get("href", ""))).path
+                    ).name
+                if re.search(r"\b(?:export|refresh status)\b", text, re.I):
+                    state.export_sample = True
+            if name == "browse":
                 state.export_sample = True
-            else:
-                state.export(text)
-            if (state.submit_url and landed and landed != state.submit_url
-                    and urlsplit(landed)[:2] == urlsplit(state.submit_url)[:2]):
-                if (refusal := await self._landing_refusal(run, client, name)) is not None:
-                    return refusal
-                if landed == await self._browser_url(client):
-                    state.readback = self._redact(client, text, run)
-                    if name != "read_page":
-                        return state.readback
+            text = navigation.page_text(result) if name == "read_page" else await self._navigation_text(client)
+            state.page(landed, text, next_page=next_page)
+            if name == "read_page" and text:
+                state.handoff_unread = False
+                state.export(text, asyncio.get_running_loop().time())
+            if state.submit_url and landed == await self._browser_url(client):
+                if submits and navigation.is_validation_error(text) and navigation.page_key(url) == navigation.page_key(landed):
+                    checked = await self._navigation_probe(client, target if isinstance(target, str) else None, [], landed,
+                                                           baseline=True)
+                    baseline = (checked or {}).get("baseline")
+                    same_rows = isinstance(baseline, dict) and {
+                        navigation.normalized(row) for row in baseline.get("rows", []) if isinstance(row, str)
+                    } == state.baseline_rows
+                    if (same_rows and baseline.get("url") == state.baseline_url
+                            or ((checked or {}).get("target") or {}).get("invalid")):
+                        state.validation_error()
+                if state.receipt_page(landed):
+                    state.observe_receipt(landed, text)
+                    if name != "read_page" and text:
+                        return self._redact(client, text, run)
         return result
+
+    async def _navigation_probe(self, client: SandboxClient, selector: str | None, fields: list[str],
+                                expected_url: str, *, baseline: bool = False) -> dict | None:
+        if (probe := getattr(client, "navigation_probe", None)) is not None:
+            try:
+                return await probe(selector, fields, expected_url=expected_url, baseline=baseline)
+            except SandboxError:
+                pass
+        return None
+
+    async def _navigation_text(self, client: SandboxClient) -> str:
+        if getattr(client, "markdown", None) is not None:
+            try:
+                return navigation.page_text(await self._tool(client, "read_page", {}))
+            except SandboxError:
+                pass
+        return ""
+
+    async def _verify_fills(self, run: Run, client: SandboxClient, state: navigation.Navigation,
+                            target: str, url: str) -> bool:
+        for retry in range(2):
+            selectors = list(state.filled)
+            snapshot = await self._navigation_probe(client, target, selectors, url)
+            if not snapshot:
+                return True  # Optional observation unavailable.
+            if snapshot.get("href") != url:
+                return False
+            values = snapshot.get("values")
+            if not isinstance(values, list) or len(values) != len(selectors):
+                return False
+            missing = {}
+            for selector, value in zip(selectors, values):
+                if value is None and selector != target:
+                    state.filled.pop(selector)
+                elif not isinstance(value, str) or navigation.normalized(value) != navigation.normalized(state.filled[selector]):
+                    missing[selector] = state.filled[selector]
+            if not missing:
+                return True
+            if retry or values[selectors.index(target)] is None:
+                return False
+            for selector, value in missing.items():
+                if await self._browser_url(client) != url or await self._landing_refusal(run, client, "fill"):
+                    return False
+                await self._tool(client, "fill", {"selector": selector, "text": value})
+        return False
 
     async def _open_refusal(self, run: Run, url: str) -> str | None:
         """Why the site `browse` is asked to open may not be opened (the site rule, or an Ask for the owner), or None;
@@ -3095,4 +3161,7 @@ class DesktopWorker:
             self.handoff_ref = ""
             self.handoff_deadline = None
             if not cancelled:
+                await self.app.store.update_desktop_task(
+                    task_id, chat_id, ("waiting_owner",), "running", expected_steps=steps,
+                )
                 await self._finish_handoff()
