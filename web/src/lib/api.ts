@@ -1420,6 +1420,11 @@ export type ServiceField = {
   max: number | null;
 };
 export type Service = {
+  configured: boolean | null;
+  connected: boolean | null;
+  permitted: boolean | null;
+  working: boolean | null;
+  pending_restart: boolean | null;
   id: string;
   label: string;
   state: ServiceState;
