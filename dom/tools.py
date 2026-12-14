@@ -61,6 +61,14 @@ class Taint:
     sent_as_asked: set[int] = field(default_factory=set)  # chats a held message went to without a card (dom.asked_send)
 
 
+@dataclass
+class PagePreflight:
+    """One consumable page check, shared only by calls in this turn."""
+
+    needs: tuple[int, str, str, str] | None = None
+    expires: float = 0
+
+
 @dataclass(frozen=True)
 class TurnCtx:
     scope: Scope
@@ -95,6 +103,7 @@ class TurnCtx:
     scheduled_job: bool = False  # a tool-free scheduled job: its text reports screened sources (turn_ledger.job_claim)
     unwatched_videos: tuple[str, ...] = ()  # video links this turn is about that Dom hasn't watched in this chat
     taint: Taint = field(default_factory=Taint)
+    page_preflight: PagePreflight = field(default_factory=PagePreflight)
     past_days_refused: set[date] = field(default_factory=set)  # days gone a reminder was refused for: ask, never guess
 
     @property

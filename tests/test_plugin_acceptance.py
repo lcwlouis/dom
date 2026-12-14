@@ -525,7 +525,7 @@ def test_bad_records_fail_acceptance(change, reason):
 async def test_record_build_from_owner_card_to_review(make_app, monkeypatch):
     from dom.desktop.build import Build
     from dom.desktop.worker import DesktopWorker
-    from dom.plugins.tools import DRAFT_PLUGIN_TOOL
+    from dom.plugins.tools import DRAFT_PLUGIN_TOOL, PAGE_CAPABILITIES_TOOL
     from test_build_fixtures import Engine, LocalBox
     from test_desktop_worker import adopt, call
     from test_plugin_build_cards import ctx
@@ -557,6 +557,7 @@ async def test_record_build_from_owner_card_to_review(make_app, monkeypatch):
     worker = adopt(app, DesktopWorker(app, box))
     turn = ctx(app)
     turn.mark_untrusted()
+    await PAGE_CAPABILITIES_TOOL.handler({"scope": "group", "state": "records", "image_intake": "none"}, turn)
     held = await DRAFT_PLUGIN_TOOL.handler({"name": "group_records", "brief": "Build editable allocations.",
                                            "why": "Group allocations", "page": RECORDS}, turn)
     assert "Waiting for the owner's OK" in held
@@ -578,3 +579,79 @@ async def test_record_build_from_owner_card_to_review(make_app, monkeypatch):
     assert await app.plugins.approved() == []
     await app.plugins.mark_reviewed("group_records", digest)
     assert await app.plugins.decide("group_records", digest, "approve") == "Approved"
+
+
+def mutated_records(*changes):
+    files = dict(records_plugin().files)
+    for path, before, after in changes:
+        assert before in files[path]
+        files[path] = files[path].replace(before, after)
+    return validate_plugin("group_records", files)
+
+
+PAGE_FILE = "page/index.html"
+NO_REVISION = ("main.py", b' or row["revision"] != revision', b"")
+CLIENT_GUARD = (PAGE_FILE, b"    const data = JSON.parse(await dom.call('save', pending));", b"""
+    if (pending.key) {
+      const latest = JSON.parse(await dom.call('records', pending));
+      if (latest.records.find(r => r.id === pending.key).revision !== pending.revision) {
+        show({...latest, message: 'revision conflict'});
+        return;
+      }
+    }
+    const data = JSON.parse(await dom.call('save', pending));""")
+ALLOW_READ_ARGS = ("main.py", b"def records():", b"def records(**kwargs):")
+PICKER = ("plugin.toml", b"[page]", b"[page]\nuploads = true")
+PREVIEW = (PAGE_FILE, b"</script>", b"""
+window.addEventListener('dom:upload', async event => {
+  const image = document.createElement('img');
+  image.alt = 'Uploaded image';
+  image.width = 80;
+  image.src = await dom.image(event.detail.id);
+  document.querySelector('main').append(image);
+});
+</script>""")
+
+
+@needs_browser
+@pytest.mark.parametrize("changes,reason", [
+    ([("main.py", b"rows.append(row)", b"rows[:] = [row]")], "record"),
+    ([NO_REVISION, ALLOW_READ_ARGS, CLIENT_GUARD], "conflict"),
+    ([PICKER, PREVIEW, (PAGE_FILE, b"  image.alt", b"  throw Error(); image.alt")], "picker"),
+    ([PICKER, PREVIEW,
+      (PAGE_FILE, b"  document.querySelector('main').append(image);",
+       b"  document.querySelector('main').append(image); await dom.call('records', {file: image.src});")], "picker"),
+], ids=["overwrite", "client-only", "throws", "forwards"])
+def test_record_mutations(changes, reason):
+    spec = {**RECORDS, "image_intake": "picker"} if PICKER in changes else RECORDS
+    found = accept(mutated_records(*changes), spec=spec)
+    assert (found["result"], found["reason"]) == ("failed", reason), found
+
+
+@needs_browser
+def test_record_picker_previews_and_saves_only_confirmed_fields():
+    calls = []
+
+    class Observed(LocalPlugins):
+        def page_call(self, plugin, tool, args, storage):
+            calls.append((tool, args))
+            return super().page_call(plugin, tool, args, storage)
+
+    found = accept(mutated_records(PICKER, PREVIEW), plugins=Observed(), spec={**RECORDS, "image_intake": "picker"})
+    assert found["result"] == "passed" and "picker" in found["ran"], found
+    assert calls[-1][0] == "save" and calls[-1][1]["values"] == BEFORE
+    assert set(calls[-1][1]) == {"op", "key", "revision", "values"}
+    # B's edit, Dom's independent stale submission and A's stale draft all target the same row and tool.
+    edits = [args for tool, args in calls if tool == "save" and args["key"]]
+    assert [args["values"] for args in edits] == [RECORDS["records"]["edit"]["values"], BEFORE, INCLUSIVE]
+    assert len({args["key"] for args in edits}) == 1 and all(args["revision"] == 1 for args in edits)
+    assert len({args["op"] for args in edits}) == 3
+
+
+@needs_browser
+def test_picker_on_stateless_page_checks_the_handler():
+    spec = {"scope": "group", "shared_state": False, "image_intake": "picker"}
+    plugin = mutated_records(PICKER, PREVIEW)
+    assert accept(plugin, spec=spec)["ran"] == ["picker"]
+    throws = mutated_records(PICKER, PREVIEW, (PAGE_FILE, b"append(image);", b"append(image); throw Error();"))
+    assert accept(throws, spec=spec)["reason"] == "picker"

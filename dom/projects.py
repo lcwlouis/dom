@@ -1809,7 +1809,7 @@ PLUGIN_ERRORS = {
 # The acceptance run (dom.desktop.acceptance): why it failed, could not run or was not run, in Dom's words. What the
 # receipt, the owner, a reply's status line and the builder's fix round say; never the page's own text.
 ACCEPTANCE_REASONS = {
-    "picker": "the requested page-only upload picker is missing",
+    "picker": "the page-only picker was missing, failed to preview an image or sent unconfirmed data",
     "record": "the saved record or its displayed result differs from the requested example",
     "validation": "invalid fields were saved or the expected warning was missing",
     "conflict": "a stale edit was not rejected with its draft kept",
@@ -1842,6 +1842,7 @@ ACCEPTANCE_REASONS = {
 }
 # The checks a passed run made (dom.desktop.acceptance `script`): the receipt names only these.
 ACCEPTANCE_RAN = {
+    "picker": "the page previewed a synthetic image without forwarding it",
     "records": "two viewers created, edited and reopened the same records",
     "validation": "invalid examples showed their warnings and saved nothing",
     "conflict": "a stale revision was refused with its draft kept",

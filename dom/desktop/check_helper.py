@@ -411,6 +411,7 @@ class Calls:
         self.last = time.monotonic()
         self.busy = 0
         self.broken = False  # Dom's answer was not one: the page thread can't stop the check, so `look` does
+        self.picker = None
         self.step = None  # the acceptance run: the step of Dom's script that is running (`accept`)
 
     def ask(self, tool, args, tab=None):
@@ -496,12 +497,22 @@ def serve_page(spec, calls):
 
         def do_POST(self):
             size = int(self.headers.get("Content-Length") or 0)
+            picker = calls.picker
+            if picker and self.path in ("/api/upload", "/api/uploads", "/api/upload/get"):
+                try:
+                    body = json.loads(self.rfile.read(size)) if 0 < size <= CALL_BODY_BYTES else None
+                except ValueError:
+                    body = None
+                self.send(200, json.dumps(picker.upload(self.path, body)), "application/json")
+                return
             route = _route(spec, self.path)
             if not route or route[1] != "call":
                 strays.append(1)
                 self.send(404, "", "text/plain")
                 return
             if not 0 < size <= CALL_BODY_BYTES:
+                if picker and picker.active:
+                    picker.failed = True
                 self.send(200, json.dumps({"ok": False, "error": "A call's args must be at most 4 KB."}),
                           "application/json")
                 return
@@ -511,8 +522,13 @@ def serve_page(spec, calls):
                 if not isinstance(tool, str) or not isinstance(args, dict):
                     raise ValueError
             except (ValueError, KeyError, TypeError):
+                if picker and picker.active:
+                    picker.failed = True
                 self.send(200, json.dumps({"ok": False, "error": "A call needs a tool name and an object of args."}),
                           "application/json")
+                return
+            if picker and picker.active and not picker.permits(args):
+                self.send(200, '{"ok":false}', "application/json")
                 return
             self.send(200, json.dumps(calls.ask(tool, args, route[0])), "application/json")
 
@@ -884,6 +900,84 @@ def in_frame(cdp, session, found, expression):
     return (answer.get("result") or {}).get("value")
 
 
+# A synthetic image lives only inside the check browser and its loopback shell. No file is relayed to Dom.
+class Picker:
+    def __init__(self):
+        import struct
+        import zlib
+
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+        png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+               + chunk(b"IDAT", zlib.compress(b"\x00" + os.urandom(3))) + chunk(b"IEND", b""))
+        self.data = base64.b64encode(png).decode()
+        self.item = {"id": os.urandom(16).hex(), "kind": "png", "mine": True, "at": "2026-01-01T00:00:00Z"}
+        self.active = self.added = self.fetched = self.failed = False
+        self.confirmed = None
+
+    def upload(self, path, body):
+        if path == "/api/uploads" and body == {}:
+            return {"ok": True, "uploads": [self.item] if self.added else []}
+        if path == "/api/upload" and self.active and not self.added and body == {"data": self.data}:
+            self.added = True
+            return {"ok": True, "upload": self.item}
+        if path == "/api/upload/get" and self.added and body == {"id": self.item["id"]}:
+            self.fetched = True
+            return {"ok": True, "data": "data:image/png;base64," + self.data}
+        self.failed = True
+        return {"ok": False}
+
+    def permits(self, args):
+        # Once the picker opens, only the one explicit Save of the synthetic fields can leave the browser.
+        if (self.confirmed is not None and set(args) == {"values", "key", "revision", "op"}
+                and args["values"] == self.confirmed and args["key"] == "" and type(args["revision"]) is int
+                and args["revision"] == 0 and isinstance(args["op"], str)
+                and re.fullmatch("[a-zA-Z0-9_-]{1,64}", args["op"]) and self.item["id"] not in args["op"]):
+            self.confirmed = None
+            return True
+        self.failed = True
+        return False
+
+
+PICK_FILE = """(() => {
+  const input = document.querySelector('#dom-upload');
+  if (!input || input.disabled || !input.checkVisibility()) return false;
+  const data = Uint8Array.from(atob(%s), c => c.charCodeAt(0));
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([data], 'sample.png', {type: 'image/png'}));
+  input.files = transfer.files;
+  input.dispatchEvent(new Event('change', {bubbles: true}));
+  return true;
+})()"""
+
+PREVIEW_IMAGE = """[...document.images].some(img => {
+  img.scrollIntoView({block: 'center'});
+  const box = img.getBoundingClientRect();
+  return img.src === %s && img.complete && img.naturalWidth > 0 &&
+    img.checkVisibility({checkOpacity:true, checkVisibilityCSS:true}) && box.width > 0 && box.height > 0 &&
+    document.elementFromPoint(box.left + box.width/2, box.top + box.height/2) === img;
+})"""
+
+
+def check_picker(cdp, calls, session, found, step):
+    picker = calls.picker
+    picker.active = True
+    answer = cdp.call("Runtime.evaluate", {"expression": PICK_FILE % json.dumps(picker.data)}, session=session)
+    settle(cdp, [found], calls)
+    preview = PREVIEW_IMAGE % json.dumps("data:image/png;base64," + picker.data)
+    if (not answer.get("result", {}).get("value") or not picker.fetched or picker.failed
+            or not in_frame(cdp, session, found, preview)):
+        return False
+    if step.get("values"):
+        picker.confirmed = step["values"]
+        pressed = in_frame(cdp, session, found, PRESS % json.dumps(step))
+        settle(cdp, [found], calls)
+        if pressed != "pressed" or picker.confirmed is not None:
+            return False
+    return not (picker.failed or found.errors or found.csp)
+
+
 def accept(req):
     """The acceptance run (dom.desktop.acceptance): the plugin's page as several viewers use it, in a headless
     browser. Dom's script says, step by step, which viewer's tab to open, press (a button, by its label), read (the frame's
@@ -910,12 +1004,18 @@ def accept(req):
             calls.step = index
             tab, do = step["tab"], step["do"]
             if do == "open":
+                if tab == "picker":
+                    calls.picker = Picker()
                 found = Width(origin)
                 target, session = open_target(cdp, f"{origin}/{tab}/", 390, 844, found)
                 tabs[tab] = (target, session, found)
                 settle(cdp, [item[2] for item in tabs.values()], calls, found)
             elif do == "close":
                 close_target(cdp, tabs.pop(tab)[0])
+            elif do == "picker":
+                _, session, found = tabs[tab]
+                passed = check_picker(cdp, calls, session, found, step)
+                say({"picker": index, "ok": passed and not strays})
             elif do == "press":
                 _, session, found = tabs[tab]
                 pressed = in_frame(cdp, session, found, PRESS % json.dumps(step))

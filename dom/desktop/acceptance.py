@@ -41,6 +41,7 @@ import asyncio
 import json
 import logging
 import re
+import secrets
 import time
 from dataclasses import dataclass, field
 
@@ -66,7 +67,7 @@ FIXES = {
     "conflict": "Compare revision in the tool, return revision conflict and keep the form values while refreshing.",
     "validation": "Show the exact warning in [data-message] and leave storage unchanged.",
     "record_leak": "Only read and save the current chat's storage blob.",
-    "picker": "Set uploads=true on the page and keep files inside the page.",
+    "picker": "Set uploads=true, preview dom.image on dom:upload in a visible img, and only submit confirmed fields.",
     "missing_page": "Add the [page] the request asked for.",
     "wrong_scope": "Offer the page, and the tools it calls, in the scope the request names.",
     "no_state": "Set storage = true and keep the page's state with load_storage and save_storage.",
@@ -127,6 +128,8 @@ def requirement(plugin: Plugin, spec: dict | None) -> dict | None:
     if spec.get("image_intake") == "picker" and not page.uploads:
         return result(FAILED, "picker")
     if not spec["shared_state"]:
+        if spec.get("image_intake") == "picker":
+            return None
         return result(SKIPPED, "stateless")  # the page check is all a page that keeps nothing needs
     if not plugin.manifest.storage:
         return result(FAILED, "no_state")
@@ -148,8 +151,13 @@ def record_script(records: dict) -> tuple[dict[str, Viewer], list[dict], list[st
     def add(tab, action, **options):
         steps.append({"tab": tab, "do": action, "names": records["fields"], **options})
 
-    def read(tab, case=None, reason="record", **options):
-        add(tab, "read", case=case, revision=2 if case is edit else 1, reason=reason, **options)
+    def read(tab, case=None, reason="record", *, single=False, **options):
+        expected = []
+        if case:
+            expected.append((case, 2 if case is edit else 1))
+            if tab != "c" and not single:
+                expected.append((separate, 1))
+        add(tab, "read", expected=expected, reason=reason, **options)
 
     add("a", "open")
     read("a")
@@ -158,14 +166,16 @@ def record_script(records: dict) -> tuple[dict[str, Viewer], list[dict], list[st
         read("a", reason="validation", message=invalid["message"])
     add("a", "press", label="Save", values=create["values"], drop=True)
     add("a", "press", label="Save", retry=True)
-    read("a", create, "record_retry")
+    read("a", create, "record_retry", single=True)
+    add("a", "press", label="Save", values=separate["values"], commit=True)
+    read("a", create)
     add("a", "press", label="Edit")
     read("a", create, draft=create["values"])
     add("b", "open")
     read("b", create)
     add("b", "press", label="Edit")
     read("b", create, draft=create["values"])
-    add("b", "press", label="Save", values=edit["values"], commit=True)
+    add("b", "press", label="Save", values=edit["values"], commit=True, edit=True)
     read("b", edit)
     add("a", "press", label="Save", values=separate["values"], stale=True)
     read("a", edit, "conflict", message="revision conflict", draft=separate["values"])
@@ -301,10 +311,12 @@ class Run:
     storage: dict[int, str | None] = field(default_factory=dict)
     writes: dict[int, int] = field(default_factory=dict)
     saves: dict[int, dict] = field(default_factory=dict)
+    edit_tool: str | None = None
+    backend_conflict: bool = False
     gap: str | None = None
 
 
-def record_matches(run: Run, step: dict, index: int, ids: dict[str, str]) -> bool:
+def record_matches(run: Run, step: dict, index: int, ids: dict[tuple[str, int], str]) -> bool:
     """Check both the rendered result and the actual chat blob. Never retain either in a receipt."""
     try:
         view = json.loads(run.texts[index])
@@ -313,24 +325,32 @@ def record_matches(run: Run, step: dict, index: int, ids: dict[str, str]) -> boo
         return False
     if not isinstance(view, dict) or not isinstance(stored, dict):
         return False
-    case = step["case"]
-    if view.get("rows") != ([case["row"]] if case else []):
+    expected = step["expected"]
+    if view.get("rows") != [case["row"] for case, _ in expected]:
         return False
     if "message" in step and view.get("message") != step["message"]:
         return False
     if "draft" in step and view.get("draft") != step["draft"]:
         return False
     rows = stored.get("records", [])
-    if not case:
-        return rows == []
-    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+    if not isinstance(rows, list) or len(rows) != len(expected):
         return False
-    row = rows[0]
     group = "other" if step["tab"] == "c" else "first"
-    return (isinstance(row.get("id"), str) and bool(row["id"])
-            and row["id"] == ids.setdefault(group, row["id"])
-            and type(row.get("revision")) is int and row["revision"] == step["revision"]
-            and row.get("values") == case["values"])
+    for position, (row, (case, revision)) in enumerate(zip(rows, expected)):
+        if (not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"]
+                or row["id"] != ids.setdefault((group, position), row["id"])
+                or type(row.get("revision")) is not int or row["revision"] != revision
+                or row.get("values") != case["values"]):
+            return False
+    return len({row["id"] for row in rows}) == len(rows)
+
+
+def conflict_response(text: str) -> bool:
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(data, dict) and data.get("message") == "revision conflict"
 
 
 def judge_records(run: Run, steps: list[dict]) -> tuple[str, str | None]:
@@ -350,11 +370,11 @@ def judge_records(run: Run, steps: list[dict]) -> tuple[str, str | None]:
                 return FAILED, "record_retry"
             if step.get("drop") or step.get("commit") or step.get("stale"):
                 args = run.saves.get(index, {})
-                editing = step["tab"] == "b" or step.get("stale")
+                editing = step.get("edit") or step.get("stale")
                 revision = 1 if editing else 0
                 if (args.get("values") != step["values"] or type(args.get("revision")) is not int
                         or args["revision"] != revision or not isinstance(args.get("op"), str) or not args["op"]
-                        or (editing and args.get("key") != ids.get("first"))):
+                        or args.get("key") != (ids.get(("first", 0)) if editing else "")):
                     return FAILED, "conflict" if step.get("stale") else "record"
         if run.writes.get(index, 0) != int(bool(step.get("drop") or step.get("commit"))):
             if step.get("stale"):
@@ -369,6 +389,8 @@ def judge_records(run: Run, steps: list[dict]) -> tuple[str, str | None]:
                 return UNVERIFIED, "incomplete"
             if not record_matches(run, step, index, ids):
                 return FAILED, step["reason"]
+    if any(step.get("stale") for step in steps) and not run.backend_conflict:
+        return FAILED, "conflict"
     return PASSED, None
 
 
@@ -417,9 +439,20 @@ async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: d
     except ValueError:
         return result(UNVERIFIED, "incomplete")  # the page check refuses such a page first
     scope, page = spec["scope"], plugin.manifest.page
-    viewers, steps, ran = script(spec)
+    viewers, steps, ran = script(spec) if spec["shared_state"] else ({}, [], [])
+    picker = spec.get("image_intake") == "picker"
+    if picker:
+        # A fresh world keeps the upload probe independent of the shared-state examples.
+        viewers["picker"] = Viewer("picker", 4, CHATS[scope][0], "viewer-picker")
+        steps.append({"tab": "picker", "do": "open"})
+        probe = {"tab": "picker", "do": "picker"}
+        if records := spec.get("records"):
+            probe.update(names=records["fields"], label="Save", values=records["create"]["values"], commit=True)
+        steps.extend([probe, {"tab": "picker", "do": "close"}])
+        ran.append("picker")
     shells = {tab: pages.shell_document(page.title, f"/{tab}/f", {
-        "call": f"/{tab}/api/call", "viewer": {"scope": scope, "owner": scope == "owner_dm", "id": viewer.id}})
+        "call": f"/{tab}/api/call", "uploads": tab == "picker",
+        "viewer": {"scope": scope, "owner": scope == "owner_dm", "id": viewer.id}})
         for tab, viewer in viewers.items()}
     spec_out = {"shells": shells, "shell_csp": pages.shell_csp("'self'"), "frame": frame,
                 "frame_csp": f"{pages.FRAME_CSP}; sandbox {pages.SANDBOX}",
@@ -427,6 +460,7 @@ async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: d
     tools = pages.callable_tools(plugin, scope)
     blobs: dict[tuple[int, int | None], str] = {}
     seen = Run()
+    picker_passed = False
 
     async def call(viewer: Viewer, tool: object, args: object) -> tuple[bool, str, bool]:
         """The viewer's call, in their chat's blob: (ok, text, whether it changed the blob)."""
@@ -470,6 +504,9 @@ async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: d
             if isinstance(request := answer.get("call"), dict):
                 index, viewer = request.get("step"), viewers.get(request.get("tab"))
                 step = steps[index] if type(index) is int and 0 <= index < len(steps) else None
+                if viewer and viewer.tab == "picker" and step and step["do"] == "picker":
+                    if not seen.dropped_call or request.get("tool") != seen.dropped_call[0]:
+                        return result(FAILED, "picker", calls)
                 if viewer is None or step is None:
                     ok, text = False, "The call failed."
                 else:  # any open viewer's call is answered from their own chat: a tab may read while another presses
@@ -481,8 +518,14 @@ async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: d
                         seen.calls[index] = seen.calls.get(index, 0) + 1
                         if ok and not wrote:
                             seen.unkept.add(index)
-                        if ok and spec.get("records") and (wrote or step.get("stale") and "op" in request["args"]):
-                            seen.saves[index] = request["args"]
+                        if ok and spec.get("records"):
+                            if wrote:
+                                seen.saves[index] = request["args"]
+                                if step.get("edit"):
+                                    seen.edit_tool = request["tool"]
+                            elif (step.get("stale") and request["tool"] == seen.edit_tool
+                                  and conflict_response(text)):
+                                seen.saves[index] = request["args"]
                     # The first call of the dropped press that changed the stored state: it was kept, and the page
                     # hears the line went down. A read before it is answered as usual.
                     if pressing and step.get("retry") and ok:
@@ -495,6 +538,10 @@ async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: d
                 stdin.write(json.dumps({"id": request.get("id"), "ok": ok, "result" if ok else "error": text}).encode()
                             + b"\n")
                 await stdin.drain()
+            elif type(index := answer.get("picker")) is int and 0 <= index < len(steps):
+                if steps[index]["do"] != "picker" or not answer.get("ok"):
+                    return result(FAILED, "picker", calls)
+                picker_passed = True
             elif type(index := answer.get("pressed")) is int and 0 <= index < len(steps):
                 seen.pressed[index] = answer.get("found") is True
                 if answer.get("unusable") is True:
@@ -506,6 +553,14 @@ async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: d
                 if spec.get("records"):
                     viewer = viewers[steps[index]["tab"]]
                     seen.storage[index] = blobs.get((viewer.world, partition(scope, viewer.chat)))
+                if index and steps[index - 1].get("edit") and seen.edit_tool:
+                    # B committed revision 2. Bypass the client and attempt a distinct, valid edit at revision 1.
+                    # A tool that ignores the revision or merely ignores unknown operations cannot pass.
+                    args = {**seen.saves[index - 1], "op": secrets.token_hex(16),
+                            "values": spec["records"]["create"]["values"]}
+                    ok, text, wrote = await call(viewers["a"], seen.edit_tool, args)
+                    calls += 1
+                    seen.backend_conflict = ok and not wrote and conflict_response(text)
                 if judge(seen, steps[:index + 1], spec.get("value_label", ""))[0] == FAILED:
                     break  # a failure decides it: the rest of the script can't undo it
             elif answer.get("done") is True:
@@ -520,7 +575,9 @@ async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: d
     finally:
         await runner.stop(handle)
     verdict, reason = judge(seen, steps, spec.get("value_label", ""))
-    if verdict == PASSED and (gap := retry_unproven(seen, steps)):
+    if verdict == PASSED and picker and not picker_passed:
+        return result(UNVERIFIED, "incomplete", calls)
+    if verdict == PASSED and spec["shared_state"] and (gap := retry_unproven(seen, steps)):
         verdict, reason = UNVERIFIED, gap  # the retry check passed without a retry to judge: never a pass
     return result(verdict, reason, calls, ran if verdict == PASSED else [])
 

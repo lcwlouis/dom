@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from typing import TYPE_CHECKING
 
 from dom.desktop.tools import untrusted
@@ -38,6 +39,8 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
     if not app.config.desktop.builds.enabled or ctx.desktop is None:
         return ("error: Not started: plugins are made by builds on the desktop, and builds are off here, so you can't "
                 "make one now. Tell the owner.")
+    preflight, expires = ctx.page_preflight.needs, ctx.page_preflight.expires
+    ctx.page_preflight.needs = None
     name, brief, why = args.get("name"), args.get("brief"), args.get("why")
     try:
         project = projects.plugin_project(projects.check_plugin(name))
@@ -75,6 +78,13 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
         spec = dict(projects.NO_PAGE)
     if why_not := projects.page_unverifiable(spec):  # before any build budget is spent on it
         return f"error: Not started: {why_not}. Tell the owner and keep the requested capabilities."
+    if preflight or not spec.get("none"):
+        state = "records" if spec.get("records") else "counter" if spec.get("shared_state") else "none"
+        needs = (ctx.chat_id, spec.get("scope"), state, spec.get("image_intake", "none"))
+        if not preflight or preflight != needs or time.monotonic() >= expires:
+            return ("error: Not started: call page_capabilities in this owner turn before drafting a page. "
+                    "Use the requested scope, state and image intake unchanged. A check is valid for one draft "
+                    "within five minutes. If requirements changed, check them again.")
     task = {"brief": f"Make the plugin {name}. {brief.strip()}", "plugin": name}
     if args.get("sample_urls"):
         task["sample_urls"] = args["sample_urls"]  # checked with the build spec: public https:// only
@@ -146,9 +156,12 @@ async def _page_capabilities(args: dict, ctx: TurnCtx) -> str:
     """No draft, project or start card. The caller classifies the request using three small fields."""
     if not ctx.is_owner_dm():
         return "error: only available in the owner's DM"
+    ctx.page_preflight.needs = None
     scope, state, image = (args.get(key) for key in ("scope", "state", "image_intake"))
     if scope not in projects.PAGE_SPEC_SCOPES or state not in STATE_TYPES or image not in IMAGE_TYPES:
         return "Give scope, state and image_intake from the request."
+    ctx.page_preflight.needs = (ctx.chat_id, scope, state, image)
+    ctx.page_preflight.expires = time.monotonic() + 300
     lines = [f"Shared state: {'required' if state != 'none' else 'not requested'}."]
     if state == "records":
         lines.append("Editable records require group scope." if scope != "group" else
@@ -208,7 +221,7 @@ RECORD_SCHEMA = {
 DRAFT_PLUGIN_TOOL = Tool(
     name="draft_plugin",
     description=(
-        "For pages use page_capabilities before composing the brief or examples. "
+        "Pages require page_capabilities first in this turn, before composing the brief or examples. "
         "Make a Python plugin: this starts a build on the desktop that writes it, with tests, in its project "
         "plugin-<name>. Describe in brief what it should do, the agent tools, Telegram commands or dashboard panels "
         "it needs, and whether it needs per-chat storage or owner-only network access; why is one line for a new "

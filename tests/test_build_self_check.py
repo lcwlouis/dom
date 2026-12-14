@@ -433,8 +433,11 @@ async def test_the_page_spec_rides_draft_plugin_the_snapshot_and_try_again(make_
         return 7
 
     app.desktop_worker.enqueue = enqueue
+    turn = ctx(app)
+    await plugin_tools.PAGE_CAPABILITIES_TOOL.handler(
+        {"scope": PAGE["scope"], "state": "counter", "image_intake": "none"}, turn)
     await DRAFT_PLUGIN_TOOL.handler({"name": "tally", "brief": "Keep a group tally with a page.", "why": "A tally",
-                                     "page": PAGE}, ctx(app))
+                                     "page": PAGE}, turn)
     spec = projects.check_page_spec(PAGE)
     assert started[0]["page"] == spec
     row = {"build_json": json.dumps({"kind": "owner", "name": "plugin-tally", "checks": projects.PLUGIN_CHECKS,
@@ -675,3 +678,42 @@ def test_general_records_need_distinct_inputs_and_results():
             "create": {"values": ["界" * 200] * 12, "row": "One"}}
     with pytest.raises(projects.ProjectError, match="4 KB"):
         projects.check_page_spec({**page, "records": wide})
+
+
+async def test_record_draft_requires_fresh_matching_preflight(make_app):
+    from test_plugin_acceptance import RECORDS
+
+    app = make_app()
+    await worker_for(app, {"content": "not a tool call"})
+    started = []
+
+    async def enqueue(chat_id, brief, container=None, *, build=None, claim=None):
+        started.append(build)
+        return 7
+
+    app.desktop_worker.enqueue = enqueue
+    turn = ctx(app)
+    args = {"name": "records", "brief": "Editable records", "page": RECORDS}
+    assert "page_capabilities" in await DRAFT_PLUGIN_TOOL.handler(args, turn)
+    assert started == []
+
+    needs = {"scope": "group", "state": "records", "image_intake": "none"}
+    check = plugin_tools.PAGE_CAPABILITIES_TOOL.handler
+    for changed in ({"scope": "group", "shared_state": False}, {**PAGE, "scope": "group"},
+                    {**RECORDS, "image_intake": "picker"}, {"none": True}):
+        await check(needs, turn)
+        assert "page_capabilities" in await DRAFT_PLUGIN_TOOL.handler({**args, "page": changed}, turn)
+        assert "page_capabilities" in await DRAFT_PLUGIN_TOOL.handler(args, turn)
+    await check(needs, turn)
+    assert "page_capabilities" in await DRAFT_PLUGIN_TOOL.handler(args, ctx(app))
+    turn.page_preflight.expires = 0
+    assert "page_capabilities" in await DRAFT_PLUGIN_TOOL.handler(args, turn)
+    await check(needs, turn)
+    await check({**needs, "image_intake": "parse"}, turn)
+    assert "page_capabilities" in await DRAFT_PLUGIN_TOOL.handler(args, turn)
+    assert started == []
+    await check(needs, turn)
+    await DRAFT_PLUGIN_TOOL.handler(args, turn)
+    assert started[0]["page"] == RECORDS
+    assert "page_capabilities" in await DRAFT_PLUGIN_TOOL.handler(args, turn)
+    assert len(started) == 1
