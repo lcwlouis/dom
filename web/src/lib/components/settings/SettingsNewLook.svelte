@@ -25,6 +25,9 @@
     getJSON, remembered,
     send,
     type ModelSettings,
+    ApiError,
+    type AccessLevel,
+    type ActionControl,
     type Permission,
     type Permissions,
     type ProfileInterval,
@@ -75,7 +78,7 @@
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
   import * as Card from "$lib/components/ui/card";
-  import { Switch } from "$lib/components/ui/switch";
+  import Segmented from "$lib/components/kit/Segmented.svelte";
   import type { Destination, Tab } from "$lib/nav";
   import { toast } from "$lib/toast.svelte";
 
@@ -123,7 +126,12 @@
   let removingBackup = $state<{ chain: StudioChain; index: number; item: StudioFallback } | null>(null);
   // One permission save at a time: each takes the revision the last one returned.
   let savingPermission = $state(false);
-  let savingId = $state(""); // the switch being saved, which shows its progress
+  let actions = $state<ActionControl[]>([]);
+  type Control = Permission | ActionControl;
+  let candidate = $state<Control | null>(null);
+  let choice = $state<AccessLevel>("off");
+  let refusal = $state("");
+  let review = $state(false);
   let servicesRestart = $state(false); // a saved service (desktop hosts, T3) waits for a restart
 
   async function load() {
@@ -148,6 +156,7 @@
   function take(loadedModels: ModelSettings, loadedPermissions: Permissions) {
     models = loadedModels;
     permissions = loadedPermissions.items;
+    actions = loadedPermissions.actions;
     desktopSteps = loadedPermissions.desktop_steps;
     replyControls = loadedPermissions.reply_controls;
     jobsLimits = loadedPermissions.jobs_limits;
@@ -301,6 +310,7 @@
     try {
       const result = await send<Permissions>("/api/permissions/profile-interval", { revision, days });
       permissions = result.items;
+      actions = result.actions;
       revision = result.revision;
       profileEvery = result.profile_photo_every_days;
       toast.show("ok", `The profile photo now changes at most every ${INTERVALS.find((item) => item.days === days)!.label.toLowerCase()}.`);
@@ -320,30 +330,67 @@
     }
   }
 
-  // Optimistic: a switch has no content to reject, so it flips at once and flips back if the save fails.
-  async function setPermission(item: Permission, enabled: boolean) {
-    pending = null;
-    item.enabled = enabled;
-    savingPermission = true;
-    savingId = item.id;
-    try {
-      const result = await send<Permissions>("/api/permissions", { revision, id: item.id, enabled });
-      permissions = result.items;
-      revision = result.revision;
-      toast.show("ok", `${item.label}: ${enabled ? "on" : "off"}.`);
-    } catch {
-      item.enabled = !enabled;
-    } finally {
-      savingPermission = false;
-      savingId = "";
-    }
+  // The server offers Ask first on openers only while its rollout is enabled. The other approval
+  // policies already apply independently of that flag, including memory proposals and relay review.
+  const opener = (id: string) => id === "openers_groups" || id === "openers_friends";
+  const rollout = $derived(permissions.some(item => opener(item.id) && item.levels.includes("ask")));
+  function word(item: Control, value: AccessLevel) {
+    if (value === "off") return "Off";
+    if (value === "ask") return rollout ? "Ask first" : "Approval";
+    return item.id === "cross_chat_auto_send" ? "Undo window" : "Allow";
   }
 
-  function flip(item: Permission, enabled: boolean) {
-    if (savingPermission) return;
-    // Turning the leak check off lets Dom send without the privacy screen: ask first.
-    if (item.id === "leak_check" && !enabled) pending = item;
-    else setPermission(item, enabled);
+  function explain(item: Control, value: AccessLevel) {
+    if (value === "off") return "Dom will skip this.";
+    if (item.id === "cross_chat_auto_send") {
+      return value === "ask" ? "Every draft needs approval. /relay is disabled."
+        : "Eligible drafts send after the undo period. /relay sends immediately. Sensitive drafts still need approval.";
+    }
+    if (value === "allow") return "Other safeguards and account permissions still apply.";
+    if (opener(item.id)) return "Approve the text in your DM within two hours. A new message in that chat cancels the draft.";
+    if (["visit_site", "fill_login", "download", "upload", "type_secret"].includes(item.id)) {
+      return "Your tasks pause for approval. In a friend or group task the step is refused.";
+    }
+    return "Dom waits for your approval in your DM.";
+  }
+
+  function edit(item: Control | null) {
+    candidate = item;
+    choice = item?.level ?? "off";
+    refusal = "";
+    review = false;
+  }
+
+  async function setPermission(item: Control, confirmed = false) {
+    if (savingPermission || review || !candidate || candidate.id !== item.id || !item.levels.includes(choice)) return;
+    if (item.id === "leak_check" && choice === "off" && !confirmed && "enabled" in item) {
+      pending = item;
+      return;
+    }
+    pending = null;
+    savingPermission = true;
+    refusal = "";
+    // Keep the revision from the moment the editor opened, even when another panel has saved since.
+    const key = { revision: candidate.level_revision, id: item.id };
+    try {
+      const action = "area" in item;
+      const result = !action && !item.levels.includes("ask")
+        ? await send<Permissions>("/api/permissions", { ...key, enabled: choice === "allow" })
+        : await send<Permissions>("/api/permissions/level", { ...key, kind: action ? "action" : "setting", level: choice });
+      actions = result.actions;
+      // An action write only compares the action policy. It cannot validate the page's config revision.
+      if (!action) {
+        permissions = result.items;
+        revision = result.revision;
+      }
+      toast.show("ok", item.label + " saved.");
+      edit(null);
+    } catch (error) {
+      review = error instanceof ApiError && (error.status === 409 || error.lost);
+      refusal = review ? "Review the latest permissions before saving again." : "Permission unchanged.";
+    } finally {
+      savingPermission = false;
+    }
   }
 
   // "What Dom may do": the switches in sections, each with the panels that belong to it, narrowed by the search box.
@@ -407,15 +454,35 @@
     }).filter((group) => group.items.length || group.extras);
   });
 
-  async function reloadPermissions() {
-    try {
-      const loaded = await getJSON<Permissions>("/api/permissions");
+  const actionGroups = $derived.by(() => {
+    const query = permissionQuery.trim().toLowerCase();
+    return (["google", "desktop", "guests"] as const).map(area => ({
+      area, label: { google: "Google actions", desktop: "Desktop actions", guests: "Guest actions" }[area],
+      items: actions.filter(item => item.area === area && matches(`${area} ${item.label} ${item.description}`, query)),
+    })).filter(group => group.items.length);
+  });
+
+  // Panels that save only their own settings still advance the shared config revision.
+  // Replace the rows, leaving any open editor bound to its original snapshot.
+  let refreshingPermissions = $state(false);
+  $effect(() => {
+    const expected = revision;
+    if (!expected || !permissions.some(item => item.level_revision !== expected)) return;
+    const request = new AbortController();
+    refreshingPermissions = true;
+    getJSON<Permissions>("/api/permissions", request.signal).then(loaded => {
+      if (request.signal.aborted || loaded.revision !== expected) return;
       permissions = loaded.items;
-      revision = loaded.revision;
-    } catch {
-      // the switches stay as they were; the next save says if the file moved
-    }
-  }
+    }).catch(() => {
+      // Keep the old stamps on failure so a stale write still conflicts.
+    }).finally(() => {
+      if (!request.signal.aborted) refreshingPermissions = false;
+    });
+    return () => {
+      request.abort();
+      refreshingPermissions = false;
+    };
+  });
 
   type KeyState = "none" | "set" | "missing";
   const keyState = (variable: string | null, set: boolean): KeyState => (!variable ? "none" : set ? "set" : "missing");
@@ -502,15 +569,16 @@
   {/if}
 {/snippet}
 
-{#snippet permissionRow(item: Permission)}
+{#snippet permissionRow(item: Control)}
+  {@const open = candidate?.id === item.id}
+  {@const unavailable = "available" in item && !item.available}
   <li class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-4">
     <div class="min-w-0 flex-1 basis-60">
-      <span class="flex items-center gap-1">
-        <label for={`perm-${item.id}`} class="font-medium">{item.label}</label>
-        <InfoGlyph label={`About ${item.label}`}>{item.description}</InfoGlyph>
-      </span>
-      <Facts configured={true} permitted={item.enabled} working={item.available ? undefined : false} restart={false} />
-      {#if !item.available}
+      <p class="font-semibold">{item.label}</p>
+      <p class="mt-1 text-sm text-muted-foreground">{item.description}</p>
+      <Facts configured={"available" in item && item.id.startsWith("studio_") ? item.available : undefined} permitted={word(item, item.level)}
+        working={unavailable ? false : undefined} restart={false} />
+      {#if "available" in item && !item.available}
         <p id={`perm-${item.id}-hint`} class="mt-0.5 text-sm {item.enabled ? 'text-coral' : 'text-muted-foreground'}">
           {item.enabled ? (item.id.startsWith("acp_") ? "On, but it never starts. " : "On, but nothing can serve it: Dom sends text instead. ") : ""}{item.needs}
           {#if item.id.startsWith("studio_") && item.id !== "studio_profile"}
@@ -541,20 +609,29 @@
         </div>
       {/if}
     </div>
-    <div class="flex shrink-0 items-center gap-2">
-      {#if savingId === item.id}
-        <span role="status" class="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <LoaderCircle class="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" /> Saving…
-        </span>
-      {/if}
-      <Switch
-        id={`perm-${item.id}`}
-        aria-describedby={item.available ? undefined : `perm-${item.id}-hint`}
-        aria-busy={savingId === item.id}
-        bind:checked={() => item.enabled, (value) => flip(item, value)}
-        disabled={savingPermission || (!item.available && !item.enabled)}
-      />
-    </div>
+    <Button variant="outline" class="min-h-11 max-w-full whitespace-normal" aria-label={"Change " + item.label}
+      aria-expanded={open} disabled={savingPermission || refreshingPermissions || (unavailable && item.level === "off")}
+      onclick={() => edit(open ? null : item)}>
+      {word(item, item.level)} <ChevronDown aria-hidden="true" class={open ? "rotate-180" : ""} />
+    </Button>
+    {#if open}
+      <div class="grid min-w-0 basis-full gap-3 rounded-xl bg-tint p-3">
+        <Segmented name={"permission-" + item.id} label={item.label} value={choice} size="sm"
+          options={item.levels.map(value => ({ value, label: word(item, value) }))}
+          disabled={savingPermission || review} onchange={value => choice = value} class="w-full max-w-sm" />
+        <p class="text-sm">{explain(item, choice)}</p>
+        {#if refusal}<p role="alert" class="text-sm text-coral">{refusal}</p>{/if}
+        <div class="flex flex-wrap justify-end gap-2 max-sm:flex-col">
+          <Button variant="outline" disabled={savingPermission} onclick={() => edit(null)}>Cancel</Button>
+          {#if review}
+            <Button onclick={() => location.reload()}>Reload settings</Button>
+          {:else}
+            <Button disabled={choice === item.level || savingPermission || (unavailable && choice !== "off")}
+              onclick={() => setPermission(item)}>{savingPermission ? "Saving…" : "Save permission"}</Button>
+          {/if}
+        </div>
+      </div>
+    {/if}
   </li>
 {/snippet}
 
@@ -1045,9 +1122,9 @@
           <SearchIcon class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
           <Input id="permission-search" type="search" bind:value={permissionQuery} placeholder="Find a setting" class="pl-9" />
         </div>
-        <InfoGlyph label="How these settings apply">Each switch applies at once and is saved to config.toml.</InfoGlyph>
+        <InfoGlyph label="How these settings apply">Save one permission at a time. Google consent and site rules apply separately.</InfoGlyph>
       </div>
-      {#if visibleSections.length === 0}
+      {#if visibleSections.length === 0 && actionGroups.length === 0}
         <StatusNote title="No setting matches" detail="Try another word, such as photos, groups or leak." />
       {/if}
       <!-- Each section: its glyph, name and what it covers over its cards, as on Models; the cards are one width, so
@@ -1073,14 +1150,14 @@
                     {#each group.items as item (item.id)}{@render permissionRow(item)}{/each}
                   </ul>
                   {#if group.id === "safety" && group.extras}
-                    <div class="border-t"><LeakScan bind:revision onsaved={reloadPermissions} /></div>
+                    <div class="border-t"><LeakScan bind:revision /></div>
                   {/if}
                 </Card.Root>
               {:else if group.id === "safety" && group.extras}
-                <Card.Root class="py-0"><LeakScan bind:revision onsaved={reloadPermissions} /></Card.Root>
+                <Card.Root class="py-0"><LeakScan bind:revision /></Card.Root>
               {/if}
               {#if group.id === "messaging" && group.extras && replyControls}
-                <ReplyControls bind:revision controls={replyControls} onsaved={(result) => (replyControls = result.reply_controls)} />
+                <ReplyControls bind:revision controls={replyControls} onsaved={(result) => { permissions = result.items; replyControls = result.reply_controls; }} />
               {/if}
               {#if group.id === "messaging" && group.extras && pings}
                 <BetweenChatsPings
@@ -1089,6 +1166,7 @@
                   {followUps}
                   {passOn}
                   onsaved={(result) => {
+                    permissions = result.items;
                     pings = result.between_chats_pings;
                     followUps = result.between_chats_follow_ups;
                     passOn = result.between_chats_pass_on;
@@ -1103,15 +1181,29 @@
                 <AssistantCard bind:revision enabled={permissions.find((item) => item.id === "assistant")?.enabled ?? false} />
               {/if}
               {#if group.id === "jobs" && group.extras && jobsLimits}
-                <JobsLimits bind:revision limits={jobsLimits} onsaved={(result) => (jobsLimits = result.jobs_limits)} />
+                <JobsLimits bind:revision limits={jobsLimits} onsaved={(result) => { permissions = result.items; jobsLimits = result.jobs_limits; }} />
               {/if}
               {#if group.id === "sharing" && group.extras}
                 <ActivitySettings bind:revision />
               {/if}
               {#if group.id === "desktop" && group.extras && desktopSteps}
-                <DesktopSteps bind:revision budget={desktopSteps} onsaved={(result) => (desktopSteps = result.desktop_steps)} />
+                <DesktopSteps bind:revision budget={desktopSteps} onsaved={(result) => { permissions = result.items; desktopSteps = result.desktop_steps; }} />
               {/if}
             </div>
+          </section>
+        {/each}
+        {#each actionGroups as group (group.area)}
+          <section aria-labelledby={"actions-" + group.area}>
+            <SectionHeading id={"actions-" + group.area} title={group.label} />
+            {#if group.area !== "guests"}
+              <p class="mb-3 text-sm text-muted-foreground">
+                {group.area === "google" ? "Google access also needs consent and the corresponding service switch. Calendar events with guests still require approval."
+                  : "Site rules in Access take precedence over these defaults."}
+              </p>
+            {/if}
+            <Card.Root class="py-0">
+              <ul class="divide-y">{#each group.items as item (item.id)}{@render permissionRow(item)}{/each}</ul>
+            </Card.Root>
           </section>
         {/each}
       </div>
@@ -1130,7 +1222,7 @@
     </AlertDialog.Header>
     <AlertDialog.Footer>
       <AlertDialog.Cancel variant="outline">Keep it on</AlertDialog.Cancel>
-      <AlertDialog.Action variant="destructive-solid" onclick={() => pending && setPermission(pending, false)}>Turn off</AlertDialog.Action>
+      <AlertDialog.Action variant="destructive-solid" onclick={() => pending && setPermission(pending, true)}>Turn off</AlertDialog.Action>
     </AlertDialog.Footer>
   </AlertDialog.Content>
 </AlertDialog.Root>
