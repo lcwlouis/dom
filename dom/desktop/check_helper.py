@@ -413,7 +413,7 @@ class Calls:
         self.broken = False  # Dom's answer was not one: the page thread can't stop the check, so `look` does
         self.step = None  # the acceptance run: the step of Dom's script that is running (`accept`)
 
-    def ask(self, tool, args, tab=None):
+    def ask(self, tool, args, tab=None, *, confirm=False, confirmation=None):
         with self.lock:
             self.busy += 1
             try:
@@ -424,7 +424,7 @@ class Calls:
                     return {"ok": False, "error": "The call failed."}
                 call = {"id": self.count, "tool": tool, "args": args}
                 if tab is not None:  # the acceptance run: which viewer asked, in which step, so Dom answers from their chat
-                    call.update(tab=tab, step=self.step)
+                    call.update(tab=tab, step=self.step, confirm=confirm, confirmation=confirmation)
                 sys.stdout.write(json.dumps({"call": call}) + "\n")
                 sys.stdout.flush()
                 # Dom's answer: a tool's text is at most 16 KB (built.CALL_RESULT) and Dom writes it as ASCII JSON, so
@@ -438,7 +438,7 @@ class Calls:
                     self.broken = True
                     return {"ok": False, "error": "The call failed."}
                 if answer.get("ok") is True and isinstance(answer.get("result"), str):
-                    return {"ok": True, "result": answer["result"]}
+                    return {"ok": True, "confirmation" if confirm else "result": answer["result"]}
                 return {"ok": False, "error": str(answer.get("error") or "The call failed.")[:300]}
             finally:
                 self.busy -= 1
@@ -454,6 +454,8 @@ def _route(spec, path):
         if tab not in spec["shells"] or not slash:
             return None
         rest = "/" + rest
+    if tab and rest == "/api/confirm":
+        return tab, "confirm"
     what = {"/": "shell", "/f": "frame", "/api/call": "call"}.get(rest)
     return (tab, what) if what else None
 
@@ -497,7 +499,7 @@ def serve_page(spec, calls):
         def do_POST(self):
             size = int(self.headers.get("Content-Length") or 0)
             route = _route(spec, self.path)
-            if not route or route[1] != "call":
+            if not route or route[1] not in ("call", "confirm"):
                 strays.append(1)
                 self.send(404, "", "text/plain")
                 return
@@ -514,7 +516,8 @@ def serve_page(spec, calls):
                 self.send(200, json.dumps({"ok": False, "error": "A call needs a tool name and an object of args."}),
                           "application/json")
                 return
-            self.send(200, json.dumps(calls.ask(tool, args, route[0])), "application/json")
+            answer = calls.ask(tool, args, route[0], confirm=route[1] == "confirm", confirmation=body.get("confirmation"))
+            self.send(200, json.dumps(answer), "application/json")
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
@@ -734,12 +737,15 @@ def look(cdp, origin, width, height, axe, calls):
 def frame_world(cdp, session, found):
     """A world of Dom's own in the page's frame (the page's scripts can't reach or change it, though it sees and can
     press the same elements): (its context id, the session it is in), or None when the frame isn't there."""
-    children = cdp.call("Page.getFrameTree", session=session)["frameTree"].get("childFrames") or []
+    tree = cdp.call("Page.getFrameTree", session=session)["frameTree"]
+    children = tree.get("childFrames") or []
     frame, where = None, session
     if found.frames:  # the frame runs in a process of its own (sandboxed frames do): its target is its frame
         frame, where = next(iter(found.frames.items()))
     elif children:
         frame = children[0]["frame"]["id"]
+    elif shell_value(cdp, session, "!!document.querySelector('main#dom-template')"):
+        frame = tree["frame"]["id"]
     if frame is None:
         return None
     world = cdp.call("Page.createIsolatedWorld", {"frameId": frame, "worldName": "dom-check"},
@@ -821,7 +827,7 @@ ACCEPT_TEXT = 200_000  # of a frame's visible text, per read (a longer one is cu
 # the control itself (nothing over it, nothing clipping it); and a label given only as text must be visible (not in
 # transparent ink). Answers "pressed", "unusable" (the button is there but a person couldn't press it) or "missing".
 # The label goes in as JSON.
-PRESS = """((label) => {
+PRESS = """(({label, names, values, read}) => {
   const norm = (text) => String(text || '').replace(/\\s+/g, ' ').trim();
   const clear = (color) => color === 'transparent' || /^rgba\\(.*,\\s*0(\\.0+)?\\)$/.test(color);
   const usable = (item, byText) => {
@@ -838,8 +844,25 @@ PRESS = """((label) => {
     const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
     return hit !== null && (hit === item || item.contains(hit));
   };
-  for (const field of document.querySelectorAll(
-      'input:not([type]), input[type=text], input[type=search], input[type=number], textarea')) {
+  const fields = [...document.querySelectorAll('input:not([type]), input[type=text], input[type=search], input[type=number], textarea')];
+  const fieldFor = name => fields.find(item => item.name === name && !item.readOnly && usable(item, true));
+  if (read) {
+    const visible = item => usable(item, true) ? norm(item.innerText) : null;
+    const rows = [...document.querySelectorAll('[data-record]')].map(visible);
+    const status = document.querySelector('[data-message]');
+    return JSON.stringify({rows, message: status && visible(status), draft: names.map(name => fieldFor(name)?.value)});
+  }
+  if (names) {
+    if (values) {
+      for (const [i, name] of names.entries()) {
+        const field = fieldFor(name);
+        if (!field) return 'unusable';
+        field.value = values[i];
+        for (const kind of ['input', 'change']) field.dispatchEvent(new Event(kind, { bubbles: true }));
+        if (field.value !== values[i]) return 'unusable';
+      }
+    }
+  } else for (const field of fields) {
     if (field.readOnly || field.value || !usable(field, false)) continue;
     field.value = field.type === 'number' ? '1' : 'Sample item';
     for (const kind of ['input', 'change']) field.dispatchEvent(new Event(kind, { bubbles: true }));
@@ -865,6 +888,70 @@ def in_frame(cdp, session, found, expression):
     answer = cdp.call("Runtime.evaluate", {"expression": expression, "contextId": world[0], "returnByValue": True},
                       session=world[1])
     return (answer.get("result") or {}).get("value")
+
+
+def sample_image():
+    """A fresh one-pixel PNG, never sent to the check host or to plugin code."""
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(b"\x00" + os.urandom(3))) + chunk(b"IEND", b""))
+    return base64.b64encode(png).decode()
+
+
+PICK_FILE = """(() => {
+  const input = document.querySelector('#dom-upload');
+  if (!input || input.disabled || !input.checkVisibility()) return false;
+  const data = Uint8Array.from(atob(%s), c => c.charCodeAt(0));
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([data], 'sample.png', {type: 'image/png'}));
+  input.files = transfer.files;
+  input.dispatchEvent(new Event('change', {bubbles: true}));
+  return true;
+})()"""
+
+def shell_value(cdp, session, expression):
+    response = cdp.call("Runtime.evaluate", {"expression": expression, "returnByValue": True}, session=session)
+    return (response.get("result") or {}).get("value")
+
+
+def check_picker(cdp, calls, session, found, step):
+    # Exercise cancellation first. Even a request for a confirmation token here is a leak.
+    before = calls.count
+    for cancel in (True, False):
+        if not shell_value(cdp, session, PICK_FILE % json.dumps(sample_image())):
+            return False
+        settle(cdp, [found], calls)
+        if not shell_value(cdp, session, """(() => {
+            const img = document.querySelector('#dom-preview'), dialog = document.querySelector('#dom-sheet');
+            return !document.querySelector('iframe') && dialog.open && img.checkVisibility() && img.naturalWidth === 1 &&
+              dialog.innerText.includes('Manual entry only');
+        })()"""):
+            return False
+        if not step.get("values"):
+            shell_value(cdp, session, "document.querySelector('#dom-cancel').click()")
+            return calls.count == before and not found.errors and not found.csp
+        reviewed = shell_value(cdp, session, """((values) => {
+          const inputs = [...document.querySelectorAll('#dom-fields input')];
+          if (inputs.length !== values.length) return false;
+          inputs.forEach((input, i) => {input.value = '1'; input.value = values[i];});
+          document.querySelector('#dom-review').click();
+          const summary = document.querySelector('#dom-summary');
+          return summary.checkVisibility() && document.querySelector('#dom-recipient').innerText.length > 0 &&
+            summary.innerText === inputs.map((input,i) => input.name + ': ' + JSON.stringify(values[i])).join('\\n');
+        })(%s)""" % json.dumps(step["values"]))
+        if not reviewed or calls.count != before:
+            return False
+        button = "#dom-cancel" if cancel else "#dom-confirm"
+        shell_value(cdp, session, f"document.querySelector('{button}').click()")
+        settle(cdp, [found], calls)
+        if (cancel and calls.count != before) or shell_value(cdp, session, "document.querySelector('#dom-sheet').open"):
+            return False
+    return not (found.errors or found.csp)
 
 
 def accept(req):
@@ -899,15 +986,27 @@ def accept(req):
                 settle(cdp, [item[2] for item in tabs.values()], calls, found)
             elif do == "close":
                 close_target(cdp, tabs.pop(tab)[0])
+            elif do == "picker":
+                _, session, found = tabs[tab]
+                passed = check_picker(cdp, calls, session, found, step)
+                say({"picker": index, "ok": passed and not strays})
             elif do == "press":
                 _, session, found = tabs[tab]
-                pressed = in_frame(cdp, session, found, PRESS % json.dumps(str(step.get("label") or "")))
+                pressed = in_frame(cdp, session, found, PRESS % json.dumps(step))
                 settle(cdp, [item[2] for item in tabs.values()], calls)
+                if step.get("label") == "Save" and step.get("names"):
+                    if shell_value(cdp, session, "document.querySelector('#dom-sheet')?.open"):
+                        shell_value(cdp, session, "document.querySelector('#dom-confirm').click()")
+                        settle(cdp, [item[2] for item in tabs.values()], calls)
                 say({"pressed": index, "found": pressed == "pressed", "unusable": pressed == "unusable"})
             elif do == "read":
                 _, session, found = tabs[tab]
-                text = in_frame(cdp, session, found, READ)
-                text = " ".join(text.split()) if isinstance(text, str) else None
+                expression = PRESS % json.dumps({**step, "read": True}) if step.get("names") else READ
+                text = in_frame(cdp, session, found, expression)
+                if not step.get("names"):
+                    text = " ".join(text.split()) if isinstance(text, str) else None
+                elif not isinstance(text, str):
+                    text = None
                 say({"read": index, "text": text[:ACCEPT_TEXT] if text is not None else None,
                      "cut": text is not None and len(text) > ACCEPT_TEXT})
     finally:

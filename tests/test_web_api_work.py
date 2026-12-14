@@ -868,3 +868,85 @@ async def test_desk_active_task_inspect_never_leaks_other_attempt_and_missing_co
         orphan_res = await client.get("/api/work/desk", params={"task": orphan_ref, "attempt": 1})
         assert orphan_res.status_code == 200
         assert orphan_res.json()["container"] == "default"
+
+
+async def test_desk_inspect_reflects_real_worker_actions_and_empty_history(make_app, browser):
+    app = make_app()
+    first_done, second_done = asyncio.Event(), asyncio.Event()
+    continue_first, continue_second = asyncio.Event(), asyncio.Event()
+
+    async def second_click():
+        first_done.set()
+        await continue_first.wait()
+        return call("click", selector_or_index="#second-fixture-control")
+
+    async def finish():
+        second_done.set()
+        await continue_second.wait()
+        return call("finish", result="Stopped", outcome="partial")
+
+    worker = await worker_for(
+        app, call("click", selector_or_index="#first-fixture-control"), second_click, finish,
+        {"content": '{"bubbles":[{"text":"done"}]}'},
+    )
+    outcomes = iter((True, False))
+
+    async def click(selector_or_index):
+        return {"success": next(outcomes), "detail": "raw browser response marker"}
+
+    worker.sandbox.click = click
+    empty_id = await app.store.enqueue_desktop_task(OWNER, "An older task")
+    await app.store.update_desktop_task(empty_id, OWNER, ("queued",), "done")
+
+    async with browser(app) as client:
+        empty_ref = ref(app, "d", empty_id)
+        history = (await client.get("/api/work/desk", params={"task": empty_ref})).json()["history"]
+        empty = next(row["inspect"] for row in history if row["id"] == empty_ref)
+        assert empty["headline"] == "No activity reported yet"
+        assert empty["observations"] == []
+
+        await worker.enqueue(OWNER, "Use local fixture controls")
+        try:
+            async with asyncio.timeout(3):
+                await first_done.wait()
+            before = (await client.get("/api/work/desk")).json()["task"]["inspect"]
+            assert before["last_outcome"] == "ok"
+            assert before["observations"][0]["kind"] == "click"
+
+            continue_first.set()
+            async with asyncio.timeout(3):
+                await second_done.wait()
+            after = (await client.get("/api/work/desk")).json()["task"]["inspect"]
+            assert after["last_outcome"] == "failed"
+            assert after["headline"] != before["headline"]
+            assert [obs["outcome"] for obs in after["observations"] if obs["kind"] == "click"] == ["failed", "ok"]
+            assert "raw browser response marker" not in str(after)
+            assert "fixture-control" not in str(after)
+        finally:
+            continue_first.set()
+            continue_second.set()
+            await wait_task(worker)
+
+
+@pytest.mark.parametrize(("engine", "container_status", "task_status", "headless"), [
+    ("subscription", "ready", "running", True),
+    (None, "starting", "running", False),
+    ("subscription", "ready", "done", True),
+])
+async def test_desk_headless_follows_the_task_not_the_container(
+    make_app, browser, monkeypatch, engine, container_status, task_status, headless,
+):
+    app = make_app()
+    worker = await worker_for(app)
+    monkeypatch.setattr(worker.sandbox, "status", lambda: container_status)
+    build = {"kind": "owner", "name": "fixture", "engine": engine} if engine else None
+    task_id = await app.store.enqueue_desktop_task(OWNER, "Run the fixture", build=build)
+    await app.store.update_desktop_task(task_id, OWNER, ("queued",), task_status)
+    async with browser(app) as client:
+        desk = (await client.get("/api/work/desk")).json()
+        assert desk["status"] == container_status
+        if task_status == "done":
+            task = next(row for row in desk["history"] if row["id"] == ref(app, "d", task_id))
+        else:
+            task = desk["task"]
+        assert task["headless"] is headless

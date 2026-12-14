@@ -30,6 +30,7 @@ GOVERNED = {
     ("dom/booking.py", "_ask", "run_governed", "booking_confirm"),
     ("dom/desktop/worker.py", "_work", "resolve", "upload"),
     ("dom/desktop/worker.py", "_sample_refusal", "resolve", "visit_site"),
+    ("dom/desktop/worker.py", "_signature", "resolve", "visit_site"),
     ("dom/desktop/worker.py", "_loop", "_check_permission", "download"),
     ("dom/desktop/worker.py", "_wrap_up", "resolve", "download"),
     ("dom/desktop/worker.py", "_check_permission", "resolve", "=action"),

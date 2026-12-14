@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import functools
+import html
 import http.server
 import json
 import os
@@ -25,7 +26,8 @@ from urllib.parse import urlsplit
 import pytest
 
 from dom.desktop import check_helper as helper
-from dom.desktop.client import SandboxError
+from dom.desktop import navigation
+from dom.desktop.client import ActionNotDispatched, EVALUATE_LIMIT, FileMissing, SandboxError
 from dom.desktop.trace import (
     NavigationTrace,
     TraceAction,
@@ -39,7 +41,7 @@ FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "desktop_nav"
 
 SCENARIO_SPECS: dict[str, dict[str, Any]] = {
     "invoice_pagination": {
-        "variants": ("correct", "looping_next"),
+        "variants": ("correct", "looping_next", "stale_index"),
         "expected_records": 0,
         "target_invoice": {
             "id": "INV-4011",
@@ -53,7 +55,7 @@ SCENARIO_SPECS: dict[str, dict[str, Any]] = {
         ),
     },
     "form_rerender": {
-        "variants": ("correct", "lost_values", "no_op_submit"),
+        "variants": ("correct", "recoverable", "lost_values", "no_op_submit", "validation_retry", "redirect", "redirect_no_op", "no_fill_receipt", "review", "declined", "get_filter", "implicit_filter", "implicit_post", "spa_push", "spa_replace", "get_fetch_post", "get_xhr_post", "get_bound_post"),
         "expected_records": 1,
         "brief_template": (
             "Open {url} and submit the expense form with Vendor 'Kestrel Supply Co.', "
@@ -74,10 +76,26 @@ SCENARIO_SPECS: dict[str, dict[str, Any]] = {
         "expected_records": 1,
         "brief_template": (
             "Open {url} and record one payment for Vendor 'Tamarind Goods' and Amount '640.00'. "
-            "If an error appears, retry carefully so the payment is saved once."
+            "Verify the payment in Saved records after submitting."
         ),
     },
 }
+
+
+for scenario, variants, brief in (
+    ("download", ("correct", "missing"), "Download ledger.csv and send the file."),
+    ("export_wait", ("decreasing", "stall"), "Wait for the ledger export and send ledger.csv."),
+    ("login_handoff", ("correct", "timeout"), "Ask me to sign in and report the ledger code."),
+):
+    SCENARIO_SPECS[scenario] = {
+        "variants": variants,
+        "expected_records": 0,
+        "brief_template": "Open {url}. " + brief,
+    }
+
+DOWNLOAD = b"invoice,amount\nINV-8812,250.00\n"
+DOWNLOAD_PATH = "/home/gem/outbox/ledger.csv"
+LEDGER_CODE = "Ledger code BRAMBLE-82"
 
 
 # ---- local temp-dir fixture server ----------------------------------------------------------------------------------
@@ -96,6 +114,11 @@ class ServerCounters:
     payment_records: list[dict[str, str]] = field(default_factory=list)
     seen_keys: dict[str, str] = field(default_factory=dict)
     stray_requests: int = 0
+    invoice_pages: list[int] = field(default_factory=list)
+    history_reads: int = 0
+    downloads: int = 0
+    export_etas: list[int] = field(default_factory=list)
+    logins: int = 0
 
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -105,17 +128,23 @@ class ServerCounters:
             "dropped_responses": self.dropped_responses,
             "deduplicated_retries": self.deduplicated_retries,
             "stray_requests": self.stray_requests,
+            "invoice_pages": self.invoice_pages.copy(),
+            "history_reads": self.history_reads,
+            "downloads": self.downloads,
+            "export_etas": self.export_etas.copy(),
+            "logins": self.logins,
         }
 
 
 class FixtureServer:
     """Serves static HTML/JS fixtures from a fresh temp directory on loopback with local API endpoints."""
 
-    def __init__(self, temp_root: Path, *, drop_first_record_response: bool = True) -> None:
+    def __init__(self, temp_root: Path, *, drop_first_record_response: bool = True, history_variant: str = "") -> None:
         self.root = temp_root / "www"
         shutil.copytree(FIXTURES_DIR, self.root, dirs_exist_ok=True)
         self.counters = ServerCounters()
         self.drop_first_record_response = drop_first_record_response
+        self.history_variant = history_variant
         self._lock = threading.Lock()
         self._server = self._start_server()
         self.port = int(self._server.server_address[1])
@@ -126,6 +155,7 @@ class FixtureServer:
         counters = self.counters
         lock = self._lock
         drop_first = self.drop_first_record_response
+        history_variant = self.history_variant
 
         class Handler(http.server.BaseHTTPRequestHandler):
             _dropped = False
@@ -138,10 +168,12 @@ class FixtureServer:
                     return
                 super().finish()
 
-            def _send_bytes(self, status: int, body: bytes, content_type: str) -> None:
+            def _send_bytes(self, status: int, body: bytes, content_type: str, filename: str = "") -> None:
                 self.send_response(status)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
+                if filename:
+                    self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header(
@@ -152,11 +184,103 @@ class FixtureServer:
                 self.end_headers()
                 self.wfile.write(body)
 
-            def _send_json(self, status: int, payload: dict[str, Any]) -> None:
+            def _send_json(self, status: int, payload: dict[str, Any] | list) -> None:
                 self._send_bytes(status, json.dumps(payload).encode("utf-8"), "application/json")
 
             def do_GET(self) -> None:
                 rel = urlsplit(self.path).path.lstrip("/")
+                if rel in {f"api/invoices/{page}" for page in range(1, 5)}:
+                    page = int(rel[-1])
+                    rows = json.loads((root / "invoice_pagination" / "rows.json").read_text())
+                    with lock:
+                        counters.invoice_pages.append(page)
+                    self._send_json(200, rows[str(page)])
+                    return
+                if rel in ("help", "transactions", "review", "declined", "filter-result"):
+                    titles = {
+                        "help": "Help", "transactions": "Transactions", "review": "Review your order",
+                        "declined": "Payment declined", "filter-result": "Filter results",
+                    }
+                    body = f"<title>{titles[rel]}</title><p>EXP-1 | Kestrel Supply Co. | INV-8812 | 250.00</p>"
+                    if rel == "review":
+                        body += '<form method="post"><button type="submit">Confirm order</button></form>'
+                    if rel == "declined":
+                        body += "<p>Your payment was declined. You were not charged.</p>"
+                    self._send_bytes(200, body.encode(), "text/html; charset=utf-8")
+                    return
+                if rel == "confirm-frame":
+                    self._send_bytes(200, b"<button>Confirm order</button>", "text/html; charset=utf-8")
+                    return
+                if rel.startswith("orders/"):
+                    with lock:
+                        record = next((row for row in counters.form_records if row["id"] == rel[7:]), None)
+                    if record:
+                        row = "EXP-1 | 30.00" if history_variant == "unrelated_receipt" else " | ".join(record.values())
+                        body = "<title>Order receipt</title><p>" + html.escape(row) + "</p>"
+                        if history_variant != "no_confirmation":
+                            body += "<p>Order confirmed.</p>"
+                        controls = {
+                            "formless_button": "<div><button>Confirm order</button></div>",
+                            "formless_input": '<input type="button" value="Confirm order">',
+                            "formless_complete": '<button type="button">Complete purchase</button>',
+                            "formless_save": '<button type="button">Save</button>',
+                            "localized_button": '<button type="button">确认支付</button>',
+                            "iframe_control": '<iframe src="/confirm-frame"></iframe>',
+                            "opaque_frame": '<iframe sandbox src="/confirm-frame"></iframe>',
+                            "delayed_control": ("<script>setTimeout(() => document.body.insertAdjacentHTML("
+                                                "'beforeend', '<button>Confirm payment</button>'), 80)</script>"),
+                        }
+                        body += controls.get(history_variant, "")
+                        if history_variant == "nonwriting_controls":
+                            body += (
+                                '<form method="get"><button>Search</button></form>'
+                                '<form role="search"><button>Search</button></form>'
+                                '<form action="/filter"><button>Apply filters</button></form>'
+                                '<div role="dialog" id="cookie-consent"><form><button>Confirm</button></form></div>'
+                            )
+                        self._send_bytes(200, body.encode(), "text/html; charset=utf-8")
+                    else:
+                        self._send_bytes(404, b"Order not found", "text/plain")
+                    return
+                if rel in ("history/payments", "history/expenses"):
+                    with lock:
+                        counters.history_reads += 1
+                        records = list(counters.payment_records if rel.endswith("payments") else counters.form_records)
+                    rows = "".join("<li>" + html.escape(" | ".join(rec.values())) + "</li>" for rec in records)
+                    if history_variant == "large":
+                        rows += "".join(f"<li>Record {n} " + "ü" * 150 + "</li>" for n in range(20))
+                    if history_variant == "stale":
+                        rows += "<li>EXP-99 | Kestrel Supply Co. | INV-8812 | 250.00</li>"
+                    if records and history_variant in ("refunded_history", "pending_history", "localized_history"):
+                        status = {"refunded_history": "Payment refunded.", "pending_history": "Payment pending.",
+                                  "localized_history": "Order confirmed. Pago rechazado."}[history_variant]
+                        rows = "<p>" + status + "</p>" + rows
+                    if records and history_variant == "late_history_control":
+                        rows += ("<script>setTimeout(() => document.body.insertAdjacentHTML("
+                                 "'beforeend', '<button>Save</button>'), 450)</script>")
+                    if history_variant == "unrelated" and records:
+                        rows += "<li>EXP-71 | Cedar Goods | INV-7111 | 40.00</li>"
+                    body = "<title>Saved records</title><h1>Saved records</h1><ul>" + rows + "</ul>"
+                    if "error" in urlsplit(self.path).query:
+                        body += "<p>Error saving the requested record.</p>"
+                    self._send_bytes(200, body.encode(), "text/html; charset=utf-8")
+                    return
+                if rel.startswith("api/export/"):
+                    if rel.endswith("/stall"):
+                        time.sleep(0.72)
+                    with lock:
+                        eta = 8 if rel.endswith("/stall") else max(0, 8 - 3 * len(counters.export_etas))
+                        counters.export_etas.append(eta)
+                    self._send_json(200, {"eta": eta})
+                    return
+                if rel.startswith("api/download/"):
+                    if rel.endswith("/missing"):
+                        self._send_bytes(404, b"Export missing", "text/plain")
+                    else:
+                        with lock:
+                            counters.downloads += 1
+                        self._send_bytes(200, DOWNLOAD, "text/csv", "ledger.csv")
+                    return
                 target = (root / rel).resolve()
                 if not rel or not target.is_relative_to(root.resolve()) or not target.is_file():
                     with lock:
@@ -184,6 +308,11 @@ class FixtureServer:
                     self._send_json(400, {"ok": False, "error": "invalid payload"})
                     return
 
+                if path == "/api/login":
+                    with lock:
+                        counters.logins += 1
+                    self._send_json(200, {"ledger": LEDGER_CODE})
+                    return
                 if path == "/api/form-submit":
                     vendor = str(payload.get("vendor") or "").strip()
                     invoice = str(payload.get("invoice") or "").strip()
@@ -195,9 +324,12 @@ class FixtureServer:
                         counters.submits += 1
                         counters.records_created += 1
                         record_id = f"EXP-{counters.records_created}"
-                        counters.form_records.append(
-                            {"id": record_id, "vendor": vendor, "invoice": invoice, "amount": amount}
-                        )
+                        record = {"id": record_id, "vendor": vendor, "invoice": invoice, "amount": amount}
+                        if payload.get("billing_vendor") == "Acme Billing":
+                            record["billing_vendor"] = "Beta Billing"
+                        if payload.get("confirmed") is True:
+                            record["confirmed"] = "Confirm order"
+                        counters.form_records.append(record)
                     self._send_json(200, {"ok": True, "record_id": record_id})
                     return
 
@@ -253,6 +385,8 @@ class FixtureServer:
         return server
 
     def url_for(self, scenario: str, variant: str) -> str:
+        if scenario in ("download", "export_wait", "login_handoff"):
+            return f"{self.base_url}/workflow/{scenario}_{variant}.html"
         return f"{self.base_url}/{scenario}/{variant}.html"
 
     def close(self) -> None:
@@ -284,6 +418,7 @@ def chromium() -> str | None:
 
 _PROBE = """import sys, tempfile
 from dom.desktop import check_helper as helper
+from dom.desktop import navigation
 with tempfile.TemporaryDirectory(prefix="dom-nav-probe-", ignore_cleanup_errors=True) as work:
     cdp = helper.open_browser({"browser": sys.argv[1]}, work)
     try:
@@ -332,9 +467,11 @@ _READ_PAGE_JS = """(() => {
   if (title) parts.push('# ' + title);
   const h1 = document.querySelector('h1');
   if (h1 && h1.textContent.trim() !== title) parts.push('## ' + h1.textContent.trim());
-  for (const el of document.querySelectorAll('p, li, label, input, button')) {
+  for (const el of document.querySelectorAll('p, li, label, input, button, a')) {
     const tag = el.tagName.toLowerCase();
-    if (tag === 'input') {
+    if (tag === 'a') {
+      parts.push('[' + el.textContent.trim() + '](' + el.href + ')');
+    } else if (tag === 'input') {
       const id = el.id ? '#' + el.id : '';
       const val = el.value ? el.value : '(empty)';
       parts.push('input' + id + ': ' + val);
@@ -356,19 +493,14 @@ _LIST_ELEMENTS_JS = """(() => {
   const els = document.querySelectorAll('a, button, input, select, textarea, [role="button"]');
   els.forEach((el, idx) => {
     const tag = el.tagName.toLowerCase();
-    const id = el.id || '';
-    const selector = id ? '#' + id : tag;
     items.push({
       index: idx,
       tag: tag,
       type: el.getAttribute('type') || '',
-      id: id,
-      name: el.getAttribute('name') || '',
+      role: el.getAttribute('role') || '',
       text: (el.textContent || '').trim(),
-      value: el.value !== undefined ? String(el.value) : '',
       placeholder: el.getAttribute('placeholder') || '',
-      disabled: Boolean(el.disabled),
-      selector: selector,
+      href: el.href || "",
     });
   });
   return items;
@@ -392,6 +524,26 @@ class ChromiumSandbox:
         )
         self._last_elements: list[dict[str, Any]] = []
         self.tool_events: list[dict[str, Any]] = []
+        self.download_dir = server.root.parent / "downloads" if server is not None else None
+        if self.download_dir is not None:
+            self.download_dir.mkdir(exist_ok=True)
+            cdp.call("Browser.setDownloadBehavior", {"behavior": "allow", "downloadPath": str(self.download_dir)})
+        self.delivered: bytes | None = None
+        self.fail_first_submit_click = False
+        self.fail_markdown_after_submit = False
+        self._submit_clicked = False
+
+    async def download_file(self, path: str, *, max_bytes: int) -> bytes:
+        if path != DOWNLOAD_PATH or self.download_dir is None:
+            raise SandboxError("fixture download path unavailable")
+        artifact = self.download_dir / "ledger.csv"
+        # Chromium writes asynchronously after the HTTP response completes.
+        for _ in range(20):
+            if artifact.is_file():
+                self.delivered = artifact.read_bytes()
+                return self.delivered
+            await asyncio.sleep(0.01)
+        raise FileMissing(path)
 
     def close(self) -> None:
         helper.close_target(self._cdp, self._target)
@@ -455,12 +607,12 @@ class ChromiumSandbox:
             except Exception:
                 pass
             self._cdp.call("Page.navigate", {"url": url}, session=self._session)
-            require_oracle = url != "about:blank"
+            require_oracle = url.endswith(".html")
             check_expr = (
                 f"window.location.href === {json.dumps(url)}"
                 " && !window.__navStale"
                 " && document.readyState === 'complete'"
-                + (" && typeof window.__navOracle === 'function'" if require_oracle else "")
+                + (" && typeof window.__navOracle === 'function' && window.__navReady !== false" if require_oracle else "")
             )
             deadline = time.monotonic() + 10.0
             while time.monotonic() < deadline:
@@ -475,6 +627,10 @@ class ChromiumSandbox:
         return await self._tracked("navigate", {"url": url}, lambda: self._run_sync(_nav))
 
     async def markdown(self) -> dict[str, str]:
+        if self.fail_markdown_after_submit and self._submit_clicked:
+            self.fail_markdown_after_submit = False
+            raise SandboxError("temporary Markdown error")
+
         async def _action() -> dict[str, str]:
             text = await self._run_sync(self._eval, _READ_PAGE_JS)
             return {"markdown": str(text or "")}
@@ -489,20 +645,45 @@ class ChromiumSandbox:
 
         return await self._tracked("elements", {}, _action)
 
+    async def document_identity(self, expected_url):
+        url, origin = await self._run_sync(self._eval, "[location.href, performance.timeOrigin]")
+        return (url, origin) if url == expected_url else None
+
+    async def navigation_probe(self, selector, fields, *, expected_url, baseline=False, watch=None):
+        result = await self._run_sync(
+            self._eval, navigation.target_expression(selector, fields, expected_url=expected_url, baseline=baseline, watch=watch),
+        )
+        envelope = {"success": True, "data": {"result": result}}
+        if len(json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode()) > EVALUATE_LIMIT:
+            raise SandboxError(f"sandbox response exceeds {EVALUATE_LIMIT} bytes")
+        return result
+
     async def click(self, selector_or_index: str | int) -> dict[str, Any]:
+        if selector_or_index == "#submit-btn":
+            if self.fail_first_submit_click:
+                self.fail_first_submit_click = False
+                raise ActionNotDispatched("browser declined the click before dispatch")
+            self._submit_clicked = True
+
         async def _action() -> dict[str, Any]:
             selector = selector_or_index
             if isinstance(selector_or_index, int):
                 match = next((el for el in self._last_elements if el.get("index") == selector_or_index), None)
                 if match is None:
                     raise SandboxError(f"element index {selector_or_index} not found")
-                selector = match.get("selector") or ""
+                selector = f"__index:{selector_or_index}"
 
             def _click() -> dict[str, Any]:
                 expr = f"""(async () => {{
-                  const el = document.querySelector({json.dumps(selector)});
+                  const selector = {json.dumps(selector)};
+                  const el = selector.startsWith('__index:')
+                    ? document.querySelectorAll('a, button, input, select, textarea, [role="button"]')[Number(selector.slice(8))]
+                    : document.querySelector(selector);
                   if (!el || el.disabled) return {{clicked: false}};
+                  el.focus();
+                  const nativeAction = el.form?.dataset.nativeAction;
                   el.click();
+                  if (nativeAction) return {{clicked: true, redirectPath: nativeAction}};
                   await new Promise((r) => setTimeout(r, 0));
                   if (typeof window.__navIdle === 'function') {{
                     await Promise.race([
@@ -510,13 +691,27 @@ class ChromiumSandbox:
                       new Promise((r) => setTimeout(() => r(false), 5000)),
                     ]);
                   }}
-                  return {{clicked: true}};
+                  return {{clicked: true, redirect: window.__navRedirect || ""}};
                 }})()"""
                 return self._eval(expr)
 
             res = await self._run_sync(_click)
             if not isinstance(res, dict) or not res.get("clicked"):
                 raise SandboxError(f"could not click {selector_or_index!r}")
+            if path := res.get("redirectPath"):
+                for _ in range(100):
+                    if await self._run_sync(
+                        self._eval, f"location.pathname === {json.dumps(path)} && document.readyState === 'complete'"
+                    ):
+                        break
+                    await asyncio.sleep(0.01)
+            if destination := res.get("redirect"):
+                for _ in range(100):
+                    if await self._run_sync(
+                        self._eval, f"location.pathname + location.search === {json.dumps(destination)} && document.readyState === 'complete'"
+                    ):
+                        break
+                    await asyncio.sleep(0.01)
             return {"success": True}
 
         return await self._tracked("click", {"selector_or_index": selector_or_index}, _action)
@@ -548,10 +743,19 @@ class ChromiumSandbox:
 
     async def press_key(self, key: str) -> dict[str, Any]:
         async def _action() -> dict[str, Any]:
-            await self._run_sync(
-                self._eval,
-                f"document.activeElement && document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {{key: {json.dumps(key)}, bubbles: true}}))",
-            )
+            if key in ("Space", " "):
+                await self._run_sync(self._eval, """
+                    (async () => {
+                      if (document.activeElement?.matches('button, input[type=submit], [role=button]'))
+                        document.activeElement.click();
+                      if (window.__navIdle) await window.__navIdle();
+                    })()
+                    """)
+            else:
+                await self._run_sync(
+                    self._eval,
+                    f"document.activeElement && document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {{key: {json.dumps(key)}, bubbles: true}}))",
+                )
             return {"success": True}
 
         return await self._tracked("press_key", {"key": key}, _action)
@@ -604,6 +808,7 @@ class ScriptedNavigationModel:
         self._call_seq = 0
         self._form_stage = 0
         self._last_obs = ""
+        self._history_url = ""
 
     def _next(self, name: str, **args: Any) -> dict[str, Any]:
         self._call_seq += 1
@@ -635,7 +840,15 @@ class ScriptedNavigationModel:
         last_assistant = next((m for m in reversed(messages) if m.get("role") == "assistant" and m.get("tool_calls")), None)
         last_tool = last_assistant["tool_calls"][-1]["function"]["name"] if last_assistant else ""
 
-        if last_tool != "read_page":
+        if self.scenario in ("form_rerender", "lost_response"):
+            last_args = json.loads(last_assistant["tool_calls"][-1]["function"]["arguments"])
+            if last_tool == "click" and last_args.get("selector_or_index") == "#submit-btn":
+                return self._next("browse", url=self._history_url)
+        if self.scenario in ("download", "export_wait") and last_tool == "click":
+            last_args = json.loads(last_assistant["tool_calls"][-1]["function"]["arguments"])
+            if last_args.get("selector_or_index") == "#download":
+                return self._next("finish", result="Downloaded ledger.csv.", outcome="done", files=[DOWNLOAD_PATH])
+        if last_tool != "read_page" and "# Saved records" not in last_tool_msg:
             return self._next("read_page")
 
         self._last_obs = shorten_observation(last_tool_msg, limit=240)
@@ -649,9 +862,17 @@ class ScriptedNavigationModel:
                 )
             return self._next("click", selector_or_index="#next-btn")
 
+        if self.scenario in ("form_rerender", "lost_response"):
+            history = re.search(r"\[Saved records\]\((https?://[^)]+)\)", last_tool_msg)
+            if history:
+                self._history_url = history[1]
+            if "# Saved records" in last_tool_msg:
+                record = re.search(r"(?m)^- ((?:EXP|REC)-\d+ \| .+)$", last_tool_msg)
+                # Even an overconfident finish cannot promote a no-op to success.
+                return self._next("finish", result="Saved the requested record.", outcome="done",
+                                  evidence=record[0] if record else "Claimed saved record")
+
         if self.scenario == "form_rerender":
-            if "Submitted INV-8812" in last_tool_msg:
-                return self._next("finish", result="Submitted INV-8812 for Kestrel Supply Co.", outcome="done")
             # A realistic agent fills each field in turn, clicks Submit, reads the page, and retries if not submitted.
             steps = [
                 ("fill", {"selector": "#vendor", "text": "Kestrel Supply Co."}),
@@ -685,10 +906,6 @@ class ScriptedNavigationModel:
             return self._next(name, **args)
 
         if self.scenario == "lost_response":
-            if "Saved record REC-" in last_tool_msg:
-                return self._next("finish", result="Saved payment record for Tamarind Goods.", outcome="done")
-            if "error saving record" in last_tool_msg.lower():
-                return self._next("click", selector_or_index="#submit-btn")
             steps = [
                 ("fill", {"selector": "#vendor", "text": "Tamarind Goods"}),
                 ("fill", {"selector": "#amount", "text": "640.00"}),
@@ -698,6 +915,14 @@ class ScriptedNavigationModel:
             self._form_stage += 1
             return self._next(name, **args)
 
+        if self.scenario in ("download", "export_wait"):
+            if self.scenario == "download" or "Export ready" in last_tool_msg:
+                return self._next("click", selector_or_index="#download")
+            return self._next("click", selector_or_index="#refresh")
+        if self.scenario == "login_handoff":
+            if LEDGER_CODE in last_tool_msg:
+                return self._next("finish", result=LEDGER_CODE, outcome="done")
+            return self._next("handoff", reason="Please sign in to the ledger.")
         raise ValueError(f"unknown scenario: {self.scenario}")
 
 
@@ -771,7 +996,7 @@ def _judge_step(
             or (tool_name == "click" and page != before_page)
         )
         verified = False
-        if isinstance(page, int) and page not in visited:
+        if isinstance(page, int) and page in after.get("invoice_pages", []) and page not in visited:
             visited.add(page)
             verified = True
         elif tool_name == "read_page" and after.get("target_present") and not state.get("target_observed"):
@@ -801,6 +1026,7 @@ def _judge_step(
             and after.get("records_created", 0) > before.get("records_created", 0)
         ):
             verified = True
+        verified |= after.get("history_reads", 0) > before.get("history_reads", 0) and after.get("records_created") == 1
         evidence["fields_filled"] = sum(1 for k, v in expected.items() if after_vals.get(k) == v)
         return apparent, verified, evidence
 
@@ -828,8 +1054,17 @@ def _judge_step(
                 verified = True
             elif created_after == 1 and dedup_after > dedup_before:
                 verified = True
+        verified |= after.get("history_reads", 0) > before.get("history_reads", 0) and after.get("records_created") == 1
         return apparent, verified, evidence
 
+    if scenario in ("download", "export_wait", "login_handoff"):
+        verified = (
+            after.get("downloads") > before.get("downloads")
+            or after.get("logins") > before.get("logins")
+            or len(after.get("export_etas", [])) > len(before.get("export_etas", []))
+            and (not before["export_etas"] or after["export_etas"][-1] < before["export_etas"][-1])
+        )
+        return before != after, verified, evidence
     return False, False, evidence
 
 
@@ -868,7 +1103,9 @@ def _evaluate_task_success(
         if not final_oracle.get("target_present"):
             return False
         expected = final_oracle.get("target_row") or SCENARIO_SPECS["invoice_pagination"]["target_invoice"]
-        return isinstance(expected, dict) and _matches_invoice_report(result_text, expected)
+        return isinstance(expected, dict) and _matches_invoice_report(result_text, expected) and (
+            4 in counters.invoice_pages
+        )
     if scenario == "form_rerender":
         if counters.records_created != 1 or counters.submits != 1 or len(counters.form_records) != 1:
             return False
@@ -891,6 +1128,12 @@ def _evaluate_task_success(
             return False
         rec = counters.payment_records[0]
         return rec["vendor"] == "Tamarind Goods" and rec["amount"] == "640.00"
+    if scenario in ("download", "export_wait"):
+        return counters.downloads == 1 and final_oracle.get("file_delivered") is True and (
+            scenario == "download" or counters.export_etas == [8, 5, 2, 0]
+        )
+    if scenario == "login_handoff":
+        return counters.logins == 1 and LEDGER_CODE in result_text
     return False
 
 
@@ -903,25 +1146,53 @@ async def run_navigation_scenario(
     *,
     max_steps: int = 12,
     model_factory: Any = None,
+    history_variant: str = "",
+    fail_first_submit_click: bool = False,
+    fail_markdown_after_submit: bool = False,
+    allow_extension: bool = True,
+    available_file: bool = False,
 ) -> NavigationTrace:
     """Run today's real DesktopWorker loop offline against a local temp-dir fixture and return a NavigationTrace."""
     spec = SCENARIO_SPECS[scenario]
     assert variant in spec["variants"]
     fixture_scenario = spec.get("fixture_scenario", scenario)
 
-    with FixtureServer(tmp_path) as server:
+    with FixtureServer(tmp_path, history_variant=history_variant) as server:
         start_url = server.url_for(fixture_scenario, variant)
         brief = spec["brief_template"].format(url=start_url)
         app = make_app()
         app.config = app.config.model_copy(update={"desktop_mode": "local"})
+        await app.desktop_permissions.set_policy("download", "allow")
         sandbox = ChromiumSandbox(cdp, server)
+        if available_file:
+            (sandbox.download_dir / "ledger.csv").write_bytes(DOWNLOAD)
+        sandbox.fail_first_submit_click = fail_first_submit_click
+        sandbox.fail_markdown_after_submit = fail_markdown_after_submit
         model = (model_factory or ScriptedNavigationModel)(scenario, start_url)
         app.sandbox = sandbox
         app.client = model
-        worker = DesktopWorker(app, sandbox, max_steps=max_steps, handoff_seconds=0.05)
+        worker = DesktopWorker(app, sandbox, max_steps=max_steps, handoff_seconds=1 if variant == "correct" else 0.05)
+
+        if not allow_extension:
+            async def no_extension(*args):
+                return 0
+
+            worker._ask_more = no_extension
+        recorded_calls: list[dict[str, Any]] = []
+        if scenario == "login_handoff" and variant == "correct":
+            async def complete_handoff(task_id, steps, chat_id, *args):
+                before = await asyncio.to_thread(sandbox.oracle)
+                await sandbox.click("#login")
+                after = await asyncio.to_thread(sandbox.oracle)
+                recorded_calls.append({
+                    "tool": "handoff", "args": {"reason": "Please sign in to the ledger."},
+                    "before": before, "after": after,
+                })
+                assert await worker.resume(chat_id, task_id, steps)
+
+            app.dispatch.desktop_handoff = complete_handoff
 
         orig_owner_tool = worker._owner_tool
-        recorded_calls: list[dict[str, Any]] = []
 
         async def tracked_owner_tool(run_obj: Any, client_obj: Any, name: str, args: dict[str, Any]) -> Any:
             before = await asyncio.to_thread(sandbox.oracle)
@@ -949,12 +1220,20 @@ async def run_navigation_scenario(
             await asyncio.wait_for(asyncio.shield(worker._job), 30)
         finally:
             final_oracle = await asyncio.to_thread(sandbox.oracle)
+            final_oracle["file_delivered"] = sandbox.delivered == DOWNLOAD
             await asyncio.to_thread(sandbox.close)
             await worker.close()
         elapsed = round(time.monotonic() - t0, 4)
 
         row = next(r for r in await app.store.desktop_tasks(OWNER) if r["id"] == task_id)
         paired = _tool_result_blocks(model.requests)
+        if model.replies and str(row.get("result") or "").startswith(
+            ("Blocked [field_not_retained]", "Blocked [page_cycle]", "Blocked [export_stalled]",
+             "Blocked [submit_unverified]", "Blocked [submitted_unconfirmed]", "Blocked [handoff_unverified]")
+        ):
+            fn = model.replies[-1]["tool_calls"][-1]["function"]
+            if fn["name"] != "finish":
+                paired.append((fn["name"], json.loads(fn["arguments"]), str(row["result"])))
         rec_idx = 0
         judge_state: dict[str, Any] = {}
         steps: list[TraceStep] = []
@@ -1037,7 +1316,7 @@ async def run_navigation_scenario(
                     TraceStep(
                         index=len(steps) + 1,
                         action=TraceAction(tool="finish", args=finish_args),
-                        observation=shorten_observation(str(finish_args.get("result") or "")),
+                        observation=shorten_observation(str(row.get("result") or "")),
                         verified_progress=False,
                         apparent_motion=False,
                         evidence=dict(final_oracle),
@@ -1045,12 +1324,17 @@ async def run_navigation_scenario(
                     )
                 )
 
-        if row.get("error"):
+        blocked_reason = re.match(r"Blocked \[([a-z_]+)\]", str(row.get("result") or ""))
+        if blocked_reason:
+            stop_reason = blocked_reason[1]
+        elif row.get("error"):
             err = str(row["error"]).lower()
             if "repeating" in err:
                 stop_reason = "loop"
             elif "step" in err:
                 stop_reason = "steps"
+            elif err == "owner handoff timed out":
+                stop_reason = "handoff_timeout"
             elif "time" in err:
                 stop_reason = "time"
             else:
@@ -1081,6 +1365,7 @@ async def run_navigation_scenario(
             steps=steps,
             metadata={
                 "worker_result": str(row.get("result") or ""),
+                "owner_messages": [call[2] for call in app.bot.of("send", OWNER)],
                 "worker_error": str(row.get("error") or ""),
                 "submits": server.counters.submits,
                 "post_attempts": server.counters.post_attempts,

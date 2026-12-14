@@ -94,7 +94,7 @@ async def test_invoice_pagination_correct_and_looping_variants(cdp_browser, tmp_
         try:
             await tab.navigate(server.url_for("invoice_pagination", "correct"))
             elements = await tab.elements()
-            next_el = next(el for el in elements if el["id"] == "next-btn")
+            next_el = next(el for el in elements if el["text"] == "Next")
             shot = await tab.screenshot()
             assert shot.startswith(b"\x89PNG\r\n\x1a\n")
             pages = [tab.oracle()["page"]]
