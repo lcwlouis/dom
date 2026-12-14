@@ -286,6 +286,71 @@ describe("build-inspector stale-response and isolation guards", () => {
     assert.equal(nextActive.attempt, 1);
     assert.equal(nextActive.steps, 12);
     assert.equal(nextActive.inspect?.headline, "Testing group sync · Window A changed");
+
+    // The poll carries the pinned attempt's own observations (same seq): steps stay frozen, the current attempt updates.
+    const withFocused = reconcileDeskSnapshot(
+      pinned,
+      makeDesk({
+        task: makeTask({ attempt: 2, steps: 40, inspect: makeInspect({ attempt: 2, active_attempt: 2 }) }),
+        focused_inspect: makeInspect({ attempt: 1, active_attempt: 2, is_active_attempt: false }),
+      }),
+      target,
+    );
+    assert.ok(withFocused);
+    assert.equal(withFocused.steps, 12);
+    assert.equal(withFocused.activeAttempt, 2);
+    assert.equal(withFocused.inspect?.attempt, 1);
+
+    // A final observation the pinned attempt made before the retry is taken, without taking the new attempt's steps.
+    const base = makeInspect();
+    const finalObs = { ...base.observations[0], seq: 3, outcome_label: "Window B changed" };
+    const withFinal = reconcileDeskSnapshot(
+      withFocused,
+      makeDesk({
+        task: makeTask({ attempt: 2, steps: 41, inspect: makeInspect({ attempt: 2, active_attempt: 2 }) }),
+        focused_inspect: makeInspect({
+          attempt: 1,
+          active_attempt: 2,
+          is_active_attempt: false,
+          observations: [finalObs, ...base.observations],
+        }),
+      }),
+      target,
+    );
+    assert.ok(withFinal);
+    assert.equal(withFinal.steps, 12);
+    assert.equal(withFinal.inspect?.observations[0]?.seq, 3);
+  });
+
+  it("ignores a focused_inspect for another attempt on the active row", () => {
+    const target = { taskId: "d000000000000001", attempt: 1 };
+    const snap = reconcileDeskSnapshot(
+      null,
+      makeDesk({
+        task: makeTask({ attempt: 1, inspect: makeInspect({ attempt: 1 }) }),
+        focused_inspect: makeInspect({ attempt: 3, active_attempt: 1, headline: "Other attempt" }),
+      }),
+      target,
+    );
+    assert.ok(snap);
+    assert.equal(snap.inspect?.attempt, 1);
+    assert.notEqual(snap.inspect?.headline, "Other attempt");
+  });
+
+  it("guardDeskData keeps the newer poll only when it is ahead on the same inspect attempt", () => {
+    // Equal seq, fewer steps: stale.
+    const prev = makeDesk({ task: makeTask({ attempt: 1, steps: 12 }) });
+    const fewerSteps = makeDesk({ task: makeTask({ attempt: 1, steps: 9 }) });
+    assert.equal(guardDeskData(prev, fewerSteps).task?.steps, 12);
+    // Same task attempt but the inspect payload is for another attempt: not compared, the incoming poll wins.
+    const otherInspect = makeDesk({
+      task: makeTask({
+        attempt: 1,
+        steps: 9,
+        inspect: makeInspect({ attempt: 2, observations: [makeInspect().observations[1]] }),
+      }),
+    });
+    assert.equal(guardDeskData(prev, otherInspect).task?.steps, 9);
   });
 
   it("uses focused_inspect when requesting an older attempt while a newer attempt is active", () => {

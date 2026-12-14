@@ -29,8 +29,6 @@ export type InspectSnapshot = {
   status: string;
   steps: number;
   brief: string;
-  error: string | null;
-  result?: string;
   project?: string | null;
   isBuild: boolean;
   headless: boolean;
@@ -155,7 +153,6 @@ function buildSnapshotFromActive(
     status: task.status,
     steps: task.steps,
     brief: task.brief,
-    error: task.error,
     project: task.project ?? null,
     isBuild: Boolean(task.is_build || task.project),
     headless: Boolean(task.headless),
@@ -181,8 +178,6 @@ function buildSnapshotFromHistory(row: DeskHistory, target: InspectTarget): Insp
     status: row.status,
     steps: row.steps,
     brief: row.brief,
-    error: row.error || null,
-    result: row.result || undefined,
     project: row.project ?? null,
     isBuild: Boolean(row.is_build || row.project),
     headless: false,
@@ -237,15 +232,21 @@ export function reconcileDeskSnapshot(
     if (isTerminalTaskStatus(previous.status) && !isTerminalTaskStatus(next.status)) {
       return { ...previous, disconnected: false };
     }
-    // Never move backwards in observation sequence or steps on the active attempt.
     if (!isTerminalTaskStatus(previous.status) && !isTerminalTaskStatus(next.status)) {
       const prevSeq = topSeq(previous.inspect);
       const nextSeq = topSeq(next.inspect);
-      if (nextSeq < prevSeq || (nextSeq === prevSeq && next.steps < previous.steps)) {
-        return { ...previous, disconnected: false };
-      }
-      // If we are pinned to an older attempt (not the active one), do not overwrite with the newer attempt's live steps.
+      // Pinned to an older attempt: keep its steps, status and budget (the live ones belong to the newer attempt),
+      // but learn which attempt is current and take any later observation of the pinned attempt.
       if (target.attempt !== next.activeAttempt && previous.inspect) {
+        return {
+          ...previous,
+          activeAttempt: next.activeAttempt,
+          inspect: nextSeq > prevSeq ? next.inspect : previous.inspect,
+          disconnected: false,
+        };
+      }
+      // Never move backwards in observation sequence or steps on the active attempt.
+      if (nextSeq < prevSeq || (nextSeq === prevSeq && next.steps < previous.steps)) {
         return { ...previous, disconnected: false };
       }
     }
