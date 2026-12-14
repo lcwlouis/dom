@@ -433,8 +433,11 @@ async def test_the_page_spec_rides_draft_plugin_the_snapshot_and_try_again(make_
         return 7
 
     app.desktop_worker.enqueue = enqueue
+    turn = ctx(app)
+    await plugin_tools.PAGE_CAPABILITIES_TOOL.handler(
+        {"scope": PAGE["scope"], "state": "counter", "image_intake": "none"}, turn)
     await DRAFT_PLUGIN_TOOL.handler({"name": "tally", "brief": "Keep a group tally with a page.", "why": "A tally",
-                                     "page": PAGE}, ctx(app))
+                                     "page": PAGE}, turn)
     spec = projects.check_page_spec(PAGE)
     assert started[0]["page"] == spec
     row = {"build_json": json.dumps({"kind": "owner", "name": "plugin-tally", "checks": projects.PLUGIN_CHECKS,
@@ -446,10 +449,8 @@ async def test_the_page_spec_rides_draft_plugin_the_snapshot_and_try_again(make_
                                    ).page_spec is None
 
 
-async def test_a_shared_page_that_is_not_a_counter_is_refused_before_any_build(make_app):
-    """The acceptance run only drives a counter, so a shared page without a number and buttons would be built and never
-    called ready: draft_plugin says so up front (projects.page_unverifiable, a restriction of its own) and starts
-    nothing."""
+async def test_unspecified_shared_state_needs_examples_before_any_build(make_app):
+    """A shared page with no interaction contract still cannot be verified."""
     app = make_app()
     await worker_for(app, {"content": "not a tool call"})
     started = []
@@ -464,13 +465,20 @@ async def test_a_shared_page_that_is_not_a_counter_is_refused_before_any_build(m
                                             "page": board}, ctx(app))
     assert said.startswith("error: Not started:") and "can't be verified yet" in said and "Tell the owner" in said
     assert started == []
+    assert "page.records" in said and "make it a counter" not in said
     assert projects.page_unverifiable(projects.check_page_spec(board))
     assert projects.page_unverifiable(projects.check_page_spec({**board, "shared_state": False})) is None
     assert projects.page_unverifiable(projects.check_page_spec(PAGE)) is None
 
 
-async def test_try_again_carries_the_page_spec(make_app):
-    row, receipt, box, app = await run_fixture(make_app, TALLY, page=PAGE)
+@pytest.mark.parametrize("records", [False, True, "picker"])
+async def test_try_again_carries_the_page_spec(make_app, records):
+    from test_plugin_acceptance import RECORDS
+
+    page = RECORDS if records else PAGE
+    if records == "picker":
+        page = {**RECORDS, "image_intake": "picker"}
+    row, receipt, box, app = await run_fixture(make_app, TALLY, page=page)
     assert plugin_tools.may_try_again(row)
     started = []
 
@@ -480,7 +488,7 @@ async def test_try_again_carries_the_page_spec(make_app):
 
     app.desktop_worker.enqueue = enqueue
     assert (await plugin_tools.try_again(app, row["id"]))[0]
-    assert started[0]["page"] == projects.check_page_spec(PAGE)
+    assert started[0]["page"] == projects.check_page_spec(page)
 
 
 async def test_live_calls_and_acceptance_split_storage_by_one_rule(monkeypatch, tmp_path):
@@ -627,3 +635,89 @@ async def test_draft_plugin_states_the_page_on_every_build(make_app, monkeypatch
     monkeypatch.undo()
     await DRAFT_PLUGIN_TOOL.handler({**args, "page": {"none": True}}, ctx(app))
     assert started[-1]["page"] == projects.NO_PAGE
+
+
+async def test_record_capabilities_before_drafting(make_app):
+    from dom.tools import enabled_tools
+    from test_plugin_acceptance import PICKER, RECORDS, records_plugin
+
+    app = make_app()
+    await worker_for(app, {"content": "not a tool call"})
+    tool = next(t for t in await enabled_tools(app, "owner_dm") if t.name == "page_capabilities")
+    assert tool.scopes == {"owner_dm"}
+    needs = {"scope": "group", "state": "records", "image_intake": "parse"}
+    report = await tool.handler(needs, ctx(app))
+    assert "Shared state: required" in report and "Editable group records supported" in report
+    assert "page.records" in report and "on-device parser" in report and "manual entry only" in report.lower() and "no OCR" in report
+    assert "trusted template" in report and "No custom HTML" in report
+    assert "trusted counter template" in await tool.handler({**needs, "state": "counter", "image_intake": "picker"}, ctx(app))
+    assert "group scope" in await tool.handler({**needs, "scope": "owner_dm"}, ctx(app))
+    assert "acceptance driver" in await tool.handler({**needs, "state": "other"}, ctx(app))
+    parse = {**RECORDS, "image_intake": "parse"}
+    said = await DRAFT_PLUGIN_TOOL.handler({"name": "group_records", "brief": "Read images.", "page": parse}, ctx(app))
+    assert said.startswith("error: Not started") and "confirmed fields" in said
+    assert await app.proposals.pending() == [] and await app.store.desktop_tasks(OWNER) == []
+    picker = projects.check_page_spec({**RECORDS, "image_intake": "picker"})
+    assert projects.page_unverifiable(picker) is None
+    assert acceptance.requirement(records_plugin(), picker)["reason"] == "picker"
+    plugin = records_plugin(PICKER)
+    assert acceptance.requirement(plugin, picker) is None
+    assert not acceptance.passes(acceptance.requirement(plugin, parse))
+
+
+def test_general_records_need_distinct_inputs_and_results():
+    cases = {"fields": ["title"], "create": {"values": ["One"], "row": "One"},
+             "edit": {"values": ["Two"], "row": "Two"}, "other": {"values": ["Three"], "row": "Three"}}
+    page = {"scope": "group", "shared_state": True, "records": cases}
+    spec = projects.check_page_spec(page)
+    assert projects.page_unverifiable(spec) is None
+    assert projects.snapshot_page_spec({"page": spec}) == spec
+    for bad in ({"scope": "owner_dm"}, {"shared_state": False}, {"buttons": []},
+                {"records": {**cases, "edit": cases["create"]}}, {"records": {**cases, "fields": []}},
+                {"records": {**cases, "reject": [cases["other"]]}}, {"records": {}}):
+        with pytest.raises(projects.ProjectError):
+            projects.check_page_spec({**page, **bad})
+
+    wide = {**cases, "fields": [f"field{i}" for i in range(12)],
+            "create": {"values": ["界" * 200] * 12, "row": "One"}}
+    with pytest.raises(projects.ProjectError, match="4 KB"):
+        projects.check_page_spec({**page, "records": wide})
+
+
+async def test_record_draft_requires_fresh_matching_preflight(make_app):
+    from test_plugin_acceptance import RECORDS
+
+    app = make_app()
+    await worker_for(app, {"content": "not a tool call"})
+    started = []
+
+    async def enqueue(chat_id, brief, container=None, *, build=None, claim=None):
+        started.append(build)
+        return 7
+
+    app.desktop_worker.enqueue = enqueue
+    turn = ctx(app)
+    args = {"name": "records", "brief": "Editable records", "page": RECORDS}
+    assert "page_capabilities" in await DRAFT_PLUGIN_TOOL.handler(args, turn)
+    assert started == []
+
+    needs = {"scope": "group", "state": "records", "image_intake": "none"}
+    check = plugin_tools.PAGE_CAPABILITIES_TOOL.handler
+    for changed in ({"scope": "group", "shared_state": False}, {**PAGE, "scope": "group"},
+                    {**RECORDS, "image_intake": "picker"}, {"none": True}):
+        await check(needs, turn)
+        assert "page_capabilities" in await DRAFT_PLUGIN_TOOL.handler({**args, "page": changed}, turn)
+        assert "page_capabilities" in await DRAFT_PLUGIN_TOOL.handler(args, turn)
+    await check(needs, turn)
+    assert "page_capabilities" in await DRAFT_PLUGIN_TOOL.handler(args, ctx(app))
+    turn.page_preflight.expires = 0
+    assert "page_capabilities" in await DRAFT_PLUGIN_TOOL.handler(args, turn)
+    await check(needs, turn)
+    await check({**needs, "image_intake": "parse"}, turn)
+    assert "page_capabilities" in await DRAFT_PLUGIN_TOOL.handler(args, turn)
+    assert started == []
+    await check(needs, turn)
+    await DRAFT_PLUGIN_TOOL.handler(args, turn)
+    assert started[0]["page"] == RECORDS
+    assert "page_capabilities" in await DRAFT_PLUGIN_TOOL.handler(args, turn)
+    assert len(started) == 1

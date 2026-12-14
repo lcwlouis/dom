@@ -560,6 +560,19 @@ def report(*results, source="night"):
     return Report("2026-12-12T02:10:00+00:00", source, tuple(results), 0.012, 31.0)
 
 
+@pytest.fixture
+def soon_after_the_run(monkeypatch):
+    """Pin the clock to a few hours after `report()`'s run, so the run reads as fresh whatever day the tests run on."""
+    from datetime import datetime, timezone
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 12, 9, 0, tzinfo=timezone.utc).astimezone(tz) if tz else datetime(2026, 12, 12, 9, 0)
+
+    monkeypatch.setattr(selftest, "datetime", Clock)
+
+
 def test_a_stored_run_comes_back_and_the_history_is_kept_short(tmp_path):
     assert selftest.load(tmp_path) == selftest.State()
     (tmp_path / selftest.FILE).write_text("not json")
@@ -572,7 +585,7 @@ def test_a_stored_run_comes_back_and_the_history_is_kept_short(tmp_path):
     assert loaded.last == state.last and len(loaded.history) == selftest.HISTORY
 
 
-def test_setup_and_doctor_show_the_last_run_in_one_line(tmp_path):
+def test_setup_and_doctor_show_the_last_run_in_one_line(tmp_path, soon_after_the_run):
     config = Config(home=tmp_path, timezone="UTC")
     assert selftest.summary(tmp_path, config) is None
     ok = report(Result("a", "setup", "A", "ok"), Result("b", "search", "Web search", "skip", "off"))
@@ -589,7 +602,7 @@ def test_setup_and_doctor_show_the_last_run_in_one_line(tmp_path):
     assert selftest.summary(tmp_path, config.model_copy(update={"selftest": SelfTestConfig(enabled=False)})) is None
 
 
-def test_dom_doctor_lists_the_last_self_test_as_a_warning_when_something_failed(tmp_path):
+def test_dom_doctor_lists_the_last_self_test_as_a_warning_when_something_failed(tmp_path, soon_after_the_run):
     home = tmp_path / "home"
     init_home(home)
     (home / "config.toml").write_text('[models.chat]\nbase_url = "https://llm.test/v1"\nmodel = "m"\n')
@@ -607,7 +620,7 @@ def test_dom_doctor_lists_the_last_self_test_as_a_warning_when_something_failed(
     assert doctor.collect(home, modules={"home"}) and not [c for c in doctor.collect(home, modules={"home"}) if c.id == "selftest"]
 
 
-def test_setup_checklist_carries_the_last_run(tmp_path):
+def test_setup_checklist_carries_the_last_run(tmp_path, soon_after_the_run):
     from dom.onboarding import status, web as steps_web
 
     home = tmp_path / "home"

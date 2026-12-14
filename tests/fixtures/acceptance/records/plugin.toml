@@ -1,0 +1,21 @@
+name = "group_records"
+description = "Shared allocations in integer cents"
+version = "1"
+storage = true
+
+[[tools]]
+name = "records"
+description = "Read saved allocations"
+parameters = {type = "object", properties = {}}
+scopes = ["group"]
+
+[[tools]]
+name = "save"
+description = "Save one confirmed allocation"
+parameters = {type = "object", properties = {op = {type = "string"}, key = {type = "string"}, revision = {type = "integer"}, values = {type = "array", items = {type = "string"}}}}
+scopes = ["group"]
+
+[page]
+entry = "page/index.html"
+title = "Group allocations"
+scopes = ["group"]
