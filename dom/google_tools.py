@@ -213,7 +213,7 @@ async def next_calendar_events(g: GoogleIntegration, now: datetime, limit: int =
         async def refresh() -> dict:
             try:
                 result = await _read_home_calendar(g, ticket, now)
-                if not g.stale(ticket) and result["status"] == "ok":
+                if not g.stale(ticket) and not result["failed"]:
                     g.home_calendar = (key, g.clock(), result)
                 return result
             except Exception as exc:
@@ -243,23 +243,23 @@ async def _read_home_calendar(g: GoogleIntegration, ticket: Ticket, now: datetim
     def eligible(item: dict) -> bool:
         return not item["cancelled"] and not item["declined"] and item["start"] < end and item["end"] > now
 
-    async def read(calendar_id: str) -> list[dict] | None:
+    async def read(calendar_id: str) -> tuple[list[dict], bool] | None:
         try:
             with g.budget(FOREGROUND_SECONDS):
-                items, _ = await _events(
+                return await _events(
                     g, now, end, 24, pages=2, calendar_id=calendar_id,
                     fields="id,summary,start,end,status,attendees(self,responseStatus)", ticket=ticket, accept=eligible,
                 )
-            return items
         except Exception as exc:
             log.info("Home calendar read skipped (%s)", type(exc).__name__)
             return None
 
     groups = await asyncio.gather(*(read(calendar_id) for calendar_id in calendars))
-    items = sorted((item for group in groups if group for item in group), key=lambda item: item["start"])
+    items = sorted((item for group in groups if group for item in group[0]), key=lambda item: item["start"])
+    truncated = any(group[1] for group in groups if group)
     failed = groups.count(None)
     return {
-        "status": "failed" if failed == len(groups) else "partial" if failed else "ok",
+        "status": "failed" if failed == len(groups) else "partial" if failed or truncated else "ok",
         "failed": failed, "read_at": now,
         "items": list({(item["id"], item["start"]): item for item in items}.values()),
     }
