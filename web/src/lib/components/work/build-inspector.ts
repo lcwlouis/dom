@@ -180,7 +180,7 @@ function buildSnapshotFromHistory(row: DeskHistory, target: InspectTarget): Insp
     brief: row.brief,
     project: row.project ?? null,
     isBuild: Boolean(row.is_build || row.project),
-    headless: false,
+    headless: Boolean(row.headless),
     receiptLines: row.receipt_lines ?? [],
     budget: {
       steps_budget: row.steps_budget,
