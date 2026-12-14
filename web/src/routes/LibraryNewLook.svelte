@@ -49,6 +49,13 @@
     read?.abort();
     const controller = new AbortController();
     read = controller;
+    // A hung poll must not keep previously authorised media on screen indefinitely.
+    const deadline = setTimeout(() => {
+      if (controller.signal.aborted) return;
+      clear();
+      failed = "Media refresh timed out";
+      loaded = true;
+    }, 10000);
     const fresh: MediaFile[] = [];
     let cursor: string | null = null;
     try {
@@ -69,6 +76,8 @@
       if (controller.signal.aborted) return;
       clear();
       failed = error instanceof Error ? error.message : "Unknown error";
+    } finally {
+      clearTimeout(deadline);
     }
     loaded = true;
   }
@@ -104,6 +113,11 @@
   const kindOf = (file: MediaFile) => KIND[file.kind] ?? { label: file.kind, icon: FileText };
   const label = (file: MediaFile) => `${file.special ? "Special " : ""}${kindOf(file).label.toLowerCase()}`.replace(/^./, (c) => c.toUpperCase());
   const key = (file: MediaFile) => `${file.chat_id}:${file.msg_id}`;
+
+  function unavailable(file: MediaFile) {
+    missing[key(file)] = true;
+    if (selected === key(file)) selected = null;
+  }
 
   function size(bytes: number): string {
     if (bytes < 1024) return `${bytes} B`;
@@ -167,12 +181,12 @@
         {#each visible as file (key(file))}
           {@const meta = kindOf(file)}
           <li class="min-w-0 [overflow-wrap:anywhere]" class:col-span-full={selected === key(file)}>
-            <button class="grid w-full gap-1 rounded-xl border p-2 text-left hover:bg-raised" aria-expanded={selected === key(file)}
+            <button class="grid w-full gap-1 rounded-xl border p-2 text-left hover:bg-raised" disabled={missing[key(file)]} aria-expanded={selected === key(file)}
               onclick={() => (selected = selected === key(file) ? null : key(file))}>
               {#if missing[key(file)]}
                 <span class="py-4">Media unavailable</span>
               {:else if file.stored && file.kind === "photo" && selected !== key(file)}
-                <img src={file.url} onerror={() => (missing[key(file)] = true)} alt={file.text || label(file) + " in " + file.chat} loading="lazy" class="aspect-video w-full rounded-lg object-cover" />
+                <img src={file.url} onerror={() => unavailable(file)} alt={file.text || label(file) + " in " + file.chat} loading="lazy" class="aspect-video w-full rounded-lg object-cover" />
               {:else}
                 <meta.icon aria-hidden="true" class="my-3 size-6" />
               {/if}
@@ -183,12 +197,12 @@
             {#if selected === key(file) && !missing[key(file)]}
               <div class="grid min-w-0 grid-cols-1 gap-4 py-4">
                 {#if file.kind === "photo"}
-                  <img src={file.url} onerror={() => (missing[key(file)] = true)} alt={file.text || "A photo Dom sent"} class="max-h-96 w-full rounded-lg border bg-raised object-contain" />
+                  <img src={file.url} onerror={() => unavailable(file)} alt={file.text || "A photo Dom sent"} class="max-h-96 w-full rounded-lg border bg-raised object-contain" />
                 {:else if file.kind === "voice"}
-                  <audio controls preload="none" src={file.url} onerror={() => (missing[key(file)] = true)} class="w-full" aria-label={`Voice note in ${file.chat}`}></audio>
+                  <audio controls preload="none" src={file.url} onerror={() => unavailable(file)} class="w-full" aria-label={`Voice note in ${file.chat}`}></audio>
                 {:else if file.kind === "video_note"}
                   <!-- svelte-ignore a11y_media_has_caption -->
-                  <video controls preload="metadata" src={file.url} onerror={() => (missing[key(file)] = true)} class="aspect-square max-h-80 max-w-full rounded-full border bg-raised object-cover" aria-label={`Video note in ${file.chat}`}></video>
+                  <video controls preload="metadata" src={file.url} onerror={() => unavailable(file)} class="aspect-square max-h-80 max-w-full rounded-full border bg-raised object-cover" aria-label={`Video note in ${file.chat}`}></video>
                 {/if}
                 <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-body">
                   {#if file.text}<dt class="text-muted-foreground">Scene</dt><dd class="break-words">{file.text}</dd>{/if}

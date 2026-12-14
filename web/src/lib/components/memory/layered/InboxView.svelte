@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { look } from "$lib/look.svelte";
   import NativeSelect from "$lib/components/kit/NativeSelect.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
   import { Button } from "$lib/components/ui/button";
@@ -102,7 +101,7 @@
               {:else if item.kind === "disputed"}
                 <Button size="sm" disabled={busy} onclick={() => answer(item.id, "accept", "Changed.")}>Use the new one</Button>
                 <Button size="sm" variant="outline" disabled={busy} onclick={() => answer(item.id, "dismiss", "Kept as it was.")}>Keep what's there</Button>
-              {:else if item.state !== "refused" && (!look.on || item.kind !== "journal_check")}
+              {:else if item.state !== "refused" && item.kind !== "journal_check"}
                 <div class="grid gap-1">
                   <Label for={`inbox-page-${item.id}`} class="text-meta">File on</Label>
                   <!-- No page is picked for you: Dom couldn't tell whose it is, so a guess (it used to be You) files it wrong in one click. -->
