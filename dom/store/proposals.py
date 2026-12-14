@@ -33,6 +33,15 @@ REMINDER_KEY_PREFIX = "reminder_create:"  # + a client's key: the kv row that ma
 REMINDER_KEY_LIFE = timedelta(days=7)
 
 
+def _approved_cross_chat_payload(row: sqlite3.Row, text: str | None) -> bool:
+    try:
+        body = json.loads(row["approved_body"] or "{}")
+        return (body.get("text") == row["text"] and body.get("target_chat_id") == row["target_chat_id"]
+                and (text is None or text == row["text"]))
+    except (ValueError, AttributeError):
+        return False
+
+
 @dataclass(frozen=True)
 class OpenerTally:
     """What filing an opener card uses up (K2 §3.4), checked and counted in the card's own transaction: two openers at
@@ -374,6 +383,7 @@ class ProposalsMixin:
                 # read after the insert: RETURNING shows the row before the AFTER INSERT trigger gave it its public id
                 proposal_ref = conn.execute("SELECT public_id FROM proposals WHERE id = ?", (proposal_id,)).fetchone()[0]
                 conn.execute("UPDATE cross_chat SET proposal_id = ? WHERE id = ?", (proposal_id, body["item_id"]))
+                bind_effect(conn, "message_chat", body["item_id"], {"target_title": body["target_title"]})
                 if follow_up is not None:
                     shown = "shown to the owner first, in his DM"
                     conn.execute(
@@ -604,7 +614,7 @@ class ProposalsMixin:
             with self._tx() as conn:
                 row = conn.execute(
                     "SELECT c.*, p.status AS approval_status, p.created_at AS card_created_at, "
-                    f"COALESCE({OPENER_BODY}, 0) AS opener, "
+                    f"COALESCE({OPENER_BODY}, 0) AS opener, p.body_json AS approved_body, "
                     "(SELECT title FROM chats WHERE chat_id = CAST(c.target_chat_id AS TEXT)) AS target_title "
                     "FROM cross_chat c LEFT JOIN proposals p ON c.proposal_id = p.id WHERE c.id = ? AND c.status = ?",
                     (item_id, before),
@@ -628,12 +638,16 @@ class ProposalsMixin:
                             row["card_created_at"] or row["created_at"]
                         ) >= timedelta(hours=2):
                             status, why = "dropped", "expired"
+                        elif not _approved_cross_chat_payload(row, text):
+                            status, why = "dropped", "message changed after approval"
                         elif day_start is not None and not row["opener"] and self._cross_chat_send_count(day_start) >= 10:
                             status, why = "dropped", "daily limit"
                 if status == "dropped":
                     title = row["target_title"] or str(row["target_chat_id"])
                     words = " ".join(row["text"].split())[:80]
                     event = f'Delivery to "{title}" dropped ({why}): {words}'
+                    if why == "may not have been sent" and row["kind"] == "message":
+                        event = f'I can\'t confirm delivery to "{title}" (may not have been sent). I haven\'t resent it: {words}'
                     if why == "expired":
                         conn.execute(
                             "UPDATE proposals SET status = 'expired', decided_at = ? "

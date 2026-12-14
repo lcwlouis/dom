@@ -188,6 +188,7 @@ class GoogleIntegration:
         self._client = client
         self._pending: dict[str, _Pending] = {}
         self._refreshing: dict[str, asyncio.Task[str]] = {}  # by connection: one refresh each, shared by its callers
+        self.background_effects: set[int] = set()
         self._switch_epoch: dict[str, int] = {name: 0 for name in SWITCHES}  # bumped on every change of a switch
         self._link_epoch = 0  # bumped on every connect, disconnect and revoke
         self._apply = asyncio.Lock()  # around local token and state changes only, never across a network call
@@ -713,6 +714,7 @@ class GoogleIntegration:
     async def _send(
         self, method: str, url: str, *, params: dict | None = None, body: Any = None, data: dict | None = None,
         authorized: bool = True, idempotent: bool | None = None, ticket: Ticket | None = None, max_bytes: int | None = None,
+        if_match: str | None = None,
     ) -> httpx.Response:
         """One HTTP call, retried on 429, 5xx and network errors with backoff, and a 401 refreshes the token once.
 
@@ -734,6 +736,8 @@ class GoogleIntegration:
             try:
                 async with asyncio.timeout(remaining):  # None: no deadline. One clock for the token and the request.
                     headers = {"Authorization": f"Bearer {await self.access_token(connection=connection)}"} if authorized else {}
+                    if if_match is not None:
+                        headers["If-Match"] = if_match
                     if ticket is not None and self.stale(ticket):  # the last look, with nothing awaited before the write
                         raise GoogleError(STALE)
                     sent = True
@@ -810,11 +814,12 @@ class GoogleIntegration:
     async def call(
         self, method: str, url: str, *, params: dict | None = None, body: Any = None,
         idempotent: bool | None = None, ticket: Ticket | None = None, allow: tuple[int, ...] = (), max_bytes: int | None = None,
+        if_match: str | None = None,
     ) -> Any:
         """An authorized API call returning the parsed JSON (None for an empty answer, or an `allow`ed status such as
         a 409 that means "already done"). With `max_bytes`, an answer bigger than that is refused before it is parsed."""
         response = await self._send(
-            method, url, params=params, body=body, idempotent=idempotent, ticket=ticket, max_bytes=max_bytes,
+            method, url, params=params, body=body, idempotent=idempotent, ticket=ticket, max_bytes=max_bytes, if_match=if_match,
         )
         if response.is_success or response.status_code in allow:
             if not response.content:

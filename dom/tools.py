@@ -1540,7 +1540,8 @@ BETWEEN_CHATS = Tool(
         "\"don't ping me about memes\", \"stop checking in on Sam\", \"never pass work stuff on\"), before you say you will. Without a description a rule is a switch kept exactly; with one (\"memes\") it is a lesson you weigh. "
         "When he waves off one thing you were going to check back on (\"no need to ask about the badminton\"), call drop "
         "with that thing in `description`: it closes that one follow-up, not a rule. Say it is dropped only if the tool "
-        "says so; if it refuses, tell him what is open or ask which he means."
+        "says so; if it refuses, tell him what is open or ask which he means. When showing the follow-ups, copy the "
+        "Follow-ups waiting heading and numbered lines with their #IDs as given, so he can refer to a position later."
     ),
     schema={
         "type": "object",

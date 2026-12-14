@@ -1,0 +1,1 @@
+- **Recover interrupted changes.** Dom checks goal, rule, file, calendar and message records after a restart, and reports uncertain delivery without sending the message again.

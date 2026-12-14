@@ -28,15 +28,16 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from dom import allowances, owner_time
+from dom import allowances, owner_time, turn_effects
 from dom.desktop.tools import OUTSIDE_RULE, untrusted
-from dom.desktop.permissions import CARD_LINE_LIMIT, CARD_LINES
+from dom.desktop.permissions import ACTION_META, CARD_LINE_LIMIT, CARD_LINES
 from dom.google import (
-    CALENDAR_API, FOREGROUND_SECONDS, GMAIL_API, MAX_CALENDARS, GoogleError, GoogleIntegration, GoogleSlow, GoogleUncertain, Ticket,
+    CALENDAR_API, FOREGROUND_SECONDS, GMAIL_API, MAX_CALENDARS, GoogleError, GoogleIntegration, GoogleNotFound, GoogleSlow, GoogleUncertain, Ticket,
     allows,
 )
 from dom.models import Scope
 from dom.notice import shorten
+from dom.store.store import OWNER_EVENT_EFFECT, TURN_EFFECT
 from dom.tools import Tool, TurnCtx
 
 if TYPE_CHECKING:
@@ -338,12 +339,36 @@ async def _govern(
 
     async def run(background: bool) -> str:
         with g.budget(None if background else FOREGROUND_SECONDS):
-            return await perform(ticket)
+            if not background or switch != "calendar_write":
+                return await perform(ticket)
+            return await _approved_calendar_write(g, action, perform, ticket)
 
     return await g.app.desktop_permissions.run_governed(
         action, detail=card.detail(), lines=card.telegram(), dashboard_only=not card.fits(),
         perform=run, guard=lambda: g.permits(ticket), tag=tag, always_ask=always_ask, invitees=invitees,
     )
+
+
+async def _approved_calendar_write(g: GoogleIntegration, action: str, perform, ticket: Ticket) -> str:
+    """An approval runs outside its originating turn, with its own journal until the outcome event is recorded."""
+    store, dispatch = g.app.store, g.app.dispatch
+    verb = action.removeprefix("calendar_")
+    verb = "create_calendar" if verb == "create" else verb
+    effect = await store.begin_effect(
+        g.app.owner_id, None, 0, "calendar", verb, turn_effects.journal_arguments("calendar", verb, ""), {},
+        at=dispatch.now(),
+    )
+    g.background_effects.add(effect)
+    asyncio.current_task().add_done_callback(lambda _: g.background_effects.discard(effect))
+    token = TURN_EFFECT.set(effect)
+    try:
+        result = await perform(ticket)
+        await store.finish_effect(effect, result, at=dispatch.now())
+    finally:
+        TURN_EFFECT.reset(token)
+    # The permission runner records the outcome immediately after this callback returns.
+    OWNER_EVENT_EFFECT.set((effect, f"{ACTION_META[action]['label']} approved. "))
+    return result
 
 
 async def _guests_ask(g: GoogleIntegration, attendees: Sequence[str], outside: bool) -> bool:
@@ -501,6 +526,7 @@ async def _calendar(args: dict, ctx: TurnCtx) -> str:
             item = _reduce(current, zone, datetime.now(zone)) if isinstance(current, dict) else None
             if item is None:
                 return "error: that event could not be read"
+            item["etag"] = current.get("etag")
             if action == "delete":
                 return await _delete_event(g, calendar, event_id, item, outside=ctx.tainted)
             return await _move_event(g, args, calendar, event_id, item, zone, outside=ctx.tainted)
@@ -553,6 +579,8 @@ async def _create_calendar(g: GoogleIntegration, args: dict, zone: ZoneInfo) -> 
         except GoogleError as exc:
             return f"error: {exc} Nothing was made."
         try:
+            line = f"Created the calendar '{name}'. Dom can now add events to it."
+            await _calendar_checkpoint(g, ticket, name=name, line=line)
             try:  # calendars.insert has no idempotency key: a call with no clear answer is never repeated
                 created = await g.call("POST", f"{CALENDAR_API}/calendars", body={"summary": name, "timeZone": zone.key}, ticket=ticket)
             except GoogleError as exc:
@@ -565,11 +593,62 @@ async def _create_calendar(g: GoogleIntegration, args: dict, zone: ZoneInfo) -> 
             except Exception:
                 log.exception("could not keep the id of a calendar Dom made")
                 return f"error: '{name}' was made in Google but Dom could not save it. Remove it in Google Calendar and ask again."
-            return f"Created the calendar '{name}'. Dom can now add events to it."
+            return await _calendar_done(g, line)
         finally:
             g.release_calendar(name)
 
     return await _govern(g, "calendar_create", "calendar_write", Card(lines), perform)
+
+
+async def _calendar_checkpoint(g: GoogleIntegration, ticket: Ticket, **details) -> None:
+    await g.app.store.checkpoint_effect("calendar", {"pending": True, "connection": ticket.connection, **details})
+
+
+async def _calendar_done(g: GoogleIntegration, line: str) -> str:
+    await g.app.store.checkpoint_effect("calendar", {"line": line})
+    return line
+
+
+async def recover_calendar(app, action: str, checkpoint: dict) -> turn_effects.Outcome:
+    g = app.google
+    line = checkpoint["line"]
+    if checkpoint.get("nudge"):
+        line += " i couldn't verify its reminder."
+    unclear = turn_effects.Outcome(
+        "unclear", "i can't confirm that calendar change. check google calendar before trying again.",
+    )
+    try:
+        with g.budget(FOREGROUND_SECONDS):
+            ticket = await g.ticket("calendar_write")
+            if ticket.connection != checkpoint["connection"] or await g.permits(ticket):
+                return unclear
+            if action == "create_calendar":
+                if any(item["name"] == checkpoint["name"] for item in await g.own_calendars()):
+                    return turn_effects.Outcome("done", line)
+                return unclear  # calendars.insert has no client-assigned ID and no safe way to prove absence
+            calendar_id, event_id = checkpoint["calendar"], checkpoint["event"]
+            if not any(item["id"] == calendar_id for item in await g.own_calendars()):
+                return unclear
+            url = f"{_events_url(calendar_id)}/{event_id}"
+            try:
+                event = await g.call("GET", url, ticket=ticket, allow=(410,))
+            except GoogleNotFound:
+                event = None
+    except GoogleError:
+        return unclear
+    if event is None or event.get("status") == "cancelled":
+        if action == "delete":
+            return turn_effects.Outcome("done", line)
+        return unclear  # an event may have been created and removed after guests were notified
+    if action == "add":
+        return turn_effects.Outcome("done", line)
+    if action == "move":
+        zone = _zone(app)
+        now = datetime.now(zone)
+        item = _reduce(event, zone, now)
+        if item and all(_as_dt(item[key], zone).isoformat() == checkpoint[key] for key in ("start", "end")):
+            return turn_effects.Outcome("done", line)
+    return unclear
 
 
 def _notify(guests: Sequence[str]) -> str:
@@ -630,10 +709,12 @@ async def _add_event(g: GoogleIntegration, args: dict, zone: ZoneInfo, calendar:
                 body["location"] = location
             if attendees:
                 body["attendees"] = [{"email": email} for email in attendees]
+            line = f"Added '{title}' ({shown}) to '{calendar['name']}' [id {event_id}]."
+            await _calendar_checkpoint(g, ticket, calendar=calendar["id"], event=event_id, line=line, nudge=bool(nudge))
             if (problem := await insert_event(g, calendar, event_id, body, ticket, updates=_notify(attendees))) is not None:
                 return problem
             note = await _set_nudge(g, calendar, event_id, title, start, nudge, zone) if nudge else ""
-            return f"Added '{title}' ({shown}) to '{calendar['name']}' [id {event_id}].{note}"
+            return await _calendar_done(g, line + note)
 
         return await _on_calendar(g, calendar, work)
 
@@ -641,6 +722,16 @@ async def _add_event(g: GoogleIntegration, args: dict, zone: ZoneInfo, calendar:
         g, "calendar_add", "calendar_write", Card(lines, f"{len(attendees)} attendees"), perform, tag=calendar["id"],
         always_ask=await _guests_ask(g, attendees, outside), invitees=() if outside else attendees,
     )
+
+
+async def _same_approved_event(g: GoogleIntegration, url: str, ticket: Ticket, item: dict, zone: ZoneInfo) -> bool:
+    current = await g.call("GET", url, ticket=ticket)
+    if not isinstance(current, dict) or (latest := _reduce(current, zone, datetime.now(zone))) is None:
+        return False
+    latest["etag"] = current.get("etag")
+    # This display label varies with the clock even when the resource is unchanged.
+    latest["when"] = item["when"]
+    return latest == item
 
 
 async def _move_event(
@@ -673,10 +764,18 @@ async def _move_event(
 
     async def perform(ticket: Ticket) -> str:
         async def work() -> str:
+            line = f"Moved '{item['title']}' to {shown}."
+            url = f"{_events_url(calendar['id'])}/{event_id}"
             try:
+                if not await _same_approved_event(g, url, ticket, item, zone):
+                    return "error: the event changed while waiting. Ask again to review the new details."
+                await _calendar_checkpoint(
+                    g, ticket, calendar=calendar["id"], event=event_id, line=line, nudge=bool(nudge or kept),
+                    start=_as_dt(start, zone).isoformat(), end=_as_dt(end, zone).isoformat(),
+                )
                 await g.call(
-                    "PATCH", f"{_events_url(calendar['id'])}/{event_id}", params={"sendUpdates": _notify(item["attendees"])},
-                    body={"start": _google_time(start), "end": _google_time(end)}, ticket=ticket,
+                    "PATCH", url, params={"sendUpdates": _notify(item["attendees"])},
+                    body={"start": _google_time(start), "end": _google_time(end)}, ticket=ticket, idempotent=False, if_match=item["etag"],
                 )
             except GoogleError as exc:
                 return _outcome(exc, "the calendar")
@@ -684,7 +783,7 @@ async def _move_event(
             again = await g.nudge_for(calendar["id"], event_id)
             minutes = asked if asked is not None else (again["minutes"] if again else 0)
             note = await _set_nudge(g, calendar, event_id, item["title"], start, minutes, zone) if (minutes or again) else ""
-            return f"Moved '{item['title']}' to {shown}.{note}"
+            return await _calendar_done(g, line + note)
 
         return await _on_calendar(g, calendar, work)
 
@@ -705,15 +804,21 @@ async def _delete_event(
 
     async def perform(ticket: Ticket) -> str:
         async def work() -> str:
+            line = f"Deleted '{item['title']}' from '{calendar['name']}'."
+            url = f"{_events_url(calendar['id'])}/{event_id}"
             try:
+                if not await _same_approved_event(g, url, ticket, item, zone):
+                    return "error: the event changed while waiting. Ask again to review the new details."
+                had_nudge = await g.nudge_for(calendar["id"], event_id) is not None
+                await _calendar_checkpoint(g, ticket, calendar=calendar["id"], event=event_id, line=line, nudge=had_nudge)
                 await g.call(
-                    "DELETE", f"{_events_url(calendar['id'])}/{event_id}", params={"sendUpdates": _notify(item["attendees"])},
-                    ticket=ticket, allow=(410,),  # already gone is what was asked
+                    "DELETE", url, params={"sendUpdates": _notify(item["attendees"])},
+                    ticket=ticket, allow=(410,), idempotent=False, if_match=item["etag"],
                 )
             except GoogleError as exc:
                 return _outcome(exc, "the calendar")
             await _set_nudge(g, calendar, event_id, item["title"], item["start"], 0, zone)  # its reminder goes with it
-            return f"Deleted '{item['title']}' from '{calendar['name']}'."
+            return await _calendar_done(g, line)
 
         return await _on_calendar(g, calendar, work)
 

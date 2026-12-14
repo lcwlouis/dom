@@ -415,3 +415,58 @@ async def test_a_drop_stopped_while_choosing_is_never_credited_with_another_drop
     assert sent_texts(app) == ["dropped the badminton one!"]
     assert INTERVIEW not in "".join(sent_texts(app))
     assert await state_of(app, badminton) == "dropped"
+
+
+async def test_a_number_refers_to_the_list_delivered_to_the_owner(make_app, monkeypatch):
+    app = make_app()
+    await online(app, OWNER)
+    first, second = await two_open(app)
+    cross = app.dispatch.cross_chat
+    original = cross._open_follow_ups
+    first_list = {item["id"]: item for item in await original()}
+
+    async def ordered():
+        return [first_list[first], first_list[second]]
+
+    monkeypatch.setattr(cross, "_open_follow_ups", ordered)
+    shown = await run({"action": "list"}, ctx(app, "what follow-ups are waiting?"))
+    from dom.actions import Actions, Bubble
+    from dom.telegram import executor
+
+    await executor.perform(app.bot, app.store, OWNER, 1, Actions(bubbles=[Bubble(text=shown)]),
+                           sleep=app.sleep, now=app.dispatch.now)
+    assert f"2. #{second}" in sent_texts(app)[0]
+
+    async def reordered():
+        return [first_list[second], first_list[first]]
+
+    monkeypatch.setattr(cross, "_open_follow_ups", reordered)
+    app.dispatch.jev = Jev(called_off=pick("ordinal_2"))
+    assert "Dropped the follow-up" in await drop(app, "drop the 2nd one")
+    assert await state_of(app, first) == "open"
+    assert await state_of(app, second) == "dropped"
+
+
+async def test_a_rule_and_follow_up_drop_are_both_reported_after_restart(make_app):
+    app = make_app()
+    await online(app, OWNER)
+    badminton, interview = await two_open(app)
+    app.dispatch.jev = Jev(called_off=pick(f"f{badminton}"))
+    model = Model(reply(tool_calls=[
+        call("between_chats", {"action": "add", "about": "pings", "effect": "never", "description": "badminton"}),
+        call("between_chats", {"action": "drop", "id": str(badminton)}, call_id="drop"),
+    ]), hold_at=2)
+    use(app, model)
+    await handlers.handle_message(app, owner_message(app, 1, "don't ping me about badminton, and " + CALL_OFF))
+    await asyncio.wait_for(model.reached.wait(), timeout=5)
+    await app.dispatch.close()
+    assert len(await app.store.turn_effects(OWNER)) == 2
+    after = Model()
+    restart(app, after, minutes=1)
+    await app.dispatch.tick()
+    await drain_dispatch(app.dispatch)
+    assert sent_texts(app) == told('saved rule #1: pings and answers, anywhere: never: "badminton".',
+                                   f'dropped the follow-up "{BADMINTON}", so no checking back on it.')
+    assert await state_of(app, badminton) == "dropped" and await state_of(app, interview) == "open"
+    assert len(await app.store.mind_rules(revoked=True)) == 1
+    assert await app.store.turn_effects(OWNER) == [] and after.requests == []

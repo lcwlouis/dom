@@ -13,9 +13,10 @@ import json
 import logging
 from typing import TYPE_CHECKING
 
-from dom import workspace
+from dom import turn_effects, workspace
 from dom.desktop.tools import OUTSIDE_RULE, untrusted
 from dom.models import Scope
+from dom.store.store import TURN_EFFECT
 from dom.tools import Tool, TurnCtx
 from dom.workspace import READ_CHARS, Tree, WorkspaceError
 
@@ -77,19 +78,81 @@ async def _files(args: dict, ctx: TurnCtx) -> str:
             result = await workspace.read_document(tree, path, offset if isinstance(offset, int) else 0)
             more = f"\nmore: read again with offset {result['next_offset']}" if result["next_offset"] is not None else ""
             return f"{DATA_NOTE}\n{untrusted(result['text'], limit=_FENCED_LIMIT)}{more}"
+        if TURN_EFFECT.get() is not None:
+            checkpoint = await asyncio.to_thread(_file_checkpoint, tree, action, path, args)
+            await app.store.checkpoint_effect("files", checkpoint)
         if action == "write":
             size = await asyncio.to_thread(tree.write_text, path, args.get("content"))
-            return f"ok: wrote {size} bytes to {path}"
-        if action == "move":
+            line = f"wrote {size} bytes to {path}"
+        elif action == "move":
             await asyncio.to_thread(tree.move, path, args.get("to") or "")
-            return f"ok: moved {path} to {args.get('to')}"
-        kind = await asyncio.to_thread(tree.delete, path)
-        return f"ok: deleted the {kind} {path}"
+            line = f"moved {path} to {args.get('to')}"
+        else:
+            kind = await asyncio.to_thread(tree.delete, path)
+            line = f"deleted the {kind} {path}"
+        await app.store.checkpoint_effect("files", {"line": f"ok: {line}"})
+        return f"ok: {line}"
     except WorkspaceError as error:
         return f"error: {error}"
     except OSError:
         log.warning("a files action failed", exc_info=True)
         return "error: could not do that"
+
+
+def _entry_identity(tree: Tree, path: str) -> list[int] | None:
+    try:
+        return tree.entry_identity(path)
+    except WorkspaceError as exc:
+        if str(exc) == "Not found.":
+            return None
+        raise
+
+
+def _file_checkpoint(tree: Tree, action: str, path: str, args: dict) -> dict:
+    old = _entry_identity(tree, path)
+    checkpoint = {"pending": True, "path": path, "old": old}
+    if action == "write":
+        content = args.get("content")
+        if not isinstance(content, str):
+            raise WorkspaceError("Write needs text content.")
+        checkpoint["digest"] = turn_effects.digest(content.encode("utf-8"))
+    if action == "move":
+        target = args.get("to") or ""
+        checkpoint.update(target=target, old_target=_entry_identity(tree, target))
+    return checkpoint
+
+
+def _read_file_effect(tree: Tree, action: str, checkpoint: dict) -> turn_effects.Outcome:
+    path, old = checkpoint["path"], checkpoint["old"]
+    current = _entry_identity(tree, path)
+    if action == "write":
+        if current == old:
+            return turn_effects.Outcome("not_done", f'didn\'t write "{path}".')
+        if current is not None:
+            _, data = tree.read_bytes(path)
+            if turn_effects.digest(data) == checkpoint["digest"]:
+                return turn_effects.Outcome("done", f'wrote "{path}".')
+    if action == "move":
+        target = checkpoint["target"]
+        there = _entry_identity(tree, target)
+        if current is None and old is not None and there == old and checkpoint["old_target"] is None:
+            return turn_effects.Outcome("done", f'moved "{path}" to "{target}".')
+        if current == old and there == checkpoint["old_target"]:
+            return turn_effects.Outcome("not_done", f'didn\'t move "{path}".')
+    if action == "delete":
+        if current is None and old is not None:
+            return turn_effects.Outcome("done", f'deleted "{path}".')
+        if current == old:
+            return turn_effects.Outcome("not_done", f'didn\'t delete "{path}".')
+    return turn_effects.Outcome("unclear", f'i can\'t confirm what happened to "{path}". check the workspace before trying again.')
+
+
+async def recover_file(app, action: str, checkpoint: dict) -> turn_effects.Outcome:
+    try:
+        tree = workspace.workspace(app.home.root)
+        return await asyncio.to_thread(_read_file_effect, tree, action, checkpoint)
+    except (OSError, WorkspaceError):
+        return turn_effects.Outcome("unclear", "i can't verify that file change. check the workspace before trying again.")
 
 
 OWNER_FILES_TOOL = Tool(

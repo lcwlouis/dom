@@ -2030,3 +2030,156 @@ def test_the_agenda_says_tomorrow_as_the_turn_note_does():
     assert when(small_hours, 13, 10) == "Sun 13 Dec 10:00-11:00"
     morning = datetime(2026, 12, 12, 9, tzinfo=zone)
     assert when(morning, 12, 10) == "today 10:00-11:00" and when(morning, 13, 10) == "tomorrow 10:00-11:00"
+
+
+@pytest.mark.parametrize("cut", ["before_write", "after_write", "after_tell"])
+async def test_calendar_add_is_reconciled_by_event_id_after_restart(setup, monkeypatch, cut):
+    from dom.telegram.handlers import handle_message
+    from test_agent import call, reply, said
+    from test_turn_effects import Model, owner_message, restart, sent_texts, tick, use
+    from test_usage import online
+    from tghelpers import drain_dispatch
+
+    app, fake, _ = await ready(setup, "calendar_write")
+    await online(app, OWNER)
+    await app.store.set_desktop_action_policy("calendar_add", "allow", app.dispatch.now().isoformat())
+    tool = reply(tool_calls=[call("calendar", {"action": "add", "title": "Pottery", "start": "2099-03-04T09:00"})])
+    normal = "added Pottery to the calendar."
+    reached = asyncio.Event()
+    original = app.google.call
+
+    async def google_call(method, url, **kwargs):
+        if method == "POST" and url.endswith("/events"):
+            response = await original(method, url, **kwargs)
+            body = kwargs["body"]
+            fake.events.append({**body, "status": "confirmed"})
+            if cut == "after_write" and not reached.is_set():
+                reached.set()
+                await asyncio.Future()
+            return response
+        return await original(method, url, **kwargs)
+
+    monkeypatch.setattr(app.google, "call", google_call)
+    with monkeypatch.context() as patch:
+        if cut == "before_write":
+            async def stop_before(*args, **kwargs):
+                reached.set()
+                await asyncio.Future()
+
+            patch.setattr("dom.google_tools._on_calendar", stop_before)
+        elif cut == "after_tell":
+            async def stop_after(*args, **kwargs):
+                raise sqlite3.OperationalError("simulated process stop after recording the reply")
+
+            patch.setattr(app.store, "forget_effects", stop_after)
+        use(app, Model(tool, reply(said(normal))))
+        await handle_message(app, owner_message(app, 1, "add Pottery to the calendar"))
+        if cut == "after_tell":
+            await drain_dispatch(app.dispatch)
+        else:
+            await asyncio.wait_for(reached.wait(), 5)
+        await app.dispatch.close()
+    after = Model(tool, reply(said(normal)))
+    restart(app, after, minutes=1)
+    await tick(app)
+    [made] = fake.events
+    assert made["summary"] == "Pottery"
+    assert len(fake.sent("POST", "/events")) == 1
+    if cut == "after_write":
+        assert not after.requests
+        assert f"[id {made['id']}]" in sent_texts(app)[0]
+        assert fake.sent("GET", f"/{made['id']}")
+    else:
+        assert sent_texts(app) == [normal]
+    assert await app.store.turn_effects(OWNER) == []
+
+
+async def test_a_changed_calendar_invite_requires_fresh_approval(setup):
+    app, fake, _ = await ready(setup, "calendar_write")
+    fake.events = [event("e9", "Pottery", "2099-03-04T09:00:00+00:00", "2099-03-04T10:00:00+00:00",
+                         attendees=["first@example.com"], etag='"original"')]
+    args = {"action": "move", "event_id": "e9", "start": "2099-03-04T11:00"}
+    assert "Asked the owner" in await _calendar(args, owner_ctx(app))
+    fake.events[0]["etag"] = '"changed"'
+    await tap(app, "once")
+    assert not fake.sent("PATCH", "/e9")
+
+
+async def test_approved_calendar_write_survives_its_chat_turn_and_restart(setup, monkeypatch):
+    from test_turn_effects import Model, restart, sent_texts, tick
+    from test_usage import online
+
+    app, fake, _ = await ready(setup, "calendar_write")
+    await online(app, OWNER)
+    original = app.google.call
+    reached = asyncio.Event()
+
+    async def stop_after_provider_write(method, url, **kwargs):
+        response = await original(method, url, **kwargs)
+        if method == "POST" and url.endswith("/events"):
+            fake.events.append(kwargs["body"])
+            reached.set()
+            await asyncio.Future()
+        return response
+
+    monkeypatch.setattr(app.google, "call", stop_after_provider_write)
+    assert "Asked the owner" in await _calendar(
+        {"action": "add", "title": "Pottery", "start": "2099-03-04T09:00"}, owner_ctx(app),
+    )
+    approved = asyncio.create_task(tap(app, "once"))
+    await asyncio.wait_for(reached.wait(), 5)
+    await app.store.forget_effects(OWNER, None, 500)
+    [effect] = await app.store.turn_effects(OWNER)
+    assert effect["trigger_msg_id"] == 0 and effect["object"]["pending"]
+    await app.dispatch.close()
+    await approved
+
+    restart(app, Model(), minutes=1)
+    await tick(app)
+    [made] = fake.events
+    assert len(fake.sent("POST", "/events")) == 1
+    assert f"[id {made['id']}]" in sent_texts(app)[-1]
+    assert not await app.store.turn_effects(OWNER)
+
+
+@pytest.mark.parametrize(("action", "method", "prefix"), [
+    ("move", "PATCH", "moved 'pottery'"),
+    ("delete", "DELETE", "deleted 'pottery'"),
+])
+async def test_interrupted_calendar_edit_checks_the_persisted_event(setup, monkeypatch, action, method, prefix):
+    from dom.telegram.handlers import handle_message
+    from test_agent import call, reply
+    from test_turn_effects import Model, owner_message, restart, sent_texts, tick, use
+    from test_usage import online
+
+    app, fake, _ = await ready(setup, "calendar_write")
+    await online(app, OWNER)
+    await app.store.set_desktop_action_policy(f"calendar_{action}", "allow", app.dispatch.now().isoformat())
+    fake.events = [event("e9", "Pottery", "2099-03-04T09:00:00+00:00", "2099-03-04T10:00:00+00:00",
+                         etag='"unchanged"')]
+    real, wrote = app.google.call, asyncio.Event()
+
+    async def stop_after_write(verb, url, **kwargs):
+        response = await real(verb, url, **kwargs)
+        if verb == method:
+            if action == "move":
+                fake.events[0].update(kwargs["body"])
+            wrote.set()
+            await asyncio.Future()
+        return response
+
+    monkeypatch.setattr(app.google, "call", stop_after_write)
+    use(app, Model(reply(tool_calls=[call("calendar", {
+        "action": action, "event_id": "e9", "start": "2099-03-04T11:00",
+    })])))
+    await handle_message(app, owner_message(app, 1, f"{action} Pottery"))
+    await asyncio.wait_for(wrote.wait(), 5)
+    await app.dispatch.close()
+    before_restart = len(fake.sent("GET", "/e9"))
+    restart(app, Model(), minutes=1)
+    await tick(app)
+    assert len(fake.sent(method, "/e9")) == 1
+    assert fake.sent(method, "/e9")[0].headers["If-Match"] == '"unchanged"'
+    assert len(fake.sent("GET", "/e9")) == before_restart + 1
+    assert prefix in sent_texts(app)[0].lower()
+    assert not await app.store.turn_effects(OWNER)

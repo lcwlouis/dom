@@ -766,3 +766,105 @@ async def test_an_effect_is_bound_once_to_its_own_kind_of_write(make_app):
         TURN_EFFECT.reset(token)
     [row] = await app.store.turn_effects(OWNER)
     assert row["object_id"] == first and row["object"]["text"] == "Walk the dog"
+
+
+@pytest.mark.parametrize(("tool", "args", "line", "method"), [
+    ("goals", {"action": "create", "text": "Learn pottery"}, 'added your goal "Learn pottery".', "create_goal"),
+    ("between_chats", {"action": "add", "effect": "never", "description": "pottery"},
+     'saved rule #1: pings and answers, anywhere: never: "pottery".', "add_mind_rule"),
+    ("files", {"action": "write", "path": "pottery.txt", "content": "clay"},
+     'wrote "pottery.txt".', "write_text"),
+    ("goals", {"action": "update", "text": "Learn pottery"},
+     'updated your goal "Learn pottery".', "update_goal"),
+    ("between_chats", {"action": "remove", "id": "1"}, "removed rule #1.", "revoke_mind_rule"),
+    ("files", {"action": "move", "path": "pottery.txt", "to": "clay.txt"},
+     'moved "pottery.txt" to "clay.txt".', "move"),
+    ("files", {"action": "delete", "path": "pottery.txt"},
+     'deleted "pottery.txt".', "delete"),
+])
+@pytest.mark.parametrize("cut", ["before_write", "after_write", "after_tell"])
+async def test_restart_recovers_one_local_effect(make_app, monkeypatch, tool, args, line, method, cut):
+    from threading import Event
+
+    from dom.workspace import Tree, workspace
+
+    app = make_app()
+    await online(app, OWNER)
+    action = args["action"]
+    if action == "update":
+        goal = await app.goals.create("Try pottery")
+        args = {**args, "goal_id": str(goal["public_id"])}
+    elif action == "remove":
+        await app.store.add_mind_rule(app.dispatch.now(), scope="all", effect="never", description="pottery")
+    elif action in {"move", "delete"}:
+        workspace(app.home.root).write_text("pottery.txt", "clay")
+    real_call = reply(tool_calls=[call(tool, args)])
+    reported = {
+        "write": "ok: wrote 4 bytes to pottery.txt.",
+        "move": "ok: moved pottery.txt to clay.txt.",
+        "delete": "ok: deleted the file pottery.txt.",
+    }.get(action, line)
+
+    def turn():
+        return Model(real_call, reply(said(reported)))
+
+    reached = asyncio.Event()
+    ask = f"please make my pottery change ({tool})"
+    wire = turn()
+    with monkeypatch.context() as patch:
+        if cut == "after_tell":
+            async def stop_after_tell(*args, **kwargs):
+                raise sqlite3.OperationalError("simulated process stop after recording the reply")
+
+            patch.setattr(app.store, "forget_effects", stop_after_tell)
+        elif tool == "files":
+            loop, release = asyncio.get_running_loop(), Event()
+            original = getattr(Tree, method)
+
+            def stopped(tree, *args):
+                if cut == "after_write":
+                    original(tree, *args)
+                loop.call_soon_threadsafe(reached.set)
+                assert release.wait(5)
+                raise OSError("simulated process stop")
+
+            patch.setattr(Tree, method, stopped)
+        else:
+            original = getattr(app.store, method)
+
+            async def stopped(*args, **kwargs):
+                if cut == "after_write":
+                    await original(*args, **kwargs)
+                reached.set()
+                await asyncio.Future()
+
+            patch.setattr(app.store, method, stopped)
+        use(app, wire)
+        await handlers.handle_message(app, owner_message(app, 1, ask))
+        if cut == "after_tell":
+            await drain_dispatch(app.dispatch)
+        else:
+            await asyncio.wait_for(reached.wait(), timeout=5)
+        await app.dispatch.close()
+        if tool == "files" and cut != "after_tell":
+            release.set()
+
+    after = turn()
+    restart(app, after, minutes=1)
+    await tick(app)
+    assert sent_texts(app) == (told(line) if cut == "after_write" else [reported])
+    assert bool(after.requests) == (cut == "before_write")
+    assert not await app.store.turn_effects(OWNER)
+    if tool == "goals":
+        [goal] = await app.store.list_goals()
+        expected_history = ["edited", "created"] if action == "update" else ["created"]
+        assert goal["text"] == "Learn pottery" and [row["kind"] for row in goal["history"]] == expected_history
+    elif tool == "between_chats":
+        [rule] = await app.store.mind_rules(revoked=True)
+        assert rule["description"] == "pottery" and bool(rule["revoked_at"]) == (action == "remove")
+    else:
+        tree = workspace(app.home.root)
+        if action in {"move", "delete"}:
+            assert "pottery.txt" not in {item["name"] for item in tree.list("")["entries"]}
+        if action != "delete":
+            assert tree.read_bytes("clay.txt" if action == "move" else "pottery.txt")[1] == b"clay"
