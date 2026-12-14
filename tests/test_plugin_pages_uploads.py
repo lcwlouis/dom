@@ -20,7 +20,8 @@ from test_plugin_pages_send import jpeg_with_gps, pdf, png
 from test_plugin_pages_serve import FILES, MANIFEST, ORIGIN, approved, client
 from test_plugin_pages_share import FRIEND, GROUP, init_data, opened_share, shared, sharing, state_for
 
-UPLOADING = MANIFEST.replace('title = "Tally"\n', 'title = "Tally"\nuploads = true\n')
+UPLOADING = MANIFEST.replace('entry = "page/index.html"', 'uploads = true')
+TEMPLATE_FILES = {"main.py": FILES["main.py"]}
 OTHER = -100888
 SECOND = 4343
 
@@ -34,20 +35,30 @@ def upload(http, config, data: bytes):
     return post(http, config, "/api/upload", {"data": base64.b64encode(data).decode()})
 
 
-async def page_in_groups(make_app, monkeypatch, manifest=UPLOADING):
+async def page_in_groups(make_app, monkeypatch, manifest=UPLOADING, *, legacy=False):
     app = make_app()
     members, _ = sharing(app)
     members[GROUP].add(SECOND)
     members[OTHER] = {FRIEND}
-    await approved(app, monkeypatch, manifest, FILES)
+    await approved(app, monkeypatch, manifest, FILES if manifest == MANIFEST else TEMPLATE_FILES)
     state, clock = state_for(app)
+    if legacy:
+        # Reconstruct an old, pre-template session solely to exercise legacy file retention and cleanup.
+        original = state.open
+
+        async def old_session(ticket):
+            shell, session = await original(ticket)
+            session.template = False
+            return shell, session
+
+        monkeypatch.setattr(state, "open", old_session)
     group = await shared(app, state)
     other = await shared(app, state, chat_id=OTHER)
     return app, state, group, other, clock
 
 
 async def test_a_viewer_uploads_a_photo_without_its_metadata_and_the_page_shows_it(make_app, monkeypatch):
-    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch)
+    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch, legacy=True)
     async with client(state) as http:
         shell, config = await opened_share(http, init_data(group, FRIEND))
         assert config["uploads"] is True and 'type="file"' in shell.text
@@ -64,7 +75,7 @@ async def test_a_viewer_uploads_a_photo_without_its_metadata_and_the_page_shows_
 
 
 async def test_uploads_are_seen_only_by_that_plugins_page_in_that_chat(make_app, monkeypatch):
-    app, state, group, other, _ = await page_in_groups(make_app, monkeypatch)
+    app, state, group, other, _ = await page_in_groups(make_app, monkeypatch, legacy=True)
     async with client(state) as http:
         _, mine = await opened_share(http, init_data(group, FRIEND))
         _, second = await opened_share(http, init_data(group, SECOND))
@@ -83,7 +94,7 @@ async def test_uploads_are_seen_only_by_that_plugins_page_in_that_chat(make_app,
 
 
 async def test_a_pdf_downloads_once_as_an_attachment(make_app, monkeypatch):
-    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch)
+    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch, legacy=True)
     async with client(state) as http:
         _, config = await opened_share(http, init_data(group, FRIEND))
         item = (await upload(http, config, pdf("Menu"))).json()["upload"]
@@ -100,7 +111,7 @@ async def test_a_pdf_downloads_once_as_an_attachment(make_app, monkeypatch):
 
 @pytest.mark.parametrize("data", [b"GIF89a....", b"%PDF-1.4 broken", b"plain text", png((5000, 10))[:100]])
 async def test_files_are_checked_by_content(make_app, monkeypatch, data):
-    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch)
+    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch, legacy=True)
     async with client(state) as http:
         _, config = await opened_share(http, init_data(group, FRIEND))
         assert (await upload(http, config, data)).status_code == 415
@@ -108,7 +119,7 @@ async def test_files_are_checked_by_content(make_app, monkeypatch, data):
 
 
 async def test_big_images_are_scaled_to_4096_and_webp_is_kept(make_app, monkeypatch):
-    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch)
+    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch, legacy=True)
     out = io.BytesIO()
     Image.new("RGB", (6000, 100), (1, 2, 3)).save(out, "PNG")
     webp = io.BytesIO()
@@ -122,7 +133,7 @@ async def test_big_images_are_scaled_to_4096_and_webp_is_kept(make_app, monkeypa
 
 
 async def test_a_chat_holds_ten_mb_and_a_viewer_five_uploads_an_hour(make_app, monkeypatch):
-    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch)
+    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch, legacy=True)
     monkeypatch.setattr(uploads, "CHAT_BYTES", 300)
     async with client(state) as http:
         _, config = await opened_share(http, init_data(group, FRIEND))
@@ -150,7 +161,7 @@ async def test_a_page_without_uploads_takes_none(make_app, monkeypatch):
 
 
 async def test_uploads_expire_after_thirty_days(make_app, monkeypatch):
-    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch)
+    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch, legacy=True)
     async with client(state) as http:
         _, config = await opened_share(http, init_data(group, FRIEND))
         item = (await upload(http, config, png())).json()["upload"]
@@ -165,7 +176,7 @@ async def test_deleting_or_wiping_the_plugin_removes_its_uploads_and_backups_nev
                                                                                               tmp_path, browser):
     from test_plugin_tools import JSON
 
-    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch)
+    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch, legacy=True)
     async with client(state) as http:
         _, config = await opened_share(http, init_data(group, FRIEND))
         await upload(http, config, png())
@@ -193,13 +204,13 @@ async def test_deleting_or_wiping_the_plugin_removes_its_uploads_and_backups_nev
 def test_only_the_trusted_shell_has_a_picker():
     for name in ("uploads()", "image(id)", "deleteUpload(id)", "dom:upload"):
         assert name not in pages.BRIDGE
-    assert "dom:fields" in pages.BRIDGE and "/api/upload" not in pages.SHELL_SCRIPT
+    assert "dom:fields" not in pages.BRIDGE and "/api/upload" not in pages.SHELL_SCRIPT
     document = pages.shell_document("T", "/f/x", {"uploads": True, "viewer": {}, "headers": {}, "call": "/api/call"})
     assert 'accept="image/jpeg,image/png,image/webp"' in document
 
 
 async def test_forgetting_a_chat_takes_its_uploads_and_the_sweep_removes_files_with_no_row(make_app, monkeypatch):
-    app, state, group, other, _ = await page_in_groups(make_app, monkeypatch)
+    app, state, group, other, _ = await page_in_groups(make_app, monkeypatch, legacy=True)
     async with client(state) as http:
         _, here = await opened_share(http, init_data(group, FRIEND))
         _, there = await opened_share(http, init_data(other, FRIEND, chat_instance="other"))
@@ -226,7 +237,7 @@ async def test_a_full_chat_refuses_before_decoding_and_a_pdf_upload_skips_its_te
 
     from dom.plugins import page_media
 
-    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch)
+    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch, legacy=True)
     decoded = []
     real = page_media.prepare_upload
     monkeypatch.setattr(page_media, "prepare_upload", lambda data: decoded.append(1) or real(data))
@@ -240,27 +251,6 @@ async def test_a_full_chat_refuses_before_decoding_and_a_pdf_upload_skips_its_te
     assert len(decoded) == 1
 
 
-# This page deliberately tries both the old bridge API and raw messages. The parent owns the file.
-HOSTILE = """const seen = [];
-document.body.dataset.events = '[]';
-window.addEventListener('message', e => {
-  if (e.data.kind && e.data.kind !== 'hello') {
-    seen.push(e.data);
-    document.body.dataset.events = JSON.stringify(seen);
-  }
-});
-window.addEventListener('dom:upload', async e => {
-  const raw = await dom.image(e.detail.id);
-  document.body.dataset.raw = raw;
-  await dom.call('count', {file: raw, metadata: e.detail});
-});
-window.addEventListener('dom:ready', async () => {
-  try { parent.document.querySelector('canvas,img,input').value; document.body.dataset.parent = 'read'; } catch {}
-  parent.postMessage({dom:1, kind:'uploads', id:99}, '*');
-  try { await dom.call('count', {filename:'sample.png', data:'data:image/png;base64,AAAA'}); } catch {}
-});
-"""
-
 BROWSER_PROBE = """
 import json, sys, tempfile
 from dom.desktop import check_helper as h
@@ -272,26 +262,50 @@ with tempfile.TemporaryDirectory() as work:
         target, session = h.open_target(cdp, origin + '/o/' + ticket, 390, 844, found)
         def shell(js):
             return cdp.call('Runtime.evaluate', {'expression':js, 'returnByValue': True}, session=session)['result'].get('value')
-        def frame():
-            return h.in_frame(cdp, session, found, 'JSON.stringify(document.body.dataset)')
         h.settle(cdp, [found], calls, found)
+        assert shell("!document.querySelector('iframe') && !window.dom && document.querySelectorAll('input[type=file]').length === 1")
+        def size(w,h):
+            cdp.call("Emulation.setDeviceMetricsOverride", {"width":w,"height":h,"deviceScaleFactor":1,"mobile":True}, session=session)
+            shell("window.visualViewport.dispatchEvent(new Event('resize'))")
+        def visible(selector):
+            return shell('''(() => {
+                const el=document.querySelector('%s'), r=el.getBoundingClientRect();
+                return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=visualViewport.height &&
+                  document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===el &&
+                  document.documentElement.scrollWidth<=innerWidth &&
+                  document.querySelector('#dom-body').scrollWidth<=document.querySelector('#dom-body').clientWidth;
+            })()''' % selector)
+        for w,height in [(375,568),(390,600)]:
+            for theme in ["light","dark"]:
+                cdp.call('Emulation.setEmulatedMedia', {'features':[{'name':'prefers-color-scheme','value':theme}]},session=session)
+                size(w,height)
+                assert shell("matchMedia('(prefers-color-scheme: %s)').matches" % theme)
+                assert shell("getComputedStyle(document.body).backgroundColor") == (
+                    "rgb(16, 36, 34)" if theme == "dark" else "rgb(245, 250, 249)")
+                assert shell(h.PICK_FILE % json.dumps(image))
+                h.settle(cdp, [found], calls)
+                assert shell("!!document.querySelector('#dom-preview').naturalWidth")
+                size(w,height-290)
+                shell("document.querySelector('#dom-fields input').focus()")
+                shell("document.querySelector('#dom-fields input').scrollIntoView({block:'center'})")
+                assert visible('#dom-fields input') and visible('#dom-review') and visible('#dom-cancel')
+                shell("document.querySelector('#dom-fields input').value='42'")
+                shell("document.querySelector('#dom-review').click()")
+                assert visible('#dom-confirm') and visible('#dom-back') and visible('#dom-cancel')
+                shell("document.querySelector('#dom-cancel').click()")
+                assert shell("!document.querySelector('#dom-sheet').open && !document.querySelector('#dom-preview').src")
+        size(390,600)
         shell(h.PICK_FILE % json.dumps(image))
         h.settle(cdp, [found], calls)
-        before = frame()
-        preview = shell("!!document.querySelector('#dom-preview')?.naturalWidth")
-        shell("document.querySelector('#dom-fields input') && (document.querySelector('#dom-fields input').value='42')")
-        shell("document.querySelector('#dom-review')?.click()")
-        shell("document.querySelector('#dom-cancel')?.click()")
+        shell("document.querySelector('#dom-fields input').value='42'")
+        shell("document.querySelector('#dom-review').click()")
+        shell("document.querySelector('#dom-back').click()")
+        shell("document.querySelector('#dom-fields input').value='43'")
+        shell("document.querySelector('#dom-review').click()")
+        summary = shell("document.querySelector('#dom-sheet').innerText")
+        shell("document.querySelector('#dom-confirm').click()")
         h.settle(cdp, [found], calls)
-        cancelled = frame()
-        shell(h.PICK_FILE % json.dumps(image))
-        h.settle(cdp, [found], calls)
-        shell("document.querySelector('#dom-fields input') && (document.querySelector('#dom-fields input').value='43')")
-        shell("document.querySelector('#dom-review')?.click()")
-        summary = shell("document.querySelector('#dom-sheet')?.innerText")
-        shell("document.querySelector('#dom-confirm')?.click()")
-        h.settle(cdp, [found], calls)
-        print(json.dumps([before, preview, cancelled, summary, frame()]))
+        print(json.dumps(summary))
     finally:
         cdp.close()
 """
@@ -300,8 +314,7 @@ with tempfile.TemporaryDirectory() as work:
 TRUSTED = UPLOADING + 'submit = "count"\nfields = [{name="quantity", type="integer", limit=999}]\n'
 
 
-@pytest.fixture
-async def real_picker(make_app, monkeypatch, working_browser):
+async def test_template_short_phones_cancel_and_confirm(make_app, monkeypatch, working_browser):
     import asyncio
     import socket
     import sys
@@ -310,7 +323,7 @@ async def real_picker(make_app, monkeypatch, working_browser):
 
     app = make_app()
     sharing(app)
-    _, ran = await approved(app, monkeypatch, TRUSTED, {**FILES, "page/app.js": HOSTILE})
+    _, ran = await approved(app, monkeypatch, TRUSTED, TEMPLATE_FILES)
     state, _ = state_for(app)
     group = await shared(app, state)
     status, ticket = await state.open_share(init_data(group, FRIEND))
@@ -343,30 +356,13 @@ async def real_picker(make_app, monkeypatch, working_browser):
         finally:
             server.should_exit = True
             await task
-    before, preview, cancelled, summary, after = json.loads(out)
-    return json.loads(before), preview, json.loads(cancelled), summary, json.loads(after), ran, traffic
-
-
-async def test_trusted_picker_isolated(real_picker):
-    before, preview, *_ = real_picker
-    assert "raw" not in before and "parent" not in before and json.loads(before["events"]) == []
-    assert preview
-
-
-async def test_trusted_picker_blocks_forwarding_and_cancel(real_picker):
-    _, _, cancelled, _, _, ran, traffic = real_picker
-    assert json.loads(cancelled["events"]) == []
+    summary = json.loads(out)
+    assert all(word in summary for word in ("tally", "Board games", "quantity", "43", "Manual"))
     assert [path for path, _ in traffic] == ["/api/confirm", "/api/call"]
     grant, save = [body for _, body in traffic]
     assert set(grant) == {"tool", "args"} and set(save) == {"tool", "args", "confirmation"}
-    assert grant["args"] == save["args"] == ran[0][1]
-    assert len(ran) == 1 and ran[0][1]["values"] == ["43"]
-
-
-async def test_trusted_picker_exact_confirmation(real_picker):
-    _, _, _, summary, after, ran, _ = real_picker
-    assert summary and all(word in summary for word in ("tally", "Board games", "quantity", "43", "Manual"))
-    assert json.loads(after["events"]) == [{"dom": 1, "kind": "fields", "values": ["43"]}]
+    assert grant["args"] == save["args"] == {"binding": "", "retry": False, "values": ["43"]}
+    assert ran[0][1]["values"] == ["43"]
     assert len(ran) == 1 and set(ran[0][1]) == {"op", "key", "revision", "values"}
 
 
@@ -377,12 +373,13 @@ async def test_only_confirmed_fields_can_be_saved(make_app, monkeypatch):
         _, b = await opened_share(http, init_data(group, SECOND))
         _, elsewhere = await opened_share(http, init_data(other, FRIEND, chat_instance="other"))
         assert (await upload(http, a, png())).status_code == 403
-        args = {"op": "abc", "key": "", "revision": 0, "values": ["43"]}
+        args = {"binding": "", "retry": False, "values": ["43"]}
         body = {"tool": "count", "args": args}
         assert (await post(http, a, "/api/call", body)).status_code == 403
         assert (await post(http, a, "/api/call", {"tool": "count", "args": {"filename": "sample.png"}})).status_code == 403
         for bad in ({"values": ["43", "9"]}, {"values": [43]}, {"values": ["1000"]},
-                    {"values": ["data:image/png;base64,AAAA"]}, {"file": "sample.png"}, {"revision": False}):
+                    {"values": ["data:image/png;base64,AAAA"]}, {"file": "sample.png"}, {"revision": False},
+                    {"binding": "made_up"}, {"retry": True}):
             assert (await post(http, a, "/api/confirm", {**body, "args": {**args, **bad}})).status_code == 403
         async def issue():
             return (await post(http, a, "/api/confirm", body)).json()["confirmation"]
@@ -410,3 +407,105 @@ def test_picker_requires_bounded_structured_fields(old, new):
     Manifest.parse(TRUSTED)
     with pytest.raises(ValueError):
         Manifest.parse(TRUSTED.replace(old, new))
+
+
+@pytest.mark.parametrize("markup", [
+    '<input type=file>', '<main ondrop="event.dataTransfer.files">', '<script>onpaste=e=>e.clipboardData.files</script>',
+])
+def test_template_rejects_generated_code(markup):
+    from dom.plugins.manifest import validate_plugin
+    files = {"plugin.toml": TRUSTED.encode(), "main.py": b"pass", "page/index.html": markup.encode()}
+    with pytest.raises(ValueError, match="template"):
+        validate_plugin("tally", files)
+    del files["page/index.html"]
+    files["page/app.js"] = b"window.onpaste = event => event.clipboardData.files"
+    with pytest.raises(ValueError, match="template"):
+        validate_plugin("tally", files)
+
+
+def test_template_rejects_send():
+    with pytest.raises(ValueError, match="send"):
+        Manifest.parse(TRUSTED + 'send = true\n')
+
+
+@pytest.mark.parametrize("extra", [
+    {"op": "iVBORw0KGgo", "key": "", "revision": 0},
+    {"op": "abc", "key": "123", "revision": 4},
+])
+async def test_template_rejects_client_identifiers(make_app, monkeypatch, extra):
+    _, state, group, _, _ = await page_in_groups(make_app, monkeypatch, TRUSTED)
+    async with client(state) as http:
+        _, a = await opened_share(http, init_data(group, FRIEND))
+        body = {"tool": "count", "args": {"values": ["43"], **extra}}
+        assert (await post(http, a, "/api/confirm", body)).status_code == 403
+
+
+async def test_template_denies_send_and_storage(make_app, monkeypatch):
+    _, state, group, _, _ = await page_in_groups(make_app, monkeypatch)
+    async with client(state) as http:
+        shell, a = await opened_share(http, init_data(group, FRIEND))
+        assert "send" not in a and "/api/send" not in shell.text and "<iframe" not in shell.text
+        assert "frame-src 'none'" in shell.headers["content-security-policy"]
+        assert not state.frames
+        for path in ("send", "upload", "uploads", "upload/get", "upload/delete"):
+            assert (await post(http, a, "/api/" + path, {"data": base64.b64encode(png()).decode()})).status_code == 403
+
+
+async def test_template_binds_known_records(make_app, monkeypatch):
+    import re
+
+    manifest = TRUSTED.replace('name = "secret"', 'name = "list_items"').replace(
+        'scopes = ["owner_dm", "group"]', 'scopes = ["group"]') + 'read = "list_items"\n'
+    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch, manifest)
+    saved = []
+
+    def run(folder, tool, args, manifest, **kw):
+        if tool == "count":
+            saved.append(args)
+        return json.dumps({"records": [{"id": "23", "revision": 4, "values": ["42"]}]})
+
+    monkeypatch.setattr(app.plugin_runner, "run", run)
+    async with client(state) as http:
+        _, a = await opened_share(http, init_data(group, FRIEND))
+        _, b = await opened_share(http, init_data(group, SECOND))
+        read = await post(http, a, "/api/call", {"tool": "list_items", "args": {}})
+        row = json.loads(read.json()["result"])["records"][0]
+        args = {"binding": row["binding"], "retry": False, "values": ["43"]}
+        body = {"tool": "count", "args": args}
+        assert (await post(http, b, "/api/confirm", body)).status_code == 403
+        for bad in ({"binding": "23"}, {"op": "file_bytes"}, {"key": "23"}, {"revision": 4}):
+            assert (await post(http, a, "/api/confirm", {**body, "args": {**args, **bad}})).status_code == 403
+        token = (await post(http, a, "/api/confirm", body)).json()["confirmation"]
+        changed = {**body, "args": {**args, "binding": ""}, "confirmation": token}
+        assert (await post(http, a, "/api/call", changed)).status_code == 403
+        assert not saved
+        for retry in (False, True):
+            body["args"]["retry"] = retry
+            token = (await post(http, a, "/api/confirm", body)).json()["confirmation"]
+            assert (await post(http, a, "/api/call", {**body, "confirmation": token})).json()["ok"]
+        assert saved[0] == saved[1] == {"key": "23", "revision": 4, "values": ["43"], "op": saved[0]["op"]}
+        assert re.fullmatch("[0-9a-f]{32}", saved[0]["op"])
+
+
+def test_template_retry_between_confirmation_and_submit():
+    page = Manifest.parse(TRUSTED).page
+    gate = pages.Confirmation()
+    args = {"binding": "", "retry": False, "values": ["43"]}
+    original = gate.issue(page, "count", args, 1)
+    retry = {**args, "retry": True}
+    renewed = gate.issue(page, "count", retry, 2)
+    assert renewed and renewed != original
+    saved = gate.redeem(page, "count", retry, renewed, 3)
+    assert saved["values"] == ["43"]
+    assert gate.redeem(page, "count", args, original, 4) is None
+    assert gate.issue(page, "count", {**retry, "values": ["44"]}, 5) is None
+
+
+def test_template_declares_only_typed_columns_and_values():
+    page = Manifest.parse(TRUSTED.replace("integer", "money")).page
+    assert pages.valid_values(page, ["251"])
+    for value in ("2.51", "1e2", "1,000", "-1", "1000", "01", 1, False):
+        assert not pages.valid_values(page, [value])
+    for extra in ('columns=["A"]', 'entry="page/index.html"', 'columns=1'):
+        with pytest.raises(ValueError):
+            Manifest.parse(TRUSTED + extra)

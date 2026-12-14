@@ -471,11 +471,13 @@ async def test_unspecified_shared_state_needs_examples_before_any_build(make_app
     assert projects.page_unverifiable(projects.check_page_spec(PAGE)) is None
 
 
-@pytest.mark.parametrize("records", [False, True])
+@pytest.mark.parametrize("records", [False, True, "picker"])
 async def test_try_again_carries_the_page_spec(make_app, records):
     from test_plugin_acceptance import RECORDS
 
     page = RECORDS if records else PAGE
+    if records == "picker":
+        page = {**RECORDS, "image_intake": "picker"}
     row, receipt, box, app = await run_fixture(make_app, TALLY, page=page)
     assert plugin_tools.may_try_again(row)
     started = []
@@ -647,6 +649,8 @@ async def test_record_capabilities_before_drafting(make_app):
     report = await tool.handler(needs, ctx(app))
     assert "Shared state: required" in report and "Editable group records supported" in report
     assert "page.records" in report and "on-device parser" in report and "manual entry only" in report.lower() and "no OCR" in report
+    assert "trusted template" in report and "No custom HTML" in report
+    assert "trusted counter template" in await tool.handler({**needs, "state": "counter", "image_intake": "picker"}, ctx(app))
     assert "group scope" in await tool.handler({**needs, "scope": "owner_dm"}, ctx(app))
     assert "acceptance driver" in await tool.handler({**needs, "state": "other"}, ctx(app))
     parse = {**RECORDS, "image_intake": "parse"}

@@ -67,7 +67,7 @@ FIXES = {
     "conflict": "Compare revision in the tool, return revision conflict and keep the form values while refreshing.",
     "validation": "Show the exact warning in [data-message] and leave storage unchanged.",
     "record_leak": "Only read and save the current chat's storage blob.",
-    "picker": "Declare uploads and the requested field schema. Refresh the saved rows on dom:fields.",
+    "picker": "Use the Dom template without entry, page files or send. Check fields, columns, read and submit.",
     "missing_page": "Add the [page] the request asked for.",
     "wrong_scope": "Offer the page, and the tools it calls, in the scope the request names.",
     "no_state": "Set storage = true and keep the page's state with load_storage and save_storage.",
@@ -121,6 +121,8 @@ def requirement(plugin: Plugin, spec: dict | None) -> dict | None:
         return None
     if page is None:
         return result(FAILED, "missing_page")
+    if page.uploads and (page.entry or page.send or any(path.startswith("page/") for path in plugin.files)):
+        return result(FAILED, "picker")
     if spec["scope"] not in page.scopes:
         return result(FAILED, "wrong_scope")
     if spec.get("image_intake") == "parse":
@@ -465,7 +467,7 @@ async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: d
         **pages.intake_config(plugin, "Everyone in Group A" if scope == "group" else "Private chat"),
         "viewer": {"scope": scope, "owner": scope == "owner_dm", "id": viewer.id}})
         for tab, viewer in viewers.items()}
-    spec_out = {"shells": shells, "shell_csp": pages.shell_csp("'self'"), "frame": frame,
+    spec_out = {"shells": shells, "shell_csp": pages.shell_csp("'self'", uploads=page.uploads), "frame": frame,
                 "frame_csp": f"{pages.FRAME_CSP}; sandbox {pages.SANDBOX}",
                 "steps": [{key: step[key] for key in ("do", "tab", "label", "names", "values") if key in step} for step in steps]}
     tools = pages.callable_tools(plugin, scope)
@@ -526,8 +528,10 @@ async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: d
                         stdin.write(json.dumps({"id": request["id"], "ok": True, "result": grant}).encode() + b"\n")
                         await stdin.drain()
                         continue
-                    if not gate.allows(page, tool, args, request.get("confirmation"), time.monotonic()):
+                    args = gate.redeem(page, tool, args, request.get("confirmation"), time.monotonic())
+                    if args is None:
                         return result(FAILED, "picker", calls)
+                    request["args"] = args
                     if step["do"] == "picker" and tool != page.read and args["values"] != step["values"]:
                         return result(FAILED, "picker", calls)
                 if viewer is None or step is None:
@@ -557,6 +561,8 @@ async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: d
                         seen.dropped = True
                         seen.dropped_call = (request.get("tool"), request.get("args"))
                         ok, text = False, DROPPED
+                if page.uploads and ok:
+                    text = gate.present(page, text)
                 calls += 1
                 stdin.write(json.dumps({"id": request.get("id"), "ok": ok, "result" if ok else "error": text}).encode()
                             + b"\n")

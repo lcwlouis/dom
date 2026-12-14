@@ -229,11 +229,13 @@ class Build:
         elif self.page_spec and not self.page_spec.get("unstated"):  # the owner's request: acceptance holds it
             note += f" The owner asked for a page: {projects.page_spec_words(self.page_spec)}."
             if records := self.page_spec.get("records"):
+                if self.page_spec.get("image_intake") != "picker":
+                    note += (" Load on dom:ready. Use visible named text/number inputs or textareas "
+                             "(name matches fields), Save for create/update and Edit to load a row. Show each saved result "
+                             "as exact visible text in its own [data-record] element, buttons outside. Show errors in "
+                             "[data-message].")
                 note += (
-                    " Use storage=true. Load on dom:ready. Use visible named text/number inputs or textareas "
-                    "(name matches fields), Save for create/update and Edit to load a row. Show each saved result "
-                    "as exact visible text in its own [data-record] element, buttons outside. Show errors in "
-                    "[data-message]. Store a records array in the chat blob, each row with a unique string id, "
+                    " Use storage=true. Store a records array in the chat blob, each row with a unique string id, "
                     "integer revision starting at 1 and values (strings in field order). In the tool validate, "
                     "deduplicate by operation id, and compare the submitted revision before incrementing. "
                     "Save tool arguments: op (unique string), key (row id, empty on create), revision "
@@ -248,15 +250,17 @@ class Build:
                 note += (" Dom's acceptance run presses those buttons by their exact labels and reads the number "
                          "shown just after the value's label, so use them exactly.")
             if self.page_spec.get("image_intake") == "picker":
-                note += (" Set uploads=true. Dom's trusted shell previews JPEG, PNG or WebP locally, with manual "
-                         "entry only and no OCR. Request fields, never a file or metadata. Do not add a file input. "
-                         "For records, set [page] read and submit to the no-argument read and save tool names, "
-                         "and fields to an ordered list of {name, type, limit} tables matching the example fields. "
-                         "Use text (limit 1-200 characters) or integer (0 to limit, maximum 999,999,999). "
-                         "The shell confirms every save, including manual dom.call(submit, {op,key,revision,values}). "
-                         "Use short alphanumeric op and key strings (hyphens and underscores allowed). "
-                         "For a picker save the shell calls submit itself. On dom:fields, event.detail contains only "
-                         "confirmed strings. Refresh via dom.call(read, {}), never save again. No other tools are available.")
+                note += (" Set uploads=true in [page]. Dom renders the entire trusted template. Omit entry, "
+                         "send and all page/ files. No custom markup or JavaScript. Preview JPEG, PNG or WebP "
+                         "locally with manual entry only and no OCR. For records set read and submit to the "
+                         "no-argument read and save tool names. Declare fields as ordered {name, type, limit} tables "
+                         "matching the examples. Use text (1-200 characters), integer or money (integer cents, "
+                         "0 through limit up to 999,999,999). Both tools return JSON with records, optional message "
+                         "and each row's id (positive decimal string up to 16 digits or 32 lowercase hex digits), "
+                         "revision and values. Dom displays values joined with spaces. For computed cents declare "
+                         "columns as ordered labels and return matching integer amounts on each row instead. Dom "
+                         "renders Label: amount pairs separated by spaces and a separate total. Dom manages operation "
+                         "IDs, record bindings, revisions, confirmation and retries. Never request files or metadata.")
         return note
 
     @property

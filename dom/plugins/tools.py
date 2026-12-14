@@ -172,7 +172,10 @@ async def _page_capabilities(args: dict, ctx: TurnCtx) -> str:
         lines.append("Counter supported with value_label, start and buttons.")
     if image != "none":
         lines.append("Dom's local image picker supports JPEG, PNG and WebP. Manual entry only, no OCR. "
-                     "The image stays on-device. Only reviewed fields reach the plugin after confirmation.")
+                     "The image stays on-device. Dom renders the whole page from a trusted template. "
+                     "No custom HTML, JavaScript or file sending. Only confirmed fields reach the plugin.")
+    if state == "counter" and image == "picker":
+        lines.append(projects.PICKER_COUNTER_LIMIT)
     if image == "parse":
         lines.append(projects.IMAGE_LIMIT)
     if not ctx.app.config.desktop.builds.enabled or ctx.desktop is None:

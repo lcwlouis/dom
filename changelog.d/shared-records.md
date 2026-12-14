@@ -1,1 +1,1 @@
-- **Editable group records** can now be checked across viewers, retries, conflicting edits and separate groups before review. Dom previews images locally and shares only the fields you confirm. Entry is manual.
+- **Editable group records** are checked across viewers, retries, conflicts and separate groups before review. Dom now renders image-enabled pages from trusted templates. Images stay local and only manually confirmed fields are shared. Older upload pages need rebuilding.

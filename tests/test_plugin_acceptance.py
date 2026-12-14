@@ -491,6 +491,8 @@ def records_plugin(change=None):
         path, before, after = change
         assert before in files[path]
         files[path] = files[path].replace(before, after)
+    if change == PICKER:
+        del files["page/index.html"]
     return validate_plugin("group_records", files)
 
 
@@ -522,7 +524,8 @@ def test_bad_records_fail_acceptance(change, reason):
 
 
 @needs_browser
-async def test_record_build_from_owner_card_to_review(make_app, monkeypatch):
+@pytest.mark.parametrize("intake", ["none", "picker"])
+async def test_record_build_from_owner_card_to_review(make_app, monkeypatch, intake):
     from dom.desktop.build import Build
     from dom.desktop.worker import DesktopWorker
     from dom.plugins.tools import DRAFT_PLUGIN_TOOL, PAGE_CAPABILITIES_TOOL
@@ -545,7 +548,7 @@ async def test_record_build_from_owner_card_to_review(make_app, monkeypatch):
 
     monkeypatch.setattr(box.check_runner, "start", with_browser)
     root = projects.container_path("owner", "plugin-group-records", box.projects_mount)
-    files = {"plugin/" + path: data.decode() for path, data in records_plugin().files.items()}
+    files = {"plugin/" + path: data.decode() for path, data in records_plugin(PICKER if intake == "picker" else None).files.items()}
     files["tests/test_records.py"] = (
         "import unittest, domtest\nclass Records(unittest.TestCase):\n"
         "    def test_check(self):\n        self.assertEqual(domtest.call('self_test'), 'ok')\n")
@@ -557,19 +560,22 @@ async def test_record_build_from_owner_card_to_review(make_app, monkeypatch):
     worker = adopt(app, DesktopWorker(app, box))
     turn = ctx(app)
     turn.mark_untrusted()
-    await PAGE_CAPABILITIES_TOOL.handler({"scope": "group", "state": "records", "image_intake": "none"}, turn)
+    requested = {**RECORDS, "image_intake": intake} if intake == "picker" else RECORDS
+    await PAGE_CAPABILITIES_TOOL.handler({"scope": "group", "state": "records", "image_intake": intake}, turn)
     held = await DRAFT_PLUGIN_TOOL.handler({"name": "group_records", "brief": "Build editable allocations.",
-                                           "why": "Group allocations", "page": RECORDS}, turn)
+                                           "why": "Group allocations", "page": requested}, turn)
     assert "Waiting for the owner's OK" in held
     card, = await app.proposals.pending()
     spec = json.loads(card["body_json"])["build"]
-    assert spec["page"] == RECORDS and "editable records" in projects.spec_detail(spec)
+    assert spec["page"] == requested and "editable records" in projects.spec_detail(spec)
     outcome = await app.proposals.decide(card["id"], True, revision=card["revision"])
     assert outcome.delivery == "started"
     await asyncio.wait_for(asyncio.shield(worker._job), 200)
     row, = await app.store.desktop_tasks(OWNER)
     build = Build.from_row(row)
-    assert build.page_spec == RECORDS and "revision conflict" in build.note()
+    assert build.page_spec == requested and "revision conflict" in build.note()
+    if intake == "picker":
+        assert "Omit entry" in build.note() and "dom:fields" not in build.note()
     receipt = json.loads(row["receipt_json"])
     assert row["outcome"] == "done", receipt
     assert receipt["plugin"]["acceptance"]["result"] == "passed"
@@ -603,28 +609,19 @@ CLIENT_GUARD = (PAGE_FILE, b"    const data = JSON.parse(await dom.call('save', 
 ALLOW_READ_ARGS = ("main.py", b"def records():", b"def records(**kwargs):")
 FIELD_SCHEMA = ", ".join(
     '{name="' + name + '", type=' + ('"text", limit=20}' if name in ("assignment", "confirmed")
-                                     else '"integer", limit=99999}')
+                                     else '"money", limit=99999}')
     for name in RECORDS["records"]["fields"])
-PICKER = ("plugin.toml", b"[page]", (
-    '[page]\nuploads = true\nread = "records"\nsubmit = "save"\nfields = [' + FIELD_SCHEMA + ']').encode())
-PREVIEW = (PAGE_FILE, b"</script>", b"""
-window.addEventListener('dom:fields', async event => {
-  if (event.detail.length !== inputs.length) throw Error();
-  show(JSON.parse(await dom.call('records', {})));
-});
-</script>""")
+PICKER = ("plugin.toml", b'entry = "page/index.html"', (
+    'uploads = true\nread = "records"\nsubmit = "save"\ncolumns = ["Person 1","Person 2"]\nfields = [' + FIELD_SCHEMA + ']').encode())
 
 
 @needs_browser
 @pytest.mark.parametrize("changes,reason", [
     ([("main.py", b"rows.append(row)", b"rows[:] = [row]")], "record"),
     ([NO_REVISION, ALLOW_READ_ARGS, CLIENT_GUARD], "conflict"),
-    ([PICKER, PREVIEW, (PAGE_FILE, b"  if (event.detail", b"  throw Error(); if (event.detail")], "picker"),
-    ([PICKER, PREVIEW,
-      (PAGE_FILE, b"  if (event.detail", b"  await dom.call('records', {filename:'sample.png'}); if (event.detail")], "picker"),
-], ids=["overwrite", "client-only", "throws", "forwards"])
+], ids=["overwrite", "client-only"])
 def test_record_mutations(changes, reason):
-    spec = {**RECORDS, "image_intake": "picker"} if PICKER in changes else RECORDS
+    spec = RECORDS
     found = accept(mutated_records(*changes), spec=spec)
     assert (found["result"], found["reason"]) == ("failed", reason), found
 
@@ -638,11 +635,11 @@ def test_record_picker_previews_and_saves_only_confirmed_fields():
             calls.append((tool, args))
             return super().page_call(plugin, tool, args, storage)
 
-    found = accept(mutated_records(PICKER, PREVIEW), plugins=Observed(), spec={**RECORDS, "image_intake": "picker"})
+    found = accept(records_plugin(PICKER), plugins=Observed(), spec={**RECORDS, "image_intake": "picker"})
     assert found["result"] == "passed" and "picker" in found["ran"], found
-    assert calls[-1] == ("records", {})
-    assert calls[-2][0] == "save" and calls[-2][1]["values"] == BEFORE
-    assert set(calls[-2][1]) == {"op", "key", "revision", "values"}
+    assert calls[-2] == ("records", {})
+    assert calls[-1][0] == "save" and calls[-1][1]["values"] == BEFORE
+    assert set(calls[-1][1]) == {"op", "key", "revision", "values"}
     # B's edit, Dom's independent stale submission and A's stale draft all target the same row and tool.
     edits = [args for tool, args in calls if tool == "save" and args["key"]]
     assert [args["values"] for args in edits] == [RECORDS["records"]["edit"]["values"], BEFORE, INCLUSIVE]
@@ -653,8 +650,17 @@ def test_record_picker_previews_and_saves_only_confirmed_fields():
 @needs_browser
 def test_picker_on_stateless_page_checks_the_handler():
     spec = {"scope": "group", "shared_state": False, "image_intake": "picker"}
-    stateless = ("main.py", b"    result = amounts(values)", b"    return json.dumps(data)")
-    plugin = mutated_records(PICKER, PREVIEW, stateless)
+    files = dict(records_plugin(PICKER).files)
+    files["plugin.toml"] = files["plugin.toml"].split(b"read =")[0] + b'title="Preview"\nscopes=["group"]\n'
+    plugin = validate_plugin("group_records", files)
     assert accept(plugin, spec=spec)["ran"] == ["picker"]
-    throws = mutated_records(PICKER, PREVIEW, stateless, (PAGE_FILE, b"  if (event.detail", b"  throw Error(); if (event.detail"))
-    assert accept(throws, spec=spec)["reason"] == "picker"
+
+
+@pytest.mark.parametrize("markup", [b"<script>throw Error()</script>", b"<input type=file>", b"<main ondrop=send()>"])
+def test_acceptance_refuses_template_bypass(markup):
+    plugin = records_plugin(PICKER)
+    plugin.files[PAGE_FILE] = markup
+    assert accept(plugin, spec={**RECORDS, "image_intake": "picker"})["reason"] == "picker"
+    from dom.plugins import pages
+    with pytest.raises(ValueError, match="template"):
+        pages.frame_document(plugin)

@@ -24,8 +24,7 @@ with the dashboard. Off unless `[plugins.pages]` is enabled with an `origin`.
   check. 3 per viewer in 10 minutes, 10 per chat an hour.
 - `POST /api/confirm`: only the shell has the session header. After review it exchanges the declared submission
   for a one-use grant for /api/call. The local picker never sends a file or its metadata.
-- The legacy /api/upload* and /d/ routes remain for older sessions without a field schema. The shell no longer
-  uses them or exposes them to frames. Pages with structured intake cannot use those routes.
+- Legacy stored files expire separately. Template sessions cannot use any file storage or posting route.
 
 Every answer is bare: a 404 or 403 says nothing about why.
 """
@@ -126,6 +125,7 @@ class Session:
     expires: float
     share: str | None = None  # checked live again on every call
     telegram: bool = False  # opened in Telegram, whose web client frames it
+    template: bool = False
     confirmation: pages.Confirmation = field(default_factory=pages.Confirmation)
 
 
@@ -247,9 +247,11 @@ class Pages:
         session.expires = self.clock() + SESSION_SECONDS
         token, frame = secrets.token_urlsafe(32), secrets.token_urlsafe(24)
         self.sessions[token] = session
-        self.frames[frame] = (token, self.clock() + FRAME_SECONDS)
+        session.template = plugin.manifest.page.uploads
+        if not session.template:
+            self.frames[frame] = (token, self.clock() + FRAME_SECONDS)
         config = {"call": "/api/call", "viewer": session.viewer, "headers": {"X-Dom-Session": token}}
-        if plugin.manifest.page.send:
+        if plugin.manifest.page.send and not session.template:
             config["send"] = "/api/send"
         if plugin.manifest.page.uploads:
             audience = "Your private chat"
@@ -420,7 +422,7 @@ class Pages:
         if session is None:
             return 404, {"ok": False, "error": "This page has expired. Open it again."}
         plugin = await self._approved(session.plugin, session.digest)
-        if plugin is None or not plugin.manifest.page.send:
+        if plugin is None or plugin.manifest.page.uploads or not plugin.manifest.page.send:
             return 403, {"ok": False, "error": "This page can't post into the chat."}
         allowed = await self._still_allowed(session)
         if not allowed:
@@ -543,7 +545,8 @@ class Pages:
                 or self._over(("page calls",), PAGE_CALLS_PER_MINUTE)):
             return None, (429, {"ok": False, "error": "Too many calls. Wait a minute."})
         plugin = await self._approved(session.plugin, session.digest)
-        if plugin is None or not plugin.manifest.page.uploads or plugin.manifest.page.fields or plugin.manifest.page.read:
+        if (session.template or plugin is None or not plugin.manifest.page.uploads
+                or plugin.manifest.page.fields or plugin.manifest.page.read):
             return None, (403, {"ok": False, "error": "This page takes no uploads."})
         allowed = await self._still_allowed(session)
         if allowed is None:
@@ -673,8 +676,10 @@ class Pages:
         if confirm:
             grant = session.confirmation.issue(page, tool_name, args, self.clock())
             return (200, {"ok": True, "confirmation": grant}) if grant else refused
-        if page.uploads and not session.confirmation.allows(page, tool_name, args, confirmation, self.clock()):
-            return refused
+        if page.uploads:
+            args = session.confirmation.redeem(page, tool_name, args, confirmation, self.clock())
+            if args is None:
+                return refused
         tool = pages.callable_tools(plugin, session.scope).get(tool_name) if isinstance(tool_name, str) else None
         if tool is None:
             return 200, {"ok": False, "error": "This tool is not offered here."}
@@ -683,7 +688,10 @@ class Pages:
                       store=app.store, owner_id=app.owner_id, app=app)
         kind, text = await run_tool(app, plugin, tool, args if isinstance(args, dict) else None, ctx)
         if kind == "ok":
-            return 200, {"ok": True, "result": text[:CALL_RESULT]}
+            result = text[:CALL_RESULT]
+            if page.uploads:
+                result = session.confirmation.present(page, result)
+            return 200, {"ok": True, "result": result}
         if kind == "busy":  # one plugin process at a time: the shell waits and tries again
             return 503, {"ok": False, "busy": True, "error": "The plugin is busy. Try again."}
         return 200, {"ok": False, "error": text[:300] or "The call failed."}
@@ -729,7 +737,7 @@ def create_pages_app(pages_state: Pages) -> FastAPI:
         if found is None:
             return _bare(404)
         shell, session = found
-        policy = pages.shell_csp(f"{pages_state.origin}/f/", ancestors(session))
+        policy = pages.shell_csp(f"{pages_state.origin}/f/", ancestors(session), uploads=session.template)
         return Response(shell, media_type="text/html; charset=utf-8", headers={"Content-Security-Policy": policy})
 
     @web.get("/f/{token}")

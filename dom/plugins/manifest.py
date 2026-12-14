@@ -47,7 +47,7 @@ PLUGIN_FORMAT = (
     "print or store the value: Dom removes it from results and storage. Trials and tests get a fake value. Include a zero-argument self_test decorator for a function that returns text or None "
     "and raises on failure. Trials use empty disposable state and no network. A network plugin's live check runs only its "
     "self_test, with the network on, where online() from _dom is True: it should then make one real fetch. "
-    "A plugin may also have a page: a [page] table (after the top-level keys) with entry (a page/ .html file), "
+    "For a custom page (uploads false), use a [page] table (after the top-level keys) with entry (a page/ .html file), "
     "title and scopes (owner_dm, friend_dm, group; default owner_dm; a network plugin's page is owner_dm only), "
     "and up to 5 files directly under page/ (.html, .css, .js, .svg; 256 KB in all). Dom inlines the "
     "page's own CSS, JS and SVG files by name and shows it in a sandboxed frame with no network, no storage and no "
@@ -56,10 +56,11 @@ PLUGIN_FORMAT = (
     "the viewer's chat and resolves to the tool's text (parse JSON yourself); `dom.viewer` holds scope, owner and id "
     "once the `dom:ready` event fires. With send = true in [page], `await dom.send(file, options)` (options may give caption and name) posts a PNG, "
     "JPEG, PDF or CSV of up to 2 MB the page made (a Blob, such as a canvas's) into the viewer's chat, with a caption of "
-    "up to 200 characters; Dom checks it and may refuse it. With uploads = true Dom previews images locally. "
-    "Manual entry only. Declare fields (name, type text or integer, limit), submit (save tool), and optionally "
-    "read (no-argument tool). Dom confirms field values before saving. Listen for dom:fields and refresh from read. "
-    "Never request files. Give the page an html lang, a title and a main landmark. No console errors, network or "
+    "up to 200 characters; Dom checks it and may refuse it. With uploads = true the entire page is Dom's trusted template. "
+    "No entry, page/ files, markup, script or send. Manual entry only, no OCR. Declare title, scopes, "
+    "fields (name, type text/integer/money, limit), submit (save tool), and optionally read (no-argument tool) "
+    "and columns (labels for amounts in cents). Dom handles review, IDs, retries, rendering and editing. "
+    "Only custom pages need an html lang, title and main landmark. No console errors, network or "
     "serious accessibility problems: it is checked with axe-core at 390 px and 1280 px wide. "
     "When the owner asked for a page, Dom's acceptance run then holds it to his request, which the build note gives: "
     "viewers open it in throwaway chats (a group when the request says so), press its buttons by their exact labels "
@@ -72,7 +73,7 @@ PLUGIN_FORMAT = (
 )
 COMMAND_KEYS = ("name", "description", "scopes")
 PANEL_KEYS = ("id", "title")
-PAGE_KEYS = {"entry", "title", "scopes", "send", "uploads", "fields", "submit", "read"}
+PAGE_KEYS = {"entry", "title", "scopes", "send", "uploads", "fields", "submit", "read", "columns"}
 # The rules the loader refuses a plugin for most often, short and checkable, for whoever writes one. PLUGIN_FORMAT says
 # the rest; Dom's checks (run_checks in a build) are what enforce both.
 PLUGIN_RULES = (
@@ -188,6 +189,7 @@ class PageManifest:
     fields: tuple[dict, ...] = ()
     submit: str = ""
     read: str = ""
+    columns: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -301,7 +303,13 @@ def _page(value: object) -> PageManifest:
     if extra := set(value) - PAGE_KEYS:
         raise ValueError(f"Unknown page keys: {', '.join(sorted(extra))}. Top-level settings go before [page].")
     entry = value.get("entry")
-    if not isinstance(entry, str) or not _PAGE_FILE.fullmatch(entry) or not entry.endswith(".html"):
+    if value.get("uploads") is True:
+        if value.get("send"):
+            raise ValueError("The upload template cannot send files.")
+        if "entry" in value:
+            raise ValueError("The upload template takes no entry or page files.")
+        entry = ""
+    elif not isinstance(entry, str) or not _PAGE_FILE.fullmatch(entry) or not entry.endswith(".html"):
         raise ValueError("page entry must be an .html file directly under page/.")
     scopes = value.get("scopes", ["owner_dm"])
     if not isinstance(scopes, list) or not scopes or any(scope not in SCOPES for scope in scopes):
@@ -323,15 +331,21 @@ def _page(value: object) -> PageManifest:
             raise ValueError("Use distinct structured field names, never files or metadata.")
         names.add(name)
         kind, limit = item["type"], item["limit"]
-        if (kind not in ("text", "integer") or type(limit) is not int
+        if (kind not in ("text", "integer", "money") or type(limit) is not int
                 or not 1 <= limit <= (200 if kind == "text" else 999_999_999)):
-            raise ValueError("Each page field takes text (1 to 200 characters) or integer (positive maximum).")
+            raise ValueError("Each page field takes text (1 to 200 characters) or integer or money (positive maximum).")
     submit, read = value.get("submit", ""), value.get("read", "")
     if (not isinstance(submit, str) or not isinstance(read, str) or bool(fields) != bool(submit)
-            or (fields or read) and not flags["uploads"] or submit and submit == read):
+            or (read and not fields) or (fields and not flags["uploads"]) or (submit and submit == read)):
         raise ValueError("Page fields require uploads and a submit tool distinct from the optional read tool.")
+    columns = value.get("columns", [])
+    if not isinstance(columns, list) or len(columns) > 12 or (columns and not (read and fields)):
+        raise ValueError("Template columns need fields, a read tool and up to 12 labels.")
+    labels = tuple(_label(label, "Column", 32) for label in columns)
+    if len(set(labels)) != len(labels):
+        raise ValueError("Use distinct column labels.")
     return PageManifest(entry, _label(value.get("title"), "Page title", 80), tuple(dict.fromkeys(scopes)),
-                        **flags, fields=tuple(fields), submit=submit, read=read)
+                        **flags, fields=tuple(fields), submit=submit, read=read, columns=labels)
 
 
 def _surface_name(value: object, field: str) -> str:
@@ -436,7 +450,10 @@ def validate_plugin(name: str, files: dict[str, bytes]) -> Plugin:
         raise ValueError("Manifest name must match its plugin folder.")
     if manifest.page is None and page_files:
         raise ValueError("page/ files need a [page] table in plugin.toml.")
-    if manifest.page is not None and manifest.page.entry not in page_files:
+    if manifest.page and manifest.page.uploads:
+        if page_files:
+            raise ValueError("The upload template accepts no plugin page/ files.")
+    elif manifest.page is not None and manifest.page.entry not in page_files:
         raise ValueError("The page entry is not among the page/ files.")
     return Plugin(manifest, files, digest.hexdigest())
 

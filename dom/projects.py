@@ -1178,6 +1178,8 @@ def check_page_spec(value: object) -> dict | None:
     return spec
 
 
+PICKER_COUNTER_LIMIT = ("Counters with image intake need a trusted counter template. The picker currently "
+                        "supports local previews and structured forms with optional record tables.")
 IMAGE_LIMIT = ("Automatic image parsing is unavailable. It would need a verified on-device parser. "
                "The local picker supports manual entry only. Never forward uploads. "
                "Editable group records can use confirmed fields independently.")
@@ -1188,6 +1190,8 @@ def page_unverifiable(spec: dict | None) -> str | None:
         return IMAGE_LIMIT
     if not spec or not spec.get("shared_state") or spec.get("records"):
         return None
+    if spec.get("image_intake") == "picker" and spec.get("buttons"):
+        return PICKER_COUNTER_LIMIT
     if not spec.get("value_label") or not spec.get("buttons"):
         return ("shared state alone can't be verified yet. For editable group records supply page.records "
                 "with fields and synthetic create, edit and other examples. Other interactions need a matching "
@@ -1201,7 +1205,7 @@ def page_spec_words(spec: dict) -> str:
         return "none asked for"
     where = PAGE_SCOPES.get(spec.get("scope"), "your DM")
     if spec.get("image_intake"):
-        where += ", with a private local preview (manual entry only, no OCR)"
+        where += ", with a Dom template and private local preview (manual entry only, no OCR)"
     if records := spec.get("records"):
         return (f"used in {where}, editable records shared and saved per group "
                 f"({', '.join(records['fields'])}), with retry and revision conflict checks")

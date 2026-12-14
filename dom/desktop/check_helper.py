@@ -737,12 +737,15 @@ def look(cdp, origin, width, height, axe, calls):
 def frame_world(cdp, session, found):
     """A world of Dom's own in the page's frame (the page's scripts can't reach or change it, though it sees and can
     press the same elements): (its context id, the session it is in), or None when the frame isn't there."""
-    children = cdp.call("Page.getFrameTree", session=session)["frameTree"].get("childFrames") or []
+    tree = cdp.call("Page.getFrameTree", session=session)["frameTree"]
+    children = tree.get("childFrames") or []
     frame, where = None, session
     if found.frames:  # the frame runs in a process of its own (sandboxed frames do): its target is its frame
         frame, where = next(iter(found.frames.items()))
     elif children:
         frame = children[0]["frame"]["id"]
+    elif shell_value(cdp, session, "!!document.querySelector('main#dom-template')"):
+        frame = tree["frame"]["id"]
     if frame is None:
         return None
     world = cdp.call("Page.createIsolatedWorld", {"frameId": frame, "worldName": "dom-check"},
@@ -925,7 +928,7 @@ def check_picker(cdp, calls, session, found, step):
         settle(cdp, [found], calls)
         if not shell_value(cdp, session, """(() => {
             const img = document.querySelector('#dom-preview'), dialog = document.querySelector('#dom-sheet');
-            return dialog.open && img.checkVisibility() && img.naturalWidth === 1 &&
+            return !document.querySelector('iframe') && dialog.open && img.checkVisibility() && img.naturalWidth === 1 &&
               dialog.innerText.includes('Manual entry only');
         })()"""):
             return False
