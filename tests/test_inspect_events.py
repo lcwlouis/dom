@@ -27,8 +27,8 @@ async def test_migration_0080_upgrades_existing_db_and_adds_attempt(tmp_path):
     finally:
         conn.close()
 
-    assert migrate_database(db) == TARGET_VERSION == 81
-    assert migrate_database(db) == 81  # idempotent
+    assert migrate_database(db) == TARGET_VERSION
+    assert migrate_database(db) == TARGET_VERSION  # idempotent
 
     store = Store(tmp_path, owner_id=OWNER)
     try:
