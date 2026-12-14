@@ -870,6 +870,79 @@ async def test_desk_active_task_inspect_never_leaks_other_attempt_and_missing_co
         assert orphan_res.json()["container"] == "default"
 
 
+@pytest.mark.parametrize("outcome", ["done", "cancelled", "waiting_owner"])
+async def test_stale_handoff_reports_current_task_without_resuming_again(make_app, browser, outcome):
+    app = make_app()
+    second = [call("handoff", reason="Second step")] if outcome == "waiting_owner" else []
+    # Since R4 a task must check the page again after a handoff before it can finish as done.
+    worker = await worker_for(
+        app, call("handoff", reason="First step"), *second, call("read_page"), call("finish", result="All set"), {"content": "invalid"},
+    )
+    task = await worker.enqueue(OWNER, "Synthetic task")
+    first = await wait_status(app, task, "waiting_owner")
+    if outcome == "cancelled":
+        assert await worker.cancel(OWNER, task)
+    else:
+        assert await worker.resume(OWNER, task, first["steps"])
+    if second:
+        await wait_status(app, task, "waiting_owner")
+    elif outcome == "done":
+        await wait_task(worker)
+    key = ref(app, "d", task)
+    async with browser(app) as client:
+        reply = (await client.post("/api/work/desk/done", headers=JSON, json={"task_id": key, "steps": first["steps"]})).json()
+        assert not reply["ok"]
+        row = reply["task"] or reply["history"][0]
+        assert row["id"] == key and row["status"] == outcome
+        events = await app.store.get_recent_chat_window(str(OWNER), 20)
+        assert sum("Resumed desktop task" in e.text for e in events) == int(outcome != "cancelled")
+        if second:
+            assert row["steps"] > first["steps"] and await worker.resume(OWNER, task, row["steps"])
+            await wait_task(worker)
+        if outcome == "done":
+            cancel = (await client.post("/api/work/desk/cancel", headers=JSON, json={"id": key})).json()
+            assert not cancel["ok"] and "had already finished" in cancel["message"]
+            assert cancel["history"][0]["result"] == "All set"
+
+
+async def test_reminder_owner_clock_preview_and_checked_cancel(make_app, browser):
+    app = make_app()
+    app.config = app.config.model_copy(update={"timezone": "Asia/Singapore"})
+    app.dispatch.now.advance(days=365, hours=-8)
+    draft = form(text="Water the sample plant", date="2027-01-04", time="09:00", repeat="weekdays", timezone=app.config.timezone)
+    async with browser(app) as client:
+        preview = (await client.post(CREATE, headers=JSON, json={**draft, "preview": True})).json()
+        assert preview["day"] == "Mon 4 Jan 2027, 09:00" and preview["next"] == "2027-01-04T09:00:00+08:00"
+        assert not await app.dispatch.reminders.active()
+        made = (await client.post(CREATE, headers=JSON, json=draft)).json()
+        assert made["timezone"] == "Asia/Singapore" and made["now"] == app.dispatch.now().isoformat()
+        row = made["reminders"][0]
+        for stamp, ok in [("2000-01-01T00:00:00+00:00", False), (row["created_at"], True)]:
+            reply = (await client.post("/api/work/reminders/cancel", headers=JSON, json={"id": row["id"], "expected": stamp})).json()
+            assert reply["ok"] is ok and (reply["reminders"][0]["status"] == "cancelled") is ok
+        for day, code in [("2027-10-31", 200), ("2027-03-28", 422)]:
+            body = form(date=day, time="01:30", timezone="Europe/London", preview=True)
+            result = await client.post(CREATE, headers=JSON, json=body)
+            assert result.status_code == code
+            if code == 200:
+                assert "twice" in result.json()["notes"][0]
+
+
+async def test_preview_edits_and_a_new_draft_after_reconciling_a_lost_save(make_app, browser):
+    app = make_app()
+    async with browser(app) as client:
+        for time in ("09:00", "10:00"):
+            shown = (await client.post(CREATE, headers=JSON, json=form(time=time, preview=True))).json()
+            assert time in shown["next"] and not await app.dispatch.reminders.active()
+        await client.post(CREATE, headers=JSON, json=form(time="10:00"))
+        current = (await client.get("/api/work/reminders")).json()
+        assert current["total"] == 1 and current["reminders"][0]["text"] == FORM["text"]
+        edited = form(2, text="Water the sample tree", time="10:00")
+        assert (await client.post(CREATE, headers=JSON, json={**edited, "preview": True})).json()["preview"]
+        saved = (await client.post(CREATE, headers=JSON, json=edited)).json()
+        assert saved["created"] and saved["total"] == 2
+
+
 async def test_desk_inspect_reflects_real_worker_actions_and_empty_history(make_app, browser):
     app = make_app()
     first_done, second_done = asyncio.Event(), asyncio.Event()

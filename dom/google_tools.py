@@ -194,66 +194,76 @@ async def _events(
     return items[:limit], bool(token)
 
 
-async def next_calendar_events(g: GoogleIntegration, now: datetime) -> list[dict[str, Any]]:
-    """Share a minute of Calendar reads across Home tabs, for this connection and local day."""
-    if not await g.available("calendar_read"):
+async def next_calendar_events(g: GoogleIntegration, now: datetime, limit: int = 3) -> dict:
+    """Share successful reads across both views. Recheck permission even when a read is already in flight."""
+    async def unavailable() -> dict:
         g.home_calendar = None
-        return []
+        status = "off" if (await g.state())["status"] == "connected" else "disconnected"
+        return {"status": status, "items": [], "failed": 0, "read_at": now}
+
+    if not await g.available("calendar_read"):
+        return await unavailable()
     ticket = await g.ticket("calendar_read")
     if await g.permits(ticket) or g.stale(ticket):
-        return []
+        return await unavailable()
     key = (ticket, now.date())
     cached = g.home_calendar
     if cached is not None and cached[0] == key and g.clock() - cached[1] < HOME_CALENDAR_TTL:
-        items = cached[2]
+        result = cached[2]
     else:
-        async def refresh() -> list[dict]:
+        async def refresh() -> dict:
             try:
-                items = await _read_home_calendar(g, ticket, now)
+                result = await _read_home_calendar(g, ticket, now)
+                if not g.stale(ticket) and not result["failed"]:
+                    g.home_calendar = (key, g.clock(), result)
+                return result
             except Exception as exc:
                 log.warning("Home calendar unavailable (%s)", type(exc).__name__)
-                items = []
+                return {"status": "failed", "items": [], "failed": 1, "read_at": now}
             finally:
                 g.home_calendar_reads.pop(key, None)
-            if not g.stale(ticket):
-                g.home_calendar = (key, g.clock(), items)
-            return items
 
         task = g.home_calendar_reads.get(key)
         if task is None:
             task = g.home_calendar_reads[key] = g.app.dispatch._spawn(refresh())
-        items = await asyncio.shield(task)
+        result = await asyncio.shield(task)
         if await g.permits(ticket) or g.stale(ticket):
-            return []
-    return [item for item in items if _still_upcoming(item, now)][:3]
+            return await unavailable()
+    items = [item for item in result["items"] if item["end"] > now and (limit > 3 or _still_upcoming(item, now))]
+    return {**result, "items": items[:limit]}
 
 
 def _still_upcoming(item: dict, now: datetime) -> bool:
     return item["end"] > now and (item["start"] >= now or (item["all_day"] and item["start"].date() == now.date()))
 
 
-async def _read_home_calendar(g: GoogleIntegration, ticket: Ticket, now: datetime) -> list[dict]:
+async def _read_home_calendar(g: GoogleIntegration, ticket: Ticket, now: datetime) -> dict:
     end = datetime.combine(now.date() + timedelta(days=2), dtime.min, now.tzinfo)
     calendars = dict.fromkeys(["primary", *(item["id"] for item in await g.own_calendars())])
 
     def eligible(item: dict) -> bool:
-        return not item["cancelled"] and not item["declined"] and item["start"] < end and _still_upcoming(item, now)
+        return not item["cancelled"] and not item["declined"] and item["start"] < end and item["end"] > now
 
-    async def read(calendar_id: str) -> list[dict]:
+    async def read(calendar_id: str) -> tuple[list[dict], bool] | None:
         try:
             with g.budget(FOREGROUND_SECONDS):
-                items, _ = await _events(
-                    g, now, end, 8, pages=2, calendar_id=calendar_id,
+                return await _events(
+                    g, now, end, 24, pages=2, calendar_id=calendar_id,
                     fields="id,summary,start,end,status,attendees(self,responseStatus)", ticket=ticket, accept=eligible,
                 )
-            return items
-        except GoogleError as exc:
+        except Exception as exc:
             log.info("Home calendar read skipped (%s)", type(exc).__name__)
-            return []
+            return None
 
     groups = await asyncio.gather(*(read(calendar_id) for calendar_id in calendars))
-    items = sorted((item for group in groups for item in group), key=lambda item: item["start"])
-    return list({(item["id"], item["start"]): item for item in items}.values())
+    items = sorted((item for group in groups if group for item in group[0]), key=lambda item: item["start"])
+    truncated = any(group[1] for group in groups if group)
+    failed = groups.count(None)
+    return {
+        "status": "failed" if failed == len(groups) else "partial" if failed or truncated else "ok",
+        "failed": failed, "read_at": now,
+        "items": list({(item["id"], item["start"]): item for item in items}.values()),
+    }
 
 
 async def agenda_text(g: GoogleIntegration, day: date | None = None) -> str:

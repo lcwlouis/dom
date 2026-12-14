@@ -573,10 +573,16 @@ async def test_home_calendar_is_owner_only_read_only_and_bounded_to_today_and_to
     clock = app.google.clock()
     app.google.clock = lambda: clock + 61  # past the minute, with room for float rounding
     fake.statuses = [403, 200]
-    assert len((await client.get(path, headers=HEADERS)).json()["events"]) == 3
+    partial = (await client.get(path, headers=HEADERS)).json()
+    assert len(partial["events"]) == 3 and partial["status"] == "partial"
+    assert partial["reason"] == "One calendar couldn't be read."
+    agenda = (await client.get(path + "?limit=20", headers=HEADERS)).json()
+    assert agenda["status"] == "ok" and agenda["events"][0]["text"] == "Already started"
     assert not fake.statuses
     await app.google.set_switch("calendar_read", False)
-    assert (await client.get(path, headers=HEADERS)).json() == {"events": []}
+    off = (await client.get(path, headers=HEADERS)).json()
+    assert off["status"] == "off" and off["events"] == [] and off["reason"]
+    assert "Practice" not in (await client.get("/api/home", headers=HEADERS)).text
 
 
 @pytest.mark.parametrize("uptime", [70.123, 100.7, 5000.25])  # the machine's uptime must not decide the result
@@ -621,20 +627,24 @@ async def test_home_calendar_shares_concurrent_reads_and_expires_by_clock_day_an
     assert len(fake.sent("GET", "/events")) == 4
 
 
-async def test_home_calendar_logs_source_failure_and_shares_the_empty_result(setup, monkeypatch, caplog):
+async def test_home_calendar_reports_failure_then_recovers_immediately(setup, monkeypatch, caplog):
     app, fake, client = await ready(setup, "calendar_read")
     attempts = 0
 
     async def fail():
         nonlocal attempts
         attempts += 1
-        raise OSError("internal calendar data")
+        if attempts == 1:
+            raise OSError("internal calendar data")
+        return []
 
     monkeypatch.setattr(app.google, "own_calendars", fail)
-    for _ in range(2):
+    for status in ("failed", "ok"):
         response = await client.get("/api/home/calendar", headers=HEADERS)
-        assert response.status_code == 200 and response.json() == {"events": []}
-    assert attempts == 1
+        data = response.json()
+        assert data["status"] == status and not data["events"] and bool(data["reason"]) == (status == "failed")
+        assert "internal calendar data" not in response.text
+    assert attempts == 2
     assert "Home calendar unavailable (OSError)" in caplog.text
     assert "internal calendar data" not in caplog.text
     home = await client.get("/api/home", headers=HEADERS)
@@ -2223,3 +2233,41 @@ async def test_a_connection_pinned_read_cannot_be_used_for_a_write(setup):
     with pytest.raises(ValueError, match="only for GET"):
         await app.google.call("POST", f"{CALENDAR_API}/calendars", read_connection=connection)
     assert len(fake.requests) == before
+
+
+async def test_calendar_scope_connection_and_owner_midnight(setup):
+    app, fake, client = setup()
+    app.config = app.config.model_copy(update={"timezone": "Asia/Singapore"})
+    path = "/api/home/calendar?limit=20"
+    disconnected = (await client.get(path, headers=HEADERS)).json()
+    assert disconnected["status"] == "disconnected" and disconnected["reason"]
+    await connect(app, fake, client)
+    await app.google.set_switch("calendar_read", True)
+    fake.events = [{"id": "day", "summary": "Sample day", "start": {"date": "2026-01-01"}, "end": {"date": "2026-01-02"}}]
+    app.dispatch.now.advance(hours=3, minutes=50)
+    agenda = (await client.get(path, headers=HEADERS)).json()
+    assert agenda["scope"] == "primary + Dom's calendars" and agenda["days"] == 2
+    assert agenda["events"][0]["text"] == "Sample day"
+    app.dispatch.now.advance(minutes=25)
+    assert (await client.get(path, headers=HEADERS)).json()["events"] == []
+    assert all("/primary/" in r.url.path for r in fake.sent("GET", "/events"))
+
+
+async def test_home_calendar_caches_truncation_as_partial(setup):
+    app, fake, client = await ready(setup, "calendar_read")
+    page = {"items": [event("busy", "Busy", "2026-01-01T11:00:00Z", "2026-01-01T13:00:00Z")],
+            "nextPageToken": "more"}
+    app.google._client = httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, json=page) if r.url.path.endswith("/events") else fake(r)))
+    for _ in range(2):
+        result = (await client.get("/api/home/calendar", headers=HEADERS)).json()
+        assert result["events"] == [] and result["status"] == "partial"
+        assert "incomplete" in result["reason"]
+        page.clear()
+
+
+async def test_agenda_labels_ongoing_all_day_today(setup):
+    app, fake, client = await ready(setup, "calendar_read")
+    fake.events = [{"id": "span", "summary": "Break", "start": {"date": "2025-12-31"}, "end": {"date": "2026-01-02"}}]
+    result = (await client.get("/api/home/calendar?limit=20", headers=HEADERS)).json()
+    assert result["events"][0]["when"] == "Today · all day"
