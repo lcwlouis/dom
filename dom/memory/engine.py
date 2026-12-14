@@ -632,11 +632,16 @@ def _clean(conn: sqlite3.Connection, event: dict[str, Any], undone_with: frozens
             and all(s["id"] in sources for s in change.sources_added))
 
 
+def undo_events(conn: sqlite3.Connection, unit_id: int) -> list[dict[str, Any]]:
+    """The exact outstanding events in reversal order, shared by preview and execution."""
+    return [e for e in _events(conn, "unit_id = ? AND undone_by_unit_id IS NULL", (unit_id,)) if _reversible(e)]
+
+
 def undoable(conn: sqlite3.Connection, unit_id: int) -> bool:
     row = conn.execute("SELECT actor, undone_by_unit_id FROM memory_change_units WHERE id = ?", (unit_id,)).fetchone()
     if row is None or row[0] == "migration" or row[1] is not None:
         return False
-    return any(_reversible(e) and e["undone_by_unit_id"] is None for e in _events(conn, "unit_id = ?", (unit_id,)))
+    return bool(undo_events(conn, unit_id))
 
 
 def undo_unit(conn: sqlite3.Connection, unit_id: int, *, partial: bool = False, label: str = "") -> int:
@@ -653,7 +658,7 @@ def undo_unit(conn: sqlite3.Connection, unit_id: int, *, partial: bool = False, 
         raise Refused("migration_not_undoable", "The move to layered memory can't be undone from here.")
     if undone_by is not None:
         raise Refused("already_undone")
-    events = [e for e in _events(conn, "unit_id = ? AND undone_by_unit_id IS NULL", (unit_id,)) if _reversible(e)]
+    events = undo_events(conn, unit_id)
     if not events:
         raise Refused("nothing_to_undo")
     dirty = _dirty(conn, events)

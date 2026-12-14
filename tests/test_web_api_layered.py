@@ -544,7 +544,7 @@ def test_waiting_sources_and_context_notes_have_names():
     assert _note_name("page:1:You") == "Page: You" and _note_name("memory/HABITS.md") == "memory/HABITS.md"
 
 
-async def test_library_shelves_include_cold_and_group_facts(make_app, browser):
+async def test_library_shelves_and_whole_unit_preview(make_app, browser):
     app = await layered(make_app)
     with app.store._tx() as conn:
         unit = engine.open_unit(conn, "owner", "Batch")
@@ -553,6 +553,8 @@ async def test_library_shelves_include_cold_and_group_facts(make_app, browser):
         private = unit.add(one, "Reads maps", voice="said", source_kind="owner", layer="cold")
         shared = unit.add(two, "Draws maps", voice="said", source_kind="owner")
         unit.set_visibility(shared, f"chat:{GROUP}")
+        for i in range(51):
+            unit.add(one, f"Notebook number {i}", voice="said", source_kind="owner")
     async with browser(app) as client:
         assert "shelf" not in (await client.get(P)).json()
         view = (await client.get(P + "?library=true")).json()
@@ -560,6 +562,20 @@ async def test_library_shelves_include_cold_and_group_facts(make_app, browser):
         assert facts[private]["audience"] == "owner_dm"
         assert facts[shared]["audience"] == f"chat:{GROUP}"
         assert facts[shared]["group"] and not facts[private]["group"]
+        batch = view["recent"][0]
+        assert len(batch["changes"]) == batch["events"] > 50
+        assert len({c["fact_id"] for c in batch["changes"] if c["reverts"]}) == 53
+        edit = await client.post(P + "/fact", headers=JSON,
+                                 json={"id": shared, "action": "correct", "value": "Draws charts"})
+        undo = {"unit": edit.json()["unit"], "expected": []}
+        assert (await client.post(P + "/undo", headers=JSON, json=undo)).status_code == 409
+        assert db.fact_row(app.store._conn, shared)["text"] == "Draws charts"
+        latest = (await client.get(P + "?library=true")).json()["recent"][0]
+        undo["expected"] = [c["id"] for c in latest["changes"] if c["reverts"]]
+        assert (await client.post(P + "/undo", headers=JSON, json=undo)).is_success
+        after = (await client.get(P + "?library=true")).json()
+        assert {f["id"]: (f["text"], f["audience"]) for f in after["shelf"]} == {
+            i: (f["text"], f["audience"]) for i, f in facts.items()}
 
 
 async def test_library_cannot_copy_journal_wording(make_app, browser):

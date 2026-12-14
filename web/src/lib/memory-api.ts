@@ -14,7 +14,7 @@ export type Fact = {
 };
 
 export type Change = {
-  id: number; op: string; summary: string; reason: string; fact_id: number | null; undone: boolean; page: string | null;
+  reverts?: boolean; id: number; op: string; summary: string; reason: string; fact_id: number | null; undone: boolean; page: string | null;
 };
 export type Unit = {
   id: number; actor: string; who: string; label: string; reason: string; at: string; undone: boolean; events: number;
@@ -85,7 +85,7 @@ export const memory = {
   merge: (id: number, other: number) => send<{ unit: number; page: number }>(`${LAYERED}/page/merge`, { id, other }),
   pageDefault: (id: number, value: string) => send<{ unit: number }>(`${LAYERED}/page`, { id, default_visibility: value }),
   forget: (id: number, excludeMessages: boolean) => send<{ unit: number }>(`${LAYERED}/forget`, { id, exclude_messages: excludeMessages }),
-  undo: (unit: number, partial = false) => send<{ unit: number }>(`${LAYERED}/undo`, { unit, partial }),
+  undo: (unit: number, partial = false, expected?: number[]) => send<{ unit: number }>(`${LAYERED}/undo`, { unit, partial, expected }),
   keep: (event: number) => send<{ unit: number }>(`${LAYERED}/keep`, { event }),
   answer: (id: number, action: string, page: number | null = null) => send<{ unit: number }>(`${LAYERED}/inbox`, { id, action, page }),
   domAction: (action: string, body: { id?: number; text?: string }) => send<{ message: string }>(`${LAYERED}/dom`, { action, ...body }),

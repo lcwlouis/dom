@@ -79,25 +79,28 @@ def _facts(conn: sqlite3.Connection, owner_id: int, rows: list[dict[str, Any]]) 
     return [_fact(f, str(owner_id), names, speakers) for f in rows]
 
 
-def _units(conn: sqlite3.Connection, limit: int = 30) -> list[dict[str, Any]]:
+def _units(conn: sqlite3.Connection, limit: int = 30, *, library: bool = False) -> list[dict[str, Any]]:
     out = []
     for row in conn.execute(
         "SELECT u.id, u.actor, u.label, u.reason, u.created_at, u.undone_by_unit_id, u.chat_id, "
         "(SELECT COUNT(*) FROM memory_events e WHERE e.unit_id = u.id) AS events FROM memory_change_units u "
         "ORDER BY u.id DESC LIMIT ?", (limit,),
     ):
+        eligible = row[5] is None and row[1] not in ("undo", "migration")
+        pending = {event["id"] for event in engine.undo_events(conn, row[0])} if eligible else set()
         out.append({
             "id": row[0], "actor": row[1], "who": ACTOR_LABELS.get(row[1], row[1]), "label": row[2], "reason": row[3],
             "at": row[4], "undone": row[5] is not None, "events": row[7],
-            "can_undo": row[5] is None and row[1] not in ("undo",) and engine.undoable(conn, row[0]),
+            "can_undo": bool(pending),
             "changes": [
                 {"id": e[0], "op": e[1], "summary": e[2], "reason": e[3], "fact_id": e[4], "undone": e[5] is not None,
+                 **({"reverts": e[0] in pending} if library else {}),
                  "page": page_label(e[6], e[7], e[8]) if e[6] else None}  # whose page: a summary names no one
                 for e in conn.execute(
                     "SELECT e.id, e.op, e.summary, e.reason, e.fact_id, e.undone_by_unit_id, p.kind, p.label, p.id "
                     "FROM memory_events e LEFT JOIN memory_facts f ON f.id = e.fact_id "
                     "LEFT JOIN memory_entities p ON p.id = COALESCE(f.about_entity_id, e.entity_id) "
-                    "WHERE e.unit_id = ? ORDER BY e.seq LIMIT 50", (row[0],),
+                    "WHERE e.unit_id = ? ORDER BY e.seq LIMIT ?", (row[0], -1 if library and pending else 50),
                 )
             ],
         })
@@ -128,7 +131,7 @@ def overview(conn: sqlite3.Connection, owner_id: int, budget: int, library: bool
         **extra,
         "budget": budget, "target": demotion.target(budget), "used": sum(tokens(f["text"]) for f in hot),
         "always_in_mind": _facts(conn, owner_id, hot),
-        "pages": pages, "inbox": inbox, "recent": _units(conn),
+        "pages": pages, "inbox": inbox, "recent": _units(conn, library=library),
     }
 
 
@@ -431,11 +434,13 @@ def set_page_default(conn: sqlite3.Connection, owner_id: int, entity_id: int, va
     return unit.id
 
 
-def undo(conn: sqlite3.Connection, unit_id: int, partial: bool = False) -> int:
+def undo(conn: sqlite3.Connection, unit_id: int, partial: bool = False, expected: list[int] | None = None) -> int:
     """Undo one change unit. An undo itself is not undone again (Recent changes offers no Undo for it either)."""
     row = conn.execute("SELECT actor FROM memory_change_units WHERE id = ?", (unit_id,)).fetchone()
     if row is not None and row[0] == "undo":
         raise engine.Refused("nothing_to_undo")
+    if expected is not None and sorted(expected) != sorted(e["id"] for e in engine.undo_events(conn, unit_id)):
+        raise engine.UndoConflict([])
     return engine.undo_unit(conn, unit_id, partial=partial)
 
 

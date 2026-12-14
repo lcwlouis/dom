@@ -72,6 +72,7 @@ class Forget(Strict):
 class Undo(Strict):
     unit: int
     partial: bool = False
+    expected: list[int] | None = None
 
 
 class Keep(Strict):
@@ -184,8 +185,8 @@ async def forget(request: Request) -> dict:
 @router.post(PREFIX + "/undo")
 async def undo(request: Request) -> dict:
     app = await _ready(request)
-    body = await _input(request, Undo, 1024)
-    unit = await _call(app, dashboard.undo, body.unit, body.partial, write=True)
+    body = await _input(request, Undo, 256 * 1024)
+    unit = await _call(app, dashboard.undo, body.unit, body.partial, body.expected, write=True)
     await owner.record_event(app, "Undid a memory change in the dashboard")
     return {"unit": unit, "message": "Undone."}
 

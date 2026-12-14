@@ -7,6 +7,7 @@
   import DomLifeView from "$lib/components/memory/layered/DomLife.svelte";
   import FactDrawer from "$lib/components/memory/layered/FactDrawer.svelte";
   import InboxView from "$lib/components/memory/layered/InboxView.svelte";
+  import RecentChanges from "$lib/components/memory/layered/RecentChanges.svelte";
   import OverviewView from "$lib/components/memory/layered/Overview.svelte";
   import PageViewView from "$lib/components/memory/layered/PageView.svelte";
   import PageHeader from "$lib/components/PageHeader.svelte";
@@ -123,6 +124,10 @@
     <Skeleton shape="panels" count={3} />
   {:else if view === "overview" && overview}
     <div class="mb-5"><Shelves facts={overview.shelf} onopen={open} /></div>
+    <section aria-labelledby="changes" class="mb-5">
+      <h2 id="changes" tabindex="-1" class="mb-3 scroll-mt-20 text-lg font-semibold">Recent changes</h2>
+      <RecentChanges units={overview.recent} onchanged={load} library />
+    </section>
     <details>
       <summary class="mb-4 cursor-pointer py-3 text-lg font-semibold">Pages and memory budget</summary>
       <OverviewView data={overview} onopen={open} onchanged={load} library />
