@@ -137,9 +137,9 @@ needs_browser = pytest.mark.usefixtures("working_browser")
 class LocalChecks:
     """The check container, run here: the real check helper, each run in a process group of its own."""
 
-    def __init__(self, browser: str | None):
+    def __init__(self, browser: str | None, root: Path | None = None):
         self.browser = browser
-        self.root = Path(tempfile.mkdtemp(prefix="dom-accept-"))
+        self.root = root or Path(tempfile.mkdtemp(prefix="dom-accept-"))
         self.started: list[str] = []
 
     async def start(self, action, request, *, user, limit, src=None, stdin=None, network="none"):
@@ -464,3 +464,117 @@ def test_the_owners_page_spec_rides_the_build_and_its_card():
             projects.build_spec({"plugin": "group_tally", "page": wrong})
     with pytest.raises(projects.ProjectError):
         projects.build_spec({"project": "notes", "page": SPEC})
+
+
+# Synthetic inputs supplied by the request. Expected cents are independent of the plugin implementation.
+BEFORE = ["1200", "800", "501", "both", "101", "240", "238", "0", "2878", "yes"]
+INCLUSIVE = ["1000", "1000", "501", "both", "0", "0", "0", "206", "2501", "yes"]
+RECORDS = projects.check_page_spec({
+    "scope": "group", "shared_state": True, "records": {
+        "fields": "first second shared assignment discount service tax breakdown total confirmed".split(),
+        "create": {"values": BEFORE, "row": "Person 1: 1670 Person 2: 1208"},
+        "edit": {"values": [*BEFORE[:3], "second", *BEFORE[4:]], "row": "Person 1: 1381 Person 2: 1497"},
+        "other": {"values": INCLUSIVE, "row": "Person 1: 1251 Person 2: 1250"},
+        "reject": [
+            {"values": [*BEFORE[:-1], "no"], "message": "confirm line"},
+            {"values": [*BEFORE[:-2], "2879", "yes"], "message": "resolve discrepancy"},
+            {"values": [*INCLUSIVE[:6], "206", *INCLUSIVE[7:]], "message": "resolve discrepancy"},
+        ],
+    },
+})
+
+
+def records_plugin(change=None):
+    root = FIXTURES / "records"
+    files = {str(path.relative_to(root)): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+    if change:
+        path, before, after = change
+        assert before in files[path]
+        files[path] = files[path].replace(before, after)
+    return validate_plugin("group_records", files)
+
+
+@needs_browser
+def test_editable_records_from_confirmed_fields():
+    found = accept(records_plugin(), spec=RECORDS)
+    assert found["result"] == "passed", found
+    assert found["ran"] == ["records", "record_retry", "conflict", "isolated", "validation"]
+    assert "two viewers" in projects.acceptance_words(found)
+    assert "Person" not in json.dumps(found)
+
+
+@needs_browser
+@pytest.mark.parametrize("change,reason", [
+    (("main.py", b"    save_storage(data)", b"    if not key: save_storage(data)"), "record"),
+    (("main.py", b' or row["revision"] != revision', b""), "conflict"),
+    (("main.py", b"allocate(printed,", b"allocate(printed + included,"), "record"),
+    (("main.py", b'if op in data["ops"]:', b"if False:"), "record_retry"),
+    (None, "record_leak"),
+], ids=["local-edit", "stale-overwrite", "double-tax", "duplicate-retry", "cross-group"])
+def test_bad_records_fail_acceptance(change, reason):
+    plugin = records_plugin(change)
+    trial = {"error": None}
+    built.trial(LocalPlugins(), plugin, trial)
+    assert trial["error"] is None
+    options = {} if change else {"partition": lambda scope, chat: 1}
+    found = accept(plugin, spec=RECORDS, **options)
+    assert (found["result"], found["reason"]) == ("failed", reason), found
+
+
+@needs_browser
+async def test_record_build_from_owner_card_to_review(make_app, monkeypatch):
+    from dom.desktop.build import Build
+    from dom.desktop.worker import DesktopWorker
+    from dom.plugins.tools import DRAFT_PLUGIN_TOOL
+    from test_build_fixtures import Engine, LocalBox
+    from test_desktop_worker import adopt, call
+    from test_plugin_build_cards import ctx
+    from tghelpers import OWNER
+
+    app = make_app()
+    app.config = app.config.model_copy(update={"desktop_mode": "local"})
+    app.plugin_runner = LocalPlugins()
+    app.sandbox = box = LocalBox(projects.stage(app.home.root, "default"))
+    start = box.check_runner.start
+    browser = LocalChecks(BROWSER, box.check_runner.root)
+
+    async def with_browser(action, request, **options):
+        if action in ("page", "accept"):
+            return await browser.start(action, request, **options)
+        return await start(action, request, **options)
+
+    monkeypatch.setattr(box.check_runner, "start", with_browser)
+    root = projects.container_path("owner", "plugin-group-records", box.projects_mount)
+    files = {"plugin/" + path: data.decode() for path, data in records_plugin().files.items()}
+    files["tests/test_records.py"] = (
+        "import unittest, domtest\nclass Records(unittest.TestCase):\n"
+        "    def test_check(self):\n        self.assertEqual(domtest.call('self_test'), 'ok')\n")
+    mkdir = (f"from pathlib import Path\nPath({root!r}, 'plugin/page').mkdir(parents=True, exist_ok=True)\n"
+             f"Path({root!r}, 'tests').mkdir(exist_ok=True)")
+    steps = [call("run_python", code=mkdir)]
+    steps.extend(call("write_file", path=f"{root}/{path}", content=data) for path, data in files.items())
+    app.client = Engine(steps, call("finish", result="Built group records."))
+    worker = adopt(app, DesktopWorker(app, box))
+    turn = ctx(app)
+    turn.mark_untrusted()
+    held = await DRAFT_PLUGIN_TOOL.handler({"name": "group_records", "brief": "Build editable allocations.",
+                                           "why": "Group allocations", "page": RECORDS}, turn)
+    assert "Waiting for the owner's OK" in held
+    card, = await app.proposals.pending()
+    spec = json.loads(card["body_json"])["build"]
+    assert spec["page"] == RECORDS and "editable records" in projects.spec_detail(spec)
+    outcome = await app.proposals.decide(card["id"], True, revision=card["revision"])
+    assert outcome.delivery == "started"
+    await asyncio.wait_for(asyncio.shield(worker._job), 200)
+    row, = await app.store.desktop_tasks(OWNER)
+    build = Build.from_row(row)
+    assert build.page_spec == RECORDS and "revision conflict" in build.note()
+    receipt = json.loads(row["receipt_json"])
+    assert row["outcome"] == "done", receipt
+    assert receipt["plugin"]["acceptance"]["result"] == "passed"
+    digest = receipt["plugin"]["hash"]
+    review = await app.plugins.review("group_records", digest)
+    assert "two viewers" in " ".join(review["build"]["lines"])
+    assert await app.plugins.approved() == []
+    await app.plugins.mark_reviewed("group_records", digest)
+    assert await app.plugins.decide("group_records", digest, "approve") == "Approved"

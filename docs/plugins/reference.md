@@ -235,6 +235,53 @@ single-use link that lasts 10 minutes. With `mini_app` set, Dom can share a
 page into a chat as a button that opens it as a Telegram Mini App for 7 days;
 the Plugins page lists shared pages with **Stop sharing**.
 
+### Editable group records
+
+In the owner DM, use `page_capabilities` before drafting. Give the scope, state
+(`none`, `counter`, `records` or `other`) and image intake (`none`, `picker` or
+`parse`). The check starts no build. The picker is available to pages with
+`uploads = true`. Automatic image parsing is unavailable. Keep uploaded files
+inside the page. Only submit fields the viewer enters and confirms.
+
+For `draft_plugin`, put the requested behavior in the brief and give synthetic
+examples in `page`. For example, a group tracking equipment could use this:
+
+```json
+{
+  "scope": "group",
+  "shared_state": true,
+  "records": {
+    "fields": ["item", "quantity"],
+    "create": {"values": ["Chair", "3"], "row": "Chair: 3"},
+    "edit": {"values": ["Chair", "4"], "row": "Chair: 4"},
+    "other": {"values": ["Table", "1"], "row": "Table: 1"},
+    "reject": [{"values": ["Chair", "-1"], "message": "Check quantity"}]
+  }
+}
+```
+
+Use 1 to 12 lowercase field names and distinct inputs for each case. Give
+the exact visible result including any calculations. Include up to five
+rejected examples with the warning each should show. These examples travel
+with the build through retries and reapproval. Omit `image_intake` unless
+the request needs it. Use `"image_intake": "picker"` for page-only uploads.
+
+The check fills visible inputs or textareas by `name`, presses **Save** and
+**Edit**, and reads one visible `[data-record]` result per row with controls
+outside it. Show warnings in `[data-message]`. Store a `records` array in the
+per-chat blob. Each record needs a stable string `id`, integer `revision`
+starting at 1 and `values` in field order as strings. Additional keys are fine.
+Pass the tool a unique string `op`, the record ID as `key` (empty for a new
+row), `revision` (0 for a new row) and `values`. On a dropped answer, retry
+the identical operation with the same ID. Check the
+revision in the tool before writing. A stale edit must show `revision conflict`,
+refresh the saved result and leave the draft in the form.
+
+Dom compares the visible results and actual stored rows, reopens both viewers
+and checks a second group separately. The receipt reports which checks ran.
+This covers the supplied examples. The plugin's own tests should cover other
+inputs and domain rules.
+
 ## Limits shared by every surface
 
 Tools, commands and panels run the same way:

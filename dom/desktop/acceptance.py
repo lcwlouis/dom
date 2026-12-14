@@ -12,7 +12,8 @@ browser half is `accept` in check_helper.py), with the plugin's calls answered i
 plugin exactly as a live call writes Dom's store, and split by the very rule live calls use
 (runner.storage_partition). Nothing is kept, and nothing but loopback is reached.
 
-The script presses the spec's buttons by their labels and reads the number the page shows after the spec's value
+For editable records, record_script fills the requested fields and checks exact visible results, draft values and
+the chat's stored rows. Expected results never go in the browser script. The counter script presses the spec's buttons by their labels and reads the number the page shows after the spec's value
 label, and every read is held to the exact number the spec's changes make. Viewers A and B share a chat, C is in
 another one; each "world" starts empty. For a tally (+1, -1) in a group:
 
@@ -30,7 +31,7 @@ enabled and not hidden from assistive technology. A named button that isn't ther
 
 In a DM, B is A again in another tab, and in the owner's DM there is no C: the receipt names only the checks that ran.
 What viewers see is never shown or kept: the receipt says which check failed, in Dom's words. A run that could not
-happen (no plugin sandbox, no check container or browser, the run cut off) or a spec that names no number to read is
+happen (no plugin sandbox, no check container or browser, the run cut off) or a spec without a supported interaction is
 "unverified", never "passed".
 """
 
@@ -60,6 +61,12 @@ PASSED, FAILED, UNVERIFIED, SKIPPED = "passed", "failed", "unverified", "skipped
 # Why it failed, could not run or was not run: keys of projects.ACCEPTANCE_REASONS, which says them in Dom's words.
 # What the builder is told to do about a failure, in its fix round (`problem`).
 FIXES = {
+    "record": "Use the named fields, exact result rows and records storage format from the page specification.",
+    "record_retry": "Keep the operation id and replay the identical Save. Deduplicate in the tool before writing.",
+    "conflict": "Compare revision in the tool, return revision conflict and keep the form values while refreshing.",
+    "validation": "Show the exact warning in [data-message] and leave storage unchanged.",
+    "record_leak": "Only read and save the current chat's storage blob.",
+    "picker": "Set uploads=true on the page and keep files inside the page.",
     "missing_page": "Add the [page] the request asked for.",
     "wrong_scope": "Offer the page, and the tools it calls, in the scope the request names.",
     "no_state": "Set storage = true and keep the page's state with load_storage and save_storage.",
@@ -115,21 +122,79 @@ def requirement(plugin: Plugin, spec: dict | None) -> dict | None:
         return result(FAILED, "missing_page")
     if spec["scope"] not in page.scopes:
         return result(FAILED, "wrong_scope")
+    if spec.get("image_intake") == "parse":
+        return result(UNVERIFIED, "unsupported")
+    if spec.get("image_intake") == "picker" and not page.uploads:
+        return result(FAILED, "picker")
     if not spec["shared_state"]:
         return result(SKIPPED, "stateless")  # the page check is all a page that keeps nothing needs
     if not plugin.manifest.storage:
         return result(FAILED, "no_state")
+    if spec.get("records"):
+        return None
     if not spec.get("value_label") or not spec.get("buttons"):
-        # This check drives a number changed by named buttons; a list, a form or a board it can't hold to exact values
-        # yet, so it is unverified (shown to the owner, never sent to the builder to rewrite), never a pass.
+        # No record examples or complete counter contract: there is no verifiable result.
         return result(UNVERIFIED, "unsupported")
     return None
+
+
+def record_script(records: dict) -> tuple[dict[str, Viewer], list[dict], list[str]]:
+    """A holds an edit open while B commits. C's valid input doubles as A's distinct stale draft."""
+    first, other = CHATS["group"]
+    viewers = {tab: Viewer(tab, 1, other if tab == "c" else first, f"viewer-{tab}") for tab in "abc"}
+    steps = []
+    create, edit, separate = (records[key] for key in ("create", "edit", "other"))
+
+    def add(tab, action, **options):
+        steps.append({"tab": tab, "do": action, "names": records["fields"], **options})
+
+    def read(tab, case=None, reason="record", **options):
+        add(tab, "read", case=case, revision=2 if case is edit else 1, reason=reason, **options)
+
+    add("a", "open")
+    read("a")
+    for invalid in records["reject"]:
+        add("a", "press", label="Save", values=invalid["values"])
+        read("a", reason="validation", message=invalid["message"])
+    add("a", "press", label="Save", values=create["values"], drop=True)
+    add("a", "press", label="Save", retry=True)
+    read("a", create, "record_retry")
+    add("a", "press", label="Edit")
+    read("a", create, draft=create["values"])
+    add("b", "open")
+    read("b", create)
+    add("b", "press", label="Edit")
+    read("b", create, draft=create["values"])
+    add("b", "press", label="Save", values=edit["values"], commit=True)
+    read("b", edit)
+    add("a", "press", label="Save", values=separate["values"], stale=True)
+    read("a", edit, "conflict", message="revision conflict", draft=separate["values"])
+    for tab in "ab":
+        add(tab, "close")
+        add(tab, "open")
+        read(tab, edit)
+        add(tab, "close")
+    add("c", "open")
+    read("c", reason="record_leak")
+    add("c", "press", label="Save", values=separate["values"], commit=True)
+    read("c", separate)
+    add("c", "close")
+    for tab, case in (("a", edit), ("c", separate)):
+        add(tab, "open")
+        read(tab, case, "record_leak")
+        add(tab, "close")
+    ran = ["records", "record_retry", "conflict", "isolated"]
+    if records["reject"]:
+        ran.append("validation")
+    return viewers, steps, ran
 
 
 def script(spec: dict) -> tuple[dict[str, Viewer], list[dict], list[str]]:
     """The run for a page spec with a number and buttons: (the viewers by tab, the steps, the checks it makes). A
     read step's "expect" is the exact number it must show and "reason" what a different one means ("press": inert
     when unchanged, else the wrong change); a press names its button's label and may "drop" its first answer."""
+    if spec.get("records"):
+        return record_script(spec["records"])
     scope = spec["scope"]
     first, other = CHATS[scope]
     group = scope == "group"  # in a DM, B is A again in another tab: only a group has two people in one chat
@@ -233,12 +298,85 @@ class Run:
     # The retried press's calls that answered ok: (tool, args, whether it changed the stored state).
     retried: list[tuple] = field(default_factory=list)
     unusable: set[int] = field(default_factory=set)  # presses whose button is there but hidden or unusable
+    storage: dict[int, str | None] = field(default_factory=dict)
+    writes: dict[int, int] = field(default_factory=dict)
+    saves: dict[int, dict] = field(default_factory=dict)
     gap: str | None = None
+
+
+def record_matches(run: Run, step: dict, index: int, ids: dict[str, str]) -> bool:
+    """Check both the rendered result and the actual chat blob. Never retain either in a receipt."""
+    try:
+        view = json.loads(run.texts[index])
+        stored = json.loads(run.storage[index]) if run.storage[index] is not None else {}
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(view, dict) or not isinstance(stored, dict):
+        return False
+    case = step["case"]
+    if view.get("rows") != ([case["row"]] if case else []):
+        return False
+    if "message" in step and view.get("message") != step["message"]:
+        return False
+    if "draft" in step and view.get("draft") != step["draft"]:
+        return False
+    rows = stored.get("records", [])
+    if not case:
+        return rows == []
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        return False
+    row = rows[0]
+    group = "other" if step["tab"] == "c" else "first"
+    return (isinstance(row.get("id"), str) and bool(row["id"])
+            and row["id"] == ids.setdefault(group, row["id"])
+            and type(row.get("revision")) is int and row["revision"] == step["revision"]
+            and row.get("values") == case["values"])
+
+
+def judge_records(run: Run, steps: list[dict]) -> tuple[str, str | None]:
+    if run.gap:
+        return UNVERIFIED, run.gap
+    ids = {}
+    for index, step in enumerate(steps):
+        if step["do"] == "press":
+            if index not in run.pressed:
+                return UNVERIFIED, "incomplete"
+            if not run.pressed[index]:
+                return FAILED, "missing_control" if index in run.unusable else "no_button"
+            if step.get("drop") and not run.dropped:
+                return UNVERIFIED, "no_drop"
+            if step.get("retry") and not any((tool, args) == run.dropped_call and not wrote
+                                             for tool, args, wrote in run.retried):
+                return FAILED, "record_retry"
+            if step.get("drop") or step.get("commit") or step.get("stale"):
+                args = run.saves.get(index, {})
+                editing = step["tab"] == "b" or step.get("stale")
+                revision = 1 if editing else 0
+                if (args.get("values") != step["values"] or type(args.get("revision")) is not int
+                        or args["revision"] != revision or not isinstance(args.get("op"), str) or not args["op"]
+                        or (editing and args.get("key") != ids.get("first"))):
+                    return FAILED, "conflict" if step.get("stale") else "record"
+        if run.writes.get(index, 0) != int(bool(step.get("drop") or step.get("commit"))):
+            if step.get("stale"):
+                return FAILED, "conflict"
+            if step.get("retry"):
+                return FAILED, "record_retry"
+            if step.get("label") == "Save" and not step.get("commit"):
+                return FAILED, "validation"
+            return FAILED, "record"
+        if step["do"] == "read":
+            if index not in run.storage or run.texts.get(index) is None or index in run.cut:
+                return UNVERIFIED, "incomplete"
+            if not record_matches(run, step, index, ids):
+                return FAILED, step["reason"]
+    return PASSED, None
 
 
 def judge(run: Run, steps: list[dict], label: str) -> tuple[str, str | None]:
     """The verdict and its reason key: the first step of the script that went wrong, or unverified when one could not
     run."""
+    if steps and "names" in steps[0]:
+        return judge_records(run, steps)
     if run.gap is not None:
         return UNVERIFIED, run.gap
     for index, step in enumerate(steps):
@@ -285,7 +423,7 @@ async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: d
         for tab, viewer in viewers.items()}
     spec_out = {"shells": shells, "shell_csp": pages.shell_csp("'self'"), "frame": frame,
                 "frame_csp": f"{pages.FRAME_CSP}; sandbox {pages.SANDBOX}",
-                "steps": [{key: step[key] for key in ("do", "tab", "label") if key in step} for step in steps]}
+                "steps": [{key: step[key] for key in ("do", "tab", "label", "names", "values") if key in step} for step in steps]}
     tools = pages.callable_tools(plugin, scope)
     blobs: dict[tuple[int, int | None], str] = {}
     seen = Run()
@@ -337,10 +475,14 @@ async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: d
                 else:  # any open viewer's call is answered from their own chat: a tab may read while another presses
                     ok, text, wrote = await call(viewer, request.get("tool"), request.get("args"))
                     pressing = step["tab"] == viewer.tab
+                    if wrote:
+                        seen.writes[index] = seen.writes.get(index, 0) + 1
                     if pressing:
                         seen.calls[index] = seen.calls.get(index, 0) + 1
                         if ok and not wrote:
                             seen.unkept.add(index)
+                        if ok and spec.get("records") and (wrote or step.get("stale") and "op" in request["args"]):
+                            seen.saves[index] = request["args"]
                     # The first call of the dropped press that changed the stored state: it was kept, and the page
                     # hears the line went down. A read before it is answered as usual.
                     if pressing and step.get("retry") and ok:
@@ -361,7 +503,10 @@ async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: d
                 seen.texts[index] = answer["text"] if isinstance(answer.get("text"), str) else None
                 if answer.get("cut") is True:
                     seen.cut.add(index)
-                if judge(seen, steps[:index + 1], spec["value_label"])[0] == FAILED:
+                if spec.get("records"):
+                    viewer = viewers[steps[index]["tab"]]
+                    seen.storage[index] = blobs.get((viewer.world, partition(scope, viewer.chat)))
+                if judge(seen, steps[:index + 1], spec.get("value_label", ""))[0] == FAILED:
                     break  # a failure decides it: the rest of the script can't undo it
             elif answer.get("done") is True:
                 break
@@ -374,7 +519,7 @@ async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: d
         return result(UNVERIFIED, "incomplete", calls)
     finally:
         await runner.stop(handle)
-    verdict, reason = judge(seen, steps, spec["value_label"])
+    verdict, reason = judge(seen, steps, spec.get("value_label", ""))
     if verdict == PASSED and (gap := retry_unproven(seen, steps)):
         verdict, reason = UNVERIFIED, gap  # the retry check passed without a retry to judge: never a pass
     return result(verdict, reason, calls, ran if verdict == PASSED else [])

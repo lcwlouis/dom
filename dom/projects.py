@@ -45,7 +45,7 @@ from typing import IO
 from urllib.parse import urlsplit
 
 from dom.config import SUBSCRIPTION_LABELS
-from dom.plugins.manifest import plain_refusal, read_plugin, validate_name
+from dom.plugins.manifest import MAX_PARAMETERS, plain_refusal, read_plugin, validate_name
 from dom.plugins.pages import AXE_VERSION
 from dom.workspace import Tree, WorkspaceError
 
@@ -1082,10 +1082,45 @@ PAGE_CHANGE = 1000
 NO_PAGE = {"none": True}
 
 
+def check_records(data: object) -> dict:
+    """Bounded synthetic examples supplied before the builder sees the request."""
+    if not isinstance(data, dict) or set(data) - {"fields", "create", "edit", "other", "reject"}:
+        raise ProjectError("records needs fields, create, edit, other and optionally reject")
+    fields = data.get("fields")
+    if (not isinstance(fields, list) or not 1 <= len(fields) <= 12
+            or not all(isinstance(f, str) and re.fullmatch("[a-z][a-z0-9_]{0,31}", f) for f in fields)
+            or len(set(fields)) != len(fields)):
+        raise ProjectError("records needs 1 to 12 distinct lowercase field names")
+    reject = data.get("reject", [])
+    if not isinstance(reject, list) or len(reject) > 5:
+        raise ProjectError("records reject takes up to five invalid examples")
+
+    def example(item, key):
+        if not isinstance(item, dict) or set(item) != {"values", key}:
+            raise ProjectError(f"each record example needs values and {key}")
+        values, expected = item["values"], item[key]
+        if (not isinstance(values, list) or len(values) != len(fields)
+                or not all(isinstance(v, str) and len(v) <= 200 and v.isprintable() for v in values)
+                or not any(v.strip() for v in values) or not isinstance(expected, str)
+                or not expected.strip() or len(expected) > 240 or not expected.isprintable()):
+            raise ProjectError(f"give one short string per record field and visible {key} text")
+        # Leave room for the operation and record identifiers in a page call.
+        if len(json.dumps(values, ensure_ascii=False).encode()) > MAX_PARAMETERS - 256:
+            raise ProjectError("shorten the record example to fit the 4 KB page call limit")
+        return {"values": list(values), key: " ".join(expected.split())}
+
+    cases = {key: example(data.get(key), "row") for key in ("create", "edit", "other")}
+    invalid = [example(item, "message") for item in reject]
+    if (len({case["row"] for case in cases.values()}) != 3
+            or len({tuple(case["values"]) for case in [*cases.values(), *invalid]}) != 3 + len(invalid)):
+        raise ProjectError("give distinct inputs and distinct saved rows for create, edit and another group")
+    return {"fields": list(fields), **cases, "reject": invalid}
+
+
 def check_page_spec(value: object) -> dict | None:
     """What the owner asked a plugin's page to do, as `draft_plugin` states it from the request (never from what a
     build makes): where people use it (`scope`), whether it keeps state shared by everyone in the chat and kept between
-    visits (`shared_state`), and, for such a page, the number it shows (`value_label`, the text just before it), where
+    visits (`shared_state`), and either record examples or the number it shows (`value_label`), where
     that number starts (`start`) and the buttons that change it (`buttons`: each `label` and its `change`). The
     acceptance run (dom.desktop.acceptance) checks the plugin against this. None when no page was asked for."""
     if value in (None, False):
@@ -1096,7 +1131,7 @@ def check_page_spec(value: object) -> dict | None:
         if value != NO_PAGE:
             raise ProjectError('page {"none": true} says the plugin has no page, and goes alone')
         return dict(NO_PAGE)
-    unknown = set(value) - {"scope", "shared_state", "value_label", "start", "buttons"}
+    unknown = set(value) - {"scope", "shared_state", "value_label", "start", "buttons", "records", "image_intake"}
     if unknown:
         raise ProjectError(f"page has unknown keys: {', '.join(sorted(unknown))}")
     scope = value.get("scope")
@@ -1105,6 +1140,16 @@ def check_page_spec(value: object) -> dict | None:
     if not isinstance(value.get("shared_state"), bool):
         raise ProjectError("page shared_state must be true or false")
     spec: dict = {"scope": scope, "shared_state": value["shared_state"]}
+
+    if "image_intake" in value:
+        if value["image_intake"] not in ("picker", "parse"):
+            raise ProjectError("image_intake must be picker or parse")
+        spec["image_intake"] = value["image_intake"]
+    if "records" in value:
+        if scope != "group" or not spec["shared_state"] or set(value) & {"value_label", "buttons", "start"}:
+            raise ProjectError("editable records require group scope and shared_state true without counter fields")
+        spec["records"] = check_records(value["records"])
+        return spec
 
     def label(text: object, what: str) -> str:
         if not isinstance(text, str) or not text.strip() or len(text) > PAGE_LABEL:
@@ -1133,20 +1178,20 @@ def check_page_spec(value: object) -> dict | None:
     return spec
 
 
-# A separate restriction, owned here so it can be lifted on its own: Dom's acceptance run (dom.desktop.acceptance)
-# can only hold a shared-state page to a number changed by named buttons. Any other shared page (a list, a board, a
-# form whose result isn't a number) would be built and then never verified, so draft_plugin refuses it up front.
-ACCEPTANCE_DRIVES = "a number the page shows after a label, changed by named buttons"
+IMAGE_LIMIT = ("Automatic image parsing is unavailable. It would need a verified on-device parser. "
+               "The page picker keeps files in the page. Never forward uploads. "
+               "Editable group records can use confirmed fields independently.")
 
 
 def page_unverifiable(spec: dict | None) -> str | None:
-    """Why a page spec asks for something the acceptance run can't verify yet, or None. Said before a build starts,
-    so no build is spent on a plugin that could never be called ready."""
-    if not spec or not spec.get("shared_state"):
+    if spec and spec.get("image_intake") == "parse":
+        return IMAGE_LIMIT
+    if not spec or not spec.get("shared_state") or spec.get("records"):
         return None
     if not spec.get("value_label") or not spec.get("buttons"):
-        return (f"a page whose shared state isn't a counter can't be verified yet: Dom's acceptance check only drives "
-                f"{ACCEPTANCE_DRIVES}, so it would be built and never called ready")
+        return ("shared state alone can't be verified yet. For editable group records supply page.records "
+                "with fields and synthetic create, edit and other examples. Other interactions need a matching "
+                "acceptance driver")
     return None
 
 
@@ -1155,6 +1200,11 @@ def page_spec_words(spec: dict) -> str:
     if spec.get("none"):
         return "none asked for"
     where = PAGE_SCOPES.get(spec.get("scope"), "your DM")
+    if spec.get("image_intake"):
+        where += ", with a page-only file picker (no image parsing)"
+    if records := spec.get("records"):
+        return (f"used in {where}, editable records shared and saved per group "
+                f"({', '.join(records['fields'])}), with retry and revision conflict checks")
     if not spec.get("shared_state"):
         return f"used in {where}, keeping no state"
     buttons = ", ".join(f"{button['label']} ({button['change']:+d})" for button in spec.get("buttons") or [])
@@ -1759,6 +1809,12 @@ PLUGIN_ERRORS = {
 # The acceptance run (dom.desktop.acceptance): why it failed, could not run or was not run, in Dom's words. What the
 # receipt, the owner, a reply's status line and the builder's fix round say; never the page's own text.
 ACCEPTANCE_REASONS = {
+    "picker": "the requested page-only upload picker is missing",
+    "record": "the saved record or its displayed result differs from the requested example",
+    "validation": "invalid fields were saved or the expected warning was missing",
+    "conflict": "a stale edit was not rejected with its draft kept",
+    "record_retry": "the same save was not replayed exactly once after a lost answer",
+    "record_leak": "another group saw or changed the first group's records",
     "missing_page": "the request asked for a page and the plugin has none",
     "wrong_scope": "the page isn't offered where the request says people use it",
     "no_state": "the request needs state the chat shares and keeps, and the plugin keeps none",
@@ -1776,7 +1832,7 @@ ACCEPTANCE_REASONS = {
     "no_sandbox": "the plugin sandbox is not available here",
     "no_browser": "the check container with its browser could not start here",
     "incomplete": "the run stopped before the end",
-    "unsupported": "the request asks for state this check can't drive yet (it checks a number changed by named buttons)",
+    "unsupported": "the request asks for state this check can't drive yet",
     "no_spec": "the build didn't say what the page must do, so the page couldn't be checked: restate it with "
                "draft_plugin's page (shared_state false for a page that keeps nothing)",
     "busy": "the plugin sandbox stayed busy with other calls, so the run couldn't finish",
@@ -1786,6 +1842,10 @@ ACCEPTANCE_REASONS = {
 }
 # The checks a passed run made (dom.desktop.acceptance `script`): the receipt names only these.
 ACCEPTANCE_RAN = {
+    "records": "two viewers created, edited and reopened the same records",
+    "validation": "invalid examples showed their warnings and saved nothing",
+    "conflict": "a stale revision was refused with its draft kept",
+    "record_retry": "replaying a save after a lost answer kept one record",
     "values": "each button changed the number by what was asked",
     "kept": "presses were kept after reopening",
     "shared": "viewers in one group saw each other's presses",

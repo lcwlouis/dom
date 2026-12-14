@@ -46,13 +46,17 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
         if why is not None and not isinstance(why, str):
             raise ValueError("why must be text")
         urls = projects.check_samples(args.get("sample_urls"))
-        page = args.get("page") if isinstance(args.get("page"), dict) else {}
+        spec = projects.check_page_spec(args.get("page"))
+        page = spec or {}
         labels = [str(page.get("value_label") or ""),
                   *(str(button.get("label") or "") for button in page.get("buttons") or [] if isinstance(button, dict))]
+        if records := page.get("records"):
+            labels.extend(records["fields"])
+            for case in [records["create"], records["edit"], records["other"], *records["reject"]]:
+                labels.extend([*case["values"], case.get("row") or case["message"]])
         check_local_private_text(app.config, app.home, [name, brief, why or "", *labels])
         check_url_private_text(app.config, app.home, urls)
         existing = await asyncio.to_thread(projects.read_manifest, app.home.root, projects.OWNER, project)
-        spec = projects.check_page_spec(args.get("page"))
     except (ValueError, projects.ProjectError) as error:
         return f"error: Not started: {error}."
     if spec is None:  # no page stated: never the last build's page reused unseen, and never a page left unchecked
@@ -70,8 +74,7 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
                     "page on this build, from the owner's request.")
         spec = dict(projects.NO_PAGE)
     if why_not := projects.page_unverifiable(spec):  # before any build budget is spent on it
-        return (f"error: Not started: {why_not}. Tell the owner, and ask whether to make it a counter (a number "
-                "and the buttons that change it) or a page that keeps no shared state.")
+        return f"error: Not started: {why_not}. Tell the owner and keep the requested capabilities."
     task = {"brief": f"Make the plugin {name}. {brief.strip()}", "plugin": name}
     if args.get("sample_urls"):
         task["sample_urls"] = args["sample_urls"]  # checked with the build spec: public https:// only
@@ -139,12 +142,76 @@ QUEUED_NOTE = ("A build was queued; it has not run yet. No plugin card exists: o
                "is on and that you'll tell him how it went.")
 
 
+async def _page_capabilities(args: dict, ctx: TurnCtx) -> str:
+    """No draft, project or start card. The caller classifies the request using three small fields."""
+    if not ctx.is_owner_dm():
+        return "error: only available in the owner's DM"
+    scope, state, image = (args.get(key) for key in ("scope", "state", "image_intake"))
+    if scope not in projects.PAGE_SPEC_SCOPES or state not in STATE_TYPES or image not in IMAGE_TYPES:
+        return "Give scope, state and image_intake from the request."
+    lines = [f"Shared state: {'required' if state != 'none' else 'not requested'}."]
+    if state == "records":
+        lines.append("Editable records require group scope." if scope != "group" else
+                     "Editable group records supported. Give page.records with synthetic examples and shared_state true.")
+    elif state == "other":
+        lines.append(projects.page_unverifiable({"shared_state": True}))
+    elif state == "counter":
+        lines.append("Counter supported with value_label, start and buttons.")
+    if image != "none":
+        lines.append("Page-only image intake supported with image_intake picker. No upload goes to a model or backend.")
+    if image == "parse":
+        lines.append(projects.IMAGE_LIMIT)
+    if not ctx.app.config.desktop.builds.enabled or ctx.desktop is None:
+        lines.append("Enable desktop builds to build here.")
+    if not getattr(getattr(ctx.app, "pages", None), "mini_app", False) and scope == "group":
+        lines.append("Enable Mini App sharing to open the page in a group.")
+    return " ".join(lines)
+
+
+STATE_TYPES = ["none", "counter", "records", "other"]
+IMAGE_TYPES = ["none", "picker", "parse"]
+PAGE_CAPABILITIES_TOOL = Tool(
+    name="page_capabilities",
+    description="Before drafting a plugin page or writing its brief, classify the request here. Use records for "
+                "editable shared rows, picker for page-only uploads, parse for extracting fields from an image. "
+                "Report missing capabilities separately and preserve the requested state.",
+    schema={"type": "object", "properties": {
+        "scope": {"type": "string", "enum": list(projects.PAGE_SPEC_SCOPES)},
+        "state": {"type": "string", "enum": STATE_TYPES},
+        "image_intake": {"type": "string", "enum": IMAGE_TYPES}},
+        "required": ["scope", "state", "image_intake"]},
+    handler=_page_capabilities,
+    scopes={"owner_dm"},
+)
+
+
+def _example_schema(key: str) -> dict:
+    return {"type": "object", "properties": {
+        "values": {"type": "array", "items": {"type": "string", "maxLength": 200}, "maxItems": 12},
+        key: {"type": "string", "maxLength": 240}}, "required": ["values", key]}
+
+
+RECORD_SCHEMA = {
+    "type": "object",
+    "description": "Editable group records, shared_state true. Synthetic examples only. Use lowercase field names "
+                   "and one string value per field in order. Give distinct create, edit and second group (other) "
+                   "inputs with exact visible result row text, including calculated amounts. Include reject cases "
+                   "for required validation, with exact warning message. Never include uploaded data.",
+    "properties": {
+        "fields": {"type": "array", "items": {"type": "string"}, "maxItems": 12},
+        **{key: _example_schema("row") for key in ("create", "edit", "other")},
+        "reject": {"type": "array", "items": _example_schema("message"), "maxItems": 5}},
+    "required": ["fields", "create", "edit", "other"],
+}
+
+
 DRAFT_PLUGIN_TOOL = Tool(
     name="draft_plugin",
     description=(
+        "For pages use page_capabilities before composing the brief or examples. "
         "Make a Python plugin: this starts a build on the desktop that writes it, with tests, in its project "
         "plugin-<name>. Describe in brief what it should do, the agent tools, Telegram commands or dashboard panels "
-        "it needs, and whether it needs owner-only offline storage or network access; why is one line for a new "
+        "it needs, and whether it needs per-chat storage or owner-only network access; why is one line for a new "
         "plugin. A network plugin's build has no internet: give up to 3 public https:// sample_urls of the pages it "
         "reads, which Dom saves once before the internet is cut, for its offline tests. Use only public information. Leave out private notes, chat history, memory and credentials: a plugin "
         "that needs an API key names one of the owner's saved secrets (by its name, never its value), which only the "
@@ -175,6 +242,9 @@ DRAFT_PLUGIN_TOOL = Tool(
                     "none": {"type": "boolean", "description": "true: the plugin has no page (nothing else then)"},
                     "scope": {"type": "string", "enum": list(projects.PAGE_SPEC_SCOPES)},
                     "shared_state": {"type": "boolean"},
+                    "records": RECORD_SCHEMA,
+                    "image_intake": {"type": "string", "enum": ["picker", "parse"],
+                                     "description": "Omit for no images. Picker is page-only. Parsing is unavailable."},
                     "value_label": {"type": "string", "maxLength": projects.PAGE_LABEL},
                     "start": {"type": "integer"},
                     "buttons": {"type": "array", "maxItems": projects.PAGE_BUTTONS, "items": {

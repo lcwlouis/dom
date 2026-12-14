@@ -821,7 +821,7 @@ ACCEPT_TEXT = 200_000  # of a frame's visible text, per read (a longer one is cu
 # the control itself (nothing over it, nothing clipping it); and a label given only as text must be visible (not in
 # transparent ink). Answers "pressed", "unusable" (the button is there but a person couldn't press it) or "missing".
 # The label goes in as JSON.
-PRESS = """((label) => {
+PRESS = """(({label, names, values, read}) => {
   const norm = (text) => String(text || '').replace(/\\s+/g, ' ').trim();
   const clear = (color) => color === 'transparent' || /^rgba\\(.*,\\s*0(\\.0+)?\\)$/.test(color);
   const usable = (item, byText) => {
@@ -838,8 +838,25 @@ PRESS = """((label) => {
     const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
     return hit !== null && (hit === item || item.contains(hit));
   };
-  for (const field of document.querySelectorAll(
-      'input:not([type]), input[type=text], input[type=search], input[type=number], textarea')) {
+  const fields = [...document.querySelectorAll('input:not([type]), input[type=text], input[type=search], input[type=number], textarea')];
+  const fieldFor = name => fields.find(item => item.name === name && !item.readOnly && usable(item, true));
+  if (read) {
+    const visible = item => usable(item, true) ? norm(item.innerText) : null;
+    const rows = [...document.querySelectorAll('[data-record]')].map(visible);
+    const status = document.querySelector('[data-message]');
+    return JSON.stringify({rows, message: status && visible(status), draft: names.map(name => fieldFor(name)?.value)});
+  }
+  if (names) {
+    if (values) {
+      for (const [i, name] of names.entries()) {
+        const field = fieldFor(name);
+        if (!field) return 'unusable';
+        field.value = values[i];
+        for (const kind of ['input', 'change']) field.dispatchEvent(new Event(kind, { bubbles: true }));
+        if (field.value !== values[i]) return 'unusable';
+      }
+    }
+  } else for (const field of fields) {
     if (field.readOnly || field.value || !usable(field, false)) continue;
     field.value = field.type === 'number' ? '1' : 'Sample item';
     for (const kind of ['input', 'change']) field.dispatchEvent(new Event(kind, { bubbles: true }));
@@ -901,13 +918,17 @@ def accept(req):
                 close_target(cdp, tabs.pop(tab)[0])
             elif do == "press":
                 _, session, found = tabs[tab]
-                pressed = in_frame(cdp, session, found, PRESS % json.dumps(str(step.get("label") or "")))
+                pressed = in_frame(cdp, session, found, PRESS % json.dumps(step))
                 settle(cdp, [item[2] for item in tabs.values()], calls)
                 say({"pressed": index, "found": pressed == "pressed", "unusable": pressed == "unusable"})
             elif do == "read":
                 _, session, found = tabs[tab]
-                text = in_frame(cdp, session, found, READ)
-                text = " ".join(text.split()) if isinstance(text, str) else None
+                expression = PRESS % json.dumps({**step, "read": True}) if step.get("names") else READ
+                text = in_frame(cdp, session, found, expression)
+                if not step.get("names"):
+                    text = " ".join(text.split()) if isinstance(text, str) else None
+                elif not isinstance(text, str):
+                    text = None
                 say({"read": index, "text": text[:ACCEPT_TEXT] if text is not None else None,
                      "cut": text is not None and len(text) > ACCEPT_TEXT})
     finally:
