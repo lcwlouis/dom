@@ -1,7 +1,9 @@
 """Offline latency harness. Run with pytest -rP to print the four measured turns."""
 
+import asyncio
 import json
 from datetime import datetime, timedelta, timezone
+from threading import Event
 from types import SimpleNamespace
 
 import httpx
@@ -102,7 +104,7 @@ async def test_offline_turn_phases(store, tmp_path, monkeypatch, build, tools, r
     assert tuple(timing[name] for name in names) == expected
     assert sum(timing[name] for name in names) + timing["other_ms"] == timing["total_ms"] == elapsed
     assert timing["first_useful_response_ms"] == elapsed
-    assert timing["tool_calls"] == timing["store_reads"] == tools
+    assert timing["tool_calls"] == timing["store_operations"] == tools
     assert timing["build_active"] is build
     assert result["model"] == ("backup-actual" if repair else "sample-actual")
     assert result["fallback"] is repair
@@ -115,3 +117,33 @@ async def test_historical_turn_timing_defaults_to_unknown(store):
     result = _turn_timing_summary((await store.recent_turns())[0])
     assert set(result["phase_timings"].values()) == {"unknown"}
     assert result["cost_usd"] == "unknown"
+
+async def test_concurrent_direct_sql_does_not_count_toward_traced_store_work(store, monkeypatch):
+    entered_read = Event()
+    direct_read_finished = Event()
+    original_read = store._kv_get
+
+    def paused_read(key):
+        # The worker holds the store lock while another thread uses the same connection directly.
+        entered_read.set()
+        assert direct_read_finished.wait(timeout=2)
+        return original_read(key)
+
+    async def direct_read():
+        try:
+            assert await asyncio.to_thread(entered_read.wait, 2)
+            row = await asyncio.to_thread(lambda: store._conn.execute("SELECT 1 UNION ALL SELECT 2").fetchall())
+            assert [item[0] for item in row] == [1, 2]
+            await asyncio.to_thread(lambda: store._conn.execute("SELECT 3").fetchone())
+        finally:
+            direct_read_finished.set()
+
+    async def traced_operations(trace):
+        with turn_log.track(trace):
+            await store.kv_get("sample")
+            await store.kv_set("sample", "value")
+
+    monkeypatch.setattr(store, "_kv_get", paused_read)
+    trace = turn_log.TurnTrace()
+    await asyncio.wait_for(asyncio.gather(traced_operations(trace), direct_read()), timeout=3)
+    assert trace.store_operations == 2  # one read and one write

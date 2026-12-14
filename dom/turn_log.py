@@ -95,7 +95,7 @@ def known_cost(value: object) -> float | None:
 PHASES = ("delivery", "tool_execution", "repair_retry", "generation", "queue_wait")
 PHASE_FIELDS = (
     *(f"{phase}_ms" for phase in PHASES), "other_ms", "total_ms",
-    "first_useful_response_ms", "tool_calls", "store_reads", "build_active",
+    "first_useful_response_ms", "tool_calls", "store_operations", "build_active",
 )
 
 
@@ -132,7 +132,7 @@ class TurnTrace:
 
     phase_spans: list[tuple[str, float, float]] = field(default_factory=list)
     tool_calls: int = 0
-    store_reads: int = 0
+    store_operations: int = 0
     first_useful_at: float | None = None
 
     def phases(self, started: float, ended: float) -> dict:
@@ -162,7 +162,7 @@ class TurnTrace:
                 if self.first_useful_at is not None and self.first_useful_at >= started else None
             ),
             "tool_calls": self.tool_calls,
-            "store_reads": self.store_reads,
+            "store_operations": self.store_operations,
         }
 
     def add_timing(self, what: str, elapsed_ms: int) -> None:
@@ -181,7 +181,7 @@ class TurnTrace:
         self.events[:0] = other.events
         self.phase_spans.extend(other.phase_spans)
         self.tool_calls += other.tool_calls
-        self.store_reads += other.store_reads
+        self.store_operations += other.store_operations
         if other.first_useful_at is not None and (
             self.first_useful_at is None or other.first_useful_at < self.first_useful_at
         ):

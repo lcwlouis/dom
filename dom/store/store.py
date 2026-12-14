@@ -1008,19 +1008,9 @@ class Store(
 
         def locked() -> T:
             with self._lock:
-                if trace is None or trace.kind != "turn" or trace.sealed:
-                    return fn(*args)
-
-                def count_read(sql: str) -> None:
-                    # Count read statements, including the SELECTs in a mixed read/write store operation.
-                    if sql.lstrip()[:6].upper() == "SELECT":
-                        trace.store_reads += 1
-
-                self._conn.set_trace_callback(count_read)
-                try:
-                    return fn(*args)
-                finally:
-                    self._conn.set_trace_callback(None)
+                if trace is not None and trace.kind == "turn" and not trace.sealed:
+                    trace.store_operations += 1
+                return fn(*args)
 
         return await asyncio.to_thread(locked)
 
