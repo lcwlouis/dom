@@ -1,0 +1,1 @@
+- **Permission choices in Settings.** Review each change before saving. With the opener rollout enabled, you can require approval before Dom starts a conversation with a friend or group.

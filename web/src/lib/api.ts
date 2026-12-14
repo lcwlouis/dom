@@ -410,11 +410,18 @@ export type ModelList = { listable: boolean; models: ListedModel[]; fetched_at: 
 export type TestResult = { ok: boolean; latency_ms: number; reply: string | null; error: string | null; provider: string | null };
 
 /** GET/POST /api/permissions (dom/web/model_settings.py). */
-/** available is false when nothing set up can serve a studio switch; needs says what to set up first. */
-export type Permission = {
+export type AccessLevel = "off" | "ask" | "allow";
+export type AccessControl = {
   id: string;
   label: string;
   description: string;
+  level: AccessLevel;
+  levels: AccessLevel[];
+  level_revision: string;
+};
+export type ActionControl = AccessControl & { area: "google" | "desktop" | "guests" };
+/** available is false when nothing set up can serve a studio switch; needs says what to set up first. */
+export type Permission = AccessControl & {
   enabled: boolean;
   available: boolean;
   needs: string | null;
@@ -444,6 +451,7 @@ export type JobsLimits = {
 export type Permissions = {
   revision: string;
   items: Permission[];
+  actions: ActionControl[];
   desktop_steps: BoundedNumber;
   profile_photo_every_days: ProfileInterval;
   reply_controls: ReplyControls;
