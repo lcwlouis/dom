@@ -1,11 +1,11 @@
 """Viewer uploads for plugin pages (plugins-as-builds spec §7): where an upload's file lives, and when it goes.
 
-A page with `uploads = true` lets its viewers add JPEG, PNG or WebP images and PDFs, checked and rebuilt first
+The legacy storage API accepts JPEG, PNG or WebP images and PDFs, checked and rebuilt first
 (dom.plugins.page_media.prepare_upload). Each file is kept at `<home>/plugin-uploads/<plugin>/<chat>/<id>.<ext>`, with
 a `plugin_uploads` row saying whose chat, which viewer id, what kind and how big. A chat holds CHAT_BYTES per plugin;
 a file goes after KEEP_DAYS, when its uploader or the owner deletes it, when the plugin is deleted, or when the chat is
-forgotten. A group upgraded to a supergroup takes its files along (`move_chat`). Uploads are seen only by that
-plugin's page in that chat: never by Dom, his model, memory, search, the plugin's code or backups (dom.backup leaves
+forgotten. A group upgraded to a supergroup takes its files along (`move_chat`). The current shell uses local previews only. Stored files are scoped to the
+plugin and chat and unavailable to the generated page: never by Dom, his model, memory, search, the plugin's code or backups (dom.backup leaves
 FOLDER out).
 """
 

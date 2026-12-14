@@ -18,6 +18,18 @@ class SandboxError(RuntimeError):
     pass
 
 
+class ActionNotDispatched(SandboxError):
+    """The caller knows no browser input was sent."""
+
+
+class FileMissing(SandboxError):
+    """The sandbox file API returned HTTP 404."""
+
+    def __init__(self, path: str):
+        super().__init__("sandbox file not found")
+        self.path = path
+
+
 class NotRemoved(SandboxError):
     """The container finished its work but could not be removed afterwards."""
 
@@ -404,6 +416,8 @@ class SandboxClient:
         return await self._json("browser/page/elements")
 
     async def click(self, selector_or_index: str | int) -> Any:
+        if isinstance(selector_or_index, str) and not selector_or_index.strip():
+            raise ActionNotDispatched("click needs a selector or an index")
         field = "index" if isinstance(selector_or_index, int) else "selector"
         return await self._json("browser/page/click", {field: selector_or_index})
 
@@ -487,6 +501,24 @@ class SandboxClient:
             if isinstance(inner, dict):
                 return inner
         return None
+
+    async def document_identity(self, expected_url: str) -> tuple[str, float] | None:
+        result = await self._eval_dict(
+            "({href: location.href, time_origin: performance.timeOrigin})",
+        )
+        if result and result.get("href") == expected_url and type(result.get("time_origin")) in (float, int):
+            return expected_url, result["time_origin"]
+        return None
+
+    async def navigation_probe(
+        self, selector: str | int | None, fields: list[str], *, expected_url: str, baseline: bool = False,
+        watch: tuple[str, bool] | None = None,
+    ) -> dict[str, Any] | None:
+        from dom.desktop.navigation import target_expression
+
+        if (isinstance(selector, str) and len(selector) > 180) or len(expected_url) > 2048:
+            return None
+        return await self._eval_dict(target_expression(selector, fields, expected_url=expected_url, baseline=baseline, watch=watch))
 
     async def verify_login_field(
         self, kind: str, *, stamp: bool = False, timeout: int = 5,
@@ -630,4 +662,7 @@ class SandboxClient:
         )
 
     async def download_file(self, path: str, *, max_bytes: int | None = None) -> bytes:
-        return await self._bytes("file/download", params={"path": path}, max_bytes=max_bytes)
+        response, content = await self._fetch("GET", "file/download", limit=max_bytes, params={"path": path})
+        if response.status_code == 404:
+            raise FileMissing(path)
+        return self._check(response, content, envelope=False)
