@@ -19,6 +19,8 @@
 | | [Reminders and assistant mode](guides/reminders-and-assistant.md) | [WhatsApp reader (Mac)](guides/whatsapp-reader.md) |
 | | [Stickers and GIFs](guides/stickers-and-gifs.md) | |
 
+[Offline desktop step-budget evaluation](guides/desktop-budget-evaluation.md)
+
 ## Concepts
 
 - [How Dom works](concepts/how-dom-works.md)
