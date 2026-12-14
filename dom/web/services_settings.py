@@ -86,6 +86,12 @@ class ServiceView(BaseModel):
     children: list[ServiceView] = []
     can_test: bool = False
     restart_required: bool = False
+    # None means this service has no evidence for the fact. A configured credential is never a probe.
+    configured: bool | None = None
+    connected: bool | None = None
+    permitted: bool | None = None
+    working: bool | None = None
+    pending_restart: bool | None = None
 
 
 class Notice(BaseModel):
@@ -135,6 +141,7 @@ def _klipy(app: App, config: Config) -> ServiceView:
         state, detail = "ok", "Key set: Dom can send reaction GIFs."
     return ServiceView(
         id="klipy", label="GIFs (KLIPY)", state=state, detail=detail, can_test=True,
+        configured=bool(key), pending_restart=bool(key) and app.gifs is None,
         help="Dom searches KLIPY for a reaction GIF with a short query and nothing about the chat. Get a key from KLIPY.",
         fields=[_secret(KLIPY, "KLIPY API key", key, f"Stored in .env as {KLIPY}. Paste a new key to replace it.")],
     )
@@ -174,6 +181,10 @@ def _studio(app: App, config: Config) -> ServiceView:
         state, detail = "ok", "Set up. Press Test to check it now."
     return ServiceView(
         id="studio", label="Local studio", state=state, detail=detail, can_test=True,
+        configured=bool(studio.base_url and token), permitted=studio.enabled,
+        connected=bool(app.studio and app.studio.ready),
+        working=False if state == "error" else True if app.studio and app.studio.ready else None,
+        pending_restart=bool(studio.enabled and studio.base_url and token and app.studio is None),
         help="The media server that makes Dom's voice notes, round videos and photos: on this machine, or on a rented "
              "cloud GPU. " + STUDIO_NOTE_TAILSCALE,
         fields=[
@@ -231,6 +242,7 @@ def _desktop(app: App, config: Config) -> ServiceView:
             else "Ready." if len(children) == 1 else f"All {len(children)} hosts ready.")
     return ServiceView(
         id="desktop", label="Desktop hosts", state=state, detail=detail, children=children,
+        configured=bool(hosts), working=state == "ok" if fleet and hosts else None,
         help="Machines that run Dom's desktop. Hosts, limits and isolation are read when Dom starts, so a change "
              "applies after a restart. " + _guest_limits(config),
         restart_required=config.desktop != app.config.desktop or config.desktop_mode != app.config.desktop_mode,
@@ -291,6 +303,8 @@ def _host(app: App, config: Config, host: DesktopHost) -> ServiceView:
                 if running else "Idle: it starts when a task needs it."
     return ServiceView(
         id=f"desktop:{host.name}", label=host.name, state=state, detail=detail, fields=fields,
+        configured=state != "missing", working=False if state == "error" else None,
+        pending_restart=config.desktop != app.config.desktop or config.desktop_mode != app.config.desktop_mode,
         help=f"A {host.mode} desktop host.", restart_required=True,
     )
 
@@ -321,6 +335,9 @@ def _t3(app: App, config: Config) -> ServiceView:
         state, detail = "ok", "Signed in. Press Test to check the linked machines."
     return ServiceView(
         id="t3", label="T3 Code", state=state, detail=detail, can_test=True,
+        configured=bool(bridge and bridge.available()), permitted=t3.enabled,
+        connected=bool(bridge and bridge.available() and (expires is None or expires > time.time())),
+        working=bool(bridge.reachable) if bridge and bridge.reachable is not None else None,
         help=f"Lets you look at coding projects and threads on linked machines from your DM. Version {t3.version} "
              f"on port {t3.port}, loopback only.",
         fields=[

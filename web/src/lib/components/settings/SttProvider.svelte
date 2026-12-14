@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { useLookScope } from "$lib/look.svelte";
+  import Facts from "./Facts.svelte";
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Activity from "@lucide/svelte/icons/activity";
   import AudioLines from "@lucide/svelte/icons/audio-lines";
@@ -36,6 +38,7 @@
   let saving = $state(false);
   let testing = $state(false);
   let testResult = $state<TestResult | null>(null);
+  const scope = useLookScope();
   const id = "stt-provider";
 
   function sync(loaded: SttView) {
@@ -268,6 +271,9 @@
       <p class="rounded-lg bg-raised/60 px-3 py-2 font-mono text-xs break-all text-muted-foreground">
         {view.base_url} · {view.model}{view.language ? ` · ${view.language}` : ""}{view.api_key_env ? ` · ${view.api_key_env}` : ""}
       </p>
+      {#if scope()}
+        <Facts configured={!view.api_key_env || view.key_set} working={testResult?.ok} />
+      {/if}
       {#if view.api_key_env && !view.key_set}<p class="text-sm text-coral">Add {view.api_key_env} to .env</p>{/if}
       <div>
         <p class="kicker">Used by</p>

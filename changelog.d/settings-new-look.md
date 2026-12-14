@@ -1,0 +1,1 @@
+- **Settings in the New look.** Inspect model fallbacks and service status, check setup, and explore 30 days of spending with keyboard controls and editable limits.

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { useLookScope } from "$lib/look.svelte";
+  import Facts from "./Facts.svelte";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import { onMount } from "svelte";
   import Trash2 from "@lucide/svelte/icons/trash-2";
@@ -30,6 +32,7 @@
     if (view.status === "connected") return "ok" as const;
     return view.client_id_set && view.client_secret_set && view.redirect_uri ? ("off" as const) : ("missing" as const);
   });
+  const scope = useLookScope();
   const look = $derived(SERVICE_STATE[health]);
   const detail = $derived.by(() => {
     if (!view) return "";
@@ -146,7 +149,7 @@
   <div class="flex flex-wrap items-start gap-x-3 gap-y-1">
     <span class={cn("mt-0.5 inline-flex items-center gap-1.5", look.tone)} data-state={health}>
       <look.icon class="size-4" aria-hidden="true" />
-      <span class="sr-only">{look.label}:</span>
+      {#if !scope()}<span class="sr-only">{look.label}:</span>{/if}
     </span>
     <div class="min-w-0 flex-1">
       <div class="flex flex-wrap items-center gap-1.5">
@@ -156,7 +159,7 @@
           sees only files he made and files you hand him. Every change to a calendar, doc or sheet and every draft asks you first, and Dom
           never sends mail. Each switch is off until you turn it on.
         </InfoGlyph>
-        <Badge variant="outline" class={look.tone}>{look.label}</Badge>
+        {#if !scope()}<Badge variant="outline" class={look.tone}>{look.label}</Badge>{/if}
       </div>
       {#if failed && !view}
         <p class="mt-0.5 text-sm text-coral">Couldn't load Google's status ({failed}).</p>
@@ -167,6 +170,20 @@
   </div>
 
   {#if view}
+    {#if scope()}
+      {@const configured = Boolean(view.client_id_set && view.client_secret_set && view.redirect_uri)}
+      <Facts {configured} connected={view.status === "connected"} permitted="By capability" />
+      <details>
+        <summary class="cursor-pointer text-sm font-medium">Google access by capability</summary>
+        <ul class="divide-y">
+          {#each view.switches as item (item.id)}
+            <li class="py-2 text-sm">{item.label}
+              <Facts {configured} connected={view.status === "connected"} permitted={item.on && item.granted} />
+            </li>
+          {/each}
+        </ul>
+      </details>
+    {/if}
     <ul class="flex flex-wrap gap-1.5 text-sm" aria-label="Google credentials in .env">
       <li><Badge variant={view.client_id_set ? "secondary" : "outline"}>Client ID: {view.client_id_set ? "set" : "not set"}</Badge></li>
       <li><Badge variant={view.client_secret_set ? "secondary" : "outline"}>Client secret: {view.client_secret_set ? "set" : "not set"}</Badge></li>
