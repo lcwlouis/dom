@@ -14,6 +14,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from dom.desktop import inspect_events
 from dom.plugins.manifest import NETWORK_NOTICE
 from dom.plugins.trial import STORAGE_NOTICE, test_run_detail
 from dom.presence import read_habits
@@ -197,6 +198,41 @@ async def _view(app, kind: str = "", source: str = "", linked: int | None = None
         for card in data["cards"]
     ]
     desktop_permissions = await app.desktop_permissions.pending_requests() if not kind and not source else []
+    active_builds: list[dict] = []
+    if not kind and not source and app.owner_id is not None:
+        raw_perms = await app.store.pending_desktop_permission_requests() if desktop_permissions else []
+        task_ids = {row["task_id"] for row in raw_perms if row.get("task_id")}
+        tasks_by_id: dict[int, dict] = {}
+        for tid in task_ids:
+            task_row = await app.store.get_desktop_task(app.owner_id, tid)
+            if task_row is not None:
+                tasks_by_id[tid] = task_row
+        perm_task_map = {row["id"]: tasks_by_id.get(row["task_id"]) for row in raw_perms if row.get("task_id")}
+        for perm in desktop_permissions:
+            task_row = perm_task_map.get(perm["id"])
+            if task_row is not None:
+                perm["task"] = {
+                    "id": task_row["public_id"],
+                    "attempt": int(task_row.get("attempt") or 1),
+                    "status": task_row["status"],
+                    "brief": task_row["brief"],
+                }
+        if app.desktop_worker is not None:
+            for task_row in await app.store.desktop_tasks(app.owner_id, active=True):
+                if task_row.get("project") or task_row.get("build_json"):
+                    att = int(task_row.get("attempt") or 1)
+                    obs = await inspect_events.recent(app.store, task_row["id"], att, chat_id=app.owner_id)
+                    summary = inspect_events.build_inspect_summary(obs, attempt=att, now=app.dispatch.now())
+                    active_builds.append({
+                        "id": task_row["public_id"],
+                        "attempt": att,
+                        "status": task_row["status"],
+                        "brief": task_row["brief"],
+                        "project": task_row.get("project"),
+                        "container": task_row.get("container") or "default",
+                        "headline": summary["headline"],
+                        "last_at": summary["last_at"],
+                    })
     secret_requests = await app.secret_requests.pending_list() if not kind and not source else []
     return {
         "linked": await linked_ref(app, "p", linked),
@@ -211,6 +247,7 @@ async def _view(app, kind: str = "", source: str = "", linked: int | None = None
         "source_labels": {source: source_label(source) for source in data["sources"]},
         "chats": data["pending_chats"], "sending": data["sending"], "cards": cards,
         "desktop_permissions": desktop_permissions,
+        "active_builds": active_builds,
         "secret_requests": secret_requests,
         "settled": [
             {"id": row["public_id"], "label": row["label"], "status": row["status"], "outcome": row["outcome"], "title": row["title"], "created_at": row["created_at"]}

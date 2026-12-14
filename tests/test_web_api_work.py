@@ -684,3 +684,269 @@ async def test_a_key_used_for_a_different_reminder_is_refused_not_answered_with_
         with pytest.raises(ReminderKeyReused):
             await app.dispatch.reminders.place("2026-01-02T10:00", "Something else", "normal", "", key=form()["key"])
     assert len(await app.dispatch.reminders.list_all()) == 1
+
+
+async def test_desk_inspect_empty_then_changed_and_budget_extensions(make_app, browser):
+    from datetime import datetime, timezone
+    from dom.desktop import inspect_events
+
+    app = make_app()
+    two_containers(app)
+    task_id = await app.store.enqueue_desktop_task(OWNER, "Verify shared group tally")
+    assert task_id is not None
+    await app.store.update_desktop_task(task_id, OWNER, ("queued",), "running")
+    await app.store.set_desktop_budget(task_id, 50, extra_steps=15, auto_extra_steps=15)
+
+    async with browser(app) as client:
+        before = (await client.get("/api/work/desk")).json()
+        task = before["task"]
+        assert task["attempt"] == 1
+        assert task["total_steps_budget"] == 65
+        assert task["inspect"]["headline"] == "No activity reported yet"
+        assert task["inspect"]["summary"] == "No activity reported yet."
+        assert task["inspect"]["observations"] == []
+
+        await inspect_events.record(
+            app.store,
+            chat_id=OWNER,
+            task_id=task_id,
+            attempt=1,
+            kind="accept",
+            phase="group_sync",
+            outcome="changed",
+            artifact_kind="window_a",
+            at=datetime.now(timezone.utc),
+        )
+        after = (await client.get("/api/work/desk")).json()
+        inspect_data = after["task"]["inspect"]
+        assert inspect_data["headline"] == "Testing group sync · Window A changed"
+        assert inspect_data["last_outcome"] == "changed"
+        assert inspect_data["last_result"] == "Window A changed"
+        assert inspect_data["age_seconds"] is not None
+        assert len(inspect_data["observations"]) == 1
+
+
+async def test_desk_inspect_isolates_attempts_reused_containers_and_finished_receipts(make_app, browser):
+    import json
+    from dom.desktop import inspect_events
+
+    app = make_app()
+    two_containers(app)
+    first_id = await app.store.enqueue_desktop_task(OWNER, "Build tally plugin")
+    assert first_id is not None
+    await app.store.update_desktop_task(first_id, OWNER, ("queued",), "running")
+    await inspect_events.record(
+        app.store, chat_id=OWNER, task_id=first_id, attempt=1,
+        kind="run_check", phase="unit_tests", outcome="failed", artifact_kind="tests", reason="tests",
+    )
+    await inspect_events.record(
+        app.store, chat_id=OWNER, task_id=first_id, attempt=1,
+        kind="retry", phase="fix", outcome="ok", artifact_kind="tests", reason="fix_round",
+    )
+    receipt = {
+        "project": "owner/plugin-tally",
+        "outcome": "done",
+        "checks": ["tests", "plugin"],
+        "manifest": {"test": "pytest -q tests/secret_path.py", "run": "python3 -m app"},
+        "tests_changed": ["tests/secret_path.py"],
+        "tests": {"status": "pass", "seconds": 1.2},
+        "plugin": {"name": "tally", "tests": "pass", "trial": "pass", "page": "pass"},
+    }
+    app.store._conn.execute(
+        "UPDATE desktop_tasks SET project = 'owner/plugin-tally', receipt_json = ? WHERE id = ?",
+        (json.dumps(receipt), first_id),
+    )
+    await app.store.update_desktop_task(first_id, OWNER, ("running",), "done", result="Tally built.")
+
+    # Reuse the same default container for a second task.
+    second_id = await app.store.enqueue_desktop_task(OWNER, "Inspect calendar page")
+    assert second_id is not None
+    await app.store.update_desktop_task(second_id, OWNER, ("queued",), "running")
+
+    async with browser(app) as client:
+        # New task on the reused container never inherits the old task's observations.
+        desk = (await client.get("/api/work/desk")).json()
+        assert desk["task"]["id"] == ref(app, "d", second_id)
+        assert desk["task"]["inspect"]["headline"] == "No activity reported yet"
+        assert desk["task"]["inspect"]["observations"] == []
+
+        # Mismatched attempt never leaks active attempt's events.
+        await inspect_events.record(
+            app.store, chat_id=OWNER, task_id=second_id, attempt=1,
+            kind="browse", phase="explore", outcome="ok", artifact_kind="page",
+        )
+        mismatched = (await client.get("/api/work/desk", params={"task": ref(app, "d", second_id), "attempt": 2})).json()
+        assert mismatched["task"]["inspect"]["attempt"] == 1
+        assert len(mismatched["task"]["inspect"]["observations"]) == 1
+        assert mismatched["focused_inspect"]["attempt"] == 2
+        assert mismatched["focused_inspect"]["is_active_attempt"] is False
+        assert mismatched["focused_inspect"]["observations"] == []
+
+        # Finished task deep link includes receipt lines and attempt observations (including the earlier failed check).
+        finished = (await client.get("/api/work/desk", params={"task": ref(app, "d", first_id), "attempt": 1})).json()
+        hist = next(row for row in finished["history"] if row["id"] == ref(app, "d", first_id))
+        assert hist["attempt"] == 1
+        assert hist["receipt_lines"]
+        assert all("pytest" not in line and "secret_path.py" not in line for line in hist["receipt_lines"])
+        assert [obs["outcome"] for obs in hist["inspect"]["observations"]] == ["ok", "failed"]
+
+
+async def test_waiting_and_dm_notices_link_to_exact_task_and_attempt(make_app, browser):
+    from dom.config import WebConfig
+    from dom.desktop import inspect_events
+
+    app = make_app()
+    app.config = app.config.model_copy(update={"web": WebConfig(public_url="https://example.org")})
+    two_containers(app)
+    task_id = await app.store.enqueue_desktop_task(OWNER, "Build helper plugin")
+    assert task_id is not None
+    app.store._conn.execute(
+        "UPDATE desktop_tasks SET project = 'owner/plugin-helper', build_json = '{\"kind\":\"owner\",\"name\":\"plugin-helper\"}' WHERE id = ?",
+        (task_id,),
+    )
+    assert await app.store.bump_desktop_task_attempt(task_id, OWNER) == 2
+    await app.store.update_desktop_task(task_id, OWNER, ("queued",), "running")
+    await inspect_events.record(
+        app.store, chat_id=OWNER, task_id=task_id, attempt=2,
+        kind="accept", phase="group_sync", outcome="changed", artifact_kind="window_a",
+    )
+    req = await app.desktop_permissions.open_request(
+        action="visit_site", site="example.org", detail="Open example.org", task_id=task_id,
+    )
+    task_ref = ref(app, "d", task_id)
+
+    async with browser(app) as client:
+        waiting = (await client.get("/api/waiting")).json()
+        perm = next(item for item in waiting["desktop_permissions"] if item["id"] == req.id)
+        assert perm["task"]["id"] == task_ref and perm["task"]["attempt"] == 2
+        build = next(item for item in waiting["active_builds"] if item["id"] == task_ref)
+        assert build["attempt"] == 2 and build["headline"] == "Testing group sync · Window A changed"
+
+    await app.dispatch.desktop_budget_ask(task_id, 50, OWNER, 25, "tok", why="steps")
+    budget_buttons = [
+        button.url for call_item in app.bot.of("send", OWNER)
+        for row_buttons in call_item[3]["reply_markup"].inline_keyboard
+        for button in row_buttons if button.url
+    ]
+    assert budget_buttons == [f"https://example.org/app/work?task={task_ref}&attempt=2"]
+
+
+async def test_desk_active_task_inspect_never_leaks_other_attempt_and_missing_container_does_not_404(make_app, browser):
+    from dom.desktop import inspect_events
+
+    app = make_app()
+    two_containers(app)
+    task_id = await app.store.enqueue_desktop_task(OWNER, "Retryable build")
+    assert task_id is not None
+    await app.store.update_desktop_task(task_id, OWNER, ("queued",), "running")
+    await inspect_events.record(
+        app.store, chat_id=OWNER, task_id=task_id, attempt=1,
+        kind="run_check", phase="unit_tests", outcome="failed", artifact_kind="tests", reason="tests",
+    )
+    assert await app.store.bump_desktop_task_attempt(task_id, OWNER) == 2
+    task_ref = ref(app, "d", task_id)
+
+    # Second task on a container not present in desktop_worker.lanes (missing container deep link).
+    orphan_id = await app.store.enqueue_desktop_task(OWNER, "Orphan container task", "missing_lane")
+    assert orphan_id is not None
+    await app.store.update_desktop_task(orphan_id, OWNER, ("queued",), "running")
+    orphan_ref = ref(app, "d", orphan_id)
+
+    async with browser(app) as client:
+        # Requesting attempt=1 while active attempt is 2 must NOT put attempt 1 into task["inspect"].
+        res = (await client.get("/api/work/desk", params={"task": task_ref, "attempt": 1})).json()
+        assert res["task"]["attempt"] == 2
+        assert res["task"]["inspect"]["attempt"] == 2
+        assert res["task"]["inspect"]["headline"] == "No activity reported yet"
+        assert res["task"]["inspect"]["observations"] == []
+        assert res["focused_inspect"]["attempt"] == 1
+        assert res["focused_inspect"]["is_active_attempt"] is False
+        assert [obs["outcome"] for obs in res["focused_inspect"]["observations"]] == ["failed"]
+        assert all("task_id" not in obs for obs in res["focused_inspect"]["observations"])
+
+        # Deep link to a task on a missing container must return 200 (not 404).
+        orphan_res = await client.get("/api/work/desk", params={"task": orphan_ref, "attempt": 1})
+        assert orphan_res.status_code == 200
+        assert orphan_res.json()["container"] == "default"
+
+
+async def test_desk_inspect_reflects_real_worker_actions_and_empty_history(make_app, browser):
+    app = make_app()
+    first_done, second_done = asyncio.Event(), asyncio.Event()
+    continue_first, continue_second = asyncio.Event(), asyncio.Event()
+
+    async def second_click():
+        first_done.set()
+        await continue_first.wait()
+        return call("click", selector_or_index="#second-fixture-control")
+
+    async def finish():
+        second_done.set()
+        await continue_second.wait()
+        return call("finish", result="Stopped", outcome="partial")
+
+    worker = await worker_for(
+        app, call("click", selector_or_index="#first-fixture-control"), second_click, finish,
+        {"content": '{"bubbles":[{"text":"done"}]}'},
+    )
+    outcomes = iter((True, False))
+
+    async def click(selector_or_index):
+        return {"success": next(outcomes), "detail": "raw browser response marker"}
+
+    worker.sandbox.click = click
+    empty_id = await app.store.enqueue_desktop_task(OWNER, "An older task")
+    await app.store.update_desktop_task(empty_id, OWNER, ("queued",), "done")
+
+    async with browser(app) as client:
+        empty_ref = ref(app, "d", empty_id)
+        history = (await client.get("/api/work/desk", params={"task": empty_ref})).json()["history"]
+        empty = next(row["inspect"] for row in history if row["id"] == empty_ref)
+        assert empty["headline"] == "No activity reported yet"
+        assert empty["observations"] == []
+
+        await worker.enqueue(OWNER, "Use local fixture controls")
+        try:
+            async with asyncio.timeout(3):
+                await first_done.wait()
+            before = (await client.get("/api/work/desk")).json()["task"]["inspect"]
+            assert before["last_outcome"] == "ok"
+            assert before["observations"][0]["kind"] == "click"
+
+            continue_first.set()
+            async with asyncio.timeout(3):
+                await second_done.wait()
+            after = (await client.get("/api/work/desk")).json()["task"]["inspect"]
+            assert after["last_outcome"] == "failed"
+            assert after["headline"] != before["headline"]
+            assert [obs["outcome"] for obs in after["observations"] if obs["kind"] == "click"] == ["failed", "ok"]
+            assert "raw browser response marker" not in str(after)
+            assert "fixture-control" not in str(after)
+        finally:
+            continue_first.set()
+            continue_second.set()
+            await wait_task(worker)
+
+
+@pytest.mark.parametrize(("engine", "container_status", "task_status", "headless"), [
+    ("subscription", "ready", "running", True),
+    (None, "starting", "running", False),
+    ("subscription", "ready", "done", True),
+])
+async def test_desk_headless_follows_the_task_not_the_container(
+    make_app, browser, monkeypatch, engine, container_status, task_status, headless,
+):
+    app = make_app()
+    worker = await worker_for(app)
+    monkeypatch.setattr(worker.sandbox, "status", lambda: container_status)
+    build = {"kind": "owner", "name": "fixture", "engine": engine} if engine else None
+    task_id = await app.store.enqueue_desktop_task(OWNER, "Run the fixture", build=build)
+    await app.store.update_desktop_task(task_id, OWNER, ("queued",), task_status)
+    async with browser(app) as client:
+        desk = (await client.get("/api/work/desk")).json()
+        assert desk["status"] == container_status
+        if task_status == "done":
+            task = next(row for row in desk["history"] if row["id"] == ref(app, "d", task_id))
+        else:
+            task = desk["task"]
+        assert task["headless"] is headless
