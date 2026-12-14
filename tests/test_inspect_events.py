@@ -631,3 +631,13 @@ async def test_attempt_bump_timeout_rechecks_persisted_attempt(make_app, monkeyp
     second = await inspect_events.recent(store, task_id, attempt=2)
     assert [event.kind for event in first] == ["start"]
     assert [event.kind for event in second] == (["run_check", "retry"] if committed else [])
+
+
+def test_recorder_allows_acceptance_reasons_including_i152():
+    from dom import projects
+
+    reasons = set(projects.ACCEPTANCE_REASONS) | {
+        "picker", "record", "validation", "conflict", "record_retry", "record_leak",
+    }
+    assert reasons <= inspect_events.REASONS
+    assert all(inspect_events.describe_observation("accept", "accept", "failed", reason=reason)[3] for reason in reasons)

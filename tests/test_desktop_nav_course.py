@@ -39,7 +39,7 @@ def _assert_trace_well_formed(trace: NavigationTrace) -> None:
     assert round_tripped == trace
     assert trace.tool_calls == trace.model_calls == len(trace.steps) > 0
     terminal_actions = {"page_cycle": "click", "field_not_retained": "fill", "export_stalled": "read_page"}
-    assert trace.steps[-1].action.tool == terminal_actions.get(trace.stop_reason, "finish")
+    assert trace.steps[-1].action.tool == terminal_actions.get(trace.stop_reason, "finish"), (trace.stop_reason, trace.metadata)
     assert trace.elapsed_seconds >= 0.0
 
 
@@ -338,9 +338,11 @@ async def test_unwritten_submit_can_be_retried(make_app, cdp_browser, tmp_path, 
         make_app, cdp_browser, tmp_path, "form_rerender", variant, model_factory=RetriesValidation,
         fail_first_submit_click=failed_click,
     )
-    assert trace.task_success, trace.metadata
-    assert trace.metadata["submits"] == trace.records_created == 1
+    assert trace.task_success is failed_click, trace.metadata
+    assert trace.metadata["submits"] == trace.records_created == int(failed_click)
     assert len([s for s in trace.steps if s.action.tool == "click"]) == 2
+    if not failed_click:
+        assert trace.stop_reason == "submit_unverified"
 
 
 @pytest.mark.parametrize("text", ["More options", "Show more"])
@@ -421,13 +423,13 @@ async def test_read_page_failure_after_click_keeps_the_action_result(make_app, c
 
 
 def test_verified_receipt_releases_the_form_and_retains_proof():
-    state = navigation.Navigation(filled={"#amount": "250.00"})
+    state = navigation.Navigation(filled={"#vendor": "Acme Corp", "#amount": "250.00"})
     form = "https://fixture.test/form"
     history = "https://fixture.test/history"
     state.begin_submit(form, {"url": history, "rows": []}, "#save")
-    state.observe_receipt(history, "- EXP-3 | 250.00")
+    state.observe_receipt(history, "- EXP-3 | Acme Corp | 250.00")
     assert state.submit_url is None and not state.filled
-    assert state.finish_problem("EXP-3 | $250") is None
+    assert state.finish_problem("EXP-3 | Acme Corp | $250") is None
     assert state.repeats_completed(form, "#save")
     state.filled["#amount"] = "275.00"
     assert not state.repeats_completed(form, "#save")
@@ -500,10 +502,10 @@ async def test_large_history_probe_fits_production_evaluate_limit(cdp_browser, t
     assert all(len(row.encode()) <= 100 for row in snapshot["baseline"]["rows"])
 
 
-def test_validation_error_releases_receipt_requirement():
+def test_proven_non_dispatch_releases_receipt_requirement():
     state = navigation.Navigation(filled={"#amount": "250"})
     state.begin_submit("https://fixture.test/form", None, "#save")
-    state.validation_error()
+    state.cancel_undispatched()
     assert state.finish_problem("") is None
 
 
@@ -686,13 +688,13 @@ async def test_unconfirmed_submit_at_limit_does_not_call_discarded_wrap_up(make_
 
 
 def test_direct_receipt_accepts_standalone_positive_confirmation_without_id():
-    state = navigation.Navigation(filled={"#amount": "10.00"})
+    state = navigation.Navigation(filled={"#vendor": "Acme Corp", "#amount": "10.00"})
     form = "https://fixture.test/form"
     landed = "https://fixture.test/receipt"
     state.begin_submit(form, None, "#save", snapshot=submit_document(form))
-    state.observe_receipt(landed, "Saved!\nTotal: 10.00", from_submit=True,
+    state.observe_receipt(landed, "Saved!\nAcme Corp\nTotal: 10.00", from_submit=True,
                           landing=receipt_document(landed))
-    assert state.finish_problem("Total: 10.00") is None
+    assert state.finish_problem("Acme Corp Total: 10.00") is None
 
 
 
@@ -701,7 +703,10 @@ def submit_document(url):
 
 
 def receipt_document(url):
-    return {"time_origin": 2, "navigation_url": url, "active_submit": False, "failure_text": False, "http_status": 200}
+    return {
+        "time_origin": 2, "navigation_url": url, "active_submit": False, "frames_verified": True,
+        "failure_text": False, "http_status": 200,
+    }
 
 
 @pytest.mark.parametrize("wording", [
@@ -831,3 +836,86 @@ async def test_unconfirmed_submit_refuses_retry_before_dispatch(
 
 def test_implicit_get_sort_button_is_not_a_write():
     assert not navigation.is_submit({"tag": "button", "text": "Sort by date", "type": "submit", "hasForm": True})
+
+
+@pytest.mark.parametrize("status", [
+    "Payment refunded.", "Payment reversed.", "Payment pending.", "Payment processing.",
+    "Payment awaiting settlement.", "Payment on hold.", "Payment status: under review.", "付款失败",
+])
+def test_receipt_conflicting_payment_status_blocks_confirmation(status):
+    form, landed = "https://fixture.test/form", "https://fixture.test/orders/1"
+    state = navigation.Navigation(filled={"#vendor": "Acme Corp", "#amount": "250"})
+    state.begin_submit(form, None, "#submit", snapshot=submit_document(form))
+    row = "EXP-1 | Acme Corp | 250"
+    state.observe_receipt(landed, f"Order confirmed. {status}\n{row}",
+                          from_submit=True, landing=receipt_document(landed))
+    assert state.finish_problem(row) == "submitted_unconfirmed"
+
+
+@pytest.mark.parametrize("page", [
+    "# Acme order\nOrder confirmed.\nVendor: Acme Corp\nTotal: 100\n# Beta order\nVendor: Beta Corp\nTotal: 250",
+    "# New order\nOrder confirmed.\nEXP-2 | Beta Corp | 250\n# History\nEXP-1 | Acme Corp | 250",
+])
+def test_receipt_confirmation_and_values_must_share_one_record(page):
+    form, landed = "https://fixture.test/form", "https://fixture.test/orders/1"
+    state = navigation.Navigation(filled={"#vendor": "Acme Corp", "#amount": "250"})
+    state.begin_submit(form, None, "#submit", snapshot=submit_document(form))
+    state.observe_receipt(landed, page, from_submit=True, landing=receipt_document(landed))
+    assert state.submit_url == form
+
+
+def test_manually_filled_amount_keeps_prefilled_vendor_in_evidence():
+    form, landed = "https://fixture.test/form", "https://fixture.test/orders/1"
+    state = navigation.Navigation(filled={"#amount": "250"})
+    snapshot = {**submit_document(form), "prefilled_complete": True, "prefilled": ["Acme Corp", "250"]}
+    state.begin_submit(form, None, "#submit", snapshot=snapshot)
+    row = "EXP-1 | Beta Corp | 250"
+    state.observe_receipt(landed, "Order confirmed.\n" + row, from_submit=True, landing=receipt_document(landed))
+    assert state.finish_problem(row) == "submitted_unconfirmed"
+
+
+def test_empty_captured_form_cannot_verify_any_new_baseline_row():
+    form, landed = "https://fixture.test/form", "https://fixture.test/history"
+    state = navigation.Navigation()
+    state.begin_submit(form, {"url": landed, "rows": []}, "#submit")
+    row = "EXP-1 | Acme Corp | 250"
+    state.observe_receipt(landed, row)
+    assert state.submit_url == form
+
+
+@pytest.mark.parametrize(("element", "is_write"), [
+    ({"method": "post", "text": "Continue", "type": "submit", "hasForm": True}, True),
+    ({"method": "post", "tag": "input", "type": "text", "hasForm": True}, False),
+    ({"method": "", "text": "Apply", "type": "submit", "hasForm": True, "read_form": True}, False),
+    ({"method": "get", "text": "Search", "type": "submit", "hasForm": True, "search": True}, False),
+])
+def test_native_method_and_filter_form_determine_write_intent(element, is_write):
+    assert navigation.is_submit(element) is is_write
+
+
+@pytest.mark.parametrize("history", ["iframe_control", "opaque_frame", "delayed_control", "formless_save", "localized_button"])
+async def test_landing_with_active_unknown_or_late_control_is_unconfirmed(make_app, cdp_browser, tmp_path, history):
+    trace = await run_navigation_scenario(
+        make_app, cdp_browser, tmp_path, "form_rerender", "redirect",
+        model_factory=DirectReceiptModel, history_variant=history,
+    )
+    assert trace.records_created == 1
+    assert trace.stop_reason == "submitted_unconfirmed", trace.metadata
+
+
+@pytest.mark.parametrize("variant", ["get_fetch_post", "get_xhr_post"])
+async def test_get_markup_with_observed_js_post_arms_receipt_guard(make_app, cdp_browser, tmp_path, monkeypatch, variant):
+    submitted = []
+    begin = navigation.Navigation.begin_submit
+
+    def track(self, *args, **kwargs):
+        submitted.append(args)
+        return begin(self, *args, **kwargs)
+
+    monkeypatch.setattr(navigation.Navigation, "begin_submit", track)
+    trace = await run_navigation_scenario(
+        make_app, cdp_browser, tmp_path, "form_rerender", variant, model_factory=DirectReceiptModel,
+    )
+    assert trace.records_created == 1
+    assert len(submitted) == 1
+    assert trace.task_success is True, trace.metadata

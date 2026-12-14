@@ -30,7 +30,7 @@ import httpx
 from dom.actions import SendFile
 from dom.agent import _well_formed
 from dom.desktop import build as building, checks, guest_files, inspection, navigation, network, offline, samples, subscription, tools
-from dom.desktop.client import DEFAULT_RESOLUTION, PHONE_RESOLUTION, FileMissing, NotRemoved, SandboxClient, SandboxError, url_host
+from dom.desktop.client import DEFAULT_RESOLUTION, PHONE_RESOLUTION, ActionNotDispatched, FileMissing, NotRemoved, SandboxClient, SandboxError, url_host
 from dom.desktop.receipts import record_task_receipt
 from dom.desktop.files import (
     OUTBOX_DIR, bind_inbox, discard_bound, download_results, drop_stale, inbox_dir, safe_filename, upload_inbox,
@@ -495,6 +495,8 @@ class OwnRun:
     listed: set[str] = field(default_factory=set)  # the result addresses, which may be opened as they came
 
 
+PAGE_READS = frozenset({"read_page", "list_elements", "look", "save_screenshot"})
+_RECEIPT_SETTLE_SECONDS = 0.18
 PAGE_TOOLS = frozenset({"browse", "click", "press", "fill", "read_page", "list_elements", "scroll", "look"})
 # While a typed secret is live (still in a field of the page it was typed on), the only tools: click its save button,
 # browse away, type another saved secret, read a skill. Everything that could read the page (its DOM, its pixels, or
@@ -2301,7 +2303,15 @@ class DesktopWorker:
         except ValueError:
             pass
         screen = b""
-        if name in SCREEN_TOOLS and (capture := getattr(client, "screenshot", None)) is not None:
+        capture = getattr(client, "screenshot", None) if name in SCREEN_TOOLS else None
+        if capture is not None and run.navigation is not None:
+            host = url_host(await self._browser_url(client) or "")
+            site = normalize_site(host) if host else None
+            if run.secret_pages is not None or site is None or site not in run.sites or (
+                await self.app.desktop_permissions.resolve("visit_site", site) == "never"
+            ):
+                capture = None
+        if capture is not None:
             try:
                 async with asyncio.timeout(5):
                     screen = hashlib.sha256(await capture()).digest()
@@ -2723,6 +2733,12 @@ class DesktopWorker:
             return "Blocked: a task for a chat has no saved logins, no saved secrets, no uploads and no handoff."
         if name not in SECRET_LIVE_TOOLS and await self._secret_live(run, client):
             return SECRET_LIVE
+        state = run.navigation
+        activation = name == "press" and args.get("key", "").casefold() in ("enter", "space", "spacebar", " ")
+        if state is not None and (state.submit_url is not None or state.watched_action) and (name == "click" or activation):
+            # Delegated handlers can turn an otherwise ordinary control into a second write.
+            reason = navigation.Blocked.SUBMITTED_UNCONFIRMED if state.watched_action else state.submit_problem()
+            return navigation.message(reason, state.submit_site)
         if name == "type_secret":
             return await self._type_secret(run, client, args)
         if name == "saved_logins":
@@ -2753,17 +2769,31 @@ class DesktopWorker:
                     return building.LOCAL_REFUSAL.format(port=run.build.manifest.port or "(none)")
             elif (refusal := await self._open_refusal(run, args["url"])) is not None:
                 return refusal
-        if name == "save_screenshot":
+        if name in ("look", "save_screenshot"):
+            url = await self._browser_url(client) or ""
+            if refusal := await self._pre_read_refusal(run, client, name, url):
+                return refusal
+            if name == "look" and self.app.media_describer is None:
+                return "Screenshot description is unavailable."
+            data = await client.screenshot()
+            if url != await self._browser_url(client):
+                return "Blocked: the page navigated during screenshot capture, so the screenshot was discarded."
+            if refusal := await self._pre_read_refusal(run, client, name, url):
+                return refusal
+            if name == "look":
+                return await self._describe_screen(data)
             stem = PurePosixPath(safe_filename(args.get("name"))).stem or "screenshot"
             path = f"{OUTBOX_DIR}/{'' if self.container == DEFAULT else self.container + '-'}{stem}.png"
-            data = await client.screenshot()
             await client.upload_file(path, data)
             run.screenshots[path] = hashlib.sha256(data).digest()
             return {"path": path}
-        state = run.navigation
         if (state is not None and run.secret_pages is None and name in PAGE_TOOLS
                 and getattr(client, "navigation_probe", None) is not None):
             return await self._navigate_owner(run, client, name, args, state)
+        if name in PAGE_READS:
+            url = await self._browser_url(client) or ""
+            if refusal := await self._pre_read_refusal(run, client, name, url):
+                return refusal
         result = await self._tool(client, name, args)
         if name in PAGE_TOOLS and (refusal := await self._landing_refusal(run, client, name)) is not None:
             return refusal
@@ -2781,19 +2811,21 @@ class DesktopWorker:
             state.form_url = url
 
         probe = getattr(client, "navigation_probe", None)
-        if name == "read_page":
-            if not url:
-                return "Tool error: the browser address could not be checked. Try reading the page again."
-            if (refusal := await self._landing_refusal(run, client, name, landed=url)) is not None:
-                return refusal
+        if name in PAGE_READS and (refusal := await self._pre_read_refusal(run, client, name, url)):
+            return refusal
+        key = args.get("key", "").casefold()
+        activation = name == "press" and key in ("enter", "space", "spacebar", " ")
         element = {}
         snapshot = None
         probe_target = target
+        watched_read = None
         next_page = submits = False
         if probe is not None and name in ("click", "fill", "press"):
             if (refusal := await self._landing_refusal(run, client, name, landed=url)) is not None:
                 return refusal
             if isinstance(target, int):
+                if refusal := await self._pre_read_refusal(run, client, "list_elements", url):
+                    return refusal
                 items = await self._tool(client, "list_elements", {})
                 element = navigation.element_for(items, target) or {}
                 if (not element or url != state.listed_url
@@ -2812,36 +2844,64 @@ class DesktopWorker:
 
             next_page = name == "click" and navigation.is_next(element)
             if next_page and url:
-                state.page(url, await self._navigation_text(client))
-            key = args.get("key", "").casefold()
+                state.page(url, await self._navigation_text(run, client, url))
             submits = name == "click" and navigation.is_submit(element)
-            if name == "press" and key in ("enter", "space", "spacebar", " "):
+            if activation:
                 submits = navigation.is_submit(element)
-                if (key == "enter" and element.get("hasForm") and not element.get("search")
-                        and not element.get("consent") and element.get("method") != "get"):
-                    submits |= element.get("tag") == "input" and bool(state.filled or state.submit_url)
-            if (snapshot is None and state.submit_url is not None
-                    and navigation.page_key(url) == navigation.page_key(state.submit_url)
-                    and (name == "press" or name == "click" and target == state.submit_target)):
-                submits = True
+                if key == "enter" and element.get("tag") == "input" and element.get("hasForm"):
+                    submits |= navigation.is_submit({**element, "type": "submit"})
+            submits |= snapshot is None and (name == "click" or activation)
             if submits:
-                if state.submit_url is not None:
-                    return navigation.message(state.submit_problem(), state.submit_site)
                 if state.repeats_completed(url, target):
                     return navigation.message(navigation.Blocked.SUBMIT_UNVERIFIED)
                 snapshot = await self._navigation_probe(client, probe_target, [], url, baseline=True)
                 if isinstance(target, int) and not navigation.same_listed_target(element, (snapshot or {}).get("target")):
                     snapshot = None
+            elif element.get("hasForm") and (
+                name == "click" and element.get("type") in ("submit", "image") or activation
+            ):
+                watched_read = secrets.token_hex(8)
+                snapshot = await self._navigation_probe(client, probe_target, [], url, baseline=True,
+                                                        watch=(watched_read, True))
+                if not snapshot or snapshot.get("write_observer") != "ready":
+                    submits, watched_read = True, None
             if url != (await self._browser_url(client) or ""):
                 return "Tool error: the browser moved. Read the current page and choose a fresh target."
 
-        result = await self._tool(client, name, dict(args))
+        if submits:
+            state.begin_submit(url, (snapshot or {}).get("baseline"), target, snapshot=snapshot)
+        elif watched_read is not None:
+            # Until the observer reports a read, even a GET-looking control may have issued a write.
+            state.watched_action = True
+            state.submit_site = url_host(url) or ""
+        try:
+            result = await self._tool(client, name, dict(args))
+        except ActionNotDispatched:
+            state.watched_action = False
+            if submits:
+                state.cancel_undispatched()
+            raise
+        except (SandboxError, TimeoutError, asyncio.CancelledError):
+            if watched_read is not None:
+                state.begin_submit(url, None, target, snapshot=snapshot)
+            raise
         landed = await self._browser_url(client) or ""
         failed = isinstance(result, dict) and any(result.get(key) is False for key in ("success", "ok"))
-        if submits and not failed:
-            state.begin_submit(url, (snapshot or {}).get("baseline"), target, snapshot=snapshot)
         if (refusal := await self._landing_refusal(run, client, name, landed=landed)) is not None:
+            if watched_read is not None:
+                state.begin_submit(url, None, target, snapshot=snapshot)
             return refusal
+        if watched_read is not None:
+            observed_write = None
+            if landed and navigation.page_key(landed)[:2] == navigation.page_key(url)[:2]:
+                await asyncio.sleep(_RECEIPT_SETTLE_SECONDS)
+                if not await self._pre_read_refusal(run, client, "read_page", landed):
+                    observed_write = await self._navigation_probe(client, None, [], landed, watch=(watched_read, False))
+            if failed or not observed_write or observed_write.get("write_observer") != "read":
+                state.begin_submit(url, None, target, snapshot=snapshot)
+                submits = True
+            else:
+                state.watched_action = False
         if failed:
             return result
         if name == "list_elements":
@@ -2873,43 +2933,61 @@ class DesktopWorker:
             if name == "browse":
                 state.export_sample = True
             text = navigation.page_text(result)
-            if name != "read_page" and landed:
-                text = await self._navigation_text(client)
+            if state.submit_url and landed and state.receipt_page(landed) and (state.baseline_url or submits):
+                landing = None
+                if not state.baseline_url:
+                    landing = await self._settled_receipt(run, client, landed)
+                text = await self._navigation_text(run, client, landed) if name != "read_page" else text
+                state.observe_receipt(landed, text, from_submit=submits, landing=landing)
+                if name != "read_page" and text:
+                    return self._redact(client, text, run)
+            elif name != "read_page" and landed:
+                text = await self._navigation_text(run, client, landed)
             state.page(landed, text, next_page=next_page)
             if name == "read_page" and text:
                 state.handoff_unread = False
                 state.export(text, asyncio.get_running_loop().time())
-            if state.submit_url and landed:
-                if submits and navigation.is_validation_error(text) and navigation.page_key(url) == navigation.page_key(landed):
-                    checked = await self._navigation_probe(client, probe_target, [], landed,
-                                                           baseline=True)
-                    baseline = (checked or {}).get("baseline")
-                    same_rows = isinstance(baseline, dict) and {
-                        navigation.receipt_row(row) for row in baseline.get("rows", [])[:navigation.RECEIPT_ROWS] if isinstance(row, str)
-                    } == state.baseline_rows
-                    if (same_rows and baseline.get("url") == state.baseline_url
-                            or ((checked or {}).get("target") or {}).get("invalid")):
-                        state.validation_error()
-                if state.receipt_page(landed) and (state.baseline_url or submits):
-                    landing = None if state.baseline_url else await self._navigation_probe(client, None, [], landed)
-                    state.observe_receipt(landed, text, from_submit=submits, landing=landing)
-                    if name != "read_page" and text:
-                        return self._redact(client, text, run)
         return result
 
     async def _navigation_probe(self, client: SandboxClient, selector: str | int | None, fields: list[str],
-                                expected_url: str, *, baseline: bool = False) -> dict | None:
+                                expected_url: str, *, baseline: bool = False,
+                                watch: tuple[str, bool] | None = None) -> dict | None:
         if (probe := getattr(client, "navigation_probe", None)) is not None:
             try:
+                if watch is not None:
+                    return await probe(selector, fields, expected_url=expected_url, baseline=baseline, watch=watch)
                 return await probe(selector, fields, expected_url=expected_url, baseline=baseline)
             except SandboxError:
                 pass
         return None
 
-    async def _navigation_text(self, client: SandboxClient) -> str:
+    async def _pre_read_refusal(self, run: Run, client: SandboxClient, name: str, url: str) -> str | None:
+        if not url_host(url) and url not in tools.BLANK:
+            return "Blocked: the browser address could not be checked."
+        if refusal := await self._landing_refusal(run, client, name, landed=url):
+            return refusal
+        if url != await self._browser_url(client):
+            return "Blocked: the browser moved before the page could be read."
+        return None
+
+    async def _settled_receipt(self, run: Run, client: SandboxClient, url: str) -> dict | None:
+        first = await self._navigation_probe(client, None, [], url)
+        if not first or first.get("active_submit") is not False or first.get("frames_verified") is not True:
+            return None
+        await asyncio.sleep(_RECEIPT_SETTLE_SECONDS)
+        if await self._pre_read_refusal(run, client, "read_page", url):
+            return None
+        settled = await self._navigation_probe(client, None, [], url)
+        if (settled is None or navigation.document_identity(first) != navigation.document_identity(settled)
+                or first.get("failure_text") is not False):
+            return None
+        return settled
+
+    async def _navigation_text(self, run: Run, client: SandboxClient, url: str) -> str:
         if getattr(client, "markdown", None) is not None:
             try:
-                return navigation.page_text(await self._tool(client, "read_page", {}))
+                if not await self._pre_read_refusal(run, client, "read_page", url):
+                    return navigation.page_text(await self._tool(client, "read_page", {}))
             except SandboxError:
                 pass
         return ""
@@ -3057,20 +3135,24 @@ class DesktopWorker:
             if self.app.media_describer is None:
                 return "Screenshot description is unavailable."
             screenshot = await client.screenshot()
-            try:
-                return await self.app.media_describer.describe_desktop(screenshot) or "No screenshot description."
-            except (ChatBudgetExhausted, MissingProviderKey, httpx.HTTPError,
-                    KeyError, IndexError, TypeError, AttributeError, ValueError) as exc:
-                # The vision model refusing (budget, key, outage) or answering malformed JSON costs one look, not the
-                # task: read the page instead.
-                log.info("desktop look failed (%s)", type(exc).__name__)
-                return "Screenshot description is unavailable right now. Use the page's text instead."
+            return await self._describe_screen(screenshot)
         if name == "save_screenshot":
             stem = PurePosixPath(safe_filename(args.get("name"))).stem or "screenshot"
             path = f"{OUTBOX_DIR}/{'' if self.container == DEFAULT else self.container + '-'}{stem}.png"
             await client.upload_file(path, await client.screenshot())
             return {"path": path}
         return await tools.invoke(client, name, args)
+
+    async def _describe_screen(self, data: bytes) -> str:
+        try:
+            return await self.app.media_describer.describe_desktop(data) or "No screenshot description."
+        except (ChatBudgetExhausted, MissingProviderKey, httpx.HTTPError,
+                KeyError, IndexError, TypeError, AttributeError, ValueError) as exc:
+            # The vision model refusing (budget, key, outage) or answering malformed JSON costs one look, not the
+            # task: read the page instead.
+            log.info("desktop look failed (%s)", type(exc).__name__)
+            return "Screenshot description is unavailable right now. Use the page's text instead."
+
 
     async def _own_tool(self, own: OwnRun, client: SandboxClient, name: str, args: dict) -> object:
         """A self-directed task's tools: the plan's sites and those its own searches found, links as the only clicks,

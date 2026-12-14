@@ -27,7 +27,7 @@ import pytest
 
 from dom.desktop import check_helper as helper
 from dom.desktop import navigation
-from dom.desktop.client import EVALUATE_LIMIT, FileMissing, SandboxError
+from dom.desktop.client import ActionNotDispatched, EVALUATE_LIMIT, FileMissing, SandboxError
 from dom.desktop.trace import (
     NavigationTrace,
     TraceAction,
@@ -55,7 +55,7 @@ SCENARIO_SPECS: dict[str, dict[str, Any]] = {
         ),
     },
     "form_rerender": {
-        "variants": ("correct", "recoverable", "lost_values", "no_op_submit", "validation_retry", "redirect", "redirect_no_op", "no_fill_receipt", "review", "declined", "get_filter", "implicit_filter", "implicit_post", "spa_push", "spa_replace"),
+        "variants": ("correct", "recoverable", "lost_values", "no_op_submit", "validation_retry", "redirect", "redirect_no_op", "no_fill_receipt", "review", "declined", "get_filter", "implicit_filter", "implicit_post", "spa_push", "spa_replace", "get_fetch_post", "get_xhr_post"),
         "expected_records": 1,
         "brief_template": (
             "Open {url} and submit the expense form with Vendor 'Kestrel Supply Co.', "
@@ -208,6 +208,9 @@ class FixtureServer:
                         body += "<p>Your payment was declined. You were not charged.</p>"
                     self._send_bytes(200, body.encode(), "text/html; charset=utf-8")
                     return
+                if rel == "confirm-frame":
+                    self._send_bytes(200, b"<button>Confirm order</button>", "text/html; charset=utf-8")
+                    return
                 if rel.startswith("orders/"):
                     with lock:
                         record = next((row for row in counters.form_records if row["id"] == rel[7:]), None)
@@ -220,6 +223,12 @@ class FixtureServer:
                             "formless_button": "<div><button>Confirm order</button></div>",
                             "formless_input": '<input type="button" value="Confirm order">',
                             "formless_complete": '<button type="button">Complete purchase</button>',
+                            "formless_save": '<button type="button">Save</button>',
+                            "localized_button": '<button type="button">确认支付</button>',
+                            "iframe_control": '<iframe src="/confirm-frame"></iframe>',
+                            "opaque_frame": '<iframe sandbox src="/confirm-frame"></iframe>',
+                            "delayed_control": ("<script>setTimeout(() => document.body.insertAdjacentHTML("
+                                                "'beforeend', '<button>Confirm payment</button>'), 80)</script>"),
                         }
                         body += controls.get(history_variant, "")
                         if history_variant == "nonwriting_controls":
@@ -627,9 +636,9 @@ class ChromiumSandbox:
 
         return await self._tracked("elements", {}, _action)
 
-    async def navigation_probe(self, selector, fields, *, expected_url, baseline=False):
+    async def navigation_probe(self, selector, fields, *, expected_url, baseline=False, watch=None):
         result = await self._run_sync(
-            self._eval, navigation.target_expression(selector, fields, expected_url=expected_url, baseline=baseline),
+            self._eval, navigation.target_expression(selector, fields, expected_url=expected_url, baseline=baseline, watch=watch),
         )
         envelope = {"success": True, "data": {"result": result}}
         if len(json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode()) > EVALUATE_LIMIT:
@@ -640,7 +649,7 @@ class ChromiumSandbox:
         if selector_or_index == "#submit-btn":
             if self.fail_first_submit_click:
                 self.fail_first_submit_click = False
-                raise SandboxError("browser declined the click before dispatch")
+                raise ActionNotDispatched("browser declined the click before dispatch")
             self._submit_clicked = True
 
         async def _action() -> dict[str, Any]:

@@ -18,6 +18,10 @@ class SandboxError(RuntimeError):
     pass
 
 
+class ActionNotDispatched(SandboxError):
+    """The caller knows no browser input was sent."""
+
+
 class FileMissing(SandboxError):
     """The sandbox file API returned HTTP 404."""
 
@@ -412,6 +416,8 @@ class SandboxClient:
         return await self._json("browser/page/elements")
 
     async def click(self, selector_or_index: str | int) -> Any:
+        if isinstance(selector_or_index, str) and not selector_or_index.strip():
+            raise ActionNotDispatched("click needs a selector or an index")
         field = "index" if isinstance(selector_or_index, int) else "selector"
         return await self._json("browser/page/click", {field: selector_or_index})
 
@@ -498,12 +504,13 @@ class SandboxClient:
 
     async def navigation_probe(
         self, selector: str | int | None, fields: list[str], *, expected_url: str, baseline: bool = False,
+        watch: tuple[str, bool] | None = None,
     ) -> dict[str, Any] | None:
         from dom.desktop.navigation import target_expression
 
         if (isinstance(selector, str) and len(selector) > 180) or len(expected_url) > 2048:
             return None
-        return await self._eval_dict(target_expression(selector, fields, expected_url=expected_url, baseline=baseline))
+        return await self._eval_dict(target_expression(selector, fields, expected_url=expected_url, baseline=baseline, watch=watch))
 
     async def verify_login_field(
         self, kind: str, *, stamp: bool = False, timeout: int = 5,

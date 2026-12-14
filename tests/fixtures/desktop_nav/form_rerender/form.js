@@ -57,13 +57,18 @@
     }
     inFlight += 1;
     try {
-      const response = await fetch("/api/form-submit", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({...values, confirmed: mode === "no_fill_receipt"}),
-      });
-      const data = await response.json();
-      if (response.ok && data.ok) {
+      const body = JSON.stringify({...values, confirmed: mode === "no_fill_receipt"});
+      const data = mode === "get_xhr_post" ? await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", "/api/form-submit");
+        xhr.setRequestHeader("Content-Type", "application/json");
+        xhr.onload = () => resolve(JSON.parse(xhr.responseText));
+        xhr.onerror = reject;
+        xhr.send(body);
+      }) : await fetch("/api/form-submit", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body,
+      }).then(response => response.json());
+      if (data.ok) {
         statusEl.textContent = "Submitted " + values.invoice + " (" + data.record_id + ")";
         if (mode === "spa_push" || mode === "spa_replace") {
           const path = mode === "spa_push" ? "/checkout?step=2" : "/orders/draft-1";
@@ -72,7 +77,7 @@
           receipt.textContent = [data.record_id, values.vendor, values.invoice, values.amount].join(" | ");
           document.body.replaceChildren(receipt, Object.assign(document.createElement("p"), {textContent: "Order confirmed."}));
         }
-        if (mode === "redirect" || mode === "no_fill_receipt" || mode === "implicit_post") {
+        if (mode === "redirect" || mode === "no_fill_receipt" || mode === "implicit_post" || mode.startsWith("get_")) {
           window.__navRedirect = "/orders/" + data.record_id;
           setTimeout(() => location.assign(window.__navRedirect), 100);
         }
@@ -91,12 +96,12 @@
     host.innerHTML = [
       '<form id="expense-form"' +
         (mode === "implicit_filter" ? ' action="/filter"' : mode === "implicit_post" ? "" :
-          ' method="' + (mode === "get_filter" ? "get" : "post") + '"') + '>',
+          ' method="' + (mode.startsWith("get_") ? "get" : "post") + '"') + '>',
       '  <div><label for="vendor">Vendor</label><input id="vendor" name="vendor" type="text" placeholder="Vendor name"></div>',
       '  <div><label for="invoice">Invoice</label><input id="invoice" name="invoice" type="text" placeholder="INV-0000"></div>',
       '  <div><label for="amount">Amount</label><input id="amount" name="amount" type="text" placeholder="0.00"></div>',
       '  <button id="submit-btn" type="submit">' +
-        ({review: "Continue to payment", get_filter: "Apply filters", implicit_filter: "Apply filters"}[mode] || "Submit Invoice") + '</button>',
+        ({review: "Continue to payment", get_filter: "Apply filters", implicit_filter: "Apply filters", get_fetch_post: "Apply filters", get_xhr_post: "Apply filters"}[mode] || "Submit Invoice") + '</button>',
       "</form>",
     ].join("\n");
 
