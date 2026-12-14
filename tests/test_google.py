@@ -213,7 +213,7 @@ def _b64(text: str) -> str:
 
 def event(event_id: str, title: str, start: str, end: str, attendees=(), **extra) -> dict:
     return {
-        "id": event_id, "summary": title, "start": {"dateTime": start}, "end": {"dateTime": end},
+        "id": event_id, "status": "confirmed", "etag": '"v1"', "summary": title, "start": {"dateTime": start}, "end": {"dateTime": end},
         "attendees": [{"email": email} for email in attendees], **extra,
     }
 
@@ -2127,7 +2127,7 @@ async def test_approved_calendar_write_survives_its_chat_turn_and_restart(setup,
     async def stop_after_provider_write(method, url, **kwargs):
         response = await original(method, url, **kwargs)
         if method == "POST" and url.endswith("/events"):
-            fake.events.append(kwargs["body"])
+            fake.events.append({**kwargs["body"], "status": "confirmed"})
             reached.set()
             await asyncio.Future()
         return response
@@ -2271,3 +2271,66 @@ async def test_agenda_labels_ongoing_all_day_today(setup):
     fake.events = [{"id": "span", "summary": "Break", "start": {"date": "2025-12-31"}, "end": {"date": "2026-01-02"}}]
     result = (await client.get("/api/home/calendar?limit=20", headers=HEADERS)).json()
     assert result["events"][0]["when"] == "Today · all day"
+
+
+async def test_approval_settled_before_original_reply_does_not_replay(setup):
+    from dom.telegram.handlers import handle_message
+    from test_agent import call, reply, said
+    from test_turn_effects import Model, owner_message, restart, tick, use
+    from test_usage import online
+
+    app, fake, _ = await ready(setup, "calendar_write")
+    await online(app, OWNER)
+    tool = reply(tool_calls=[call("calendar", {"action": "add", "title": "Pottery", "start": "2099-03-04T09:00"})])
+    model = Model(tool, hold_at=2)
+    use(app, model)
+    await handle_message(app, owner_message(app, 1, "add Pottery"))
+    await asyncio.wait_for(model.reached.wait(), 5)
+    # Drain the approval worker only. The original model call stays blocked.
+    [worker] = [task for task in app.dispatch._tasks if task.get_coro().__name__ == "_ask_then_perform"]
+    card = app.bot.of("send", OWNER)[-1]
+    data = next(b.callback_data for r in card[3]["reply_markup"].inline_keyboard for b in r
+                if b.callback_data and ":always:" in b.callback_data)
+    await handle_callback(app, callback(data))
+    await asyncio.wait_for(worker, 5)
+    [origin] = await app.store.turn_effects(OWNER)
+    assert origin["trigger_msg_id"] == 1 and len(fake.sent("POST", "/events")) == 1
+    await app.dispatch.close()
+    after = Model(tool, reply(said("added Pottery")))
+    restart(app, after, minutes=1)
+    await tick(app)
+    assert len(fake.sent("POST", "/events")) == 1
+    assert not after.requests and not await app.store.turn_effects(OWNER)
+
+
+@pytest.mark.parametrize(("action", "verb"), [("move", "PATCH"), ("delete", "DELETE")])
+async def test_missing_calendar_revision_refuses_write(setup, action, verb):
+    app, fake, _ = await ready(setup, "calendar_write")
+    fake.events = [event("e9", "Pottery", "2099-03-04T09:00:00Z", "2099-03-04T10:00:00Z", etag=None)]
+    args = {"action": action, "event_id": "e9", "start": "2099-03-04T11:00"}
+    assert "Asked the owner" in await _calendar(args, owner_ctx(app))
+    await tap(app, "once")
+    assert not fake.sent(verb, "/e9")
+
+
+@pytest.mark.parametrize(("action", "body", "expected"), [
+    ("add", 410, "unclear"), ("delete", 410, "done"), ("add", {}, "unclear"),
+    ("add", {"id": "other", "status": "confirmed"}, "unclear"),
+    ("add", {"id": "e9"}, "unclear"), ("delete", {"error": {}}, "unclear"),
+    ("delete", {"id": "other", "status": "cancelled"}, "unclear"),
+])
+async def test_calendar_recovery_requires_event_evidence(setup, monkeypatch, action, body, expected):
+    from dom.google_tools import recover_calendar
+
+    app, fake, _ = await ready(setup, "calendar_write")
+    if body == 410:
+        fake.statuses = [410]
+    else:
+        async def answer(*args, **kwargs):
+            return body
+
+        monkeypatch.setattr(app.google, "call", answer)
+    outcome = await recover_calendar(app, action, {
+        "connection": await app.google.connection_id(), "line": "Changed.", "calendar": DOM_CAL, "event": "e9",
+    })
+    assert outcome.kind == expected

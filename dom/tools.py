@@ -104,6 +104,7 @@ class TurnCtx:
     unwatched_videos: tuple[str, ...] = ()  # video links this turn is about that Dom hasn't watched in this chat
     taint: Taint = field(default_factory=Taint)
     page_preflight: PagePreflight = field(default_factory=PagePreflight)
+    thread_id: int | None = None
     past_days_refused: set[date] = field(default_factory=set)  # days gone a reminder was refused for: ask, never guess
 
     @property
@@ -1536,7 +1537,7 @@ async def _between_chats(args: dict, ctx: TurnCtx) -> str:
     # what he forwarded), read by Jev in the tool: the model's say-so never drops one. It only does less, so a turn that
     # read outside content may still drop one, if his own words ask.
     owner_texts = ctx.owner_texts if ctx.owner_texts_unread else None
-    return await ctx.app.dispatch.cross_chat.rule(args, owner_texts)
+    return await ctx.app.dispatch.cross_chat.rule(args, owner_texts, thread_id=ctx.thread_id)
 
 
 BETWEEN_CHATS = Tool(

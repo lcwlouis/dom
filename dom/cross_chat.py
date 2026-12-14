@@ -294,7 +294,7 @@ class CrossChat:
         choices = ", ".join(f"{title} ({chat})" for chat, title in matches) or "none"
         raise ValueError(f"Choose a single approved chat by ID. Available matches: {choices}.")
 
-    async def rule(self, args: dict, owner_texts: tuple[str, ...] | None = None) -> str:
+    async def rule(self, args: dict, owner_texts: tuple[str, ...] | None = None, *, thread_id: int | None = None) -> str:
         """The owner-only `between_chats` tool: save, list or remove a rule about what Dom carries between chats
         (§5.4), or drop one follow-up the owner called off (`owner_texts`: his own words this turn). Answers in words
         for Dom's turn."""
@@ -306,7 +306,7 @@ class CrossChat:
                 lines.append(await self._number_follow_ups(waiting))
             return "\n".join(lines) or "No rules: Dom pings the owner and passes answers back as usual."
         if action == "drop":
-            return await self.drop_follow_up(args, owner_texts or ())
+            return await self.drop_follow_up(args, owner_texts or (), thread_id)
         if action == "remove":
             number = str(args.get("id", "")).strip().removeprefix("#")
             if not number.isdigit() or not await self.store.revoke_mind_rule(int(number), self.now()):
@@ -361,7 +361,7 @@ class CrossChat:
                 for position, item in enumerate(items, 1)]
         return "\n".join(["Follow-ups waiting:", *rows])
 
-    async def drop_follow_up(self, args: dict, owner_texts: tuple[str, ...]) -> str:
+    async def drop_follow_up(self, args: dict, owner_texts: tuple[str, ...], thread_id: int | None = None) -> str:
         """Close the one follow-up the owner called off ("no need to check back about the badminton"), F-7 as #418's
         redesign has it. The owner's own words this turn decide, read by Jev: never the model's say-so, never words he
         quoted or forwarded (`owner_texts` holds only what he wrote), and never a turn that only read a note or a
@@ -375,7 +375,7 @@ class CrossChat:
         words = [text for text in owner_texts if text.strip()]
         if not words:
             raise ValueError("Not dropped: only the owner's own words this turn can call a follow-up off.")
-        pick = await self._called_off(words, open_ones)
+        pick = await self._called_off(words, open_ones, thread_id)
         number = str(args.get("id") or "").strip().removeprefix("#")
         if pick == "unclear" or (pick is not None and number and number != str(pick["id"])):
             raise ValueError("Not dropped: his words fit more than one. Ask him which.\n"
@@ -392,13 +392,13 @@ class CrossChat:
             raise ValueError("Not dropped: that follow-up closed meanwhile.")
         return f'Dropped the follow-up "{pick["gist"]}", so no checking back on it.'
 
-    async def _called_off(self, words: list[str], open_ones: list[dict]) -> dict | str | None:
+    async def _called_off(self, words: list[str], open_ones: list[dict], thread_id: int | None) -> dict | str | None:
         """Which open follow-up the owner's own words call off, as Jev reads them: the item, "unclear" when they fit
         more than one, or None (none, a quote, a general "don't check in on me so much", or no usable answer)."""
         jev, dispatch, owner = self.dispatch.jev, self.dispatch, self.app.owner_id
         if owner is None:
             return None
-        shown = await self._shown_follow_ups(owner)
+        shown = await self._shown_follow_ups(owner, thread_id)
         ordinal = _DROP_ORDINAL.fullmatch(words[-1].strip()) if len(words) == 1 else None
         numbered_pick = None
         if ordinal:
@@ -458,9 +458,9 @@ class CrossChat:
             return numbered_pick if numbered_pick and choice == f"f{numbered_pick['id']}" else None
         return next((item for item in open_ones if f"f{item['id']}" == choice), None)
 
-    async def _shown_follow_ups(self, owner: int) -> dict[int, int]:
-        messages, _ = await self.store.get_recent_chat_messages(owner, limit=20)
-        for message in messages:
+    async def _shown_follow_ups(self, owner: int, thread_id: int | None) -> dict[int, int]:
+        messages = await self.store.get_recent_chat_window(owner, limit=20, thread_id=thread_id, filter_thread=True)
+        for message in reversed(messages):
             if message.role != "assistant" or (message.msg_id or 0) <= 0:
                 continue
             _, heading, listing = message.text.partition("Follow-ups waiting:")

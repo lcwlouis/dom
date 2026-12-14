@@ -121,7 +121,7 @@ class GoogleError(Exception):
 
 
 class GoogleNotFound(GoogleError):
-    """Google answered 404: what was asked for is not there. For a Drive file this also means "Dom was not given it":
+    """Google answered 404 (or 410 for an event): what was asked for is not there. For a Drive file this also means "Dom was not given it":
     drive.file hides every other file."""
 
 
@@ -852,7 +852,7 @@ class GoogleIntegration:
         log.warning("Google %s %s answered %s", method, urlsplit(url).path, response.status_code)
         if response.status_code == 403:
             raise GoogleError("Google refused: this permission was not granted. Reconnect Google and tick it.")
-        if response.status_code == 404:
+        if response.status_code == 404 or (response.status_code == 410 and method == "GET" and "/events/" in url):
             raise GoogleNotFound("Google could not find that.")
         raise GoogleError(f"Google refused the request (status {response.status_code}).")
 

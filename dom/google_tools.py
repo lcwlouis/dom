@@ -370,12 +370,16 @@ async def _approved_calendar_write(g: GoogleIntegration, action: str, perform, t
     )
     g.background_effects.add(effect)
     asyncio.current_task().add_done_callback(lambda _: g.background_effects.discard(effect))
+    # The permission task inherited the originating turn's receipt. Fence it before
+    # the write, even if the worker settles before that turn sends its reply.
+    await store.checkpoint_effect("calendar", {"approval_effect": effect})
     token = TURN_EFFECT.set(effect)
     try:
         result = await perform(ticket)
         await store.finish_effect(effect, result, at=dispatch.now())
     finally:
         TURN_EFFECT.reset(token)
+    await store.checkpoint_effect("calendar", {"approval_effect": effect, "approval_result": result})
     # The permission runner records the outcome immediately after this callback returns.
     OWNER_EVENT_EFFECT.set((effect, f"{ACTION_META[action]['label']} approved. "))
     return result
@@ -644,15 +648,17 @@ async def recover_calendar(app, action: str, checkpoint: dict) -> turn_effects.O
                 return unclear
             url = f"{_events_url(calendar_id)}/{event_id}"
             try:
-                event = await g.call("GET", url, read_connection=connection, allow=(410,))
+                event = await g.call("GET", url, read_connection=connection)
             except GoogleNotFound:
-                event = None
+                return turn_effects.Outcome("done", line) if action == "delete" else unclear
     except GoogleError:
         return unclear
-    if event is None or event.get("status") == "cancelled":
-        if action == "delete":
-            return turn_effects.Outcome("done", line)
-        return unclear  # an event may have been created and removed after guests were notified
+    if not isinstance(event, dict) or "error" in event or event.get("id") != event_id:
+        return unclear
+    if event.get("status") == "cancelled":
+        return turn_effects.Outcome("done", line) if action == "delete" else unclear
+    if event.get("status") not in ("confirmed", "tentative"):
+        return unclear
     if action == "add":
         return turn_effects.Outcome("done", line)
     if action == "move":
@@ -738,6 +744,9 @@ async def _add_event(g: GoogleIntegration, args: dict, zone: ZoneInfo, calendar:
 
 
 async def _same_approved_event(g: GoogleIntegration, url: str, ticket: Ticket, item: dict, zone: ZoneInfo) -> bool:
+    revision = item.get("etag")
+    if not isinstance(revision, str) or revision.strip() in ("", "*"):
+        raise GoogleUncertain("I couldn't verify the event revision, so I left it unchanged.")
     current = await g.call("GET", url, ticket=ticket)
     if not isinstance(current, dict) or (latest := _reduce(current, zone, datetime.now(zone))) is None:
         return False

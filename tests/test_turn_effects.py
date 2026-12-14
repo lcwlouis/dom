@@ -784,6 +784,16 @@ async def test_an_effect_is_bound_once_to_its_own_kind_of_write(make_app):
 ])
 @pytest.mark.parametrize("cut", ["before_write", "after_write", "after_tell"])
 async def test_restart_recovers_one_local_effect(make_app, monkeypatch, tool, args, line, method, cut):
+    await _restart_local_effect(make_app, monkeypatch, tool, args, line, method, cut)
+
+
+async def test_restart_does_not_recreate_an_owner_deleted_write(make_app, monkeypatch):
+    await _restart_local_effect(make_app, monkeypatch, "files", {
+        "action": "write", "path": "pottery.txt", "content": "clay",
+    }, "", "write_text", "owner_deleted")
+
+
+async def _restart_local_effect(make_app, monkeypatch, tool, args, line, method, cut):
     from threading import Event
 
     from dom.workspace import Tree, workspace
@@ -822,6 +832,10 @@ async def test_restart_recovers_one_local_effect(make_app, monkeypatch, tool, ar
             original = getattr(Tree, method)
 
             def stopped(tree, *args):
+                if cut == "owner_deleted":
+                    # At restart this looks exactly like a write that never started.
+                    original(tree, *args)
+                    tree.delete(args[0])
                 if cut == "after_write":
                     original(tree, *args)
                 loop.call_soon_threadsafe(reached.set)
@@ -852,6 +866,12 @@ async def test_restart_recovers_one_local_effect(make_app, monkeypatch, tool, ar
     after = turn()
     restart(app, after, minutes=1)
     await tick(app)
+    if action == "write" and cut in ("before_write", "owner_deleted"):
+        assert not after.requests
+        assert "can't confirm" in sent_texts(app)[0]
+        assert "pottery.txt" not in {item["name"] for item in workspace(app.home.root).list("")["entries"]}
+        assert not await app.store.turn_effects(OWNER)
+        return
     assert sent_texts(app) == (told(line) if cut == "after_write" else [reported])
     assert bool(after.requests) == (cut == "before_write")
     assert not await app.store.turn_effects(OWNER)

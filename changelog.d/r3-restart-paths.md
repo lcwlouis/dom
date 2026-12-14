@@ -1,1 +1,1 @@
-- **Recover interrupted changes.** Dom checks goal, rule, file, calendar and message records after a restart, and reports uncertain delivery without sending the message again.
+- **Recover interrupted changes.** Dom checks goal, rule, file, calendar and message records after a restart, and reports uncertain delivery without sending the message again. Approved calendar changes stay linked to the request, edits require a verified revision, and Dom asks before retrying an uncertain file write. Numbered follow-ups refer to the list in the current thread.

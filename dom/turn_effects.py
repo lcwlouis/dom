@@ -132,6 +132,10 @@ async def outcome(app, effect: dict) -> Outcome:
         if tool == "files" and checkpoint.get("pending"):
             from dom.files_tools import recover_file
             return await recover_file(app, action, checkpoint)
+        if tool == "calendar" and checkpoint.get("approval_effect"):
+            if result := checkpoint.get("approval_result"):
+                return Outcome("unclear" if result.startswith(("error:", "uncertain:")) else "done", result)
+            return Outcome("unclear", "the approved calendar change started separately. check its outcome before retrying.")
         if tool == "calendar" and checkpoint.get("pending"):
             from dom.google_tools import recover_calendar
             return await recover_calendar(app, action, checkpoint)

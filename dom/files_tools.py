@@ -126,8 +126,7 @@ def _read_file_effect(tree: Tree, action: str, checkpoint: dict) -> turn_effects
     path, old = checkpoint["path"], checkpoint["old"]
     current = _entry_identity(tree, path)
     if action == "write":
-        if current == old:
-            return turn_effects.Outcome("not_done", f'didn\'t write "{path}".')
+        # Absence or a restored original cannot prove the dispatched write never ran.
         if current is not None:
             _, data = tree.read_bytes(path)
             if turn_effects.digest(data) == checkpoint["digest"]:

@@ -260,7 +260,7 @@ async def test_dropped_both_beside_a_refused_drop_is_corrected(make_app):
     badminton, interview = await two_open(app)
     picks = iter([pick(f"f{badminton}"), pick("unclear")])
 
-    async def jev_reads(words, open_ones):
+    async def jev_reads(words, open_ones, thread_id):
         choice = next(picks)["choice"]
         return "unclear" if choice == "unclear" else next(item for item in open_ones if f"f{item['id']}" == choice)
 
@@ -281,7 +281,7 @@ async def test_control_naming_only_the_one_dropped_beside_a_refused_drop_stands(
     badminton, interview = await two_open(app)
     picks = iter([pick(f"f{badminton}"), pick("unclear")])
 
-    async def jev_reads(words, open_ones):
+    async def jev_reads(words, open_ones, thread_id):
         choice = next(picks)["choice"]
         return "unclear" if choice == "unclear" else next(item for item in open_ones if f"f{item['id']}" == choice)
 
@@ -327,7 +327,7 @@ async def test_a_drop_cut_off_before_the_reply_is_told_once_and_the_others_stay_
     badminton, interview = await two_open(app)
     cross = app.dispatch.cross_chat
 
-    async def jev_reads(words, open_ones):  # Jev's pick, without a Jev on the whole dispatch
+    async def jev_reads(words, open_ones, thread_id):  # Jev's pick, without a Jev on the whole dispatch
         return next(item for item in open_ones if item["id"] == badminton)
 
     cross._called_off = jev_reads
@@ -355,7 +355,7 @@ async def test_a_drop_stopped_mid_call_is_read_from_the_follow_ups(make_app):
     badminton, interview = await two_open(app)
     cross, reached = app.dispatch.cross_chat, asyncio.Event()
 
-    async def jev_reads(words, open_ones):
+    async def jev_reads(words, open_ones, thread_id):
         return next(item for item in open_ones if item["id"] == badminton)
 
     real = app.store.settle_follow_up
@@ -391,7 +391,7 @@ async def test_a_drop_stopped_while_choosing_is_never_credited_with_another_drop
     badminton, interview = await two_open(app)
     cross, reached = app.dispatch.cross_chat, asyncio.Event()
 
-    async def jev_stops(words, open_ones):
+    async def jev_stops(words, open_ones, thread_id):
         reached.set()
         await asyncio.Future()
 
@@ -403,7 +403,7 @@ async def test_a_drop_stopped_while_choosing_is_never_credited_with_another_drop
     await app.store.settle_follow_up(interview, app.dispatch.now(), state="dropped", why="the owner said not to",
                                      drop_reason=DROPPED_BY_OWNER)
 
-    async def jev_reads(words, open_ones):
+    async def jev_reads(words, open_ones, thread_id):
         return next(item for item in open_ones if item["id"] == badminton)
 
     after = Model(reply(tool_calls=[call("between_chats", {"action": "drop", "description": "the badminton"})]),
@@ -470,3 +470,24 @@ async def test_a_rule_and_follow_up_drop_are_both_reported_after_restart(make_ap
     assert await state_of(app, badminton) == "dropped" and await state_of(app, interview) == "open"
     assert len(await app.store.mind_rules(revoked=True)) == 1
     assert await app.store.turn_effects(OWNER) == [] and after.requests == []
+
+
+async def test_ordinal_drop_uses_only_the_speaking_thread(make_app):
+    from dom.actions import Actions, Bubble
+    from dom.telegram import executor
+
+    app = make_app()
+    await online(app, OWNER)
+    first, second = await two_open(app)
+    for thread, item in [(None, first), (77, second)]:
+        text = f"Follow-ups waiting:\n1. #{item} follow-up"
+        await executor.perform(app.bot, app.store, OWNER, 1, Actions(bubbles=[Bubble(text=text)]),
+                               thread_id=thread, sleep=app.sleep, now=app.dispatch.now)
+    app.dispatch.jev = None
+    from dataclasses import replace
+
+    other = replace(ctx(app, "drop the first one"), thread_id=88)
+    assert "Not dropped" in await run({"action": "drop"}, other)
+    assert "Dropped" in await drop(app, "drop the first one")
+    assert await state_of(app, first) == "dropped"
+    assert await state_of(app, second) == "open"

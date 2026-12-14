@@ -3965,6 +3965,7 @@ class Dispatcher:
             reply_turn=attempt is not None, may_speak_here=may_speak_here,
             owner_texts=tuple(item.text for item in unread if item.authored),
             owner_texts_unread=answers_unread and attempt is not None,
+            thread_id=newest.thread_id if newest is not None else None,
             active_reminders=tuple(active_reminders), active_desktop_tasks=tuple(active_desktop_tasks),
             recent_builds=tuple(recent_builds),
             work_now=partial(self._work_now, chat_id) if scope == "owner_dm" and chat_id == app.owner_id else None,
