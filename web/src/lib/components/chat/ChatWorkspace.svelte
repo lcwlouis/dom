@@ -16,14 +16,15 @@
   import LookScope from "$lib/components/kit/LookScope.svelte";
   import Mark from "$lib/components/kit/Mark.svelte";
   import { Button } from "$lib/components/ui/button";
+  import { waitingTargetHref } from "$lib/deep-link";
   import { waiting } from "$lib/nav";
   import { shell } from "$lib/shell.svelte";
   import { cn } from "$lib/utils";
 
   // Chat in the new look: the rooms, the conversation and, on demand, an inspector (a side thread or the chat's
   // info) in one workspace. Chat.svelte keeps the address, the reads and every action; this lays them out.
-  //   above 980 px of content: a 210 px list and the log, or 190 + log + 300 with the inspector open;
-  //   691 to 980 px: a 184 px list, and an open inspector of 260 px takes the list's place;
+  //   above 940 px of content: a 210 px list and the log, or 190 + log + 300 with the inspector open;
+  //   691 to 940 px: a 184 px list, and an open inspector of 260 px takes the list's place;
   //   690 px and below: one pane at a time. Back returns to the pane before, with its draft, anchor and focus, all of
   //   which stay mounted (hidden) while another pane is shown.
   // Escape closes the inspector and puts the owner back in the conversation's composer.
@@ -80,6 +81,11 @@
 
   const threadOpen = $derived(thread !== null || sideFrom !== null);
   let infoOpen = $state(false);
+  $effect(() => {
+    // Browser history can change rooms without going through pick().
+    void chatId;
+    infoOpen = false;
+  });
   const inspector = $derived<"thread" | "info" | null>(threadOpen ? "thread" : infoOpen ? "info" : null);
   // On a phone, which one pane shows: the rooms, or the conversation (the inspector shows over it when open).
   let roomsShown = $state(false);
@@ -95,10 +101,19 @@
   });
   const scopeWord = { owner_dm: "Your DM", friend_dm: "Friend's DM", group: "Group" } as const;
 
+  let focusRun = 0;
+  async function focusPane(selector: string) {
+    const run = ++focusRun;
+    await tick();
+    if (run === focusRun) root?.querySelector<HTMLElement>(selector)?.focus();
+  }
+
   /** Put the owner in a composer once it can take text: the side thread's, or the conversation's. */
   async function focusComposer(where: "talk" | "side" = "talk") {
+    const run = ++focusRun;
     for (let tries = 0; tries < 40; tries++) {
       await tick();
+      if (run !== focusRun || !root) return;
       const field = root?.querySelector<HTMLTextAreaElement>(`#${where}-draft:not(:disabled), #${where}-note:not(:disabled)`);
       if (field && field.checkVisibility()) {
         field.focus();
@@ -118,11 +133,14 @@
     if (!now && was) {
       const back = opener;
       opener = null;
+      const run = ++focusRun;
       tick().then(() => {
+        if (run !== focusRun) return;
         if (back?.isConnected && back.checkVisibility()) back.focus();
         else focusComposer();
       });
     }
+    if (now === "info") focusPane('[aria-label="Close chat info"]');
     if (now === "thread") focusComposer("side");
     was = now;
   });
@@ -149,7 +167,7 @@
   function onkeydown(event: KeyboardEvent) {
     if (event.key !== "Escape" || event.defaultPrevented) return;
     // A dialog, menu or popover open over the workspace closes itself first.
-    if ((event.target as HTMLElement | null)?.closest("[role=dialog],[role=menu],[role=listbox]")) return;
+    if (event.target instanceof Element && event.target.closest("[role=dialog],[role=alertdialog],[role=menu],[role=listbox]")) return;
     if (inspector) {
       event.preventDefault();
       opener = null; // Escape puts the owner back in the composer
@@ -167,7 +185,10 @@
 </script>
 
 {#snippet talkBar(_title: string)}
-  <IconButton label="All chats" icon={ArrowLeft} size="icon-lg" class="phone-only size-11 shrink-0" onclick={() => (roomsShown = true)} />
+  <IconButton label="All chats" icon={ArrowLeft} size="icon-lg" class="phone-only size-11 shrink-0" onclick={() => {
+    roomsShown = true;
+    focusPane('.rooms [aria-current="page"]');
+  }} />
   <div class="min-w-0 flex-1 py-2">
     <h2 class="truncate text-title font-semibold tracking-tight">{chatId === null ? "Dom" : title}</h2>
     <!-- Your DM, or another chat read along: what's written here never posts there. -->
@@ -203,15 +224,15 @@
   <IconButton label="Close the side thread" icon={X} size="icon-lg" class="size-11 shrink-0" onclick={onclosethread} />
 {/snippet}
 
+<svelte:window onkeydowncapture={onkeydown} />
+
 <LookScope class="chat-ws-root flex min-h-0 flex-col max-lg:flex-1">
   <!-- The page's heading, for the router's focus and screen readers; the workspace's own bars name what is open. -->
   <h1 tabindex="-1" class="sr-only">{chatId === null ? "Dom" : title}</h1>
   <p class="sr-only" aria-live="polite" data-chat-announce>{announcement}</p>
 
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     bind:this={root}
-    {onkeydown}
     data-chat-workspace
     data-inspect={inspector ?? undefined}
     data-phone={phonePane}
@@ -282,6 +303,16 @@
           <div class="grid gap-3 p-4" aria-hidden="true">{#each [0, 1, 2] as index (index)}<div class={cn("skeleton h-12 w-2/3 rounded-2xl", index % 2 && "ml-auto")}></div>{/each}</div>
         {/if}
       {:else}
+        {#if chatId === null && home && !home.setup}
+          {@const held = home.waiting.items.filter((item) => item.target?.type === "proposal" && item.target.publicId && item.label.startsWith("Message to another chat"))}
+          {#if held.length}
+            <div class="grid max-h-28 shrink-0 gap-1 overflow-y-auto border-b px-4 py-2 text-meta">
+              {#each held as item}
+                <a class="truncate text-signal-strong underline" href={waitingTargetHref(item.target)}>{item.detail || item.title}</a>
+              {/each}
+            </div>
+          {/if}
+        {/if}
         {#key `${chatId}:${tracing}`}
           <Conversation
             {chatId}
@@ -320,7 +351,7 @@
 </LookScope>
 
 <style>
-  /* The workspace's panes follow the width the page gives it, not the window's: 980 and 690 px of content. */
+  /* The workspace's panes follow the width the page gives it, not the window's: 940 and 690 px of content. */
   :global(.chat-ws-root) {
     container: chat-ws / inline-size;
   }
@@ -343,7 +374,7 @@
       height: clamp(28rem, calc(100dvh - 7.5rem), 70rem);
     }
   }
-  @container chat-ws (max-width: 980px) {
+  @container chat-ws (max-width: 940px) {
     .chat-ws {
       grid-template-columns: 184px minmax(0, 1fr);
     }

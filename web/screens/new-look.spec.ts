@@ -415,12 +415,24 @@ test.describe("new look kit, interactions", () => {
 // comparison holds in a full run as well as alone.
 const unconverted: { name: string; path: string; heading: string; click?: string; full?: boolean }[] = [
   { name: "home", path: "/app/today", heading: "Good evening." },
-  { name: "chat-switcher", path: "/app", heading: "Dom", click: "Switch chat: Your DM" },
   { name: "gallery", path: "/app/gallery", heading: "Component library", full: true },
 ];
 const devices = { phone: { width: 390, height: 844 }, desktop: { width: 1280, height: 900 } } as const;
 for (const [device, viewport] of Object.entries(devices)) {
   for (const scheme of schemes) {
+    test.describe(`converted Chat, ${device} ${scheme}`, () => {
+      test.use({ viewport, colorScheme: scheme });
+      test("chat room switch", async ({ page }) => {
+        await lookOn(page);
+        await page.goto("/app");
+        if (device === "phone") await page.getByRole("button", { name: "All chats" }).click();
+        const rooms = page.getByRole("navigation", { name: "Chats" });
+        await expect(rooms.getByRole("link", { name: /^Dom/ })).toHaveAttribute("aria-current", "page");
+        await rooms.getByRole("link", { name: /^Weekend crew/ }).click();
+        await expect(page.locator("#talk-note")).toBeFocused();
+        await expect(page).toHaveURL(/chat=-4001/);
+      });
+    });
     test.describe(`unconverted pages with the new look on, ${device} ${scheme}`, () => {
       test.use({ viewport, colorScheme: scheme });
       for (const { name, path, heading, click, full } of unconverted) {

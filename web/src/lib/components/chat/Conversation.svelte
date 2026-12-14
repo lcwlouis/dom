@@ -320,8 +320,8 @@
     const measure = async () => {
       if (view && Math.abs(view.scale - 1) > 0.01) return; // a pinch zoom shrinks it too: follow the keyboard, not that
       visible = view?.height ?? window.innerHeight;
-      style.setProperty("--visible-height", `${visible}px`);
-      style.setProperty("--visible-top", `${view?.offsetTop ?? 0}px`);
+      if (!sided) style.setProperty("--visible-height", `${visible}px`);
+      if (!sided) style.setProperty("--visible-top", `${view?.offsetTop ?? 0}px`);
       if (composing) {
         await tick();
         fit();
@@ -342,8 +342,8 @@
       window.removeEventListener("pointerdown", press, true);
       window.removeEventListener("pointerup", press, true);
       window.removeEventListener("pointercancel", press, true);
-      style.removeProperty("--visible-height");
-      style.removeProperty("--visible-top");
+      if (!sided) style.removeProperty("--visible-height");
+      if (!sided) style.removeProperty("--visible-top");
     };
   });
 

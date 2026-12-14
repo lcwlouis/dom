@@ -96,6 +96,7 @@
   let failedAttach = $state("");
   let reading = $state(false);
   let picks = 0;
+  let activeReader: FileReader | null = null;
 
   // A send to this destination still out (perhaps from before a switch), and what became of the last one.
   let pending = $state.raw<Submission | null>(drafts.pending(messageKey) ?? drafts.pending(noteKey));
@@ -106,6 +107,7 @@
   let alive = true;
   onMount(() => () => {
     alive = false;
+    activeReader?.abort();
     // The classic page lets an attachment go with its chat: the book keeps none for it.
     if (!fresh && !drafts.pending(messageKey)) drafts.setAttachment(messageKey, null);
   });
@@ -119,7 +121,10 @@
     pending = drafts.pending(messageKey) ?? drafts.pending(noteKey);
     failure = drafts.error(messageKey) ?? drafts.error(noteKey);
   }
-  onMount(() => drafts.listen((key) => (key === null || key === messageKey || key === noteKey) && reread()));
+  onMount(() => drafts.listen((key, thread) => {
+    if (key === null || key === messageKey || key === noteKey) reread();
+    if (key === messageKey && thread !== undefined) onthread?.(thread);
+  }));
 
   const reason = (error: unknown) => (error instanceof Error ? error.message : "Something went wrong.");
 
@@ -145,19 +150,25 @@
       res = await send("/api/talk/send", { ...body, ...target }, { quiet: fresh });
     } catch (error) {
       // The draft stays so nothing is lost; a lost answer is never sent again by itself.
+      if (keyed === undefined) drafts.setAttachment(messageKey, null);
       drafts.fail(submission, reason(error), error instanceof ApiError && error.lost);
       if (error instanceof ApiError && error.lost) await recheck?.();
       return;
     }
-    const carried = attachment === submission.attachment;
+    const carried = submission.attachment !== null && attachment === submission.attachment;
     drafts.acknowledge(submission);
+    if (lockedSide?.from != null && res.thread != null) {
+      const thread = res.thread;
+      const threadKey = keyed === undefined
+        ? `${lockedChat ?? "dm"}:side${thread}:message`
+        : draftKey({ owner: keyed, chat: lockedChat ?? keyed, thread, purpose: "side" });
+      // Only the composer currently showing this anchor should change the address.
+      drafts.move(messageKey, threadKey, thread);
+      return;
+    }
     if (!alive) return;
     if (carried) clearAttachment();
     done = `Sent to ${submission.to}.`;
-    if (lockedSide?.thread == null && res.thread != null) {
-      onthread?.(res.thread);
-      return;
-    }
     await sent(res.command);
   }
 
@@ -223,14 +234,17 @@
     const pick = ++picks;
     reading = true;
     const reader = new FileReader();
+    activeReader = reader;
     reader.onload = () => {
-      if (pick !== picks) return;
+      if (!alive || pick !== picks) return;
+      activeReader = null;
       const url = String(reader.result);
       attach({ kind, name: file.name, data: url.slice(url.indexOf(",") + 1), mime: file.type });
       reading = false;
     };
     reader.onerror = () => {
-      if (pick !== picks) return;
+      if (!alive || pick !== picks) return;
+      activeReader = null;
       failedAttach = `Couldn't read that ${kind}. Choose it again.`;
       reading = false;
     };
@@ -238,6 +252,8 @@
   }
   function clearAttachment() {
     picks += 1;
+    activeReader?.abort();
+    activeReader = null;
     attach(null);
     reading = false;
   }
@@ -361,7 +377,7 @@
         />
       {/if}
     </fieldset>
-    <p id={`${idPrefix}-hint`} class="mt-1.5 px-1 text-caption text-muted-foreground">{hint}</p>
+    <p id={`${idPrefix}-hint`} class="mt-1.5 px-1 wrap-anywhere text-caption text-muted-foreground">{hint}</p>
   </form>
 {:else if full}
   <form

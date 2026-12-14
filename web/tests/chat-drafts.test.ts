@@ -156,3 +156,49 @@ describe("recordedOutcome", () => {
     assert.equal(recordedOutcome(null), "No outcome recorded");
   });
 });
+
+it("moves the unsent remainder and attachment off the anchor", () => {
+  const book = new DraftBook();
+  const from = draftKey(side), to = draftKey({ ...side, anchor: null, thread: -1 });
+  book.setText(from, "first");
+  const sent = book.submit(from, "side")!;
+  book.setText(from, "first second");
+  book.setAttachment(from, photo);
+  book.acknowledge(sent);
+  book.move(from, to);
+  assert.equal(book.text(from), "");
+  assert.equal(book.attachment(from), null);
+  assert.equal(book.text(to), "second");
+  assert.equal(book.attachment(to), photo);
+});
+
+it("prunes empty drafts after editing, dismissal and acknowledgement", () => {
+  const book = new DraftBook();
+  book.setText("a", "hello");
+  book.setText("a", "");
+  book.setAttachment("b", photo);
+  book.setAttachment("b", null);
+  book.submit("empty", "DM");
+  book.setText("c", "hello");
+  book.acknowledge(book.submit("c", "DM")!);
+  book.setText("d", "hello");
+  book.fail(book.submit("d", "DM")!, "failed", false);
+  book.setText("d", "");
+  book.dismiss("d");
+  assert.equal(book.size, 0);
+});
+
+it("bounds retained attachment bytes, protecting in-flight files and preserving text", () => {
+  const book = new DraftBook(8);
+  book.setAttachment("pending", photo);
+  const sent = book.submit("pending", "DM")!;
+  book.setAttachment("older", photo);
+  book.setText("old", "keep");
+  book.setAttachment("old", photo);
+  book.setAttachment("new", photo);
+  assert.equal(book.attachment("older"), null);
+  assert.equal(book.attachment("old"), photo);
+  assert.equal(book.text("old"), "keep");
+  assert.equal(book.attachment("pending"), sent.attachment);
+  assert.equal(book.attachment("new"), photo);
+});

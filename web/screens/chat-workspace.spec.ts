@@ -321,3 +321,244 @@ test.describe("classic look", () => {
     await expect(page.getByRole("textbox", { name: "Note for Dom in Weekend crew" })).toBeVisible();
   });
 });
+
+const sample = { name: "sample.txt", mimeType: "text/plain", buffer: Buffer.from("sample") };
+
+// Observe the actual in-memory entries before a reload could mask a missing session cleanup.
+async function observeDrafts(page: Page) {
+  await page.addInitScript(() => {
+    const set = Map.prototype.set;
+    Map.prototype.set = function (key, value) {
+      if (typeof key === "string" && /[|:]message$/.test(key) && value && "pending" in Object(value)) {
+        Object.assign(window, { draftEntries: this });
+      }
+      return set.call(this, key, value);
+    };
+  });
+}
+
+async function delayFile(page: Page) {
+  await page.addInitScript(() => {
+    window.FileReader = class extends FileReader {
+      override readAsDataURL() {
+        Object.defineProperty(this, "result", { value: "data:text/plain;base64,c2FtcGxl" });
+        Object.assign(window, { finishRead: () => this.dispatchEvent(new ProgressEvent("load")) });
+      }
+      override abort() { document.body.dataset.aborted = "yes"; }
+    };
+  });
+}
+const finishRead = (page: Page) => page.evaluate(() => (window as unknown as { finishRead(): void }).finishRead());
+
+async function checkStorage(page: Page) {
+  const storage = await page.evaluate(async () => ({
+    text: JSON.stringify([localStorage, sessionStorage]), databases: await indexedDB.databases(),
+  }));
+  expect(storage.text).not.toContain("private sample draft");
+  expect(storage.databases).toEqual([]);
+}
+
+for (const end of ["logout", "expiry"]) {
+  test(`session cleanup after leaving Chat on ${end}`, async ({ page }) => {
+    await lookOn(page);
+    await observeDrafts(page);
+    await delayFile(page);
+    await page.route("**/api/shell", async (route) => {
+      await route.fulfill({ json: { ...await (await route.fetch()).json(), session: true } });
+    });
+    await page.route("**/api/logout", (route) => route.fulfill({ status: 204 }));
+    await page.route("**/app/login", (route) => route.fulfill({ status: 204 }));
+    await page.goto("/app");
+    await dmDraft(page).fill("private sample draft");
+    await page.locator("#talk-file").setInputFiles(sample);
+    await checkStorage(page);
+    const expiry = Promise.withResolvers<void>();
+    if (end === "expiry") await page.route("**/api/access", async (route) => {
+      await expiry.promise;
+      await route.fulfill({ status: 403, headers: { "X-Dom-Session": "expired" }, body: "Forbidden" });
+    });
+    await page.evaluate(() => {
+      history.pushState({}, "", "/app/system/access");
+      dispatchEvent(new PopStateEvent("popstate"));
+    });
+    const logout = page.getByRole("button", { name: "Sign out of this browser" });
+    await expect(logout).toBeVisible();
+    if (end === "logout") {
+      const login = page.waitForResponse("**/app/login");
+      await logout.click();
+      await login;
+    } else {
+      expiry.resolve();
+      await expect(page.getByText("Dashboard access expired")).toBeVisible();
+    }
+    const count = () => page.evaluate(() => (window as unknown as { draftEntries: Map<string, unknown> }).draftEntries.size);
+    expect.soft(await count()).toBe(0);
+    await finishRead(page);
+    expect.soft(await count()).toBe(0);
+    expect.soft(await page.locator("body").getAttribute("data-aborted")).toBe("yes");
+    await checkStorage(page);
+    await page.goto("/app"); // preview signs the same owner back in
+    await expect(dmDraft(page)).toBeEnabled();
+    await expect(dmDraft(page)).toHaveValue("");
+    await expect(page.getByText("Attached sample.txt")).toHaveCount(0);
+    await checkStorage(page);
+  });
+}
+
+test("Classic releases a failed attachment after leaving Chat", async ({ page }) => {
+  await observeDrafts(page);
+  const hold = Promise.withResolvers<void>();
+  await page.route("**/api/talk/send", async (route) => {
+    await hold.promise;
+    await route.fulfill({ status: 500, json: { detail: "Sample failure" } });
+  });
+  await page.goto("/app");
+  await dmDraft(page).fill("sample");
+  await page.locator("#talk-file").setInputFiles(sample);
+  await expect(page.getByText("Attached sample.txt")).toBeVisible();
+  const request = page.waitForRequest("**/api/talk/send");
+  await dmDraft(page).press("Enter");
+  await request;
+  await page.evaluate(() => {
+    history.pushState({}, "", "/app/today");
+    dispatchEvent(new PopStateEvent("popstate"));
+  });
+  await expect(dmDraft(page)).toHaveCount(0);
+  hold.resolve();
+  await expect.poll(() => page.evaluate(() => {
+    const entries = (window as unknown as { draftEntries: Map<string, { error: unknown; attachment: unknown }> }).draftEntries;
+    return [...entries.values()].some((entry) => entry.error && !entry.attachment);
+  })).toBe(true);
+});
+
+test("text acknowledgement preserves a later file read", async ({ page }) => {
+  await lookOn(page);
+  await delayFile(page);
+  const hold = Promise.withResolvers<void>();
+  await page.route("**/api/talk/send", async (route) => {
+    await hold.promise;
+    await route.fulfill({ json: { msg_id: 999 } });
+  });
+  await page.goto("/app");
+  await dmDraft(page).fill("sample");
+  await dmDraft(page).press("Enter");
+  await page.locator("#talk-file").setInputFiles(sample);
+  hold.resolve();
+  await expect(dmDraft(page)).toHaveValue("");
+  await finishRead(page);
+  await expect(page.getByText("Attached sample.txt")).toBeVisible();
+});
+
+for (const back of [false, true]) {
+  test(`first side send moves the draft, switch away and back: ${back}`, async ({ page }) => {
+    await lookOn(page);
+    const hold = Promise.withResolvers<void>();
+    await page.route("**/api/talk/send", async (route) => {
+      await hold.promise;
+      await route.fulfill({ json: { msg_id: 999, thread: -1 } });
+    });
+    await page.goto("/app?side=71");
+    await sideDraft(page).fill("first");
+    await sideDraft(page).press("Enter");
+    await sideDraft(page).fill("first second");
+    if (back) {
+      await page.keyboard.press("Escape");
+      await expect(sideDraft(page)).toHaveCount(0);
+      await page.goBack();
+      await expect(sideDraft(page)).toHaveValue("first second");
+    }
+    hold.resolve();
+    await expect(page).toHaveURL(/thread=-1/);
+    await expect(sideDraft(page)).toHaveValue("second");
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => {
+      history.pushState({}, "", "/app?side=71");
+      dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await expect(sideDraft(page)).toHaveValue("");
+  });
+}
+
+test("short phone moves focus and Escape works from either pane", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 568 });
+  await lookOn(page);
+  await page.goto("/app");
+  await expect(dmDraft(page)).toBeInViewport();
+  for (const trigger of ["All chats", "Chat info"]) {
+    await page.getByRole("button", { name: trigger, exact: true }).click();
+    await expect(trigger === "All chats" ? room(page, /^Dom/) : page.getByRole("button", { name: "Close chat info" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(dmDraft(page)).toBeFocused();
+  }
+});
+
+test("closing a thread preserves viewport measurements", async ({ page }) => {
+  await lookOn(page);
+  await page.goto("/app?thread=-1");
+  await expect(sideDraft(page)).toBeEnabled();
+  await page.getByRole("button", { name: "Close the side thread" }).click();
+  await expect(sideDraft(page)).toHaveCount(0);
+  for (const name of ["--visible-height", "--visible-top"]) {
+    expect(await page.evaluate((key) => document.documentElement.style.getPropertyValue(key), name)).toMatch(/px$/);
+  }
+});
+
+test("Back resets chat info", async ({ page }) => {
+  await lookOn(page);
+  await page.goto("/app");
+  await room(page, /^Weekend crew/).click();
+  await page.getByRole("button", { name: "Chat info", exact: true }).click();
+  await page.goBack();
+  await expect(dmDraft(page)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Close chat info" })).toHaveCount(0);
+});
+
+test("workspace breakpoint fits long names, attachments and controls", async ({ page }) => {
+  await page.setViewportSize(viewports.desktop);
+  await lookOn(page);
+  await page.route("**/api/chats/list", async (route) => {
+    const data = await (await route.fetch()).json();
+    data.chats.find((chat: { id: number }) => chat.id === GROUP).title = "Sample".repeat(32);
+    await route.fulfill({ json: data });
+  });
+  await page.goto("/app");
+  await page.locator("#talk-file").setInputFiles({ ...sample, name: "sample".repeat(32) + ".txt" });
+  await expect(page.getByText(/^Attached sample/)).toBeVisible();
+  const info = page.getByRole("button", { name: "Chat info", exact: true });
+  await info.click();
+  const fits = async () => {
+    for (const selector of ["[data-chat-workspace]", ".talk form", ".talk"]) {
+      expect(await page.locator(selector).evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    }
+  };
+  await expect(rooms(page)).toBeVisible();
+  await fits();
+  for (const width of [930, 950]) {
+    await page.locator(".chat-ws-root").evaluate((el, w) => el.style.width = w + "px", width);
+    await expect(rooms(page)).toBeVisible({ visible: width > 940 });
+    await fits();
+  }
+  await room(page, /^Sample/).click();
+  await info.click();
+  await expect(groupNote(page)).toBeVisible();
+  await fits();
+});
+
+test("stale composer focus cannot steal focus from info after a slow switch", async ({ page }) => {
+  await lookOn(page);
+  await page.clock.install();
+  const hold = Promise.withResolvers<void>();
+  await page.route("**/api/talk?chat=-4001*", async (route) => {
+    await hold.promise;
+    await route.continue();
+  });
+  await page.goto("/app");
+  await room(page, /^Weekend crew/).click();
+  await page.getByRole("button", { name: "Chat info", exact: true }).click();
+  const close = page.getByRole("button", { name: "Close chat info" });
+  await close.focus();
+  hold.resolve();
+  await expect(groupNote(page)).toBeEnabled();
+  await page.clock.runFor(250);
+  await expect(close).toBeFocused();
+});

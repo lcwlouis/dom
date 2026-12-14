@@ -52,15 +52,53 @@ export function destinationLabel(purpose: Purpose, title: string): string {
 export class DraftBook {
   #entries = new Map<string, Entry>();
   #seq = 0;
-  #listeners = new Set<(key: string | null) => void>();
+  // Base64 is ASCII. Bound retained payloads across rooms, apart from files still being sent.
+  #attachmentLimit: number;
+  constructor(attachmentLimit = 40_000_000) {
+    this.#attachmentLimit = attachmentLimit;
+  }
+
+  #prune(key: string) {
+    const entry = this.#entries.get(key);
+    if (entry && !entry.text && !entry.attachment && !entry.pending && !entry.error) this.#entries.delete(key);
+  }
+
+  #trimAttachments() {
+    let bytes = 0;
+    // Newest picks first. Never evict a file that is part of a pending submission.
+    for (const [key, entry] of [...this.#entries].reverse()) {
+      if (!entry.attachment || entry.pending?.attachment === entry.attachment) continue;
+      if (bytes + entry.attachment.data.length <= this.#attachmentLimit) {
+        bytes += entry.attachment.data.length;
+        continue;
+      }
+      entry.attachment = null;
+      this.#prune(key);
+      this.#tell(key);
+    }
+  }
+
+  /** The first reply made a thread. Tell even a newly mounted copy of the anchor composer. */
+  move(fromKey: string, toKey: string, thread?: number) {
+    if (fromKey === toKey) return;
+    const entry = this.#entries.get(fromKey);
+    if (entry?.pending) return;
+    if (entry) {
+      this.#entries.delete(fromKey);
+      this.#entries.set(toKey, entry);
+      this.#tell(toKey);
+    }
+    this.#tell(fromKey, thread);
+  }
+  #listeners = new Set<(key: string | null, thread?: number) => void>();
 
   /** Told when an answer settles a destination's draft (its key), or every draft goes (null). Returns the unsubscribe. */
-  listen(listener: (key: string | null) => void): () => void {
+  listen(listener: (key: string | null, thread?: number) => void): () => void {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
   }
-  #tell(key: string | null) {
-    for (const listener of this.#listeners) listener(key);
+  #tell(key: string | null, thread?: number) {
+    for (const listener of this.#listeners) listener(key, thread);
   }
 
   #entry(key: string): Entry {
@@ -77,12 +115,19 @@ export class DraftBook {
   }
   setText(key: string, text: string) {
     this.#entry(key).text = text;
+    this.#prune(key);
   }
   attachment(key: string): Attachment | null {
     return this.#entries.get(key)?.attachment ?? null;
   }
   setAttachment(key: string, attachment: Attachment | null) {
-    this.#entry(key).attachment = attachment;
+    const entry = this.#entry(key);
+    entry.attachment = attachment;
+    if (attachment) {
+      this.#entries.delete(key);
+      this.#entries.set(key, entry);
+      this.#trimAttachments();
+    } else this.#prune(key);
   }
   pending(key: string): Submission | null {
     return this.#entries.get(key)?.pending ?? null;
@@ -93,11 +138,13 @@ export class DraftBook {
   dismiss(key: string) {
     const entry = this.#entries.get(key);
     if (entry) entry.error = null;
+    this.#prune(key);
   }
 
   /** Lock what goes and where: null when there is nothing to send, or a send to this destination is still out. */
   submit(key: string, to: string): Submission | null {
-    const entry = this.#entry(key);
+    const entry = this.#entries.get(key);
+    if (!entry) return null;
     const text = entry.text.trim();
     if (entry.pending || (!text && !entry.attachment)) return null;
     const submission: Submission = Object.freeze({ key, text, attachment: entry.attachment, to, seq: ++this.#seq });
@@ -114,6 +161,7 @@ export class DraftBook {
     entry.error = null;
     entry.text = remainder(entry.text, submission.text);
     if (entry.attachment === submission.attachment) entry.attachment = null;
+    this.#prune(submission.key);
     this.#tell(submission.key);
   }
 
@@ -123,6 +171,7 @@ export class DraftBook {
     if (!entry || entry.pending?.seq !== submission.seq) return;
     entry.pending = null;
     entry.error = { message, lost, to: submission.to };
+    this.#trimAttachments();
     this.#tell(submission.key);
   }
 

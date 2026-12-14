@@ -4,14 +4,13 @@
   import X from "@lucide/svelte/icons/x";
   import { onMount } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
-  import { getJSON, onSessionEnd, type ChatList, type ChatListItem, type ChatsData, type HomeData } from "$lib/api";
+  import { getJSON, type ChatList, type ChatListItem, type ChatsData, type HomeData } from "$lib/api";
   import PageHeader from "$lib/components/PageHeader.svelte";
   import PageTabs from "$lib/components/PageTabs.svelte";
   import ChatInfo from "$lib/components/chat/ChatInfo.svelte";
   import ChatSwitcher from "$lib/components/chat/ChatSwitcher.svelte";
   import ChatWorkspace from "$lib/components/chat/ChatWorkspace.svelte";
   import Conversation from "$lib/components/chat/Conversation.svelte";
-  import { clearDrafts } from "$lib/components/chat/drafts";
   import IconButton from "$lib/components/kit/IconButton.svelte";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import PinnedWorkspace from "$lib/components/kit/PinnedWorkspace.svelte";
@@ -86,8 +85,6 @@
       // Dom right now is a convenience: it keeps the last answer
     }
   }
-  // Unsent drafts are the signed-in owner's: they go when the session does (expiry or signing out).
-  onMount(() => onSessionEnd(clearDrafts));
   onMount(() => {
     loadList();
     loadChats();
