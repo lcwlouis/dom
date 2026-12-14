@@ -231,21 +231,29 @@ def _desktop(app: App, config: Config) -> ServiceView:
     hosts = config.desktop_hosts
     fleet = app.desktop_worker
     children = [_host(app, config, host) for host in hosts]
+    verified = sum(child.working is True for child in children)
+    pending = config.desktop != app.config.desktop or config.desktop_mode != app.config.desktop_mode
     if not hosts:
         state, detail = "off", "Desktop is off. Set [desktop] mode to local or remote, or list hosts."
     elif fleet is None:
         state, detail = "off", "Desktop is configured. Restart Dom to start it."
     else:
         bad = [child for child in children if child.state in ("error", "missing")]
-        state, detail = ("error" if bad else "ok"), (
-            f"{len(bad)} of {len(children)} hosts need a look." if bad
-            else "Ready." if len(children) == 1 else f"All {len(children)} hosts ready.")
+        if bad:
+            state, detail = "error", f"{len(bad)} of {len(children)} hosts need a look."
+        elif any(child.state == "off" for child in children):
+            state, detail = "off", "Restart Dom to use the new desktop configuration."
+        elif not verified:
+            state, detail = "ok", "Not verified yet. Dom checks a desktop when it starts."
+        else:
+            state, detail = "ok", f"{verified} of {len(children)} hosts verified and running."
     return ServiceView(
         id="desktop", label="Desktop hosts", state=state, detail=detail, children=children,
-        configured=bool(hosts), working=state == "ok" if fleet and hosts else None,
+        configured=bool(hosts), working=True if verified else False if state == "error" else None,
+        pending_restart=pending or bool(hosts and fleet is None),
         help="Machines that run Dom's desktop. Hosts, limits and isolation are read when Dom starts, so a change "
              "applies after a restart. " + _guest_limits(config),
-        restart_required=config.desktop != app.config.desktop or config.desktop_mode != app.config.desktop_mode,
+        restart_required=pending,
     )
 
 
@@ -285,6 +293,7 @@ def _host(app: App, config: Config, host: DesktopHost) -> ServiceView:
                       min=0, max=1_000_000, editable=bool(config.desktop.hosts),
                       help="Dom will not start a container that would leave less than this free."),
         ]
+    verified = False
     if host.mode == "remote" and not config.secret(host.api_key_env):
         state, detail = "missing", "Add the sandbox API key."
     elif host.mode == "remote" and not host.remote_isolation_confirmed:
@@ -293,6 +302,8 @@ def _host(app: App, config: Config, host: DesktopHost) -> ServiceView:
         state, detail = "off", "Restart Dom to use this host."
     else:
         lanes = [lane for lane in fleet.lanes.values() if lane.host is live]
+        # Both sandbox types enter ready only after a successful health check.
+        verified = live.config == host and any(lane.status() == "ready" for lane in lanes)
         errored = next((lane for lane in lanes if lane.status() == "error"), None)
         running = sum(lane.status() in ("starting", "ready", "stopping") for lane in lanes)
         if errored is not None:
@@ -303,7 +314,7 @@ def _host(app: App, config: Config, host: DesktopHost) -> ServiceView:
                 if running else "Idle: it starts when a task needs it."
     return ServiceView(
         id=f"desktop:{host.name}", label=host.name, state=state, detail=detail, fields=fields,
-        configured=state != "missing", working=False if state == "error" else None,
+        configured=state != "missing", working=True if verified else False if state == "error" else None,
         pending_restart=config.desktop != app.config.desktop or config.desktop_mode != app.config.desktop_mode,
         help=f"A {host.mode} desktop host.", restart_required=True,
     )

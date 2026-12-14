@@ -496,3 +496,26 @@ async def test_saved_studio_credentials_are_not_permission_or_a_live_connection(
             response = await client.get(endpoint)
             assert response.status_code == 200, endpoint
             assert STUDIO_TOKEN not in response.text and KEY not in response.text
+
+
+@pytest.mark.parametrize("replacement", [False, True])
+async def test_desktop_working_requires_a_verified_running_host(dashboard, tmp_path, replacement):
+    app, path, browser = dashboard
+    workers = await fleet(app, path, tmp_path)
+    local = START + REMOTE.split('[[desktop.hosts]]\nname = "gpu"')[0]
+    path.write_text(local.replace('name = "pi"', 'name = "other"') if replacement else local)
+    lane = workers.lane()
+    async with browser() as client:
+        if replacement:
+            await lane.sandbox.ensure_running()
+        desktop = find(await current(client), "desktop")
+        assert desktop["working"] is None
+        if replacement:
+            assert desktop["state"] == "off" and "Restart" in desktop["detail"]
+            assert desktop["pending_restart"]
+        else:
+            assert "not verified" in desktop["detail"].lower()
+            await lane.sandbox.ensure_running()
+            assert find(await current(client), "desktop")["working"] is True
+            await lane.sandbox.stop()
+            assert find(await current(client), "desktop")["working"] is None

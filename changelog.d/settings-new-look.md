@@ -1,1 +1,1 @@
-- **Settings in the New look.** Inspect model fallbacks and service status, check setup, and explore 30 days of spending with keyboard controls and editable limits.
+- **Settings in the New look.** Inspect model fallbacks and service status, including whether a desktop has passed its health check, check setup, and explore 30 days of spending with keyboard controls and editable limits.
