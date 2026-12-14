@@ -8,6 +8,7 @@ Owner only: the routes (`dom.web.api_layered`) are behind the dashboard's auth. 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -79,15 +80,38 @@ def _facts(conn: sqlite3.Connection, owner_id: int, rows: list[dict[str, Any]]) 
     return [_fact(f, str(owner_id), names, speakers) for f in rows]
 
 
-def _units(conn: sqlite3.Connection, limit: int = 30, *, library: bool = False) -> list[dict[str, Any]]:
+def _undo_audiences(conn, events, owner_id, names):
+    # The oldest before-state is the result of undoing the whole unit, including
+    # moves which also pinned an override. Events arrive newest first.
+    result = {}
+    facts = {}
+    for event in events:
+        before = db.loads(event["before_json"])
+        if event["op"] == "set_default_visibility" and before:
+            result[event["id"]] = db_label(before["default_visibility"], before["kind"])
+        elif event["fact_id"] and not event["op"].startswith("inbox_"):
+            facts[event["fact_id"]] = before
+    for event in events:
+        if event["op"] not in ("set_visibility", "move_entity"):
+            continue
+        fact = facts.get(event["fact_id"])
+        if fact and (page := db.entity_row(conn, fact["about_entity_id"])):
+            result[event["id"]] = _audience_label(vis.effective(fact, page, str(owner_id)), names)
+    return result
+
+
+def _units(conn: sqlite3.Connection, limit: int = 30, *, owner_id: int | None = None, library: bool = False) -> list[dict[str, Any]]:
     out = []
+    names = _chat_names(conn)
     for row in conn.execute(
         "SELECT u.id, u.actor, u.label, u.reason, u.created_at, u.undone_by_unit_id, u.chat_id, "
         "(SELECT COUNT(*) FROM memory_events e WHERE e.unit_id = u.id) AS events FROM memory_change_units u "
         "ORDER BY u.id DESC LIMIT ?", (limit,),
     ):
         eligible = row[5] is None and row[1] not in ("undo", "migration")
-        pending = {event["id"] for event in engine.undo_events(conn, row[0])} if eligible else set()
+        events = engine.undo_events(conn, row[0]) if eligible else []
+        pending = {event["id"] for event in events}
+        audiences = _undo_audiences(conn, events, owner_id, names) if owner_id is not None else {}
         out.append({
             "id": row[0], "actor": row[1], "who": ACTOR_LABELS.get(row[1], row[1]), "label": row[2], "reason": row[3],
             "at": row[4], "undone": row[5] is not None, "events": row[7],
@@ -95,6 +119,7 @@ def _units(conn: sqlite3.Connection, limit: int = 30, *, library: bool = False) 
             "changes": [
                 {"id": e[0], "op": e[1], "summary": e[2], "reason": e[3], "fact_id": e[4], "undone": e[5] is not None,
                  **({"reverts": e[0] in pending} if library else {}),
+                 **({"undo_audience": audiences[e[0]]} if e[0] in audiences else {}),
                  "page": page_label(e[6], e[7], e[8]) if e[6] else None}  # whose page: a summary names no one
                 for e in conn.execute(
                     "SELECT e.id, e.op, e.summary, e.reason, e.fact_id, e.undone_by_unit_id, p.kind, p.label, p.id "
@@ -131,7 +156,7 @@ def overview(conn: sqlite3.Connection, owner_id: int, budget: int, library: bool
         **extra,
         "budget": budget, "target": demotion.target(budget), "used": sum(tokens(f["text"]) for f in hot),
         "always_in_mind": _facts(conn, owner_id, hot),
-        "pages": pages, "inbox": inbox, "recent": _units(conn, library=library),
+        "pages": pages, "inbox": inbox, "recent": _units(conn, owner_id=owner_id, library=library),
     }
 
 
@@ -314,6 +339,13 @@ def db_label(value: str, kind: str) -> str:
     }.get(value, value)
 
 
+def _version(fact: dict[str, Any], owner_id: int) -> str:
+    # Include inherited audience and page identity, but ignore reads and usage counters.
+    fields = {k: v for k, v in fact.items() if k not in ("last_used_at", "use_count", "heard_at")}
+    fields["audience"] = db.audience(fact, str(owner_id))
+    return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+
+
 def fact_detail(conn: sqlite3.Connection, owner_id: int, fact_id: int) -> dict[str, Any]:
     row = db.fact_row(conn, fact_id)
     if row is None:
@@ -357,7 +389,7 @@ def fact_detail(conn: sqlite3.Connection, owner_id: int, fact_id: int) -> dict[s
         "SELECT id, kind, label FROM memory_entities WHERE merged_into_id IS NULL "
         "ORDER BY kind != 'owner', label COLLATE NOCASE")]  # You first, then by name: a long list stays findable
     return {
-        "fact": fact, "sources": sources, "history": history, "audiences": audiences, "pages": pages,
+        "version": _version(full, owner_id), "fact": fact, "sources": sources, "history": history, "audiences": audiences, "pages": pages,
         "forget": {"history": preview.history, "pages": list(preview.pages), "messages": preview.messages},
     }
 
@@ -365,11 +397,15 @@ def fact_detail(conn: sqlite3.Connection, owner_id: int, fact_id: int) -> dict[s
 # ---- the owner's own changes ------------------------------------------------------------------------------------
 
 
-def act(conn: sqlite3.Connection, owner_id: int, fact_id: int, action: str, value: Any, config: Any = None) -> int:
+def act(conn: sqlite3.Connection, owner_id: int, fact_id: int, action: str, value: Any,
+        config: Any = None, version: str | None = None) -> int:
     """One owner change to a fact, as its own unit. Widening who may see it passes the secret screen first."""
     fact = db.fact_row(conn, fact_id)
     if fact is None:
         raise engine.Refused("no_such_fact")
+    original = db.facts(conn, ids=[fact_id], statuses=db.STATUSES)[0]
+    if version is not None and version != _version(original, owner_id):
+        raise engine.Refused("stale_fact")
     labels = {"correct": "Edited a fact", "layer": "Moved a fact", "visibility": "Changed who can see a fact",
               "confirm": "Confirmed a fact", "policy": "Changed how Dom may move a fact", "move": "Moved a fact to a page",
               "retire": "Marked a fact no longer true", "restore": "Brought a fact back"}
@@ -398,7 +434,17 @@ def act(conn: sqlite3.Connection, owner_id: int, fact_id: int, action: str, valu
     elif action == "restore":
         unit.resolve_dispute(fact_id, "current", reason="You brought it back")
     if action in ("visibility", "move", "correct"):  # what changes who sees a fact, or what it says
-        _screen_widened(conn, owner_id, db.facts(conn, ids=[fact_id], layers=db.LAYERS, statuses=db.STATUSES), config)
+        changed = db.facts(conn, ids=[fact_id], statuses=db.STATUSES)
+        _screen_widened(conn, owner_id, changed, config)
+        if action == "move":
+            old = db.audience(original, str(owner_id))
+            new = db.audience(changed[0], str(owner_id))
+            # Anywhere on a person page depends on that person's presence. A
+            # different page cannot express that limit, so keep it private.
+            if old == new == vis.ANY and original["entity_kind"] in ("owner", "person") and value != fact["about_entity_id"]:
+                unit.set_visibility(fact_id, vis.OWNER_DM, reason="Kept private after changing person")
+            elif vis.wider(old, new):
+                unit.set_visibility(fact_id, old, reason="Kept the previous audience after moving")
     engine.drop_if_empty(unit)
     return unit.id
 
@@ -434,14 +480,26 @@ def set_page_default(conn: sqlite3.Connection, owner_id: int, entity_id: int, va
     return unit.id
 
 
-def undo(conn: sqlite3.Connection, unit_id: int, partial: bool = False, expected: list[int] | None = None) -> int:
+def undo(conn: sqlite3.Connection, unit_id: int, partial: bool = False, expected: list[int] | None = None,
+         owner_id: int | None = None, config: Any = None) -> int:
     """Undo one change unit. An undo itself is not undone again (Recent changes offers no Undo for it either)."""
     row = conn.execute("SELECT actor FROM memory_change_units WHERE id = ?", (unit_id,)).fetchone()
     if row is not None and row[0] == "undo":
         raise engine.Refused("nothing_to_undo")
     if expected is not None and sorted(expected) != sorted(e["id"] for e in engine.undo_events(conn, unit_id)):
         raise engine.UndoConflict([])
-    return engine.undo_unit(conn, unit_id, partial=partial)
+    undo_id = engine.undo_unit(conn, unit_id, partial=partial)
+    # Screen the actual result inside the write transaction, including facts
+    # inheriting a restored page default. A refusal rolls back the whole unit.
+    events = engine.undo_events(conn, undo_id)
+    ids = {e["fact_id"] for e in events if e["fact_id"] is not None}
+    pages = {e["entity_id"] for e in events if e["op"] == "set_default_visibility"}
+    changed = db.facts(conn, ids=ids, statuses=db.STATUSES)
+    changed.extend(db.facts(conn, entity_ids=pages, statuses=db.STATUSES))
+    if owner_id is None:
+        owner_id = int(conn.execute("SELECT telegram_user_id FROM memory_entities WHERE kind='owner'").fetchone()[0])
+    _screen_widened(conn, owner_id, changed, config)
+    return undo_id
 
 
 def keep_in_mind(conn: sqlite3.Connection, event_id: int) -> int:

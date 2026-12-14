@@ -623,6 +623,24 @@ def _clean(conn: sqlite3.Connection, event: dict[str, Any], undone_with: frozens
             return False
         return _same(current, after)
     change = _change(before, after)
+    if {"visibility_override", "about_entity_id"}.intersection(change.fields):
+        if not _same(current, after):
+            return False  # restoring an audience must never publish a later edit
+        if before.get("visibility_override") is None and conn.execute(
+            "SELECT 1 FROM memory_events WHERE entity_id = ? AND op = 'set_default_visibility' "
+            "AND id > ? AND unit_id != ? AND undone_by_unit_id IS NULL LIMIT 1",
+            (before["about_entity_id"], event["id"], event["unit_id"]),
+        ).fetchone():
+            return False  # the default that undo would inherit has changed
+    if "default_visibility" in change.fields:
+        # Page events carry no snapshots of inheriting facts. Refuse if an
+        # inheriting fact was added, moved or edited after the page change.
+        if conn.execute(
+            "SELECT 1 FROM memory_facts f JOIN memory_events e ON e.fact_id = f.id "
+            "WHERE f.about_entity_id = ? AND f.visibility_override IS NULL AND e.id > ? "
+            "AND e.unit_id != ? LIMIT 1", (target[1], event["id"], event["unit_id"]),
+        ).fetchone():
+            return False
     if "layer" in change.fields and current.get("superseded_by_fact_id") != after.get("superseded_by_fact_id"):
         return False  # reworded since: its successor took the layer, so moving only the old row back undoes nothing
     links = set(current.get("_links", []))

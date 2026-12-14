@@ -18,7 +18,7 @@
   const target = (change: Change) => change.op?.startsWith("inbox_") ? null : change.fact_id;
   const facts = $derived(new Set(pending.map(target).filter(id => id != null)).size);
   function undo(unit: Unit) {
-    if (library || unit.events > 1) {
+    if (library || unit.events > 1 || unit.changes.some(c => c.undo_audience)) {
       confirming = unit;
       asking = true;
     } else void run(() => memory.undo(unit.id), "Undone.");
@@ -101,7 +101,9 @@
       </AlertDialog.Header>
       <ul class="divide-y text-sm">
         {#each pending as change (change.id)}
-          <li class="py-2">{change.page ?? change.op}{target(change) != null ? ` · Fact #${change.fact_id}` : ""} · {change.summary}</li>
+          <li class="py-2">{change.page ?? change.op}{target(change) != null ? ` · Fact #${change.fact_id}` : ""} · {change.summary}
+            {#if change.undo_audience}<strong class="block">After undo: {change.undo_audience}</strong>{/if}
+          </li>
         {/each}
       </ul>
       {#if confirming.actor !== "owner" && pending.some(c => ["promote", "demote"].includes(c.op))}
@@ -122,6 +124,9 @@
       <AlertDialog.Description>
         “{confirming?.label}” is undone as a whole: every change in it goes back to how it was. Open it first to see
         them.
+        {#each confirming?.changes ?? [] as change}
+          {#if change.undo_audience}<strong class="block">After undo: {change.undo_audience}</strong>{/if}
+        {/each}
       </AlertDialog.Description>
     </AlertDialog.Header>
     <AlertDialog.Footer>

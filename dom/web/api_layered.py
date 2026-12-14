@@ -43,6 +43,7 @@ class Strict(BaseModel):
 
 
 class FactAction(Strict):
+    version: str
     id: int
     action: Literal["correct", "layer", "visibility", "confirm", "policy", "move", "retire", "restore"]
     value: str | int | None = Field(default=None)
@@ -99,6 +100,8 @@ async def _ready(request: Request):
 
 
 def _refused(error: engine.Refused) -> HTTPException:
+    if error.code == "stale_fact":
+        return HTTPException(409, "This fact changed since you opened it. Your changes were not saved. Reloading the fact.")
     return HTTPException(422, REFUSALS.get(error.code, f"Dom couldn't do that ({error.code})."))
 
 
@@ -137,7 +140,7 @@ async def fact(request: Request, id: int) -> dict:
 async def act(request: Request) -> dict:
     app = await _ready(request)
     body = await _input(request, FactAction, 8192)
-    unit = await _call(app, dashboard.act, _owner(app), body.id, body.action, body.value, app.config, write=True)
+    unit = await _call(app, dashboard.act, _owner(app), body.id, body.action, body.value, app.config, body.version, write=True)
     await owner.record_event(app, "Changed a memory fact in the dashboard")
     return {"unit": unit}
 
@@ -186,7 +189,7 @@ async def forget(request: Request) -> dict:
 async def undo(request: Request) -> dict:
     app = await _ready(request)
     body = await _input(request, Undo, 256 * 1024)
-    unit = await _call(app, dashboard.undo, body.unit, body.partial, body.expected, write=True)
+    unit = await _call(app, dashboard.undo, body.unit, body.partial, body.expected, _owner(app), app.config, write=True)
     await owner.record_event(app, "Undid a memory change in the dashboard")
     return {"unit": unit, "message": "Undone."}
 

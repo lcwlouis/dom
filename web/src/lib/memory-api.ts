@@ -14,7 +14,7 @@ export type Fact = {
 };
 
 export type Change = {
-  reverts?: boolean; id: number; op: string; summary: string; reason: string; fact_id: number | null; undone: boolean; page: string | null;
+  undo_audience?: string; reverts?: boolean; id: number; op: string; summary: string; reason: string; fact_id: number | null; undone: boolean; page: string | null;
 };
 export type Unit = {
   id: number; actor: string; who: string; label: string; reason: string; at: string; undone: boolean; events: number;
@@ -42,6 +42,7 @@ export type Source = {
 };
 export type HistoryEntry = { unit: number; op: string; summary: string; reason: string; at: string; who: string; undone: boolean; event: number };
 export type FactDetail = {
+  version: string;
   fact: Fact; sources: Source[]; history: HistoryEntry[];
   audiences: { value: string; label: string; wider: boolean }[]; pages: { id: number; label: string }[];
   forget: { history: number; pages: string[]; messages: number };
@@ -80,7 +81,7 @@ export const memory = {
     inbox: () => remembered<Inbox>(VIEWS.inbox),
     dom: () => remembered<DomLife>(VIEWS.dom),
   },
-  act: (id: number, action: string, value: string | number | null = null) => send<{ unit: number }>(`${LAYERED}/fact`, { id, action, value }),
+  act: (id: number, version: string, action: string, value: string | number | null = null) => send<{ unit: number }>(`${LAYERED}/fact`, { id, version, action, value }),
   addFact: (id: number, text: string, layer: Layer) => send<{ unit: number }>(`${LAYERED}/page/add`, { id, text, layer }),
   merge: (id: number, other: number) => send<{ unit: number; page: number }>(`${LAYERED}/page/merge`, { id, other }),
   pageDefault: (id: number, value: string) => send<{ unit: number }>(`${LAYERED}/page`, { id, default_visibility: value }),

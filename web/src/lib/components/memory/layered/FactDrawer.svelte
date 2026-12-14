@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { ApiError } from "$lib/api";
   import { guardDraft } from "../draft";
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Lock from "@lucide/svelte/icons/lock";
@@ -67,13 +68,18 @@
     try {
       const id = detail.fact.id;
       if (library && action !== "correct" && draft !== detail.fact.text && !window.confirm("Discard unsaved wording?")) return false;
-      await memory.act(id, action, value);
+      await memory.act(id, detail.version, action, value);
       toast.show("ok", done);
       onchanged();
       if (!library || factId === id) await load(id);
       if (library && factId === id) editing = false;
       return true;
-    } catch {
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409 && factId === detail?.fact.id) {
+        editing = false;
+        await load(factId);
+        onchanged();
+      }
       return false; // `send` said why
     } finally {
       busy = false;
@@ -83,8 +89,9 @@
   // A select's change: if Dom refuses it, the select goes back to what is really saved.
   function choose(event: Event, action: string, saved: string | number, done: string, numeric = false) {
     const select = event.currentTarget as HTMLSelectElement;
+    const seen = detail;
     void act(action, numeric ? Number(select.value) : select.value, done).then((ok) => {
-      if (!ok) select.value = String(saved);
+      if (!ok && detail === seen) select.value = String(saved);
     });
   }
 
