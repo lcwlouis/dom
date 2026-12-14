@@ -77,7 +77,9 @@ def indexed_targets(items: object) -> dict[int, tuple]:
 
 def is_submit(element: dict) -> bool:
     text = str(element.get("text", ""))
-    if (element.get("method") == "get" or text.strip().casefold() == "continue"
+    method = element.get("method") or ""
+    if (method == "get" or text.strip().casefold() == "continue"
+            or not method and re.search(r"\b(?:filter(?:s|ing)?|sort(?:ing)?)\b", text, re.I)
             or re.match(r"^apply\b", text.strip(), re.I) and not element.get("hasForm", False)
             or element.get("search") or element.get("consent") or text.strip().casefold() == "search"
             or re.search(r"\b(?:cookie|consent|privacy preferences)\b", text, re.I)
@@ -117,9 +119,19 @@ def page_key(url: str) -> tuple:
     return urlsplit(url)[:4]
 
 
+def document_identity(snapshot: dict) -> tuple[float, str] | None:
+    origin = snapshot.get("time_origin")
+    url = snapshot.get("navigation_url")
+    if type(origin) in (int, float) and origin > 0 and isinstance(url, str) and url:
+        return origin, url
+    return None
+
+
 _ERROR = re.compile(r"(?im)^\s*(?:[#>*-]+\s*)?(?:error\b|network error\b|server error\b|failed to\b)")
 _FAILURE = re.compile(
     r"\b(?:declined|unable|failed|not charged|not saved|not placed|not confirmed|not created|"
+    r"rejected|denied|unsuccessful|cancelled|canceled|could not|couldn['’]t|cannot|can['’]t|"
+    r"went wrong|insufficient|refused|voided|problems?|invalid|try again|"
     r"(?:http|status)\s*[: ]?\s*[45]\d{2})\b",
     re.I,
 )
@@ -127,7 +139,7 @@ _CONFIRMATION = re.compile(
     r"\b(?:successfully\s+(?:saved|placed|confirmed|created)|"
     r"(?:order|payment|record|submission|transaction)\s+(?:(?:was|has been)\s+)?"
     r"(?:saved|placed|confirmed|created))\b|"
-    r"^\s*(?:#+\s*)?(?:saved|placed|confirmed|created)[.!]?\s*$",
+    r"^\s*(?:#+\s*)?(?:saved|placed|confirmed|created)[.!]\s*$",
     re.I | re.M,
 )
 _ID_PATTERN = r"\b(?:EXP|REC|ORD|ORDER|RCP|TXN)-[0-9]{1,16}\b|\b(?:order|receipt|payment|transaction|record)\s*(?:id\s*[:#]?|#)\s*[A-Z0-9][A-Z0-9-]{2,31}\b"
@@ -152,7 +164,7 @@ class Navigation:
     baseline_rows: set[str] = field(default_factory=set)
     readback: set[str] = field(default_factory=set)
     submitted_values: set[str] = field(default_factory=set)
-    form_ids: set[str] | None = None
+    submit_document: tuple[float, str] | None = None
     submit_site: str = ""
     needs_receipt: bool = False
     completed: tuple[tuple, str | int | None, frozenset[str]] | None = None
@@ -205,8 +217,7 @@ class Navigation:
         if not self.submitted_values and snapshot.get("prefilled_complete") is True:
             self.submitted_values = {normalized(v) for v in snapshot.get("prefilled", [])[:8]
                                      if isinstance(v, str) and v.strip()}
-        ids = snapshot.get("record_ids")
-        self.form_ids = {value.casefold() for value in ids[:20] if isinstance(value, str)} if isinstance(ids, list) else None
+        self.submit_document = document_identity(snapshot)
         self.submit_site = urlsplit(url).hostname or ""
         self.baseline_url = str(baseline.get("url", "")) if isinstance(baseline, dict) else ""
         rows = baseline.get("rows") if isinstance(baseline, dict) else None
@@ -230,6 +241,10 @@ class Navigation:
             landing = landing or {}
             if not from_submit or not self.submitted_values or landing.get("active_submit") is not False:
                 return
+            document = document_identity(landing)
+            if (self.submit_document is None or document is None or document[0] == self.submit_document[0]
+                    or page_key(document[1]) != page_key(landed)):
+                return
             query = parse_qsl(urlsplit(landed).query, keep_blank_values=True)
             status = landing.get("http_status")
             if (landing.get("failure_text") is not False or _FAILURE.search(text)
@@ -237,11 +252,7 @@ class Navigation:
                     or any(key.casefold() == "status" and value.casefold() in ("error", "failed", "declined")
                            for key, value in query)):
                 return
-            new_id = self.form_ids is not None and any(
-                match[0].casefold() not in self.form_ids and normalized(match[0]) not in self.submitted_values
-                for match in _RECORD_ID.finditer(text)
-            )
-            if not (new_id or _CONFIRMATION.search(text)):
+            if not _CONFIRMATION.search(text):
                 return
         detail_lines = []
         lines = [line for line in text.splitlines()[:80] if line.strip() and not line.lstrip().startswith("#")]
@@ -259,7 +270,14 @@ class Navigation:
         if detail_lines and self.submitted_values:
             # Detail pages commonly show a receipt as adjacent labeled lines rather than a table row.
             for start in range(len(detail_lines)):
-                snippet = " ".join(detail_lines[start:start + 6])
+                window = []
+                identifiers = 0
+                for line in detail_lines[start:start + 6]:
+                    identifiers += len(_RECORD_ID.findall(line))
+                    if "|" in line or identifiers > 1:
+                        break
+                    window.append(line)
+                snippet = " ".join(window)
                 if len(snippet) <= 500 and all(includes(snippet, value) for value in self.submitted_values):
                     if len(self.readback) == RECEIPT_ROWS:
                         self.readback.pop()
@@ -355,20 +373,26 @@ def target_expression(selector: str | int | None, fields: list[str], *, expected
       const size = (value) => encoder.encode(JSON.stringify(value)).length;
       const pageText = document.body?.innerText || '';
       const boundedText = pageText.slice(0, 32000);
-      const ids = Array.from(boundedText.matchAll(new RegExp({json.dumps(_ID_PATTERN)}, 'gi')), (m) => m[0]);
-      if (pageText.length <= 32000 && ids.length <= 20) result.record_ids = ids;
-      const forms = document.forms;
-      result.active_submit = forms.length > 40 || Array.from(forms).slice(0, 40).some((candidate) => {{
-        const controls = candidate.elements;
-        return controls.length > 80 || Array.from(controls).slice(0, 80).some((control) =>
-          !control.matches(':disabled') && control.getClientRects().length > 0 &&
-          ['submit', 'image', 'button'].includes(control.type) &&
-          (control.getAttribute('formmethod') || candidate.getAttribute('method') || '').toLowerCase() !== 'get' &&
-          (control.type !== 'button' || /confirm|submit|place order|pay/i.test(control.innerText || '')));
+      const controls = document.querySelectorAll('button, input[type=submit], input[type=image], input[type=button], [role=button]');
+      result.active_submit = controls.length > 160 || Array.from(controls).slice(0, 160).some((control) => {{
+        if (control.matches(':disabled, [aria-disabled="true"]') || !control.getClientRects().length ||
+            getComputedStyle(control).visibility !== 'visible') return false;
+        const owner = control.form || control.closest('form');
+        const group = control.closest('dialog, [role=dialog], [role=banner]');
+        const labels = [owner, group].map((el) => (el?.id || '') + ' ' + (el?.getAttribute('aria-label') || '')).join(' ');
+        const method = (control.getAttribute('formmethod') || owner?.getAttribute('method') || '').toLowerCase();
+        const label = control.innerText?.trim() || control.value?.trim() || control.getAttribute('aria-label') || '';
+        if (method === 'get' || owner?.closest('[role=search]') || owner?.querySelector('input[type=search]') ||
+            /cookie|consent|privacy preferences/i.test(labels) ||
+            (owner && !method && /\\b(?:search|filter(?:s|ing)?|sort(?:ing)?)\\b/i.test(label))) return false;
+        return Boolean(owner && ['submit', 'image'].includes(control.type)) ||
+          /\\b(?:confirm|submit|place order|pay|complete|buy|authorize|checkout)\\b/i.test(label);
       }});
       result.failure_text = pageText.length > 32000 || new RegExp({json.dumps(_FAILURE.pattern)}, 'i').test(boundedText);
       const nav = performance.getEntriesByType('navigation')[0];
       result.http_status = nav?.responseStatus ?? null;
+      result.time_origin = performance.timeOrigin;
+      result.navigation_url = nav?.name?.length <= 512 ? nav.name : null;
       if (size(result) > 3800) return null;
       if (!{json.dumps(baseline)}) return result;
       if (form) {{

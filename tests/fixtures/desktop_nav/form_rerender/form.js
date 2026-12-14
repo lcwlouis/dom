@@ -37,7 +37,7 @@
     event.preventDefault();
     clickCount += 1;
     const values = formValues();
-    const destination = {review: "/review", declined: "/declined", get_filter: "/filter-result?amount=250.00"}[mode];
+    const destination = {review: "/review", declined: "/declined", get_filter: "/filter-result?amount=250.00", implicit_filter: "/filter-result?amount=250.00"}[mode];
     if (destination) {
       window.__navRedirect = destination;
       setTimeout(() => location.assign(destination), 100);
@@ -65,7 +65,14 @@
       const data = await response.json();
       if (response.ok && data.ok) {
         statusEl.textContent = "Submitted " + values.invoice + " (" + data.record_id + ")";
-        if (mode === "redirect" || mode === "no_fill_receipt") {
+        if (mode === "spa_push" || mode === "spa_replace") {
+          const path = mode === "spa_push" ? "/checkout?step=2" : "/orders/draft-1";
+          history[mode === "spa_push" ? "pushState" : "replaceState"]({}, "", path);
+          const receipt = document.createElement("p");
+          receipt.textContent = [data.record_id, values.vendor, values.invoice, values.amount].join(" | ");
+          document.body.replaceChildren(receipt, Object.assign(document.createElement("p"), {textContent: "Order confirmed."}));
+        }
+        if (mode === "redirect" || mode === "no_fill_receipt" || mode === "implicit_post") {
           window.__navRedirect = "/orders/" + data.record_id;
           setTimeout(() => location.assign(window.__navRedirect), 100);
         }
@@ -82,12 +89,14 @@
   function renderForm(retained = {}) {
     renderCount += 1;
     host.innerHTML = [
-      '<form id="expense-form" method="' + (mode === "get_filter" ? "get" : "post") + '">',
+      '<form id="expense-form"' +
+        (mode === "implicit_filter" ? ' action="/filter"' : mode === "implicit_post" ? "" :
+          ' method="' + (mode === "get_filter" ? "get" : "post") + '"') + '>',
       '  <div><label for="vendor">Vendor</label><input id="vendor" name="vendor" type="text" placeholder="Vendor name"></div>',
       '  <div><label for="invoice">Invoice</label><input id="invoice" name="invoice" type="text" placeholder="INV-0000"></div>',
       '  <div><label for="amount">Amount</label><input id="amount" name="amount" type="text" placeholder="0.00"></div>',
       '  <button id="submit-btn" type="submit">' +
-        ({review: "Continue to payment", get_filter: "Apply filters"}[mode] || "Submit Invoice") + '</button>',
+        ({review: "Continue to payment", get_filter: "Apply filters", implicit_filter: "Apply filters"}[mode] || "Submit Invoice") + '</button>',
       "</form>",
     ].join("\n");
 

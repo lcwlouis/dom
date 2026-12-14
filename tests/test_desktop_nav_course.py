@@ -458,7 +458,7 @@ class DirectReceiptModel(ScriptedNavigationModel):
 
 
 @pytest.mark.parametrize(("variant", "success"), [
-    ("redirect", True), ("redirect_no_op", False), ("no_fill_receipt", True),
+    ("redirect", True), ("redirect_no_op", False), ("no_fill_receipt", True), ("implicit_post", True),
 ])
 async def test_direct_order_receipts_without_a_history_link(make_app, cdp_browser, tmp_path, variant, success):
     trace = await run_navigation_scenario(
@@ -515,9 +515,10 @@ def test_apply_outside_of_write_form_does_not_arm_receipt():
 def test_repeat_guard_matches_press_and_index_against_previously_verified_selector(target):
     form = "https://fixture.test/form"
     state = navigation.Navigation(filled={"#amount": "10.00"})
-    state.begin_submit(form, None, "#save", snapshot={"record_ids": []})
-    state.observe_receipt("https://fixture.test/orders/1", "- EXP-1 | 10.00", from_submit=True,
-                          landing={"active_submit": False, "failure_text": False})
+    landed = "https://fixture.test/orders/1"
+    state.begin_submit(form, None, "#save", snapshot=submit_document(form))
+    state.observe_receipt(landed, "Order confirmed.\n- EXP-1 | 10.00", from_submit=True,
+                          landing=receipt_document(landed))
     assert state.repeats_completed(form, target)
 
 
@@ -546,17 +547,20 @@ def test_baseline_and_readback_share_the_same_row_bound():
 ])
 def test_direct_receipt_rejects_unrelated_or_failed_results(landed, text):
     state = navigation.Navigation(filled={"#amount": "10.00"})
-    state.begin_submit("https://fixture.test/form", None, "#save", snapshot={"record_ids": []})
-    state.observe_receipt(landed, text, from_submit=True, landing={"active_submit": False, "failure_text": False})
+    form = "https://fixture.test/form"
+    state.begin_submit(form, None, "#save", snapshot=submit_document(form))
+    state.observe_receipt(landed, "Order confirmed.\n" + text, from_submit=True, landing=receipt_document(landed))
     assert state.finish_problem("EXP-1 | 10.00") == "submitted_unconfirmed"
 
 
 
 def test_direct_receipt_can_show_submitted_values_on_adjacent_lines():
     state = navigation.Navigation(filled={"#vendor": "Kestrel Supply Co.", "#amount": "250.00"})
-    state.begin_submit("https://fixture.test/form", None, "#save", snapshot={"record_ids": []})
-    state.observe_receipt("https://fixture.test/orders/1", "Order EXP-1\nVendor: Kestrel Supply Co.\nTotal: $250.00",
-                          from_submit=True, landing={"active_submit": False, "failure_text": False})
+    form = "https://fixture.test/form"
+    landed = "https://fixture.test/orders/1"
+    state.begin_submit(form, None, "#save", snapshot=submit_document(form))
+    state.observe_receipt(landed, "Order confirmed.\nOrder EXP-1\nVendor: Kestrel Supply Co.\nTotal: $250.00",
+                          from_submit=True, landing=receipt_document(landed))
     assert state.finish_problem("Vendor: Kestrel Supply Co. Total: $250.00") is None
 
 
@@ -607,7 +611,8 @@ async def test_submit_landing_review_or_decline_is_unconfirmed(make_app, cdp_bro
     assert trace.stop_reason == "submitted_unconfirmed"
 
 
-async def test_get_filter_echo_is_not_a_write(make_app, cdp_browser, tmp_path, monkeypatch):
+@pytest.mark.parametrize("variant", ["get_filter", "implicit_filter"])
+async def test_get_filter_echo_is_not_a_write(make_app, cdp_browser, tmp_path, monkeypatch, variant):
     submissions = []
     begin_submit = navigation.Navigation.begin_submit
 
@@ -617,7 +622,7 @@ async def test_get_filter_echo_is_not_a_write(make_app, cdp_browser, tmp_path, m
 
     monkeypatch.setattr(navigation.Navigation, "begin_submit", tracked)
     trace = await run_navigation_scenario(
-        make_app, cdp_browser, tmp_path, "form_rerender", "get_filter", model_factory=DirectReceiptModel,
+        make_app, cdp_browser, tmp_path, "form_rerender", variant, model_factory=DirectReceiptModel,
     )
     assert trace.records_created == 0
     assert trace.metadata["final_oracle"]["url"].endswith("/filter-result?amount=250.00")
@@ -682,7 +687,147 @@ async def test_unconfirmed_submit_at_limit_does_not_call_discarded_wrap_up(make_
 
 def test_direct_receipt_accepts_standalone_positive_confirmation_without_id():
     state = navigation.Navigation(filled={"#amount": "10.00"})
-    state.begin_submit("https://fixture.test/form", None, "#save")
-    state.observe_receipt("https://fixture.test/receipt", "Saved!\nTotal: 10.00", from_submit=True,
-                          landing={"active_submit": False, "failure_text": False})
+    form = "https://fixture.test/form"
+    landed = "https://fixture.test/receipt"
+    state.begin_submit(form, None, "#save", snapshot=submit_document(form))
+    state.observe_receipt(landed, "Saved!\nTotal: 10.00", from_submit=True,
+                          landing=receipt_document(landed))
     assert state.finish_problem("Total: 10.00") is None
+
+
+
+def submit_document(url):
+    return {"time_origin": 1, "navigation_url": url, "record_ids": []}
+
+
+def receipt_document(url):
+    return {"time_origin": 2, "navigation_url": url, "active_submit": False, "failure_text": False, "http_status": 200}
+
+
+@pytest.mark.parametrize("wording", [
+    "Payment ID: PAY-88210 — Card rejected (insufficient funds)",
+    "Your order could not be confirmed. Ref: ORD-1234",
+    "Something went wrong processing TXN-4412",
+])
+def test_reference_id_cannot_confirm_a_failed_payment(wording):
+    form, landed = "https://fixture.test/pay", "https://fixture.test/payment"
+    state = navigation.Navigation(filled={"#vendor": "Kestrel Supply Co.", "#amount": "250.00"})
+    state.begin_submit(form, None, "#pay", snapshot=submit_document(form))
+    proof = "TXN-4412 | Kestrel Supply Co. | 250.00"
+    state.observe_receipt(landed, f"Payment confirmed.\n{wording}\n{proof}",
+                          from_submit=True, landing=receipt_document(landed))
+    assert state.finish_problem(proof) == "submitted_unconfirmed"
+
+
+@pytest.mark.parametrize("label", ["Created", "Transactions"])
+def test_metadata_or_a_stale_recurring_row_cannot_confirm_a_write(label):
+    form, landed = "https://fixture.test/pay", "https://fixture.test/transactions"
+    state = navigation.Navigation(filled={"#vendor": "Kestrel Supply Co.", "#amount": "250.00"})
+    state.begin_submit(form, None, "#pay", snapshot=submit_document(form))
+    proof = "TXN-100 | Kestrel Supply Co. | 250.00"
+    state.observe_receipt(landed, f"{label}\n{proof}", from_submit=True, landing=receipt_document(landed))
+    assert state.finish_problem(proof) == "submitted_unconfirmed"
+
+
+@pytest.mark.parametrize("rows", [
+    "ORD-1001 | Kestrel Supply Co. | $100.00\nORD-1002 | Beta Corp | $250.00",
+    "Order ORD-1001 for Kestrel Supply Co. costs $100.00\nOrder ORD-1002 for Beta Corp costs $250.00",
+])
+def test_receipt_evidence_cannot_join_distinct_rows(rows):
+    form, landed = "https://fixture.test/pay", "https://fixture.test/orders"
+    state = navigation.Navigation(filled={"#vendor": "Kestrel Supply Co.", "#amount": "250.00"})
+    state.begin_submit(form, None, "#pay", snapshot=submit_document(form))
+    state.observe_receipt(landed, "Order confirmed.\n" + rows, from_submit=True, landing=receipt_document(landed))
+    assert state.submit_url == form
+    assert state.pending_problem() == "submitted_unconfirmed"
+
+
+@pytest.mark.parametrize("history", ["formless_button", "formless_input", "formless_complete", "no_confirmation"])
+async def test_direct_200_with_matching_values_requires_confirmation_and_no_controls(
+    make_app, cdp_browser, tmp_path, history,
+):
+    trace = await run_navigation_scenario(
+        make_app, cdp_browser, tmp_path, "form_rerender", "redirect",
+        model_factory=DirectReceiptModel, history_variant=history,
+    )
+    assert trace.records_created == 1
+    assert trace.metadata["final_oracle"]["url"].endswith("/orders/EXP-1")
+    assert trace.stop_reason == "submitted_unconfirmed"
+
+
+@pytest.mark.parametrize("variant", ["spa_push", "spa_replace"])
+async def test_spa_url_change_is_not_a_submit_navigation(make_app, cdp_browser, tmp_path, variant):
+    trace = await run_navigation_scenario(
+        make_app, cdp_browser, tmp_path, "form_rerender", variant, model_factory=DirectReceiptModel,
+    )
+    assert trace.records_created == 1
+    expected_path = "/checkout?step=2" if variant == "spa_push" else "/orders/draft-1"
+    assert trace.metadata["final_oracle"]["url"].endswith(expected_path)
+    assert trace.stop_reason == "submitted_unconfirmed"
+
+
+def test_different_document_with_wrong_nav_entry_url_is_unconfirmed():
+    form, landed = "https://fixture.test/pay", "https://fixture.test/orders/1"
+    state = navigation.Navigation(filled={"#amount": "250"})
+    state.begin_submit(form, None, "#pay", snapshot=submit_document(form))
+    state.observe_receipt(landed, "Order confirmed.\nEXP-1 | 250", from_submit=True,
+                          landing=receipt_document("https://fixture.test/other"))
+    assert state.pending_problem() == "submitted_unconfirmed"
+
+
+
+async def test_genuine_receipt_ignores_read_only_and_consent_forms(make_app, cdp_browser, tmp_path):
+    trace = await run_navigation_scenario(
+        make_app, cdp_browser, tmp_path, "form_rerender", "redirect",
+        model_factory=DirectReceiptModel, history_variant="nonwriting_controls",
+    )
+    assert trace.records_created == 1
+    assert trace.task_success is True
+
+
+@pytest.mark.parametrize("missing_probe", [False, True], ids=["observed-control", "missing-probe"])
+@pytest.mark.parametrize("action", ["click", "Enter", "Space"])
+async def test_unconfirmed_submit_refuses_retry_before_dispatch(
+    make_app, cdp_browser, tmp_path, monkeypatch, action, missing_probe,
+):
+    from dom.desktop.client import SandboxError
+    from dom.desktop.worker import DesktopWorker
+
+    actual_actions = []
+    tool = DesktopWorker._tool
+    probe = ChromiumSandbox.navigation_probe
+
+    async def track_tool(worker, client, name, args):
+        if name in ("click", "press"):
+            actual_actions.append(name)
+        return await tool(worker, client, name, args)
+
+    async def probe_after_submit(sandbox, *args, **kwargs):
+        if missing_probe and actual_actions:
+            raise SandboxError("synthetic evaluate unavailable")
+        return await probe(sandbox, *args, **kwargs)
+
+    class TriesToResubmit(DirectReceiptModel):
+        async def complete(self, messages, tools, *, once=False):
+            replies = sum(m.get("role") == "tool" for m in messages)
+            if len(tools) > 1 and replies in (9, 10):
+                self.requests.append((list(messages), list(tools), once))
+                if replies == 10:
+                    return self._next("finish", result="Submitted", outcome="done")
+                if action == "click":
+                    return self._next("click", selector_or_index="#submit-btn")
+                return self._next("press", key=action)
+            return await super().complete(messages, tools, once=once)
+
+    monkeypatch.setattr(DesktopWorker, "_tool", track_tool)
+    monkeypatch.setattr(ChromiumSandbox, "navigation_probe", probe_after_submit)
+    trace = await run_navigation_scenario(
+        make_app, cdp_browser, tmp_path, "form_rerender", "redirect_no_op", model_factory=TriesToResubmit,
+    )
+    assert actual_actions == ["click"]
+    assert "Blocked [submitted_unconfirmed]" in trace.steps[-2].observation
+    assert trace.stop_reason == "submitted_unconfirmed"
+
+
+def test_implicit_get_sort_button_is_not_a_write():
+    assert not navigation.is_submit({"tag": "button", "text": "Sort by date", "type": "submit", "hasForm": True})

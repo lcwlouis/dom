@@ -2820,6 +2820,10 @@ class DesktopWorker:
                 if (key == "enter" and element.get("hasForm") and not element.get("search")
                         and not element.get("consent") and element.get("method") != "get"):
                     submits |= element.get("tag") == "input" and bool(state.filled or state.submit_url)
+            if (snapshot is None and state.submit_url is not None
+                    and navigation.page_key(url) == navigation.page_key(state.submit_url)
+                    and (name == "press" or name == "click" and target == state.submit_target)):
+                submits = True
             if submits:
                 if state.submit_url is not None:
                     return navigation.message(state.submit_problem(), state.submit_site)

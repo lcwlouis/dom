@@ -55,7 +55,7 @@ SCENARIO_SPECS: dict[str, dict[str, Any]] = {
         ),
     },
     "form_rerender": {
-        "variants": ("correct", "recoverable", "lost_values", "no_op_submit", "validation_retry", "redirect", "redirect_no_op", "no_fill_receipt", "review", "declined", "get_filter"),
+        "variants": ("correct", "recoverable", "lost_values", "no_op_submit", "validation_retry", "redirect", "redirect_no_op", "no_fill_receipt", "review", "declined", "get_filter", "implicit_filter", "implicit_post", "spa_push", "spa_replace"),
         "expected_records": 1,
         "brief_template": (
             "Open {url} and submit the expense form with Vendor 'Kestrel Supply Co.', "
@@ -214,6 +214,21 @@ class FixtureServer:
                     if record:
                         row = "EXP-1 | 30.00" if history_variant == "unrelated_receipt" else " | ".join(record.values())
                         body = "<title>Order receipt</title><p>" + html.escape(row) + "</p>"
+                        if history_variant != "no_confirmation":
+                            body += "<p>Order confirmed.</p>"
+                        controls = {
+                            "formless_button": "<div><button>Confirm order</button></div>",
+                            "formless_input": '<input type="button" value="Confirm order">',
+                            "formless_complete": '<button type="button">Complete purchase</button>',
+                        }
+                        body += controls.get(history_variant, "")
+                        if history_variant == "nonwriting_controls":
+                            body += (
+                                '<form method="get"><button>Search</button></form>'
+                                '<form role="search"><button>Search</button></form>'
+                                '<form action="/filter"><button>Apply filters</button></form>'
+                                '<div role="dialog" id="cookie-consent"><form><button>Confirm</button></form></div>'
+                            )
                         self._send_bytes(200, body.encode(), "text/html; charset=utf-8")
                     else:
                         self._send_bytes(404, b"Order not found", "text/plain")

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { DeskData, DeskTask, TaskInspect } from "../src/lib/api.ts";
+import type { DeskData, DeskHistory, DeskTask, TaskInspect } from "../src/lib/api.ts";
 import {
   compactInspectLine,
   deskTaskDeepLink,
@@ -441,11 +441,13 @@ describe("build-inspector stale-response and isolation guards", () => {
 
 it("keeps a finished subscription build headless in history", () => {
   const taskId = "d000000000000001";
-  const historyRow = {
+  const historyRow: DeskHistory = {
     id: taskId,
     status: "done",
     container: "default",
     steps: 18,
+    steps_budget: 50,
+    extra_steps: 0,
     attempt: 1,
     brief: "Build tally plugin",
     result: "Done",
