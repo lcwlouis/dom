@@ -89,12 +89,14 @@ def _undo_audiences(conn, events, owner_id, names):
         before = db.loads(event["before_json"])
         if event["op"] == "set_default_visibility" and before:
             result[event["id"]] = db_label(before["default_visibility"], before["kind"])
-        elif event["fact_id"] and not event["op"].startswith("inbox_"):
+        elif event["op"] in ("set_visibility", "move_entity"):
             facts[event["fact_id"]] = before
     for event in events:
-        if event["op"] not in ("set_visibility", "move_entity"):
+        if event["op"] not in ("set_visibility", "move_entity", "correct"):
             continue
         fact = facts.get(event["fact_id"])
+        if event["op"] == "correct" and event["fact_id"] not in facts:
+            fact = db.fact_row(conn, event["fact_id"])
         if fact and (page := db.entity_row(conn, fact["about_entity_id"])):
             result[event["id"]] = _audience_label(vis.effective(fact, page, str(owner_id)), names)
     return result
@@ -380,8 +382,11 @@ def fact_detail(conn: sqlite3.Connection, owner_id: int, fact_id: int) -> dict[s
     if full.get("entity_kind") == "group" and full.get("entity_chat"):
         choices.append(vis.chat(full["entity_chat"]))
     choices += [fact["audience"], vis.ANY]
+    required = vis.presence(fact["audience"], full["entity_kind"], full["about_entity_id"])
     audiences = [
-        {"value": value, "label": _audience_label(value, names), "wider": vis.wider(floor, value)}
+        {"value": value, "label": _audience_label(value, names), "wider": vis.wider(
+            floor, value, required=required, resulting=vis.presence(value, full["entity_kind"], full["about_entity_id"]),
+        )}
         for value in dict.fromkeys(choices)
     ]
     preview = engine.forget_preview(conn, fact_id)
@@ -435,16 +440,17 @@ def act(conn: sqlite3.Connection, owner_id: int, fact_id: int, action: str, valu
         unit.resolve_dispute(fact_id, "current", reason="You brought it back")
     if action in ("visibility", "move", "correct"):  # what changes who sees a fact, or what it says
         changed = db.facts(conn, ids=[fact_id], statuses=db.STATUSES)
-        _screen_widened(conn, owner_id, changed, config)
+        _screen_widened(conn, owner_id, changed, config, [original])
         if action == "move":
             old = db.audience(original, str(owner_id))
             new = db.audience(changed[0], str(owner_id))
             # Anywhere on a person page depends on that person's presence. A
             # different page cannot express that limit, so keep it private.
-            if old == new == vis.ANY and original["entity_kind"] in ("owner", "person") and value != fact["about_entity_id"]:
-                unit.set_visibility(fact_id, vis.OWNER_DM, reason="Kept private after changing person")
-            elif vis.wider(old, new):
-                unit.set_visibility(fact_id, old, reason="Kept the previous audience after moving")
+            required = vis.presence(old, original["entity_kind"], fact["about_entity_id"])
+            resulting = vis.presence(new, changed[0]["entity_kind"], value)
+            if vis.wider(old, new, required=required, resulting=resulting):
+                pinned = vis.OWNER_DM if required is not None else old
+                unit.set_visibility(fact_id, pinned, reason="Kept within the previous audience after moving")
     engine.drop_if_empty(unit)
     return unit.id
 
@@ -455,12 +461,17 @@ def _page_id(value: Any) -> int:
     return value
 
 
-def _screen_widened(conn: sqlite3.Connection, owner_id: int, facts: list[dict[str, Any]], config: Any) -> None:
+def _screen_widened(conn: sqlite3.Connection, owner_id: int, facts: list[dict[str, Any]], config: Any,
+                    previous: list[dict[str, Any]] | None = None) -> None:
     """Refuse (rolling the whole change back) if any of `facts` now reaches past where it was said and looks like a
     password, PIN, code or key. Every widening goes through here: a fact's own setting, a page's default, a move onto
     a wider page, and a reworded fact that is already wider."""
+    required = {f["id"]: vis.presence(db.audience(f, str(owner_id)), f["entity_kind"], f["about_entity_id"])
+                for f in previous or []}
     for fact in facts:
-        if vis.wider(vis.ceiling(fact, str(owner_id)), db.audience(fact, str(owner_id))) \
+        audience = db.audience(fact, str(owner_id))
+        if vis.wider(vis.ceiling(fact, str(owner_id)), audience, required=required.get(fact["id"]),
+                     resulting=vis.presence(audience, fact["entity_kind"], fact["about_entity_id"])) \
                 and screen.looks_secret(fact["text"], config):
             raise engine.Refused("looks_secret")
 
@@ -473,9 +484,10 @@ def set_page_default(conn: sqlite3.Connection, owner_id: int, entity_id: int, va
     if value not in _defaults(entity["kind"]):
         raise engine.Refused("bad_visibility")
     unit = engine.open_unit(conn, "owner", "Changed who can see a page")
+    previous = db.facts(conn, entity_ids=[entity_id], statuses=db.STATUSES)
     unit.set_default_visibility(entity_id, value, reason="You changed the page's default")
     _screen_widened(conn, owner_id, db.facts(conn, entity_ids=[entity_id], layers=db.LAYERS, statuses=db.STATUSES),
-                    config)
+                    config, previous)
     engine.drop_if_empty(unit)
     return unit.id
 
@@ -486,8 +498,12 @@ def undo(conn: sqlite3.Connection, unit_id: int, partial: bool = False, expected
     row = conn.execute("SELECT actor FROM memory_change_units WHERE id = ?", (unit_id,)).fetchone()
     if row is not None and row[0] == "undo":
         raise engine.Refused("nothing_to_undo")
-    if expected is not None and sorted(expected) != sorted(e["id"] for e in engine.undo_events(conn, unit_id)):
+    pending = engine.undo_events(conn, unit_id)
+    if expected is not None and sorted(expected) != sorted(e["id"] for e in pending):
         raise engine.UndoConflict([])
+    previous = db.facts(conn, ids={e["fact_id"] for e in pending if e["fact_id"]}, statuses=db.STATUSES)
+    defaults = {e["entity_id"] for e in pending if e["op"] == "set_default_visibility"}
+    previous.extend(db.facts(conn, entity_ids=defaults, statuses=db.STATUSES))
     undo_id = engine.undo_unit(conn, unit_id, partial=partial)
     # Screen the actual result inside the write transaction, including facts
     # inheriting a restored page default. A refusal rolls back the whole unit.
@@ -498,7 +514,7 @@ def undo(conn: sqlite3.Connection, unit_id: int, partial: bool = False, expected
     changed.extend(db.facts(conn, entity_ids=pages, statuses=db.STATUSES))
     if owner_id is None:
         owner_id = int(conn.execute("SELECT telegram_user_id FROM memory_entities WHERE kind='owner'").fetchone()[0])
-    _screen_widened(conn, owner_id, changed, config)
+    _screen_widened(conn, owner_id, changed, config, previous)
     return undo_id
 
 

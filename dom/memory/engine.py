@@ -351,13 +351,11 @@ class Unit:
         keep, other = self._live_entity(keep_id), self._live_entity(other_id)
         _check(keep["kind"] == other["kind"], "different_kinds")
         owner_chat = self.owner_chat
-        # "Anywhere" on a person's page reaches a chat only while they are in it, which a page with no Telegram account
-        # never is: on their account's page those facts would start reaching chats, so they stay in your DM, as before.
-        reach_grows = keep["kind"] == "person" and keep["telegram_user_id"] is not None and other["telegram_user_id"] is None
         moving = db.facts(self.conn, entity_ids=[other_id], layers=db.LAYERS, statuses=db.STATUSES)
         for fact in moving:
             audience = db.audience(fact, owner_chat)
-            if reach_grows and audience == vis.ANY:
+            if vis.presence(audience, other["kind"], other_id) is not None:
+                # An override on the surviving page cannot require the old person's presence.
                 audience = vis.OWNER_DM
             self.unlink(fact["id"], keep_id, reason=reason)  # it lives there now: not "linked from" its own page
             self.move_entity(fact["id"], keep_id, reason=reason)
@@ -623,6 +621,28 @@ def _clean(conn: sqlite3.Connection, event: dict[str, Any], undone_with: frozens
             return False
         return _same(current, after)
     change = _change(before, after)
+    if target[0] == "memory_facts" and "text" in change.fields:
+        # Fact snapshots omit inherited defaults. The first subsequent page
+        # change records the default in force when the old wording was edited.
+        page = db.entity_row(conn, before["about_entity_id"])
+        now = db.entity_row(conn, current["about_entity_id"])
+        if not page or not now:
+            return False
+        later = conn.execute(
+            "SELECT before_json FROM memory_events WHERE entity_id = ? AND op = 'set_default_visibility' "
+            "AND id > ? ORDER BY id LIMIT 1", (page["id"], event["id"]),
+        ).fetchone()
+        if later:
+            page = db.loads(later[0])
+            if not page:
+                return False
+        owner = conn.execute("SELECT telegram_user_id FROM memory_entities WHERE kind = 'owner'").fetchone()
+        owner_chat = str(owner[0]) if owner else ""
+        old = vis.effective(before, page, owner_chat)
+        new = vis.effective(current, now, owner_chat)
+        if vis.wider(old, new, required=vis.presence(old, page["kind"], page["id"]),
+                     resulting=vis.presence(new, now["kind"], now["id"])):
+            return False
     if {"visibility_override", "about_entity_id"}.intersection(change.fields):
         if not _same(current, after):
             return False  # restoring an audience must never publish a later edit
