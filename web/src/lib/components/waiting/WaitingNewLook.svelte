@@ -76,6 +76,7 @@
     type Outcome,
   } from "$lib/components/waiting/review";
   import Confirm from "$lib/components/work/Confirm.svelte";
+  import { deskTaskDeepLink } from "$lib/components/work/build-inspector";
   import { linkedId, reveal } from "$lib/deep-link";
   import { queueSentence } from "$lib/queue";
   import { route } from "$lib/router.svelte";
@@ -199,6 +200,7 @@
   const soleGroup = $derived(
     memory.length === 1 && memory[0].group && memory[0].items.length === everyApprovable.length,
   );
+  const activeBuilds = $derived(page.data?.active_builds ?? []);
   const urgent = $derived(
     (page.data?.desktop_permissions?.length ?? 0) + (page.data?.secret_requests?.length ?? 0),
   );
@@ -843,7 +845,7 @@
       {/if}
     </div>
 
-    {#if totalPending === 0}
+    {#if totalPending === 0 && activeBuilds.length === 0}
       <Panel
         id="waiting-empty"
         title="Waiting for you"
@@ -852,6 +854,26 @@
       />
       {#if results}<ApproveResults outcomes={results} ondismiss={dismissResults} />{/if}
     {:else}
+      {#if activeBuilds.length}
+        <Panel id="waiting-active-builds" title="Running builds" count={activeBuilds.length} what="running" state={panelState}>
+          <ul class="divide-y" aria-labelledby="waiting-active-builds">
+            {#each activeBuilds as build (build.id)}
+              <li id={`waiting-build-${build.id}`} data-waiting-row="">
+                <Row
+                  item={{
+                    ref: `build-${build.id}`,
+                    title: build.brief,
+                    context: `${build.headline} · Attempt ${build.attempt}`,
+                    icon: Monitor,
+                    tone: build.status === "waiting_owner" ? "attention" : undefined,
+                    href: deskTaskDeepLink(build.id, build.attempt),
+                  }}
+                />
+              </li>
+            {/each}
+          </ul>
+        </Panel>
+      {/if}
       {#if crossChat.length}
         <Panel id="waiting-cross-chat" title="Messages to other chats" count={crossChat.length} what="held" state={panelState}>
           <ul class="divide-y" aria-labelledby="waiting-cross-chat">
@@ -1284,6 +1306,16 @@
             <ScrollRegion label={`Details of ${activePerm.action_label}`} class="max-h-48">
               <p class="text-sm break-words whitespace-pre-line text-muted-foreground">{activePerm.detail}</p>
             </ScrollRegion>
+          {/if}
+          {#if activePerm.task}
+            <p class="mt-3 text-sm">
+              <a
+                href={deskTaskDeepLink(activePerm.task.id, activePerm.task.attempt)}
+                class="font-medium text-signal-strong underline underline-offset-2"
+              >
+                Inspect task #{activePerm.task.id}
+              </a>
+            </p>
           {/if}
         {:else if activeSecret}
           <p class="text-sm text-muted-foreground">

@@ -13,15 +13,16 @@ import logging
 from datetime import date as Date, datetime
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from dom import skills
+from dom import projects, skills
 from dom.briefs import list_briefs, markdown_blocks
 from dom.owner_time import day_label
 from dom.reminders import IMPORTANCE, REPEATS, NoSuchLocalTime, PastReminderTime, TooManyReminders
 from dom.store.proposals import ReminderKeyReused
 from dom.telegram import owner
+from dom.desktop import inspect_events
 from dom.desktop.receipts import shown_status
 from dom.desktop.worker import ACTIVE as DESKTOP_ACTIVE
 from dom.web.desktop import _context, _lane, resume_handoff, run_computer_action
@@ -113,10 +114,47 @@ def _short(text: str | None) -> str:
 # --- desk -------------------------------------------------------------------------------------------------------
 
 
-def _task(row: dict | None) -> dict | None:
+def _receipt_lines(row: dict) -> list[str]:
+    if not row.get("project"):
+        return []
+    receipt = projects.receipt_of(row)
+    if receipt is None:
+        return []
+    safe_receipt = {key: value for key, value in receipt.items() if key != "manifest"}
+    return projects.receipt_lines(safe_receipt, names=False)
+
+
+async def _inspect_payload(app, row: dict, *, requested_attempt: int | None = None) -> dict:
+    active_attempt = int(row.get("attempt") or 1)
+    target_attempt = requested_attempt if (requested_attempt is not None and requested_attempt >= 1) else active_attempt
+    observations = (
+        await inspect_events.recent(app.store, row["id"], target_attempt, chat_id=app.owner_id)
+        if app.owner_id is not None else []
+    )
+    summary = inspect_events.build_inspect_summary(
+        observations, attempt=target_attempt, now=app.dispatch.now(),
+    )
+    summary["active_attempt"] = active_attempt
+    summary["is_active_attempt"] = target_attempt == active_attempt
+    return summary
+
+
+def _task(row: dict | None, *, inspect_payload: dict | None = None, headless: bool = False) -> dict | None:
     if row is None:
         return None
-    return {**{key: row[key] for key in ("status", "steps", "brief", "error", "created_at")}, "id": row["public_id"], **_budget(row), **_guest(row)}
+    return {
+        **{key: row[key] for key in ("status", "steps", "brief", "error", "created_at")},
+        "id": row["public_id"],
+        "attempt": int(row.get("attempt") or 1),
+        "container": row.get("container") or "default",
+        "started_at": row.get("started_at"),
+        "project": row.get("project"),
+        "is_build": bool(row.get("project") or row.get("build_json")),
+        "headless": headless,
+        **_budget(row),
+        **_guest(row),
+        **({"inspect": inspect_payload} if inspect_payload is not None else {}),
+    }
 
 
 def _guest(row: dict) -> dict:
@@ -127,13 +165,16 @@ def _guest(row: dict) -> dict:
 def _budget(row: dict) -> dict:
     """The step budget a task started with (None on tasks older than v0.8.3), the steps added since, and how many of
     those it added by itself."""
+    budget = row.get("steps_budget")
+    extra = row.get("extra_steps") or 0
     return {
-        "steps_budget": row.get("steps_budget"), "extra_steps": row.get("extra_steps") or 0,
+        "steps_budget": budget, "extra_steps": extra,
         "auto_extra_steps": row.get("auto_extra_steps") or 0,
+        "total_steps_budget": (budget + extra) if budget is not None else None,
     }
 
 
-async def _desk(app, lane, focus: int | None = None) -> dict:
+async def _desk(app, lane, focus: int | None = None, *, attempt: int | None = None) -> dict:
     """The desk's page data. `focus` is a task a link names (a Telegram notice's ?task=): an older one than the
     history holds is added to it, so the page can open it; one that is gone, or still active, adds nothing."""
     state = await _context(app, lane)
@@ -142,37 +183,78 @@ async def _desk(app, lane, focus: int | None = None) -> dict:
         row = await app.store.get_desktop_task(app.owner_id, focus) if app.owner_id is not None else None
         if row is not None and row["status"] not in DESKTOP_ACTIVE:
             history = [*history, {**row, "finished_local": ""}]
+    active_row = state["task"]
+    active_inspect = await _inspect_payload(app, active_row) if active_row is not None else None
+    focused_inspect = None
+    if (
+        focus is not None
+        and attempt is not None
+        and active_row is not None
+        and active_row["id"] == focus
+        and attempt != int(active_row.get("attempt") or 1)
+    ):
+        focused_inspect = await _inspect_payload(app, active_row, requested_attempt=attempt)
+    focus_history_inspect = None
+    if focus is not None and (active_row is None or active_row["id"] != focus):
+        focused_row = next((row for row in history if row["id"] == focus), None)
+        if focused_row is not None:
+            focus_history_inspect = await _inspect_payload(app, focused_row, requested_attempt=attempt)
+    headless = (not state["enabled"]) or state["status"] != "ready"
     return {
         "linked": await linked_ref(app, "d", focus),
+        "focused_inspect": focused_inspect,
         "enabled": state["enabled"],
         "status": state["status"],
         "container": state["container"],
         "on_this_machine": state["local"],
         "error": state["error"],
         "handoff_host": state["handoff_host"],
-        "task": _task(state["task"]),
+        "task": _task(active_row, inspect_payload=active_inspect, headless=headless),
         "viewer": f"/desktop/vnc/index.html{state['q']}" if state["enabled"] else "",
         "containers": [{
             "name": item["name"], "host": item["host"], "status": item["status"], "state": item["state"],
             "tone": item["tone"], "detail": item["detail"], "selected": item["selected"],
-            "task": None if item["task"] is None else {"id": item["task"]["public_id"], "status": item["task"]["status"]},
+            "task": None if item["task"] is None else {
+                "id": item["task"]["public_id"],
+                "status": item["task"]["status"],
+                "attempt": int(item["task"].get("attempt") or 1),
+                "brief": item["task"]["brief"],
+            },
         } for item in state["containers"]],
         "hosts": [{
             "name": host["name"], "running": host["running"], "max_containers": host["max_containers"], "memory_floor": host["memory_floor"],
         } for host in state["hosts"]],
         "history": [{
             "id": row["public_id"], "status": shown_status(row), "container": row["container"], "steps": row["steps"],
+            "attempt": int(row.get("attempt") or 1), "project": row.get("project"),
+            "is_build": bool(row.get("project") or row.get("build_json")),
+            "receipt_lines": _receipt_lines(row),
             **_budget(row), **_guest(row), "brief": row["brief"], "result": _short(row.get("result")), "error": _short(row.get("error")),
             "finished": row["finished_local"], "created_at": row["created_at"],
             "finished_at": row.get("finished_at"),
+            **({"inspect": focus_history_inspect} if focus_history_inspect is not None and row["id"] == focus else {}),
         } for row in history],
     }
 
 
 @router.get(PREFIX + "/desk")
-async def read_desk(request: Request, container: str = "", task: PublicRef | None = None) -> dict:
+async def read_desk(
+    request: Request,
+    container: str = "",
+    task: PublicRef | None = None,
+    attempt: int | None = Query(default=None, ge=1, lt=2**31),
+) -> dict:
     app = owner_app(request)
-    return await _desk(app, _lane(app, container), await ref_key(app, "d", task))
+    focus = await ref_key(app, "d", task)
+    if not container and focus is not None and app.owner_id is not None and app.desktop_worker is not None:
+        focus_row = await app.store.get_desktop_task(app.owner_id, focus)
+        if (
+            focus_row is not None
+            and focus_row["status"] in DESKTOP_ACTIVE
+            and focus_row["container"] in app.desktop_worker.lanes
+        ):
+            container = focus_row["container"]
+    return await _desk(app, _lane(app, container), focus, attempt=attempt)
 
 
 @router.post(PREFIX + "/desk/computer")
