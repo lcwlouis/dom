@@ -307,3 +307,122 @@ async def test_bump_desktop_task_attempt_helper(tmp_path):
         assert await store.bump_desktop_task_attempt(True, OWNER) is None
     finally:
         store.close()
+
+
+@pytest.mark.parametrize(("exit_code", "outcome"), [(0, "ok"), (1, "failed")])
+async def test_worker_test_result_changes_inspection_summary(make_app, monkeypatch, exit_code, outcome):
+    import asyncio
+
+    from dom import projects
+    from dom.desktop import build
+    from test_desktop_worker import call, wait_task, worker_for
+
+    app = make_app()
+    checked, release = asyncio.Event(), asyncio.Event()
+
+    async def finish_after_read():
+        checked.set()
+        await release.wait()
+        return call("finish", result="Done", outcome="blocked")
+
+    worker = await worker_for(
+        app, call("run_tests"), finish_after_read, {"content": '{"bubbles":[{"text":"done"}]}'},
+    )
+    project = build.Build("owner", "fixture", "build_test", projects.Manifest("fixture", "synthetic", test="synthetic tests"), "public")
+
+    async def open_build(*args):
+        return project
+
+    async def close_build(*args):
+        return ()
+
+    async def return_build(*args):
+        pass
+
+    async def helper(*args):
+        return {"exit": exit_code, "timed_out": False, "seconds": 0, "tail": "raw test output marker"}
+
+    monkeypatch.setattr(worker, "_open_build", open_build)
+    monkeypatch.setattr(worker, "_close_build", close_build)
+    monkeypatch.setattr(worker, "_return_build", return_build)
+    monkeypatch.setattr(build, "helper", helper)
+
+    task_id = await worker.enqueue(OWNER, "Build the fixture")
+    try:
+        async with asyncio.timeout(3):
+            await checked.wait()
+        events = await inspect_events.recent(app.store, task_id)
+        assert (events[0].kind, events[0].phase, events[0].outcome) == ("run_tests", "unit_tests", outcome)
+        summary = inspect_events.build_inspect_summary(events, attempt=1)
+        assert summary["last_outcome"] == outcome
+        assert "raw test output marker" not in str(summary)
+        assert "synthetic tests" not in str(summary)
+    finally:
+        release.set()
+        await wait_task(worker)
+
+
+async def test_build_fix_round_records_new_attempt_and_preserves_old_checks(make_app, monkeypatch):
+    from dom import projects
+    from dom.desktop import build
+    from test_desktop_worker import call, task_row, wait_task, worker_for
+
+    app = make_app()
+    worker = await worker_for(
+        app, call("finish", result="First try"), call("finish", result="Fixed"),
+        {"content": '{"bubbles":[{"text":"done"}]}'},
+    )
+    project = build.Build("owner", "fixture", "build_test", projects.Manifest("fixture", "synthetic", test="synthetic tests"), "public")
+    exits = iter((1, 0))
+
+    async def open_build(*args):
+        return project
+
+    async def close_build(*args):
+        return ()
+
+    async def return_build(*args):
+        pass
+
+    async def helper(*args):
+        return {"exit": next(exits), "timed_out": False, "seconds": 0, "tail": "raw test output marker"}
+
+    monkeypatch.setattr(worker, "_open_build", open_build)
+    monkeypatch.setattr(worker, "_close_build", close_build)
+    monkeypatch.setattr(worker, "_return_build", return_build)
+    monkeypatch.setattr(build, "helper", helper)
+
+    task_id = await worker.enqueue(OWNER, "Build the fixture")
+    await wait_task(worker)
+    row = await task_row(app, task_id)
+    assert (row["status"], row["attempt"]) == ("done", 2)
+    first = await inspect_events.recent(app.store, task_id, attempt=1)
+    second = await inspect_events.recent(app.store, task_id, attempt=2)
+    assert [(event.kind, event.outcome) for event in reversed(first)] == [
+        ("start", "ok"), ("run_tests", "failed"), ("run_check", "failed"),
+    ]
+    assert [(event.kind, event.outcome) for event in reversed(second)] == [
+        ("retry", "ok"), ("run_tests", "ok"), ("finish", "unknown"),
+    ]
+
+
+async def test_recorder_failure_does_not_fail_worker_or_log_payload(make_app, monkeypatch, caplog):
+    from test_desktop_worker import call, task_row, wait_task, worker_for
+
+    app = make_app()
+    worker = await worker_for(app, call("read_page"), call("finish", result="Finished"),
+                              {"content": '{"bubbles":[{"text":"done"}]}'})
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("raw recorder failure marker")
+
+    monkeypatch.setattr(inspect_events, "record", broken)
+    task_id = await worker.enqueue(OWNER, "Read local fixture")
+    await wait_task(worker)
+    row = await task_row(app, task_id)
+    assert row["status"] == "done"
+    assert row["result"] == "Finished"
+    summary = inspect_events.build_inspect_summary(await inspect_events.recent(app.store, task_id), attempt=1)
+    assert summary["headline"] == "No activity reported yet"
+    assert "Could not record desktop inspection observation" in caplog.text
+    assert "raw recorder failure marker" not in caplog.text

@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 
 from dom import projects
 from dom.actions import SendFile
-from dom.desktop import acceptance, checks
+from dom.desktop import acceptance, checks, inspection
 from dom.desktop.client import SandboxClient, SandboxError
 from dom.desktop.tools import CODING
 from dom.plugins import built
@@ -317,6 +317,7 @@ def git_args(command: str) -> list[str]:
     return words
 
 
+@inspection.check("run_tests", "unit_tests", "tests", inspection.test_result)
 async def run_tests(client: SandboxClient, build: Build) -> dict:
     """The engine's own test run, in the desktop container. It helps the engine; the receipt never uses it."""
     command = build.manifest.test
@@ -332,6 +333,9 @@ async def run_tests(client: SandboxClient, build: Build) -> dict:
     return {"command": command, **answer}
 
 
+@inspection.check("serve", "serve", "server", lambda answer: (
+    ("ok", None) if isinstance(answer.get("pid"), int) and answer.get("status") is not None else ("failed", "start")
+))
 async def serve(client: SandboxClient, build: Build) -> dict:
     """Start the app in the desktop container for the engine to look at, stopping the one before. The process id stays
     here, on the host, where the engine cannot change it. The receipt never uses it."""
@@ -439,6 +443,8 @@ async def self_check(client: SandboxClient, build: Build) -> list[str]:
             problems.append(f"The tests fail (exit {result.get('exit')}). The end of their output:\n{tail}")
     if build.manifest.plugin and build.home is not None:
         problems += await _plugin_problems(build)
+    if problems:
+        await inspection.record("run_check", "check", "failed", reason="self_check_failed")
     return problems
 
 
@@ -455,9 +461,12 @@ async def _plugin_problems(build: Build) -> list[str]:
     try:
         plugin, tests = await asyncio.to_thread(_working, build)
     except (ValueError, RecursionError) as error:
+        await inspection.record("run_check", "plugin_load", "failed", "plugin", "invalid")
         return [f"Dom's plugin loader refuses plugin/: {error} Fix it (see the hard rules) and run run_checks again."]
     except OSError:
+        await inspection.record("run_check", "plugin_load", "unknown", "plugin", "unavailable")
         return ["The project folder could not be read; the plugin could not be loaded."]
+    await inspection.record("run_check", "plugin_load", "ok", "plugin")
     problems = []
     if not tests:
         problems.append("There is no tests/test_*.py: a built plugin needs standard-library unittest tests that call it "
@@ -469,6 +478,7 @@ async def _plugin_problems(build: Build) -> list[str]:
     found: dict = {"error": None}
     build.trialling = asyncio.ensure_future(asyncio.to_thread(built.trial, build.plugins, plugin, found))
     await asyncio.shield(build.trialling)  # cut off, the thread still ends, and `verify` waits for it
+    await _observe_plugin_trial(found)
     trial = found.get("trial") or {}
     if found["error"] == "trial":
         problems.append(f"The plugin's trial ({trial.get('label')}) in Dom's plugin sandbox failed: {trial.get('error')}")
@@ -498,6 +508,13 @@ async def _plugin_problems(build: Build) -> list[str]:
             elif said := acceptance.problem(accepted):
                 problems.append(said)  # unverified is left to `verify`: not the engine's to fix
     return problems
+
+
+async def _observe_plugin_trial(found: dict) -> None:
+    if found.get("trial") or found.get("error") in ("trial", "no_self_test", "unavailable"):
+        error = found.get("error")
+        outcome = "ok" if error is None else "unknown" if error == "unavailable" else "failed"
+        await inspection.record("run_check", "plugin_trial", outcome, "trial", inspection.reason_key(error))
 
 
 def trial_running(build: Build) -> bool:
@@ -623,6 +640,9 @@ async def verify(
             receipt["plugin"] = build.checked.found
             plugin = build.checked.plugin
             found = build.checked.found
+            await inspection.record("run_check", "plugin_load", "ok" if plugin is not None else "failed",
+                                    "plugin", None if plugin is not None else "invalid")
+            await _observe_plugin_trial(found)
             if plugin is not None and plugin.manifest.page is not None and found["error"] is None:
                 page, build.checked.shots = await checks.run_page(runner, plugin, user,
                                                                   built.page_caller(plugins, plugin))
@@ -657,6 +677,9 @@ async def verify(
         if archive is not None:
             archive.close()
     receipt["outcome"] = projects.outcome(receipt, engine)
+    checked = projects.outcome(receipt, "done")
+    await inspection.record("verify", "verify", "ok" if checked == "done" else "failed", "receipt",
+                            inspection.reason_key(receipt.get("error"), None if checked == "done" else "checks"))
     if isinstance(receipt.get("tests"), dict):
         receipt["tests"]["tail"] = receipt["tests"].get("tail", "")[-2000:]
     return receipt, files

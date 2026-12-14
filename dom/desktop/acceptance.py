@@ -44,7 +44,7 @@ import time
 from dataclasses import dataclass, field
 
 from dom import projects
-from dom.desktop import checks
+from dom.desktop import checks, inspection
 from dom.plugins import pages
 from dom.plugins.manifest import MAX_PARAMETERS, Plugin
 from dom.plugins.runner import PluginBusy, PluginError, PluginsUnavailable, storage_partition
@@ -264,6 +264,19 @@ def judge(run: Run, steps: list[dict], label: str) -> tuple[str, str | None]:
 
 
 async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: dict | None = None,
+              partition=storage_partition) -> dict | None:
+    try:
+        found = await _run(runner, plugin, user, plugins, spec=spec, partition=partition)
+    except Exception:
+        await inspection.record("accept", "accept", "failed", "page", "acceptance")
+        raise
+    if found is not None and found.get("result") != SKIPPED:
+        outcome = {PASSED: "ok", FAILED: "failed"}.get(found.get("result"), "unknown")
+        await inspection.record("accept", "accept", outcome, "page", inspection.reason_key(found.get("reason")))
+    return found
+
+
+async def _run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: dict | None = None,
               partition=storage_partition) -> dict | None:
     """The acceptance run of a plugin whose trial and page check passed, against the owner's page spec. None when no
     page was asked for. `runner` starts the check container (checks.Docker); `plugins` is the plugin runner the calls
