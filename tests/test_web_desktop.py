@@ -146,11 +146,16 @@ class FakeUpstream:
         return await self.frames.get()
 
 
-async def test_dashboard_done_resumes_task_with_csrf(make_app, monkeypatch):
+@pytest.mark.parametrize(("page_url", "host"), [
+    (None, None),
+    ("https://login.example.org:8443/session?token=synthetic#fragment", "login.example.org"),
+])
+async def test_dashboard_done_resumes_task_with_csrf(make_app, monkeypatch, page_url, host):
     app = make_app()
     worker = await worker_for(
         app, call("handoff", reason="Sign in <here>"), call("finish", result="Done"), {"content": "invalid"},
     )
+    worker.sandbox.url = page_url
     web = dashboard(app, monkeypatch)
     task_id = await worker.enqueue(OWNER, "Example")
     row = await wait_status(app, task_id, "waiting_owner")
@@ -158,10 +163,8 @@ async def test_dashboard_done_resumes_task_with_csrf(make_app, monkeypatch):
         auth = {"Authorization": f"Bearer {TOKEN}"}
         desk = (await client.get("/api/work/desk", headers=auth)).json()
         assert desk["status"] == "ready" and desk["task"]["status"] == "waiting_owner"
-        assert desk["task"]["error"] == "Sign in <here>" and desk["handoff_host"] is None
+        assert desk["task"]["error"] == "Sign in <here>" and desk["handoff_host"] == host
         assert desk["viewer"] == "/desktop/vnc/index.html"
-        worker.handoff_host = "login.example.org"
-        assert (await client.get("/api/work/desk", headers=auth)).json()["handoff_host"] == "login.example.org"
         done, body = "/api/work/desk/done", {"task_id": ref(app, "d", task_id), "steps": row["steps"]}
         assert (await client.post(done, json=body, headers=POST_HEADERS)).status_code == 403
         assert (await client.post(done, json=body, headers=auth)).status_code == 403

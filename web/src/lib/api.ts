@@ -766,6 +766,7 @@ export type DeskHistory = {
   attempt?: number;
   project?: string | null;
   is_build?: boolean;
+  headless?: boolean;
   receipt_lines?: string[];
   inspect?: TaskInspect;
   brief: string;

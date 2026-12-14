@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 from aiogram.types import Document
 
-from dom.desktop.client import SandboxError
+from dom.desktop.client import FileMissing, SandboxError
 from dom.desktop.files import bind_inbox, download_results, safe_filename, stage_inbox, upload_inbox
 from dom.desktop.worker import DesktopWorker
 from dom.home import Home
@@ -408,3 +408,28 @@ async def test_a_stuck_document_download_gives_up_and_still_records_the_message(
     await asyncio.wait_for(handle_message(app, tg(OWNER, OWNER, text=None, msg_id=12, caption="/desktop", document=document)), 2)
     assert await app.store.has_message(OWNER, 12)
     assert any("Couldn't save the document" in c[2] for c in app.bot.of("send", OWNER))
+
+
+@pytest.mark.parametrize("failure", ["sandbox file not found", "file exceeds 20 MB", "temporary service error"])
+async def test_finish_download_error_allows_a_corrected_file_request(make_app, monkeypatch, failure):
+    app = make_app()
+    await app.desktop_permissions.set_policy("download", "allow")
+    worker = await worker_for(
+        app, call("finish", result="Draft file", files=["/tmp/wrong.txt"]),
+        call("finish", result="Verified report", files=["/tmp/report.txt"]),
+        {"content": '{"bubbles":[{"text":"Here you go"}]}'},
+    )
+
+    async def download(path, *, max_bytes):
+        if path.endswith("wrong.txt"):
+            if failure == "sandbox file not found":
+                raise FileMissing(path)
+            raise SandboxError(failure)
+        return b"report"
+
+    monkeypatch.setattr(worker.sandbox, "download_file", download, raising=False)
+    task_id = await worker.enqueue(OWNER, "Write the report")
+    await wait_task(worker)
+    row = await task_row(app, task_id)
+    assert row["outcome"] == "done" and row["result"] == "Verified report"
+    assert f"Tool error: {failure}" in str(app.client.requests[1][0])

@@ -1,6 +1,6 @@
 """Plugin pages (plugins-as-builds spec §7): the page a plugin declares, as the document its sandboxed frame shows.
 
-A page is up to 5 files under page/ (manifest.PAGE_TYPES), reviewed and hashed with the plugin's code. Dom shows it
+Upload-enabled pages are entirely Dom templates with no frame or plugin code. A custom page is up to 5 files under page/ (manifest.PAGE_TYPES), reviewed and hashed with the plugin's code. Dom shows it
 in a frame that has no network, no storage, no popups and no navigation:
 
 - The frame is an `<iframe sandbox="allow-scripts">` without `allow-same-origin`, so its origin is opaque.
@@ -11,7 +11,7 @@ in a frame that has no network, no storage, no popups and no navigation:
 - The page's own CSS, JS and SVG files are inlined by name. Nothing else is loaded: any other reference stays as it
   is and FRAME_CSP blocks it (the page check fails on that).
 - Its only way out is `postMessage` to the shell, through BRIDGE: `dom.call(tool, args)`, `dom.send` on a page with
-  `send = true`, the uploads calls on a page with `uploads = true`, and its size.
+  `send = true`, and its size. Only the trusted shell handles files.
 
 `frame_document` builds that document from the plugin's approved bytes. The page check (dom.desktop.checks) and the
 apps origin (dom.web.plugin_pages) both serve exactly this.
@@ -24,9 +24,11 @@ import hashlib
 import html as markup
 import json
 import re
+import secrets
 
 from importlib.resources import files
 
+from dom.plugins import template
 from dom.plugins.manifest import PAGE_DIR, Plugin
 
 AXE_VERSION = "4.14.1"
@@ -39,10 +41,7 @@ FRAME_CSP = (
 )
 SANDBOX = "allow-scripts"  # never allow-same-origin, allow-popups, allow-forms, allow-top-navigation or allow-modals
 
-# What the page's scripts get: `dom.call`, `dom.send` (a page with `send = true`), `dom.uploads()`, `dom.image(id)`,
-# `dom.download(id)`, `dom.deleteUpload(id)` and the `dom:upload` event (a page with `uploads = true`; the file picker is
-# the shell's), `dom.viewer` and the `dom:ready` event. Messages go only to the parent (the shell), and only messages from the parent are read. The shell checks each
-# message's source in turn.
+# Only custom pages have this bridge. Templates never run it.
 BRIDGE = """(() => {
   "use strict";
   const parent = window.parent, pending = new Map();
@@ -68,10 +67,6 @@ BRIDGE = """(() => {
       else throw new TypeError("dom.send takes a Blob, an ArrayBuffer, a typed array or text.");
       return ask({ kind: "send", data, caption: String(said.caption || ""), name: String(said.name || "") });
     },
-    uploads() { return ask({ kind: "uploads" }); },
-    image(id) { return ask({ kind: "image", upload: String(id) }); },
-    download(id) { return ask({ kind: "download", upload: String(id) }); },
-    deleteUpload(id) { return ask({ kind: "deleteUpload", upload: String(id) }); },
   };
   Object.defineProperty(window, "dom", { value: Object.freeze(dom), writable: false, configurable: false });
   for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel", "RTCRtpSender"]) {
@@ -108,12 +103,6 @@ BRIDGE = """(() => {
       const said = message.viewer || {};
       viewer = Object.freeze({ scope: String(said.scope), owner: said.owner === true, id: String(said.id) });
       window.dispatchEvent(new CustomEvent("dom:ready", { detail: viewer }));
-      return;
-    }
-    if (message.kind === "upload") {  // a viewer added a file through the shell's picker
-      const said = message.upload || {};
-      const detail = Object.freeze({ id: String(said.id), kind: String(said.kind), mine: said.mine === true, at: String(said.at) });
-      window.dispatchEvent(new CustomEvent("dom:upload", { detail }));
       return;
     }
     const waiting = pending.get(message.id);
@@ -177,6 +166,10 @@ def frame_document(plugin: Plugin) -> str:
     page = plugin.manifest.page
     if page is None:
         raise ValueError("This plugin has no page.")
+    if page.uploads:
+        if page.entry or page.send or any(path.startswith(PAGE_DIR) for path in plugin.files):
+            raise ValueError("The upload template forbids plugin page code and sending.")
+        return ""  # No frame is served. The template is the entire document.
     check_inlinable(plugin)
     html = plugin.files[page.entry].decode("utf-8")
 
@@ -216,6 +209,100 @@ def shots_key(name: str, digest: str) -> str:
     return f"plugin-page-shots:{name}:{digest}"
 
 
+def intake_config(plugin: Plugin, audience: str) -> dict:
+    page = plugin.manifest.page
+    if not page.uploads:
+        return {}
+    return {"uploads": True, "plugin": plugin.manifest.name, "audience": audience,
+            "fields": list(page.fields), "submit": page.submit, "read": page.read, "columns": page.columns}
+
+
+def valid_values(page, values) -> bool:
+    if not isinstance(values, list) or len(values) != len(page.fields):
+        return False
+    for field, value in zip(page.fields, values):
+        if not isinstance(value, str) or not value.isprintable() or not value.strip():
+            return False
+        if field["type"] in ("integer", "money"):
+            if not re.fullmatch(r"0|[1-9][0-9]{0,8}", value) or int(value) > field["limit"]:
+                return False
+        elif len(value) > field["limit"] or value.strip().lower().startswith(("data:", "blob:")):
+            return False
+    return len(json.dumps(values, ensure_ascii=False).encode()) <= 4096 - 256
+
+
+class Confirmation:
+    """Per session. Only the server translates displayed rows and confirmed values to tool arguments."""
+
+    def __init__(self):
+        self.pending = self.last = None
+        self.bindings = {}
+
+    def present(self, page, text):
+        """Replace backend IDs with opaque references tied to this viewer's latest snapshot."""
+        if not page.read:
+            return text
+        try:
+            data = json.loads(text)
+            if not isinstance(data["records"], list):
+                raise ValueError
+            records, bindings, ids = [], {}, set()
+            previous = {pair: binding for binding, pair in self.bindings.items()}
+            for row in data["records"]:
+                key, revision = row["id"], row["revision"]
+                amounts = row.get("amounts", [])
+                if (not isinstance(key, str) or not re.fullmatch(r"[1-9][0-9]{0,15}|[a-f0-9]{32}", key)
+                        or key in ids or type(revision) is not int or not 1 <= revision < 2**31
+                        or not valid_values(page, row["values"]) or not isinstance(amounts, list)
+                        or len(amounts) != len(page.columns)
+                        or any(type(v) is not int or abs(v) > 999_999_999 for v in amounts)):
+                    raise ValueError
+                ids.add(key)
+                binding = previous.get((key, revision)) or secrets.token_urlsafe(24)
+                bindings[binding] = key, revision
+                records.append(dict(binding=binding, revision=revision, values=row["values"], amounts=amounts))
+            message = data.get("message", "")
+            if not isinstance(message, str) or not message.isprintable() or len(message) > 240:
+                raise ValueError
+        except (KeyError, TypeError, ValueError, RecursionError, AttributeError):
+            self.bindings = {}
+            return '{"message":"Invalid record response."}'
+        self.bindings = bindings
+        return json.dumps(dict(records=records, message=message), ensure_ascii=False)
+
+    def issue(self, page, tool, args, now):
+        self.pending = None
+        if (not page.uploads or not page.submit or tool != page.submit or not isinstance(args, dict)
+                or set(args) != {"binding", "values", "retry"} or type(args["retry"]) is not bool
+                or not isinstance(args["binding"], str) or not valid_values(page, args["values"])):
+            return None
+        binding = args["binding"]
+        if args["retry"]:
+            if not self.last or (binding, args["values"]) != self.last[:2]:
+                return None
+            operation = self.last[2]
+        else:
+            if binding and binding not in self.bindings:
+                return None
+            key, revision = self.bindings.get(binding, ("", 0))
+            operation = dict(op=secrets.token_hex(16), key=key, revision=revision, values=list(args["values"]))
+        # A lost connection can also interrupt the save *before* redemption. Keep the
+        # same operation for a newly authorized retry on either side of that boundary.
+        self.last = binding, operation["values"], operation
+        token = secrets.token_urlsafe(32)
+        self.pending = token, now + 60, json.dumps([tool, args], sort_keys=True), operation
+        return token
+
+    def redeem(self, page, tool, args, token, now):
+        if page.read and tool == page.read and args == {} and token is None:
+            return {}
+        pending, self.pending = self.pending, None
+        if (not pending or token != pending[0] or now >= pending[1]
+                or json.dumps([tool, args], sort_keys=True) != pending[2]):
+            return None
+        return dict(pending[3])
+
+
 def callable_tools(plugin: Plugin, scope: str) -> dict[str, object]:
     """The plugin's own tools a page opened in a chat of `scope` may call: those whose scopes include it."""
     return {tool.name: tool for tool in plugin.manifest.tools if scope in tool.scopes}
@@ -225,7 +312,7 @@ def callable_tools(plugin: Plugin, scope: str) -> dict[str, object]:
 # frame's calls to `call` (a same-origin POST, no cookies), answering each by its id. Its one script is allowed by its
 # hash; its config is JSON in a non-script block. `frame-src` keeps the frame on Dom's frame URL: a page that tries to
 # navigate its own frame elsewhere (to carry data out in the URL) is blocked.
-SHELL_SCRIPT = """(() => {
+SHELL_SCRIPT = r"""(() => {
   "use strict";
   const config = JSON.parse(document.getElementById("dom-config").textContent);
   const frame = document.getElementById("dom-page");
@@ -298,71 +385,9 @@ SHELL_SCRIPT = """(() => {
       return { ok: false, error: "Not posted." };
     }
   };
-  // A PDF leaves as a download, never shown here: Telegram's own downloader in the app, a plain link elsewhere.
-  const save = (link) => {
-    const url = new URL(link, location.href).href, file_name = "upload.pdf";
-    const proxy = window.TelegramWebviewProxy;
-    if (proxy && proxy.postEvent) { proxy.postEvent("web_app_request_file_download", JSON.stringify({ url, file_name })); return; }
-    if (window.parent !== window) {
-      window.parent.postMessage(JSON.stringify({ eventType: "web_app_request_file_download", eventData: { url, file_name } }),
-                                "https://web.telegram.org");
-      return;
-    }
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = file_name;
-    document.body.append(anchor);
-    anchor.click();
-    anchor.remove();
-  };
-  const uploaded = async (message) => {
-    if (!config.uploads) return { ok: false, error: "This page takes no uploads." };
-    const failed = (body) => ({ ok: false, error: String((body && body.error) || "That didn't work.") });
-    try {
-      if (message.kind === "uploads") {
-        const body = await api("/api/uploads", {});
-        return body && body.ok === true ? { ok: true, result: body.uploads } : failed(body);
-      }
-      const id = String(message.upload);
-      if (message.kind === "deleteUpload") {
-        const body = await api("/api/upload/delete", { id });
-        return body && body.ok === true ? { ok: true, result: "deleted" } : failed(body);
-      }
-      if (message.kind === "image") {
-        const body = await api("/api/upload/get", { id });
-        if (body && body.ok === true && typeof body.data === "string") return { ok: true, result: body.data };
-        return body && body.link ? { ok: false, error: "That upload is a PDF: use dom.download." } : failed(body);
-      }
-      if (!(await choose("Download", "Download this PDF?", "", "Download", "Cancel"))) return { ok: false, error: "Not downloaded." };
-      const body = await api("/api/upload/get", { id });
-      if (!(body && body.ok === true && typeof body.link === "string")) return failed(body);
-      save(body.link);
-      return { ok: true, result: "offered" };
-    } catch (error) {
-      return { ok: false, error: "That didn't work." };
-    }
-  };
-  const picker = document.getElementById("dom-upload");
-  const status = document.getElementById("dom-upload-status");
-  if (config.uploads && picker) picker.addEventListener("change", async () => {
-    const file = picker.files && picker.files[0];
-    picker.value = "";
-    if (!file) return;
-    if (file.size > 5 * 1024 * 1024) { status.textContent = "Files can be at most 5 MB."; return; }
-    status.textContent = "Adding…";
-    try {
-      const body = await api("/api/upload", { data: base64(new Uint8Array(await file.arrayBuffer())) });
-      if (body && body.ok === true) {
-        status.textContent = "Added.";
-        reply({ kind: "upload", upload: body.upload });
-      } else status.textContent = String((body && body.error) || "Not added.");
-    } catch (error) {
-      status.textContent = "Not added.";
-    }
-  });
   frame.addEventListener("load", () => reply({ kind: "hello", viewer: config.viewer }));
   window.addEventListener("message", async (event) => {
-    if (event.source !== frame.contentWindow) return;
+    if (event.source !== frame.contentWindow || event.origin !== "null") return;
     const message = event.data;
     if (!message || message.dom !== 1) return;
     if (message.kind === "resize") {
@@ -375,11 +400,7 @@ SHELL_SCRIPT = """(() => {
       reply({ id: message.id, ...(await send(message)) });
       return;
     }
-    if (["uploads", "image", "download", "deleteUpload"].includes(message.kind)) {
-      reply({ id: message.id, ...(await uploaded(message)) });
-      return;
-    }
-    if (message.kind !== "call") return;
+    if (message.kind !== "call" || typeof message.tool !== "string") return;
     let answer = { ok: false, error: "The call failed." };
     for (const wait of [0, 400, 1000, 2500]) {  // a busy plugin (one process at a time) is tried again
       if (wait) await new Promise((done) => setTimeout(done, wait));
@@ -396,9 +417,12 @@ SHELL_SCRIPT = """(() => {
 SHELL_SCRIPT_HASH = "sha256-" + base64.b64encode(hashlib.sha256(SHELL_SCRIPT.encode()).digest()).decode()
 
 
-def shell_csp(frame_src: str, ancestors: str = "'none'") -> str:
+def shell_csp(frame_src: str, ancestors: str = "'none'", *, uploads=False) -> str:
     """The shell's policy: its own script by hash, calls to its own origin only, the frame only from `frame_src`."""
-    return (f"default-src 'none'; script-src '{SHELL_SCRIPT_HASH}'; style-src 'unsafe-inline'; img-src data:; "
+    if uploads:
+        frame_src = "'none'"
+    digest = template.SCRIPT_HASH if uploads else SHELL_SCRIPT_HASH
+    return (f"default-src 'none'; script-src '{digest}'; style-src 'unsafe-inline'; img-src data:; "
             f"connect-src 'self'; frame-src {frame_src}; form-action 'none'; base-uri 'none'; "
             f"frame-ancestors {ancestors}")
 
@@ -450,25 +474,18 @@ def mini_app_document() -> str:
     )
 
 
-UPLOAD_PICKER = (
-    '<div style="font:16px system-ui,sans-serif;padding:8px 12px;display:flex;gap:12px;align-items:center;flex-wrap:wrap">'
-    '<label style="min-height:44px;display:flex;align-items:center;gap:8px">Add a photo or PDF '
-    '<input id="dom-upload" type="file" accept="image/jpeg,image/png,image/webp,application/pdf"></label>'
-    '<span id="dom-upload-status" role="status"></span></div>'
-)
-
-
 def shell_document(title: str, frame_url: str, config: dict) -> str:
     """The shell around a page's frame. `config`: {"call": URL, "viewer": {...}, "headers": {...}} for SHELL_SCRIPT,
-    with "send" and "uploads" for pages that have them. An uploads page gets Dom's own file picker above the frame."""
+    with optional "send". Uploads select a separate trusted document without a frame."""
     data = json.dumps(config, separators=(",", ":")).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
     name = markup.escape(title)
+    if config.get("uploads"):
+        return template.document(name, data)
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,">'
         f"<title>{name}</title><style>html,body{{margin:0;padding:0;background:#fff}}"
         "iframe{border:0;width:100%;display:block;height:100vh}</style></head><body>"
-        f"{UPLOAD_PICKER if config.get('uploads') else ''}"
         f'<iframe id="dom-page" title="{name}" sandbox="{SANDBOX}" src="{markup.escape(frame_url)}"></iframe>'
         f'<script type="application/json" id="dom-config">{data}</script><script>{SHELL_SCRIPT}</script></body></html>'
     )
