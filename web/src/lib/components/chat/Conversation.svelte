@@ -188,13 +188,35 @@
     }
   }
 
+  function checkAccess(error: unknown) {
+    if (disposed || !(error instanceof Error) || !/^(401|403|404)\b/.test(error.message)) return;
+    loaded = false;
+    failed = error.message;
+    typing = false;
+    report(traced);
+  }
+
+  async function recheck(requestId?: string): Promise<number | null> {
+    if (startFrom === null || !requestId) {
+      await poll();
+      return null;
+    }
+    try {
+      // This receipt belongs to the draft book even if the owner switched panes.
+      const data = await getJSON<TalkData>(`/api/talk?${query}request_id=${requestId}`, AbortSignal.timeout(15000));
+      return data.thread?.id ?? null;
+    } catch (error) {
+      checkAccess(error);
+      return null;
+    }
+  }
+
   async function poll() {
-    // A side thread not made yet has nothing to poll: its first message makes it, and the page then opens it.
-    if (disposed || !loaded || startFrom !== null || document.visibilityState !== "visible") return;
+    if (disposed || !loaded || document.visibilityState !== "visible") return;
     try {
       const stick = nearBottom();
       const data = await getJSON<TalkData>(`/api/talk?${query}after=${lastId()}${traceOn ? `&trace=1&trace_after=${lastTrace()}` : ""}`, abort.signal);
-      if (disposed) return;
+      if (disposed || !loaded) return;
       const wasTyping = typing;
       const added = merge(data.messages);
       mergeTurns(data.turns);
@@ -204,9 +226,8 @@
       if (wasTyping !== typing) report(traced);
       if (wasTyping && !typing) onsettled?.();
       if ((added || data.turns?.length) && stick) await toBottom(true);
-    } catch {
-      // a missed poll is retried on the next one; the conversation keeps what it has (a sign-in that ran out is the
-      // shell's to say, on every page)
+    } catch (error) {
+      checkAccess(error); // Transient failures leave the next poll enabled.
     }
   }
 
@@ -229,6 +250,7 @@
       if (scroller) scroller.scrollTop += scroller.scrollHeight - height;
     } catch (error) {
       if (abort.signal.aborted) return;
+      checkAccess(error);
       olderFailed = error instanceof Error ? error.message : "Unknown error";
     } finally {
       loadingOlder = false;
@@ -358,6 +380,7 @@
   const gone = $derived(!loaded && failed.startsWith("404"));
   const blocked = $derived.by(() => {
     if (!fresh || loaded || !failed) return "";
+    if (/^(401|403)\b/.test(failed)) return "Access to this conversation was lost, so nothing can be sent here. Your draft is kept.";
     if (gone && sided) return "The message this side thread started from is gone, so nothing can be sent here. Your draft is kept.";
     if (gone) return "Dom isn't in this chat now, so nothing can be sent here. Your draft is kept.";
     return "The conversation didn't load, so nothing can be sent yet. Your draft is kept.";
@@ -566,7 +589,7 @@
       {onthread}
       owner={me}
       {blocked}
-      recheck={poll}
+      {recheck}
     />
   {:else}
     <p class="border-t p-3 text-center text-caption text-muted-foreground">Read only: this side thread is in Telegram.</p>

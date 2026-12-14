@@ -202,3 +202,19 @@ it("bounds retained attachment bytes, protecting in-flight files and preserving 
   assert.equal(book.attachment("pending"), sent.attachment);
   assert.equal(book.attachment("new"), photo);
 });
+
+it("keeps a lost first reply's request id through dismissal and a manual retry", () => {
+  const book = new DraftBook();
+  const key = draftKey(side);
+  book.setText(key, "first");
+  const sent = book.submit(key, "side", true)!;
+  assert.match(sent.requestId!, /^[0-9a-f]{32}$/);
+  book.fail(sent, "lost", true);
+  book.dismiss(key);
+  book.setText(key, "first");
+  const retry = book.submit(key, "side", true)!;
+  assert.equal(retry.requestId, sent.requestId);
+  book.acknowledge(retry);
+  book.setText(key, "first");
+  assert.notEqual(book.submit(key, "side", true)!.requestId, sent.requestId);
+});

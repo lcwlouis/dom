@@ -562,3 +562,44 @@ test("stale composer focus cannot steal focus from info after a slow switch", as
   await page.clock.runFor(250);
   await expect(close).toBeFocused();
 });
+
+test("lost first reply rereads the anchor and opens only its accepted thread", async ({page}) => {
+  await lookOn(page);
+  let posts = 0;
+  let key = "";
+  await page.route("**/api/talk/send", async route => {
+    posts++;
+    key = route.request().postDataJSON().request_id;
+    await route.abort("connectionreset");
+  });
+  await page.route("**/api/talk?side_from=71*", async route => {
+    const data = await (await route.fetch()).json();
+    if (posts && key && new URL(route.request().url()).searchParams.get("request_id") === key) data.thread.id = -1;
+    await route.fulfill({json:data});
+  });
+  await page.goto("/app?side=71");
+  await sideDraft(page).fill("First reply");
+  await sideDraft(page).press("Enter");
+  await expect(page).toHaveURL(/thread=-1/);
+  await expect(sideDraft(page)).toHaveValue("");
+  await expect(page.getByRole("button",{name:"Send it again"})).toHaveCount(0);
+  expect(posts).toBe(1);
+});
+
+for (const status of [401, 403, 404]) {
+  test(`polling access loss ${status} blocks a loaded composer`, async ({page}) => {
+    await lookOn(page);
+    await page.goto("/app");
+    await dmDraft(page).fill("Keep locally");
+    await page.route("**/api/talk?*after=*", route => route.fulfill({status,json:{detail:"Unavailable"}}));
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    if (status === 401) {
+      await expect(page.getByText("Dashboard access expired")).toBeVisible();
+      await expect(dmDraft(page)).toHaveCount(0);
+    } else {
+      await expect(page.locator("[data-composer-blocked]")).toContainText("nothing can be sent");
+      await expect(dmDraft(page)).toBeDisabled();
+      await expect(dmDraft(page)).toHaveValue("Keep locally");
+    }
+  });
+}

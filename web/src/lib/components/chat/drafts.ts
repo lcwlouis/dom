@@ -29,11 +29,11 @@ export type Destination = {
 export type Attachment = { kind: "photo" | "file"; name: string; data: string; mime: string };
 
 /** A send in flight: what was submitted, and where to. Nothing about it changes once taken. */
-export type Submission = Readonly<{ key: string; text: string; attachment: Attachment | null; to: string; seq: number }>;
+export type Submission = Readonly<{ key: string; text: string; attachment: Attachment | null; to: string; requestId?: string; seq: number }>;
 
 export type SendError = { message: string; lost: boolean; to: string };
 
-type Entry = { text: string; attachment: Attachment | null; pending: Submission | null; error: SendError | null };
+type Entry = { retryId?: string; text: string; attachment: Attachment | null; pending: Submission | null; error: SendError | null };
 
 const part = (value: number | null | undefined) => (value === null || value === undefined ? "-" : String(value));
 
@@ -73,6 +73,7 @@ export class DraftBook {
         continue;
       }
       entry.attachment = null;
+      entry.retryId = undefined;
       this.#prune(key);
       this.#tell(key);
     }
@@ -114,7 +115,9 @@ export class DraftBook {
     return this.#entries.get(key)?.text ?? "";
   }
   setText(key: string, text: string) {
-    this.#entry(key).text = text;
+    const entry = this.#entry(key);
+    if (entry.text.trim() !== text.trim()) entry.retryId = undefined;
+    entry.text = text;
     this.#prune(key);
   }
   attachment(key: string): Attachment | null {
@@ -122,6 +125,7 @@ export class DraftBook {
   }
   setAttachment(key: string, attachment: Attachment | null) {
     const entry = this.#entry(key);
+    if (entry.attachment !== attachment) entry.retryId = undefined;
     entry.attachment = attachment;
     if (attachment) {
       this.#entries.delete(key);
@@ -142,12 +146,15 @@ export class DraftBook {
   }
 
   /** Lock what goes and where: null when there is nothing to send, or a send to this destination is still out. */
-  submit(key: string, to: string): Submission | null {
+  submit(key: string, to: string, firstReply = false): Submission | null {
     const entry = this.#entries.get(key);
     if (!entry) return null;
     const text = entry.text.trim();
     if (entry.pending || (!text && !entry.attachment)) return null;
-    const submission: Submission = Object.freeze({ key, text, attachment: entry.attachment, to, seq: ++this.#seq });
+    const requestId = firstReply ? entry.retryId ?? Array.from(crypto.getRandomValues(new Uint8Array(16)),
+      byte => byte.toString(16).padStart(2, "0")).join("") : undefined;
+    const submission: Submission = Object.freeze({ key, text, attachment: entry.attachment, to, requestId, seq: ++this.#seq });
+    entry.retryId = undefined;
     entry.pending = submission;
     entry.error = null;
     return submission;
@@ -171,6 +178,9 @@ export class DraftBook {
     if (!entry || entry.pending?.seq !== submission.seq) return;
     entry.pending = null;
     entry.error = { message, lost, to: submission.to };
+    if (lost && entry.text.trim() === submission.text && entry.attachment === submission.attachment) {
+      entry.retryId = submission.requestId;
+    }
     this.#trimAttachments();
     this.#tell(submission.key);
   }

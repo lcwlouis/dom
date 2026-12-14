@@ -55,7 +55,7 @@
     /** The new look: why nothing can be sent from here now (the chat or the thread's message is gone). The draft stays. */
     blocked?: string;
     /** The new look: read the conversation again, after a send whose answer was lost. */
-    recheck?: () => Promise<void>;
+    recheck?: (requestId?: string) => Promise<number | null>;
   } = $props();
 
   const look = useLookScope();
@@ -133,7 +133,7 @@
     if (reading || !ready || !full || blocked) return;
     drafts.setText(messageKey, draft);
     drafts.setAttachment(messageKey, attachment);
-    const submission = drafts.submit(messageKey, to(messagePurpose));
+    const submission = drafts.submit(messageKey, to(messagePurpose), fresh && lockedSide?.from != null);
     if (!submission) return;
     pending = submission;
     failure = null;
@@ -144,16 +144,23 @@
         : submission.attachment
           ? { text: submission.text, file: submission.attachment.data, name: submission.attachment.name }
           : { text: submission.text };
-    const target = lockedSide?.thread != null ? { thread: lockedSide.thread } : lockedSide?.from != null ? { side_from: lockedSide.from } : {};
-    let res: { msg_id: number; command?: boolean; thread?: number | null };
+    const target = lockedSide?.thread != null ? { thread: lockedSide.thread } : lockedSide?.from != null ? { side_from: lockedSide.from, request_id: submission.requestId } : {};
+    let res: { command?: boolean; thread?: number | null };
     try {
       res = await send("/api/talk/send", { ...body, ...target }, { quiet: fresh });
     } catch (error) {
       // The draft stays so nothing is lost; a lost answer is never sent again by itself.
       if (keyed === undefined) drafts.setAttachment(messageKey, null);
-      drafts.fail(submission, reason(error), error instanceof ApiError && error.lost);
-      if (error instanceof ApiError && error.lost) await recheck?.();
-      return;
+      const lost = error instanceof ApiError && error.lost;
+      // Keep this submission locked while resolving its receipt. A recovered
+      // acknowledgement follows the normal path, including any later typing.
+      const thread = lost && submission.requestId ? await recheck?.(submission.requestId) : null;
+      if (thread == null) {
+        drafts.fail(submission, reason(error), lost);
+        if (lost && !submission.requestId) await recheck?.();
+        return;
+      }
+      res = { thread };
     }
     const carried = submission.attachment !== null && attachment === submission.attachment;
     drafts.acknowledge(submission);
