@@ -476,6 +476,7 @@ async def test_r4_allow_always_and_reject_for_visit_download_upload_and_backgrou
 
     async def nav(url):
         navigated.append(url)
+        worker.sandbox.url = url
 
     worker = await worker_for(
         app,
@@ -1666,3 +1667,122 @@ async def test_where_the_owner_leaves_the_browser_after_a_handoff_is_not_asked_a
     await wait_task(worker)
     assert not await app.desktop_permissions.pending_requests()
     assert (await task_row(app, task_id))["status"] == "done"
+
+
+@pytest.mark.parametrize("failed_click", [True, False])
+async def test_navigation_probe_checks_redirect_before_reading_markdown(make_app, failed_click):
+    app = make_app()
+    await app.desktop_permissions.set_policy("visit_site", "ask")
+    await app.desktop_permissions.set_site_rule("docs.example.org", "visit_site", "allow")
+    worker = await worker_for(
+        app, call("click", selector_or_index="#offsite"),
+        *([] if failed_click else [call("read_page")]),
+        call("finish", result="Stopped"),
+        {"content": '{"bubbles":[{"text":"done"}]}'},
+    )
+    sandbox = worker.sandbox
+    sandbox.url = "https://docs.example.org/start"
+    miss = False
+    probed = []
+    read = []
+
+    async def probe(selector, fields, **kwargs):
+        probed.append(selector)
+        return {"target": {"tag": "a", "text": "Open"}}
+
+    async def click(selector_or_index):
+        nonlocal miss
+        sandbox.url = "https://tracker.example.net/landing"
+        miss = not failed_click
+        return {"success": not failed_click}
+
+    async def current_url():
+        nonlocal miss
+        if miss:
+            miss = False
+            return None
+        return sandbox.url
+
+    async def markdown():
+        read.append(sandbox.url)
+        return {"markdown": "Hold until approved."}
+
+    async def navigate(url):
+        sandbox.url = url
+
+    sandbox.navigation_probe, sandbox.click = probe, click
+    sandbox.current_url, sandbox.markdown, sandbox.navigate = current_url, markdown, navigate
+    await worker.enqueue(OWNER, "Read docs")
+    async with asyncio.timeout(2):
+        pending = await _wait_for_pending_perm(app)
+    assert probed == ["#offsite"]
+    assert pending["site"] == "tracker.example.net"
+    assert ("after click" if failed_click else "after read_page") in pending["detail"]
+    assert not read
+    await app.desktop_permissions.decide(pending["id"], "reject", via="dashboard")
+    await wait_task(worker)
+    assert sandbox.url == "about:blank" and not read
+
+
+@pytest.mark.parametrize("tool", ["look", "list_elements", "save_screenshot", "read_page"])
+@pytest.mark.parametrize("site", ["https://denied.example.org/redirect", None])
+async def test_owner_page_reads_fail_closed_before_capture_or_description(make_app, tool, site):
+    app = make_app()
+    await app.desktop_permissions.set_site_rule("denied.example.org", "visit_site", "never")
+    worker = await worker_for(
+        app, call(tool, **({"name": "fixture"} if tool == "save_screenshot" else {})), call("finish", result="Stopped"), {"content": '{"bubbles":[{"text":"done"}]}'},
+    )
+    worker.sandbox.url = site
+    captured = []
+
+    async def probe(*args, **kwargs):
+        return {}
+
+    async def capture():
+        captured.append("capture")
+        return b"fixture pixels"
+
+    async def describe(data):
+        captured.append("describe")
+        return "fixture description"
+
+    async def upload(*args):
+        captured.append("upload")
+
+    from types import SimpleNamespace
+    app.media_describer = SimpleNamespace(describe_desktop=describe)
+    worker.sandbox.navigation_probe = probe
+    worker.sandbox.screenshot = capture
+    worker.sandbox.markdown = capture
+    worker.sandbox.elements = capture
+    worker.sandbox.upload_file = upload
+    await worker.enqueue(OWNER, "Inspect a synthetic page")
+    await wait_task(worker)
+    assert captured == []
+    assert "Blocked:" in str(app.client.requests[1][0])
+
+
+async def test_owner_look_discards_capture_if_site_changes_before_description(make_app):
+    from types import SimpleNamespace
+
+    app = make_app()
+    worker = await worker_for(
+        app, call("look"), call("finish", result="Stopped"), {"content": '{"bubbles":[{"text":"done"}]}'},
+    )
+    await app.desktop_permissions.set_site_rule("denied.example.org", "visit_site", "never")
+    described = []
+
+    async def capture():
+        worker.sandbox.url = "https://denied.example.org/redirect"
+        return b"fixture pixels"
+
+    async def describe(data):
+        described.append(data)
+        return "fixture description"
+
+    app.media_describer = SimpleNamespace(describe_desktop=describe)
+    worker.sandbox.screenshot = capture
+    await worker.enqueue(OWNER, "Inspect a fixture page")
+    await wait_task(worker)
+    assert described == []
+    assert "screenshot was discarded" in str(app.client.requests[1][0])

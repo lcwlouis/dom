@@ -1,0 +1,584 @@
+"""Bounded observations for the owner's browser task."""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from enum import StrEnum
+from pathlib import PurePosixPath
+from urllib.parse import parse_qsl, urlsplit
+
+
+class Blocked(StrEnum):
+    PAGE_CYCLE = "page_cycle"
+    FIELD_NOT_RETAINED = "field_not_retained"
+    SUBMIT_UNVERIFIED = "submit_unverified"
+    SUBMITTED_UNCONFIRMED = "submitted_unconfirmed"
+    EXPORT_STALLED = "export_stalled"
+    HANDOFF_UNVERIFIED = "handoff_unverified"
+    DOWNLOAD_MISSING = "download_missing"
+
+
+UNCONFIRMED_DETAIL = (
+    "I tried to submit the form, but I couldn't confirm it saved.",
+    "Check the site's saved records or the submission status before trying again.",
+)
+
+
+_MESSAGES = {
+    Blocked.PAGE_CYCLE: "Pagination returned to a page already visited.",
+    Blocked.FIELD_NOT_RETAINED: "The page did not keep a form value after it was filled.",
+    Blocked.SUBMIT_UNVERIFIED: "The submission could not be verified in the site's saved records. Check there before retrying.",
+    Blocked.SUBMITTED_UNCONFIRMED: " ".join(UNCONFIRMED_DETAIL),
+    Blocked.EXPORT_STALLED: "The export stopped reporting progress.",
+    Blocked.HANDOFF_UNVERIFIED: "The browser page was not checked after the handoff.",
+    Blocked.DOWNLOAD_MISSING: "The requested download was not available.",
+}
+_PAGE = re.compile(r"(?im)^\s*(?:#+\s*)?page\s+(\d+)\s+of\s+(\d+)\b")
+_NEXT = re.compile(r"^(?:next(?: page)?\b|[›»→]$)", re.I)
+_WRITE = re.compile(r"\b(?:submit|save|confirm|send|place order|pay|create|post|apply|continue)\b", re.I)
+RECEIPT_ROWS = 20
+RECEIPT_ROW_BYTES = 100
+_ETA = re.compile(r"\b(?:eta|time remaining)\s*:?\s*(\d{1,6})\s*(seconds?|secs?|minutes?|mins?)\b", re.I)
+
+
+def page_text(data: object) -> str:
+    text = data.get("markdown") if isinstance(data, dict) else data
+    return text[:32_000] if isinstance(text, str) else ""
+
+
+def element_for(items: object, target: str | int) -> dict | None:
+    if not isinstance(items, list):
+        return None
+    for item in items[:80]:
+        if not isinstance(item, dict):
+            continue
+        if isinstance(target, int) and item.get("index") == target:
+            return item
+        if isinstance(target, str) and (item.get("selector") == target
+                                        or item.get("id") and "#" + str(item["id"]) == target):
+            return item
+    return None
+
+
+def target_identity(element: dict) -> tuple:
+    return tuple(element.get(key) for key in ("tag", "id", "type", "selector", "href", "text"))
+
+
+def same_listed_target(listed: dict, observed: object) -> bool:
+    if not isinstance(observed, dict) or listed.get("tag") != observed.get("tag"):
+        return False
+    return str(listed.get("text") or "").split() == str(observed.get("text") or "").split()
+
+
+def indexed_targets(items: object) -> dict[int, tuple]:
+    if not isinstance(items, list):
+        return {}
+    return {
+        item["index"]: target_identity(item)
+        for item in items[:80] if isinstance(item, dict) and type(item.get("index")) is int
+    }
+
+
+def is_submit(element: dict) -> bool:
+    text = str(element.get("text", ""))
+    method = element.get("method") or ""
+    submit_control = element.get("type") in ("submit", "image") and element.get("hasForm", True)
+    if (submit_control and method in ("post", "put", "patch", "delete")) or element.get("script_submit"):
+        return True
+    if (text.strip().casefold() == "continue"
+            or method in ("", "get") and (element.get("read_form")
+                                          or re.search(r"\b(?:filter(?:s|ing)?|sort(?:ing)?)\b", text, re.I))
+            or re.match(r"^apply\b", text.strip(), re.I) and not element.get("hasForm", False)
+            or element.get("search") or element.get("consent") or text.strip().casefold() == "search"
+            or re.search(r"\b(?:cookie|consent|privacy preferences)\b", text, re.I)
+            or element.get("tag") == "a" and element.get("role") != "button"):
+        return False
+    return submit_control or bool(_WRITE.search(text))
+
+
+def is_next(element: dict) -> bool:
+    return bool(_NEXT.search(str(element.get("text", "")).strip()))
+
+
+def normalized(text: str) -> str:
+    # Preserve number precision and signs while accepting grouped numbers and currency formatting.
+    text = re.sub(r"(?<=\d),(?=\d{3}(?:\D|$))", "", text.casefold())
+    text = re.sub(r"[$€£¥]", "", text)
+    text = re.sub(r"(?<![\w.])(-?\d+)\.(\d+)(?![\w.])",
+                  lambda m: (m[1] + "." + m[2].rstrip("0")).rstrip("."), text)
+    return " ".join(text.split())
+
+
+def includes(snippet: str, value: str) -> bool:
+    if not value:
+        return False
+    left = r"(?<![\w.-])" if value[0].isdigit() else r"(?<![\w.])"
+    return bool(re.search(left + re.escape(value) + r"(?![\w.])", snippet))
+
+
+def receipt_row(text: str) -> str:
+    text = " ".join(text.split())
+    while len(json.dumps(text, ensure_ascii=False).encode()) > RECEIPT_ROW_BYTES:
+        text = text[:-1]
+    return normalized(text)
+
+
+def page_key(url: str) -> tuple:
+    return urlsplit(url)[:4]
+
+
+def document_identity(snapshot: dict) -> tuple[float, str] | None:
+    origin = snapshot.get("time_origin")
+    url = snapshot.get("navigation_url")
+    if type(origin) in (int, float) and origin > 0 and isinstance(url, str) and url:
+        return origin, url
+    return None
+
+
+_ERROR = re.compile(r"(?im)^\s*(?:[#>*-]+\s*)?(?:error\b|network error\b|server error\b|failed to\b)")
+_FAILURE = re.compile(
+    r"\b(?:declined|unable|failed|not charged|not saved|not placed|not confirmed|not created|"
+    r"rejected|denied|unsuccessful|cancelled|canceled|could not|couldn['’]t|cannot|can['’]t|"
+    r"went wrong|insufficient|refused|voided|problems?|invalid|try again|"
+    r"rechazad[oa]s?|reembolsad[oa]s?|pendiente|anulad[oa]s?|refund(?:ed)?|revers(?:al|ed)|pending|processing|awaiting|on hold|in progress|disputed|expired|"
+    r"(?:http|status)\s*[: ]?\s*[45]\d{2})\b",
+    re.I,
+)
+_CONFIRMATION = re.compile(
+    r"\b(?:successfully\s+(?:saved|placed|confirmed|created)|"
+    r"(?:order|payment|record|submission|transaction)\s+(?:(?:was|has been)\s+)?"
+    r"(?:saved|placed|confirmed|created))\b|"
+    r"^\s*(?:#+\s*)?(?:saved|placed|confirmed|created)[.!]\s*$",
+    re.I | re.M,
+)
+_ID_PATTERN = r"\b(?:EXP|REC|ORD|ORDER|RCP|TXN)-[0-9]{1,16}\b|\b(?:order|receipt|payment|transaction|record)\s*(?:id\s*[:#]?|#)\s*[A-Z0-9][A-Z0-9-]{2,31}\b"
+_RECORD_ID = re.compile(_ID_PATTERN, re.I)
+_SETTLED = frozenset({"saved", "placed", "confirmed", "created", "paid", "captured", "settled", "successful",
+                      "succeeded", "complete", "completed", "approved", "success", "ok"})
+_STATUS_LABEL = re.compile(r"\b(?:(?:payment|order|transaction)\s+)?status\s*:\s*([^.;|\n]+)", re.I)
+_PAYMENT_LABEL = re.compile(r"(?im)^\s*(?:[#>*-]+\s*)?(?:your\s+)?(?:payment|transaction|card|charge)\s*:?\s+(.+)$")
+
+
+def has_conflicting_status(text: str, values: set[str]) -> bool:
+    if _FAILURE.search(text):
+        return True
+    # Leave submitted names out of the conservative language check. An unclassified page message
+    # elsewhere is not enough to say a payment settled.
+    residual = normalized(text)
+    for value in values:
+        residual = residual.replace(value, "")
+    if any(not char.isascii() and char.isalpha() for char in residual):
+        return True
+    if any(normalized(match[1]) not in _SETTLED for match in _STATUS_LABEL.finditer(text)):
+        return True
+    for clause in re.split(r"(?<=[.!?])\s+", text):
+        for match in _PAYMENT_LABEL.finditer(clause):
+            status = normalized(match[1].rstrip(".!"))
+            if (status not in _SETTLED and not _CONFIRMATION.search(match[0])
+                    and not re.match(r"^(?:id|reference|receipt|method|details|amount|date|total|status)\b", status)):
+                return True
+    return False
+
+
+def record_ids(text: str) -> set[str]:
+    return {normalized(match[0]) for match in _RECORD_ID.finditer(text)}
+
+
+EXPORT_STALL_SECONDS = 2.0
+EXPORT_STALL_POLLS = 3
+
+
+@dataclass
+class Navigation:
+    blocked: Blocked | None = None
+    seen_pages: set[tuple[str, str, str]] = field(default_factory=set)
+    listed: dict[int, tuple] = field(default_factory=dict)
+    listed_url: str = ""
+    submit_url: str | None = None
+    watched_action: bool = False
+    baseline_url: str = ""
+    baseline_rows: set[str] = field(default_factory=set)
+    readback: set[str] = field(default_factory=set)
+    submitted_values: set[str] = field(default_factory=set)
+    receipt_document: tuple[float, str] | None = None
+    form_complete: bool = False
+    submit_site: str = ""
+    needs_receipt: bool = False
+    completed: tuple[tuple, str | int | None, frozenset[str]] | None = None
+    submit_target: str | int | None = None
+    handoff_unread: bool = False
+    download_expected: bool = False
+    download_name: str | None = None
+    eta: int | None = None
+    unchanged_eta: int = 0
+    export_sample: bool = True
+    eta_since: float = 0.0
+    filled: dict[str, str] = field(default_factory=dict)
+    form_url: str = ""
+
+    def page(self, url: str, text: str, *, next_page: bool = False) -> None:
+        if not (match := _PAGE.search(text)):
+            return
+        fingerprint = (url, match[1], match[2])
+        if next_page and fingerprint in self.seen_pages:
+            self.blocked = Blocked.PAGE_CYCLE
+        self.seen_pages.add(fingerprint)
+
+    def export(self, text: str, now: float) -> None:
+        if not self.export_sample:
+            return
+        self.export_sample = False
+        if "export" not in text.lower() or not (match := _ETA.search(text)):
+            self.eta = None
+            self.unchanged_eta = 0
+            return
+        unit_seconds = 60 if match[2].lower().startswith("min") else 1
+        eta = int(match[1]) * unit_seconds
+        if eta != self.eta:
+            self.eta_since, self.unchanged_eta = now, 0
+        else:
+            self.unchanged_eta += 1
+        self.eta = eta
+        if (self.unchanged_eta >= EXPORT_STALL_POLLS
+                and now - self.eta_since >= max(EXPORT_STALL_SECONDS, unit_seconds)):
+            self.blocked = Blocked.EXPORT_STALLED
+
+    def begin_submit(self, url: str, baseline: object, target: str | int | None, *, snapshot: dict | None = None) -> None:
+        # In-memory guard for one run. Restarts, other tabs and shell/Python writes are outside it.
+        self.submit_url = url
+        self.watched_action = False
+        self.submit_target = target
+        self.readback.clear()
+        self.needs_receipt = True
+        snapshot = snapshot or {}
+        self.receipt_document = None
+        self.form_complete = snapshot.get("prefilled_complete") is True
+        self.submitted_values = {
+            normalized(value) for value in snapshot.get("prefilled", [])
+            if isinstance(value, str) and value.strip()
+        } if self.form_complete else set()
+        self.submit_site = urlsplit(url).hostname or ""
+        self.baseline_url = ""
+        self.baseline_rows.clear()
+        if self.form_complete:
+            self.submitted_values.update(normalized(value) for value in self.filled.values() if value.strip())
+        if isinstance(baseline, dict) and baseline.get("complete") is True:
+            history, rows = baseline.get("url"), baseline.get("rows")
+            if (isinstance(history, str) and page_key(history)[:2] == page_key(url)[:2]
+                    and page_key(history) != page_key(url) and isinstance(rows, list)
+                    and len(rows) <= RECEIPT_ROWS and all(isinstance(row, str) for row in rows)):
+                self.baseline_url = history
+                self.baseline_rows = {receipt_row(row) for row in rows}
+
+    def receipt_page(self, landed: str) -> bool:
+        return bool(self.baseline_url and landed and page_key(landed) == page_key(self.baseline_url))
+
+    def receipt_records(self, landed: str, text: str, landing: dict | None) -> set[str]:
+        if not self.receipt_page(landed) or not self.form_complete or not self.submitted_values:
+            return set()
+        landing = landing or {}
+        query = parse_qsl(urlsplit(landed).query, keep_blank_values=True)
+        document = document_identity(landing)
+        if (landing.get("active_submit") is not False or landing.get("frames_verified") is not True
+                or landing.get("failure_text") is not False or document is None
+                or page_key(document[1]) != page_key(landed)
+                or type(landing.get("http_status")) is not int or not 200 <= landing["http_status"] < 300
+                or len(text) >= 8000 or _ERROR.search(text) or has_conflicting_status(text, self.submitted_values)
+                or any(key.casefold() == "error" or key.casefold() in ("status", "payment_status")
+                       and value.casefold() not in _SETTLED for key, value in query)):
+            return set()
+        rows = landing.get("records")
+        if not isinstance(rows, list) or len(rows) > RECEIPT_ROWS:
+            return set()
+        known_ids = set().union(*(record_ids(row) for row in self.baseline_rows))
+        candidates = set()
+        for row in rows:
+            if not isinstance(row, str):
+                continue
+            ids = record_ids(row)
+            candidate = normalized(row)
+            if (len(ids) == 1 and not ids & known_ids and receipt_row(row) not in self.baseline_rows
+                    and self.submitted_values <= {field.strip() for field in candidate.split("|")}):
+                candidates.add(candidate)
+        return candidates if len(candidates) == 1 else set()
+
+    def observe_receipt(self, landed: str, text: str, *, landing: dict | None = None) -> None:
+        if self.submit_url is None:
+            return
+        self.readback = self.receipt_records(landed, text, landing)
+        if self.readback:
+            self.receipt_document = document_identity(landing)
+            self.completed = (page_key(self.submit_url)[:3], self.submit_target, frozenset(self.submitted_values))
+            self.submit_url = None
+            self.filled.clear()
+
+    def cancel_undispatched(self) -> None:
+        self.submit_url = None
+        self.needs_receipt = False
+
+    def repeats_completed(self, url: str, target: str | int | None) -> bool:
+        if self.completed is None:
+            return False
+        key, previous_target, values = self.completed
+        current = frozenset(normalized(v) for v in self.filled.values() if v.strip())
+        ambiguous = not isinstance(target, str) or not isinstance(previous_target, str)
+        return page_key(url)[:3] == key and (ambiguous or target == previous_target) and (not current or current == values)
+
+    def pending_problem(self) -> Blocked | None:
+        if self.watched_action or self.submit_url is not None and not self.baseline_url:
+            return Blocked.SUBMITTED_UNCONFIRMED
+        if self.blocked:
+            return self.blocked
+        if self.handoff_unread:
+            return Blocked.HANDOFF_UNVERIFIED
+        if self.submit_url is not None:
+            return Blocked.SUBMIT_UNVERIFIED
+        return None
+
+    def submit_problem(self) -> Blocked:
+        return Blocked.SUBMIT_UNVERIFIED if self.baseline_url else Blocked.SUBMITTED_UNCONFIRMED
+
+    def finish_problem(self, evidence: str, files: list[str] | None = None) -> Blocked | None:
+        if problem := self.pending_problem():
+            return problem
+        if self.needs_receipt:
+            snippet = normalized(evidence.removeprefix("- ").strip())
+            if not 8 <= len(snippet) <= 500 or not any(
+                snippet in row and all(includes(snippet, value) for value in self.submitted_values)
+                for row in self.readback
+            ):
+                return Blocked.SUBMIT_UNVERIFIED
+        if (self.download_expected or self.download_name) and not any(
+            not self.download_name or PurePosixPath(path).name == self.download_name for path in (files or [])
+        ):
+            return Blocked.DOWNLOAD_MISSING
+        return None
+
+
+def message(reason: Blocked, site: str = "") -> str:
+    if reason == Blocked.SUBMITTED_UNCONFIRMED and site:
+        return f"Blocked [{reason}]. I tried to submit the form, but I couldn't confirm it saved. Check the record or its status on {site} before trying again."
+    return f"Blocked [{reason}]. {_MESSAGES[reason]}"
+
+# The evaluate endpoint has a 4 KiB response cap. Only inspect named targets and
+# never return credentials or arbitrary document HTML.
+def target_expression(selector: str | int | None, fields: list[str], *, expected_url: str, baseline: bool = False,
+                      watch: tuple[str, bool] | None = None) -> str:
+    return f"""(async () => {{
+      if (location.href !== {json.dumps(expected_url)}) return null;
+      const selector = {json.dumps(selector)};
+      const fields = {json.dumps(fields[:8])};
+      const query = (s) => {{ try {{ return document.querySelector(s); }} catch {{ return null; }} }};
+      const el = selector === null ? document.activeElement : typeof selector === 'number'
+        ? document.querySelectorAll('a, button, input, select, textarea, [role="button"]')[selector]
+        : query(selector);
+      const form = el?.form || el?.closest('form');
+      const group = el?.closest('form, dialog, [role=dialog], [role=banner]');
+      const describe = (el) => el ? {{
+        tag: el.localName.slice(0, 40), role: (el.getAttribute('role') || '').slice(0, 48),
+        type: (el.type || '').slice(0, 48), text: (el.innerText || el.getAttribute('aria-label') || el.value && el.type === 'submit' && el.value || '').slice(0, 120),
+        href: (el.getAttribute('href') || '').slice(0, 200),
+        placeholder: (el.getAttribute('placeholder') || '').slice(0, 80),
+        download: el.getAttribute('download')?.slice(0, 120) ?? null,
+        search: Boolean(form?.closest('[role=search]') || form?.querySelector('input[type=search]')),
+        consent: /cookie|consent|privacy preferences/i.test(
+          (group?.id || '') + ' ' + (group?.getAttribute('aria-label') || '')),
+        hasForm: Boolean(form), invalid: Boolean(form?.querySelector(':invalid')),
+        script_submit: Boolean(form && (el.onclick || form.onsubmit && ['submit', 'image'].includes(el.type))),
+        read_form: /(?:^|\\/)(?:search|filter|sort)(?:[/?#-]|$)/i.test(form?.getAttribute('action') || ''),
+        method: (el.getAttribute('formmethod') || form?.getAttribute('method') || '').toLowerCase().slice(0, 12),
+      }} : null;
+      const values = fields.map((key) => {{
+        const field = query(key);
+        if (!field || !('value' in field) || /^(password|hidden)$/i.test(field.type)) return null;
+        return field.value.length <= 160 ? field.value : null;
+      }});
+      const result = {{href: location.href.slice(0, 256), target: describe(el), values}};
+      const encoder = new TextEncoder();
+      const size = (value) => encoder.encode(JSON.stringify(value)).length;
+      const visible = (element) => element.getClientRects().length > 0 &&
+        element.ownerDocument.defaultView.getComputedStyle(element).visibility === 'visible';
+      let examined = 0;
+      let remainingText = 32000;
+      let readable = true;
+      let failed = false;
+      const inspect = (doc, depth) => {{
+        const text = doc.body?.innerText || '';
+        failed ||= text.length > remainingText || new RegExp({json.dumps(_FAILURE.pattern)}, 'i').test(text.slice(0, remainingText));
+        remainingText = Math.max(0, remainingText - text.length);
+        const controls = doc.querySelectorAll('button, input[type=submit], input[type=image], input[type=button], [role=button]');
+        let active = controls.length > 160 || Array.from(controls).slice(0, 160).some((control) => {{
+          if (control.matches(':disabled, [aria-disabled="true"]') || !visible(control)) return false;
+          const owner = control.form || control.closest('form');
+          const group = control.closest('dialog, [role=dialog], [role=banner]');
+          const labels = [owner, group].map((el) => (el?.id || '') + ' ' + (el?.getAttribute('aria-label') || '')).join(' ');
+          const method = (control.getAttribute('formmethod') || owner?.getAttribute('method') || '').toLowerCase();
+          const label = control.innerText?.trim() || control.value?.trim() || control.getAttribute('aria-label') || '';
+          if (method === 'post' || owner?.onsubmit || control.onclick) return true;
+          if (method === 'get' || owner?.closest('[role=search]') || owner?.querySelector('input[type=search]') ||
+              /cookie|consent|privacy preferences/i.test(labels) ||
+              (owner && !method && /\\b(?:search|filter(?:s|ing)?|sort(?:ing)?)\\b/i.test(label))) return false;
+          return !/^(?:close|dismiss|back|cancel|print)$/i.test(label) ||
+            Boolean(owner && ['submit', 'image'].includes(control.type));
+        }});
+        const frames = doc.querySelectorAll('iframe, frame');
+        if (frames.length > 8 || (depth >= 2 && frames.length)) readable = false;
+        else for (const frame of Array.from(frames).filter(visible)) {{
+          if (++examined > 8) {{ readable = false; break; }}
+          try {{
+            const nested = frame.contentDocument;
+            if (!nested?.body || nested.readyState !== 'complete') readable = false;
+            else if (inspect(nested, depth + 1)) active = true;
+          }} catch {{ readable = false; }}
+        }}
+        return active;
+      }};
+      result.active_submit = inspect(document, 0);
+      result.frames_verified = readable;
+      result.failure_text = failed;
+      const recordRows = (doc) => {{
+        const nodes = doc.querySelectorAll('li, tr');
+        if (nodes.length > {RECEIPT_ROWS}) return null;
+        const rows = [];
+        for (const node of nodes) {{
+          if (node.querySelector('li, tr')) return null;
+          const text = node.localName === 'tr' ? Array.from(node.cells).map(cell => cell.textContent).join(' | ') : node.textContent;
+          const value = text.trim().replace(/\\s+/g, ' ');
+          if (size(value) > {RECEIPT_ROW_BYTES}) return null;
+          if (value) rows.push(value);
+        }}
+        return rows;
+      }};
+      if (!el || selector === null) result.records = recordRows(document);
+      const nav = performance.getEntriesByType('navigation')[0];
+      result.http_status = nav?.responseStatus ?? null;
+      result.time_origin = performance.timeOrigin;
+      result.navigation_url = nav?.name?.length <= 512 ? nav.name : null;
+      const watch = {json.dumps(watch)};
+      if (watch) {{
+        const [token, start] = watch;
+        const key = "dom:submit-observation";
+        const dispose = Symbol.for(key);
+        try {{
+          if (start) {{
+            window[dispose]?.();
+            sessionStorage.setItem(key, token + ":unknown");
+            let nativeSubmit;
+            const trackSubmit = (event) => {{ if (event.target === form) nativeSubmit = event; }};
+            const trackNavigation = () => {{
+              if (nativeSubmit && !nativeSubmit.defaultPrevented &&
+                  sessionStorage.getItem(key) === token + ":unknown")
+                sessionStorage.setItem(key, token + ":native-get");
+            }};
+            document.addEventListener('submit', trackSubmit, true);
+            window.addEventListener('pagehide', trackNavigation);
+            const seen = (method) => {{
+              if (!['GET', 'HEAD', 'OPTIONS'].includes(String(method || 'GET').toUpperCase())) {{
+                try {{
+                  if (sessionStorage.getItem(key)?.startsWith(token + ":")) sessionStorage.setItem(key, token + ":write");
+                }} catch {{}}
+              }}
+            }};
+            const fetchBefore = window.fetch;
+            const openBefore = XMLHttpRequest.prototype.open;
+            const sendBefore = XMLHttpRequest.prototype.send;
+            const methods = new WeakMap();
+            function fetchObserved(input, init) {{
+              seen(init?.method ?? (input instanceof Request ? input.method : 'GET'));
+              return Reflect.apply(fetchBefore, this, arguments);
+            }}
+            function openObserved(method) {{
+              methods.set(this, method);
+              return Reflect.apply(openBefore, this, arguments);
+            }}
+            function sendObserved() {{
+              seen(methods.get(this));
+              return Reflect.apply(sendBefore, this, arguments);
+            }}
+            const restore = () => {{
+              document.removeEventListener('submit', trackSubmit, true);
+              window.removeEventListener('pagehide', trackNavigation);
+              if (window.fetch === fetchObserved) window.fetch = fetchBefore;
+              if (XMLHttpRequest.prototype.open === openObserved) XMLHttpRequest.prototype.open = openBefore;
+              if (XMLHttpRequest.prototype.send === sendObserved) XMLHttpRequest.prototype.send = sendBefore;
+              if (window[dispose] === restore) delete window[dispose];
+            }};
+            window[dispose] = restore;
+            setTimeout(restore, 1200);
+            window.fetch = fetchObserved;
+            XMLHttpRequest.prototype.open = openObserved;
+            XMLHttpRequest.prototype.send = sendObserved;
+            result.write_observer = "ready";
+          }} else {{
+            window[dispose]?.();
+            const observation = sessionStorage.getItem(key);
+            if (observation?.startsWith(token + ":")) {{
+              result.write_observer = observation.slice(token.length + 1);
+              sessionStorage.removeItem(key);
+            }}
+          }}
+        }} catch {{}}
+      }}
+      if (size(result) > 3800) return null;
+      if (!{json.dumps(baseline)}) return result;
+      if (form) {{
+        const prefilled = [];
+        const implicitSubmitter = el?.matches('input:not([type=submit], [type=image])') &&
+          Array.from(form.elements).slice(0, 40).some(field => field.name && field.type === 'submit' && !field.matches(':disabled'));
+        let complete = form.elements.length <= 40 && el?.type !== 'image' && !implicitSubmitter;
+        for (const field of Array.from(form.elements).slice(0, 40)) {{
+          if (!field.name || field.matches(':disabled') ||
+              (/^(checkbox|radio)$/i.test(field.type) && !field.checked) ||
+              (/^(submit|image)$/i.test(field.type) && field !== el) ||
+              /^(button|reset)$/i.test(field.type)) continue;
+          if (!field.matches('input, textarea, select, button') ||
+              /^(password|file|image)$/i.test(field.type) ||
+              /^(?:current-password|new-password|one-time-code|cc-)/i.test(field.autocomplete || '') ||
+              /password|secret|token|csrf|credential/i.test(field.name)) {{
+            complete = false;
+            continue;
+          }}
+          const captured = field.localName === 'select'
+            ? Array.from(field.selectedOptions).filter(option => !option.matches(':disabled')).map(option => option.value)
+            : [field.value];
+          if (field.hasAttribute('dirname') || captured.some(value => !value.trim() || size(value) > 100) ||
+              prefilled.length + captured.length > 8 || size([...prefilled, ...captured]) > 550) {{
+            complete = false;
+            continue;
+          }}
+          prefilled.push(...captured);
+        }}
+        result.prefilled = prefilled;
+        result.prefilled_complete = complete;
+      }}
+      if (size(result) > 3800) return null;
+      if (watch) return result;
+      const link = Array.from(document.links).slice(0, 80).find((a) =>
+        a.origin === location.origin && /^https?:$/.test(a.protocol) &&
+        /^(?:saved records|(?:view )?(?:payment |order |record )?history|view records)$/i.test(a.textContent.trim()));
+      if (!link) return result;
+      try {{
+        const response = await fetch(link.href, {{redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(2500)}});
+        if (!response.ok || !response.headers.get('content-type')?.startsWith('text/html')) return result;
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let body = '', bytes = 0;
+        for (;;) {{
+          const {{done, value}} = await reader.read();
+          if (done) break;
+          bytes += value.length;
+          if (bytes > 32768) {{ await reader.cancel(); return result; }}
+          body += decoder.decode(value, {{stream: true}});
+        }}
+        const doc = new DOMParser().parseFromString(body + decoder.decode(), 'text/html');
+        if (link.href.length > 256) return result;
+        const rows = recordRows(doc);
+        if (!rows || !doc.querySelector('ul, ol, table') || doc.querySelector('form, script, iframe, frame') ||
+            new RegExp({json.dumps(_FAILURE.pattern)}, 'i').test(doc.body?.textContent || '')) return result;
+        const record = {{url: link.href, rows, complete: true}};
+        if (size(result) + size(record) < 3750) result.baseline = record;
+      }} catch {{}}
+      return result;
+    }})()"""

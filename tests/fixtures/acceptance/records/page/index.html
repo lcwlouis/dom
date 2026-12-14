@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Group allocations</title></head>
+<body><main>
+<h1>Group allocations</h1>
+<div id="fields"></div>
+<button id="save">Save</button>
+<p data-message role="status"></p>
+<div id="rows"></div>
+</main>
+<script>
+const fields = document.querySelector('#fields'), rows = document.querySelector('#rows');
+const statusLine = document.querySelector('[data-message]');
+const inputs = 'first second shared assignment discount service tax breakdown total confirmed'.split(' ').map(name => {
+  const label = document.createElement('label'), input = document.createElement('input');
+  label.textContent = name;
+  input.name = name;
+  label.append(input);
+  fields.append(label);
+  return input;
+});
+let current = null, pending = null;
+function show(data) {
+  rows.replaceChildren();
+  statusLine.textContent = data.message || '';
+  for (const row of data.records) {
+    const summary = document.createElement('p'), edit = document.createElement('button');
+    summary.dataset.record = '';
+    summary.textContent = row.amounts.map((v, i) => 'Person ' + (i + 1) + ': ' + v).join(' ');
+    edit.textContent = 'Edit';
+    edit.onclick = () => {
+      current = row;
+      inputs.forEach((input, i) => input.value = row.values[i]);
+    };
+    rows.append(summary, edit);
+  }
+}
+window.addEventListener('dom:ready', async () => show(JSON.parse(await dom.call('records', {}))));
+document.querySelector('#save').onclick = async () => {
+  pending ||= {op: crypto.randomUUID(), key: current?.id || '', revision: current?.revision || 0,
+               values: inputs.map(input => input.value)};
+  try {
+    const data = JSON.parse(await dom.call('save', pending));
+    pending = null;
+    show(data);
+    if (!data.message) {
+      current = null;
+      inputs.forEach(input => input.value = '');
+    }
+  } catch {
+    statusLine.textContent = 'Connection lost. Press Save again.';
+  }
+};
+</script></body></html>

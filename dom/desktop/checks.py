@@ -43,6 +43,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
 
+from dom.desktop import inspection
 from dom.config import Config
 from dom.desktop.sandbox import SECCOMP_PROFILE
 from dom.plugins import pages
@@ -200,6 +201,7 @@ def _failure(answer: dict) -> CheckError:
     return CheckError(answer["error"] if answer.get("error") in ("commit", "base", "export") else "checks")
 
 
+@inspection.check("run_check", "static_inspect", "commit", lambda _: ("ok", None))
 async def inspect(runner, project: Path, base: str, head: str, user: tuple[int, int],
                   scratch: Path) -> tuple[dict, IO[bytes]]:
     """What the build committed, and the commit's files as a tar in an unnamed file in `scratch` (a folder of Dom's
@@ -243,6 +245,7 @@ def _rewind(archive: IO[bytes]) -> int:
     return fd
 
 
+@inspection.check("run_tests", "unit_tests", "tests", inspection.test_result)
 async def run_tests(runner, archive: IO[bytes], command: str, seconds: int, user: tuple[int, int],
                     lib: dict[str, str] | None = None) -> dict:
     """The test command on the commit's files. Exit code from Docker; the output's end, as the project printed it.
@@ -280,6 +283,15 @@ async def run_tests(runner, archive: IO[bytes], command: str, seconds: int, user
             "seconds": round(time.monotonic() - began, 1), "tail": text}
 
 
+def _app_verdict(result: tuple[dict, bytes | None]) -> tuple[str, str | None]:
+    run, _ = result
+    status = run.get("status")
+    if type(status) is int and 200 <= status < 300 and not run.get("error"):
+        return "ok", None
+    return "failed", inspection.reason_key(run.get("error"), "status")
+
+
+@inspection.check("run_check", "app_probe", "server", _app_verdict)
 async def run_app(runner, archive: IO[bytes], command: str, port: int, seconds: int,
                   user: tuple[int, int]) -> tuple[dict, bytes | None]:
     """Start the app on the commit's files, then probe it from a container that shares only its loopback: the run
@@ -362,6 +374,8 @@ def page_passes(found: object) -> bool:
     ) and not found.get("strays")
 
 
+@inspection.check("run_check", "page_check", "page",
+                  lambda result: ("failed", "page") if result[0].get("error") else ("ok", None))
 async def run_page(runner, plugin: Plugin, user: tuple[int, int], call) -> tuple[dict, dict[int, bytes]]:
     """The page check of a valid plugin with a page: its facts (fixed keys and counts, never the page's own words)
     and a screenshot per width. `call(tool, args)` answers each of the page's calls: (ok, text)."""
@@ -372,8 +386,9 @@ async def run_page(runner, plugin: Plugin, user: tuple[int, int], call) -> tuple
     except ValueError:
         return {"error": "unsafe", "widths": []}, {}
     viewer = {"scope": page.scopes[0], "owner": True, "id": "check"}
-    spec = {"shell": pages.shell_document(page.title, "/f", {"call": "/api/call", "viewer": viewer}),
-            "shell_csp": pages.shell_csp("'self'"), "frame": frame,
+    config = {"call": "/api/call", "viewer": viewer, **pages.intake_config(plugin, "Preview")}
+    spec = {"shell": pages.shell_document(page.title, "/f", config),
+            "shell_csp": pages.shell_csp("'self'", uploads=page.uploads), "frame": frame,
             "frame_csp": f"{pages.FRAME_CSP}; sandbox {pages.SANDBOX}", "axe": pages.axe_source()}
     handle = await runner.start("page", {"action": "page"}, user=user, stdin=asyncio.subprocess.PIPE, limit=PAGE_SECONDS)
     found: dict = {"error": None, "widths": [], "calls": 0, "strays": 0}
@@ -387,7 +402,12 @@ async def run_page(runner, plugin: Plugin, user: tuple[int, int], call) -> tuple
             answer = await _line(handle, max(1.0, end - time.monotonic()))
             if isinstance(answer.get("call"), dict):
                 request = answer["call"]
-                ok, text = await call(request.get("tool"), request.get("args"))
+                if page.uploads and (not page.read or request.get("tool") != page.read or request.get("args") != {}):
+                    ok, text = False, "Preview is read-only."
+                else:
+                    ok, text = await call(request.get("tool"), request.get("args"))
+                    if page.uploads and ok:
+                        text = pages.Confirmation().present(page, text)
                 stdin.write(json.dumps({"id": request.get("id"), "ok": ok, "result" if ok else "error": text}).encode()
                             + b"\n")
                 await stdin.drain()

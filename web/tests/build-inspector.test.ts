@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { DeskData, DeskTask, TaskInspect } from "../src/lib/api.ts";
+import type { DeskData, DeskHistory, DeskTask, TaskInspect } from "../src/lib/api.ts";
 import {
   compactInspectLine,
   deskTaskDeepLink,
@@ -437,4 +437,26 @@ describe("build-inspector stale-response and isolation guards", () => {
     assert.ok(recoveredGone);
     assert.equal(recoveredGone.disconnected, false);
   });
+});
+
+it("keeps a finished subscription build headless in history", () => {
+  const taskId = "d000000000000001";
+  const historyRow: DeskHistory = {
+    id: taskId,
+    status: "done",
+    container: "default",
+    steps: 18,
+    steps_budget: 50,
+    extra_steps: 0,
+    attempt: 1,
+    brief: "Build tally plugin",
+    result: "Done",
+    error: "",
+    finished: "",
+    created_at: "2026-11-22T20:25:00+00:00",
+    finished_at: "2026-11-22T20:30:00+00:00",
+    headless: true,
+  };
+  const snapshot = reconcileDeskSnapshot(null, makeDesk({ history: [historyRow] }), { taskId, attempt: 1 });
+  assert.equal(snapshot?.headless, true);
 });

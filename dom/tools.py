@@ -61,6 +61,14 @@ class Taint:
     sent_as_asked: set[int] = field(default_factory=set)  # chats a held message went to without a card (dom.asked_send)
 
 
+@dataclass
+class PagePreflight:
+    """One consumable page check, shared only by calls in this turn."""
+
+    needs: tuple[int, str, str, str] | None = None
+    expires: float = 0
+
+
 @dataclass(frozen=True)
 class TurnCtx:
     scope: Scope
@@ -95,6 +103,7 @@ class TurnCtx:
     scheduled_job: bool = False  # a tool-free scheduled job: its text reports screened sources (turn_ledger.job_claim)
     unwatched_videos: tuple[str, ...] = ()  # video links this turn is about that Dom hasn't watched in this chat
     taint: Taint = field(default_factory=Taint)
+    page_preflight: PagePreflight = field(default_factory=PagePreflight)
     past_days_refused: set[date] = field(default_factory=set)  # days gone a reminder was refused for: ask, never guess
 
     @property
@@ -1722,7 +1731,7 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
     from dom.memory_checkup import MEMORY_CHECKUP_TOOL
     from dom.memory_edit import PROPOSE_MEMORY_EDIT_TOOL
     from dom.preferred_name import SET_PREFERRED_NAME_TOOL
-    from dom.plugins.tools import DRAFT_PLUGIN_TOOL, PLUGIN_PITCHES_TOOL, SHARE_PAGE_TOOL, offered
+    from dom.plugins.tools import DRAFT_PLUGIN_TOOL, PAGE_CAPABILITIES_TOOL, PLUGIN_PITCHES_TOOL, SHARE_PAGE_TOOL, offered
 
     shared: list[Tool] = [tool for tool in _shared_core_tools(app.search_client) if scope in tool.scopes]
     if app.config.video_links.enabled:  # a setting, so the tool list stays cache-stable
@@ -1741,6 +1750,7 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
         REMIND_TOOL,
         DESKTOP_TASK_CONTROL,
         GOALS_TOOL,
+        PAGE_CAPABILITIES_TOOL,
         DRAFT_PLUGIN_TOOL,
         PLUGIN_PITCHES_TOOL,
         WRITE_BRIEF_TOOL,
