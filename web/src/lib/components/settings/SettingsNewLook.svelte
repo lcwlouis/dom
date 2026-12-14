@@ -462,16 +462,27 @@
     })).filter(group => group.items.length);
   });
 
-  async function reloadPermissions() {
-    try {
-      const loaded = await getJSON<Permissions>("/api/permissions");
+  // Panels that save only their own settings still advance the shared config revision.
+  // Replace the rows, leaving any open editor bound to its original snapshot.
+  let refreshingPermissions = $state(false);
+  $effect(() => {
+    const expected = revision;
+    if (!expected || !permissions.some(item => item.level_revision !== expected)) return;
+    const request = new AbortController();
+    refreshingPermissions = true;
+    getJSON<Permissions>("/api/permissions", request.signal).then(loaded => {
+      if (request.signal.aborted || loaded.revision !== expected) return;
       permissions = loaded.items;
-      actions = loaded.actions;
-      revision = loaded.revision;
-    } catch {
-      // the switches stay as they were; the next save says if the file moved
-    }
-  }
+    }).catch(() => {
+      // Keep the old stamps on failure so a stale write still conflicts.
+    }).finally(() => {
+      if (!request.signal.aborted) refreshingPermissions = false;
+    });
+    return () => {
+      request.abort();
+      refreshingPermissions = false;
+    };
+  });
 
   type KeyState = "none" | "set" | "missing";
   const keyState = (variable: string | null, set: boolean): KeyState => (!variable ? "none" : set ? "set" : "missing");
@@ -599,7 +610,7 @@
       {/if}
     </div>
     <Button variant="outline" class="min-h-11 max-w-full whitespace-normal" aria-label={"Change " + item.label}
-      aria-expanded={open} disabled={savingPermission || (unavailable && item.level === "off")}
+      aria-expanded={open} disabled={savingPermission || refreshingPermissions || (unavailable && item.level === "off")}
       onclick={() => edit(open ? null : item)}>
       {word(item, item.level)} <ChevronDown aria-hidden="true" class={open ? "rotate-180" : ""} />
     </Button>
@@ -1139,14 +1150,14 @@
                     {#each group.items as item (item.id)}{@render permissionRow(item)}{/each}
                   </ul>
                   {#if group.id === "safety" && group.extras}
-                    <div class="border-t"><LeakScan bind:revision onsaved={reloadPermissions} /></div>
+                    <div class="border-t"><LeakScan bind:revision /></div>
                   {/if}
                 </Card.Root>
               {:else if group.id === "safety" && group.extras}
-                <Card.Root class="py-0"><LeakScan bind:revision onsaved={reloadPermissions} /></Card.Root>
+                <Card.Root class="py-0"><LeakScan bind:revision /></Card.Root>
               {/if}
               {#if group.id === "messaging" && group.extras && replyControls}
-                <ReplyControls bind:revision controls={replyControls} onsaved={(result) => (replyControls = result.reply_controls)} />
+                <ReplyControls bind:revision controls={replyControls} onsaved={(result) => { permissions = result.items; replyControls = result.reply_controls; }} />
               {/if}
               {#if group.id === "messaging" && group.extras && pings}
                 <BetweenChatsPings
@@ -1155,6 +1166,7 @@
                   {followUps}
                   {passOn}
                   onsaved={(result) => {
+                    permissions = result.items;
                     pings = result.between_chats_pings;
                     followUps = result.between_chats_follow_ups;
                     passOn = result.between_chats_pass_on;
@@ -1169,13 +1181,13 @@
                 <AssistantCard bind:revision enabled={permissions.find((item) => item.id === "assistant")?.enabled ?? false} />
               {/if}
               {#if group.id === "jobs" && group.extras && jobsLimits}
-                <JobsLimits bind:revision limits={jobsLimits} onsaved={(result) => (jobsLimits = result.jobs_limits)} />
+                <JobsLimits bind:revision limits={jobsLimits} onsaved={(result) => { permissions = result.items; jobsLimits = result.jobs_limits; }} />
               {/if}
               {#if group.id === "sharing" && group.extras}
                 <ActivitySettings bind:revision />
               {/if}
               {#if group.id === "desktop" && group.extras && desktopSteps}
-                <DesktopSteps bind:revision budget={desktopSteps} onsaved={(result) => (desktopSteps = result.desktop_steps)} />
+                <DesktopSteps bind:revision budget={desktopSteps} onsaved={(result) => { permissions = result.items; desktopSteps = result.desktop_steps; }} />
               {/if}
             </div>
           </section>

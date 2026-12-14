@@ -106,3 +106,49 @@ test("short phone keeps the permission editor and long labels inside the panel",
   await cancel.click();
   await expect(change(page)).toHaveAttribute("aria-expanded", "false");
 });
+
+for (const scenario of ["new editor", "already open", "concurrent edit"]) {
+  test(`Reply Controls advances only newly opened permission editors (${scenario})`, async ({ page }) => {
+    await page.goto(permissions);
+    await expect(change(page)).toBeVisible();
+    const alreadyOpen = scenario === "already open";
+    const conflict = scenario !== "new editor";
+    const headers = { Origin: new URL(page.url()).origin };
+    if (alreadyOpen) await change(page).click();
+    const confidence = page.getByLabel("Jev confidence", { exact: true });
+    const before = Number(await confidence.inputValue());
+    await confidence.fill(before === 0.7 ? "0.8" : "0.7");
+    const reply = page.waitForResponse("**/api/permissions/reply-controls");
+    await page.getByRole("button", { name: "Save triage and bot loops" }).click();
+    const saved = await reply;
+    expect(saved.status()).toBe(200);
+    const updated = await saved.json();
+    const original = saved.request().postDataJSON().revision;
+    expect(updated.revision).not.toBe(original);
+    await expect(page.getByText("Reply and bot-loop settings saved.")).toBeVisible();
+    if (!alreadyOpen) await change(page).click();
+    async function restoreControls(revision: string) {
+      const response = await page.request.post("/api/permissions/reply-controls", {
+        headers, data: { ...saved.request().postDataJSON(), revision, triage_confidence: before },
+      });
+      expect(response.status()).toBe(200);
+    }
+    // Simulate another tab changing the file after the editor opens.
+    if (scenario === "concurrent edit") await restoreControls(updated.revision);
+    const enabled = (await change(page).innerText()).includes("Off");
+    await page.getByRole("radiogroup", { name: group }).getByRole("radio", { name: enabled ? "Allow" : "Off", exact: true }).press("Space");
+    const answer = page.waitForResponse(response => response.url().endsWith("/api/permissions") && response.request().method() === "POST");
+    await page.getByRole("button", { name: "Save permission" }).click();
+    const result = await answer;
+    expect(result.status()).toBe(conflict ? 409 : 200);
+    expect(result.request().postDataJSON().revision).toBe(alreadyOpen ? original : updated.revision);
+    if (conflict) await expect(page.getByText(/Review the latest permissions/)).toBeVisible();
+    if (!conflict) {
+      const restored = await page.request.post("/api/permissions", {
+        headers, data: { revision: (await result.json()).revision, id: "openers_groups", enabled: !enabled },
+      });
+      expect(restored.status()).toBe(200);
+      await restoreControls((await restored.json()).revision);
+    } else if (alreadyOpen) await restoreControls(updated.revision);
+  });
+}
