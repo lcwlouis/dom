@@ -233,14 +233,16 @@ async def home_calendar_api(request: Request, limit: int = Query(3, ge=1, le=20)
     reasons = {
         "ok": "", "off": "Calendar Read is off.", "disconnected": "Google Calendar is disconnected.",
         "failed": "Couldn't read Google Calendar.",
-        "partial": "One calendar couldn't be read." if result["failed"] == 1 else "Some calendars couldn't be read.",
+        "partial": "One calendar couldn't be read." if result["failed"] == 1 else (
+            "Some calendars couldn't be read." if result["failed"] else "Calendar results are incomplete."
+        ),
     }
     return {
         "status": status, "reason": reasons[status], "scope": "primary + Dom's calendars", "days": 2,
         "now": now.isoformat(), "timezone": app.config.timezone,
         "events": [upcoming_row(
             item["start"], now, "calendar", item["title"],
-            ("Today" if item["start"].date() == now.date() else "Tomorrow") + " · all day" if item["all_day"] else "",
+            ("Today" if item["start"].date() <= now.date() else "Tomorrow") + " · all day" if item["all_day"] else "",
         ) | {"end": item["end"].isoformat(), "all_day": item["all_day"]} for item in result["items"]],
     }
 

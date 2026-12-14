@@ -2058,3 +2058,23 @@ async def test_calendar_scope_connection_and_owner_midnight(setup):
     app.dispatch.now.advance(minutes=25)
     assert (await client.get(path, headers=HEADERS)).json()["events"] == []
     assert all("/primary/" in r.url.path for r in fake.sent("GET", "/events"))
+
+
+async def test_home_calendar_caches_truncation_as_partial(setup):
+    app, fake, client = await ready(setup, "calendar_read")
+    page = {"items": [event("busy", "Busy", "2026-01-01T11:00:00Z", "2026-01-01T13:00:00Z")],
+            "nextPageToken": "more"}
+    app.google._client = httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, json=page) if r.url.path.endswith("/events") else fake(r)))
+    for _ in range(2):
+        result = (await client.get("/api/home/calendar", headers=HEADERS)).json()
+        assert result["events"] == [] and result["status"] == "partial"
+        assert "incomplete" in result["reason"]
+        page.clear()
+
+
+async def test_agenda_labels_ongoing_all_day_today(setup):
+    app, fake, client = await ready(setup, "calendar_read")
+    fake.events = [{"id": "span", "summary": "Break", "start": {"date": "2025-12-31"}, "end": {"date": "2026-01-02"}}]
+    result = (await client.get("/api/home/calendar?limit=20", headers=HEADERS)).json()
+    assert result["events"][0]["when"] == "Today · all day"
