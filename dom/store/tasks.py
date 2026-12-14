@@ -207,9 +207,13 @@ class TasksMixin:
         """Append one typed inspector observation for ``(task_id, attempt)`` with a monotonic ``seq`` and prune
         older rows beyond ``max_keep`` in the same transaction. Enforces owner ``chat_id`` scope."""
         def insert() -> dict[str, Any]:
-            if self.owner_id is None or chat_id != self.owner_id:
+            if isinstance(chat_id, bool) or not isinstance(chat_id, int) or self.owner_id is None or chat_id != self.owner_id:
                 raise ValueError("invalid owner chat scope")
-            if task_id <= 0 or attempt <= 0 or max_keep <= 0:
+            if (
+                isinstance(task_id, bool) or not isinstance(task_id, int) or task_id <= 0
+                or isinstance(attempt, bool) or not isinstance(attempt, int) or attempt <= 0
+                or isinstance(max_keep, bool) or not isinstance(max_keep, int) or max_keep <= 0
+            ):
                 raise ValueError("task_id, attempt, and max_keep must be positive integers")
             with self._tx() as conn:
                 task_row = conn.execute(
@@ -251,9 +255,15 @@ class TasksMixin:
         """Read up to ``limit`` newest-first inspector observations for ``(task_id, attempt)`` in owner scope."""
         def select() -> list[dict[str, Any]]:
             owner_id = self.owner_id
-            if owner_id is None or (chat_id is not None and chat_id != owner_id):
+            if owner_id is None:
                 return []
-            if task_id <= 0 or attempt <= 0 or limit <= 0:
+            if chat_id is not None and (isinstance(chat_id, bool) or not isinstance(chat_id, int) or chat_id != owner_id):
+                return []
+            if (
+                isinstance(task_id, bool) or not isinstance(task_id, int) or task_id <= 0
+                or isinstance(attempt, bool) or not isinstance(attempt, int) or attempt <= 0
+                or isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0
+            ):
                 return []
             return [dict(row) for row in self._conn.execute(
                 "SELECT e.id, e.chat_id, e.task_id, e.attempt, e.seq, e.kind, e.phase, e.outcome, "
@@ -266,6 +276,21 @@ class TasksMixin:
             )]
 
         return await self._run(select)
+
+    async def bump_desktop_task_attempt(self, task_id: int, chat_id: int) -> int | None:
+        """Increment and return the attempt counter for a desktop task in owner ``chat_id`` scope, or None if missing."""
+        def bump() -> int | None:
+            if isinstance(chat_id, bool) or not isinstance(chat_id, int) or self.owner_id is None or chat_id != self.owner_id:
+                return None
+            if isinstance(task_id, bool) or not isinstance(task_id, int) or task_id <= 0:
+                return None
+            row = self._conn.execute(
+                "UPDATE desktop_tasks SET attempt = attempt + 1 WHERE id = ? AND chat_id = ? RETURNING attempt",
+                (task_id, chat_id),
+            ).fetchone()
+            return int(row["attempt"]) if row is not None else None
+
+        return await self._run(bump)
 
     # ---- self-directed tasks (W13) ----------------------------------------
 

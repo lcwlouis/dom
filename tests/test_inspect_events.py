@@ -185,3 +185,122 @@ async def test_failed_checks_remain_visible_after_retry_and_summary_copy_needs_n
         assert len(summary["observations"]) == 2
     finally:
         store.close()
+
+
+async def test_guest_task_uses_owner_scope_and_rejects_guest_chat_id(tmp_path):
+    from tghelpers import GROUP
+
+    store = _make_store(tmp_path)
+    try:
+        guest_task_id = await store.enqueue_desktop_task(
+            OWNER, "Check harbour tide table", "guest", guest=(GROUP, "Weekend crew", "Sam"),
+        )
+        assert guest_task_id is not None
+
+        with pytest.raises(ValueError):
+            await inspect_events.record(
+                store, chat_id=GROUP, task_id=guest_task_id, attempt=1,
+                kind="browse", phase="explore", outcome="ok", artifact_kind="page",
+            )
+
+        obs = await inspect_events.record(
+            store, chat_id=OWNER, task_id=guest_task_id, attempt=1,
+            kind="browse", phase="explore", outcome="ok", artifact_kind="page",
+        )
+        assert obs.task_id == guest_task_id
+        assert len(await inspect_events.recent(store, guest_task_id, 1, 50)) == 1
+        assert await inspect_events.recent(store, guest_task_id, 1, 50, chat_id=OWNER)
+        assert await inspect_events.recent(store, guest_task_id, 1, 50, chat_id=GROUP) == []
+    finally:
+        store.close()
+
+
+async def test_recent_inspect_events_enforces_task_owner_join(tmp_path):
+    store = _make_store(tmp_path)
+    try:
+        task_id = await store.enqueue_desktop_task(OWNER, "Task A")
+        assert task_id is not None
+        await inspect_events.record(
+            store, chat_id=OWNER, task_id=task_id, attempt=1,
+            kind="read", phase="explore", outcome="ok",
+        )
+        assert len(await store.recent_inspect_events(task_id, 1, 50)) == 1
+
+        # Simulate a task row owned by another chat while inspect_events still carries OWNER.
+        # Dropping the JOIN desktop_tasks t ON t.id = e.task_id AND t.chat_id = e.chat_id would leak this row.
+        with store._tx() as conn:
+            conn.execute("UPDATE desktop_tasks SET chat_id = ? WHERE id = ?", (FRIEND, task_id))
+        assert await store.recent_inspect_events(task_id, 1, 50) == []
+        assert await inspect_events.recent(store, task_id, 1, 50) == []
+    finally:
+        store.close()
+
+
+async def test_unknown_tokens_fall_back_safely_and_http_payload_omits_task_id(tmp_path):
+    store = _make_store(tmp_path)
+    try:
+        task_id = await store.enqueue_desktop_task(OWNER, "Rollback compatibility")
+        assert task_id is not None
+        with store._tx() as conn:
+            conn.execute(
+                "INSERT INTO inspect_events "
+                "(chat_id, task_id, attempt, seq, kind, phase, outcome, artifact_kind, reason, recorded_at) "
+                "VALUES (?, ?, 1, 1, 'future_kind', 'future_phase', 'future_outcome', 'future_artifact', 'future_reason', '2026-12-01T12:00:00+00:00')",
+                (OWNER, task_id),
+            )
+        got = await inspect_events.recent(store, task_id, 1, 50)
+        assert len(got) == 1
+        obs = got[0]
+        assert obs.action_label == "Working"
+        assert obs.outcome_label == "Outcome unconfirmed"
+        assert obs.summary == "Working · Outcome unconfirmed"
+        assert obs.reason_label is None
+
+        payload = obs.to_dict()
+        assert "task_id" not in payload
+        summary = inspect_events.build_inspect_summary(got, attempt=1)
+        assert "task_id" not in summary["observations"][0]
+    finally:
+        store.close()
+
+
+async def test_positive_int_and_store_methods_reject_booleans(tmp_path):
+    store = _make_store(tmp_path)
+    try:
+        task_id = await store.enqueue_desktop_task(OWNER, "Bool check")
+        assert task_id is not None
+
+        with pytest.raises(ValueError):
+            await inspect_events.record(
+                store, chat_id=OWNER, task_id=True, attempt=1,
+                kind="read", phase="explore", outcome="ok",
+            )
+        with pytest.raises(ValueError):
+            await inspect_events.record(
+                store, chat_id=OWNER, task_id=task_id, attempt=True,
+                kind="read", phase="explore", outcome="ok",
+            )
+        with pytest.raises(ValueError):
+            await store.record_inspect_event(
+                chat_id=OWNER, task_id=True, attempt=True,
+                kind="read", phase="explore", outcome="ok",
+                recorded_at="2026-12-01T12:00:00+00:00", max_keep=True,
+            )
+    finally:
+        store.close()
+
+
+async def test_bump_desktop_task_attempt_helper(tmp_path):
+    store = _make_store(tmp_path)
+    try:
+        task_id = await store.enqueue_desktop_task(OWNER, "Retryable build")
+        assert task_id is not None
+        assert (await store.get_desktop_task(OWNER, task_id))["attempt"] == 1
+
+        assert await store.bump_desktop_task_attempt(task_id, FRIEND) is None
+        assert await store.bump_desktop_task_attempt(task_id, OWNER) == 2
+        assert await store.bump_desktop_task_attempt(task_id, OWNER) == 3
+        assert (await store.get_desktop_task(OWNER, task_id))["attempt"] == 3
+        assert await store.bump_desktop_task_attempt(True, OWNER) is None
+    finally:
+        store.close()

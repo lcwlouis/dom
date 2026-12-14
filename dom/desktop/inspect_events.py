@@ -11,8 +11,9 @@ Privacy and safety contract
 - Raw file paths, shell output, source code, prompts, secrets, model scratch text, or ``Progress.note`` are **never**
   accepted or stored.
 - Timestamps (``at``) are validated and normalized to UTC ISO-8601 strings.
-- Owner/chat scope (``chat_id``) is enforced on both write and read: only ``store.owner_id`` may record or read
-  events for a task belonging to that owner row in ``desktop_tasks``.
+- Owner/chat scope (``chat_id``) is enforced on both write and read: ``chat_id`` is always the ``desktop_tasks``
+  row's owner ``chat_id`` (``store.owner_id``), never ``guest_chat_id`` even for guest desktop tasks. Passing a guest
+  chat ID is rejected on write and returns empty on read.
 - All owner-facing copy (``action_label``, ``outcome_label``, ``summary``, ``reason_label``, and header summary) is
   derived deterministically in Python from the allowlisted fields with **no** model calls.
 
@@ -409,7 +410,6 @@ class Observation:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "task_id": self.task_id,
             "attempt": self.attempt,
             "seq": self.seq,
             "kind": self.kind,
@@ -462,7 +462,7 @@ def describe_observation(
     reason: str | None = None,
 ) -> tuple[str, str, str, str | None]:
     """Derive ``(action_label, outcome_label, summary, reason_label)`` from allowlisted fields only."""
-    if phase in _SPECIFIC_PHASES:
+    if phase in _SPECIFIC_PHASES and phase in _PHASE_LABELS:
         action_label = _PHASE_LABELS[phase]
     elif kind == "retry" and phase == "fix":
         action_label = "Retrying after failed check"
@@ -497,7 +497,7 @@ def describe_observation(
             "waiting_owner": "Waiting for you",
             "unknown": "Outcome unconfirmed",
         }
-    outcome_label = outcome_map[outcome]
+    outcome_label = outcome_map.get(outcome, outcome_map["unknown"])
     summary = f"{action_label} · {outcome_label}"
     reason_label = _REASON_LABELS.get(reason) if reason is not None else None
     return action_label, outcome_label, summary, reason_label
@@ -544,8 +544,9 @@ async def record(
 ) -> Observation:
     """Validate and record one typed inspector observation for ``(task_id, attempt)``.
 
-    Rejects any field outside the module allowlists with ``ValueError``, enforces owner ``chat_id`` scope,
-    assigns a strictly monotonic ``seq`` per ``(task_id, attempt)``, and prunes older events past ``MAX_HISTORY``.
+    Rejects any field outside the module allowlists with ``ValueError``, enforces owner ``chat_id`` scope
+    (always the ``desktop_tasks`` row's owner ``chat_id``, never ``guest_chat_id``), assigns a strictly monotonic
+    ``seq`` per ``(task_id, attempt)``, and prunes older events past ``MAX_HISTORY``.
     """
     if isinstance(chat_id, bool) or not isinstance(chat_id, int):
         raise ValueError("invalid inspect_events chat_id")
