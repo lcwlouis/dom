@@ -16,6 +16,12 @@ export type Upcoming = {
   at: string; when: string; kind: "reminder" | "calendar" | "checkin" | "sending"; text: string;
 };
 
+export type CalendarData = {
+  status: "ok" | "partial" | "failed" | "off" | "disconnected";
+  reason: string; scope: string; days: number; now: string; timezone: string;
+  events: (Upcoming & { end: string; all_day: boolean })[];
+};
+
 export type PresenceLink = { label: string; href: string };
 export type PresenceTile = { kind: "photo" | "voice" | "video_note"; when: string; label: string; src: string | null };
 export type PresenceEvent = {
@@ -844,7 +850,7 @@ export type Reminder = {
   needs_time: boolean;
 };
 /** `linked`: the public id of the row a ?task=, ?own=, ?id= or ?proposal= link named (even by its old number), when it exists. */
-export type RemindersData = { linked?: string | null; reminders: Reminder[]; /** every reminder, listed or not */ total?: number };
+export type RemindersData = { timezone: string; now: string; linked?: string | null; reminders: Reminder[]; /** every reminder, listed or not */ total?: number };
 /** One row of the Between chats log: something Dom noticed or did between his chats. `shadow`: only logged, never done. */
 export type FollowUpsMode = "off" | "shadow" | "on";
 /** Passing news between chats: shadow only logs what Dom would have put on a card for you. */

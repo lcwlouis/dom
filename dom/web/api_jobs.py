@@ -59,7 +59,7 @@ class JobAction(Strict):
     id: JobRef
 
 
-class JobDelete(Strict):
+class JobRevision(Strict):
     id: JobRef
     expected: str = Field(min_length=1, max_length=64)
 
@@ -317,13 +317,13 @@ async def update_job(request: Request) -> dict:
 @router.post(PREFIX + "/pause")
 async def pause_job(request: Request) -> dict:
     app = owner_app(request)
-    action = await _input(request, JobAction)
+    action = await _input(request, JobRevision)
     job = await app.store.get_job(action.id)
     if job is None:
         raise HTTPException(404, "Job not found.")
     if job["status"] == "paused":
         return {"ok": False, "message": f"“{job['title']}” is already paused.", **await _jobs_page(app)}
-    changed = await app.scheduled.pause(action.id)
+    changed = await app.scheduled.pause(action.id, action.expected)
     if not changed:
         raise HTTPException(409, STALE_MESSAGE)
     return {"ok": True, "message": f"Paused “{job['title']}”.", **await _jobs_page(app)}
@@ -332,14 +332,14 @@ async def pause_job(request: Request) -> dict:
 @router.post(PREFIX + "/resume")
 async def resume_job(request: Request) -> dict:
     app = owner_app(request)
-    action = await _input(request, JobAction)
+    action = await _input(request, JobRevision)
     job = await app.store.get_job(action.id)
     if job is None:
         raise HTTPException(404, "Job not found.")
     if job["status"] == "active":
         return {"ok": False, "message": f"“{job['title']}” is already active.", **await _jobs_page(app)}
     try:
-        changed = await app.scheduled.resume(action.id)
+        changed = await app.scheduled.resume(action.id, action.expected)
     except ValueError as error:
         raise HTTPException(409, str(error)) from None
     if not changed:
@@ -350,7 +350,7 @@ async def resume_job(request: Request) -> dict:
 @router.post(PREFIX + "/delete")
 async def delete_job(request: Request) -> dict:
     app = owner_app(request)
-    remove = await _input(request, JobDelete)
+    remove = await _input(request, JobRevision)
     ok, message = await app.scheduled.delete(remove.id, remove.expected)
     if not ok:
         raise HTTPException(404 if "not found" in message.lower() else 409, message)
