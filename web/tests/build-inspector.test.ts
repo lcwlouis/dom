@@ -3,6 +3,8 @@ import { describe, it } from "node:test";
 import type { DeskData, DeskHistory, DeskTask, TaskInspect } from "../src/lib/api.ts";
 import {
   compactInspectLine,
+  currentScreen,
+  inspectorTabs,
   deskTaskDeepLink,
   formatObservationAge,
   formatStepBudget,
@@ -459,4 +461,30 @@ it("keeps a finished subscription build headless in history", () => {
   };
   const snapshot = reconcileDeskSnapshot(null, makeDesk({ history: [historyRow] }), { taskId, attempt: 1 });
   assert.equal(snapshot?.headless, true);
+});
+
+it("keeps the new attempt isolated when an old terminal response arrives late", () => {
+  const task = makeTask({ attempt: 2, inspect: makeInspect({ attempt: 2, active_attempt: 2 }) });
+  const target = { taskId: task.id, attempt: 2 };
+  const fresh = makeDesk({ task });
+  const delayed = makeDesk({ history: [{ ...makeTask(), status: "done", receipt_lines: ["Old receipt"] } as DeskHistory] });
+  const snapshot = reconcileDeskSnapshot(null, fresh, target);
+  assert.equal(reconcileDeskSnapshot(snapshot, delayed, target)?.status, "running");
+  assert.equal(guardDeskData(fresh, delayed).task?.attempt, 2);
+});
+
+it("only displays fresh, connected evidence for this running task and attempt", () => {
+  const task = makeTask();
+  const snapshot = reconcileDeskSnapshot(null, makeDesk({ task }), { taskId: task.id, attempt: 1 })!;
+  const screen = { taskId: task.id, attempt: 1, at: "2026-11-22T20:29:45Z", host: "example.org", png: "png" };
+  const now = Date.parse(screen.at);
+  const desk = { ...makeDesk({ task }), screen };
+  assert.deepEqual(inspectorTabs(snapshot).map(tab => tab.id), ["activity", "screen", "changes"]);
+  assert.equal(currentScreen(desk, snapshot, now), screen);
+  assert.equal(currentScreen(desk, snapshot, now + 60_000), undefined);
+  for (const changed of [{ headless: true }, { disconnected: true }, { status: "done" }, { activeAttempt: 2 },
+    { taskId: "another" }, { attempt: 2 }]) {
+    assert.equal(currentScreen(desk, { ...snapshot, ...changed }, now), undefined);
+  }
+  assert.equal(currentScreen(makeDesk({ task }), snapshot, now), undefined);
 });

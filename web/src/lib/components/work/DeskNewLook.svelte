@@ -28,6 +28,9 @@
   import BuildInspector from "$lib/components/work/BuildInspector.svelte";
   import {
     compactInspectLine,
+    currentScreen,
+    type InspectDesk,
+    type InspectScreen,
     formatObservationAge,
     formatStepBudget,
     guardDeskData,
@@ -50,7 +53,7 @@
   let { destination, tab }: { destination: Destination; tab: Tab } = $props();
 
   const REFRESH_MS = 4000;
-  const desk = new WorkPage<DeskData>("/api/work/desk");
+  const desk = new WorkPage<InspectDesk>("/api/work/desk");
   const own = new WorkPage<OwnData>("/api/work/own");
   const params = new URLSearchParams(location.search);
   // The container being looked at; "" is the default one. It rides along on every read and write. A handoff link names it.
@@ -62,6 +65,7 @@
   const linkedAttempt = parseAttemptParam(params.get("attempt"));
   const ownId = taskId === null ? linkedId("own", params) : null;
   let linked = $state<string | null>(taskId ? deskKey(taskId) : ownId ? ownKey(ownId) : null); // a link made before v0.9.2 names the task by its number: the answer says its public id
+  let resolvingLink = $state(true);
   let selected = $state<string | null>(null);
   let gone = $state(taskId === "" || ownId === "");
   let ending = $state<WorkItem | null>(null); // a cancel waiting on its confirm
@@ -73,13 +77,21 @@
   let inspectTab = $state<InspectorTabId>("activity");
   let inspectSnapshot = $state<InspectSnapshot | null>(null);
 
+  let screen = $state<InspectScreen>();
+
+  function wantsScreen() {
+    return inspectTab === "screen" && !inspectSnapshot?.headless && inspectSnapshot?.status === "running"
+      && inspectSnapshot.activeAttempt === inspectTarget?.attempt;
+  }
+
   function query() {
     const out = new URLSearchParams();
     if (container) out.set("container", container);
     if (inspectOpen && inspectTarget) {
+      if (wantsScreen()) out.set("screen", "true");
       out.set("task", inspectTarget.taskId);
       out.set("attempt", String(inspectTarget.attempt));
-    } else if (linked?.startsWith("task-") && selected === linked) {
+    } else if (linked?.startsWith("task-") && (resolvingLink || selected === linked)) {
       out.set("task", linked.slice(5));
       if (linkedAttempt !== null) out.set("attempt", String(linkedAttempt));
     }
@@ -97,9 +109,12 @@
   function openInspect(id: string, attempt: number, initialTab: InspectorTabId = "activity") {
     const sameTarget = inspectTarget?.taskId === id && inspectTarget?.attempt === attempt;
     if (!sameTarget) {
+      inspectSnapshot = null;
+      screen = undefined;
       inspectTab = initialTab;
     }
     inspectTarget = { taskId: id, attempt };
+    selected = null;
     inspectOpen = true;
     let next: InspectSnapshot | null = null;
     if (activeDesk) {
@@ -112,6 +127,7 @@
   }
 
   function closeInspect() {
+    screen = undefined;
     inspectOpen = false;
     inspectTarget = null;
     inspectSnapshot = null;
@@ -125,6 +141,7 @@
 
   $effect(() => {
     if (shell.expired) {
+      screen = undefined;
       guardedDesk = null;
       inspectOpen = false;
       inspectTarget = null;
@@ -135,30 +152,53 @@
       return;
     }
     const incoming = desk.data;
-    if (incoming) {
-      const nextDesk = guardDeskData(untrack(() => guardedDesk), incoming);
+    const target = inspectTarget;
+    if (!incoming) return;
+    untrack(() => {
+      const shot = incoming.screen;
+      if (shot) delete incoming.screen;
+      screen = undefined;
+      const nextDesk = guardDeskData(guardedDesk, incoming);
       guardedDesk = nextDesk;
-      if (inspectTarget) {
-        const reconciled = reconcileDeskSnapshot(untrack(() => inspectSnapshot), nextDesk, inspectTarget);
-        if (reconciled) inspectSnapshot = reconciled;
+      if (!target) return;
+      const next = reconcileDeskSnapshot(inspectSnapshot, nextDesk, target);
+      if (!next) return;
+      inspectSnapshot = next;
+      if (shot && nextDesk === incoming && document.visibilityState === "visible" && inspectTab === "screen") {
+        screen = currentScreen({ ...incoming, screen: shot }, next);
       }
-    }
+    });
   });
 
   $effect(() => {
-    if (desk.failed && inspectSnapshot) {
+    if (desk.failed && inspectSnapshot && !inspectSnapshot.disconnected) {
+      screen = undefined;
       inspectSnapshot = markDisconnected(untrack(() => inspectSnapshot));
     }
   });
 
+  $effect(() => {
+    if (!screen) return;
+    const expiry = setTimeout(() => screen = undefined, Math.max(0, Date.parse(screen.at) + 60_000 - Date.now()));
+    return () => clearTimeout(expiry);
+  });
+
+  function selectTab(tab: InspectorTabId) {
+    if (tab === inspectTab) return;
+    inspectTab = tab;
+    screen = undefined;
+    if (tab === "screen" && document.visibilityState === "visible" && !desk.busy && wantsScreen()) {
+      void desk.load(query());
+    }
+  }
+
   onMount(() => {
-    if (linked) selected = linked; // so the first read asks for it
     Promise.all([desk.load(query()), own.load(ownQuery())]).then(() => {
-      if (shell.expired || !linked) return;
+      resolvingLink = false;
+      if (shell.expired || !linked || inspectOpen) return;
       if (desk.data?.linked) linked = deskKey(desk.data.linked);
       else if (own.data?.linked) linked = ownKey(own.data.linked);
       if (items.some((item) => item.key === linked)) {
-        selected = linked;
         if (linked.startsWith("task-") && activeDesk) {
           const resolvedId = linked.slice(5);
           const active = activeDesk.task?.id === resolvedId ? activeDesk.task : null;
@@ -166,16 +206,20 @@
           if (active) {
             openInspect(active.id, linkedAttempt ?? active.attempt ?? 1, "activity");
           } else if (hist) {
-            openInspect(hist.id, linkedAttempt ?? hist.attempt ?? 1, "receipt");
+            const attempt = linkedAttempt ?? hist.attempt ?? 1;
+            openInspect(hist.id, attempt, attempt === (hist.attempt ?? 1) ? "receipt" : "activity");
           }
-        }
+        } else selected = linked;
       } else if (desk.data && own.data) {
         selected = null;
         gone = true;
       }
     });
     const timer = setInterval(() => document.visibilityState === "visible" && refresh(), REFRESH_MS);
-    const onVisible = () => document.visibilityState === "visible" && refresh();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") refresh();
+      else screen = undefined;
+    };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       clearInterval(timer);
@@ -185,7 +229,7 @@
 
   // Closing a linked item drops it from the address, so a reload doesn't open it again.
   $effect(() => {
-    if (selected !== null || inspectOpen || !linked) return;
+    if (resolvingLink || selected !== null || inspectOpen || !linked) return;
     const url = new URL(location.href);
     if (!url.searchParams.has("task") && !url.searchParams.has("own") && !url.searchParams.has("attempt")) return;
     url.searchParams.delete("task");
@@ -572,9 +616,9 @@
       </div>
       {#if inspectOpen && inspectSnapshot}
         <BuildInspector
-          snapshot={inspectSnapshot}
+          snapshot={{ ...inspectSnapshot, screen }}
           bind:open={inspectOpen}
-          bind:activeTab={inspectTab}
+          bind:activeTab={() => inspectTab, selectTab}
           refreshError={desk.failed}
           onclose={closeInspect}
         />
