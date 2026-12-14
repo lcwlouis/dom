@@ -2,6 +2,7 @@
   const mode = document.body.dataset.mode || "correct";
   const host = document.getElementById("form-host");
   const statusEl = document.getElementById("status");
+  const replaced = new Set();
   let renderCount = 0;
   let clickCount = 0;
   let inFlight = 0;
@@ -64,7 +65,7 @@
     }
   }
 
-  function renderForm() {
+  function renderForm(retained = {}) {
     renderCount += 1;
     host.innerHTML = [
       '<form id="expense-form">',
@@ -77,10 +78,15 @@
 
     const form = document.getElementById("expense-form");
     form.addEventListener("submit", onSubmit);
-    if (mode === "lost_values") {
+    if (mode === "lost_values" || mode === "recoverable") {
       for (const id of ["vendor", "invoice", "amount"]) {
+        document.getElementById(id).value = retained[id] || "";
         document.getElementById(id).addEventListener("input", function () {
-          renderForm();
+          if (mode === "recoverable" && replaced.has(id)) return;
+          replaced.add(id);
+          const kept = mode === "recoverable" ? formValues() : {};
+          delete kept[id];
+          renderForm(kept);
         });
       }
     }

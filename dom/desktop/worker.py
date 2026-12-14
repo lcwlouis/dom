@@ -29,7 +29,7 @@ import httpx
 
 from dom.actions import SendFile
 from dom.agent import _well_formed
-from dom.desktop import build as building, checks, guest_files, network, offline, samples, subscription, tools
+from dom.desktop import build as building, checks, guest_files, navigation, network, offline, samples, subscription, tools
 from dom.desktop.client import DEFAULT_RESOLUTION, PHONE_RESOLUTION, NotRemoved, SandboxClient, SandboxError, url_host
 from dom.desktop.receipts import record_task_receipt
 from dom.desktop.files import (
@@ -63,6 +63,10 @@ WORKER_SYSTEM_PROMPT = (
     "so the owner can take over on a live view and you carry on from there. When the brief names one of the owner's "
     "saved secrets (an API key, a backup code) for a page, call type_secret with its name on that HTTPS page; it is typed "
     "without passing through you and not submitted, so save the form yourself. "
+    "Refresh interactive targets with list_elements, and use read_page after navigation to check what changed. "
+    "After submitting a form, use the site's read-only record history or details to find the matching saved record, "
+    "even if the submit returned an error. Give that record line as finish evidence. Never blindly repeat a submit. "
+    "For an export, read the changing ETA or status before waiting again, and include the actual file in finish. "
     "Use text first and look only when text fails. A map, chart or game drawn on a <canvas> has no text in the page: "
     "once it has loaded, call look (or save_screenshot, to show the owner) to see it, instead of spending steps on "
     "read_page or list_elements. Approved skills are references for the current brief. "
@@ -518,6 +522,7 @@ class Run:
     work_seconds: float = 600  # the working time that goes with the starting budget; each extension adds its share
     extensions: int = 0  # how often the budget was extended; the first time needs no card
     build: building.Build | None = None  # a build on a project: the coding tools, the localhost exception, the receipt
+    navigation: navigation.Navigation | None = None
     base_steps: int = field(init=False)  # the budget it started with; max_steps grows when it is extended
 
     def __post_init__(self) -> None:
@@ -1273,7 +1278,7 @@ class DesktopWorker:
             else:
                 safe_result = redact_secrets(result, self.app.config, extra=progress.redactions)
                 row = await store.update_desktop_task(
-                    task_id, chat_id, ("running",), "done", result=safe_result, outcome=progress.outcome,
+                    task_id, chat_id, ("running", "waiting_owner"), "done", result=safe_result, outcome=progress.outcome,
                 )
             if row:
                 await self._report(row, files)
@@ -1350,6 +1355,7 @@ class DesktopWorker:
             step=lambda steps, until: self._step(task_id, chat_id, steps, until), tool=self._tool,
             ask_more=self._ask_more, redactions=progress.redactions, work_seconds=work_seconds,
             inbox=inbox_dir(row["public_id"]), build=build,
+            navigation=navigation.Navigation() if build is None else None,
         )
         run.tool = partial(self._owner_tool, run)
         try:
@@ -2030,6 +2036,11 @@ class DesktopWorker:
                                     raise ValueError("finish needs a result")
                                 if "outcome" not in args:
                                     raise SandboxError("finish needs outcome: done, partial or blocked")
+                                if run.navigation is not None:
+                                    problem = run.navigation.finish_problem(args.get("evidence", ""))
+                                    if problem is not None:
+                                        progress.outcome = "blocked"
+                                        return navigation.message(problem), (), None
                                 if run.build is not None and (held := await self._fix_round(client, run, args, steps)):
                                     raise building.NotFinished(held)
                                 if args.get("files") and await self._secret_live(run, client):
@@ -2052,8 +2063,14 @@ class DesktopWorker:
                                         if refusal is not None:
                                             raise SandboxError(refusal)
                                         download_approved = True
-                                async with asyncio.timeout_at(run.deadline):
-                                    documents = await download_results(client, requested_files)
+                                try:
+                                    async with asyncio.timeout_at(run.deadline):
+                                        documents = await download_results(client, requested_files)
+                                except SandboxError:
+                                    if run.navigation is None or not requested_files:
+                                        raise
+                                    progress.outcome = "blocked"
+                                    return navigation.message(navigation.Blocked.DOWNLOAD_MISSING), (), None
                                 if run.guest and requested_files:
                                     documents = tuple(
                                         doc for path, doc in zip(requested_files, documents)
@@ -2107,14 +2124,28 @@ class DesktopWorker:
                         else:
                             if name == "handoff":
                                 before = clock()
-                                await self._wait_for_owner(run.task_id, run.chat_id, steps, reason, host, observed)
+                                try:
+                                    await self._wait_for_owner(run.task_id, run.chat_id, steps, reason, host, observed)
+                                except SandboxError:
+                                    if run.navigation is None:
+                                        raise
+                                    run.navigation.blocked = navigation.Blocked.HANDOFF_TIMEOUT
+                                    why = "loop"
                                 run.deadline += clock() - before
                                 # Where the owner left the browser is the owner's choice: the task is cleared for it.
                                 if landed := await self._browser_host(client):
                                     run.sites.add(normalize_site(landed) or landed)
-                                result = "Owner confirmed the handoff is done."
+                                if not why:
+                                    result = "Owner confirmed the handoff is done. Verify the page after sign-in."
+                                else:
+                                    result = navigation.message(navigation.Blocked.HANDOFF_TIMEOUT)
                         text = self._result_text(client, result, run)
                         content = tools.untrusted(text)
+                        if run.navigation is not None:
+                            if run.navigation.blocked is not None:
+                                why = "loop"
+                            elif run.navigation.submit_url is not None:
+                                content += "\nVerify the saved record on the site's read-only history or details page before finishing."
                         if not why:
                             if _waits(call["function"]):
                                 repeats.reset()
@@ -2148,6 +2179,10 @@ class DesktopWorker:
                 if not run.guest:
                     run.deadline += run.work_seconds * granted / run.base_steps
                 messages.append({"role": "user", "content": f"The budget was extended.\n[{run.budget_left(steps)}]"})
+            if run.navigation is not None and (problem := run.navigation.finish_problem("")):
+                await self._wrap_up(client, run, messages, progress, "loop")
+                progress.outcome = "blocked"
+                return navigation.message(problem), (), None
             reason = progress.paused
             if steps or why != "early":  # stopped before its first step, there is nothing to report
                 await self._wrap_up(client, run, messages, progress, why)
@@ -2649,9 +2684,89 @@ class DesktopWorker:
             await client.upload_file(path, data)
             run.screenshots[path] = hashlib.sha256(data).digest()
             return {"path": path}
+        state = run.navigation
+        if state is not None and name in PAGE_TOOLS:
+            return await self._navigate_owner(run, client, name, args, state)
         result = await self._tool(client, name, args)
         if name in PAGE_TOOLS and (refusal := await self._landing_refusal(run, client, name)) is not None:
             return refusal
+        return result
+
+    async def _navigate_owner(
+        self, run: Run, client: SandboxClient, name: str, args: dict, state: navigation.Navigation,
+    ) -> object:
+        target = args.get("selector_or_index") if name == "click" else args.get("selector")
+        url = await self._browser_url(client) or ""
+        next_page = False
+        if url != state.form_url and state.submit_url is None:
+            state.filled.clear()
+            state.form_url = url
+        if name in ("click", "fill", "press"):
+            if (refusal := await self._landing_refusal(run, client, name)) is not None:
+                return refusal
+            items = await self._tool(client, "list_elements", {})
+            element = navigation.element_for(items, target) or {}
+            if isinstance(target, int):
+                if (not element or url != state.listed_url
+                        or state.listed.get(target) != navigation.target_identity(element)):
+                    return "Tool error: the element index is stale. Call list_elements and choose the current target."
+            next_page = name == "click" and navigation.is_next(element)
+            if next_page:
+                state.page(url, navigation.page_text(await self._tool(client, "read_page", {})))
+            submits = name == "click" and navigation.is_submit(element)
+            submits |= name == "press" and args.get("key") == "Enter" and (
+                state.submit_url is not None or any(
+                    (field := navigation.element_for(items, selector)) and not tools.search_box(field)
+                    for selector in state.filled
+                )
+            )
+            if submits:
+                if state.submit_url is not None:
+                    return navigation.message(navigation.Blocked.SUBMIT_UNVERIFIED)
+                state.submit_url = url
+        result = await self._tool(client, name, dict(args))
+        if (refusal := await self._landing_refusal(run, client, name)) is not None:
+            return refusal
+        if name == "list_elements":
+            state.listed = navigation.indexed_targets(result)
+            state.listed_url = await self._browser_url(client) or ""
+        elif name == "fill":
+            if element and "value" in element and element.get("type") != "password":
+                for retry in range(2):
+                    fields = await self._tool(client, "list_elements", {})
+                    fresh = navigation.element_for(fields, target)
+                    state.filled[target] = args["text"]
+                    if fresh and all(
+                        (current := navigation.element_for(fields, selector)) and current.get("value") == value
+                        for selector, value in state.filled.items()
+                    ):
+                        break
+                    if (retry == 0 and fresh and navigation.target_identity(fresh) == navigation.target_identity(element)
+                            and url == await self._browser_url(client)):
+                        await self._tool(client, "fill", dict(args))
+                        if (refusal := await self._landing_refusal(run, client, name)) is not None:
+                            return refusal
+                else:
+                    state.blocked = navigation.Blocked.FIELD_NOT_RETAINED
+                    return navigation.message(state.blocked)
+        elif name in ("browse", "click", "press", "read_page"):
+            if name == "browse":
+                state.seen_pages.clear()
+            landed = await self._browser_url(client) or ""
+            text = navigation.page_text(result if name == "read_page" else await self._tool(client, "read_page", {}))
+            state.page(landed, text, next_page=next_page)
+            if name != "read_page":
+                state.export_sample = True
+            else:
+                state.export(text)
+            if (state.submit_url and landed and landed != state.submit_url
+                    and urlsplit(landed)[:2] == urlsplit(state.submit_url)[:2]):
+                if (refusal := await self._landing_refusal(run, client, name)) is not None:
+                    return refusal
+                if landed == await self._browser_url(client):
+                    state.readback = self._redact(client, text, run)
+                    if name != "read_page":
+                        return state.readback
         return result
 
     async def _open_refusal(self, run: Run, url: str) -> str | None:
