@@ -2307,6 +2307,8 @@ class DesktopWorker:
         if capture is not None and run.navigation is not None:
             host = url_host(await self._browser_url(client) or "")
             site = normalize_site(host) if host else None
+            # Optional loop detection uses an existing run grant only. This lookup
+            # honors a new Never rule without requesting or granting access.
             if run.secret_pages is not None or site is None or site not in run.sites or (
                 await self.app.desktop_permissions.resolve("visit_site", site) == "never"
             ):

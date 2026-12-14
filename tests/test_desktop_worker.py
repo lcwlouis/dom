@@ -2,6 +2,7 @@ import asyncio
 import json
 from contextlib import nullcontext
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -898,6 +899,31 @@ async def test_pending_write_survives_selector_url_and_transport_changes(
     assert dispatched == [("click", "#pay")]
     assert "Blocked [submitted_unconfirmed]" in str(app.client.requests[2][0])
     assert row["outcome"] == "blocked"
+
+
+async def test_signature_requires_an_existing_visit_grant_and_honors_never(make_app):
+    app = make_app()
+    worker = await worker_for(app)
+    await app.desktop_permissions.set_policy("visit_site", "ask")
+    captures = []
+
+    async def screenshot():
+        captures.append(True)
+        return b"synthetic screen"
+
+    worker.sandbox.screenshot = screenshot
+    run = SimpleNamespace(navigation=True, secret_pages=None, sites=set())
+    call = {"name": "click", "arguments": "{}"}
+
+    assert not (await worker._signature(worker.sandbox, call, "", run))[-1]
+    assert captures == [] and run.sites == set()
+    assert await app.desktop_permissions.resolve("visit_site", "example.org") == "ask"
+
+    run.sites.add("example.org")
+    assert (await worker._signature(worker.sandbox, call, "", run))[-1]
+    await app.desktop_permissions.set_policy("visit_site", "never")
+    assert not (await worker._signature(worker.sandbox, call, "", run))[-1]
+    assert captures == [True]
 
 
 async def test_receipt_rechecks_for_late_controls_before_confirmation(make_app):
