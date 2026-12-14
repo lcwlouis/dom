@@ -1139,9 +1139,12 @@ card in your DM, and nothing is built until you tap **Build it**.
 Plugin pages (`[plugins.pages]`, off by default) are served on a hostname of their own, with nothing of the dashboard
 behind it. A page shared into a chat opens as a Telegram Mini App: Telegram sends Dom its signed sign-in data for the
 viewer, which Dom checks, and the page knows each viewer only by an ID that differs per
-plugin and chat. A page's state is kept per chat (64 KB), so one chat never reads another's. Photos and PDFs a viewer
-adds (`uploads = true`) are rebuilt without metadata, kept 30 days and seen only by that plugin's page in that chat,
-never by Dom, his model, memory, search, the plugin's code or backups. A page's post into its own chat waits for the
+plugin and chat. A page's state is kept per chat (64 KB), so one chat never reads another's. On pages with
+`uploads = true`, Dom renders the entire page from a trusted template. No plugin scripts, custom HTML,
+frames, binary posts or file storage are available. Images and file details stay on the viewer's device.
+There is no OCR. Enter values manually and review the exact fields, plugin and chat before confirming.
+Cancel shares nothing. Dom supplies the record and operation identifiers. The plugin can store and share
+the confirmed values in that chat. On custom pages without uploads, a post into the chat waits for the
 viewer's tap and goes through the private-notes check and the chat's leak check. See
 [Pages](../plugins/reference.md#pages).
 
