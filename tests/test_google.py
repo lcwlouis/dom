@@ -2183,3 +2183,43 @@ async def test_interrupted_calendar_edit_checks_the_persisted_event(setup, monke
     assert len(fake.sent("GET", "/e9")) == before_restart + 1
     assert prefix in sent_texts(app)[0].lower()
     assert not await app.store.turn_effects(OWNER)
+
+
+@pytest.mark.parametrize("change", ["none", "switch_off", "different_account"])
+async def test_calendar_recovery_uses_only_a_read_on_the_original_connection(setup, monkeypatch, change):
+    from dom.google_tools import recover_calendar
+
+    app, fake, client = await ready(setup, "calendar_write")
+    connection = await app.google.connection_id()
+    fake.events = [event("e9", "Pottery", "2099-03-04T09:00:00+00:00", "2099-03-04T10:00:00+00:00")]
+    if change == "switch_off":
+        await app.google.set_switch("calendar_write", False)
+    elif change == "different_account":
+        fake.sub = "account-b"
+        await connect(app, fake, client)
+        await app.google.set_switch("calendar_write", True)
+        await app.google.keep_calendar(DOM_CAL, "Dom - Test")
+
+    async def forbid_ticket(*args, **kwargs):
+        pytest.fail("Calendar recovery must never mint a write ticket")
+
+    monkeypatch.setattr(app.google, "ticket", forbid_ticket)
+    before = len(fake.requests)
+    outcome = await recover_calendar(app, "add", {
+        "connection": connection, "line": "Added Pottery.", "calendar": DOM_CAL, "event": "e9",
+    })
+    api_requests = fake.requests[before:]
+    if change == "none":
+        assert outcome.kind == "done" and outcome.line == "Added Pottery."
+        assert [(request.method, request.url.path.rsplit("/", 1)[-1]) for request in api_requests] == [("GET", "e9")]
+    else:
+        assert outcome.kind == "unclear" and not api_requests
+
+
+async def test_a_connection_pinned_read_cannot_be_used_for_a_write(setup):
+    app, fake, _ = await ready(setup, "calendar_write")
+    connection = await app.google.connection_id()
+    before = len(fake.requests)
+    with pytest.raises(ValueError, match="only for GET"):
+        await app.google.call("POST", f"{CALENDAR_API}/calendars", read_connection=connection)
+    assert len(fake.requests) == before

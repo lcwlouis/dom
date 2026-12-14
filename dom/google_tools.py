@@ -619,19 +619,22 @@ async def recover_calendar(app, action: str, checkpoint: dict) -> turn_effects.O
     )
     try:
         with g.budget(FOREGROUND_SECONDS):
-            ticket = await g.ticket("calendar_write")
-            if ticket.connection != checkpoint["connection"] or await g.permits(ticket):
+            connection = checkpoint["connection"]
+            if not connection or not await g.available("calendar_write") or await g.connection_id() != connection:
+                return unclear
+            calendars = await g.own_calendars()
+            if await g.connection_id() != connection:
                 return unclear
             if action == "create_calendar":
-                if any(item["name"] == checkpoint["name"] for item in await g.own_calendars()):
+                if any(item["name"] == checkpoint["name"] for item in calendars):
                     return turn_effects.Outcome("done", line)
                 return unclear  # calendars.insert has no client-assigned ID and no safe way to prove absence
             calendar_id, event_id = checkpoint["calendar"], checkpoint["event"]
-            if not any(item["id"] == calendar_id for item in await g.own_calendars()):
+            if not any(item["id"] == calendar_id for item in calendars):
                 return unclear
             url = f"{_events_url(calendar_id)}/{event_id}"
             try:
-                event = await g.call("GET", url, ticket=ticket, allow=(410,))
+                event = await g.call("GET", url, read_connection=connection, allow=(410,))
             except GoogleNotFound:
                 event = None
     except GoogleError:
