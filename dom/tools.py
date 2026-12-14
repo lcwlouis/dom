@@ -18,7 +18,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile
 from pydantic import ValidationError
 
-from dom import global_search, own_code, projects
+from dom import global_search, own_code, projects, turn_log
 from dom.actions import MOVE_REMINDER_REQUEST
 from dom.turn_ledger import HELD_SUBSCRIPTION_RESULT, HELD_TASK_RESULT, UNSUPPORTED_NAG
 from dom.active_context import history as _carried
@@ -1294,6 +1294,14 @@ TASK_MODE_TOOL = Tool(
 
 def _turn_timing_summary(row: dict) -> dict:
     try:
+        phases = json.loads(row.get("phase_timings") or "{}")
+    except ValueError:
+        phases = {}
+    if not isinstance(phases, dict):
+        phases = {}
+    if row.get("build_active") is not None:
+        phases["build_active"] = bool(row["build_active"])
+    try:
         trace = json.loads(row.get("trace") or "[]")
     except ValueError:
         trace = []
@@ -1317,13 +1325,17 @@ def _turn_timing_summary(row: dict) -> dict:
             "input_tokens": call.get("input_tokens"),
             "output_tokens": call.get("output_tokens"),
             "cached_tokens": call.get("cached_tokens"),
+            "cost_usd": call["cost_usd"] if call.get("cost_usd") is not None else "unknown",
         }
         for call in raw_calls if isinstance(call, dict)
     ]
+    costs = [call.get("cost_usd") for call in raw_calls if isinstance(call, dict) and not call.get("after")]
     return {
         "at": row["at"],
         "scope": row["scope"],
-        "model": row["model"],
+        "model": row["model"] or "unknown",
+        "phase_timings": {key: phases[key] if phases.get(key) is not None else "unknown" for key in turn_log.PHASE_FIELDS},
+        "cost_usd": sum(costs) if costs and all(cost is not None for cost in costs) else "unknown",
         "fallback": bool(row["fallback"]),
         "outcome": row["outcome"],
         "duration_ms": row["duration_ms"],

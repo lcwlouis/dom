@@ -24,14 +24,20 @@ class ActivityMixin:
         self, at: datetime, chat_id: int, scope: Scope, calls: int, trace: list[str], model: str, fallback: bool,
         duration_ms: int, outcome: str, *, model_calls: list[dict] | None = None,
         first_bubble_ms: int | None = None, last_bubble_ms: int | None = None,
+        phase_timings: dict | None = None,
     ) -> int | None:
-        """Save one turn; returns its row id."""
+        """Save a turn and classify build activity at its start from the task timestamps."""
+        stamp = at.astimezone(timezone.utc).isoformat()
         cursor = await self._run(
             self._conn.execute,
             "INSERT INTO turns (at, chat_id, scope, calls, trace, model, fallback, duration_ms, outcome, "
-            "model_calls, first_bubble_ms, last_bubble_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (at.astimezone(timezone.utc).isoformat(), str(chat_id), scope, calls, json.dumps(trace), model,
-             int(fallback), duration_ms, outcome, json.dumps(model_calls or []), first_bubble_ms, last_bubble_ms),
+            "model_calls, first_bubble_ms, last_bubble_ms, phase_timings, build_active) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? THEN EXISTS ("
+            "SELECT 1 FROM desktop_tasks WHERE project IS NOT NULL AND started_at <= ? "
+            "AND (finished_at IS NULL OR finished_at > ?)) END)",
+            (stamp, str(chat_id), scope, calls, json.dumps(trace), model,
+             int(fallback), duration_ms, outcome, json.dumps(model_calls or []), first_bubble_ms, last_bubble_ms,
+             json.dumps(phase_timings) if phase_timings is not None else None, phase_timings is not None, stamp, stamp),
         )
         return cursor.lastrowid
 

@@ -7,6 +7,7 @@ import logging
 import re
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from time import monotonic
 from typing import TYPE_CHECKING
@@ -237,7 +238,7 @@ async def execute_tool_call(call: dict, offered: dict[str, Tool], ctx: TurnCtx) 
         if ctx.may_speak_here is not None and tool.speaks_here and not ctx.may_speak_here():
             result = ASKING_FIRST_REFUSAL
         else:
-            with turn_log.timed(tool.name):
+            with turn_log.timed(tool.name, phase="tool_execution"):
                 result = await tool.handler(args, ctx)
     except Exception as exc:  # a failing tool is reported to the model, not fatal to the turn
         result = f"error: {exc}"
@@ -498,15 +499,18 @@ async def run_turn(
 
     failed_over = False  # an answer came from a fallback after the primary failed (a stalled home lab): no style round
 
-    async def complete(prompt: list[dict], tools: list[dict], *, on_fallback: bool = False) -> dict:
+    async def complete(
+        prompt: list[dict], tools: list[dict], *, on_fallback: bool = False, repair: bool = False,
+    ) -> dict:
         nonlocal failed_over
         before = getattr(client, "last_fallback_at", None)
-        if escalation is not None:
-            reply = await escalation.complete(client, prompt, tools, on_fallback=on_fallback)
-        elif on_fallback and isinstance(client, FallbackClient):
-            reply = await client.complete_on_fallback(prompt, tools)
-        else:
-            reply = await client.complete(prompt, tools)
+        with turn_log.measure_phase("repair_retry") if repair else nullcontext():
+            if escalation is not None:
+                reply = await escalation.complete(client, prompt, tools, on_fallback=on_fallback)
+            elif on_fallback and isinstance(client, FallbackClient):
+                reply = await client.complete_on_fallback(prompt, tools)
+            else:
+                reply = await client.complete(prompt, tools)
         # A put-back starts at the primary again, so after a failover it would wait out the stall once more for a
         # rewording only. (Another chat's failover on the shared client can also skip one: the safe side.)
         failed_over = failed_over or getattr(client, "last_fallback_at", None) != before
@@ -636,7 +640,7 @@ async def run_turn(
                 # Malformed-answer recovery already withdrew the tools. Keep them withdrawn for this put-back.
                 nudge = completion_put_back(sentence, reply, tools_available=False)
                 try:
-                    fixed = _final(await complete([*turn_history, *nudge], WithheldTools(schemas), on_fallback=on_fallback))
+                    fixed = _final(await complete([*turn_history, *nudge], WithheldTools(schemas), on_fallback=on_fallback, repair=True))
                 except (ModelCallSkipped, ChatBudgetExhausted):
                     raise
                 except Exception as exc:
@@ -671,7 +675,7 @@ async def run_turn(
         nudge = [*turn_history, {"role": "assistant", "content": (reply or {}).get("content") or ""},
                  {"role": "user", "content": request}]
         try:
-            fixed = _final(await complete(nudge, WithheldTools(schemas), on_fallback=on_fallback))
+            fixed = _final(await complete(nudge, WithheldTools(schemas), on_fallback=on_fallback, repair=True))
         except (ModelCallSkipped, ChatBudgetExhausted):
             raise  # a spend or chat cap stops the turn, as it does in every other round
         except Exception as exc:  # the promise is a lesser fault than losing the reply
@@ -700,7 +704,7 @@ async def run_turn(
         nudge = [*messages, {"role": "assistant", "content": (reply or {}).get("content") or ""},
                  {"role": "user", "content": style_request(notes, actions)}]
         try:
-            fixed = _final(await complete(nudge, WithheldTools(schemas)))
+            fixed = _final(await complete(nudge, WithheldTools(schemas), repair=True))
         except (ModelCallSkipped, ChatBudgetExhausted):
             # the first answer is whole and already paid for: a cap reached by the optional rewording sends it as is
             log.info("style nudge stopped by a spend cap in chat %s; the first answer goes out", ctx.chat_id)
@@ -862,9 +866,11 @@ async def run_turn(
 
     refusals: Counter[tuple[str, str]] = Counter()  # (tool, refusal text) -> times seen this turn
     stuck = False
+    repairing = False
     for _ in range(max_steps):
         try:
-            reply = await complete(messages, schemas)
+            reply = await complete(messages, schemas, repair=repairing)
+            repairing = False
         except (ModelCallSkipped, ChatBudgetExhausted):
             raise
         except Exception as exc:
@@ -932,6 +938,7 @@ async def run_turn(
                 )
             if actions is not None:
                 if put_back(actions, reply):
+                    repairing = True
                     continue
                 if required_first is not None and (actions.no_response or actions.says_nothing()):
                     actions, reply = first_answer("an empty answer")
@@ -944,6 +951,7 @@ async def run_turn(
         if not calls:
             await resolve()
             if put_back_malformed(reply):
+                repairing = True
                 continue
         settled = list(messages)
         if not calls:  # malformed tool calls are kept out of the history and handled like a malformed final
@@ -962,7 +970,7 @@ async def run_turn(
     # The shape of what was wrong (keys and error kinds, never text) lets the model fix that instead of repeating it.
     request = f"{CORRECTION} What was wrong: {malformed_shape(reply)}." if reply is not None else FINAL_REQUEST
     messages.append({"role": "user", "content": request})
-    retry = await complete(messages, WithheldTools(schemas))
+    retry = await complete(messages, WithheldTools(schemas), repair=True)
     if (actions := _final(retry)) is not None:
         return await settle(actions, retry, restyle=False, history=messages)
     trace.append("malformed")
@@ -976,7 +984,7 @@ async def run_turn(
         turn_log.step("fallback")
         fallback_history = [*settled, {"role": "user", "content": FINAL_REQUEST}]
         try:
-            reply = await complete(fallback_history, WithheldTools(schemas), on_fallback=has_fallback)
+            reply = await complete(fallback_history, WithheldTools(schemas), on_fallback=has_fallback, repair=True)
         except ModelCallSkipped:
             raise
         except Exception as exc:  # the last resort failing is reported below, not raised as a transport error

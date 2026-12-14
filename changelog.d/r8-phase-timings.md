@@ -1,0 +1,1 @@
+- **Turn timings.** Dom can compare replies with and without a build running and see time spent waiting, generating, using tools, retrying, and sending. Recent turns also show time to the first useful response, store reads, and model costs where available.

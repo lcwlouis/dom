@@ -129,6 +129,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (79, "0078_pending_sends.sql"),
     (80, "0079_turn_effects.sql"),
     (81, "0080_inspect_events.sql"),
+    (82, "0081_turn_phase_timings.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 UNSEND_WINDOW = timedelta(hours=48)  # Telegram lets a bot delete its own message for this long
@@ -1001,9 +1002,25 @@ class Store(
     # ---- plumbing ---------------------------------------------------------
 
     async def _run(self, fn: Callable[..., T], *args: Any) -> T:
+        from dom import turn_log
+
+        trace = turn_log.current()
+
         def locked() -> T:
             with self._lock:
-                return fn(*args)
+                if trace is None or trace.kind != "turn" or trace.sealed:
+                    return fn(*args)
+
+                def count_read(sql: str) -> None:
+                    # Count read statements, including the SELECTs in a mixed read/write store operation.
+                    if sql.lstrip()[:6].upper() == "SELECT":
+                        trace.store_reads += 1
+
+                self._conn.set_trace_callback(count_read)
+                try:
+                    return fn(*args)
+                finally:
+                    self._conn.set_trace_callback(None)
 
         return await asyncio.to_thread(locked)
 
