@@ -136,6 +136,8 @@ async def test_offline_comparison():
         comparison = await supervisor.compare_replay(trace, Script(trace, checkpoints, choices), checkpoints=checkpoints)
         scores = []
         for replay in (comparison.deterministic, comparison.jev):
+            assert [cp.step_index for cp in replay.checkpoints] == checkpoints
+            assert all(cp.advice != "unknown" for cp in replay.checkpoints)
             interventions = [cp.advice in {"redirect", "stop"} for cp in replay.checkpoints]
             false_stops = sum(interventions) if variant in PROGRESS + WAITS else 0
             missed_loops = interventions.count(False) if variant == "near_repeat" else 0
@@ -144,3 +146,32 @@ async def test_offline_comparison():
         print(variant, *scores)
 
     assert counts == {variant: [0, 0, 0, int(variant == "near_repeat")] for variant, _, _ in variants}
+
+
+@pytest.mark.parametrize("targets", [[6, 2], [7, 6, 2]])
+async def test_terminal_refusal_wins_out_of_order_checkpoints(targets):
+    trace = load("checkpoint_before_prune")
+    comparison = await supervisor.compare_replay(trace, RecordedVote(2, None, "continue"), checkpoints=targets)
+    for report in (comparison.deterministic, comparison.jev):
+        assert report.final_advice == "stop"
+        assert [cp.step_index for cp in report.checkpoints] == sorted(targets)
+
+
+@pytest.mark.parametrize("field", ["tool_calls", "apparent_motion_steps", "verified_progress_steps"])
+def test_fixture_rejects_inconsistent_step_counts(field):
+    data = load("pagination").to_dict()
+    if field == "tool_calls":
+        data["steps"] = data["steps"][:3]
+    else:
+        data[field] += 1
+    with pytest.raises(ValueError, match=field):
+        NavigationTrace.from_dict(data)
+
+
+async def test_past_end_is_unknown_even_with_a_jev_vote():
+    trace = load("pagination")
+    comparison = await supervisor.compare_replay(trace, RecordedVote(13, None, "continue"), checkpoints=[13])
+    for report in (comparison.deterministic, comparison.jev):
+        assert report.final_advice == "unknown"
+        assert report.checkpoints[0].step_index == 13
+        assert report.jev_calls_used == 0

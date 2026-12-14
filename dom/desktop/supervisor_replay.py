@@ -26,7 +26,7 @@ from dom.desktop.navigation import Blocked
 from dom.desktop.trace import TRACE_SCHEMA_VERSION, NavigationTrace, TraceStep
 from dom.jev import JevUnavailable, probability
 
-Advice = Literal["continue", "redirect", "help", "wait", "stop"]
+Advice = Literal["continue", "redirect", "help", "wait", "stop", "unknown"]
 AdviceSource = Literal["deterministic", "jev", "jev_fallback"]
 
 ADVICE_CHOICES: tuple[Advice, ...] = ("continue", "redirect", "help", "wait", "stop")
@@ -282,6 +282,8 @@ class ReplayReport:
 
     @property
     def final_advice(self) -> Advice:
+        if any(cp.advice == "stop" and cp.evidence.get("authoritative") for cp in self.checkpoints):
+            return "stop"
         return self.checkpoints[-1].advice if self.checkpoints else "continue"
 
     def to_dict(self) -> dict[str, Any]:
@@ -380,6 +382,7 @@ def _validate_and_sort_trace(trace: NavigationTrace) -> list[TraceStep]:
         or trace.schema_version != TRACE_SCHEMA_VERSION
     ):
         raise ValueError(f"unsupported trace schema_version: {trace.schema_version!r}")
+    trace.validate_step_counts()
     seen_indices: set[int] = set()
     for step in trace.steps:
         if isinstance(step.index, bool) or not isinstance(step.index, int):
@@ -1121,6 +1124,9 @@ def _evaluate_prefix(
     sorted_steps: Sequence[TraceStep],
     step_index: int,
 ) -> CheckpointAdvice:
+    if step_index > (sorted_steps[-1].index if sorted_steps else 0):
+        return CheckpointAdvice(step_index, "unknown", "Checkpoint beyond the recorded trace.",
+                                evidence={"detector": "missing_checkpoint"})
     prefix = [s for s in sorted_steps if s.index <= step_index]
     # Capture the verified prefix before any detector can recommend dropping the unverified tail.
     milestones = [step.index for step in prefix if step.verified_progress]
@@ -1267,11 +1273,11 @@ def _resolve_targets_with_terminal_guard(
     and that terminal step is not in ``targets``, it is returned as ``terminal_guard_step`` so
     callers always evaluate the terminal deterministic guard outside the Jev budget.
     """
-    targets = list(checkpoints) if checkpoints is not None else select_checkpoints(trace)
+    targets = sorted(checkpoints) if checkpoints is not None else select_checkpoints(trace)
     last_idx = sorted_steps[-1].index if sorted_steps else 0
     terminal_ev = _evaluate_prefix(trace, sorted_steps, last_idx)
     if terminal_ev.evidence.get("authoritative") and last_idx not in targets:
-        return [*targets, last_idx], last_idx
+        return sorted([*targets, last_idx]), last_idx
     return targets, None
 
 
@@ -1499,7 +1505,7 @@ async def replay_with_jev(
     for idx in targets:
         det = _evaluate_prefix(trace, sorted_steps, idx)
 
-        if det.evidence.get("authoritative"):
+        if det.advice == "unknown" or det.evidence.get("authoritative"):
             evidence = {**det.evidence, "terminal_guard": True} if idx == terminal_guard_step else det.evidence
             results.append(replace(det, evidence=evidence, guarded=True))
             continue
