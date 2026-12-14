@@ -190,6 +190,108 @@ class TasksMixin:
             (steps_budget, extra_steps, auto_extra_steps, task_id),
         ))
 
+    async def record_inspect_event(
+        self,
+        *,
+        chat_id: int,
+        task_id: int,
+        attempt: int,
+        kind: str,
+        phase: str,
+        outcome: str,
+        artifact_kind: str | None = None,
+        reason: str | None = None,
+        recorded_at: str,
+        max_keep: int = 50,
+    ) -> dict[str, Any]:
+        """Append one typed inspector observation for ``(task_id, attempt)`` with a monotonic ``seq`` and prune
+        older rows beyond ``max_keep`` in the same transaction. Enforces owner ``chat_id`` scope."""
+        def insert() -> dict[str, Any]:
+            if isinstance(chat_id, bool) or not isinstance(chat_id, int) or self.owner_id is None or chat_id != self.owner_id:
+                raise ValueError("invalid owner chat scope")
+            if (
+                isinstance(task_id, bool) or not isinstance(task_id, int) or task_id <= 0
+                or isinstance(attempt, bool) or not isinstance(attempt, int) or attempt <= 0
+                or isinstance(max_keep, bool) or not isinstance(max_keep, int) or max_keep <= 0
+            ):
+                raise ValueError("task_id, attempt, and max_keep must be positive integers")
+            with self._tx() as conn:
+                task_row = conn.execute(
+                    "SELECT id FROM desktop_tasks WHERE id = ? AND chat_id = ?",
+                    (task_id, chat_id),
+                ).fetchone()
+                if task_row is None:
+                    raise ValueError("desktop task not found in chat scope")
+                next_seq = int(conn.execute(
+                    "SELECT COALESCE(MAX(seq), 0) + 1 FROM inspect_events WHERE task_id = ? AND attempt = ?",
+                    (task_id, attempt),
+                ).fetchone()[0])
+                row = conn.execute(
+                    "INSERT INTO inspect_events "
+                    "(chat_id, task_id, attempt, seq, kind, phase, outcome, artifact_kind, reason, recorded_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+                    (chat_id, task_id, attempt, next_seq, kind, phase, outcome, artifact_kind, reason, recorded_at),
+                ).fetchone()
+                conn.execute(
+                    "DELETE FROM inspect_events WHERE task_id = ? AND attempt = ? "
+                    "AND seq <= ("
+                    "SELECT seq FROM inspect_events WHERE task_id = ? AND attempt = ? "
+                    "ORDER BY seq DESC LIMIT 1 OFFSET ?"
+                    ")",
+                    (task_id, attempt, task_id, attempt, max_keep),
+                )
+            return dict(row)
+
+        return await self._run(insert)
+
+    async def recent_inspect_events(
+        self,
+        task_id: int,
+        attempt: int,
+        limit: int = 50,
+        *,
+        chat_id: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Read up to ``limit`` newest-first inspector observations for ``(task_id, attempt)`` in owner scope."""
+        def select() -> list[dict[str, Any]]:
+            owner_id = self.owner_id
+            if owner_id is None:
+                return []
+            if chat_id is not None and (isinstance(chat_id, bool) or not isinstance(chat_id, int) or chat_id != owner_id):
+                return []
+            if (
+                isinstance(task_id, bool) or not isinstance(task_id, int) or task_id <= 0
+                or isinstance(attempt, bool) or not isinstance(attempt, int) or attempt <= 0
+                or isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0
+            ):
+                return []
+            return [dict(row) for row in self._conn.execute(
+                "SELECT e.id, e.chat_id, e.task_id, e.attempt, e.seq, e.kind, e.phase, e.outcome, "
+                "e.artifact_kind, e.reason, e.recorded_at "
+                "FROM inspect_events e "
+                "JOIN desktop_tasks t ON t.id = e.task_id AND t.chat_id = e.chat_id "
+                "WHERE e.chat_id = ? AND e.task_id = ? AND e.attempt = ? "
+                "ORDER BY e.seq DESC LIMIT ?",
+                (owner_id, task_id, attempt, limit),
+            )]
+
+        return await self._run(select)
+
+    async def bump_desktop_task_attempt(self, task_id: int, chat_id: int) -> int | None:
+        """Increment and return the attempt counter for a desktop task in owner ``chat_id`` scope, or None if missing."""
+        def bump() -> int | None:
+            if isinstance(chat_id, bool) or not isinstance(chat_id, int) or self.owner_id is None or chat_id != self.owner_id:
+                return None
+            if isinstance(task_id, bool) or not isinstance(task_id, int) or task_id <= 0:
+                return None
+            row = self._conn.execute(
+                "UPDATE desktop_tasks SET attempt = attempt + 1 WHERE id = ? AND chat_id = ? RETURNING attempt",
+                (task_id, chat_id),
+            ).fetchone()
+            return int(row["attempt"]) if row is not None else None
+
+        return await self._run(bump)
+
     # ---- self-directed tasks (W13) ----------------------------------------
 
     async def add_self_tasks(
