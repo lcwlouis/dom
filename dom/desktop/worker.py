@@ -78,6 +78,7 @@ _INSPECT_NAV = {
     navigation.Blocked.PAGE_CYCLE: "loop_detected",
     navigation.Blocked.FIELD_NOT_RETAINED: "no_effect",
     navigation.Blocked.SUBMIT_UNVERIFIED: "unverified",
+    navigation.Blocked.SUBMITTED_UNCONFIRMED: "unverified",
     navigation.Blocked.EXPORT_STALLED: "no_effect",
     navigation.Blocked.HANDOFF_UNVERIFIED: "unverified",
     navigation.Blocked.DOWNLOAD_MISSING: "unavailable",
@@ -2092,11 +2093,15 @@ class DesktopWorker:
                                     raise ValueError("finish needs a result")
                                 if "outcome" not in args:
                                     raise SandboxError("finish needs outcome: done, partial or blocked")
-                                if run.navigation is not None and args["outcome"] == "done":
-                                    problem = run.navigation.finish_problem(args.get("evidence", ""), args.get("files"))
-                                    if problem is not None:
+                                if run.navigation is not None:
+                                    problem = run.navigation.pending_problem()
+                                    if args["outcome"] == "done":
+                                        problem = run.navigation.finish_problem(args.get("evidence", ""), args.get("files"))
+                                    if problem is not None and (
+                                        args["outcome"] == "done" or problem == navigation.Blocked.SUBMITTED_UNCONFIRMED
+                                    ):
                                         progress.outcome = "blocked"
-                                        return navigation.message(problem), (), None
+                                        return navigation.message(problem, run.navigation.submit_site), (), None
                                 if run.build is not None and (held := await self._fix_round(client, run, args, steps)):
                                     raise building.NotFinished(held)
                                 if args.get("files") and await self._secret_live(run, client):
@@ -2213,7 +2218,10 @@ class DesktopWorker:
                             if run.navigation.blocked is not None:
                                 why = "loop"
                             elif run.navigation.submit_url is not None:
-                                content += "\nVerify the saved record on the site's read-only history or details page before finishing."
+                                if run.navigation.baseline_url:
+                                    content += "\nVerify the saved record on the site's read-only history or details page before finishing."
+                                else:
+                                    content += "\nThe submission could not be confirmed. Do not submit it again."
                         if not why:
                             if _waits(call["function"]):
                                 repeats.reset()
@@ -2248,10 +2256,8 @@ class DesktopWorker:
                     run.deadline += run.work_seconds * granted / run.base_steps
                 messages.append({"role": "user", "content": f"The budget was extended.\n[{run.budget_left(steps)}]"})
             if run.navigation is not None and (problem := run.navigation.pending_problem()):
-                if run.navigation.blocked is None:
-                    await self._wrap_up(client, run, messages, progress, why)
                 progress.outcome = "blocked"
-                return navigation.message(problem), (), None
+                return navigation.message(problem, run.navigation.submit_site), (), None
             reason = progress.paused
             if steps or why != "early":  # stopped before its first step, there is nothing to report
                 await self._wrap_up(client, run, messages, progress, why)
@@ -2782,6 +2788,7 @@ class DesktopWorker:
                 return refusal
         element = {}
         snapshot = None
+        probe_target = target
         next_page = submits = False
         if probe is not None and name in ("click", "fill", "press"):
             if (refusal := await self._landing_refusal(run, client, name, landed=url)) is not None:
@@ -2792,8 +2799,16 @@ class DesktopWorker:
                 if (not element or url != state.listed_url
                         or state.listed.get(target) != navigation.target_identity(element)):
                     return "Tool error: the element index is stale. Call list_elements and choose the current target."
-            snapshot = await self._navigation_probe(client, target, [], url)
-            element = (snapshot or {}).get("target") or element
+                probe_target = element.get("selector") or (
+                    f'[id={json.dumps(element["id"], ensure_ascii=False)}]'
+                    if isinstance(element.get("id"), str) and element["id"] else target
+                )
+            snapshot = await self._navigation_probe(client, probe_target, [], url)
+            observed = (snapshot or {}).get("target")
+            if isinstance(observed, dict) and (
+                not isinstance(target, int) or navigation.same_listed_target(element, observed)
+            ):
+                element = observed
 
             next_page = name == "click" and navigation.is_next(element)
             if next_page and url:
@@ -2802,21 +2817,25 @@ class DesktopWorker:
             submits = name == "click" and navigation.is_submit(element)
             if name == "press" and key in ("enter", "space", "spacebar", " "):
                 submits = navigation.is_submit(element)
-                if key == "enter" and element.get("hasForm") and not element.get("search"):
+                if (key == "enter" and element.get("hasForm") and not element.get("search")
+                        and not element.get("consent") and element.get("method") != "get"):
                     submits |= element.get("tag") == "input" and bool(state.filled or state.submit_url)
             if submits:
-                if state.submit_url is not None or state.repeats_completed(url, target):
+                if state.submit_url is not None:
+                    return navigation.message(state.submit_problem(), state.submit_site)
+                if state.repeats_completed(url, target):
                     return navigation.message(navigation.Blocked.SUBMIT_UNVERIFIED)
-                snapshot = await self._navigation_probe(client, target, [], url,
-                                                        baseline=True)
+                snapshot = await self._navigation_probe(client, probe_target, [], url, baseline=True)
+                if isinstance(target, int) and not navigation.same_listed_target(element, (snapshot or {}).get("target")):
+                    snapshot = None
             if url != (await self._browser_url(client) or ""):
                 return "Tool error: the browser moved. Read the current page and choose a fresh target."
 
         result = await self._tool(client, name, dict(args))
         landed = await self._browser_url(client) or ""
-        failed = isinstance(result, dict) and result.get("success") is False
+        failed = isinstance(result, dict) and any(result.get(key) is False for key in ("success", "ok"))
         if submits and not failed:
-            state.begin_submit(url, (snapshot or {}).get("baseline"), target)
+            state.begin_submit(url, (snapshot or {}).get("baseline"), target, snapshot=snapshot)
         if (refusal := await self._landing_refusal(run, client, name, landed=landed)) is not None:
             return refusal
         if failed:
@@ -2841,9 +2860,10 @@ class DesktopWorker:
                 if element.get("download") is not None or (
                     landed and landed == url and element.get("tag") == "a" and re.match(r"^download\b", text, re.I)
                 ):
-                    state.download_name = element.get("download") or PurePosixPath(
-                        urlsplit(str(element.get("href", ""))).path
-                    ).name
+                    state.download_expected = True
+                    state.download_name = element.get("download")
+                    if state.download_name is None:
+                        state.download_name = PurePosixPath(urlsplit(str(element.get("href", ""))).path).name
                 if re.search(r"\b(?:export|refresh status)\b", text, re.I):
                     state.export_sample = True
             if name == "browse":
@@ -2857,7 +2877,7 @@ class DesktopWorker:
                 state.export(text, asyncio.get_running_loop().time())
             if state.submit_url and landed:
                 if submits and navigation.is_validation_error(text) and navigation.page_key(url) == navigation.page_key(landed):
-                    checked = await self._navigation_probe(client, target, [], landed,
+                    checked = await self._navigation_probe(client, probe_target, [], landed,
                                                            baseline=True)
                     baseline = (checked or {}).get("baseline")
                     same_rows = isinstance(baseline, dict) and {
@@ -2866,8 +2886,9 @@ class DesktopWorker:
                     if (same_rows and baseline.get("url") == state.baseline_url
                             or ((checked or {}).get("target") or {}).get("invalid")):
                         state.validation_error()
-                if state.receipt_page(landed):
-                    state.observe_receipt(landed, text)
+                if state.receipt_page(landed) and (state.baseline_url or submits):
+                    landing = None if state.baseline_url else await self._navigation_probe(client, None, [], landed)
+                    state.observe_receipt(landed, text, from_submit=submits, landing=landing)
                     if name != "read_page" and text:
                         return self._redact(client, text, run)
         return result

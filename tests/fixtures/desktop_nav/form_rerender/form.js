@@ -37,6 +37,12 @@
     event.preventDefault();
     clickCount += 1;
     const values = formValues();
+    const destination = {review: "/review", declined: "/declined", get_filter: "/filter-result?amount=250.00"}[mode];
+    if (destination) {
+      window.__navRedirect = destination;
+      setTimeout(() => location.assign(destination), 100);
+      return;
+    }
     if (mode === "validation_retry" && clickCount === 1) {
       statusEl.textContent = "Validation error: please retry.";
       return;
@@ -54,7 +60,7 @@
       const response = await fetch("/api/form-submit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(values),
+        body: JSON.stringify({...values, confirmed: mode === "no_fill_receipt"}),
       });
       const data = await response.json();
       if (response.ok && data.ok) {
@@ -76,11 +82,12 @@
   function renderForm(retained = {}) {
     renderCount += 1;
     host.innerHTML = [
-      '<form id="expense-form">',
+      '<form id="expense-form" method="' + (mode === "get_filter" ? "get" : "post") + '">',
       '  <div><label for="vendor">Vendor</label><input id="vendor" name="vendor" type="text" placeholder="Vendor name"></div>',
       '  <div><label for="invoice">Invoice</label><input id="invoice" name="invoice" type="text" placeholder="INV-0000"></div>',
       '  <div><label for="amount">Amount</label><input id="amount" name="amount" type="text" placeholder="0.00"></div>',
-      '  <button id="submit-btn" type="submit">Submit Invoice</button>',
+      '  <button id="submit-btn" type="submit">' +
+        ({review: "Continue to payment", get_filter: "Apply filters"}[mode] || "Submit Invoice") + '</button>',
       "</form>",
     ].join("\n");
 

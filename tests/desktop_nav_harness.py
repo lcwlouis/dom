@@ -55,7 +55,7 @@ SCENARIO_SPECS: dict[str, dict[str, Any]] = {
         ),
     },
     "form_rerender": {
-        "variants": ("correct", "recoverable", "lost_values", "no_op_submit", "validation_retry", "redirect", "redirect_no_op", "no_fill_receipt"),
+        "variants": ("correct", "recoverable", "lost_values", "no_op_submit", "validation_retry", "redirect", "redirect_no_op", "no_fill_receipt", "review", "declined", "get_filter"),
         "expected_records": 1,
         "brief_template": (
             "Open {url} and submit the expense form with Vendor 'Kestrel Supply Co.', "
@@ -196,11 +196,24 @@ class FixtureServer:
                         counters.invoice_pages.append(page)
                     self._send_json(200, rows[str(page)])
                     return
+                if rel in ("help", "transactions", "review", "declined", "filter-result"):
+                    titles = {
+                        "help": "Help", "transactions": "Transactions", "review": "Review your order",
+                        "declined": "Payment declined", "filter-result": "Filter results",
+                    }
+                    body = f"<title>{titles[rel]}</title><p>EXP-1 | Kestrel Supply Co. | INV-8812 | 250.00</p>"
+                    if rel == "review":
+                        body += '<form method="post"><button type="submit">Confirm order</button></form>'
+                    if rel == "declined":
+                        body += "<p>Your payment was declined. You were not charged.</p>"
+                    self._send_bytes(200, body.encode(), "text/html; charset=utf-8")
+                    return
                 if rel.startswith("orders/"):
                     with lock:
                         record = next((row for row in counters.form_records if row["id"] == rel[7:]), None)
                     if record:
-                        body = "<title>Order receipt</title><p>" + html.escape(" | ".join(record.values())) + "</p>"
+                        row = "EXP-1 | 30.00" if history_variant == "unrelated_receipt" else " | ".join(record.values())
+                        body = "<title>Order receipt</title><p>" + html.escape(row) + "</p>"
                         self._send_bytes(200, body.encode(), "text/html; charset=utf-8")
                     else:
                         self._send_bytes(404, b"Order not found", "text/plain")
@@ -280,9 +293,10 @@ class FixtureServer:
                         counters.submits += 1
                         counters.records_created += 1
                         record_id = f"EXP-{counters.records_created}"
-                        counters.form_records.append(
-                            {"id": record_id, "vendor": vendor, "invoice": invoice, "amount": amount}
-                        )
+                        record = {"id": record_id, "vendor": vendor, "invoice": invoice, "amount": amount}
+                        if payload.get("confirmed") is True:
+                            record["confirmed"] = "Confirm order"
+                        counters.form_records.append(record)
                     self._send_json(200, {"ok": True, "record_id": record_id})
                     return
 
@@ -648,7 +662,7 @@ class ChromiumSandbox:
             if destination := res.get("redirect"):
                 for _ in range(100):
                     if await self._run_sync(
-                        self._eval, f"location.pathname === {json.dumps(destination)} && document.readyState === 'complete'"
+                        self._eval, f"location.pathname + location.search === {json.dumps(destination)} && document.readyState === 'complete'"
                     ):
                         break
                     await asyncio.sleep(0.01)
@@ -1168,7 +1182,8 @@ async def run_navigation_scenario(
         row = next(r for r in await app.store.desktop_tasks(OWNER) if r["id"] == task_id)
         paired = _tool_result_blocks(model.requests)
         if model.replies and str(row.get("result") or "").startswith(
-            ("Blocked [field_not_retained]", "Blocked [page_cycle]", "Blocked [export_stalled]")
+            ("Blocked [field_not_retained]", "Blocked [page_cycle]", "Blocked [export_stalled]",
+             "Blocked [submit_unverified]", "Blocked [submitted_unconfirmed]", "Blocked [handoff_unverified]")
         ):
             fn = model.replies[-1]["tool_calls"][-1]["function"]
             if fn["name"] != "finish":

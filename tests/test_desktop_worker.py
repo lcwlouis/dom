@@ -795,3 +795,58 @@ async def test_indexed_search_form_is_classified_by_the_probe(make_app):
     row = await task_row(app, task_id)
     assert targets == [0]
     assert row["outcome"] == "done"
+
+
+@pytest.mark.parametrize("reported", [
+    {"tag": "input", "text": "Continue", "type": "submit", "hasForm": True},
+    {"tag": "button", "text": "Submit order", "type": "submit", "hasForm": True},
+])
+async def test_index_probe_prefers_listed_selector_and_rejects_mismatched_metadata(make_app, reported):
+    app = make_app()
+    worker = await worker_for(
+        app, call("list_elements"), call("click", selector_or_index=0),
+        call("finish", result="Reached review"), {"content": '{"bubbles":[{"text":"done"}]}'},
+    )
+    sandbox = worker.sandbox
+    sandbox.url = "https://docs.example.org/order"
+    probed = []
+
+    async def elements():
+        return [{"index": 0, "tag": "button", "type": "button", "text": "Continue", "selector": "#continue"}]
+
+    async def probe(selector, fields, **kwargs):
+        probed.append(selector)
+        return {"target": reported}
+
+    async def click(selector_or_index):
+        assert selector_or_index == 0
+        return {"success": True}
+
+    sandbox.elements, sandbox.navigation_probe, sandbox.click = elements, probe, click
+    task_id = await worker.enqueue(OWNER, "Open the review page")
+    await wait_task(worker)
+    assert probed == ["#continue"]
+    assert (await task_row(app, task_id))["outcome"] == "done"
+
+
+async def test_empty_download_attribute_still_requires_an_artifact(make_app):
+    app = make_app()
+    worker = await worker_for(
+        app, call("click", selector_or_index="#download"), call("finish", result="Downloaded"),
+        {"content": '{"bubbles":[{"text":"done"}]}'},
+    )
+    sandbox = worker.sandbox
+    sandbox.url = "https://docs.example.org/report"
+
+    async def probe(selector, fields, **kwargs):
+        return {"target": {"tag": "a", "text": "Save", "download": "", "href": ""}}
+
+    async def click(selector_or_index):
+        return {"success": True}
+
+    sandbox.navigation_probe, sandbox.click = probe, click
+    task_id = await worker.enqueue(OWNER, "Save the report")
+    await wait_task(worker)
+    row = await task_row(app, task_id)
+    assert row["outcome"] == "blocked"
+    assert "download_missing" in row["result"]

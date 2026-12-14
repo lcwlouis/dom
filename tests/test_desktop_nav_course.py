@@ -361,7 +361,7 @@ def test_search_and_consent_are_not_writes(element):
     {"tag": "a", "role": "button", "text": "Create record"},
     {"tag": "button", "text": "Post"},
     {"tag": "button", "text": "Apply", "hasForm": True},
-    {"tag": "button", "text": "Continue"},
+    {"tag": "button", "text": "Continue to payment"},
 ])
 def test_dom_controls_that_can_submit(element):
     assert navigation.is_submit(element)
@@ -452,7 +452,8 @@ class DirectReceiptModel(ScriptedNavigationModel):
             if "EXP-1 |" in last or "Submitting..." in last:
                 self.requests.append((list(messages), list(tools), once))
                 return self._next("finish", result="Order saved.", outcome="done",
-                                  evidence="EXP-1 | Kestrel Supply Co. | INV-8812 | 250.00")
+                                  evidence="EXP-1 | Kestrel Supply Co. | INV-8812 | 250.00" +
+                                  (" | Confirm order" if self.start_url.endswith("/no_fill_receipt.html") else ""))
         return await super().complete(messages, tools, once=once)
 
 
@@ -469,7 +470,7 @@ async def test_direct_order_receipts_without_a_history_link(make_app, cdp_browse
     if success:
         assert trace.metadata["final_oracle"]["url"].endswith("/orders/EXP-1")
     else:
-        assert trace.stop_reason == "submit_unverified"
+        assert trace.stop_reason == "submitted_unconfirmed"
 
 
 async def test_verified_receipt_preserves_normal_wrap_up_at_step_limit(make_app, cdp_browser, tmp_path):
@@ -514,8 +515,9 @@ def test_apply_outside_of_write_form_does_not_arm_receipt():
 def test_repeat_guard_matches_press_and_index_against_previously_verified_selector(target):
     form = "https://fixture.test/form"
     state = navigation.Navigation(filled={"#amount": "10.00"})
-    state.begin_submit(form, None, "#save")
-    state.observe_receipt("https://fixture.test/orders/1", "- EXP-1 | 10.00")
+    state.begin_submit(form, None, "#save", snapshot={"record_ids": []})
+    state.observe_receipt("https://fixture.test/orders/1", "- EXP-1 | 10.00", from_submit=True,
+                          landing={"active_submit": False, "failure_text": False})
     assert state.repeats_completed(form, target)
 
 
@@ -537,21 +539,24 @@ def test_baseline_and_readback_share_the_same_row_bound():
 @pytest.mark.parametrize(("landed", "text"), [
     ("https://other.test/orders/1", "- EXP-1 | 10.00"),
     ("https://fixture.test/orders/1?error", "- EXP-1 | 10.00"),
+    ("https://fixture.test/orders/1?status=declined", "- EXP-1 | 10.00"),
+    ("https://fixture.test/orders/1", "- EXP-1 | 10.00\nHTTP 503"),
     ("https://fixture.test/orders/1", "Error saving the record.\n- EXP-1 | 10.00"),
     ("https://fixture.test/orders/1", "- EXP-1 | 30.00"),
 ])
 def test_direct_receipt_rejects_unrelated_or_failed_results(landed, text):
     state = navigation.Navigation(filled={"#amount": "10.00"})
-    state.begin_submit("https://fixture.test/form", None, "#save")
-    state.observe_receipt(landed, text)
-    assert state.finish_problem("EXP-1 | 10.00") == "submit_unverified"
+    state.begin_submit("https://fixture.test/form", None, "#save", snapshot={"record_ids": []})
+    state.observe_receipt(landed, text, from_submit=True, landing={"active_submit": False, "failure_text": False})
+    assert state.finish_problem("EXP-1 | 10.00") == "submitted_unconfirmed"
 
 
 
 def test_direct_receipt_can_show_submitted_values_on_adjacent_lines():
     state = navigation.Navigation(filled={"#vendor": "Kestrel Supply Co.", "#amount": "250.00"})
-    state.begin_submit("https://fixture.test/form", None, "#save")
-    state.observe_receipt("https://fixture.test/orders/1", "Order EXP-1\nVendor: Kestrel Supply Co.\nTotal: $250.00")
+    state.begin_submit("https://fixture.test/form", None, "#save", snapshot={"record_ids": []})
+    state.observe_receipt("https://fixture.test/orders/1", "Order EXP-1\nVendor: Kestrel Supply Co.\nTotal: $250.00",
+                          from_submit=True, landing={"active_submit": False, "failure_text": False})
     assert state.finish_problem("Vendor: Kestrel Supply Co. Total: $250.00") is None
 
 
@@ -563,3 +568,121 @@ def test_row_outside_captured_baseline_window_cannot_count_as_new():
     state.begin_submit("https://fixture.test/form", {"url": history, "rows": rows}, "#save")
     state.observe_receipt(history, "\n".join(f"- {row}" for row in [*rows, "EXP-1 | 250.00"]))
     assert state.finish_problem("EXP-1 | 250.00") == "submit_unverified"
+
+
+
+@pytest.mark.parametrize(("later_page", "empty_fill"), [("/help", True), ("/transactions", False)])
+async def test_later_page_cannot_confirm_noop_submit(make_app, cdp_browser, tmp_path, later_page, empty_fill):
+    class LaterPage(DirectReceiptModel):
+        async def complete(self, messages, tools, *, once=False):
+            replies = [m for m in messages if m.get("role") == "tool"]
+            if len(tools) > 1 and empty_fill and len(replies) == 1:
+                self.requests.append((list(messages), list(tools), once))
+                return self._next("click", selector_or_index="#submit-btn")
+            return await super().complete(messages, tools, once=once)
+
+        def _next(self, name, **args):
+            if (name == "read_page" and self.replies
+                    and self.replies[-1]["tool_calls"][0]["function"]["name"] == "click"):
+                return super()._next("browse", url=self.start_url.split("/form_rerender/")[0] + later_page)
+            return super()._next(name, **args)
+
+    trace = await run_navigation_scenario(
+        make_app, cdp_browser, tmp_path, "form_rerender", "redirect_no_op", model_factory=LaterPage,
+    )
+    assert trace.records_created == 0
+    assert trace.metadata["final_oracle"]["url"].endswith(later_page)
+    assert trace.worker_outcome == "blocked"
+    assert trace.stop_reason == "submitted_unconfirmed"
+
+
+@pytest.mark.parametrize("variant", ["review", "declined"])
+async def test_submit_landing_review_or_decline_is_unconfirmed(make_app, cdp_browser, tmp_path, variant):
+    trace = await run_navigation_scenario(
+        make_app, cdp_browser, tmp_path, "form_rerender", variant, model_factory=DirectReceiptModel,
+    )
+    assert trace.records_created == 0
+    assert trace.metadata["final_oracle"]["url"].endswith("/" + variant)
+    assert trace.worker_outcome == "blocked"
+    assert trace.stop_reason == "submitted_unconfirmed"
+
+
+async def test_get_filter_echo_is_not_a_write(make_app, cdp_browser, tmp_path, monkeypatch):
+    submissions = []
+    begin_submit = navigation.Navigation.begin_submit
+
+    def tracked(self, *args, **kwargs):
+        submissions.append(args)
+        return begin_submit(self, *args, **kwargs)
+
+    monkeypatch.setattr(navigation.Navigation, "begin_submit", tracked)
+    trace = await run_navigation_scenario(
+        make_app, cdp_browser, tmp_path, "form_rerender", "get_filter", model_factory=DirectReceiptModel,
+    )
+    assert trace.records_created == 0
+    assert trace.metadata["final_oracle"]["url"].endswith("/filter-result?amount=250.00")
+    assert not submissions
+
+
+def test_bare_continue_is_not_a_write_even_on_a_form():
+    assert not navigation.is_submit({"tag": "button", "text": "Continue", "type": "submit", "hasForm": True})
+
+
+async def test_direct_receipt_with_rendered_unrelated_row_keeps_submit_pending(make_app, cdp_browser, tmp_path, monkeypatch):
+    observed = []
+    observe_receipt = navigation.Navigation.observe_receipt
+
+    def tracked(state, landed, text, **kwargs):
+        observe_receipt(state, landed, text, **kwargs)
+        observed.append((text, state.submit_url))
+
+    class UnrelatedQuote(DirectReceiptModel):
+        def _next(self, name, **args):
+            if name == "finish":
+                args["evidence"] = "EXP-1 | 30.00"
+            return super()._next(name, **args)
+
+    monkeypatch.setattr(navigation.Navigation, "observe_receipt", tracked)
+    trace = await run_navigation_scenario(
+        make_app, cdp_browser, tmp_path, "form_rerender", "redirect", model_factory=UnrelatedQuote,
+        history_variant="unrelated_receipt",
+    )
+    assert observed and "EXP-1 | 30.00" in observed[0][0]
+    assert observed[0][1] is not None
+    assert trace.stop_reason == "submitted_unconfirmed"
+
+
+def test_page_key_preserves_query_and_ignores_fragment():
+    assert navigation.page_key("https://fixture.test/orders?order=8#details") == (
+        "https", "fixture.test", "/orders", "order=8",
+    )
+
+
+def test_download_requires_exact_filename_or_an_artifact_when_unnamed():
+    state = navigation.Navigation(download_expected=True, download_name="")
+    assert state.finish_problem("") == "download_missing"
+    assert state.finish_problem("", ["/tmp/any.csv"]) is None
+    state.download_name = "ledger.csv"
+    assert state.finish_problem("", ["/tmp/old-ledger.csv"]) == "download_missing"
+    assert state.finish_problem("", ["/tmp/ledger.csv"]) is None
+
+
+
+async def test_unconfirmed_submit_at_limit_does_not_call_discarded_wrap_up(make_app, cdp_browser, tmp_path):
+    trace = await run_navigation_scenario(
+        make_app, cdp_browser, tmp_path, "form_rerender", "redirect_no_op",
+        model_factory=DirectReceiptModel, max_steps=9, allow_extension=False,
+    )
+    assert trace.stop_reason == "submitted_unconfirmed"
+    assert trace.tool_calls == trace.model_calls == 9
+    assert trace.steps[-1].action.tool == "click"
+    assert not trace.metadata["final_oracle"]["file_delivered"]
+
+
+
+def test_direct_receipt_accepts_standalone_positive_confirmation_without_id():
+    state = navigation.Navigation(filled={"#amount": "10.00"})
+    state.begin_submit("https://fixture.test/form", None, "#save")
+    state.observe_receipt("https://fixture.test/receipt", "Saved!\nTotal: 10.00", from_submit=True,
+                          landing={"active_submit": False, "failure_text": False})
+    assert state.finish_problem("Total: 10.00") is None
