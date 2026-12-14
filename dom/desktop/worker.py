@@ -496,7 +496,7 @@ class OwnRun:
 
 
 PAGE_READS = frozenset({"read_page", "list_elements", "look", "save_screenshot"})
-_RECEIPT_SETTLE_SECONDS = 0.18
+_RECEIPT_SETTLE_SECONDS = 0.55
 PAGE_TOOLS = frozenset({"browse", "click", "press", "fill", "read_page", "list_elements", "scroll", "look"})
 # While a typed secret is live (still in a field of the page it was typed on), the only tools: click its save button,
 # browse away, type another saved secret, read a skill. Everything that could read the page (its DOM, its pixels, or
@@ -2099,6 +2099,9 @@ class DesktopWorker:
                                     problem = run.navigation.pending_problem()
                                     if args["outcome"] == "done":
                                         problem = run.navigation.finish_problem(args.get("evidence", ""), args.get("files"))
+                                        if (problem is None and run.navigation.needs_receipt
+                                                and not await self._receipt_still_verified(run, client, run.navigation)):
+                                            problem = navigation.Blocked.SUBMIT_UNVERIFIED
                                     if problem is not None and (
                                         args["outcome"] == "done" or problem == navigation.Blocked.SUBMITTED_UNCONFIRMED
                                     ):
@@ -2305,7 +2308,8 @@ class DesktopWorker:
         screen = b""
         capture = getattr(client, "screenshot", None) if name in SCREEN_TOOLS else None
         if capture is not None and run.navigation is not None:
-            host = url_host(await self._browser_url(client) or "")
+            url = await self._browser_url(client) or ""
+            host = url_host(url)
             site = normalize_site(host) if host else None
             # Optional loop detection uses an existing run grant only. This lookup
             # honors a new Never rule without requesting or granting access.
@@ -2316,7 +2320,14 @@ class DesktopWorker:
         if capture is not None:
             try:
                 async with asyncio.timeout(5):
-                    screen = hashlib.sha256(await capture()).digest()
+                    if run.navigation is None:
+                        screen = hashlib.sha256(await capture()).digest()
+                    else:
+                        identity = await self._page_identity(client, url)
+                        if identity is not None:
+                            data = await capture()
+                            if identity == await self._page_identity(client, url):
+                                screen = hashlib.sha256(data).digest()
             except Exception as exc:  # without a picture, the reply alone decides
                 log.debug("desktop task %s could not compare the screen (%s)", run.task_id, type(exc).__name__)
         return name, arguments, text, screen
@@ -2777,11 +2788,16 @@ class DesktopWorker:
                 return refusal
             if name == "look" and self.app.media_describer is None:
                 return "Screenshot description is unavailable."
+            identity = await self._page_identity(client, url)
+            if identity is None:
+                return "Blocked: the browser document could not be checked."
             data = await client.screenshot()
-            if url != await self._browser_url(client):
+            if identity != await self._page_identity(client, url):
                 return "Blocked: the page navigated during screenshot capture, so the screenshot was discarded."
             if refusal := await self._pre_read_refusal(run, client, name, url):
                 return refusal
+            if identity != await self._page_identity(client, url):
+                return "Blocked: the page navigated before the screenshot could be used."
             if name == "look":
                 return await self._describe_screen(data)
             stem = PurePosixPath(safe_filename(args.get("name"))).stem or "screenshot"
@@ -2796,7 +2812,7 @@ class DesktopWorker:
             url = await self._browser_url(client) or ""
             if refusal := await self._pre_read_refusal(run, client, name, url):
                 return refusal
-        result = await self._tool(client, name, args)
+        result = await self._read_same_document(client, name, args, url) if name in PAGE_READS else await self._tool(client, name, args)
         if name in PAGE_TOOLS and (refusal := await self._landing_refusal(run, client, name)) is not None:
             return refusal
         if state is not None and name == "read_page" and navigation.page_text(result):
@@ -2823,12 +2839,10 @@ class DesktopWorker:
         watched_read = None
         next_page = submits = False
         if probe is not None and name in ("click", "fill", "press"):
-            if (refusal := await self._landing_refusal(run, client, name, landed=url)) is not None:
+            if refusal := await self._pre_read_refusal(run, client, name, url):
                 return refusal
             if isinstance(target, int):
-                if refusal := await self._pre_read_refusal(run, client, "list_elements", url):
-                    return refusal
-                items = await self._tool(client, "list_elements", {})
+                items = await self._read_same_document(client, "list_elements", {}, url)
                 element = navigation.element_for(items, target) or {}
                 if (not element or url != state.listed_url
                         or state.listed.get(target) != navigation.target_identity(element)):
@@ -2877,7 +2891,8 @@ class DesktopWorker:
             state.watched_action = True
             state.submit_site = url_host(url) or ""
         try:
-            result = await self._tool(client, name, dict(args))
+            result = (await self._read_same_document(client, name, args, url) if name in PAGE_READS
+                      else await self._tool(client, name, dict(args)))
         except ActionNotDispatched:
             state.watched_action = False
             if submits:
@@ -2896,10 +2911,15 @@ class DesktopWorker:
         if watched_read is not None:
             observed_write = None
             if landed and navigation.page_key(landed)[:2] == navigation.page_key(url)[:2]:
-                await asyncio.sleep(_RECEIPT_SETTLE_SECONDS)
                 if not await self._pre_read_refusal(run, client, "read_page", landed):
                     observed_write = await self._navigation_probe(client, None, [], landed, watch=(watched_read, False))
-            if failed or not observed_write or observed_write.get("write_observer") != "read":
+            native_read = (
+                observed_write and observed_write.get("write_observer") == "native-get"
+                and (before := navigation.document_identity(snapshot or {}))
+                and (after := navigation.document_identity(observed_write))
+                and before[0] != after[0] and navigation.page_key(after[1]) == navigation.page_key(landed)
+            )
+            if failed or not native_read:
                 state.begin_submit(url, None, target, snapshot=snapshot)
                 submits = True
             else:
@@ -2936,11 +2956,9 @@ class DesktopWorker:
                 state.export_sample = True
             text = navigation.page_text(result)
             if state.submit_url and landed and state.receipt_page(landed) and (state.baseline_url or submits):
-                landing = None
-                if not state.baseline_url:
-                    landing = await self._settled_receipt(run, client, landed)
                 text = await self._navigation_text(run, client, landed) if name != "read_page" else text
-                state.observe_receipt(landed, text, from_submit=submits, landing=landing)
+                landing = await self._settled_receipt(run, client, landed, state, text)
+                state.observe_receipt(landed, text, landing=landing)
                 if name != "read_page" and text:
                     return self._redact(client, text, run)
             elif name != "read_page" and landed:
@@ -2972,24 +2990,60 @@ class DesktopWorker:
             return "Blocked: the browser moved before the page could be read."
         return None
 
-    async def _settled_receipt(self, run: Run, client: SandboxClient, url: str) -> dict | None:
-        first = await self._navigation_probe(client, None, [], url)
-        if not first or first.get("active_submit") is not False or first.get("frames_verified") is not True:
+    async def _page_identity(self, client: SandboxClient, url: str) -> object:
+        if await self._browser_url(client) != url:
+            return None
+        identity = getattr(client, "document_identity", None)
+        if identity is None:
+            return url
+        try:
+            return await identity(url)
+        except SandboxError:
+            return None
+
+    async def _read_same_document(self, client: SandboxClient, name: str, args: dict, url: str) -> object:
+        identity = await self._page_identity(client, url)
+        if identity is None:
+            return "Blocked: the browser document could not be checked."
+        result = await self._tool(client, name, dict(args))
+        if identity != await self._page_identity(client, url):
+            return "Blocked: the page navigated during the read, so its contents were discarded."
+        return result
+
+    async def _receipt_snapshot(self, run: Run, client: SandboxClient, url: str) -> dict | None:
+        if run.secret_pages is not None or await self._pre_read_refusal(run, client, "read_page", url):
+            return None
+        return await self._navigation_probe(client, None, [], url)
+
+    async def _settled_receipt(
+        self, run: Run, client: SandboxClient, url: str, state: navigation.Navigation, text: str,
+    ) -> dict | None:
+        first = await self._receipt_snapshot(run, client, url)
+        records = state.receipt_records(url, text, first)
+        if not records:
             return None
         await asyncio.sleep(_RECEIPT_SETTLE_SECONDS)
-        if await self._pre_read_refusal(run, client, "read_page", url):
-            return None
-        settled = await self._navigation_probe(client, None, [], url)
-        if (settled is None or navigation.document_identity(first) != navigation.document_identity(settled)
-                or first.get("failure_text") is not False):
-            return None
-        return settled
+        current = await self._navigation_text(run, client, url)
+        settled = await self._receipt_snapshot(run, client, url)
+        if (settled and navigation.document_identity(first) == navigation.document_identity(settled)
+                and records == state.receipt_records(url, current, settled)):
+            return settled
+        return None
+
+    async def _receipt_still_verified(self, run: Run, client: SandboxClient, state: navigation.Navigation) -> bool:
+        url = await self._browser_url(client) or ""
+        if not state.receipt_page(url) or run.secret_pages is not None:
+            return False
+        text = await self._navigation_text(run, client, url)
+        landing = await self._receipt_snapshot(run, client, url)
+        return bool(landing and text and state.receipt_document == navigation.document_identity(landing)
+                    and state.readback == state.receipt_records(url, text, landing))
 
     async def _navigation_text(self, run: Run, client: SandboxClient, url: str) -> str:
-        if getattr(client, "markdown", None) is not None:
+        if run.secret_pages is None and getattr(client, "markdown", None) is not None:
             try:
                 if not await self._pre_read_refusal(run, client, "read_page", url):
-                    return navigation.page_text(await self._tool(client, "read_page", {}))
+                    return navigation.page_text(await self._read_same_document(client, "read_page", {}, url))
             except SandboxError:
                 pass
         return ""
@@ -2997,6 +3051,8 @@ class DesktopWorker:
     async def _verify_fills(self, run: Run, client: SandboxClient, state: navigation.Navigation,
                             target: str, url: str) -> bool:
         for retry in range(2):
+            if await self._pre_read_refusal(run, client, "read_page", url):
+                return False
             selectors = list(state.filled)
             snapshot = await self._navigation_probe(client, target, selectors, url)
             if not snapshot:

@@ -88,6 +88,10 @@ class Page:
             return httpx.Response(200, json={"success": True, "data": {"markdown": self.markdown}})
         if path == "/v1/browser/page/evaluate":
             expr = json.loads(request.content)["expression"]
+            if "performance.timeOrigin" in expr and "formAction" not in expr:
+                return httpx.Response(200, json={"success": True, "data": {
+                    "href": self.popup if self.popup_open else self.tab, "time_origin": 1,
+                }})
             if "formAction" in expr:
                 return httpx.Response(200, json={"success": True, "data": {
                     "href": self.href, "hasFocus": True, "topLevel": True, "fieldOk": True, "formAction": None,

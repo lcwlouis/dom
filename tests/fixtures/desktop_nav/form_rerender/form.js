@@ -57,7 +57,9 @@
     }
     inFlight += 1;
     try {
-      const body = JSON.stringify({...values, confirmed: mode === "no_fill_receipt"});
+      const billing = document.querySelector('[name="billing_vendor"]');
+      const body = JSON.stringify({...values, ...(billing && {billing_vendor: billing.value}),
+                                   confirmed: mode === "no_fill_receipt"});
       const data = mode === "get_xhr_post" ? await new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         xhr.open("POST", "/api/form-submit");
@@ -65,7 +67,7 @@
         xhr.onload = () => resolve(JSON.parse(xhr.responseText));
         xhr.onerror = reject;
         xhr.send(body);
-      }) : await fetch("/api/form-submit", {
+      }) : await (mode === "get_bound_post" ? boundFetch : fetch)("/api/form-submit", {
         method: "POST", headers: { "Content-Type": "application/json" }, body,
       }).then(response => response.json());
       if (data.ok) {
@@ -91,6 +93,7 @@
     }
   }
 
+  const boundFetch = window.fetch.bind(window);
   function renderForm(retained = {}) {
     renderCount += 1;
     host.innerHTML = [
@@ -101,12 +104,22 @@
       '  <div><label for="invoice">Invoice</label><input id="invoice" name="invoice" type="text" placeholder="INV-0000"></div>',
       '  <div><label for="amount">Amount</label><input id="amount" name="amount" type="text" placeholder="0.00"></div>',
       '  <button id="submit-btn" type="submit">' +
-        ({review: "Continue to payment", get_filter: "Apply filters", implicit_filter: "Apply filters", get_fetch_post: "Apply filters", get_xhr_post: "Apply filters"}[mode] || "Submit Invoice") + '</button>',
+        ({review: "Continue to payment", get_filter: "Apply filters", implicit_filter: "Apply filters", get_fetch_post: "Apply filters", get_xhr_post: "Apply filters", get_bound_post: "Apply filters"}[mode] || "Submit Invoice") + '</button>',
       "</form>",
     ].join("\n");
 
     const form = document.getElementById("expense-form");
-    form.addEventListener("submit", onSubmit);
+    if (["get_filter", "implicit_filter"].includes(mode)) {
+      form.action = "/filter-result";
+      form.dataset.nativeAction = "/filter-result";
+    } else {
+      form.addEventListener("submit", onSubmit);
+    }
+    if (new URLSearchParams(location.search).has("collapsed")) {
+      const details = document.createElement("details");
+      details.innerHTML = '<summary>Billing account</summary><input name="billing_vendor" value="Acme Billing" hidden>';
+      form.append(details);
+    }
     if (mode === "no_fill_receipt") {
       document.getElementById("vendor").value = "Kestrel Supply Co.";
       document.getElementById("invoice").value = "INV-8812";

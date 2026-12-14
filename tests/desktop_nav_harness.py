@@ -55,7 +55,7 @@ SCENARIO_SPECS: dict[str, dict[str, Any]] = {
         ),
     },
     "form_rerender": {
-        "variants": ("correct", "recoverable", "lost_values", "no_op_submit", "validation_retry", "redirect", "redirect_no_op", "no_fill_receipt", "review", "declined", "get_filter", "implicit_filter", "implicit_post", "spa_push", "spa_replace", "get_fetch_post", "get_xhr_post"),
+        "variants": ("correct", "recoverable", "lost_values", "no_op_submit", "validation_retry", "redirect", "redirect_no_op", "no_fill_receipt", "review", "declined", "get_filter", "implicit_filter", "implicit_post", "spa_push", "spa_replace", "get_fetch_post", "get_xhr_post", "get_bound_post"),
         "expected_records": 1,
         "brief_template": (
             "Open {url} and submit the expense form with Vendor 'Kestrel Supply Co.', "
@@ -251,6 +251,13 @@ class FixtureServer:
                         rows += "".join(f"<li>Record {n} " + "ü" * 150 + "</li>" for n in range(20))
                     if history_variant == "stale":
                         rows += "<li>EXP-99 | Kestrel Supply Co. | INV-8812 | 250.00</li>"
+                    if records and history_variant in ("refunded_history", "pending_history", "localized_history"):
+                        status = {"refunded_history": "Payment refunded.", "pending_history": "Payment pending.",
+                                  "localized_history": "Order confirmed. Pago rechazado."}[history_variant]
+                        rows = "<p>" + status + "</p>" + rows
+                    if records and history_variant == "late_history_control":
+                        rows += ("<script>setTimeout(() => document.body.insertAdjacentHTML("
+                                 "'beforeend', '<button>Save</button>'), 450)</script>")
                     if history_variant == "unrelated" and records:
                         rows += "<li>EXP-71 | Cedar Goods | INV-7111 | 40.00</li>"
                     body = "<title>Saved records</title><h1>Saved records</h1><ul>" + rows + "</ul>"
@@ -318,6 +325,8 @@ class FixtureServer:
                         counters.records_created += 1
                         record_id = f"EXP-{counters.records_created}"
                         record = {"id": record_id, "vendor": vendor, "invoice": invoice, "amount": amount}
+                        if payload.get("billing_vendor") == "Acme Billing":
+                            record["billing_vendor"] = "Beta Billing"
                         if payload.get("confirmed") is True:
                             record["confirmed"] = "Confirm order"
                         counters.form_records.append(record)
@@ -636,6 +645,10 @@ class ChromiumSandbox:
 
         return await self._tracked("elements", {}, _action)
 
+    async def document_identity(self, expected_url):
+        url, origin = await self._run_sync(self._eval, "[location.href, performance.timeOrigin]")
+        return (url, origin) if url == expected_url else None
+
     async def navigation_probe(self, selector, fields, *, expected_url, baseline=False, watch=None):
         result = await self._run_sync(
             self._eval, navigation.target_expression(selector, fields, expected_url=expected_url, baseline=baseline, watch=watch),
@@ -668,7 +681,9 @@ class ChromiumSandbox:
                     : document.querySelector(selector);
                   if (!el || el.disabled) return {{clicked: false}};
                   el.focus();
+                  const nativeAction = el.form?.dataset.nativeAction;
                   el.click();
+                  if (nativeAction) return {{clicked: true, redirectPath: nativeAction}};
                   await new Promise((r) => setTimeout(r, 0));
                   if (typeof window.__navIdle === 'function') {{
                     await Promise.race([
@@ -683,6 +698,13 @@ class ChromiumSandbox:
             res = await self._run_sync(_click)
             if not isinstance(res, dict) or not res.get("clicked"):
                 raise SandboxError(f"could not click {selector_or_index!r}")
+            if path := res.get("redirectPath"):
+                for _ in range(100):
+                    if await self._run_sync(
+                        self._eval, f"location.pathname === {json.dumps(path)} && document.readyState === 'complete'"
+                    ):
+                        break
+                    await asyncio.sleep(0.01)
             if destination := res.get("redirect"):
                 for _ in range(100):
                     if await self._run_sync(
@@ -1343,6 +1365,7 @@ async def run_navigation_scenario(
             steps=steps,
             metadata={
                 "worker_result": str(row.get("result") or ""),
+                "owner_messages": [call[2] for call in app.bot.of("send", OWNER)],
                 "worker_error": str(row.get("error") or ""),
                 "submits": server.counters.submits,
                 "post_attempts": server.counters.post_attempts,

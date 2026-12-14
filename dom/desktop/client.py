@@ -502,6 +502,14 @@ class SandboxClient:
                 return inner
         return None
 
+    async def document_identity(self, expected_url: str) -> tuple[str, float] | None:
+        result = await self._eval_dict(
+            "({href: location.href, time_origin: performance.timeOrigin})",
+        )
+        if result and result.get("href") == expected_url and type(result.get("time_origin")) in (float, int):
+            return expected_url, result["time_origin"]
+        return None
+
     async def navigation_probe(
         self, selector: str | int | None, fields: list[str], *, expected_url: str, baseline: bool = False,
         watch: tuple[str, bool] | None = None,

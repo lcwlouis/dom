@@ -20,11 +20,17 @@ class Blocked(StrEnum):
     DOWNLOAD_MISSING = "download_missing"
 
 
+UNCONFIRMED_DETAIL = (
+    "I tried to submit the form, but I couldn't confirm it saved.",
+    "Check the site's saved records or the submission status before trying again.",
+)
+
+
 _MESSAGES = {
     Blocked.PAGE_CYCLE: "Pagination returned to a page already visited.",
     Blocked.FIELD_NOT_RETAINED: "The page did not keep a form value after it was filled.",
     Blocked.SUBMIT_UNVERIFIED: "The submission could not be verified in the site's saved records. Check there before retrying.",
-    Blocked.SUBMITTED_UNCONFIRMED: "I submitted it but couldn't confirm it saved. Check the page before retrying.",
+    Blocked.SUBMITTED_UNCONFIRMED: " ".join(UNCONFIRMED_DETAIL),
     Blocked.EXPORT_STALLED: "The export stopped reporting progress.",
     Blocked.HANDOFF_UNVERIFIED: "The browser page was not checked after the handoff.",
     Blocked.DOWNLOAD_MISSING: "The requested download was not available.",
@@ -136,7 +142,7 @@ _FAILURE = re.compile(
     r"\b(?:declined|unable|failed|not charged|not saved|not placed|not confirmed|not created|"
     r"rejected|denied|unsuccessful|cancelled|canceled|could not|couldn['’]t|cannot|can['’]t|"
     r"went wrong|insufficient|refused|voided|problems?|invalid|try again|"
-    r"refund(?:ed)?|revers(?:al|ed)|pending|processing|awaiting|on hold|in progress|disputed|expired|"
+    r"rechazad[oa]s?|reembolsad[oa]s?|pendiente|anulad[oa]s?|refund(?:ed)?|revers(?:al|ed)|pending|processing|awaiting|on hold|in progress|disputed|expired|"
     r"(?:http|status)\s*[: ]?\s*[45]\d{2})\b",
     re.I,
 )
@@ -176,30 +182,8 @@ def has_conflicting_status(text: str, values: set[str]) -> bool:
     return False
 
 
-def receipt_candidates(text: str) -> list[str]:
-    """Keep confirmation and data inside one section, with no competing records."""
-    lines = text.splitlines()
-    if len(lines) > 80 or len({m[0].casefold() for m in _RECORD_ID.finditer(text)}) > 1:
-        return []
-    sections: list[list[str]] = [[]]
-    for line in lines:
-        if line.lstrip().startswith("#"):
-            sections.append([])
-        if line.strip():
-            sections[-1].append(line)
-    candidates = []
-    for section in sections:
-        if not _CONFIRMATION.search("\n".join(section)):
-            continue
-        rows = [line for line in section if "|" in line]
-        if rows:
-            if len(rows) == 1:
-                candidates.append(normalized(rows[0].removeprefix("- ")))
-            continue
-        # Use a single bounded detail block, never concatenate data under different headings.
-        if len(section) <= 8:
-            candidates.append(normalized(" ".join(line.lstrip("# ").removeprefix("- ") for line in section)))
-    return candidates
+def record_ids(text: str) -> set[str]:
+    return {normalized(match[0]) for match in _RECORD_ID.finditer(text)}
 
 
 EXPORT_STALL_SECONDS = 2.0
@@ -218,7 +202,8 @@ class Navigation:
     baseline_rows: set[str] = field(default_factory=set)
     readback: set[str] = field(default_factory=set)
     submitted_values: set[str] = field(default_factory=set)
-    submit_document: tuple[float, str] | None = None
+    receipt_document: tuple[float, str] | None = None
+    form_complete: bool = False
     submit_site: str = ""
     needs_receipt: bool = False
     completed: tuple[tuple, str | int | None, frozenset[str]] | None = None
@@ -267,72 +252,64 @@ class Navigation:
         self.submit_target = target
         self.readback.clear()
         self.needs_receipt = True
-        self.submitted_values = {normalized(v) for v in self.filled.values() if v.strip()}
         snapshot = snapshot or {}
-        if snapshot.get("prefilled_complete") is True:
-            self.submitted_values.update(normalized(v) for v in snapshot.get("prefilled", [])[:8]
-                                         if isinstance(v, str) and v.strip())
-        elif (snapshot.get("target") or {}).get("hasForm"):
-            self.submitted_values.clear()  # A truncated form is insufficient to prove which record was written.
-        self.submit_document = document_identity(snapshot)
+        self.receipt_document = None
+        self.form_complete = snapshot.get("prefilled_complete") is True
+        self.submitted_values = {
+            normalized(value) for value in snapshot.get("prefilled", [])
+            if isinstance(value, str) and value.strip()
+        } if self.form_complete else set()
         self.submit_site = urlsplit(url).hostname or ""
-        self.baseline_url = str(baseline.get("url", "")) if isinstance(baseline, dict) else ""
-        rows = baseline.get("rows") if isinstance(baseline, dict) else None
-        self.baseline_rows = {receipt_row(row) for row in rows[:RECEIPT_ROWS] if isinstance(row, str)} if isinstance(rows, list) else set()
+        self.baseline_url = ""
+        self.baseline_rows.clear()
+        if self.form_complete:
+            self.submitted_values.update(normalized(value) for value in self.filled.values() if value.strip())
+        if isinstance(baseline, dict) and baseline.get("complete") is True:
+            history, rows = baseline.get("url"), baseline.get("rows")
+            if (isinstance(history, str) and page_key(history)[:2] == page_key(url)[:2]
+                    and page_key(history) != page_key(url) and isinstance(rows, list)
+                    and len(rows) <= RECEIPT_ROWS and all(isinstance(row, str) for row in rows)):
+                self.baseline_url = history
+                self.baseline_rows = {receipt_row(row) for row in rows}
 
     def receipt_page(self, landed: str) -> bool:
-        if not self.submit_url or not landed or page_key(landed) == page_key(self.submit_url):
-            return False
-        if page_key(landed)[:2] != page_key(self.submit_url)[:2]:
-            return False
-        return not self.baseline_url or page_key(landed) == page_key(self.baseline_url)
+        return bool(self.baseline_url and landed and page_key(landed) == page_key(self.baseline_url))
 
-    def observe_receipt(self, landed: str, text: str, *, from_submit: bool = False,
-                        landing: dict | None = None) -> None:
-        if not self.receipt_page(landed):
-            return
-        if (_ERROR.search(text) or any(key.casefold() == "error" for key, _ in
-                                      parse_qsl(urlsplit(landed).query, keep_blank_values=True))):
-            return
-        if not self.submitted_values:
-            return
-        if self.baseline_url:
-            lines = text.splitlines()[:80]
-            lines = [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
-            candidates = [
-                normalized(line.removeprefix("- ").strip())
-                for line in lines[:RECEIPT_ROWS]
-                if len(line) <= 500 and receipt_row(line.removeprefix("- ").strip()) not in self.baseline_rows
-            ]
-            if self.submitted_values and not any(any(char.isalpha() for char in value) for value in self.submitted_values):
-                return
-        else:
-            landing = landing or {}
-            if (not from_submit or landing.get("active_submit") is not False
-                    or landing.get("frames_verified") is not True):
-                return
-            document = document_identity(landing)
-            if (self.submit_document is None or document is None or document[0] == self.submit_document[0]
-                    or page_key(document[1]) != page_key(landed)):
-                return
-            query = parse_qsl(urlsplit(landed).query, keep_blank_values=True)
-            status = landing.get("http_status")
-            if (landing.get("failure_text") is not False or has_conflicting_status(text, self.submitted_values)
-                    or type(status) is int and status >= 400
-                    or any(key.casefold() in ("status", "payment_status") and value.casefold() not in _SETTLED
-                           for key, value in query)):
-                return
-            candidates = receipt_candidates(text)
-        identifying = any(any(char.isalpha() for char in value) for value in self.submitted_values)
-        for candidate in candidates:
-            if self.baseline_url and has_conflicting_status(candidate, self.submitted_values):
+    def receipt_records(self, landed: str, text: str, landing: dict | None) -> set[str]:
+        if not self.receipt_page(landed) or not self.form_complete or not self.submitted_values:
+            return set()
+        landing = landing or {}
+        query = parse_qsl(urlsplit(landed).query, keep_blank_values=True)
+        document = document_identity(landing)
+        if (landing.get("active_submit") is not False or landing.get("frames_verified") is not True
+                or landing.get("failure_text") is not False or document is None
+                or page_key(document[1]) != page_key(landed)
+                or type(landing.get("http_status")) is not int or not 200 <= landing["http_status"] < 300
+                or len(text) >= 8000 or _ERROR.search(text) or has_conflicting_status(text, self.submitted_values)
+                or any(key.casefold() == "error" or key.casefold() in ("status", "payment_status")
+                       and value.casefold() not in _SETTLED for key, value in query)):
+            return set()
+        rows = landing.get("records")
+        if not isinstance(rows, list) or len(rows) > RECEIPT_ROWS:
+            return set()
+        known_ids = set().union(*(record_ids(row) for row in self.baseline_rows))
+        candidates = set()
+        for row in rows:
+            if not isinstance(row, str):
                 continue
-            if (8 <= len(candidate) <= 500 and (identifying or _RECORD_ID.search(candidate))
-                    and all(includes(candidate, value) for value in self.submitted_values)):
-                self.readback.add(candidate)
-                if len(self.readback) >= RECEIPT_ROWS:
-                    break
+            ids = record_ids(row)
+            candidate = normalized(row)
+            if (len(ids) == 1 and not ids & known_ids and receipt_row(row) not in self.baseline_rows
+                    and self.submitted_values <= {field.strip() for field in candidate.split("|")}):
+                candidates.add(candidate)
+        return candidates if len(candidates) == 1 else set()
+
+    def observe_receipt(self, landed: str, text: str, *, landing: dict | None = None) -> None:
+        if self.submit_url is None:
+            return
+        self.readback = self.receipt_records(landed, text, landing)
         if self.readback:
+            self.receipt_document = document_identity(landing)
             self.completed = (page_key(self.submit_url)[:3], self.submit_target, frozenset(self.submitted_values))
             self.submit_url = None
             self.filled.clear()
@@ -382,11 +359,11 @@ class Navigation:
 
 def message(reason: Blocked, site: str = "") -> str:
     if reason == Blocked.SUBMITTED_UNCONFIRMED and site:
-        return f"Blocked [{reason}]. I submitted it but couldn't confirm it saved. Check the page on {site} before retrying."
+        return f"Blocked [{reason}]. I tried to submit the form, but I couldn't confirm it saved. Check the record or its status on {site} before trying again."
     return f"Blocked [{reason}]. {_MESSAGES[reason]}"
 
 # The evaluate endpoint has a 4 KiB response cap. Only inspect named targets and
-# never return a password, hidden value, or arbitrary document HTML.
+# never return credentials or arbitrary document HTML.
 def target_expression(selector: str | int | None, fields: list[str], *, expected_url: str, baseline: bool = False,
                       watch: tuple[str, bool] | None = None) -> str:
     return f"""(async () => {{
@@ -461,6 +438,20 @@ def target_expression(selector: str | int | None, fields: list[str], *, expected
       result.active_submit = inspect(document, 0);
       result.frames_verified = readable;
       result.failure_text = failed;
+      const recordRows = (doc) => {{
+        const nodes = doc.querySelectorAll('li, tr');
+        if (nodes.length > {RECEIPT_ROWS}) return null;
+        const rows = [];
+        for (const node of nodes) {{
+          if (node.querySelector('li, tr')) return null;
+          const text = node.localName === 'tr' ? Array.from(node.cells).map(cell => cell.textContent).join(' | ') : node.textContent;
+          const value = text.trim().replace(/\\s+/g, ' ');
+          if (size(value) > {RECEIPT_ROW_BYTES}) return null;
+          if (value) rows.push(value);
+        }}
+        return rows;
+      }};
+      if (!el || selector === null) result.records = recordRows(document);
       const nav = performance.getEntriesByType('navigation')[0];
       result.http_status = nav?.responseStatus ?? null;
       result.time_origin = performance.timeOrigin;
@@ -473,7 +464,16 @@ def target_expression(selector: str | int | None, fields: list[str], *, expected
         try {{
           if (start) {{
             window[dispose]?.();
-            sessionStorage.setItem(key, token + ":read");
+            sessionStorage.setItem(key, token + ":unknown");
+            let nativeSubmit;
+            const trackSubmit = (event) => {{ if (event.target === form) nativeSubmit = event; }};
+            const trackNavigation = () => {{
+              if (nativeSubmit && !nativeSubmit.defaultPrevented &&
+                  sessionStorage.getItem(key) === token + ":unknown")
+                sessionStorage.setItem(key, token + ":native-get");
+            }};
+            document.addEventListener('submit', trackSubmit, true);
+            window.addEventListener('pagehide', trackNavigation);
             const seen = (method) => {{
               if (!['GET', 'HEAD', 'OPTIONS'].includes(String(method || 'GET').toUpperCase())) {{
                 try {{
@@ -498,18 +498,15 @@ def target_expression(selector: str | int | None, fields: list[str], *, expected
               return Reflect.apply(sendBefore, this, arguments);
             }}
             const restore = () => {{
+              document.removeEventListener('submit', trackSubmit, true);
+              window.removeEventListener('pagehide', trackNavigation);
               if (window.fetch === fetchObserved) window.fetch = fetchBefore;
               if (XMLHttpRequest.prototype.open === openObserved) XMLHttpRequest.prototype.open = openBefore;
               if (XMLHttpRequest.prototype.send === sendObserved) XMLHttpRequest.prototype.send = sendBefore;
               if (window[dispose] === restore) delete window[dispose];
             }};
             window[dispose] = restore;
-            setTimeout(() => {{
-              restore();
-              try {{
-                if (sessionStorage.getItem(key) === token + ":read") sessionStorage.setItem(key, token + ":unknown");
-              }} catch {{}}
-            }}, 1200);
+            setTimeout(restore, 1200);
             window.fetch = fetchObserved;
             XMLHttpRequest.prototype.open = openObserved;
             XMLHttpRequest.prototype.send = sendObserved;
@@ -528,22 +525,30 @@ def target_expression(selector: str | int | None, fields: list[str], *, expected
       if (!{json.dumps(baseline)}) return result;
       if (form) {{
         const prefilled = [];
-        let complete = form.elements.length <= 40;
+        const implicitSubmitter = el?.matches('input:not([type=submit], [type=image])') &&
+          Array.from(form.elements).slice(0, 40).some(field => field.name && field.type === 'submit' && !field.matches(':disabled'));
+        let complete = form.elements.length <= 40 && el?.type !== 'image' && !implicitSubmitter;
         for (const field of Array.from(form.elements).slice(0, 40)) {{
-          if (!field.matches('input, textarea, select') || field.matches(':disabled') ||
-              !field.getClientRects().length || /^(password|hidden|file|submit|image|button|reset)$/i.test(field.type) ||
-              (/^(checkbox|radio)$/i.test(field.type) && !field.checked)) continue;
-          if (/^(?:current-password|new-password|one-time-code|cc-)/i.test(field.autocomplete || '')) continue;
-          let value = field.value.trim();
-          if (/^(checkbox|radio)$/i.test(field.type)) value = field.labels?.[0]?.innerText?.trim() || value;
-          if (field.localName === 'select' && field.selectedOptions.length === 1)
-            value = field.selectedOptions[0].textContent.trim() || value;
-          if (!value) continue;
-          if (prefilled.length === 8 || size(value) > 100 || size([...prefilled, value]) > 550) {{
+          if (!field.name || field.matches(':disabled') ||
+              (/^(checkbox|radio)$/i.test(field.type) && !field.checked) ||
+              (/^(submit|image)$/i.test(field.type) && field !== el) ||
+              /^(button|reset)$/i.test(field.type)) continue;
+          if (!field.matches('input, textarea, select, button') ||
+              /^(password|file|image)$/i.test(field.type) ||
+              /^(?:current-password|new-password|one-time-code|cc-)/i.test(field.autocomplete || '') ||
+              /password|secret|token|csrf|credential/i.test(field.name)) {{
             complete = false;
-            break;
+            continue;
           }}
-          prefilled.push(value);
+          const captured = field.localName === 'select'
+            ? Array.from(field.selectedOptions).filter(option => !option.matches(':disabled')).map(option => option.value)
+            : [field.value];
+          if (field.hasAttribute('dirname') || captured.some(value => !value.trim() || size(value) > 100) ||
+              prefilled.length + captured.length > 8 || size([...prefilled, ...captured]) > 550) {{
+            complete = false;
+            continue;
+          }}
+          prefilled.push(...captured);
         }}
         result.prefilled = prefilled;
         result.prefilled_complete = complete;
@@ -555,7 +560,7 @@ def target_expression(selector: str | int | None, fields: list[str], *, expected
         /^(?:saved records|(?:view )?(?:payment |order |record )?history|view records)$/i.test(a.textContent.trim()));
       if (!link) return result;
       try {{
-        const response = await fetch(link.href, {{redirect: 'error', signal: AbortSignal.timeout(2500)}});
+        const response = await fetch(link.href, {{redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(2500)}});
         if (!response.ok || !response.headers.get('content-type')?.startsWith('text/html')) return result;
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
@@ -569,12 +574,10 @@ def target_expression(selector: str | int | None, fields: list[str], *, expected
         }}
         const doc = new DOMParser().parseFromString(body + decoder.decode(), 'text/html');
         if (link.href.length > 256) return result;
-        const rows = Array.from(doc.querySelectorAll('li, tr, p')).slice(0, {RECEIPT_ROWS}).map((row) => {{
-          let value = row.textContent.trim().replace(/\\s+/g, ' ').slice(0, 500);
-          while (size(value) > {RECEIPT_ROW_BYTES}) value = value.slice(0, -1);
-          return value;
-        }});
-        const record = {{url: link.href, rows}};
+        const rows = recordRows(doc);
+        if (!rows || !doc.querySelector('ul, ol, table') || doc.querySelector('form, script, iframe, frame') ||
+            new RegExp({json.dumps(_FAILURE.pattern)}, 'i').test(doc.body?.textContent || '')) return result;
+        const record = {{url: link.href, rows, complete: true}};
         if (size(result) + size(record) < 3750) result.baseline = record;
       }} catch {{}}
       return result;

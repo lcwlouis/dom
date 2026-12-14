@@ -787,11 +787,13 @@ async def test_indexed_search_form_is_classified_by_the_probe(make_app):
         watch = kwargs.get("watch")
         return {
             "target": {"tag": "button", "type": "submit", "text": "Go", "hasForm": True, "search": True},
-            **({"write_observer": "ready" if watch[1] else "read"} if watch else {}),
+            "time_origin": 1 if watch and watch[1] else 2, "navigation_url": sandbox.url,
+            **({"write_observer": "ready" if watch[1] else "native-get"} if watch else {}),
         }
 
     async def click(selector_or_index):
         assert selector_or_index == 0
+        sandbox.url += "?q=ledger"
         return {"success": True}
 
     sandbox.elements, sandbox.navigation_probe, sandbox.click = elements, probe, click
@@ -926,7 +928,8 @@ async def test_signature_requires_an_existing_visit_grant_and_honors_never(make_
     assert captures == [True]
 
 
-async def test_receipt_rechecks_for_late_controls_before_confirmation(make_app):
+@pytest.mark.parametrize("active_after", [1, 2], ids=["during-settle", "before-finish"])
+async def test_receipt_rechecks_for_late_controls_before_confirmation(make_app, active_after):
     app = make_app()
     worker = await worker_for(
         app, call("click", selector_or_index="#pay"),
@@ -944,10 +947,11 @@ async def test_receipt_rechecks_for_late_controls_before_confirmation(make_app):
                 "target": {"tag": "button", "type": "submit", "text": "Pay", "hasForm": True, "method": "post"},
                 "prefilled_complete": True, "prefilled": ["Acme Corp", "250"],
                 "time_origin": 1, "navigation_url": form,
+                "baseline": {"url": landed, "rows": [], "complete": True},
             }
         landing_probes += 1
-        return {"active_submit": landing_probes > 1, "frames_verified": True, "failure_text": False,
-                "time_origin": 2, "navigation_url": landed, "http_status": 200}
+        return {"active_submit": landing_probes > active_after, "frames_verified": True, "failure_text": False,
+                "time_origin": 2, "navigation_url": landed, "http_status": 200, "records": ["EXP-1 | Acme Corp | 250"]}
 
     async def click(selector_or_index):
         worker.sandbox.url = landed
@@ -960,5 +964,37 @@ async def test_receipt_rechecks_for_late_controls_before_confirmation(make_app):
     task_id = await worker.enqueue(OWNER, "Pay the fixture invoice")
     await wait_task(worker)
     row = await task_row(app, task_id)
-    assert landing_probes == 2
-    assert "submitted_unconfirmed" in row["result"]
+    assert landing_probes == active_after + 1
+    assert "submit_unverified" in row["result"]
+
+@pytest.mark.parametrize("during", ["policy", "capture"])
+async def test_signature_discards_redirects_and_same_url_document_changes(make_app, monkeypatch, during):
+    app = make_app()
+    worker = await worker_for(app)
+    await app.desktop_permissions.set_site_rule("denied.example.org", "visit_site", "never")
+    sandbox = worker.sandbox
+    run = SimpleNamespace(navigation=True, secret_pages=None, sites={"example.org"})
+    captures = []
+    time_origin = 1
+
+    async def document_identity(url):
+        return (url, time_origin) if url == sandbox.url else None
+
+    async def capture():
+        nonlocal time_origin
+        captures.append(sandbox.url)
+        time_origin += 1
+        return b"synthetic image"
+
+    resolve = app.desktop_permissions.resolve
+
+    async def resolve_and_redirect(action, site):
+        result = await resolve(action, site)
+        if during == "policy":
+            sandbox.url = "https://denied.example.org/"
+        return result
+
+    monkeypatch.setattr(app.desktop_permissions, "resolve", resolve_and_redirect)
+    sandbox.document_identity, sandbox.screenshot = document_identity, capture
+    assert not (await worker._signature(sandbox, {"name": "click", "arguments": "{}"}, "", run))[-1]
+    assert captures == ([] if during == "policy" else ["https://example.org/"])
