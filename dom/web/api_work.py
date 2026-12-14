@@ -67,6 +67,10 @@ class Cancel(Strict):
     id: PublicRef
 
 
+class CancelReminder(Cancel):
+    expected: str | None = Field(default=None, min_length=1, max_length=64)
+
+
 class Reinstate(Remove):
     when: str = Field(default="", max_length=40)  # a new local time, for a one-off whose own has passed
 
@@ -388,7 +392,8 @@ async def _reminder_rows(app, focus: int | None = None) -> dict:
     now = app.dispatch.now()
     limit = len(await app.dispatch.reminders.active()) + HISTORY_SHOWN  # the list puts active ones first
     total = await app.store.count_reminders(app.owner_id) if app.owner_id is not None else 0
-    return {"linked": await linked_ref(app, "r", focus), "total": total, "reminders": [{
+    return {"timezone": app.config.timezone, "now": now.isoformat(),
+            "linked": await linked_ref(app, "r", focus), "total": total, "reminders": [{
         "id": row["public_id"], "due": row["due_local"], "due_at": row["due_at_local"],
         "importance": row["importance"], "repeat": row["repeat"],
         "status": row["status"], "undeliverable": bool(row["undeliverable"]), "text": row["text"],
@@ -472,11 +477,13 @@ async def _made(app, reminder_id: int, tz, *, created: bool) -> dict:
 @router.post(PREFIX + "/reminders/cancel")
 async def cancel_reminder(request: Request) -> dict:
     app = owner_app(request)
-    update = await _input(request, Cancel)
+    update = await _input(request, CancelReminder)
     key = await ref_key(app, "r", update.id)
-    changed = await app.dispatch.reminders.cancel(key)
+    changed = await app.dispatch.reminders.cancel(key, update.expected)
     ref = await app.store.public_id("r", key)
     message = f"Cancelled reminder #{ref}." if changed else f"Reminder #{ref} is no longer active."
+    if not changed and update.expected:
+        message = "This reminder changed or is no longer active. Review the refreshed list."
     return {"ok": bool(changed), "message": message, **await _reminder_rows(app)}
 
 

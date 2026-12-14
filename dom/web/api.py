@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 
 from dom import traits
@@ -220,21 +220,29 @@ async def home_api(request: Request) -> dict:
 
 
 @router.get("/api/home/calendar")
-async def home_calendar_api(request: Request) -> dict:
+async def home_calendar_api(request: Request, limit: int = Query(3, ge=1, le=20)) -> dict:
     """Separate from Home's local refresh so Google cannot hold up the page."""
     app = owner_app(request)
     now = app.dispatch.now().astimezone(ZoneInfo(app.config.timezone))
     try:
-        events = await next_calendar_events(app.google, now)
+        result = await next_calendar_events(app.google, now, limit)
     except Exception as exc:
         log.warning("Home calendar unavailable (%s)", type(exc).__name__)
-        events = []
-    return {"events": [
-        upcoming_row(
+        result = {"status": "failed", "items": [], "failed": 1}
+    status = result["status"]
+    reasons = {
+        "ok": "", "off": "Calendar Read is off.", "disconnected": "Google Calendar is disconnected.",
+        "failed": "Couldn't read Google Calendar.",
+        "partial": "One calendar couldn't be read." if result["failed"] == 1 else "Some calendars couldn't be read.",
+    }
+    return {
+        "status": status, "reason": reasons[status], "scope": "primary + Dom's calendars", "days": 2,
+        "now": now.isoformat(), "timezone": app.config.timezone,
+        "events": [upcoming_row(
             item["start"], now, "calendar", item["title"],
             ("Today" if item["start"].date() == now.date() else "Tomorrow") + " · all day" if item["all_day"] else "",
-        ) for item in events
-    ]}
+        ) | {"end": item["end"].isoformat(), "all_day": item["all_day"]} for item in result["items"]],
+    }
 
 
 @cache

@@ -184,7 +184,8 @@
 
   async function toggleStatus(job: ScheduledJob) {
     const path = job.status === "active" ? "/api/work/jobs/pause" : "/api/work/jobs/resume";
-    const ok = await page.write(path, { id: job.id });
+    const ok = await page.write(path, { id: job.id, expected: job.updated_at });
+    if (!ok) await page.load();
     if (ok && expanded[job.id]) void loadRuns(job.id);
   }
 
@@ -194,7 +195,7 @@
       if (editingId === job.id) editingId = null;
       const { [job.id]: _, ...rest } = previews;
       previews = rest;
-    }
+    } else await page.load();
   }
 
   async function previewJob(job: ScheduledJob) {

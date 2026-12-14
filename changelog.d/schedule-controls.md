@@ -1,0 +1,1 @@
+- **Safer schedule controls.** Jobs reject stale pause and resume requests, calendar reads report missing data, and reminders include the owner clock and support checked cancellation.
