@@ -3222,6 +3222,7 @@ class DesktopWorker:
         self.handoff_reason = reason
         self.handoff_deadline = deadline
         cancelled = False
+        observation = None
         try:
             async with asyncio.timeout_at(deadline):
                 row = await self.app.store.update_desktop_task(
@@ -3229,7 +3230,8 @@ class DesktopWorker:
                 )
                 if row is None:
                     raise asyncio.CancelledError
-                await inspection.record("handoff", "handoff", "waiting_owner", "session")
+                # A slow recorder must not consume the owner's handoff window before the card goes out.
+                observation = asyncio.create_task(inspection.record("handoff", "handoff", "waiting_owner", "session"))
                 await self.app.dispatch.desktop_handoff(task_id, steps, chat_id, reason, host, observed, self.container)
                 await done.wait()
         except TimeoutError:
@@ -3239,6 +3241,10 @@ class DesktopWorker:
             cancelled = True
             raise
         finally:
+            if observation is not None:
+                if not observation.done():
+                    observation.cancel()
+                await asyncio.gather(observation, return_exceptions=True)
             self._handoff = None
             self.handoff_host = None
             self.handoff_reason = None

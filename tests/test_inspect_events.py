@@ -426,3 +426,88 @@ async def test_recorder_failure_does_not_fail_worker_or_log_payload(make_app, mo
     assert summary["headline"] == "No activity reported yet"
     assert "Could not record desktop inspection observation" in caplog.text
     assert "raw recorder failure marker" not in caplog.text
+
+
+async def test_headless_build_records_worker_observations_without_browser_tools(make_app, monkeypatch):
+    from dom import projects
+    from dom.desktop import build, subscription
+    from test_desktop_worker import wait_task, worker_for
+
+    app = make_app()
+    worker = await worker_for(app, {"content": '{"bubbles":[{"text":"done"}]}'})
+    desktop = app.config.desktop
+    settings = desktop.builds.subscription.model_copy(update={"enabled": True})
+    builds = desktop.builds.model_copy(update={"subscription": settings})
+    app.config = app.config.model_copy(update={"desktop": desktop.model_copy(update={"builds": builds})})
+
+    project = build.Build(
+        "owner", "fixture", "build_test", projects.Manifest("fixture", "synthetic"), "public",
+        home=app.home.root, engine=projects.SUBSCRIPTION, approved=True,
+        limits={"minutes": 1, "steps": 5}, policy=settings.policy(),
+    )
+
+    async def open_build(*args):
+        return project
+
+    async def close_build(*args):
+        return ()
+
+    async def no_op(*args, **kwargs):
+        pass
+
+    async def drive(*args, **kwargs):
+        return subscription.Result(claim="done", error="raw headless error marker")
+
+    async def discard(*args, **kwargs):
+        return True
+
+    async def network(*args, **kwargs):
+        return {}
+
+    monkeypatch.setattr(worker, "_open_build", open_build)
+    monkeypatch.setattr(worker, "_close_build", close_build)
+    monkeypatch.setattr(worker, "_return_build", no_op)
+    monkeypatch.setattr(subscription, "open_sandbox", no_op)
+    monkeypatch.setattr(subscription, "launch", lambda *args: ())
+    monkeypatch.setattr(subscription, "drive", drive)
+    monkeypatch.setattr(subscription, "discard", discard)
+    monkeypatch.setattr(subscription, "network", network)
+
+    task_id = await worker.enqueue(OWNER, "Build the headless fixture")
+    await wait_task(worker)
+    events = await inspect_events.recent(app.store, task_id)
+    assert [(event.phase, event.outcome) for event in reversed(events) if event.kind == "build"] == [
+        ("prepare", "ok"), ("act", "failed"),
+    ]
+    assert "raw headless error marker" not in str([event.to_dict() for event in events])
+    assert all(not schemas for _, schemas, _ in app.client.requests)
+
+
+async def test_slow_handoff_record_cannot_delay_the_owner_card(make_app, monkeypatch):
+    import asyncio
+
+    from test_desktop_worker import call, task_row, wait_task, worker_for
+
+    app = make_app()
+    worker = await worker_for(
+        app, call("handoff", reason="Sign in"), call("read_page"), call("finish", result="Finished"),
+        {"content": '{"bubbles":[{"text":"done"}]}'}, handoff_seconds=0.3,
+    )
+    original = inspect_events.record
+    recorder_entered = asyncio.Event()
+
+    async def slow_record(*args, **kwargs):
+        if kwargs["kind"] == "handoff" and kwargs["outcome"] == "waiting_owner":
+            recorder_entered.set()
+            await asyncio.Future()
+        return await original(*args, **kwargs)
+
+    async def resume_from_card(task_id, steps, chat_id, *args):
+        await recorder_entered.wait()
+        assert await worker.resume(chat_id, task_id, steps)
+
+    monkeypatch.setattr(inspect_events, "record", slow_record)
+    monkeypatch.setattr(app.dispatch, "desktop_handoff", resume_from_card)
+    task_id = await worker.enqueue(OWNER, "Sign in to the local fixture")
+    await wait_task(worker)
+    assert (await task_row(app, task_id))["status"] == "done"

@@ -44,7 +44,8 @@ class Task:
 
     async def retry(self, phase: str, reason: str) -> None:
         try:
-            self.attempt = await self.store.bump_desktop_task_attempt(self.task_id, self.chat_id)
+            async with asyncio.timeout(1):
+                self.attempt = await self.store.bump_desktop_task_attempt(self.task_id, self.chat_id)
         except Exception:
             self.attempt = None  # An uncertain increment must not put the new observations in the old attempt.
             log.warning("Could not advance desktop inspection attempt")
