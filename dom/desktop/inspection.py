@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import weakref
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import wraps
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
     from dom.store.store import Store
 
 log = logging.getLogger(__name__)
+SCREEN_TTL = 60
 
 
 @dataclass
@@ -117,7 +119,16 @@ def permitted_screen(run, client, url: str, data: bytes, redact) -> None:
         host = url_host(url)
         site = normalize_site(host) if host else None
         if host and site and site in run.sites and redact(client, host, run) == host:
-            current.screen = Screen(host, site, datetime.now(timezone.utc), data)
+            shot = Screen(host, site, datetime.now(timezone.utc), data)
+            # Neither the callback nor its context should keep a replaced capture or worker alive.
+            owner, captured = weakref.ref(current), weakref.ref(shot)
+
+            def expire() -> None:
+                if (worker := owner()) is not None and worker.screen is captured():
+                    worker.screen = None
+
+            asyncio.get_running_loop().call_later(SCREEN_TTL, expire, context=Context())
+            current.screen = shot
     except Exception:
         log.warning("Could not prepare inspector screen")
 
@@ -125,15 +136,14 @@ def permitted_screen(run, client, url: str, data: bytes, redact) -> None:
 async def read_screen(app, task_id: int, attempt: int) -> dict | None:
     key = (id(app.store), app.owner_id, task_id)
     current = _live.get(key)
-    if not current or current.attempt != attempt or not (shot := current.screen):
+    if not current or current.attempt != attempt or current.screen is None:
         return None
-    if await app.desktop_permissions.resolve("visit_site", shot.site) == "never":
-        if current.screen is shot:
-            current.screen = None
+    captured = weakref.ref(current.screen)
+    denied = await app.desktop_permissions.resolve("visit_site", current.screen.site) == "never"
+    shot = captured()
+    if shot is None or _live.get(key) is not current or current.screen is not shot or current.attempt != attempt:
         return None
-    if _live.get(key) is not current or current.screen is not shot or current.attempt != attempt:
-        return None
-    if (datetime.now(timezone.utc) - shot.at).total_seconds() >= 60:
+    if denied or (datetime.now(timezone.utc) - shot.at).total_seconds() >= SCREEN_TTL:
         current.screen = None
         return None
     return {"host": shot.host, "at": shot.at.isoformat(), "png": base64.b64encode(shot.png).decode("ascii")}

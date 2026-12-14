@@ -1139,3 +1139,31 @@ async def test_inspector_screen_only_after_verified_owner_capture(make_app, brow
             await worker._owner_tool(run, sandbox, "save_screenshot", {})
             assert await screen()
         assert await screen() is None
+
+
+async def test_inspector_drops_idle_capture_without_read_or_tool(make_app, monkeypatch):
+    import weakref
+    from types import SimpleNamespace
+    from dom.desktop import inspection
+
+    app = make_app()
+    run = SimpleNamespace(task_id=1, chat_id=OWNER, sites={"example.org"}, guest=False, is_own=False,
+                          secret_pages=None, typed_secret=False, redactions=set())
+    client = SimpleNamespace(document_identity=lambda: None)
+    timers = []
+    with inspection.task(app.store, {"id": 1, "chat_id": OWNER}) as current:
+        monkeypatch.setattr(asyncio.get_running_loop(), "call_later",
+                            lambda delay, callback, **kwargs: timers.append((delay, callback)))
+        for suffix in (b"one", b"two"):
+            inspection.permitted_screen(run, client, "https://example.org", b"\x89PNG\r\n\x1a\n" + suffix,
+                                        lambda client, host, run: host)
+            assert current.screen is not None
+            if suffix == b"one":
+                first = weakref.ref(current.screen)
+        assert [delay for delay, _ in timers] == [60, 60]
+        assert first() is None  # the old timer must not retain the old capture
+        timers[0][1]()
+        assert current.screen.png.endswith(b"two")
+        latest = weakref.ref(current.screen)
+        timers[1][1]()
+        assert current.screen is None and latest() is None
