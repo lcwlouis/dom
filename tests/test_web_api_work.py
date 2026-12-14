@@ -720,6 +720,7 @@ async def test_desk_inspect_empty_then_changed_and_budget_extensions(make_app, b
         after = (await client.get("/api/work/desk")).json()
         inspect_data = after["task"]["inspect"]
         assert inspect_data["headline"] == "Testing group sync · Window A changed"
+        assert inspect_data["summary"] == "I recorded “Window A changed” while testing group sync."
         assert inspect_data["last_outcome"] == "changed"
         assert inspect_data["last_result"] == "Window A changed"
         assert inspect_data["age_seconds"] is not None
@@ -829,6 +830,11 @@ async def test_waiting_and_dm_notices_link_to_exact_task_and_attempt(make_app, b
         for button in row_buttons if button.url
     ]
     assert budget_buttons == [f"https://example.org/app/work?task={task_ref}&attempt=2"]
+    async with browser(app) as client:
+        desk = (await client.get("/api/work/desk?" + budget_buttons[0].split("?")[1])).json()
+        assert desk["task"]["id"] == task_ref
+        assert desk["task"]["inspect"]["attempt"] == 2
+        assert desk["task"]["inspect"]["last_result"] == "Window A changed"
 
 
 async def test_desk_active_task_inspect_never_leaks_other_attempt_and_missing_container_does_not_404(make_app, browser):
@@ -1023,3 +1029,101 @@ async def test_desk_headless_follows_the_task_not_the_container(
         else:
             task = desk["task"]
         assert task["headless"] is headless
+
+
+async def test_inspector_retry_keeps_failures_separate_from_current_checks(make_app, browser):
+    from dom.desktop import inspect_events
+
+    app = make_app()
+    two_containers(app)
+    task_id = await app.store.enqueue_desktop_task(OWNER, "Check draft")
+    await app.store.update_desktop_task(task_id, OWNER, ("queued",), "running")
+    app.store._conn.execute("UPDATE desktop_tasks SET project='draft' WHERE id=?", (task_id,))
+
+    async def observe(attempt, kind, phase, outcome, artifact):
+        await inspect_events.record(app.store, chat_id=OWNER, task_id=task_id, attempt=attempt,
+                                    kind=kind, phase=phase, outcome=outcome, artifact_kind=artifact)
+
+    await observe(1, "run_tests", "unit_tests", "failed", "tests")
+    await app.store.bump_desktop_task_attempt(task_id, OWNER)
+    await observe(2, "read", "explore", "ok", "file")
+    await observe(2, "edit", "edit", "unknown", "code")
+    await observe(2, "run_tests", "unit_tests", "ok", "tests")
+    await observe(2, "run_check", "plugin_load", "failed", "plugin")
+    async with browser(app) as client:
+        data = (await client.get("/api/work/desk")).json()["task"]["inspect"]
+        assert [(o["attempt"], o["outcome"]) for o in data["prior_failures"]] == [(1, "failed")]
+        assert all(o["attempt"] == 2 for o in data["observations"])
+        assert data["changes"] == [
+            {"name": "Plugin", "state": "Failed"}, {"name": "Tests", "state": "Passed"},
+            {"name": "Project code", "state": "Unconfirmed"},
+        ]
+
+
+async def test_inspector_screen_only_after_verified_owner_capture(make_app, browser):
+    import base64
+    from types import SimpleNamespace
+    from dom.desktop import inspection
+
+    app = make_app()
+    worker = await worker_for(app)
+    sandbox = worker.sandbox
+    sandbox.url = "https://example.org/private?token=hidden"
+    task_id = await app.store.enqueue_desktop_task(OWNER, "Inspect page")
+    await app.store.update_desktop_task(task_id, OWNER, ("queued",), "running")
+    row = await app.store.get_desktop_task(OWNER, task_id)
+    run = SimpleNamespace(task_id=task_id, chat_id=OWNER, sites={"example.org"}, guest=False, is_own=False,
+                          build=None, navigation=None, secret_pages=None, typed_secret=False, redactions=set(),
+                          screenshots={})
+    version = 1
+    change = False
+    png = b"\x89PNG\r\n\x1a\nfixture"
+    captures = []
+
+    async def identity(url):
+        return (url, version)
+
+    async def capture():
+        nonlocal version
+        captures.append(version)
+        version += int(change)
+        return png
+
+    async def upload(*args):
+        pass
+
+    sandbox.document_identity, sandbox.screenshot, sandbox.upload_file = identity, capture, upload
+    params = {"task": ref(app, "d", task_id), "attempt": 1, "screen": "true"}
+    async with browser(app) as client:
+        async def screen(**overrides):
+            response = await client.get("/api/work/desk", params={**params, **overrides})
+            assert response.status_code == 200
+            return response.json().get("screen")
+
+        with inspection.task(app.store, row):
+            await worker._owner_tool(run, sandbox, "save_screenshot", {})
+            shot = await screen()
+            assert shot and shot["host"] == "example.org" and "hidden" not in str(shot)
+            assert base64.b64decode(shot["png"]) == png
+            assert await screen(attempt=2) is None
+            assert await screen(screen="false") is None
+            await app.desktop_permissions.set_site_rule("example.org", "visit_site", "never")
+            assert await screen() is None
+            assert "Blocked" in await worker._owner_tool(run, sandbox, "save_screenshot", {})
+            assert len(captures) == 1
+            assert await screen() is None
+            await app.desktop_permissions.set_site_rule("example.org", "visit_site", "allow")
+            sandbox.url = "https://example.org/"
+            change = True
+            assert "discarded" in await worker._owner_tool(run, sandbox, "save_screenshot", {})
+            assert await screen() is None
+            change = False
+            await worker._owner_tool(run, sandbox, "save_screenshot", {})
+            assert await screen()
+            run.typed_secret = True
+            await worker._owner_tool(run, sandbox, "save_screenshot", {})
+            assert await screen() is None
+            run.typed_secret = False
+            await worker._owner_tool(run, sandbox, "save_screenshot", {})
+            assert await screen()
+        assert await screen() is None

@@ -291,3 +291,72 @@ test.describe("build inspector history receipt fetch and query priority", () => 
     await expect(panel).toContainText("Attempt 2");
   });
 });
+
+for (const [width, height, colorScheme] of [
+  [375, 568, "light"], [390, 600, "dark"], [820, 1024, "dark"],
+  [1280, 800, "light"], [1280, 800, "dark"],
+] as const) {
+  test(`inspect evidence ${width} ${colorScheme}`, async ({ page }) => {
+    await lookOn(page);
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+    await page.clock.install({ time: PREVIEW_NOW });
+    let disconnected = false;
+    const wide = width >= 1024;
+    const id = "d000000000000042";
+    await page.route("**/api/work/desk*", async (route) => {
+      if (disconnected) return route.fulfill({ status: 500, json: { detail: "Offline" } });
+      const params = new URL(route.request().url()).searchParams;
+      const data = buildDeskFixture();
+      const task = data.task!;
+      const inspect = task.inspect!;
+      task.attempt = 2;
+      task.headless = !wide;
+      const [latest, failure] = inspect.observations;
+      Object.assign(inspect, {
+        attempt: 2, active_attempt: 2, observations: [{ ...latest, attempt: 2 }],
+        prior_failures: [failure], changes: [{ name: "Tests", state: "Passed" }],
+      });
+      if (wide && params.get("screen") === "true" && params.get("task") === id && params.get("attempt") === "2") {
+        Object.assign(data, { screen: {
+          taskId: id, attempt: 2, host: "example.org", at: latest.at,
+          png: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        } });
+      }
+      await route.fulfill({ json: data });
+    });
+    await page.goto(`/app/work?task=${id}&attempt=2`);
+    const panel = wide ? page.getByRole("complementary", { name: /Build inspector/ }) : page.getByRole("dialog");
+    await expect(panel).toContainText("Attempt 2");
+    await expect(panel).toContainText("Earlier failure · Attempt 1");
+    await expect(panel).toContainText("Project tests failed");
+    const activity = panel.getByRole("tab", { name: "Activity" });
+    const screen = panel.getByRole("tab", { name: "Screen" });
+    const changes = panel.getByRole("tab", { name: "Changes" });
+    if (wide) await activity.press("ArrowRight");
+    else await screen.click();
+    await expect(screen).toHaveAttribute("aria-selected", "true");
+    await expect(panel.locator("iframe")).toHaveCount(0);
+    if (wide) {
+      await expect(screen).toBeFocused();
+      await expect(panel.getByRole("img")).toBeVisible();
+      await expect(panel.locator("canvas")).toHaveAttribute("width", "1");
+      await expect(panel).toContainText("example.org");
+      await screen.press("ArrowRight");
+    } else {
+      await expect(panel).toContainText("runs without a screen");
+      await changes.click();
+    }
+    await expect(panel.getByRole("tabpanel")).toContainText("Passed");
+    await page.clock.runFor(4500);
+    await expect(changes).toHaveAttribute("aria-selected", "true");
+    expect(await panel.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+    await screen.click();
+    if (wide) await expect(panel.getByRole("img")).toBeVisible();
+    disconnected = true;
+    await page.clock.runFor(4500);
+    await expect(panel).toContainText("Disconnected");
+    await expect(panel.getByRole("img")).toHaveCount(0);
+  });
+}
