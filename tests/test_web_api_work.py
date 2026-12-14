@@ -1060,7 +1060,7 @@ async def test_inspector_retry_keeps_failures_separate_from_current_checks(make_
         ]
 
 
-async def test_inspector_screen_only_after_verified_owner_capture(make_app, browser):
+async def test_inspector_screen_only_after_verified_owner_capture(make_app, browser, monkeypatch):
     import base64
     from types import SimpleNamespace
     from dom.desktop import inspection
@@ -1102,13 +1102,25 @@ async def test_inspector_screen_only_after_verified_owner_capture(make_app, brow
 
         with inspection.task(app.store, row):
             await worker._owner_tool(run, sandbox, "save_screenshot", {})
-            shot = await screen()
-            assert shot and shot["host"] == "example.org" and "hidden" not in str(shot)
-            assert base64.b64decode(shot["png"]) == png
-            assert await screen(attempt=2) is None
-            assert await screen(screen="false") is None
+
+            async def unexpected_action(*args, **kwargs):
+                pytest.fail("Reading evidence must not navigate, recapture or ask for permission")
+
+            with monkeypatch.context() as guard:
+                guard.setattr(sandbox, "navigate", unexpected_action, raising=False)
+                guard.setattr(sandbox, "screenshot", unexpected_action)
+                guard.setattr(app.desktop_permissions, "request_approval", unexpected_action)
+                shot = await screen()
+                assert shot and shot["host"] == "example.org" and "hidden" not in str(shot)
+                assert base64.b64decode(shot["png"]) == png
+                assert await screen(attempt=2) is None
+                assert await screen(screen="false") is None
+                await app.desktop_permissions.set_site_rule("example.org", "visit_site", "never")
+                assert await screen() is None
+                # Re-enabling access cannot resurrect the discarded capture.
+                await app.desktop_permissions.set_site_rule("example.org", "visit_site", "allow")
+                assert await screen() is None
             await app.desktop_permissions.set_site_rule("example.org", "visit_site", "never")
-            assert await screen() is None
             assert "Blocked" in await worker._owner_tool(run, sandbox, "save_screenshot", {})
             assert len(captures) == 1
             assert await screen() is None

@@ -28,6 +28,8 @@ GATES = {"run_governed", "request_approval", "resolve", "still_allowed"}
 GOVERNED = {
     ("dom/booking.py", "_pick", "resolve", "booking_confirm"),
     ("dom/booking.py", "_ask", "run_governed", "booking_confirm"),
+    # Recheck revocation before showing an existing capture. This does not visit the site.
+    ("dom/desktop/inspection.py", "read_screen", "resolve", "visit_site"),
     ("dom/desktop/worker.py", "_work", "resolve", "upload"),
     ("dom/desktop/worker.py", "_sample_refusal", "resolve", "visit_site"),
     ("dom/desktop/worker.py", "_signature", "resolve", "visit_site"),
