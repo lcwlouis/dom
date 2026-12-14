@@ -22,7 +22,7 @@ from dom.owner_time import day_label
 from dom.reminders import IMPORTANCE, REPEATS, NoSuchLocalTime, PastReminderTime, TooManyReminders
 from dom.store.proposals import ReminderKeyReused
 from dom.telegram import owner
-from dom.desktop import inspect_events
+from dom.desktop import inspect_events, inspection
 from dom.desktop.receipts import shown_status
 from dom.desktop.worker import ACTIVE as DESKTOP_ACTIVE
 from dom.web.desktop import _context, _lane, resume_handoff, run_computer_action
@@ -65,6 +65,10 @@ class Remove(Strict):
 
 class Cancel(Strict):
     id: PublicRef
+
+
+class CancelReminder(Cancel):
+    expected: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class Reinstate(Remove):
@@ -133,6 +137,11 @@ async def _inspect_payload(app, row: dict, *, requested_attempt: int | None = No
     )
     summary = inspect_events.build_inspect_summary(
         observations, attempt=target_attempt, now=app.dispatch.now(),
+    )
+    summary["changes"] = inspect_events.draft_changes(observations) if row.get("project") or row.get("build_json") else []
+    summary["prior_failures"] = (
+        await inspect_events.prior_failures(app.store, app.owner_id, row["id"], target_attempt)
+        if target_attempt <= active_attempt else []
     )
     summary["active_attempt"] = active_attempt
     summary["is_active_attempt"] = target_attempt == active_attempt
@@ -247,6 +256,7 @@ async def read_desk(
     container: str = "",
     task: PublicRef | None = None,
     attempt: int | None = Query(default=None, ge=1, lt=2**31),
+    screen: bool = False,
 ) -> dict:
     app = owner_app(request)
     focus = await ref_key(app, "d", task)
@@ -258,7 +268,17 @@ async def read_desk(
             and focus_row["container"] in app.desktop_worker.lanes
         ):
             container = focus_row["container"]
-    return await _desk(app, _lane(app, container), focus, attempt=attempt)
+    desk = await _desk(app, _lane(app, container), focus, attempt=attempt)
+    active = desk["task"]
+    if (screen and focus is not None and app.owner_id is not None and active and active["status"] == "running"
+            and active["attempt"] == attempt and not active["headless"]):
+        row = await app.store.get_desktop_task(app.owner_id, focus)
+        if (row and row["public_id"] == active["id"] and row["status"] == "running"
+                and row["attempt"] == attempt and row.get("guest_chat_id") is None):
+            shot = await inspection.read_screen(app, focus, attempt)
+            if shot:
+                desk["screen"] = {**shot, "taskId": active["id"], "attempt": attempt}
+    return desk
 
 
 @router.post(PREFIX + "/desk/computer")
@@ -392,7 +412,8 @@ async def _reminder_rows(app, focus: int | None = None) -> dict:
     now = app.dispatch.now()
     limit = len(await app.dispatch.reminders.active()) + HISTORY_SHOWN  # the list puts active ones first
     total = await app.store.count_reminders(app.owner_id) if app.owner_id is not None else 0
-    return {"linked": await linked_ref(app, "r", focus), "total": total, "reminders": [{
+    return {"timezone": app.config.timezone, "now": now.isoformat(),
+            "linked": await linked_ref(app, "r", focus), "total": total, "reminders": [{
         "id": row["public_id"], "due": row["due_local"], "due_at": row["due_at_local"],
         "importance": row["importance"], "repeat": row["repeat"],
         "status": row["status"], "undeliverable": bool(row["undeliverable"]), "text": row["text"],
@@ -476,11 +497,13 @@ async def _made(app, reminder_id: int, tz, *, created: bool) -> dict:
 @router.post(PREFIX + "/reminders/cancel")
 async def cancel_reminder(request: Request) -> dict:
     app = owner_app(request)
-    update = await _input(request, Cancel)
+    update = await _input(request, CancelReminder)
     key = await ref_key(app, "r", update.id)
-    changed = await app.dispatch.reminders.cancel(key)
+    changed = await app.dispatch.reminders.cancel(key, update.expected)
     ref = await app.store.public_id("r", key)
     message = f"Cancelled reminder #{ref}." if changed else f"Reminder #{ref} is no longer active."
+    if not changed and update.expected:
+        message = "This reminder changed or is no longer active. Review the refreshed list."
     return {"ok": bool(changed), "message": message, **await _reminder_rows(app)}
 
 

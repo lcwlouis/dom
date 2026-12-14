@@ -22,6 +22,12 @@
     now?: Date;
   } = $props();
 
+  function focusPanel(button: HTMLButtonElement) {
+    const opener = document.activeElement;
+    button.focus({ preventScroll: true });
+    return { destroy() { if (opener instanceof HTMLElement) opener.focus({ preventScroll: true }); } };
+  }
+
   const wide = new MediaQuery("(min-width: 1024px)");
   const kind = $derived(snapshot?.isBuild ? "Build inspector" : "Task inspector");
   const title = $derived(snapshot ? shortTitle(snapshot.brief, 64) : "Inspector");
@@ -44,6 +50,7 @@
           </div>
           <button
             type="button"
+            use:focusPanel
             aria-label="Close inspector"
             onclick={() => {
               open = false;

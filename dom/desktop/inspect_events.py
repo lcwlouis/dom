@@ -611,6 +611,41 @@ async def recent(
     return [_from_row(row) for row in rows]
 
 
+async def prior_failures(store: Store, chat_id: int, task_id: int, attempt: int) -> list[dict]:
+    """Keep earlier failed checks separate from the selected attempt's sequence."""
+    if attempt <= 1 or chat_id is None or chat_id != store.owner_id:
+        return []
+
+    def select():
+        rows = store._conn.execute(
+            "SELECT e.* FROM inspect_events e JOIN desktop_tasks t ON t.id=e.task_id AND t.chat_id=e.chat_id "
+            "WHERE e.chat_id=? AND e.task_id=? AND e.attempt<? AND e.outcome='failed' "
+            "AND e.kind IN ('run_check','run_tests','accept','verify') ORDER BY e.attempt DESC,e.seq DESC LIMIT ?",
+            (chat_id, task_id, attempt, MAX_HISTORY),
+        )
+        return [_from_row(dict(row)).to_dict() for row in rows]
+
+    return await store._run(select)
+
+
+def draft_changes(observations: Sequence[Observation]) -> list[dict[str, str]]:
+    """Newest evidence per approved artifact. A later edit invalidates its earlier verdict."""
+    names = {"file": "Draft file", "code": "Project code", "commit": "Project snapshot",
+             "tests": "Tests", "plugin": "Plugin", "page": "Plugin page", "trial": "Plugin trial",
+             "server": "App server", "manifest": "Manifest", "receipt": "Build receipt"}
+    states = {"ok": "Passed", "failed": "Failed", "blocked": "Blocked"}
+    changes = {}
+    for obs in observations:
+        name = names.get(obs.artifact_kind)
+        if not name or name in changes:
+            continue
+        if obs.kind in _CHECK_KINDS:
+            changes[name] = states.get(obs.outcome, "Unconfirmed")
+        elif obs.kind in {"edit", "write"} and obs.outcome in {"ok", "changed", "unknown"}:
+            changes[name] = "Unconfirmed" if obs.outcome == "unknown" else "Not checked"
+    return [{"name": name, "state": state} for name, state in changes.items()]
+
+
 def _age_label(seconds: int) -> str:
     if seconds < 5:
         return "just now"
@@ -658,9 +693,10 @@ def build_inspect_summary(
         age_seconds = None
         age_label = None
 
-    sentence = f"{latest.action_label}: {latest.outcome_label.lower()}."
+    result = latest.outcome_label
     if latest.reason_label:
-        sentence = f"{latest.action_label}: {latest.outcome_label.lower()} ({latest.reason_label.lower()})."
+        result += f" ({latest.reason_label.lower()})"
+    sentence = f"I recorded “{result}” while {latest.action_label.lower()}."
 
     return {
         "attempt": attempt,

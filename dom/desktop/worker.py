@@ -2742,6 +2742,7 @@ class DesktopWorker:
 
     async def _owner_tool(self, run: Run, client: SandboxClient, name: str, args: dict) -> object:
         """Owner-requested desktop tool wrapper enforcing R4 permissions and R5 saved-login isolation."""
+        inspection.clear_screen()
         if run.guest and name in ("saved_logins", "fill_saved_login", "type_secret", "upload_file", "handoff"):
             return "Blocked: a task for a chat has no saved logins, no saved secrets, no uploads and no handoff."
         if name not in SECRET_LIVE_TOOLS and await self._secret_live(run, client):
@@ -2798,6 +2799,7 @@ class DesktopWorker:
                 return refusal
             if identity != await self._page_identity(client, url):
                 return "Blocked: the page navigated before the screenshot could be used."
+            inspection.permitted_screen(run, client, url, data, self._redact)
             if name == "look":
                 return await self._describe_screen(data)
             stem = PurePosixPath(safe_filename(args.get("name"))).stem or "screenshot"

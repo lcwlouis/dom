@@ -412,9 +412,8 @@ test.describe("new look kit, interactions", () => {
 
 // With the switch on, the pages that haven't moved look exactly as they do with it off: the same baselines app.spec.ts
 // keeps, captured the same way, with a dialog open on one of them. Only pages whose data no earlier spec changes, so the
-// comparison holds in a full run as well as alone.
+// comparison holds in a full run as well as alone. Today and Chat are converted now; their new looks have their own specs.
 const unconverted: { name: string; path: string; heading: string; click?: string; full?: boolean }[] = [
-  { name: "home", path: "/app/today", heading: "Good evening." },
   { name: "gallery", path: "/app/gallery", heading: "Component library", full: true },
 ];
 const devices = { phone: { width: 390, height: 844 }, desktop: { width: 1280, height: 900 } } as const;

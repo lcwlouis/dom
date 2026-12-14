@@ -445,20 +445,22 @@ class ScheduledJobs:
             raise ValueError(issue)
         return await self.app.store.update_job(job["id"], expected, spec.model_dump(), self._now().isoformat())
 
-    async def pause(self, key: str) -> bool:
+    async def pause(self, key: str, expected: str | None = None) -> bool:
         job = await self.app.store.get_job(key)
         return job is not None and await self.app.store.set_job_status(
-            job["id"], job["updated_at"], "paused", "owner", self._now().isoformat(),
+            job["id"], expected or job["updated_at"], "paused", "owner", self._now().isoformat(),
+            event=f"Paused job #{job['public_id']}." if expected else "",
         )
 
-    async def resume(self, key: str) -> bool:
+    async def resume(self, key: str, expected: str | None = None) -> bool:
         job = await self.app.store.get_job(key)
-        if job is None:
+        if job is None or (expected and expected != job["updated_at"]):
             return False
         if issue := self.setup_issue(job["queries"]):
             raise ValueError(issue)
         return await self.app.store.set_job_status(
-            job["id"], job["updated_at"], "active", "", self._now().isoformat(), active_limit=self.app.config.jobs.active_limit,
+            job["id"], expected or job["updated_at"], "active", "", self._now().isoformat(),
+            active_limit=self.app.config.jobs.active_limit, event=f"Resumed job #{job['public_id']}." if expected else "",
         )
 
     async def delete(self, key: str, expected: str) -> tuple[bool, str]:
@@ -616,7 +618,7 @@ class ScheduledJobs:
         state, _ = app.dispatch.presence.peek(await app.store.get_presence(owner), read_habits(app.home))
         return "asleep" if state == "asleep" else ""
 
-    async def preview(self, job_or_spec: str | JobSpec) -> dict:
+    async def preview(self, job_or_spec: str | JobSpec, *, expected: str | None = None) -> dict:
         """Preview a saved job (including paused jobs) or the validated fields of a pending card."""
         owner = self._owner()
         if owner is None or not self.app.config.jobs.enabled:
@@ -628,6 +630,8 @@ class ScheduledJobs:
             await self._recover(owner)
             if isinstance(job_or_spec, str):
                 job = await self.app.store.get_job(job_or_spec)
+                if expected is not None and (job is None or job["updated_at"] != expected):
+                    return {"state": "stale", "text": None, "cost": 0.0, "detail": STALE_MESSAGE}
                 if job is None:
                     return {"state": "off", "text": None, "cost": 0.0, "detail": "job no longer exists"}
             else:

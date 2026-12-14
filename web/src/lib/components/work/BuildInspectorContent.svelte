@@ -30,6 +30,27 @@
     now?: Date;
   } = $props();
 
+  // Decode locally without making a URL, embedding a viewer or relaxing the dashboard CSP.
+  let unavailable = $state(false);
+  function drawCapture(canvas: HTMLCanvasElement, png: string) {
+    let cancelled = false;
+    unavailable = false;
+    async function draw() {
+      const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0));
+      const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+      try {
+        if (cancelled) return;
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        canvas.getContext("2d")!.drawImage(bitmap, 0, 0);
+      } finally {
+        bitmap.close();
+      }
+    }
+    draw().catch(() => { if (!cancelled) unavailable = true; });
+    return { destroy() { cancelled = true; } };
+  }
+
   const uid = $props.id();
   const scopedInspect = $derived(
     snapshot.inspect && snapshot.inspect.attempt === snapshot.attempt ? snapshot.inspect : null,
@@ -37,6 +58,8 @@
   const observations = $derived(
     selectScopedObservations(scopedInspect, { taskId: snapshot.taskId, attempt: snapshot.attempt }),
   );
+  const failures = $derived((scopedInspect?.prior_failures ?? []).filter((obs) =>
+    obs.attempt < snapshot.attempt && obs.outcome === "failed"));
   const tabs = $derived(inspectorTabs(snapshot));
   const currentTab = $derived(tabs.some((t) => t.id === activeTab) ? activeTab : tabs[0].id);
   const ageLabel = $derived(formatObservationAge(scopedInspect, now));
@@ -69,7 +92,7 @@
   <header class="grid gap-2 border-b pb-4">
     <div class="flex flex-wrap items-center gap-1.5">
       <Badge variant="secondary" class={cn("font-medium", lifecycleTone[snapshot.status] ?? "")}>
-        {lifecycleLabel(snapshot.status)}
+        {snapshot.attempt === snapshot.activeAttempt ? lifecycleLabel(snapshot.status) : "Previous attempt"}
       </Badge>
       <Badge variant="outline" class="font-mono text-[0.75rem]">Attempt {snapshot.attempt}</Badge>
       {#if snapshot.project}
@@ -94,12 +117,14 @@
           Waiting for first observation
         {/if}
       </span>
-      <span class="tabular-nums">Budget: {budgetSummary}</span>
+      {#if snapshot.attempt === snapshot.activeAttempt}
+        <span class="tabular-nums">Budget: {budgetSummary}</span>
+      {/if}
     </div>
 
     {#if snapshot.attempt !== snapshot.activeAttempt}
       <p class="rounded-xl bg-look-attention-tint px-3 py-2 text-xs text-look-attention-ink">
-        Showing attempt {snapshot.attempt} only (current attempt is {snapshot.activeAttempt}).
+        Viewing attempt {snapshot.attempt}. The current attempt is {snapshot.activeAttempt}.
       </p>
     {/if}
 
@@ -113,8 +138,7 @@
     {/if}
   </header>
 
-  <!-- Future seam: Screen previews and the Changes tab plug into `tabs` when available; not built in first cut. -->
-  <div role="tablist" aria-label="Inspector sections" class="flex items-center gap-1 border-b pb-2">
+  <div role="tablist" aria-label="Inspector sections" class="flex flex-wrap items-center gap-1 border-b pb-2">
     {#each tabs as item (item.id)}
       <button
         id={`${uid}-tab-${item.id}`}
@@ -122,9 +146,19 @@
         role="tab"
         aria-selected={currentTab === item.id}
         aria-controls={`${uid}-panel-${item.id}`}
+        tabindex={currentTab === item.id ? 0 : -1}
         onclick={() => (activeTab = item.id)}
+        onkeydown={(event) => {
+          const index = tabs.indexOf(item);
+          const next = { ArrowRight: (index + 1) % tabs.length, ArrowLeft: (index + tabs.length - 1) % tabs.length,
+            Home: 0, End: tabs.length - 1 }[event.key];
+          if (next === undefined) return;
+          event.preventDefault();
+          activeTab = tabs[next].id;
+          document.getElementById(`${uid}-tab-${activeTab}`)?.focus();
+        }}
         class={cn(
-          "min-h-9 rounded-lg px-3 text-sm font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+          "min-h-11 rounded-lg px-2 text-sm font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
           currentTab === item.id
             ? "bg-look-selected text-signal-strong"
             : "text-muted-foreground look-hover:bg-look-hover hover:text-foreground",
@@ -139,9 +173,10 @@
     <div id={`${uid}-panel-activity`} role="tabpanel" aria-labelledby={`${uid}-tab-activity`} class="grid gap-2">
       {#if observations.length === 0}
         <p class="rounded-xl border border-dashed px-3.5 py-4 text-sm text-muted-foreground">{NO_ACTIVITY_COPY}</p>
-      {:else}
+      {/if}
+      {#if observations.length || failures.length}
         <ol class="grid gap-2" aria-label="Observed build activity, newest first">
-          {#each observations as obs (`${snapshot.taskId}-${obs.attempt}-${obs.seq}`)}
+          {#each [...observations, ...failures] as obs (`${snapshot.taskId}-${obs.attempt}-${obs.seq}`)}
             <li
               class={cn(
                 "grid gap-1 rounded-xl border px-3 py-2.5 text-sm",
@@ -150,6 +185,9 @@
                   : "bg-surface",
               )}
             >
+              {#if obs.attempt !== snapshot.attempt}
+                <p class="text-xs text-muted-foreground">Earlier failure · Attempt {obs.attempt}</p>
+              {/if}
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <span class="font-medium text-foreground">{obs.action_label}</span>
                 <Badge variant="secondary" class={cn("text-[0.75rem]", outcomeTone[obs.outcome])}>
@@ -166,6 +204,38 @@
           {/each}
         </ol>
       {/if}
+    </div>
+  {:else if currentTab === "screen"}
+    <div id={`${uid}-panel-screen`} role="tabpanel" aria-labelledby={`${uid}-tab-screen`} class="grid min-w-0 gap-2 text-sm">
+      {#if snapshot.screen && !refreshError && !snapshot.disconnected}
+        {@const shot = snapshot.screen}
+        <figure class="grid min-w-0 gap-2">
+          <figcaption class="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+            Read-only · {shot.host} · <time datetime={shot.at}>{moment(shot.at)}</time>
+          </figcaption>
+          {#key shot.at}
+            <div role="img" aria-label="Last permitted page capture" hidden={unavailable}>
+              <canvas use:drawCapture={shot.png} class="w-full rounded-xl border"></canvas>
+            </div>
+          {/key}
+          {#if unavailable}<p>Screen capture unavailable.</p>{/if}
+        </figure>
+      {:else}
+        <p class="rounded-xl border border-dashed px-3 py-4 text-muted-foreground">
+          {snapshot.headless ? "This build runs without a screen." : "No current screen capture available."}
+        </p>
+      {/if}
+    </div>
+  {:else if currentTab === "changes"}
+    <div id={`${uid}-panel-changes`} role="tabpanel" aria-labelledby={`${uid}-tab-changes`} class="grid gap-2 text-sm">
+      {#each scopedInspect?.changes ?? [] as change (change.name)}
+        <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2">
+          <span>{change.name}</span>
+          <Badge variant="outline">{change.state}</Badge>
+        </div>
+      {:else}
+        <p class="rounded-xl border border-dashed px-3 py-4 text-muted-foreground">No draft changes reported yet.</p>
+      {/each}
     </div>
   {:else if currentTab === "receipt"}
     <div id={`${uid}-panel-receipt`} role="tabpanel" aria-labelledby={`${uid}-tab-receipt`} class="grid gap-3">
