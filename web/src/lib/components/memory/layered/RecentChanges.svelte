@@ -10,7 +10,7 @@
   // each undoable as a whole. An overnight move can also be kept in mind one fact at a time (M3).
   let { units, onchanged, library = false }: { library?: boolean; units: Unit[]; onchanged: () => void } = $props();
   let busy = $state(false);
-  // Undoing a unit of more than one change (a whole chat's pass, an import) asks first, saying how many.
+  // Preview the audience even when a correction is the only change.
   let confirming = $state<Unit | null>(null);
   let asking = $state(false);
   const pending = $derived(confirming?.changes.filter(change => change.reverts) ?? []);
@@ -120,20 +120,24 @@
       </AlertDialog.Footer>
     {:else}
     <AlertDialog.Header>
-      <AlertDialog.Title>Undo all {confirming?.events} changes?</AlertDialog.Title>
+      <AlertDialog.Title>{confirming?.events === 1 ? "Undo this change?" : `Undo all ${confirming?.events} changes?`}</AlertDialog.Title>
       <AlertDialog.Description>
-        “{confirming?.label}” is undone as a whole: every change in it goes back to how it was. Open it first to see
-        them.
+        {#if confirming?.events === 1}
+          {confirming.changes[0]?.summary}
+        {:else}
+          “{confirming?.label}” is undone as a whole: every change in it goes back to how it was. Open it first to see
+          them.
+        {/if}
         {#each confirming?.changes ?? [] as change}
           {#if change.undo_audience}<strong class="block">After undo: {change.undo_audience}</strong>{/if}
         {/each}
       </AlertDialog.Description>
     </AlertDialog.Header>
     <AlertDialog.Footer>
-      <AlertDialog.Cancel>Keep them</AlertDialog.Cancel>
+      <AlertDialog.Cancel>{confirming?.events === 1 ? "Cancel" : "Keep them"}</AlertDialog.Cancel>
       <AlertDialog.Action class={buttonVariants({ variant: "default" })} disabled={busy}
         onclick={() => { const unit = confirming; asking = false; if (unit) void run(() => memory.undo(unit.id), "Undone."); }}>
-        Undo all {confirming?.events}
+        {confirming?.events === 1 ? "Confirm undo" : `Undo all ${confirming?.events}`}
       </AlertDialog.Action>
     </AlertDialog.Footer>
     {/if}
