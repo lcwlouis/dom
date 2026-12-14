@@ -401,10 +401,13 @@ async def test_a_re_ask_at_run_time_adds_no_warning_the_card_did_not_have(make_a
     assert snapshot["outside_content"] is False and "outside_content" not in fresh
 
 
-async def test_a_re_ask_at_run_time_keeps_page_spec_and_samples_across_reapproval(make_app, tmp_path, monkeypatch):
+@pytest.mark.parametrize("records", [False, True])
+async def test_a_re_ask_at_run_time_keeps_page_spec_and_samples_across_reapproval(make_app, tmp_path, monkeypatch, records):
     """Bug 4: a subscription plugin build asked again at run time keeps its stated page spec and samples."""
     from dom.desktop import acceptance
-    from test_plugin_acceptance import SPEC, plugin_of
+    from test_plugin_acceptance import RECORDS, SPEC, plugin_of
+
+    page = RECORDS if records else SPEC
 
     sample_urls = ["https://example.com/sample.json"]
     app = make_app()
@@ -427,7 +430,7 @@ async def test_a_re_ask_at_run_time_keeps_page_spec_and_samples_across_reapprova
         "brief": "Update the group tally plugin",
         "project": project_name,
         "checks": projects.PLUGIN_CHECKS,
-        "page": SPEC,
+        "page": page,
         "sample_urls": sample_urls,
         "engine": projects.SUBSCRIPTION,
     }
@@ -449,12 +452,12 @@ async def test_a_re_ask_at_run_time_keeps_page_spec_and_samples_across_reapprova
 
     [first_task] = await app.store.desktop_tasks(OWNER)
     original_build = building.Build.from_row(first_task)
-    assert original_build.page_spec == SPEC
+    assert original_build.page_spec == page
     assert original_build.samples == sample_urls
 
     [fresh] = await app.proposals.pending()
     fresh_body = json.loads(fresh["body_json"])
-    assert fresh_body["build"].get("page") == SPEC
+    assert fresh_body["build"].get("page") == page
     assert fresh_body["build"].get("samples") == sample_urls
 
     # Re-approve the fresh card; verify the stored snapshot and loaded Build preserve page_spec and acceptance bar.

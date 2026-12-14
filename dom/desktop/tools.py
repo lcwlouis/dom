@@ -112,6 +112,7 @@ _TOOLS = {
                "you could not do it.", {
         "result": _STRING, "outcome": {"type": "string", "enum": ["done", "partial", "blocked"]},
         "files": {"type": "array", "items": _STRING, "maxItems": MAX_RESULT_FILES},
+        "evidence": {"type": "string", "description": "After submitting a form, quote the relevant snippet from the saved record on the site’s read-only history or detail page, including its identifier and submitted values."},
     }),
 }
 
@@ -331,7 +332,7 @@ def under_own_roots(path: str) -> bool:
     return any(path == root or path.startswith(root + "/") for root in OWN_FILE_ROOTS)
 
 
-_OPTIONAL_ARGS = frozenset(("files", "part", "site", "username_selector", "password_selector", "folder"))
+_OPTIONAL_ARGS = frozenset(("files", "evidence", "part", "site", "username_selector", "password_selector", "folder"))
 # Required in the schema, but left to the worker to check: it names what is missing, and a wrap-up report without it is
 # still a report.
 _WORKER_CHECKED = frozenset(("outcome",))
