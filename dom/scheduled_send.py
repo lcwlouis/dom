@@ -15,6 +15,7 @@ from dom.usage import Kind, check_model_allowed, model_request
 from dom.webread import Allowed
 
 if TYPE_CHECKING:
+    from dom.store.messages import RecordHook
     from dom.telegram.handlers import App
 
 WINDOW = timedelta(hours=3)
@@ -53,9 +54,10 @@ class _SendDeferred(Exception):
 async def compose_and_deliver(
     app: App, note: str, label: str, *, owner: int, kind: Kind, allowed: Allowed,
     still_wanted: Allowed, vet: Callable[[Actions], Awaitable[str | None]] | None = None,
-    begin_delivery: Allowed | None = None, preview: bool = False,
+    begin_delivery: Callable[[int], Awaitable[bool]] | None = None, preview: bool = False,
     delivered: Callable[[int, str, list[str]], Awaitable[None]] | None = None,
     saved_bubbles: Sequence[str] | None = None, reserve_rewrite: Allowed | None = None,
+    commit_with: RecordHook | None = None,
 ) -> str:
     """Share the turn slot and delivery checks. A vet also enables the stricter scheduled-job path."""
     dispatch, store = app.dispatch, app.store
@@ -142,6 +144,9 @@ async def compose_and_deliver(
                     await dispatch.presence.go_online(owner, habits, minutes)
 
             started = False
+            if is_job:
+                # Count the actual Telegram messages, including text formatting splits, for receipt recovery.
+                actions = actions.model_copy(update={"bubbles": executor.delivery_bubbles(actions.bubbles)})
 
             async def authorize() -> None:
                 nonlocal started
@@ -149,23 +154,24 @@ async def compose_and_deliver(
                     return
                 if reason := await interruption(latest):
                     raise _SendDeferred(reason)
-                if begin_delivery is not None and not await begin_delivery():
+                if begin_delivery is not None and not await begin_delivery(len(actions.bubbles)):
                     raise _SendDeferred("off")
                 # The database claim is durable before Telegram can receive the first bubble.
                 started = True
 
-            send_options: dict = {"link_previews": False} if is_job else {}
+            send_options: dict = {"link_previews": False, "report_send_failure": False} if is_job else {}
             if is_job or begin_delivery is not None:
                 send_options["authorize_message"] = authorize
             try:
                 sent = await executor.perform(
                     app.bot, store, owner, None, actions, sleep=app.sleep, now=dispatch.now, before_send=commit,
-                    **send_options,
+                    commit_with=commit_with, **send_options,
                 )
             except _SendDeferred as exc:
                 return str(exc)
             complete = bool(sent) and (not is_job or len(sent) == len(actions.bubbles))
-            turn_log.outcome(f"Sent the {label}" if complete else f"Could not send the {label}")
+            if complete or not is_job or not started:
+                turn_log.outcome(f"Sent the {label}" if complete else f"Could not send the {label}")
             if complete and delivered is not None:
                 await delivered(owner, "owner_dm", [bubble.text for bubble in actions.bubbles])
             return "sent" if complete else "failed"

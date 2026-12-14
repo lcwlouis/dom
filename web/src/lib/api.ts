@@ -913,6 +913,7 @@ export type JobRunState =
   | "nothing"
   | "held"
   | "failed"
+  | "uncertain"
   | "blocked"
   | "missed"
   | "off"

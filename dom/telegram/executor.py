@@ -377,7 +377,7 @@ def literal_bubbles(text: str) -> list[Bubble]:
     return bubbles
 
 
-def _delivery_bubbles(bubbles: Sequence[Bubble]) -> list[Bubble]:
+def delivery_bubbles(bubbles: Sequence[Bubble]) -> list[Bubble]:
     delivery = []
     for bubble in bubbles:
         if bubble._telegram_chunk is not None:
@@ -455,7 +455,7 @@ def never_reached(exc: BaseException) -> bool:
 
 def delivered(actions: Actions, sent: int) -> list[Bubble]:
     """The delivery bubbles confirmed recorded so far, matching `unsent`."""
-    return _delivery_bubbles(actions.bubbles)[:max(0, sent)]
+    return delivery_bubbles(actions.bubbles)[:max(0, sent)]
 
 
 def unsent(actions: Actions, sent: int, *, sticker_sent: bool, gif_sent: bool) -> Actions:
@@ -463,7 +463,7 @@ def unsent(actions: Actions, sent: int, *, sticker_sent: bool, gif_sent: bool) -
     after the first `sent` (a long bubble goes as several messages), then a sticker and a GIF not yet sent. More text
     messages than chunks means the media fallback line went, so no media is left. The reaction went at the send
     boundary and is not repeated."""
-    bubbles = _delivery_bubbles(actions.bubbles)
+    bubbles = delivery_bubbles(actions.bubbles)
     media_done = sent > len(bubbles)
     return actions.model_copy(update={
         "bubbles": bubbles[sent:], "react": None,
@@ -504,6 +504,7 @@ async def perform(
     flood_budget: float = MAX_FLOOD_WAIT_SECONDS,
     queue_studio: Callable[[], None] | None = None,
     stand_in: bool = True,
+    report_send_failure: bool = True,
 ) -> PerformResult:
     """Send the bubbles, reaction, sticker and GIF; returns the sent message ids. no_response does nothing at all.
     `sticker_description` gives what Dom knows of a sticker by its file id, recorded with the sent sticker.
@@ -513,7 +514,7 @@ async def perform(
     if actions.no_response:
         return PerformResult()
     flood = FloodBudget(remaining=flood_budget)
-    bubbles = _delivery_bubbles(actions.bubbles)
+    bubbles = delivery_bubbles(actions.bubbles)
     if actions.private and chat_id < 0:
         if ephemeral_recipient is None or ephemeral_recipient != store.owner_id:
             why = ephemeral_ineligible_reason or (
@@ -644,11 +645,12 @@ async def perform(
                 flood_limited=True,
             )
         except TelegramAPIError as error:
-            await _note_failure(
-                store, chat_id, "telegram-reply",
-                f"A reply was not sent because Telegram rejected it ({type(error).__name__}).",
-                thread_id=thread_id,
-            )
+            if report_send_failure:
+                await _note_failure(
+                    store, chat_id, "telegram-reply",
+                    f"A reply was not sent because Telegram rejected it ({type(error).__name__}).",
+                    thread_id=thread_id,
+                )
             raise
         turn_log.bubble_sent("bubble", chat_id=chat_id, msg_id=sent.message_id, text=bubble.text)
         if record:

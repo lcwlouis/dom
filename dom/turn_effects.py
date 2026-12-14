@@ -52,6 +52,22 @@ class Outcome:
     line: str = ""  # what the owner is told (done), or asked (unclear); for not_done, said only beside the others
 
 
+def job_run_outcome(run: dict) -> Outcome:
+    """Classify an interrupted scheduled run by its dispatch checkpoint and Telegram receipts."""
+    if run["state"] == "delivering":
+        expected = run["delivery_expected"]
+        received = len(json.loads(run["delivery_ids"]))
+        if expected and received == expected:
+            return Outcome("done", "Telegram confirmed delivery before Dom was interrupted")
+        if received:
+            return Outcome("unclear", f"delivery uncertain after an interruption. Telegram confirmed {received} of "
+                           f"{expected} messages")
+        return Outcome("unclear", "delivery uncertain after an interruption. The message may have been sent")
+    if run.get("draft_json") or not run["work_started"]:
+        return Outcome("not_done")
+    return Outcome("unclear", "work outcome uncertain after an interruption. Dom did not send a result or repeat the work")
+
+
 def journaled(name: str, arguments: str) -> tuple[str, dict] | None:
     """The action and arguments of a call that makes a confirmed change, or None for any other call."""
     actions = JOURNALED.get(name)

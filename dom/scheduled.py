@@ -19,6 +19,7 @@ from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
 import httpx
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from dom import turn_log, webread
@@ -31,7 +32,10 @@ from dom.notice import send_notice
 from dom.presence import read_habits
 from dom.scheduled_send import NOTHING_TO_SEND, PROCESS_INSTRUCTION, RECOMPOSE, WINDOW, compose_and_deliver, latest_slot, scheduled
 from dom.store.jobs import JOB_DRAFT_SCREEN_VERSION
+from dom.store.messages import RecordHook
+from dom.telegram.executor import FloodBudgetExhausted, never_reached
 from dom.telegram.format import format_text
+from dom.turn_effects import job_run_outcome
 from dom.turn_ledger import job_claim
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
@@ -67,7 +71,7 @@ def nothing_detail(results: int | None) -> str:
 # The turn log's words for how a run ended: "Scheduled job nothing" read as a fault.
 OUTCOME_WORDS = {
     "sent": "sent", "nothing": "had nothing to send", "preview": "preview ready", "held": "held", "failed": "failed",
-    "blocked": "blocked", "off": "skipped", "missed": "missed", "asleep": "waiting: the owner is asleep",
+    "uncertain": "uncertain", "blocked": "blocked", "off": "skipped", "missed": "missed", "asleep": "waiting: the owner is asleep",
     "busy": "waiting: the owner is chatting", "waiting": "waiting: the owner has unread messages",
     "occupied": "waiting: Dom is busy in the owner's chat",
 }
@@ -355,17 +359,18 @@ def _note(job: dict, now: datetime, found: list[webread.Result], *, preview: boo
 class _RunGate:
     """The spend policy follows every provider attempt, including backup providers."""
 
-    def __init__(self, jobs: ScheduledJobs, owner: int, run_id: int, still_wanted: webread.Allowed):
-        self.jobs, self.owner, self.run_id, self.still_wanted = jobs, owner, run_id, still_wanted
+    def __init__(self, jobs: ScheduledJobs, owner: int, run: dict, still_wanted: webread.Allowed, *, preview: bool):
+        self.jobs, self.owner, self.run, self.still_wanted = jobs, owner, run, still_wanted
         self.denial: tuple[str, str] | None = None
+        self.work_started = preview
 
-    async def allowed(self) -> bool:
+    async def preflight(self) -> bool:
         app = self.jobs.app
         if not await self.still_wanted():
             self.denial = ("off", "job changed or turned off")
             return False
         _, start, end = _day_bounds(app.dispatch.now(), ZoneInfo(app.config.timezone))
-        day_usd, run_usd = await app.store.job_spend(start, end, run_id=self.run_id)
+        day_usd, run_usd = await app.store.job_spend(start, end, run_id=self.run["id"])
         config = app.config.jobs
         if _at_cap(day_usd, config.day_usd):
             self.denial = ("blocked", f"jobs daily budget reached (${config.day_usd:.2f})")
@@ -374,6 +379,24 @@ class _RunGate:
         elif not await app.dispatch.background_allowed(self.owner):
             self.denial = ("blocked", "spend cap or chat approval")
         return self.denial is None
+
+    async def allowed(self) -> bool:
+        if not await self.preflight():
+            return False
+        if not self.work_started:
+            self.work_started = await self.jobs.app.store.start_job_work(self.run)
+            if not self.work_started:
+                self.denial = ("off", "job changed or turned off")
+        return self.work_started
+
+
+def _telegram_refused(error: Exception) -> bool:
+    refused = (TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter, FloodBudgetExhausted)
+    return isinstance(error, refused) or never_reached(error)
+
+
+class _NoticeNoLongerWanted(Exception):
+    pass
 
 
 class ScheduledJobs:
@@ -547,8 +570,9 @@ class ScheduledJobs:
         self._running = True
         try:
             effective_now = max(now.astimezone(timezone.utc), self._now())
-            await self._recover(owner)
             await self._sync_enabled(effective_now)
+            await self._recover(owner)
+            await self._expire_pending(owner, effective_now)
             if not self.app.config.jobs.enabled:
                 return
             await self._deliver_pending_held_notices(owner)
@@ -567,11 +591,71 @@ class ScheduledJobs:
     async def _recover(self, owner: int) -> None:
         if self._recovered:
             return
-        for run in await self.app.store.recover_job_runs(self._now().isoformat()):
-            job = await self.app.store.get_job(run["job_id"])
-            if job is not None:
-                await self._finish(job, owner, run, "failed", "interrupted during delivery; may have been sent")
+        for run in await self.app.store.interrupted_job_runs():
+            await self._recover_run(owner, run)
         self._recovered = True
+
+    async def _recover_run(self, owner: int, run: dict) -> dict | None:
+        store = self.app.store
+        now = self._now()
+        if run["slot"].startswith("preview:"):
+            result, _, _ = await store.finish_job_run(
+                run, "uncertain", now.isoformat(), detail="preview interrupted before its result was recorded",
+            )
+            return result
+        outcome = job_run_outcome(run)
+        if outcome.kind == "done":
+            return await self._finish_recovery(owner, run, "sent", outcome.line, output=run["output"])
+        if outcome.kind == "unclear":
+            return await self._finish_recovery(owner, run, "uncertain", outcome.line)
+        if closed := await self._closed_recovery(owner, run, now):
+            return await self._finish_recovery(owner, run, *closed)
+        if await store.requeue_interrupted_job(run):
+            return None
+        # The revision may have changed while recovery was releasing the claim.
+        if closed := await self._closed_recovery(owner, run, now):
+            return await self._finish_recovery(owner, run, *closed)
+        return None
+
+    async def _closed_recovery(self, owner: int, run: dict, now: datetime) -> tuple[str, str] | None:
+        job = await self.app.store.get_job(run["job_id"])
+        if (self._owner() != owner or run["owner_id"] != owner or not self.app.config.jobs.enabled
+                or job is None or job["updated_at"] != run["job_revision"] or job["status"] != "active"):
+            return "off", "interrupted before sending a result. The original job revision is no longer active"
+        if run["due_at"] is not None:
+            due = datetime.fromisoformat(run["due_at"])
+            if self._enabled_since is not None and due < self._enabled_since:
+                return "off", "interrupted before sending a result. Scheduled jobs were turned off"
+            if now - due >= WINDOW:
+                return "missed", "no result was sent before the three-hour window closed"
+        if run["draft_json"]:
+            draft = json.loads(run["draft_json"])
+            if (not isinstance(draft, dict) or draft.get("screen_version") != JOB_DRAFT_SCREEN_VERSION
+                    or draft.get("stamp") != run["job_revision"] or not draft.get("bubbles")):
+                return "off", "interrupted before sending a result. The saved result needs a new safety check"
+        return None
+
+    async def _expire_pending(self, owner: int, now: datetime) -> None:
+        for run in await self.app.store.pending_job_deliveries():
+            if closed := await self._closed_recovery(owner, run, now):
+                await self._finish_recovery(owner, run, *closed)
+
+    async def _finish_recovery(
+        self, owner: int, run: dict, state: str, detail: str, *, output: str | None = None,
+        trace: turn_log.TurnTrace | None = None,
+    ) -> dict | None:
+        store = self.app.store
+        event = ""
+        if self._owner() == owner and run["owner_id"] in (None, owner):
+            title = run["job_title"]
+            if title is None and (job := await store.get_job(run["job_id"])) is not None:
+                title = job["title"]  # legacy rows lack a revision snapshot
+            event = f"Scheduled job “{title or 'Unknown job'}” for {run['slot']}: {detail}."
+        result, _, _ = await store.finish_job_run(
+            run, state, self._now().isoformat(), detail=detail, output=output, event=event, event_owner=owner,
+            turn_id=trace.row_id if trace else None, job_stamp=run["job_revision"] if self._owner() == owner and run["owner_id"] == owner else None,
+        )
+        return result
 
     async def _tick_job(self, job: dict, owner: int, now: datetime) -> None:
         app, store = self.app, self.app.store
@@ -595,7 +679,7 @@ class ScheduledJobs:
         if previous is not None and previous["state"] != "deferred":
             return
         if now - due >= WINDOW:
-            if run := await store.claim_job_run(job, slot, now.isoformat()):
+            if run := await store.claim_job_run(job, slot, now.isoformat(), due=due, owner=owner):
                 failed = previous is not None and previous["retry_at"] is not None
                 await self._finish(job, owner, run, "failed" if failed else "missed",
                                    previous["detail"] if failed else "outside the three-hour window")
@@ -605,8 +689,8 @@ class ScheduledJobs:
         if waiting := await self._waiting(owner):
             await store.defer_job_slot(job, slot, now.isoformat(), waiting)
             return
-        if run := await store.claim_job_run(job, slot, now.isoformat()):
-            await self._run(job, owner, run, due=due)
+        if run := await store.claim_job_run(job, slot, now.isoformat(), due=due, owner=owner):
+            await self._run(job, owner, run, due=datetime.fromisoformat(run["due_at"]))
 
     async def _waiting(self, owner: int) -> str:
         app = self.app
@@ -654,12 +738,13 @@ class ScheduledJobs:
             self._running = False
 
     async def _run(self, job: dict, owner: int, run: dict, *, due: datetime | None) -> dict | None:
-        """Run a claimed slot. Whatever escapes the run itself (a database error while settling it, say) still settles
-        the claim as failed and tells the owner, rather than leaving it `generating` until the next restart."""
+        """Run a claimed slot and consult its journal if settling it raises."""
         self.current = job["title"]
         try:
             return await self._run_claimed(job, owner, run, due=due)
         except asyncio.CancelledError:
+            # The durable claim also covers cancellation while settling the result.
+            self._recovered = False
             raise
         except Exception as exc:
             log.warning("scheduled job run %s broke outside its pipeline (%s)", run["id"], type(exc).__name__)
@@ -668,27 +753,17 @@ class ScheduledJobs:
             self.current = None
 
     async def _settle_broken(self, job: dict, owner: int, run: dict, exc: Exception) -> dict | None:
-        detail = f"unexpected error ({type(exc).__name__})"
         try:
             current = await self.app.store.get_job_run(run["id"])
-            if current is not None and current["state"] == "delivering":
-                detail += "; may have been sent"
-            elif current is not None and current["state"] not in ("generating", "delivering"):
-                return current  # it was settled before the error
-        except Exception:
-            pass
-        try:
-            return await self._finish(job, owner, run, "failed", detail)
-        except Exception as again:
-            log.warning("could not settle scheduled job run %s (%s)", run["id"], type(again).__name__)
-        try:
-            settled, _, _ = await self.app.store.finish_job_run(run, "failed", self._now().isoformat(), detail=detail)
-            if settled is not None:
-                await self._notice(owner, f"Scheduled job failed: {job['title']}", detail, job=job)
-            return settled
-        except Exception as last:
-            log.warning("scheduled job run %s stays unsettled (%s)", run["id"], type(last).__name__)
-            await self._notice(owner, f"Scheduled job failed: {job['title']}", detail, job=job)
+            if (current is None or current["claim_seq"] != run["claim_seq"]
+                    or current["state"] not in ("generating", "delivering")):
+                return current
+            if current["state"] == "delivering" or (current["work_started"] and not run["slot"].startswith("preview:")):
+                return await self._recover_run(owner, current)
+            return await self._finish(job, owner, run, "failed", f"unexpected error ({type(exc).__name__})")
+        except Exception as error:
+            log.warning("could not settle scheduled job run %s (%s)", run["id"], type(error).__name__)
+            self._recovered = False
             return None
 
     async def _run_claimed(self, job: dict, owner: int, run: dict, *, due: datetime | None) -> dict | None:
@@ -718,12 +793,12 @@ class ScheduledJobs:
         async def in_window() -> bool:
             return (preview or self._now() - due < WINDOW) and await still_wanted()
 
-        gate = _RunGate(self, owner, run["id"], in_window)
+        gate = _RunGate(self, owner, run, in_window, preview=preview)
         delivery_started = False
 
-        async def begin_delivery(text: str) -> bool:
+        async def begin_delivery(text: str, expected: int) -> bool:
             nonlocal delivery_started
-            delivery_started = await store.begin_job_delivery(run, job, text)
+            delivery_started = await store.begin_job_delivery(run, job, text, expected=expected)
             return delivery_started and self._owner() == owner and app.config.jobs.enabled
 
         capture_cm = (
@@ -731,38 +806,46 @@ class ScheduledJobs:
             if trace is None
             else turn_log.capture(store, self._now(), owner, "owner_dm", trace=trace)
         )
-        try:
-            async with capture_cm:
-                try:
-                    with model_request("job", owner, gate.allowed):
-                        await check_model_allowed()
-                    state, detail, output, draft = await self._pipeline(
-                        job, owner, gate, in_window, begin_delivery, preview=preview, saved_bubbles=saved_bubbles,
-                        candidate=candidate, reserve_rewrite=lambda: store.reserve_job_rewrite(run),
-                    )
-                except ModelCallSkipped:
-                    state, detail = gate.denial or ("blocked", "spend cap or chat approval")
-                except Exception as exc:
+        unsettled_delivery = None
+        delivery_refused = False
+        async with capture_cm:
+            try:
+                with model_request("job", owner, gate.preflight):
+                    await check_model_allowed()
+                state, detail, output, draft = await self._pipeline(
+                    job, owner, gate, in_window, begin_delivery, preview=preview, saved_bubbles=saved_bubbles,
+                    candidate=candidate, reserve_rewrite=lambda: store.reserve_job_rewrite(run),
+                    save_draft=None if preview else lambda bubbles: store.save_job_draft(run, bubbles),
+                    commit_delivery=None if preview else store.job_send_progress(run, owner),
+                )
+            except ModelCallSkipped:
+                state, detail = gate.denial or ("blocked", "spend cap or chat approval")
+            except Exception as exc:
+                if delivery_started:
+                    delivery_refused = _telegram_refused(exc)
+                else:
                     from dom.agent import NoFinalAnswer
                     from dom.llm import ChatBudgetExhausted, MissingProviderKey
 
                     model = isinstance(exc, (NoFinalAnswer, ChatBudgetExhausted, MissingProviderKey, httpx.HTTPError, TimeoutError))
                     log.log(logging.INFO if model else logging.WARNING, "scheduled job %s failed (%s)", run["id"], type(exc).__name__)
                     detail = "model unavailable" if model else f"unexpected error ({type(exc).__name__})"
-                    if delivery_started:
-                        detail = "delivery failed; may have been sent"
-                turn_log.outcome(f"Scheduled job {OUTCOME_WORDS.get(state, state)}" + (f": {shown_detail(detail)}" if detail else ""))
-        except asyncio.CancelledError:
-            # A restarted app also recovers any claim that survived cancellation during a database write.
-            current = await store.get_job_run(run["id"])
-            if current is not None and current["state"] == "delivering":
-                await self._finish(job, owner, run, "failed", "interrupted during delivery; may have been sent", trace=trace)
-            elif current is not None and current["state"] == "generating":
-                await store.finish_job_run(
-                    run, "failed" if preview else "deferred", self._now().isoformat(),
-                    detail="interrupted before delivery", turn_id=trace.row_id if trace else None,
-                )
-            raise
+            if delivery_started and state != "sent":
+                current = await store.get_job_run(run["id"])
+                if current is None:
+                    return None
+                if delivery_refused and current["delivery_ids"] == "[]":
+                    state, detail = "failed", "Telegram refused delivery"
+                else:
+                    delivery = job_run_outcome(current)
+                    state, detail = ("sent" if delivery.kind == "done" else "uncertain"), delivery.line
+                    output = current["output"] if state == "sent" else None
+                    unsettled_delivery = current
+            elif run["recovered"] and state == "sent":
+                detail = "continued after restart and delivered"
+            turn_log.outcome(f"Scheduled job {OUTCOME_WORDS.get(state, state)}" + (f": {shown_detail(detail)}" if detail else ""))
+        if unsettled_delivery is not None:
+            return await self._finish_recovery(owner, unsettled_delivery, state, detail, output=output, trace=trace)
         if state == "off" and not preview and self._now() - due >= WINDOW and await still_wanted():
             state, detail = "missed", "outside the three-hour window"
         if not preview and state in WAITING:
@@ -777,8 +860,9 @@ class ScheduledJobs:
 
     async def _pipeline(
         self, job: dict, owner: int, gate: _RunGate, still_wanted: webread.Allowed,
-        before_delivery: Callable[[str], Awaitable[bool]], *, preview: bool,
+        before_delivery: Callable[[str, int], Awaitable[bool]], *, preview: bool,
         saved_bubbles: list[str] | None = None, candidate: list[str] | None = None, reserve_rewrite: webread.Allowed,
+        save_draft: Callable[[list[str]], Awaitable[bool]] | None, commit_delivery: RecordHook | None,
     ) -> tuple[str, str, str | None, list[str] | None]:
         """`saved_bubbles` passed this version's screen and go as they are. A `candidate` (a draft an older screen
         passed) goes only once `vet` passes it now, with no search or compose spent; otherwise the run starts afresh."""
@@ -827,10 +911,13 @@ class ScheduledJobs:
                     )
             if not reason:
                 draft = [bubble.text for bubble in actions.bubbles]
+                if save_draft is not None and not await save_draft(draft):
+                    gate.denial = ("off", "job changed or turned off")
+                    return gate.denial[1]
             return reason or None
 
-        async def begin_delivery() -> bool:
-            return output is not None and await before_delivery(output)
+        async def begin_delivery(expected: int) -> bool:
+            return output is not None and await before_delivery(output, expected)
 
         if candidate is not None:
             if await vet(Actions(bubbles=[Bubble(text=text) for text in candidate])) is None:
@@ -859,7 +946,7 @@ class ScheduledJobs:
             app, "" if saved_bubbles is not None else _note(job, now, found, preview=preview), "scheduled job",
             owner=owner, kind="job", allowed=gate.allowed, still_wanted=still_wanted,
             vet=None if saved_bubbles is not None else vet, begin_delivery=begin_delivery,
-            preview=preview, saved_bubbles=saved_bubbles, reserve_rewrite=reserve_rewrite,
+            preview=preview, saved_bubbles=saved_bubbles, reserve_rewrite=reserve_rewrite, commit_with=commit_delivery,
         )
         if gate.denial is not None:
             state, reason = gate.denial
@@ -891,7 +978,7 @@ class ScheduledJobs:
         result, notify, paused = await app.store.finish_job_run(
             run, state, self._now().isoformat(), detail=detail, output=output, retry_at=retry_at, event=event,
             turn_id=trace.row_id if trace else None, job_stamp=None if preview or self._owner() != owner else job["updated_at"],
-            waiting=waiting, draft=draft,
+            waiting=waiting, draft=draft, event_owner=owner,
             held_notice=(owner, job["public_id"], job["title"])
             if state == "held" and not preview and self._owner() == owner else None,
         )
@@ -917,30 +1004,58 @@ class ScheduledJobs:
             await self._deliver_held_notice(owner, run_id)
 
     async def _deliver_held_notice(self, owner: int, run_id: int) -> None:
-        """At most two attempts: recover an ambiguous send, with at most one duplicate."""
         if self._owner() != owner or not self.app.config.jobs.enabled:
             return
-        notice = await self.app.store.claim_job_held_notice(run_id, owner)
+        store = self.app.store
+        notice = await store.job_held_notice(run_id, owner)
         if notice is None:
             return
-        shown = await self._notice(
-            owner, f"Scheduled job held: {notice['title']}", shown_detail(notice["detail"]),
-            *(("Paused after 3 unsuccessful runs.",) if notice["paused"] else ()),
-            job={"public_id": notice["job_public_id"]},
-        )
-        if not shown and notice["attempts"] >= 2:
-            log.warning("scheduled job held notice %s exhausted its two delivery attempts", run_id)
 
-        def event(delivered: bool) -> str:  # one line per run, at the outbox's end (see settle_job_held_notice)
-            if notice["detail"] != UNDECIDED:
-                return ""
-            return f"Job #{notice['job_public_id']} ({notice['title']}) was held: {shown_detail(notice['detail'])}. " + (
-                "Dom notified the owner." if delivered else "Dom could not notify the owner; the run is on the dashboard."
-            )
+        def event(delivery: str) -> str:
+            after = {
+                "sent": "Dom notified the owner.",
+                "refused": "Dom could not notify the owner. The run is on the dashboard.",
+                "uncertain": "Delivery of the notice is uncertain. The run is on the dashboard.",
+            }[delivery]
+            if notice["detail"] != UNDECIDED and delivery != "uncertain":
+                return ""  # the normal run event already records the hold
+            return f"Job #{notice['job_public_id']} ({notice['title']}) was held: {shown_detail(notice['detail'])}. {after}"
 
-        await self.app.store.settle_job_held_notice(run_id, owner, self._now().isoformat(), delivered=shown, event=event)
+        started = False
 
-    async def _notice(self, owner: int, lead: str, *details: str, job: dict | None = None, **options) -> bool:
+        async def authorize() -> None:
+            nonlocal started
+            if self._owner() != owner or not self.app.config.jobs.enabled:
+                raise _NoticeNoLongerWanted
+            if not started:
+                if not await store.begin_job_held_notice(run_id, owner):
+                    raise _NoticeNoLongerWanted
+                started = True
+
+        delivery = "uncertain"
+        if not notice["in_flight"]:
+            try:
+                if not await self._notice(
+                    owner, f"Scheduled job held: {notice['title']}", shown_detail(notice["detail"]),
+                    *(("Paused after 3 unsuccessful runs.",) if notice["paused"] else ()),
+                    job={"public_id": notice["job_public_id"]}, authorize_message=authorize, propagate=True,
+                ):
+                    return
+                delivery = "sent"
+            except _NoticeNoLongerWanted:
+                if not started:
+                    return
+                delivery = "refused"
+            except Exception as error:
+                if not started:
+                    raise
+                if _telegram_refused(error):
+                    delivery = "refused"
+        await store.settle_job_held_notice(run_id, owner, self._now().isoformat(), delivery=delivery, event=event)
+
+    async def _notice(
+        self, owner: int, lead: str, *details: str, job: dict | None = None, propagate: bool = False, **options,
+    ) -> bool:
         """Whether the notice was sent."""
         if self._owner() != owner or not self.app.config.jobs.enabled:
             return False
@@ -949,5 +1064,7 @@ class ScheduledJobs:
             await send_notice(self.app, owner, lead, details, path=path, **options)
             return True
         except Exception as exc:
+            if propagate:
+                raise
             log.info("could not notify the owner about a scheduled job (%s)", type(exc).__name__)
             return False
