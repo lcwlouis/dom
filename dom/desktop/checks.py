@@ -386,8 +386,9 @@ async def run_page(runner, plugin: Plugin, user: tuple[int, int], call) -> tuple
     except ValueError:
         return {"error": "unsafe", "widths": []}, {}
     viewer = {"scope": page.scopes[0], "owner": True, "id": "check"}
-    spec = {"shell": pages.shell_document(page.title, "/f", {"call": "/api/call", "viewer": viewer}),
-            "shell_csp": pages.shell_csp("'self'"), "frame": frame,
+    config = {"call": "/api/call", "viewer": viewer, **pages.intake_config(plugin, "Preview")}
+    spec = {"shell": pages.shell_document(page.title, "/f", config),
+            "shell_csp": pages.shell_csp("'self'", uploads=page.uploads), "frame": frame,
             "frame_csp": f"{pages.FRAME_CSP}; sandbox {pages.SANDBOX}", "axe": pages.axe_source()}
     handle = await runner.start("page", {"action": "page"}, user=user, stdin=asyncio.subprocess.PIPE, limit=PAGE_SECONDS)
     found: dict = {"error": None, "widths": [], "calls": 0, "strays": 0}
@@ -401,7 +402,12 @@ async def run_page(runner, plugin: Plugin, user: tuple[int, int], call) -> tuple
             answer = await _line(handle, max(1.0, end - time.monotonic()))
             if isinstance(answer.get("call"), dict):
                 request = answer["call"]
-                ok, text = await call(request.get("tool"), request.get("args"))
+                if page.uploads and (not page.read or request.get("tool") != page.read or request.get("args") != {}):
+                    ok, text = False, "Preview is read-only."
+                else:
+                    ok, text = await call(request.get("tool"), request.get("args"))
+                    if page.uploads and ok:
+                        text = pages.Confirmation().present(page, text)
                 stdin.write(json.dumps({"id": request.get("id"), "ok": ok, "result" if ok else "error": text}).encode()
                             + b"\n")
                 await stdin.drain()
