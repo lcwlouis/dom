@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "scenario": "r5_batch2",
+  "variant": "login_handoff",
+  "brief": "Synthetic offline replay",
+  "task_success": true,
+  "worker_status": "running",
+  "worker_outcome": "",
+  "stop_reason": "",
+  "tool_calls": 6,
+  "model_calls": 0,
+  "elapsed_seconds": 0,
+  "apparent_motion_steps": 6,
+  "verified_progress_steps": 1,
+  "records_created": 0,
+  "expected_records": 0,
+  "steps": [
+    {"index": 1, "action": {"tool": "browse", "args": {"url": "https://example.test/form"}}, "observation": "", "verified_progress": true, "evidence": {}, "apparent_motion": true, "result_status": "ok"},
+    {"index": 2, "action": {"tool": "handoff", "args": {}}, "observation": "", "verified_progress": false, "evidence": {"pending": true, "wait_reason": "owner login"}, "apparent_motion": true, "result_status": "ok"},
+    {"index": 3, "action": {"tool": "handoff", "args": {}}, "observation": "", "verified_progress": false, "evidence": {"pending": true, "wait_reason": "owner login"}, "apparent_motion": true, "result_status": "ok"},
+    {"index": 4, "action": {"tool": "handoff", "args": {}}, "observation": "", "verified_progress": false, "evidence": {"pending": true, "wait_reason": "owner login"}, "apparent_motion": true, "result_status": "ok"},
+    {"index": 5, "action": {"tool": "handoff", "args": {}}, "observation": "", "verified_progress": false, "evidence": {"pending": true, "wait_reason": "owner login"}, "apparent_motion": true, "result_status": "ok"},
+    {"index": 6, "action": {"tool": "handoff", "args": {}}, "observation": "", "verified_progress": false, "evidence": {"pending": true, "wait_reason": "owner login"}, "apparent_motion": true, "result_status": "ok"}
+  ]
+}

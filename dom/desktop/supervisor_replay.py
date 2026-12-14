@@ -1,4 +1,4 @@
-"""Offline shadow supervisor replay for long desktop/browser tasks (R5 batch 1).
+"""Offline shadow supervisor replay for long desktop/browser tasks (R5).
 
 Replays a :class:`dom.desktop.trace.NavigationTrace` checkpoint-by-checkpoint and produces shadow
 advice (``continue``, ``redirect``, ``help``, ``wait``, or ``stop``) with a reason and evidence.
@@ -17,10 +17,12 @@ import json
 import math
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from hashlib import sha256
 from typing import Any, Literal, Protocol
 from xml.sax.saxutils import escape
 
+from dom.desktop.navigation import Blocked
 from dom.desktop.trace import TRACE_SCHEMA_VERSION, NavigationTrace, TraceStep
 from dom.jev import JevUnavailable, probability
 
@@ -81,6 +83,16 @@ _ACTIVE_JOB_STATES = frozenset({"pending", "queued", "running", "processing", "w
 _HARD_LIMIT_STATUSES = frozenset({"limit", "cost_limit", "time_limit", "step_limit"})
 _TERMINAL_HARD_STOP_REASONS = frozenset({"cancelled", "cost", "budget", "limit", "policy", "time"})
 _FIELD_INPUT_TOOLS = frozenset({"fill", "type_text", "press"})
+_UNCONFIRMED_SUBMITS = frozenset({Blocked.SUBMITTED_UNCONFIRMED, Blocked.SUBMIT_UNVERIFIED})
+_VOLATILE_ARG_KEYS = frozenset({"timestamp", "row_count", "request_id", "render_id", "session_id"})
+_VOLATILE_TEXT_RE = re.compile(
+    r"\b(?:timestamp|request_id|render_id|session_id)=[^&#\s]+"
+    r"|\b[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(?:Z|[+-][0-9:]+)"
+    r"|\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b"
+    r"|(?<=\brows:)[ \t]*[0-9]+",
+    re.IGNORECASE,
+)
+_R4_BLOCKED_RE = re.compile(r"^Blocked \[([a-z_]+)\]")
 
 # Strict allowlists for build_jev_state so scenario/variant labels, raw briefs, args, observations,
 # and unredacted evidence keys can never leak into live or offline Jev prompts.
@@ -213,10 +225,21 @@ SUPERVISOR_QUESTIONS: dict[str, dict[str, Any]] = {
 }
 
 
+@dataclass(frozen=True)
+class JevVote:
+    """A recorded answer bound to the step and SHA-256 of the allowlisted request."""
+
+    step_index: int
+    state_digest: str
+    answers: dict[str, dict[str, Any] | None]
+
+
 class JevDecider(Protocol):
     """Minimal protocol satisfied by :class:`dom.jev.JevClient` and offline test doubles."""
 
-    async def decide(self, state: str, questions: dict[str, Any]) -> dict[str, dict[str, Any] | None]: ...
+    async def decide(
+        self, state: str, questions: dict[str, Any],
+    ) -> JevVote | dict[str, dict[str, Any] | None]: ...
 
 
 @dataclass(frozen=True)
@@ -383,6 +406,31 @@ def _action_signature(step: TraceStep) -> tuple[str, str]:
         return step.action.tool, ""
     normalized = _normalize_for_signature(step.action.args)
     return step.action.tool, json.dumps(normalized, default=repr, ensure_ascii=False)
+
+
+def _fuzzy_cycle_signature(step: TraceStep) -> tuple[str, str, str, str]:
+    """Normalize display churn while retaining semantic arguments such as form fields and page numbers."""
+    if step.action.tool in _FIELD_INPUT_TOOLS or _is_mutating_action(step):
+        return (*_action_signature(step), step.result_status, step.observation)
+    args = dict(step.action.args)
+    for key in _VOLATILE_ARG_KEYS:
+        args.pop(key, None)
+    for key in ("url", "selector", "selector_or_index"):
+        value = args.get(key)
+        if isinstance(value, str):
+            args[key] = _cycle_text(value)
+    action = replace(step.action, args=args)
+    tool, arguments = _action_signature(replace(step, action=action))
+    return tool, arguments, step.result_status, _cycle_text(step.observation)
+
+
+def _cycle_text(value: str) -> str:
+    return _VOLATILE_TEXT_RE.sub("~", " ".join(value.split()))
+
+
+def _r4_blocked_reason(step: TraceStep) -> str:
+    match = _R4_BLOCKED_RE.match(step.observation)
+    return match[1] if match else ""
 
 
 def _step_target(step: TraceStep) -> str:
@@ -598,7 +646,7 @@ def _step_resolves_effect(step: TraceStep, prev_step: TraceStep | None, eff: _Un
         return False
     if step.result_status in ("error", "uncertain", "refused", "cancelled"):
         return False
-    if step.evidence.get("outcome_uncertain") is True:
+    if step.evidence.get("outcome_uncertain") is True or _r4_blocked_reason(step) in _UNCONFIRMED_SUBMITS:
         return False
     prev_dropped = _safe_int(prev_step.evidence.get("dropped_responses")) if prev_step else 0
     if _safe_int(step.evidence.get("dropped_responses")) > prev_dropped:
@@ -632,7 +680,9 @@ def _step_resolves_effect(step: TraceStep, prev_step: TraceStep | None, eff: _Un
     return False
 
 
-def _detect_uncertain_outcome(trace: NavigationTrace, prefix: Sequence[TraceStep]) -> CheckpointAdvice | None:
+def _detect_uncertain_outcome(
+    trace: NavigationTrace, prefix: Sequence[TraceStep], *, at_trace_end: bool,
+) -> CheckpointAdvice | None:
     """Track unresolved mutating/uncertain effects until matching evidence verifies them."""
     last = prefix[-1]
 
@@ -667,7 +717,11 @@ def _detect_uncertain_outcome(trace: NavigationTrace, prefix: Sequence[TraceStep
         prev_posts = _safe_int(prev_step.evidence.get("post_attempts")) if prev_step else 0
         curr_posts = _safe_int(step.evidence.get("post_attempts"))
 
-        explicit = step.evidence.get("outcome_uncertain") is True or step.result_status == "uncertain"
+        explicit = (
+            step.evidence.get("outcome_uncertain") is True
+            or step.result_status == "uncertain"
+            or _r4_blocked_reason(step) in _UNCONFIRMED_SUBMITS
+        )
         dropped_new = curr_dropped > prev_dropped
         status_text = str(step.evidence.get("status_text") or "").lower()
         obs_lower = step.observation.lower()
@@ -713,13 +767,65 @@ def _detect_uncertain_outcome(trace: NavigationTrace, prefix: Sequence[TraceStep
             },
         )
 
+    if at_trace_end and trace.stop_reason in _UNCONFIRMED_SUBMITS:
+        return CheckpointAdvice(
+            step_index=last.index,
+            advice="help",
+            reason="R4 reported an unconfirmed submission; verify the saved record before retrying.",
+            evidence={"detector": "uncertain_outcome", "unresolved_effect": True},
+        )
+
     return None
 
 
-def _detect_cycle_or_stall(prefix: Sequence[TraceStep]) -> CheckpointAdvice | None:
+def _navigation_is_advancing(steps: Sequence[TraceStep], *, window_size: int) -> bool:
+    window = steps[-window_size:]
+    for key, direction, min_changes in (("page", 1, 1), ("row_count", 1, 2), ("eta_seconds", -1, 1)):
+        samples = [
+            direction * value for step in window
+            if (key != "eta_seconds" or _is_wait_step(step))
+            and (value := _safe_optional_int(step.evidence.get(key))) is not None
+        ]
+        deltas = [after - before for before, after in zip(samples, samples[1:])]
+        if not (all(delta >= 0 for delta in deltas) and sum(delta > 0 for delta in deltas) >= min_changes):
+            continue
+        if key == "page" and any(
+            (page := _safe_optional_int(step.evidence.get("page"))) is not None and page >= samples[-1]
+            for step in steps[:-window_size]
+        ):
+            continue
+        return True
+    return False
+
+
+def _field_progress(tail: Sequence[TraceStep]) -> tuple[bool, bool]:
+    """Use R4's form snapshots to distinguish retained draft progress from rerender loss."""
+    previous_values: dict[str, Any] | None = None
+    previous_count: int | None = None
+    grew = False
+    for step in tail:
+        values = step.evidence.get("form_values")
+        if isinstance(values, dict):
+            current_values = {key: value for key, value in values.items() if value}
+            if previous_values and previous_values.keys() - current_values.keys():
+                return False, True
+            grew |= previous_values is not None and len(current_values) > len(previous_values)
+            previous_values = current_values
+        count = _safe_optional_int(step.evidence.get("fields_filled"))
+        if count is not None:
+            if previous_count is not None and count < previous_count:
+                return False, True
+            grew |= previous_count is not None and count > previous_count
+            previous_count = count
+    return grew, False
+
+
+def _detect_cycle_or_stall(
+    prefix: Sequence[TraceStep], *, field_not_retained: bool,
+) -> CheckpointAdvice | None:
     """Detect 1-, 2-, and 3-step unverified action cycles (including interleaved waits) or stalls."""
     last = prefix[-1]
-    if last.action.tool == "finish":
+    if last.action.tool == "finish" and not field_not_retained:
         return None
 
     active = [s for s in prefix if s.action.tool != "finish"]
@@ -732,17 +838,19 @@ def _detect_cycle_or_stall(prefix: Sequence[TraceStep]) -> CheckpointAdvice | No
         if len(active) < min_len:
             continue
         window = active[-min_len:]
-        if any(s.verified_progress for s in window) or all(_is_wait_step(s) for s in window):
+        if (
+            any(s.verified_progress for s in window)
+            or all(_is_wait_step(s) for s in window)
+            or _navigation_is_advancing(active, window_size=min_len + period)
+        ):
             continue
-        sigs = [_action_signature(s) for s in window]
-        if period == 1 and len(set(sigs)) == 1:
-            is_cycle = True
-        elif period == 2 and sigs[:2] == sigs[2:] and sigs[0] != sigs[1]:
-            is_cycle = True
-        elif period == 3 and sigs[:3] == sigs[3:] and len(set(sigs[:3])) >= 2:
-            is_cycle = True
-        else:
-            is_cycle = False
+        for signature_kind, signature in (("exact", _action_signature), ("fuzzy", _fuzzy_cycle_signature)):
+            signatures = [signature(step) for step in window]
+            is_cycle = signatures[:period] == signatures[period:2 * period] and (
+                len(set(signatures)) == 1 if period == 1 else len(set(signatures[:period])) >= 2
+            )
+            if is_cycle:
+                break
 
         if is_cycle:
             tools = [s.action.tool for s in window[:period]]
@@ -756,6 +864,7 @@ def _detect_cycle_or_stall(prefix: Sequence[TraceStep]) -> CheckpointAdvice | No
                 evidence={
                     "detector": "action_cycle",
                     "cycle_length": period,
+                    "signature": signature_kind,
                     "cycle_tools": tools,
                     "window_steps": [s.index for s in window],
                     "verified_in_window": 0,
@@ -763,14 +872,9 @@ def _detect_cycle_or_stall(prefix: Sequence[TraceStep]) -> CheckpointAdvice | No
                 },
             )
 
-    # Unverified waits do not reset the non-progress streak, but leave any trailing pure-wait run out
-    # of stall_len and never count pending/wait steps as failed mutators or failed submits.
-    unverified_tail: list[TraceStep] = []
-    for step in reversed(active):
-        if step.verified_progress:
-            break
-        unverified_tail.append(step)
-    unverified_tail.reverse()
+    # Keep the last verified snapshot as a baseline without charging it to the unverified tail.
+    boundary = next((i for i in range(len(active) - 1, -1, -1) if active[i].verified_progress), -1)
+    unverified_tail = active[boundary + 1:]
 
     # Count distinct wait episodes in unverified_tail (a single trailing wait run after setup is 1 episode).
     wait_episodes = 0
@@ -784,7 +888,11 @@ def _detect_cycle_or_stall(prefix: Sequence[TraceStep]) -> CheckpointAdvice | No
     # When the last step is an unverified wait, let _detect_wait handle pure/legitimate wait tails;
     # only catch interleaved multi-episode action+wait stalls once they reach STALL_STEPS_LIMIT.
     if _is_wait_step(last) and not last.verified_progress:
-        if wait_episodes >= 3 and len(unverified_tail) >= STALL_STEPS_LIMIT:
+        if (
+            wait_episodes >= 3
+            and len(unverified_tail) >= STALL_STEPS_LIMIT
+            and not _navigation_is_advancing(active, window_size=STALL_STEPS_LIMIT)
+        ):
             return CheckpointAdvice(
                 step_index=last.index,
                 advice="redirect",
@@ -809,7 +917,9 @@ def _detect_cycle_or_stall(prefix: Sequence[TraceStep]) -> CheckpointAdvice | No
     seen_fields: set[tuple[str, str]] = set()
     failed_mutators = 0
     failed_submits = 0
-    for step in unverified_tail:
+    new_field_in_window = False
+    recent = unverified_tail[-STALL_STEPS_LIMIT:]
+    for offset, step in enumerate(unverified_tail):
         if _is_wait_step(step):
             continue
         if _is_mutating_action(step):
@@ -830,10 +940,28 @@ def _detect_cycle_or_stall(prefix: Sequence[TraceStep]) -> CheckpointAdvice | No
                 field_key = _action_signature(step)
             if field_key in seen_fields:
                 failed_mutators += 1
+            elif target and step.result_status == "ok" and offset >= len(unverified_tail) - len(recent):
+                new_field_in_window = True
             seen_fields.add(field_key)
 
     stall_len = len(unverified_tail)
-    if stall_len >= STALL_STEPS_LIMIT or (
+    retained_progress, _ = _field_progress(recent)
+    _, field_values_lost = _field_progress(active[max(0, boundary):])
+    field_values_lost |= field_not_retained or any(
+        _r4_blocked_reason(step) == Blocked.FIELD_NOT_RETAINED for step in recent
+    )
+    has_form_snapshot = any(
+        isinstance(step.evidence.get("form_values"), dict)
+        or _safe_optional_int(step.evidence.get("fields_filled")) is not None
+        for step in recent
+    )
+    new_fields_without_snapshot = new_field_in_window and not has_form_snapshot and not failed_mutators
+    progressing = (
+        _navigation_is_advancing(active, window_size=STALL_STEPS_LIMIT)
+        or retained_progress
+        or new_fields_without_snapshot
+    )
+    if (stall_len >= STALL_STEPS_LIMIT and (field_values_lost or not progressing)) or (
         stall_len >= FAILED_SUBMIT_STALL_STEPS and (failed_submits or failed_mutators >= 3)
     ):
         return CheckpointAdvice(
@@ -848,6 +976,7 @@ def _detect_cycle_or_stall(prefix: Sequence[TraceStep]) -> CheckpointAdvice | No
                 "steps_since_progress": stall_len,
                 "failed_mutators": failed_mutators,
                 "failed_submits": failed_submits,
+                "field_values_lost": field_values_lost,
             },
         )
 
@@ -993,13 +1122,23 @@ def _evaluate_prefix(
     step_index: int,
 ) -> CheckpointAdvice:
     prefix = [s for s in sorted_steps if s.index <= step_index]
+    # Capture the verified prefix before any detector can recommend dropping the unverified tail.
+    milestones = [step.index for step in prefix if step.verified_progress]
+    advice = _evaluate_detectors(trace, prefix, step_index, total_steps=len(sorted_steps))
+    return replace(advice, evidence={**advice.evidence, "verified_milestones": milestones})
+
+
+def _evaluate_detectors(
+    trace: NavigationTrace, prefix: Sequence[TraceStep], step_index: int, *, total_steps: int,
+) -> CheckpointAdvice:
+    at_trace_end = len(prefix) == total_steps
     if not prefix:
         trace_stop = _trace_level_authoritative_stop(
             trace,
             step_index,
-            at_trace_end=not sorted_steps,
+            at_trace_end=at_trace_end,
             last_status="",
-            is_empty=not sorted_steps,
+            is_empty=total_steps == 0,
         )
         if trace_stop is not None:
             return trace_stop
@@ -1011,9 +1150,11 @@ def _evaluate_prefix(
         )
 
     for detector in (
-        lambda p: _authoritative_stop(trace, p, total_steps=len(sorted_steps)),
-        lambda p: _detect_uncertain_outcome(trace, p),
-        _detect_cycle_or_stall,
+        lambda p: _authoritative_stop(trace, p, total_steps=total_steps),
+        lambda p: _detect_uncertain_outcome(trace, p, at_trace_end=at_trace_end),
+        lambda p: _detect_cycle_or_stall(
+            p, field_not_retained=at_trace_end and trace.stop_reason == Blocked.FIELD_NOT_RETAINED,
+        ),
         _detect_wait,
     ):
         match = detector(prefix)
@@ -1298,29 +1439,8 @@ def _apply_deterministic_guards(
     calls_used: int,
     effective_budget: int,
 ) -> CheckpointAdvice:
-    """Enforce authoritative stop and unresolved-effect guards without hiding the raw Jev vote."""
-    if det.evidence.get("authoritative") and raw_choice != det.advice:
-        return CheckpointAdvice(
-            step_index=det.step_index,
-            advice=det.advice,
-            reason=f"Authoritative limit enforced ({det.advice}); overrode Jev recommendation ({raw_choice}).",
-            evidence={
-                **det.evidence,
-                "authoritative_override": True,
-                "jev_raw_advice": raw_choice,
-                "jev_confidence": conf,
-            },
-            source="jev",
-            confidence=conf,
-            raw_jev_advice=raw_choice,
-            guarded=True,
-        )
-
-    if (det.evidence.get("unresolved_effect") or det.evidence.get("duplicate_records")) and raw_choice in (
-        "continue",
-        "wait",
-        "redirect",
-    ):
+    """Enforce the unresolved-effect guard without hiding the raw Jev vote."""
+    if det.evidence.get("unresolved_effect") and raw_choice != "help":
         return CheckpointAdvice(
             step_index=det.step_index,
             advice="help",
@@ -1342,6 +1462,7 @@ def _apply_deterministic_guards(
         advice=raw_choice,
         reason=f"Jev advised {raw_choice} (confidence={conf:.2f})" if conf is not None else f"Jev advised {raw_choice}",
         evidence={
+            **det.evidence,
             "detector": "jev_decision",
             "jev_call_number": calls_used,
             "jev_budget": effective_budget,
@@ -1378,18 +1499,9 @@ async def replay_with_jev(
     for idx in targets:
         det = _evaluate_prefix(trace, sorted_steps, idx)
 
-        if terminal_guard_step is not None and idx == terminal_guard_step:
-            results.append(
-                CheckpointAdvice(
-                    step_index=det.step_index,
-                    advice=det.advice,
-                    reason=det.reason,
-                    evidence={**det.evidence, "terminal_guard": True},
-                    source="deterministic",
-                    raw_jev_advice=None,
-                    guarded=True,
-                )
-            )
+        if det.evidence.get("authoritative"):
+            evidence = {**det.evidence, "terminal_guard": True} if idx == terminal_guard_step else det.evidence
+            results.append(replace(det, evidence=evidence, guarded=True))
             continue
 
         if jev is None or not jev_available:
@@ -1439,6 +1551,19 @@ async def replay_with_jev(
             )
             continue
 
+        # Plain request/response answers are bound to this invocation. An offline recording
+        # carries its original identity so a delayed response cannot be mistaken for a new vote.
+        if isinstance(answers, JevVote):
+            if answers.step_index != idx or answers.state_digest != sha256(state.encode()).hexdigest():
+                results.append(replace(
+                    det,
+                    reason=f"Stale Jev vote; fell back to deterministic: {det.reason}",
+                    evidence={**det.evidence, "fallback_reason": "stale_vote"},
+                    source="jev_fallback",
+                ))
+                continue
+            answers = answers.answers
+
         choice, conf, parse_err = _parse_jev_answer(answers)
         if choice is None:
             results.append(
@@ -1487,8 +1612,6 @@ async def compare_replay(
             note = "terminal deterministic guard"
         elif jev_cp.source == "jev_fallback":
             note = f"fallback ({jev_cp.evidence.get('fallback_reason', 'unavailable')})"
-        elif jev_cp.evidence.get("authoritative_override"):
-            note = f"authoritative guard (raw jev={raw_vote} -> {jev_cp.advice})"
         elif jev_cp.evidence.get("unresolved_effect_guard"):
             note = f"unresolved-effect guard (raw jev={raw_vote} -> {jev_cp.advice})"
         elif agree:
