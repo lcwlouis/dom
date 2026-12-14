@@ -447,7 +447,18 @@ BROWSER_REQUIRED = bool(os.environ.get("CI")) or os.environ.get("DOM_REQUIRE_BRO
 
 @functools.cache
 def probe_browser() -> tuple[bool, str]:
-    return browser_works(chromium())
+    # The answer is cached for the whole worker, so one slow start on a busy CI runner would error every test in
+    # the module. Try a few times and only report a browser that never starts.
+    problems = []
+    for _ in range(PROBE_ATTEMPTS):
+        works, problem = browser_works(chromium())
+        if works or problem == "no headless Chromium found":
+            return works, problem
+        problems.append(problem)
+    return False, f"failed {PROBE_ATTEMPTS} starts; last: {problems[-1]}"
+
+
+PROBE_ATTEMPTS = 3
 
 
 def require_working_browser() -> str:
