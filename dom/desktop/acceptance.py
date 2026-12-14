@@ -67,7 +67,7 @@ FIXES = {
     "conflict": "Compare revision in the tool, return revision conflict and keep the form values while refreshing.",
     "validation": "Show the exact warning in [data-message] and leave storage unchanged.",
     "record_leak": "Only read and save the current chat's storage blob.",
-    "picker": "Set uploads=true, preview dom.image on dom:upload in a visible img, and only submit confirmed fields.",
+    "picker": "Declare uploads and the requested field schema. Refresh the saved rows on dom:fields.",
     "missing_page": "Add the [page] the request asked for.",
     "wrong_scope": "Offer the page, and the tools it calls, in the scope the request names.",
     "no_state": "Set storage = true and keep the page's state with load_storage and save_storage.",
@@ -125,8 +125,12 @@ def requirement(plugin: Plugin, spec: dict | None) -> dict | None:
         return result(FAILED, "wrong_scope")
     if spec.get("image_intake") == "parse":
         return result(UNVERIFIED, "unsupported")
-    if spec.get("image_intake") == "picker" and not page.uploads:
-        return result(FAILED, "picker")
+    if spec.get("image_intake") == "picker":
+        if not page.uploads:
+            return result(FAILED, "picker")
+        if spec.get("records") and ([f["name"] for f in page.fields] != spec["records"]["fields"]
+                                    or not page.read or not page.submit):
+            return result(FAILED, "picker")
     if not spec["shared_state"]:
         if spec.get("image_intake") == "picker":
             return None
@@ -335,7 +339,7 @@ def record_matches(run: Run, step: dict, index: int, ids: dict[tuple[str, int], 
     rows = stored.get("records", [])
     if not isinstance(rows, list) or len(rows) != len(expected):
         return False
-    group = "other" if step["tab"] == "c" else "first"
+    group = "first" if step["tab"] in ("a", "b") else step["tab"]
     for position, (row, (case, revision)) in enumerate(zip(rows, expected)):
         if (not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"]
                 or row["id"] != ids.setdefault((group, position), row["id"])
@@ -448,10 +452,17 @@ async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: d
         probe = {"tab": "picker", "do": "picker"}
         if records := spec.get("records"):
             probe.update(names=records["fields"], label="Save", values=records["create"]["values"], commit=True)
-        steps.extend([probe, {"tab": "picker", "do": "close"}])
+        elif page.fields:
+            probe["values"] = ["1" for _ in page.fields]
+        steps.append(probe)
+        if records:
+            steps.append({"tab": "picker", "do": "read", "names": records["fields"],
+                          "expected": [(records["create"], 1)], "reason": "picker"})
+        steps.append({"tab": "picker", "do": "close"})
         ran.append("picker")
     shells = {tab: pages.shell_document(page.title, f"/{tab}/f", {
-        "call": f"/{tab}/api/call", "uploads": tab == "picker",
+        "call": f"/{tab}/api/call", "confirm": f"/{tab}/api/confirm",
+        **pages.intake_config(plugin, "Everyone in Group A" if scope == "group" else "Private chat"),
         "viewer": {"scope": scope, "owner": scope == "owner_dm", "id": viewer.id}})
         for tab, viewer in viewers.items()}
     spec_out = {"shells": shells, "shell_csp": pages.shell_csp("'self'"), "frame": frame,
@@ -461,6 +472,7 @@ async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: d
     blobs: dict[tuple[int, int | None], str] = {}
     seen = Run()
     picker_passed = False
+    gates = {tab: pages.Confirmation() for tab in viewers}
 
     async def call(viewer: Viewer, tool: object, args: object) -> tuple[bool, str, bool]:
         """The viewer's call, in their chat's blob: (ok, text, whether it changed the blob)."""
@@ -504,8 +516,19 @@ async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: d
             if isinstance(request := answer.get("call"), dict):
                 index, viewer = request.get("step"), viewers.get(request.get("tab"))
                 step = steps[index] if type(index) is int and 0 <= index < len(steps) else None
-                if viewer and viewer.tab == "picker" and step and step["do"] == "picker":
-                    if not seen.dropped_call or request.get("tool") != seen.dropped_call[0]:
+                if viewer and step and page.uploads:
+                    gate = gates[viewer.tab]
+                    tool, args = request.get("tool"), request.get("args")
+                    if request.get("confirm"):
+                        grant = gate.issue(page, tool, args, time.monotonic())
+                        if not grant:
+                            return result(FAILED, "picker", calls)
+                        stdin.write(json.dumps({"id": request["id"], "ok": True, "result": grant}).encode() + b"\n")
+                        await stdin.drain()
+                        continue
+                    if not gate.allows(page, tool, args, request.get("confirmation"), time.monotonic()):
+                        return result(FAILED, "picker", calls)
+                    if step["do"] == "picker" and tool != page.read and args["values"] != step["values"]:
                         return result(FAILED, "picker", calls)
                 if viewer is None or step is None:
                     ok, text = False, "The call failed."

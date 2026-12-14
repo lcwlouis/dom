@@ -171,7 +171,8 @@ async def _page_capabilities(args: dict, ctx: TurnCtx) -> str:
     elif state == "counter":
         lines.append("Counter supported with value_label, start and buttons.")
     if image != "none":
-        lines.append("Page-only image intake supported with image_intake picker. No upload goes to a model or backend.")
+        lines.append("Dom's local image picker supports JPEG, PNG and WebP. Manual entry only, no OCR. "
+                     "The image stays on-device. Only reviewed fields reach the plugin after confirmation.")
     if image == "parse":
         lines.append(projects.IMAGE_LIMIT)
     if not ctx.app.config.desktop.builds.enabled or ctx.desktop is None:
@@ -186,7 +187,7 @@ IMAGE_TYPES = ["none", "picker", "parse"]
 PAGE_CAPABILITIES_TOOL = Tool(
     name="page_capabilities",
     description="Before drafting a plugin page or writing its brief, classify the request here. Use records for "
-                "editable shared rows, picker for page-only uploads, parse for extracting fields from an image. "
+                "editable shared rows, picker for local preview and manual entry, parse for extracting fields from an image. "
                 "Report missing capabilities separately and preserve the requested state.",
     schema={"type": "object", "properties": {
         "scope": {"type": "string", "enum": list(projects.PAGE_SPEC_SCOPES)},
@@ -257,7 +258,7 @@ DRAFT_PLUGIN_TOOL = Tool(
                     "shared_state": {"type": "boolean"},
                     "records": RECORD_SCHEMA,
                     "image_intake": {"type": "string", "enum": ["picker", "parse"],
-                                     "description": "Omit for no images. Picker is page-only. Parsing is unavailable."},
+                                     "description": "Omit for no images. Picker is local, manual entry only. Parsing is unavailable."},
                     "value_label": {"type": "string", "maxLength": projects.PAGE_LABEL},
                     "start": {"type": "integer"},
                     "buttons": {"type": "array", "maxItems": projects.PAGE_BUTTONS, "items": {

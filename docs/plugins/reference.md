@@ -203,7 +203,7 @@ entry = "page/index.html"      # an .html file directly under page/
 title = "Unit converter"       # up to 80 characters
 scopes = ["owner_dm"]          # owner_dm, friend_dm, group; default ["owner_dm"]
 # send = false                 # true lets the page post a file it made into its chat
-# uploads = false              # true lets viewers add photos and PDFs for the page
+# uploads = false              # true enables local image preview in Dom’s shell
 ```
 
 - Dom inlines the page's own CSS, JS and SVG files by name and shows it in a
@@ -218,10 +218,12 @@ scopes = ["owner_dm"]          # owner_dm, friend_dm, group; default ["owner_dm"
   to 200 characters, only after the viewer taps **Post** in Dom's own bar. Dom
   rebuilds the file without its metadata and holds it back when it matches a
   private note or the chat's leak check flags it.
-- With `uploads = true`, Dom's own picker above the page lets viewers add JPEG,
-  PNG or WebP photos and PDFs (5 MB each, 10 MB a chat, gone after 30 days). Dom
-  rebuilds each one. Only that plugin's page in that chat sees them: never Dom,
-  his model, memory, search, the plugin's code or backups.
+- With `uploads = true`, use **Dom · Private image preview** above the plugin.
+  The viewer can select a JPEG, PNG or WebP image up to 5 MB. The trusted
+  shell decodes it locally. The plugin runs in a separate sandboxed frame.
+  It gets no file, URL, pixels, filename, size, format or EXIF. The picker
+  sends no image to Dom's server, the plugin backend or a model. There is
+  no automatic extraction or PDF preview. Use manual entry only.
 - A network plugin's page, like its tools, is offered in the owner DM only.
 - A build that makes a page checks it in a browser with no network at 390 and
   1280 px wide. A console error, an attempted network request, a page that stops
@@ -235,13 +237,53 @@ single-use link that lasts 10 minutes. With `mini_app` set, Dom can share a
 page into a chat as a button that opens it as a Telegram Mini App for 7 days;
 the Plugins page lists shared pages with **Stop sharing**.
 
+### Requesting fields from a private preview
+
+Declare the fields in `[page]` in the order expected by your save tool.
+For example, an equipment inventory might use the following settings.
+
+```toml
+uploads = true
+read = "inventory"
+submit = "save_item"
+fields = [
+  {name = "item", type = "text", limit = 80},
+  {name = "quantity", type = "integer", limit = 999}
+]
+```
+
+The trusted sheet lets the viewer edit values, then shows the exact values,
+plugin name and chat audience. **Cancel** releases nothing. **Confirm and save**
+allows one submission for that page session and viewer. The server checks
+the declared types, limits, tool and exact arguments again. The authorization
+expires after 60 seconds and stays outside the plugin frame.
+
+Use up to 12 fields. A text limit is 1 to 200 characters. An integer limit
+is the maximum nonnegative value, at most 999,999,999. Both arrive as strings.
+The shell sends `values` in field order with the operation ID, record key and
+revision described below. After a successful submission the frame receives
+`dom:fields` with only the confirmed strings in `event.detail`. Refresh with
+`dom.call("inventory", {})`. Saving again would duplicate the operation.
+Only the declared no-argument read tool and confirmed submit tool are available
+through the picker page's call bridge. A save requested from the page itself
+also requires the viewer's confirmation.
+
+Without fields, the picker gives a local preview only. Older pages using
+`dom.image`, `dom.uploads` or `dom:upload` need rebuilding. The frame may
+observe timing or focus changes. The shell no longer uses the legacy file
+storage endpoints. Those endpoints still require a valid session and are
+disabled for pages declaring structured intake. Previously stored files keep
+their 30-day expiry. The protection applies to Dom's picker.
+Do not select files in a plugin's own controls. Confirmed values are shared
+with the named plugin and may be stored or returned by its tools in that chat.
+
 ### Editable group records
 
 In the owner DM, use `page_capabilities` before drafting. Give the scope, state
 (`none`, `counter`, `records` or `other`) and image intake (`none`, `picker` or
-`parse`). The check starts no build. The picker is available to pages with
-`uploads = true`. Automatic image parsing is unavailable. Keep uploaded files
-inside the page. Only submit fields the viewer enters and confirms.
+`parse`). The check starts no build. It applies to one matching draft in the
+same owner turn for up to five minutes. For manual entry from an image use
+the trusted picker described above.
 
 For `draft_plugin`, put the requested behavior in the brief and give synthetic
 examples in `page`. For example, a group tracking equipment could use this:
@@ -264,7 +306,7 @@ Use 1 to 12 lowercase field names and distinct inputs for each case. Give
 the exact visible result including any calculations. Include up to five
 rejected examples with the warning each should show. These examples travel
 with the build through retries and reapproval. Omit `image_intake` unless
-the request needs it. Use `"image_intake": "picker"` for page-only uploads.
+the request needs it. Use `"image_intake": "picker"` for local preview and manual entry.
 
 The check fills visible inputs or textareas by `name`, presses **Save** and
 **Edit**, and reads one visible `[data-record]` result per row with controls

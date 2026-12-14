@@ -11,7 +11,7 @@ in a frame that has no network, no storage, no popups and no navigation:
 - The page's own CSS, JS and SVG files are inlined by name. Nothing else is loaded: any other reference stays as it
   is and FRAME_CSP blocks it (the page check fails on that).
 - Its only way out is `postMessage` to the shell, through BRIDGE: `dom.call(tool, args)`, `dom.send` on a page with
-  `send = true`, the uploads calls on a page with `uploads = true`, and its size.
+  `send = true`, and its size. Only the trusted shell handles files.
 
 `frame_document` builds that document from the plugin's approved bytes. The page check (dom.desktop.checks) and the
 apps origin (dom.web.plugin_pages) both serve exactly this.
@@ -24,6 +24,7 @@ import hashlib
 import html as markup
 import json
 import re
+import secrets
 
 from importlib.resources import files
 
@@ -39,10 +40,7 @@ FRAME_CSP = (
 )
 SANDBOX = "allow-scripts"  # never allow-same-origin, allow-popups, allow-forms, allow-top-navigation or allow-modals
 
-# What the page's scripts get: `dom.call`, `dom.send` (a page with `send = true`), `dom.uploads()`, `dom.image(id)`,
-# `dom.download(id)`, `dom.deleteUpload(id)` and the `dom:upload` event (a page with `uploads = true`; the file picker is
-# the shell's), `dom.viewer` and the `dom:ready` event. Messages go only to the parent (the shell), and only messages from the parent are read. The shell checks each
-# message's source in turn.
+# The opaque frame sees only confirmed strings. No file handle or upload message is part of its API.
 BRIDGE = """(() => {
   "use strict";
   const parent = window.parent, pending = new Map();
@@ -68,10 +66,6 @@ BRIDGE = """(() => {
       else throw new TypeError("dom.send takes a Blob, an ArrayBuffer, a typed array or text.");
       return ask({ kind: "send", data, caption: String(said.caption || ""), name: String(said.name || "") });
     },
-    uploads() { return ask({ kind: "uploads" }); },
-    image(id) { return ask({ kind: "image", upload: String(id) }); },
-    download(id) { return ask({ kind: "download", upload: String(id) }); },
-    deleteUpload(id) { return ask({ kind: "deleteUpload", upload: String(id) }); },
   };
   Object.defineProperty(window, "dom", { value: Object.freeze(dom), writable: false, configurable: false });
   for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel", "RTCRtpSender"]) {
@@ -110,10 +104,9 @@ BRIDGE = """(() => {
       window.dispatchEvent(new CustomEvent("dom:ready", { detail: viewer }));
       return;
     }
-    if (message.kind === "upload") {  // a viewer added a file through the shell's picker
-      const said = message.upload || {};
-      const detail = Object.freeze({ id: String(said.id), kind: String(said.kind), mine: said.mine === true, at: String(said.at) });
-      window.dispatchEvent(new CustomEvent("dom:upload", { detail }));
+    if (message.kind === "fields" && Array.isArray(message.values) &&
+        message.values.every(value => typeof value === "string")) {
+      window.dispatchEvent(new CustomEvent("dom:fields", {detail:Object.freeze([...message.values])}));
       return;
     }
     const waiting = pending.get(message.id);
@@ -216,6 +209,57 @@ def shots_key(name: str, digest: str) -> str:
     return f"plugin-page-shots:{name}:{digest}"
 
 
+def intake_config(plugin: Plugin, audience: str) -> dict:
+    page = plugin.manifest.page
+    if not page.uploads:
+        return {}
+    return {"uploads": True, "plugin": plugin.manifest.name, "audience": audience,
+            "fields": list(page.fields), "submit": page.submit, "read": page.read}
+
+
+def valid_submission(page, tool, args) -> bool:
+    """Only record operations with the declared ordered scalar values. Never accept an arbitrary payload."""
+    if (not page.uploads or not page.submit or tool != page.submit or not isinstance(args, dict)
+            or set(args) != {"op", "key", "revision", "values"}
+            or not isinstance(args["op"], str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", args["op"])
+            or not isinstance(args["key"], str) or not re.fullmatch(r"[a-zA-Z0-9_-]{0,64}", args["key"])
+            or type(args["revision"]) is not int or not 0 <= args["revision"] <= 2**31 - 1
+            or bool(args["key"]) != bool(args["revision"])
+            or not isinstance(args["values"], list) or len(args["values"]) != len(page.fields)):
+        return False
+    for field, value in zip(page.fields, args["values"]):
+        if not isinstance(value, str) or not value.isprintable() or not value.strip():
+            return False
+        if field["type"] == "integer":
+            if not re.fullmatch(r"0|[1-9][0-9]{0,8}", value) or int(value) > field["limit"]:
+                return False
+        elif len(value) > field["limit"] or value.strip().lower().startswith(("data:", "blob:")):
+            return False
+    return len(json.dumps(args, ensure_ascii=False).encode()) <= 4096
+
+
+class Confirmation:
+    """One pending authorization per shell session. Only Dom's parent has the session header or token."""
+
+    def __init__(self):
+        self.pending = None
+
+    def issue(self, page, tool, args, now):
+        self.pending = None
+        if not valid_submission(page, tool, args):
+            return None
+        token = secrets.token_urlsafe(32)
+        self.pending = token, now + 60, json.dumps([tool, args], sort_keys=True)
+        return token
+
+    def allows(self, page, tool, args, token, now):
+        if page.read and tool == page.read and args == {} and token is None:
+            return True
+        pending, self.pending = self.pending, None
+        return bool(pending and token == pending[0] and now < pending[1]
+                    and valid_submission(page, tool, args) and json.dumps([tool, args], sort_keys=True) == pending[2])
+
+
 def callable_tools(plugin: Plugin, scope: str) -> dict[str, object]:
     """The plugin's own tools a page opened in a chat of `scope` may call: those whose scopes include it."""
     return {tool.name: tool for tool in plugin.manifest.tools if scope in tool.scopes}
@@ -225,7 +269,7 @@ def callable_tools(plugin: Plugin, scope: str) -> dict[str, object]:
 # frame's calls to `call` (a same-origin POST, no cookies), answering each by its id. Its one script is allowed by its
 # hash; its config is JSON in a non-script block. `frame-src` keeps the frame on Dom's frame URL: a page that tries to
 # navigate its own frame elsewhere (to carry data out in the URL) is blocked.
-SHELL_SCRIPT = """(() => {
+SHELL_SCRIPT = r"""(() => {
   "use strict";
   const config = JSON.parse(document.getElementById("dom-config").textContent);
   const frame = document.getElementById("dom-page");
@@ -298,71 +342,153 @@ SHELL_SCRIPT = """(() => {
       return { ok: false, error: "Not posted." };
     }
   };
-  // A PDF leaves as a download, never shown here: Telegram's own downloader in the app, a plain link elsewhere.
-  const save = (link) => {
-    const url = new URL(link, location.href).href, file_name = "upload.pdf";
-    const proxy = window.TelegramWebviewProxy;
-    if (proxy && proxy.postEvent) { proxy.postEvent("web_app_request_file_download", JSON.stringify({ url, file_name })); return; }
-    if (window.parent !== window) {
-      window.parent.postMessage(JSON.stringify({ eventType: "web_app_request_file_download", eventData: { url, file_name } }),
-                                "https://web.telegram.org");
+  // This closure and its modal belong to the parent. No file, preview URL or token enters the iframe.
+  const picker = document.getElementById("dom-upload");
+  const sheet = document.getElementById("dom-sheet");
+  const preview = document.getElementById("dom-preview");
+  const fields = document.getElementById("dom-fields");
+  const review = document.getElementById("dom-review");
+  const confirmFields = document.getElementById("dom-confirm");
+  const summary = document.getElementById("dom-summary");
+  const notice = document.getElementById("dom-notice");
+  let finish = null, snapshot = null, submitting = false, generation = 0;
+  const dismiss = () => {
+    if (submitting) return;
+    ++generation;
+    const resolve = finish;
+    finish = snapshot = null;
+    preview.removeAttribute("src");
+    fields.replaceChildren();
+    summary.replaceChildren();
+    sheet.close();
+    if (resolve) resolve({ok:false, error:"Not shared."});
+  };
+  const valid = (values) => Array.isArray(values) && values.length === config.fields.length &&
+    config.fields.every((f, i) => {
+      const v = values[i];
+      return typeof v === "string" && v.trim() && !/^(data|blob):/i.test(v.trim()) &&
+        (f.type === "integer" ? /^(0|[1-9][0-9]{0,8})$/.test(v) && Number(v) <= f.limit : v.length <= f.limit);
+    });
+  const showReview = (args) => {
+    if (!valid(args.values)) { notice.textContent = "Check each field and its limit."; return; }
+    snapshot = args;
+    fields.hidden = review.hidden = true;
+    summary.textContent = config.fields.map((f, i) => f.name + ": " + JSON.stringify(args.values[i])).join("\n");
+    confirmFields.disabled = false;
+    confirmFields.hidden = false;
+    document.getElementById("dom-back").hidden = !!finish;
+    notice.textContent = args.key ? "Edit record " + args.key + " at revision " + args.revision + "."
+                                  : "Create a record with these values.";
+  };
+  const begin = () => {
+    notice.textContent = "";
+    review.hidden = fields.hidden = false;
+    confirmFields.hidden = document.getElementById("dom-back").hidden = true;
+    document.getElementById("dom-recipient").textContent = "Share with plugin " + config.plugin + " · " + config.audience;
+    sheet.showModal();
+  };
+  if (picker) {
+    sheet.oncancel = event => { event.preventDefault(); dismiss(); };
+    document.getElementById("dom-cancel").onclick = dismiss;
+    document.getElementById("dom-back").onclick = () => {
+      summary.replaceChildren();
+      snapshot = null;
+      fields.hidden = review.hidden = false;
+      confirmFields.hidden = document.getElementById("dom-back").hidden = true;
+      notice.textContent = "";
+    };
+    picker.onchange = async () => {
+      const file = picker.files[0];
+      picker.value = "";
+      if (!file || sheet.open) return;
+      const serial = ++generation;
+      begin();
+      review.hidden = true;
+      preview.hidden = true;
+      notice.textContent = "Preparing local preview…";
+      try {
+        if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 5242880) throw Error();
+        const image = await createImageBitmap(file);
+        if (serial !== generation) { image.close(); return; }
+        const canvas = document.createElement("canvas");
+        const scale = Math.min(1, 2048 / Math.max(image.width, image.height));
+        canvas.width = Math.max(1, Math.round(image.width * scale));
+        canvas.height = Math.max(1, Math.round(image.height * scale));
+        canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+        image.close();
+        preview.src = canvas.toDataURL();
+        preview.hidden = false;
+        notice.textContent = config.fields.length ? "Enter the values to share." : "Local preview only.";
+        for (const f of config.fields) {
+          const label = document.createElement("label"), input = document.createElement("input");
+          label.textContent = f.name + (f.type === "integer" ? " (0 to " + f.limit + ")" : " (up to " + f.limit + " characters)");
+          input.name = f.name;
+          input.autocomplete = "off";
+          input.maxLength = f.type === "integer" ? String(f.limit).length : f.limit;
+          if (f.type === "integer") input.inputMode = "numeric";
+          label.append(input);
+          fields.append(label);
+        }
+        review.hidden = !config.fields.length;
+      } catch {
+        if (serial === generation) notice.textContent = "Choose a JPEG, PNG or WebP image up to 5 MB.";
+      }
+    };
+    review.onclick = () => showReview({op:crypto.randomUUID(), key:"", revision:0,
+      values:[...fields.querySelectorAll("input")].map(input => input.value)});
+    confirmFields.onclick = async () => {
+      if (!snapshot || submitting) return;
+      submitting = true;
+      confirmFields.disabled = true;
+      document.getElementById("dom-back").disabled = true;
+      const request = {tool:config.submit, args:snapshot};
+      let answer;
+      try {
+        const grant = await api(config.confirm, request);
+        if (!grant.ok || typeof grant.confirmation !== "string") throw Error();
+        answer = await api(config.call, {...request, confirmation:grant.confirmation});
+      } catch { answer = {ok:false, error:"Could not confirm the save."}; }
+      submitting = false;
+      confirmFields.disabled = document.getElementById("dom-back").disabled = false;
+      if (finish) {
+        finish(answer);
+        finish = null;
+      } else if (answer.ok) {
+        // Record tools can reject a draft even when the tool itself ran successfully.
+        let result;
+        try { result = JSON.parse(answer.result); } catch {}
+        if (typeof result?.message === "string" && result.message) {
+          notice.textContent = "Plugin response: " + result.message;
+          confirmFields.disabled = true;
+          return;
+        }
+        reply({kind:"fields", values:snapshot.values});
+      } else {
+        notice.textContent = "Save not confirmed. Try again or cancel.";
+        return;
+      }
+      dismiss();
+    };
+  }
+  const submit = (message) => new Promise(resolve => {
+    const args = message.args;
+    if (sheet.open || !config.submit || message.tool !== config.submit || !args ||
+        Object.keys(args).sort().join(",") !== "key,op,revision,values" || !valid(args.values) ||
+        typeof args.key !== "string" || !/^[a-zA-Z0-9_-]{0,64}$/.test(args.key) ||
+        typeof args.op !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(args.op) ||
+        !Number.isSafeInteger(args.revision) || args.revision < 0 || args.revision > 2 ** 31 - 1 ||
+        Boolean(args.key) !== Boolean(args.revision)) {
+      resolve({ok:false, error:"This page accepts confirmed fields only."});
       return;
     }
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = file_name;
-    document.body.append(anchor);
-    anchor.click();
-    anchor.remove();
-  };
-  const uploaded = async (message) => {
-    if (!config.uploads) return { ok: false, error: "This page takes no uploads." };
-    const failed = (body) => ({ ok: false, error: String((body && body.error) || "That didn't work.") });
-    try {
-      if (message.kind === "uploads") {
-        const body = await api("/api/uploads", {});
-        return body && body.ok === true ? { ok: true, result: body.uploads } : failed(body);
-      }
-      const id = String(message.upload);
-      if (message.kind === "deleteUpload") {
-        const body = await api("/api/upload/delete", { id });
-        return body && body.ok === true ? { ok: true, result: "deleted" } : failed(body);
-      }
-      if (message.kind === "image") {
-        const body = await api("/api/upload/get", { id });
-        if (body && body.ok === true && typeof body.data === "string") return { ok: true, result: body.data };
-        return body && body.link ? { ok: false, error: "That upload is a PDF: use dom.download." } : failed(body);
-      }
-      if (!(await choose("Download", "Download this PDF?", "", "Download", "Cancel"))) return { ok: false, error: "Not downloaded." };
-      const body = await api("/api/upload/get", { id });
-      if (!(body && body.ok === true && typeof body.link === "string")) return failed(body);
-      save(body.link);
-      return { ok: true, result: "offered" };
-    } catch (error) {
-      return { ok: false, error: "That didn't work." };
-    }
-  };
-  const picker = document.getElementById("dom-upload");
-  const status = document.getElementById("dom-upload-status");
-  if (config.uploads && picker) picker.addEventListener("change", async () => {
-    const file = picker.files && picker.files[0];
-    picker.value = "";
-    if (!file) return;
-    if (file.size > 5 * 1024 * 1024) { status.textContent = "Files can be at most 5 MB."; return; }
-    status.textContent = "Adding…";
-    try {
-      const body = await api("/api/upload", { data: base64(new Uint8Array(await file.arrayBuffer())) });
-      if (body && body.ok === true) {
-        status.textContent = "Added.";
-        reply({ kind: "upload", upload: body.upload });
-      } else status.textContent = String((body && body.error) || "Not added.");
-    } catch (error) {
-      status.textContent = "Not added.";
-    }
+    finish = resolve;
+    begin();
+    preview.hidden = true;
+    showReview(args);
   });
   frame.addEventListener("load", () => reply({ kind: "hello", viewer: config.viewer }));
   window.addEventListener("message", async (event) => {
-    if (event.source !== frame.contentWindow) return;
+    if (event.source !== frame.contentWindow || event.origin !== "null") return;
     const message = event.data;
     if (!message || message.dom !== 1) return;
     if (message.kind === "resize") {
@@ -375,11 +501,13 @@ SHELL_SCRIPT = """(() => {
       reply({ id: message.id, ...(await send(message)) });
       return;
     }
-    if (["uploads", "image", "download", "deleteUpload"].includes(message.kind)) {
-      reply({ id: message.id, ...(await uploaded(message)) });
+    if (message.kind !== "call" || typeof message.tool !== "string") return;
+    if (picker && !(config.read && message.tool === config.read && message.args &&
+        Object.getPrototypeOf(message.args) === Object.prototype && !Object.keys(message.args).length)) {
+      const result = await submit(message);
+      reply({id: message.id, ok:result.ok === true, result:result.result, error:result.error});
       return;
     }
-    if (message.kind !== "call") return;
     let answer = { ok: false, error: "The call failed." };
     for (const wait of [0, 400, 1000, 2500]) {  // a busy plugin (one process at a time) is tried again
       if (wait) await new Promise((done) => setTimeout(done, wait));
@@ -450,12 +578,32 @@ def mini_app_document() -> str:
     )
 
 
-UPLOAD_PICKER = (
-    '<div style="font:16px system-ui,sans-serif;padding:8px 12px;display:flex;gap:12px;align-items:center;flex-wrap:wrap">'
-    '<label style="min-height:44px;display:flex;align-items:center;gap:8px">Add a photo or PDF '
-    '<input id="dom-upload" type="file" accept="image/jpeg,image/png,image/webp,application/pdf"></label>'
-    '<span id="dom-upload-status" role="status"></span></div>'
-)
+UPLOAD_PICKER = """
+<style>
+#dom-intake, #dom-sheet { font:16px/1.45 system-ui,sans-serif; color:#182f33; background:#f5faf9; padding:16px }
+#dom-sheet { width:min(560px,90vw); max-height:88vh; box-sizing:border-box; border:1px solid #b5ceca; border-radius:16px }
+#dom-sheet::backdrop { background:rgb(6 29 32 / 68%) }
+#dom-sheet h2 { margin:0 0 8px; font-size:21px }
+#dom-sheet button, #dom-upload::file-selector-button { min-height:44px; font:inherit; background:#165e55; color:white;
+border:0; border-radius:8px; padding:8px 14px; margin:4px 4px 4px 0 }
+#dom-sheet #dom-cancel, #dom-sheet #dom-back { color:#164d47; background:#dcece9 }
+#dom-preview { max-width:100%; max-height:35vh; object-fit:contain }
+#dom-fields input { display:block; width:100%; box-sizing:border-box; min-height:44px; font:inherit;
+padding:8px; border:1px solid #77928f; border-radius:6px; margin:4px 0 12px }
+#dom-summary { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; font-weight:600 }
+#dom-recipient { overflow-wrap:anywhere; font-weight:600 }
+#dom-upload { max-width:100% }
+</style>
+<section id="dom-intake"><label>Dom · Private image preview<br>
+<input id="dom-upload" type="file" accept="image/jpeg,image/png,image/webp"></label>
+<div>Manual entry only. The image stays on this device.</div></section>
+<dialog id="dom-sheet" aria-labelledby="dom-heading"><h2 id="dom-heading">Dom · Review sharing</h2>
+<div id="dom-recipient"></div><p>Manual entry only. No image or file details are shared.</p>
+<img id="dom-preview" hidden alt="Local preview"><p id="dom-notice" role="status"></p>
+<div id="dom-fields"></div><pre id="dom-summary"></pre>
+<button id="dom-review">Review values</button><button id="dom-back" hidden>Edit</button>
+<button id="dom-confirm" hidden>Confirm and save</button><button id="dom-cancel">Cancel</button></dialog>
+"""
 
 
 def shell_document(title: str, frame_url: str, config: dict) -> str:

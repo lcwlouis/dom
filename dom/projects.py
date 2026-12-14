@@ -1179,7 +1179,7 @@ def check_page_spec(value: object) -> dict | None:
 
 
 IMAGE_LIMIT = ("Automatic image parsing is unavailable. It would need a verified on-device parser. "
-               "The page picker keeps files in the page. Never forward uploads. "
+               "The local picker supports manual entry only. Never forward uploads. "
                "Editable group records can use confirmed fields independently.")
 
 
@@ -1201,7 +1201,7 @@ def page_spec_words(spec: dict) -> str:
         return "none asked for"
     where = PAGE_SCOPES.get(spec.get("scope"), "your DM")
     if spec.get("image_intake"):
-        where += ", with a page-only file picker (no image parsing)"
+        where += ", with a private local preview (manual entry only, no OCR)"
     if records := spec.get("records"):
         return (f"used in {where}, editable records shared and saved per group "
                 f"({', '.join(records['fields'])}), with retry and revision conflict checks")
@@ -1809,7 +1809,7 @@ PLUGIN_ERRORS = {
 # The acceptance run (dom.desktop.acceptance): why it failed, could not run or was not run, in Dom's words. What the
 # receipt, the owner, a reply's status line and the builder's fix round say; never the page's own text.
 ACCEPTANCE_REASONS = {
-    "picker": "the page-only picker was missing, failed to preview an image or sent unconfirmed data",
+    "picker": "the trusted picker, field declarations or confirmed submission failed verification",
     "record": "the saved record or its displayed result differs from the requested example",
     "validation": "invalid fields were saved or the expected warning was missing",
     "conflict": "a stale edit was not rejected with its draft kept",
@@ -1842,7 +1842,7 @@ ACCEPTANCE_REASONS = {
 }
 # The checks a passed run made (dom.desktop.acceptance `script`): the receipt names only these.
 ACCEPTANCE_RAN = {
-    "picker": "the page previewed a synthetic image without forwarding it",
+    "picker": "Dom previewed a synthetic image locally and checked cancellation",
     "records": "two viewers created, edited and reopened the same records",
     "validation": "invalid examples showed their warnings and saved nothing",
     "conflict": "a stale revision was refused with its draft kept",

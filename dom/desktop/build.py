@@ -248,9 +248,15 @@ class Build:
                 note += (" Dom's acceptance run presses those buttons by their exact labels and reads the number "
                          "shown just after the value's label, so use them exactly.")
             if self.page_spec.get("image_intake") == "picker":
-                note += (" Set uploads=true. On dom:upload preview await dom.image(event.detail.id) in a visible img. "
-                         "Never send upload data to tools or models. Only call the save tool on explicit Save with "
-                         "confirmed fields and a short alphanumeric operation id (hyphens and underscores allowed).")
+                note += (" Set uploads=true. Dom's trusted shell previews JPEG, PNG or WebP locally, with manual "
+                         "entry only and no OCR. Request fields, never a file or metadata. Do not add a file input. "
+                         "For records, set [page] read and submit to the no-argument read and save tool names, "
+                         "and fields to an ordered list of {name, type, limit} tables matching the example fields. "
+                         "Use text (limit 1-200 characters) or integer (0 to limit, maximum 999,999,999). "
+                         "The shell confirms every save, including manual dom.call(submit, {op,key,revision,values}). "
+                         "Use short alphanumeric op and key strings (hyphens and underscores allowed). "
+                         "For a picker save the shell calls submit itself. On dom:fields, event.detail contains only "
+                         "confirmed strings. Refresh via dom.call(read, {}), never save again. No other tools are available.")
         return note
 
     @property

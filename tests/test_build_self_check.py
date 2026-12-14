@@ -637,7 +637,7 @@ async def test_draft_plugin_states_the_page_on_every_build(make_app, monkeypatch
 
 async def test_record_capabilities_before_drafting(make_app):
     from dom.tools import enabled_tools
-    from test_plugin_acceptance import RECORDS, records_plugin
+    from test_plugin_acceptance import PICKER, RECORDS, records_plugin
 
     app = make_app()
     await worker_for(app, {"content": "not a tool call"})
@@ -646,7 +646,7 @@ async def test_record_capabilities_before_drafting(make_app):
     needs = {"scope": "group", "state": "records", "image_intake": "parse"}
     report = await tool.handler(needs, ctx(app))
     assert "Shared state: required" in report and "Editable group records supported" in report
-    assert "page.records" in report and "on-device parser" in report and "page-only" in report.lower()
+    assert "page.records" in report and "on-device parser" in report and "manual entry only" in report.lower() and "no OCR" in report
     assert "group scope" in await tool.handler({**needs, "scope": "owner_dm"}, ctx(app))
     assert "acceptance driver" in await tool.handler({**needs, "state": "other"}, ctx(app))
     parse = {**RECORDS, "image_intake": "parse"}
@@ -656,7 +656,7 @@ async def test_record_capabilities_before_drafting(make_app):
     picker = projects.check_page_spec({**RECORDS, "image_intake": "picker"})
     assert projects.page_unverifiable(picker) is None
     assert acceptance.requirement(records_plugin(), picker)["reason"] == "picker"
-    plugin = records_plugin(("plugin.toml", b"[page]", b"[page]\nuploads = true"))
+    plugin = records_plugin(PICKER)
     assert acceptance.requirement(plugin, picker) is None
     assert not acceptance.passes(acceptance.requirement(plugin, parse))
 

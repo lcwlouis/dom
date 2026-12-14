@@ -1,1 +1,1 @@
-- **Editable group records** can now be checked across viewers, retries, conflicting edits and separate groups before a plugin reaches review. Dom can report page capabilities before drafting, including the limits of image uploads.
+- **Editable group records** can now be checked across viewers, retries, conflicting edits and separate groups before review. Dom previews images locally and shares only the fields you confirm. Entry is manual.

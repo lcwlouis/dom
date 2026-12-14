@@ -56,11 +56,10 @@ PLUGIN_FORMAT = (
     "the viewer's chat and resolves to the tool's text (parse JSON yourself); `dom.viewer` holds scope, owner and id "
     "once the `dom:ready` event fires. With send = true in [page], `await dom.send(file, options)` (options may give caption and name) posts a PNG, "
     "JPEG, PDF or CSV of up to 2 MB the page made (a Blob, such as a canvas's) into the viewer's chat, with a caption of "
-    "up to 200 characters; Dom checks it and may refuse it. With uploads = true, Dom's own picker above the page lets "
-    "viewers add JPEG, PNG or WebP photos and PDFs (5 MB each, 10 MB a chat, gone after 30 days); the page gets a "
-    "`dom:upload` event with detail id, kind, mine and at, `await dom.uploads()` lists the chat's uploads that way, "
-    "`await dom.image(id)` gives an image as a data: URL for an img, `await dom.download(id)` offers a PDF to the viewer, "
-    "and `await dom.deleteUpload(id)` deletes the viewer's own. Give the page an html lang, a title and a main landmark. It must have no console errors, no attempted network requests and no "
+    "up to 200 characters; Dom checks it and may refuse it. With uploads = true Dom previews images locally. "
+    "Manual entry only. Declare fields (name, type text or integer, limit), submit (save tool), and optionally "
+    "read (no-argument tool). Dom confirms field values before saving. Listen for dom:fields and refresh from read. "
+    "Never request files. Give the page an html lang, a title and a main landmark. No console errors, network or "
     "serious accessibility problems: it is checked with axe-core at 390 px and 1280 px wide. "
     "When the owner asked for a page, Dom's acceptance run then holds it to his request, which the build note gives: "
     "viewers open it in throwaway chats (a group when the request says so), press its buttons by their exact labels "
@@ -73,7 +72,7 @@ PLUGIN_FORMAT = (
 )
 COMMAND_KEYS = ("name", "description", "scopes")
 PANEL_KEYS = ("id", "title")
-PAGE_KEYS = {"entry", "title", "scopes", "send", "uploads"}
+PAGE_KEYS = {"entry", "title", "scopes", "send", "uploads", "fields", "submit", "read"}
 # The rules the loader refuses a plugin for most often, short and checkable, for whoever writes one. PLUGIN_FORMAT says
 # the rest; Dom's checks (run_checks in a build) are what enforce both.
 PLUGIN_RULES = (
@@ -185,7 +184,10 @@ class PageManifest:
     title: str
     scopes: tuple[str, ...]
     send: bool = False  # the page may post an image or file it made into its own chat (stage C, PR 10)
-    uploads: bool = False  # viewers may upload images and PDFs for the page (stage C, PR 11)
+    uploads: bool = False
+    fields: tuple[dict, ...] = ()
+    submit: str = ""
+    read: str = ""
 
 
 @dataclass(frozen=True)
@@ -253,6 +255,10 @@ class Manifest:
         secrets = _secrets(data.get("secrets", []))
         commands, panels = _commands(data.get("commands", [])), _panels(data.get("panels", []))
         page = _page(data["page"]) if "page" in data else None
+        if page:
+            for target in (page.submit, page.read):
+                if target and not any(t.name == target and set(page.scopes) <= set(t.scopes) for t in parsed):
+                    raise ValueError("The page submit and read tools must be offered in every page scope.")
         if not (parsed or commands or panels or page):
             raise ValueError("Manifest must declare at least one tool, command, panel or page.")
         # Only the owner may trigger calls that can reach the internet. An offline storage plugin may offer its tools and
@@ -305,7 +311,27 @@ def _page(value: object) -> PageManifest:
         flags[flag] = value.get(flag, False)
         if type(flags[flag]) is not bool:
             raise ValueError(f"page {flag} must be a boolean.")
-    return PageManifest(entry, _label(value.get("title"), "Page title", 80), tuple(dict.fromkeys(scopes)), **flags)
+    fields = value.get("fields", [])
+    if not isinstance(fields, list) or len(fields) > 12:
+        raise ValueError("page fields must be a list of up to 12 field tables.")
+    names = set()
+    for item in fields:
+        if not isinstance(item, dict) or set(item) != {"name", "type", "limit"}:
+            raise ValueError("Each page field needs name, type and limit.")
+        name = _surface_name(item["name"], "Field name")
+        if name in names or name in {"file", "filename", "metadata", "exif", "mime", "blob", "data_url", "base64"}:
+            raise ValueError("Use distinct structured field names, never files or metadata.")
+        names.add(name)
+        kind, limit = item["type"], item["limit"]
+        if (kind not in ("text", "integer") or type(limit) is not int
+                or not 1 <= limit <= (200 if kind == "text" else 999_999_999)):
+            raise ValueError("Each page field takes text (1 to 200 characters) or integer (positive maximum).")
+    submit, read = value.get("submit", ""), value.get("read", "")
+    if (not isinstance(submit, str) or not isinstance(read, str) or bool(fields) != bool(submit)
+            or (fields or read) and not flags["uploads"] or submit and submit == read):
+        raise ValueError("Page fields require uploads and a submit tool distinct from the optional read tool.")
+    return PageManifest(entry, _label(value.get("title"), "Page title", 80), tuple(dict.fromkeys(scopes)),
+                        **flags, fields=tuple(fields), submit=submit, read=read)
 
 
 def _surface_name(value: object, field: str) -> str:

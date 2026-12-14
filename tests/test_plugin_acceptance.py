@@ -601,14 +601,16 @@ CLIENT_GUARD = (PAGE_FILE, b"    const data = JSON.parse(await dom.call('save', 
     }
     const data = JSON.parse(await dom.call('save', pending));""")
 ALLOW_READ_ARGS = ("main.py", b"def records():", b"def records(**kwargs):")
-PICKER = ("plugin.toml", b"[page]", b"[page]\nuploads = true")
+FIELD_SCHEMA = ", ".join(
+    '{name="' + name + '", type=' + ('"text", limit=20}' if name in ("assignment", "confirmed")
+                                     else '"integer", limit=99999}')
+    for name in RECORDS["records"]["fields"])
+PICKER = ("plugin.toml", b"[page]", (
+    '[page]\nuploads = true\nread = "records"\nsubmit = "save"\nfields = [' + FIELD_SCHEMA + ']').encode())
 PREVIEW = (PAGE_FILE, b"</script>", b"""
-window.addEventListener('dom:upload', async event => {
-  const image = document.createElement('img');
-  image.alt = 'Uploaded image';
-  image.width = 80;
-  image.src = await dom.image(event.detail.id);
-  document.querySelector('main').append(image);
+window.addEventListener('dom:fields', async event => {
+  if (event.detail.length !== inputs.length) throw Error();
+  show(JSON.parse(await dom.call('records', {})));
 });
 </script>""")
 
@@ -617,10 +619,9 @@ window.addEventListener('dom:upload', async event => {
 @pytest.mark.parametrize("changes,reason", [
     ([("main.py", b"rows.append(row)", b"rows[:] = [row]")], "record"),
     ([NO_REVISION, ALLOW_READ_ARGS, CLIENT_GUARD], "conflict"),
-    ([PICKER, PREVIEW, (PAGE_FILE, b"  image.alt", b"  throw Error(); image.alt")], "picker"),
+    ([PICKER, PREVIEW, (PAGE_FILE, b"  if (event.detail", b"  throw Error(); if (event.detail")], "picker"),
     ([PICKER, PREVIEW,
-      (PAGE_FILE, b"  document.querySelector('main').append(image);",
-       b"  document.querySelector('main').append(image); await dom.call('records', {file: image.src});")], "picker"),
+      (PAGE_FILE, b"  if (event.detail", b"  await dom.call('records', {filename:'sample.png'}); if (event.detail")], "picker"),
 ], ids=["overwrite", "client-only", "throws", "forwards"])
 def test_record_mutations(changes, reason):
     spec = {**RECORDS, "image_intake": "picker"} if PICKER in changes else RECORDS
@@ -639,8 +640,9 @@ def test_record_picker_previews_and_saves_only_confirmed_fields():
 
     found = accept(mutated_records(PICKER, PREVIEW), plugins=Observed(), spec={**RECORDS, "image_intake": "picker"})
     assert found["result"] == "passed" and "picker" in found["ran"], found
-    assert calls[-1][0] == "save" and calls[-1][1]["values"] == BEFORE
-    assert set(calls[-1][1]) == {"op", "key", "revision", "values"}
+    assert calls[-1] == ("records", {})
+    assert calls[-2][0] == "save" and calls[-2][1]["values"] == BEFORE
+    assert set(calls[-2][1]) == {"op", "key", "revision", "values"}
     # B's edit, Dom's independent stale submission and A's stale draft all target the same row and tool.
     edits = [args for tool, args in calls if tool == "save" and args["key"]]
     assert [args["values"] for args in edits] == [RECORDS["records"]["edit"]["values"], BEFORE, INCLUSIVE]
@@ -651,7 +653,8 @@ def test_record_picker_previews_and_saves_only_confirmed_fields():
 @needs_browser
 def test_picker_on_stateless_page_checks_the_handler():
     spec = {"scope": "group", "shared_state": False, "image_intake": "picker"}
-    plugin = mutated_records(PICKER, PREVIEW)
+    stateless = ("main.py", b"    result = amounts(values)", b"    return json.dumps(data)")
+    plugin = mutated_records(PICKER, PREVIEW, stateless)
     assert accept(plugin, spec=spec)["ran"] == ["picker"]
-    throws = mutated_records(PICKER, PREVIEW, (PAGE_FILE, b"append(image);", b"append(image); throw Error();"))
+    throws = mutated_records(PICKER, PREVIEW, stateless, (PAGE_FILE, b"  if (event.detail", b"  throw Error(); if (event.detail"))
     assert accept(throws, spec=spec)["reason"] == "picker"

@@ -1,6 +1,6 @@
 """The apps origin (plugins-as-builds spec §7): approved plugins' pages, on a listener and hostname of their own.
 
-It is a separate FastAPI app with three routes and nothing of the dashboard's: no owner API, no static files, no
+It is a separate FastAPI app with nothing of the dashboard's: no owner API, no static files, no
 cookies, no Cloudflare Access. Its public hostname is not the dashboard's, so nothing a page does can be same-origin
 with the dashboard. Off unless `[plugins.pages]` is enabled with an `origin`.
 
@@ -22,11 +22,10 @@ with the dashboard. Off unless `[plugins.pages]` is enabled with an `origin`.
 - `POST /api/send`: a page with `send = true` posts a PNG, JPEG, PDF or CSV it made into the session's own chat (the
   request has no target), checked by content, images re-encoded, and held back on a private note or the chat's leak
   check. 3 per viewer in 10 minutes, 10 per chat an hour.
-- `POST /api/upload`, `/api/uploads`, `/api/upload/get`, `/api/upload/delete` and `GET /d/<token>`: on a page with
-  `uploads = true`, viewers add JPEG, PNG or WebP images and PDFs through the shell's own file picker (checked by
-  content and rebuilt, 5 MB each, 10 MB a chat, 5 per viewer an hour, gone after 30 days: dom.plugins.uploads). The
-  page lists its chat's uploads, shows images as `data:` URLs and offers PDFs through a single-use download link, served
-  as an attachment under a `sandbox` policy. Only the uploader deletes their own.
+- `POST /api/confirm`: only the shell has the session header. After review it exchanges the declared submission
+  for a one-use grant for /api/call. The local picker never sends a file or its metadata.
+- The legacy /api/upload* and /d/ routes remain for older sessions without a field schema. The shell no longer
+  uses them or exposes them to frames. Pages with structured intake cannot use those routes.
 
 Every answer is bare: a 404 or 403 says nothing about why.
 """
@@ -127,6 +126,7 @@ class Session:
     expires: float
     share: str | None = None  # checked live again on every call
     telegram: bool = False  # opened in Telegram, whose web client frames it
+    confirmation: pages.Confirmation = field(default_factory=pages.Confirmation)
 
 
 @dataclass
@@ -252,7 +252,11 @@ class Pages:
         if plugin.manifest.page.send:
             config["send"] = "/api/send"
         if plugin.manifest.page.uploads:
-            config["uploads"] = True
+            audience = "Your private chat"
+            if session.scope == "group":
+                chat = await self.app.store.get_chat_auth_status(str(session.chat_id))
+                audience = f"Everyone in group {chat.get('title') or session.chat_id} ({session.chat_id})"
+            config.update(pages.intake_config(plugin, audience), confirm="/api/confirm")
         return pages.shell_document(plugin.manifest.page.title, f"/f/{frame}", config), session
 
     async def frame(self, token: str) -> tuple[str, Session] | None:
@@ -539,7 +543,7 @@ class Pages:
                 or self._over(("page calls",), PAGE_CALLS_PER_MINUTE)):
             return None, (429, {"ok": False, "error": "Too many calls. Wait a minute."})
         plugin = await self._approved(session.plugin, session.digest)
-        if plugin is None or not plugin.manifest.page.uploads:
+        if plugin is None or not plugin.manifest.page.uploads or plugin.manifest.page.fields or plugin.manifest.page.read:
             return None, (403, {"ok": False, "error": "This page takes no uploads."})
         allowed = await self._still_allowed(session)
         if allowed is None:
@@ -645,7 +649,8 @@ class Pages:
         row = await self.app.store.plugin_upload(found[0]["id"])  # deleted or expired since: nothing
         return await uploads.read(self.app, row) if row is not None else None
 
-    async def call(self, token: str, tool_name: object, args: object) -> tuple[int, dict]:
+    async def call(self, token: str, tool_name: object, args: object, *, confirm=False,
+                   confirmation=None) -> tuple[int, dict]:
         self._prune()
         session = self.sessions.get(token)
         if session is None:
@@ -661,6 +666,15 @@ class Pages:
         if not allowed:
             self.sessions.pop(token, None)
             return 404, {"ok": False, "error": "This page was stopped or changed. Open it again."}
+        if self.sessions.get(token) is not session or self.clock() >= session.expires:
+            return 403, {"ok": False, "error": "This page expired."}
+        page = plugin.manifest.page
+        refused = 403, {"ok": False, "error": "Confirm the declared fields in Dom's sheet."}
+        if confirm:
+            grant = session.confirmation.issue(page, tool_name, args, self.clock())
+            return (200, {"ok": True, "confirmation": grant}) if grant else refused
+        if page.uploads and not session.confirmation.allows(page, tool_name, args, confirmation, self.clock()):
+            return refused
         tool = pages.callable_tools(plugin, session.scope).get(tool_name) if isinstance(tool_name, str) else None
         if tool is None:
             return 200, {"ok": False, "error": "This tool is not offered here."}
@@ -812,13 +826,18 @@ def create_pages_app(pages_state: Pages) -> FastAPI:
             # Telegram's own downloader may fetch it from its web client's origin; the link is secret and single-use.
             "Cross-Origin-Resource-Policy": "cross-origin"})
 
+    @web.post("/api/confirm")
     @web.post("/api/call")
     async def call(request: Request) -> Response:
         data = await json_body(request)
         if isinstance(data, Response):
             return data
+        confirm = request.url.path == "/api/confirm"
+        if set(data) - ({"tool", "args"} if confirm else {"tool", "args", "confirmation"}):
+            return _bare(403)
         status, answer = await pages_state.call(request.headers.get("x-dom-session") or "", data.get("tool"),
-                                                data.get("args", {}))
+                                                data.get("args", {}), confirm=confirm,
+                                                confirmation=data.get("confirmation"))
         return JSONResponse(answer, status_code=status)
 
     return web
