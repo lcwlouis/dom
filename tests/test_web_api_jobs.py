@@ -22,10 +22,10 @@ FAKE_ID = "j" + "0" * 15
 WRITES = [
     ("/api/work/jobs/create", {"title": "Brief", "instruction": "Hi", "queries": [], "days": 31, "at": "08:00"}),
     ("/api/work/jobs/update", {"id": FAKE_ID, "expected": "x", "title": "Brief", "instruction": "Hi", "queries": [], "days": 31, "at": "08:00"}),
-    ("/api/work/jobs/pause", {"id": FAKE_ID}),
-    ("/api/work/jobs/resume", {"id": FAKE_ID}),
+    ("/api/work/jobs/pause", {"id": FAKE_ID, "expected": "x"}),
+    ("/api/work/jobs/resume", {"id": FAKE_ID, "expected": "x"}),
     ("/api/work/jobs/delete", {"id": FAKE_ID, "expected": "x"}),
-    ("/api/work/jobs/preview", {"id": FAKE_ID}),
+    ("/api/work/jobs/preview", {"id": FAKE_ID, "expected": "x"}),
 ]
 
 
@@ -120,17 +120,17 @@ async def test_create_update_pause_resume_and_setup_guards(make_app, browser):
         assert stale.status_code == 409
 
         # Pause and resume (refused when search is removed).
-        paused = await client.post("/api/work/jobs/pause", headers=JSON, json={"id": job["id"]})
+        paused = await client.post("/api/work/jobs/pause", headers=JSON, json={"id": job["id"], "expected": fresh_job["updated_at"]})
         assert paused.status_code == 200 and paused.json()["ok"] is True
         assert paused.json()["jobs"][0]["status"] == "paused" and paused.json()["jobs"][0]["paused_reason"] == "owner"
 
         saved_search = app.search_client
         app.search_client = None
-        blocked_resume = await client.post("/api/work/jobs/resume", headers=JSON, json={"id": job["id"]})
+        blocked_resume = await client.post("/api/work/jobs/resume", headers=JSON, json={"id": job["id"], "expected": paused.json()["jobs"][0]["updated_at"]})
         assert blocked_resume.status_code == 409 and "search" in blocked_resume.json()["detail"].lower()
 
         app.search_client = saved_search
-        resumed = await client.post("/api/work/jobs/resume", headers=JSON, json={"id": job["id"]})
+        resumed = await client.post("/api/work/jobs/resume", headers=JSON, json={"id": job["id"], "expected": paused.json()["jobs"][0]["updated_at"]})
         assert resumed.status_code == 200 and resumed.json()["ok"] is True
         assert resumed.json()["jobs"][0]["status"] == "active" and resumed.json()["jobs"][0]["paused_reason"] == ""
 
@@ -194,7 +194,7 @@ async def test_runs_endpoint_returns_held_output_and_preview_does_not_send_to_te
         assert (await client.get(f"/api/work/jobs/{FAKE_ID}/runs", headers=SAME_SITE)).status_code == 404
         assert (await client.get("/api/work/jobs/not-a-job/runs", headers=SAME_SITE)).status_code == 404
 
-        preview = await client.post("/api/work/jobs/preview", headers=JSON, json={"id": job["public_id"]})
+        preview = await client.post("/api/work/jobs/preview", headers=JSON, json={"id": job["public_id"], "expected": job["updated_at"]})
         assert preview.status_code == 200, preview.text
         body = preview.json()
         assert body["ok"] is True and body["state"] == "preview"
@@ -269,3 +269,65 @@ async def test_a_job_made_from_outside_words_keeps_its_mark_on_the_tab_after_app
     marks = {job["title"]: (job["source"], job["outside_content"]) for job in listed}
     assert marks == {"Market brief": ("import:chatgpt", "imported"), "Mine": ("dashboard", "")}
     assert own["source"] == "dashboard"
+
+
+async def test_status_requires_the_seen_revision_and_only_records_real_changes(make_app, browser):
+    app = await ready(make_app, BRIEF)
+    spec = JobSpec(title="Synthetic digest", instruction="Send a summary", queries=[], days=127, at="08:00")
+    row = await app.scheduled.create(spec, source="dm")
+    key = row["public_id"]
+    stale = {"id": key, "expected": row["updated_at"]}
+
+    async def pauses():
+        return sum(f"Paused job #{key}" in e.text for e in await app.store.get_recent_chat_window(str(OWNER), 10))
+
+    async with browser(app) as client:
+        path = "/api/work/jobs/pause"
+        assert (await client.post(path, headers=JSON, json={"id": key})).status_code == 422
+        assert await app.store.get_job(key) == row
+        edit = await client.post("/api/work/jobs/update", headers=JSON, json={**spec.model_dump(), **stale, "at": "09:00"})
+        assert edit.status_code == 200
+        current = await app.store.get_job(key)
+        assert (await client.post(path, headers=JSON, json=stale)).status_code == 409
+        assert await app.store.get_job(key) == current and await pauses() == 0
+        run = await app.store.claim_job_run(current, "2026-12-01", NOW.isoformat())
+        body = {"id": key, "expected": current["updated_at"]}
+        assert (await client.post(path, headers=JSON, json=body)).json()["ok"]
+        again = (await client.post(path, headers=JSON, json=body)).json()
+        assert not again["ok"] and "already paused" in again["message"] and await pauses() == 1
+        assert (await app.store.get_job_run(run["id"]))["state"] == run["state"]
+        paused = await app.store.get_job(key)
+        assert paused["status"] == "paused" and not await app.store.list_jobs(active_only=True)
+        assert (await client.post("/api/work/jobs/resume", headers=JSON, json=stale)).status_code == 409
+        assert await app.store.get_job(key) == paused
+
+
+async def test_preview_rejects_stale_revision_before_claim(make_app, browser):
+    app = await ready(make_app, BRIEF)
+    spec = JobSpec(title="Brief", instruction="Send brief", queries=[], days=31, at="08:00")
+    job = await app.scheduled.create(spec, source="dm")
+    ref = job["public_id"]
+    assert await app.scheduled.update(ref, job["updated_at"], spec.model_copy(update={"instruction": "Other brief"}))
+    async with browser(app) as client:
+        path = "/api/work/jobs/preview"
+        stale = await client.post(path, headers=JSON, json={"id": ref, "expected": job["updated_at"]})
+        missing = await client.post(path, headers=JSON, json={"id": ref})
+        runs = (await client.get(f"/api/work/jobs/{ref}/runs", headers=SAME_SITE)).json()["runs"]
+        assert (stale.status_code, missing.status_code, len(runs)) == (409, 422, 0)
+
+
+async def test_preview_rechecks_revision_after_recovery(make_app, browser, monkeypatch):
+    app = await ready(make_app, BRIEF)
+    spec = JobSpec(title="Brief", instruction="Send brief", queries=[], days=31, at="08:00")
+    job = await app.scheduled.create(spec, source="dm")
+    ref = job["public_id"]
+
+    async def edit_during_recovery(owner):
+        assert await app.scheduled.update(ref, job["updated_at"], spec.model_copy(update={"instruction": "Other brief"}))
+
+    monkeypatch.setattr(app.scheduled, "_recover", edit_during_recovery)
+    async with browser(app) as client:
+        response = await client.post("/api/work/jobs/preview", headers=JSON,
+                                     json={"id": ref, "expected": job["updated_at"]})
+        assert response.status_code == 409
+        assert not (await client.get(f"/api/work/jobs/{ref}/runs", headers=SAME_SITE)).json()["runs"]

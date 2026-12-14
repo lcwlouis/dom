@@ -759,7 +759,8 @@ def test_registry_modules_and_cli_modules_are_consistent():
             assert module.command == f"dom setup <home> {module.id}"
 
 
-def test_every_setup_card_opens_a_real_dashboard_page():
+@pytest.mark.parametrize("page", ["SettingsClassic.svelte", "SettingsNewLook.svelte"])
+def test_every_setup_card_opens_a_real_dashboard_page(page):
     """Settings → Setup's Open button goes to `card_href`: a page the app routes (web/src/lib/nav.ts), and a Settings
     section the Settings page opens (`PAGE_SECTIONS`), never an address that falls back to Chat."""
     import re
@@ -767,7 +768,7 @@ def test_every_setup_card_opens_a_real_dashboard_page():
 
     web = Path(__file__).resolve().parents[1] / "web" / "src"
     pages = set(re.findall(r'href: "(/app[^"?]*)"', (web / "lib" / "nav.ts").read_text()))
-    sections = re.search(r"PAGE_SECTIONS = \[([^\]]*)\]", (web / "routes" / "Settings.svelte").read_text())
+    sections = re.search(r"PAGE_SECTIONS = \[([^\]]*)\]", (web / "lib" / "components" / "settings" / page).read_text())
     assert sections is not None
     settings = set(re.findall(r'"([a-z]+)"', sections.group(1)))
     for module in REGISTRY.values():

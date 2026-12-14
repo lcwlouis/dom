@@ -16,6 +16,8 @@
 
 <script lang="ts">
   import Activity from "@lucide/svelte/icons/activity";
+  import { useLookScope } from "$lib/look.svelte";
+  import Facts from "./Facts.svelte";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import Self from "./ServiceCard.svelte";
   import { send, type Service, type ServicesView, type ServiceTestResult } from "$lib/api";
@@ -50,6 +52,7 @@
   let result = $state<ServiceTestResult | null>(null);
 
   const id = $derived(`service-${service.id.replace(/[^a-z0-9_-]/gi, "-")}`);
+  const scope = useLookScope();
   const look = $derived(SERVICE_STATE[service.state]);
 
   function reset() {
@@ -128,7 +131,7 @@
   <div class="flex min-w-0 items-start gap-x-3">
     <span class={cn("mt-0.5 inline-flex items-center gap-1.5", look.tone)} data-state={service.state}>
       <look.icon class="size-4" aria-hidden="true" />
-      <span class="sr-only">{look.label}:</span>
+      {#if !scope()}<span class="sr-only">{look.label}:</span>{/if}
     </span>
     <div class="min-w-0 flex-1">
       <div class="flex flex-wrap items-center gap-1.5">
@@ -136,7 +139,7 @@
           {service.label}
         </svelte:element>
         {#if service.help}<InfoGlyph label={`About ${service.label}`}>{service.help}</InfoGlyph>{/if}
-        <Badge variant="outline" class={look.tone}>{look.label}</Badge>
+        {#if !scope()}<Badge variant="outline" class={look.tone}>{look.label}</Badge>{/if}
       </div>
       <p class={cn("mt-0.5 text-sm break-words", service.state === "error" || service.state === "missing" ? "text-foreground" : "text-muted-foreground")}>
         {service.detail}
@@ -146,6 +149,10 @@
 {/snippet}
 
 {#snippet body()}
+  {#if scope()}
+    <Facts configured={service.configured} connected={service.connected} permitted={service.permitted}
+      working={result?.ok ?? service.working} restart={service.pending_restart ?? service.restart_required} />
+  {/if}
   {#if service.restart_required && !nested}
     <p class="text-sm text-coral">
       Saved, but Dom uses it only after a restart.

@@ -477,3 +477,45 @@ async def test_no_view_ever_holds_a_secret_value(dashboard, tmp_path):
         view = await client.get(API)
     assert view.status_code == 200 and not any(value in view.text for value in values)
     assert os.environ.get("KLIPY_API_KEY") is None
+
+
+async def test_saved_studio_credentials_are_not_permission_or_a_live_connection(dashboard, tmp_path):
+    app, path, browser = dashboard
+    (tmp_path / ".env").write_text(f"STUDIO_TOKEN={STUDIO_TOKEN}\nKLIPY_API_KEY={KEY}\n")
+    path.write_text(START.replace('base_url = ""', 'base_url = "http://studio.example.test:8765"'))
+    app.config = load_config(tmp_path)
+    async with browser() as client:
+        data = await current(client)
+        studio = find(data, "studio")
+        assert studio["configured"] is True
+        assert studio["permitted"] is False
+        assert studio["connected"] is False
+        assert studio["working"] is None
+        assert find(data, "klipy")["working"] is None
+        for endpoint in (API, "/api/models", "/api/permissions", "/api/spend", "/api/setup", "/api/integrations/google"):
+            response = await client.get(endpoint)
+            assert response.status_code == 200, endpoint
+            assert STUDIO_TOKEN not in response.text and KEY not in response.text
+
+
+@pytest.mark.parametrize("replacement", [False, True])
+async def test_desktop_working_requires_a_verified_running_host(dashboard, tmp_path, replacement):
+    app, path, browser = dashboard
+    workers = await fleet(app, path, tmp_path)
+    local = START + REMOTE.split('[[desktop.hosts]]\nname = "gpu"')[0]
+    path.write_text(local.replace('name = "pi"', 'name = "other"') if replacement else local)
+    lane = workers.lane()
+    async with browser() as client:
+        if replacement:
+            await lane.sandbox.ensure_running()
+        desktop = find(await current(client), "desktop")
+        assert desktop["working"] is None
+        if replacement:
+            assert desktop["state"] == "off" and "Restart" in desktop["detail"]
+            assert desktop["pending_restart"]
+        else:
+            assert "not verified" in desktop["detail"].lower()
+            await lane.sandbox.ensure_running()
+            assert find(await current(client), "desktop")["working"] is True
+            await lane.sandbox.stop()
+            assert find(await current(client), "desktop")["working"] is None

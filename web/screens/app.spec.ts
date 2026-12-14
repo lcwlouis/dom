@@ -4333,6 +4333,7 @@ for (const scheme of ["dark", "light"] as const) {
         await page.route("**/api/work/jobs/pause", async (route) => {
           const body = route.request().postDataJSON();
           posted.push({ path: "pause", body });
+          expect(body.expected).toBe(enabledData.jobs.find((job: { id: string }) => job.id === body.id).updated_at);
           const next = {
             ...enabledData,
             jobs: enabledData.jobs.map((j: { id: string }) => (j.id === body.id ? { ...j, status: "paused", paused_reason: "owner", next_run: null } : j)),
@@ -4424,3 +4425,28 @@ for (const scheme of ["dark", "light"] as const) {
     });
   }
 }
+
+test("work-jobs: stale pause refreshes the visible schedule before another click", async ({ page }) => {
+  const data = await (await page.request.get("/api/work/jobs", { headers: { "Sec-Fetch-Site": "same-origin" } })).json();
+  const job = data.jobs.find((item: { status: string }) => item.status === "active");
+  data.jobs = [job];
+  data.enabled = true;
+  const first = job.updated_at;
+  await page.route("**/api/work/jobs", route => route.fulfill({ json: data }));
+  const stamps: string[] = [];
+  await page.route("**/api/work/jobs/pause", route => {
+    stamps.push(route.request().postDataJSON().expected);
+    if (stamps.length === 1) return route.fulfill({ status: 409, json: { detail: "Schedule changed elsewhere." } });
+    return route.fulfill({ json: { ...data, jobs: [{ ...job, status: "paused" }], ok: true, message: "Paused." } });
+  });
+  await page.goto("/app/work/jobs");
+  const pause = page.getByRole("button", { name: "Pause " + job.title });
+  await expect(pause).toBeVisible();
+  Object.assign(job, { updated_at: "second", at: "09:07", next_run: "Tomorrow 09:07" });
+  await pause.click();
+  await expect(page.getByText("Schedule changed elsewhere.")).toBeVisible();
+  await expect(page.getByText("Tomorrow 09:07")).toBeVisible();
+  await pause.click();
+  await expect(page.getByRole("button", { name: "Resume " + job.title })).toBeVisible();
+  expect(stamps).toEqual([first, "second"]);
+});

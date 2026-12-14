@@ -9,17 +9,14 @@ import type {
 } from "$lib/api";
 
 export type InspectTarget = { taskId: string; attempt: number };
-export type InspectorTabId = "activity" | "receipt";
+export type InspectorTabId = "activity" | "screen" | "changes" | "receipt";
 export type InspectorTabDef = { id: InspectorTabId; label: string };
 
-/**
- * Future seam (not built in first cut):
- * - Screen previews: optional read-only preview slot above/beside tabs when a screen exists.
- * - Changes tab: `"changes"` tab entry appended to `inspectorTabs` when diff telemetry lands.
- */
-export type InspectorFutureSeams = {
-  screenPreviewAvailable?: false;
-  changesTabAvailable?: false;
+export type InspectScreen = InspectTarget & { host: string; at: string; png: string };
+export type InspectDesk = DeskData & { screen?: InspectScreen };
+type Evidence = TaskInspect & {
+  changes?: { name: string; state: string }[];
+  prior_failures?: InspectObservation[];
 };
 
 export type InspectSnapshot = {
@@ -34,7 +31,8 @@ export type InspectSnapshot = {
   headless: boolean;
   receiptLines: string[];
   budget: StepBudget;
-  inspect: TaskInspect | null;
+  inspect: Evidence | null;
+  screen?: InspectScreen;
   disconnected: boolean;
 };
 
@@ -181,7 +179,7 @@ function buildSnapshotFromHistory(row: DeskHistory, target: InspectTarget): Insp
     project: row.project ?? null,
     isBuild: Boolean(row.is_build || row.project),
     headless: Boolean(row.headless),
-    receiptLines: row.receipt_lines ?? [],
+    receiptLines: activeAttempt === target.attempt ? row.receipt_lines ?? [] : [],
     budget: {
       steps_budget: row.steps_budget,
       extra_steps: row.extra_steps,
@@ -228,6 +226,7 @@ export function reconcileDeskSnapshot(
   }
 
   if (previous && previous.taskId === target.taskId && previous.attempt === target.attempt) {
+    if (next.activeAttempt < previous.activeAttempt) return previous;
     // Terminal result arriving before an old poll must win.
     if (isTerminalTaskStatus(previous.status) && !isTerminalTaskStatus(next.status)) {
       return { ...previous, disconnected: false };
@@ -237,7 +236,7 @@ export function reconcileDeskSnapshot(
       const nextSeq = topSeq(next.inspect);
       // Pinned to an older attempt: keep its steps, status and budget (the live ones belong to the newer attempt),
       // but learn which attempt is current and take any later observation of the pinned attempt.
-      if (target.attempt !== next.activeAttempt && previous.inspect) {
+      if (target.attempt !== next.activeAttempt) {
         return {
           ...previous,
           activeAttempt: next.activeAttempt,
@@ -258,8 +257,11 @@ export function reconcileDeskSnapshot(
 /** Protect `desk.data` itself against an out-of-order active poll arriving after a terminal result. */
 export function guardDeskData(previous: DeskData | null, incoming: DeskData): DeskData {
   if (!previous) return incoming;
+  if (previous.task && incoming.history.some((row) =>
+    row.id === previous.task?.id && (row.attempt ?? 1) < (previous.task.attempt ?? 1)
+  )) return previous;
   if (incoming.task) {
-    const endedBefore = previous.history.find((row) => row.id === incoming.task!.id && isTerminalTaskStatus(row.status));
+    const endedBefore = previous.history.find((row) => row.id === incoming.task!.id && (row.attempt ?? 1) >= (incoming.task!.attempt ?? 1) && isTerminalTaskStatus(row.status));
     if (endedBefore) {
       return { ...incoming, task: null, history: previous.history };
     }
@@ -269,7 +271,7 @@ export function guardDeskData(previous: DeskData | null, incoming: DeskData): De
       if (nextAttempt < prevAttempt) {
         return { ...incoming, task: previous.task };
       }
-      if (isTerminalTaskStatus(previous.task.status) && !isTerminalTaskStatus(incoming.task.status)) {
+      if (prevAttempt === nextAttempt && isTerminalTaskStatus(previous.task.status) && !isTerminalTaskStatus(incoming.task.status)) {
         return { ...incoming, task: previous.task };
       }
       const prevInspectAttempt = previous.task.inspect?.attempt ?? prevAttempt;
@@ -293,9 +295,23 @@ export function markDisconnected(previous: InspectSnapshot | null): InspectSnaps
 }
 
 export function inspectorTabs(snapshot: InspectSnapshot): InspectorTabDef[] {
-  const tabs: InspectorTabDef[] = [{ id: "activity", label: "Activity" }];
-  if (isTerminalTaskStatus(snapshot.status) || snapshot.receiptLines.length > 0) {
+  const tabs: InspectorTabDef[] = [
+    { id: "activity", label: "Activity" },
+    { id: "screen", label: "Screen" },
+    { id: "changes", label: "Changes" },
+  ];
+  if (snapshot.attempt === snapshot.activeAttempt && (isTerminalTaskStatus(snapshot.status) || snapshot.receiptLines.length > 0)) {
     tabs.push({ id: "receipt", label: "Receipt" });
   }
   return tabs;
+}
+
+/** Pixels are transient. Never inherit them from a retained or reconciled snapshot. */
+export function currentScreen(desk: InspectDesk, snapshot: InspectSnapshot, now = Date.now()): InspectScreen | undefined {
+  const shot = desk.screen;
+  if (!shot || snapshot.disconnected || snapshot.headless || snapshot.status !== "running" ||
+      shot.taskId !== snapshot.taskId || shot.attempt !== snapshot.attempt || shot.attempt !== snapshot.activeAttempt ||
+      desk.task?.id !== shot.taskId || desk.task.attempt !== shot.attempt || desk.task.status !== "running") return;
+  const age = now - Date.parse(shot.at);
+  if (age >= 0 && age < 60_000) return shot;
 }

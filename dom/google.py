@@ -202,8 +202,8 @@ class GoogleIntegration:
         self.contacts_warm = False  # the People API wants one empty search before the first real one
         self.agenda: tuple[float, str] | None = None
         self._agenda_refresh: asyncio.Task[None] | None = None
-        self.home_calendar: tuple[tuple[Ticket, date], float, list[dict]] | None = None
-        self.home_calendar_reads: dict[tuple[Ticket, date], asyncio.Task[list[dict]]] = {}
+        self.home_calendar: tuple[tuple[Ticket, date], float, dict] | None = None
+        self.home_calendar_reads: dict[tuple[Ticket, date], asyncio.Task[dict]] = {}
 
     @property
     def http(self) -> httpx.AsyncClient:

@@ -3,19 +3,25 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
+import weakref
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from functools import wraps
 from typing import TYPE_CHECKING
 
 from dom.desktop import inspect_events
+from dom.desktop.client import url_host
+from dom.desktop.permissions import normalize_site
 
 if TYPE_CHECKING:
     from dom.store.store import Store
 
 log = logging.getLogger(__name__)
+SCREEN_TTL = 60
 
 
 @dataclass
@@ -24,6 +30,7 @@ class Task:
     chat_id: int
     task_id: int
     attempt: int | None
+    screen: Screen | None = None
 
     @classmethod
     def from_row(cls, store: Store, row: dict) -> Task:
@@ -57,6 +64,7 @@ class Task:
             await self.retry("prepare", "recovered")
 
     async def retry(self, phase: str, reason: str) -> None:
+        self.screen = None
         previous = self.attempt
         try:
             async with asyncio.timeout(1):
@@ -80,16 +88,82 @@ class Task:
         await self.record("retry", phase, "ok", reason=reason)
 
 
+@dataclass(frozen=True, repr=False)
+class Screen:
+    host: str
+    site: str
+    at: datetime
+    png: bytes
+
+
+# One transient slot per live worker context. No event, file or durable cache.
+_live: dict[tuple[int, int, int], Task] = {}
+
+
+def clear_screen() -> None:
+    if (current := _current.get()) is not None:
+        current.screen = None
+
+
+def permitted_screen(run, client, url: str, data: bytes, redact) -> None:
+    """Observe only the worker's already verified owner capture. Never request a screenshot."""
+    current = _current.get()
+    if current is None:
+        return
+    try:
+        if (current.task_id != run.task_id or current.chat_id != run.chat_id or current.attempt is None
+                or run.guest or run.is_own or run.secret_pages is not None or run.typed_secret or run.redactions
+                or not callable(getattr(client, "document_identity", None))
+                or len(data) > 2 * 1024 * 1024 or not data.startswith(b"\x89PNG\r\n\x1a\n")):
+            return
+        host = url_host(url)
+        site = normalize_site(host) if host else None
+        if host and site and site in run.sites and redact(client, host, run) == host:
+            shot = Screen(host, site, datetime.now(timezone.utc), data)
+            # Neither the callback nor its context should keep a replaced capture or worker alive.
+            owner, captured = weakref.ref(current), weakref.ref(shot)
+
+            def expire() -> None:
+                if (worker := owner()) is not None and worker.screen is captured():
+                    worker.screen = None
+
+            asyncio.get_running_loop().call_later(SCREEN_TTL, expire, context=Context())
+            current.screen = shot
+    except Exception:
+        log.warning("Could not prepare inspector screen")
+
+
+async def read_screen(app, task_id: int, attempt: int) -> dict | None:
+    key = (id(app.store), app.owner_id, task_id)
+    current = _live.get(key)
+    if not current or current.attempt != attempt or current.screen is None:
+        return None
+    captured = weakref.ref(current.screen)
+    denied = await app.desktop_permissions.resolve("visit_site", current.screen.site) == "never"
+    shot = captured()
+    if shot is None or _live.get(key) is not current or current.screen is not shot or current.attempt != attempt:
+        return None
+    if denied or (datetime.now(timezone.utc) - shot.at).total_seconds() >= SCREEN_TTL:
+        current.screen = None
+        return None
+    return {"host": shot.host, "at": shot.at.isoformat(), "png": base64.b64encode(shot.png).decode("ascii")}
+
+
 _current: ContextVar[Task | None] = ContextVar("desktop_inspection", default=None)
 
 
 @contextmanager
 def task(store: Store, row: dict):
     current = Task.from_row(store, row)
+    key = (id(store), current.chat_id, current.task_id)
+    _live[key] = current
     token = _current.set(current)
     try:
         yield current
     finally:
+        if _live.get(key) is current:
+            del _live[key]
+        current.screen = None
         _current.reset(token)
 
 
