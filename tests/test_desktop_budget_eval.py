@@ -1,26 +1,32 @@
 """Boundary and measurement checks for the R6 offline evaluation."""
 
+import importlib.util
+import sys
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
 from dom.desktop import supervisor_replay as replay
 from dom.desktop.trace import NavigationTrace, TraceAction, TraceStep
 from dom.desktop.worker import MAX_EXTENDED_STEPS, RESERVE_SECONDS, RESERVE_SHARE
-from scripts.desktop_budget_eval import (
-    ARMS,
-    BASE,
-    CALL_LIMIT,
-    FIXTURES,
-    OWNER_GATE,
-    WORK_SECONDS,
-    Shadow,
-    compare_synthetic,
-    prefix,
-    run_short_replay,
-    run_synthetic,
-    synthetic_tasks,
-)
+# scripts/ is not a package, so load the evaluation by path, as tests/test_changelog.py does.
+_spec = importlib.util.spec_from_file_location("desktop_budget_eval", Path(__file__).resolve().parents[1] / "scripts/desktop_budget_eval.py")
+_eval = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = _eval  # dataclasses look their module up while the file runs
+_spec.loader.exec_module(_eval)
+ARMS = _eval.ARMS
+BASE = _eval.BASE
+CALL_LIMIT = _eval.CALL_LIMIT
+FIXTURES = _eval.FIXTURES
+OWNER_GATE = _eval.OWNER_GATE
+WORK_SECONDS = _eval.WORK_SECONDS
+Shadow = _eval.Shadow
+compare_synthetic = _eval.compare_synthetic
+prefix = _eval.prefix
+run_short_replay = _eval.run_short_replay
+run_synthetic = _eval.run_synthetic
+synthetic_tasks = _eval.synthetic_tasks
 
 
 async def test_matched_cohort_measures_budget_boundaries_and_shadow_costs():
