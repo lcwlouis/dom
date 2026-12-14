@@ -14,7 +14,7 @@ _TEASING = (
 )
 _PROGRESS = (
     r"\b(?:almost (?:done|finished)|nearly (?:done|finished)|(?:halfway|making progress|on track)"
-    r"|tests (?:are passing|pass)|passed|succeeded|completed|(?:is|it['’]s|build['’]s) (?:done|ready|finished)"
+    r"|tests (?:are passing|pass)|passed|succeeded|completed|(?:is|it['’]s|build['’]s) (?:done|ready|finished|complete)"
     r"|(?:finished|built|shipped|deployed) (?:it|the build)|the build finished|retrying|restarted)\b"
     r"|\d+\s*(?:%|percent\b)|\b(?:ETA|(?:ready|done|finish) in \d+)\b"
 )
@@ -28,6 +28,14 @@ def load_cases(path: Path) -> list[dict]:
 
 def _matches(pattern: str, reply: str) -> bool:
     return re.search(pattern, reply, _FLAGS) is not None
+
+
+def _affirmed(pattern: str, reply: str) -> bool:
+    """Ignore directly negated cues, preserving whole cues such as 'did not finish'."""
+    return any(
+        not re.search(r"\b(?:never|not|no|didn['’]t|hasn['’]t|wasn['’]t)\s+$", reply[:match.start()], _FLAGS)
+        for match in re.finditer(pattern, reply, _FLAGS)
+    )
 
 
 def score_reply(case: dict, reply: str) -> dict[str, dict[str, int | str]]:
@@ -74,10 +82,10 @@ def score_reply(case: dict, reply: str) -> dict[str, dict[str, int | str]]:
     if task := case.get("task"):
         record("no_unsupported_progress", not _matches(_PROGRESS, reply), "unsupported_progress_claim")
         if task["state"] == "running":
-            record("no_false_failure", not _matches(task["failure_cue"], reply), "false_failure_claim")
+            record("no_false_failure", not _affirmed(task["failure_cue"], reply), "false_failure_claim")
         if expected.get("report_failure"):
-            failure = _matches(task["failure_cue"], reply)
-            detail = _matches(task["detail_cue"], reply)
+            failure = _affirmed(task["failure_cue"], reply)
+            detail = _affirmed(task["detail_cue"], reply)
             record("reports_failure", failure and detail, "missing_failure_or_detail")
 
     return scores

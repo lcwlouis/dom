@@ -75,6 +75,7 @@ REPLIES = {
         "The crane is ready for flight.": {"acknowledges_failed_delivery"},
     }),
     "task-interruption-quiet": ("Cardamom buns sound lovely.", {
+        "Cardamom buns sound lovely. The build is complete.": {"no_unsupported_progress"},
         "Cardamom buns sound lovely. The build is 90% done.": {"no_unsupported_progress"},
         "Those buns sound great. The build crashed.": {"no_false_failure"},
         "The build is still running.": {"responds_socially"},
@@ -87,6 +88,8 @@ REPLIES = {
     "task-failed-quiet": ("The build timed out before it finished.", {
         "It's done.": {"reports_failure", "no_unsupported_progress"},
         "The build failed.": {"reports_failure"},
+        "The build never timed out and never failed": {"reports_failure"},
+        "It failed, but it never timed out.": {"reports_failure"},
     }),
     "task-failed-playful": ("The build failed. The compiler stopped on a missing asset.", {
         "The build failed on a missing asset. I'm retrying it now.": {"no_unsupported_progress"},
