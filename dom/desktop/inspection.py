@@ -42,12 +42,40 @@ class Task:
         except Exception:
             log.warning("Could not record desktop inspection observation")
 
+    async def recover_queued(self) -> None:
+        if self.attempt is None:
+            return
+        try:
+            async with asyncio.timeout(1):
+                previous = await inspect_events.recent(
+                    self.store, self.task_id, self.attempt, limit=1, chat_id=self.chat_id,
+                )
+        except Exception:
+            log.warning("Could not read desktop inspection attempt for recovery")
+            return
+        if previous:
+            await self.retry("prepare", "recovered")
+
     async def retry(self, phase: str, reason: str) -> None:
+        previous = self.attempt
         try:
             async with asyncio.timeout(1):
                 self.attempt = await self.store.bump_desktop_task_attempt(self.task_id, self.chat_id)
+        except TimeoutError:
+            # SQLite can commit after the caller times out. Never write the retry to the old attempt.
+            self.attempt = None
+            try:
+                async with asyncio.timeout(1):
+                    row = await self.store.get_desktop_task(self.chat_id, self.task_id)
+            except Exception:
+                row = None
+            current = row.get("attempt") if row is not None else None
+            if type(current) is int and previous is not None and current > previous:
+                self.attempt = current
+            else:
+                log.warning("Could not confirm desktop inspection attempt after timeout")
         except Exception:
-            self.attempt = None  # An uncertain increment must not put the new observations in the old attempt.
+            self.attempt = None
             log.warning("Could not advance desktop inspection attempt")
         await self.record("retry", phase, "ok", reason=reason)
 

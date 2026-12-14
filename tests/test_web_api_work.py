@@ -926,3 +926,27 @@ async def test_desk_inspect_reflects_real_worker_actions_and_empty_history(make_
             continue_first.set()
             continue_second.set()
             await wait_task(worker)
+
+
+@pytest.mark.parametrize(("engine", "container_status", "task_status", "headless"), [
+    ("subscription", "ready", "running", True),
+    (None, "starting", "running", False),
+    ("subscription", "ready", "done", True),
+])
+async def test_desk_headless_follows_the_task_not_the_container(
+    make_app, browser, monkeypatch, engine, container_status, task_status, headless,
+):
+    app = make_app()
+    worker = await worker_for(app)
+    monkeypatch.setattr(worker.sandbox, "status", lambda: container_status)
+    build = {"kind": "owner", "name": "fixture", "engine": engine} if engine else None
+    task_id = await app.store.enqueue_desktop_task(OWNER, "Run the fixture", build=build)
+    await app.store.update_desktop_task(task_id, OWNER, ("queued",), task_status)
+    async with browser(app) as client:
+        desk = (await client.get("/api/work/desk")).json()
+        assert desk["status"] == container_status
+        if task_status == "done":
+            task = next(row for row in desk["history"] if row["id"] == ref(app, "d", task_id))
+        else:
+            task = desk["task"]
+        assert task["headless"] is headless

@@ -924,7 +924,7 @@ class DesktopWorker:
         async with self.control:
             for row in rows:
                 if row["status"] == "queued":
-                    await inspection.Task.from_row(self.app.store, row).retry("prepare", "recovered")
+                    await inspection.Task.from_row(self.app.store, row).recover_queued()
                     self._launch(row["id"], chat_id, guest=row.get("guest_chat_id") is not None)
                 else:
                     if row["status"] == "waiting_owner":
@@ -935,7 +935,9 @@ class DesktopWorker:
                     if failed:
                         ended.append(failed)
         for failed in ended:  # the messages go out after the lock is released, as in cancel() and resume()
-            await inspection.Task.from_row(self.app.store, failed).record("finish", "wrap_up", "failed", reason="recovered")
+            await inspection.Task.from_row(self.app.store, failed).record(
+                "finish", "wrap_up", "failed", reason="container_error" if stray else "container_stopped",
+            )
             await self._report(failed)
             await self._settle_card(failed["id"], "Task ended")
         if had_handoff and getattr(self.sandbox, "stop", None) is None:
@@ -1133,9 +1135,7 @@ class DesktopWorker:
                 row = await store.update_desktop_task(task_id, chat_id, ("queued",), "running")
                 if row is None or not await self._guest_attempt(row):
                     return
-                queued = await store.update_desktop_task(task_id, chat_id, ("running",), "queued")
-                if queued is not None:
-                    await inspection.Task.from_row(store, queued).retry("prepare", "retry")
+                await store.update_desktop_task(task_id, chat_id, ("running",), "queued")
                 reason = "another container took the room first"
             if clock() >= give_up:
                 failed = await store.update_desktop_task(
@@ -1150,7 +1150,6 @@ class DesktopWorker:
         """Run one guest task and settle its row. True when the host had no room after all, so the task goes back to waiting."""
         task_id, chat_id, store = row["id"], row["chat_id"], self.app.store
         with inspection.task(store, row), secret_redaction_scope() as redactions:
-            await inspection.record("start", "prepare", "ok")
             progress = Progress(redactions=redactions)
             files: tuple[SendFile, ...] = ()
             try:
@@ -1211,6 +1210,7 @@ class DesktopWorker:
                 await reset()
             with self.sandbox.in_use():
                 client = await self.sandbox.ensure_running()  # a local start is bounded by the sandbox's own timeout
+                await inspection.record("start", "prepare", "ok")
                 await self._restore_screen(client)
                 if reason := await network.verify_inside(client, self.app.config):
                     raise GuardRefused(reason)  # the container proves, from inside, that the LAN is closed

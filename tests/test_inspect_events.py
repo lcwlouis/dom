@@ -511,3 +511,123 @@ async def test_slow_handoff_record_cannot_delay_the_owner_card(make_app, monkeyp
     task_id = await worker.enqueue(OWNER, "Sign in to the local fixture")
     await wait_task(worker)
     assert (await task_row(app, task_id))["status"] == "done"
+
+
+async def test_guest_room_polling_does_not_start_or_advance_attempt(make_app, monkeypatch):
+    import asyncio
+
+    from dom.desktop import network, worker as worker_module
+    from dom.desktop.sandbox import Refused
+    from test_desktop_worker import task_row, wait_task, worker_for
+
+    app = make_app()
+    worker = await worker_for(app)
+    fourth_poll = asyncio.Event()
+    room_available = asyncio.Event()
+    polls = 0
+
+    async def ensure_running():
+        nonlocal polls
+        polls += 1
+        if polls <= 3:
+            raise Refused("synthetic room contention")
+        fourth_poll.set()
+        await room_available.wait()
+        return worker.sandbox
+
+    async def stop():
+        pass
+
+    async def verify(*args):
+        return "synthetic guard refusal after acquisition"
+
+    monkeypatch.setattr(worker_module, "GUEST_POLL_SECONDS", 0)
+    monkeypatch.setattr(worker.sandbox, "ensure_running", ensure_running)
+    monkeypatch.setattr(worker.sandbox, "stop", stop, raising=False)
+    monkeypatch.setattr(network, "verify_inside", verify)
+    task_id = await worker.enqueue_guest("Read a fixture", FRIEND, "Friend", "Fixture")
+    try:
+        async with asyncio.timeout(3):
+            await fourth_poll.wait()
+        assert polls == 4
+        assert (await task_row(app, task_id))["attempt"] == 1
+        assert await inspect_events.recent(app.store, task_id, attempt=1) == []
+        assert await inspect_events.recent(app.store, task_id, attempt=2) == []
+    finally:
+        room_available.set()
+        await wait_task(worker)
+    assert (await task_row(app, task_id))["attempt"] == 1
+    events = await inspect_events.recent(app.store, task_id)
+    assert [(event.kind, event.outcome) for event in reversed(events)] == [("start", "ok"), ("finish", "failed")]
+
+
+@pytest.mark.parametrize("previously_observed", [False, True])
+async def test_recovery_advances_only_queued_attempts_with_observations(make_app, monkeypatch, previously_observed):
+    from test_desktop_worker import task_row, worker_for
+
+    app = make_app()
+    worker = await worker_for(app)
+    task_id = await app.store.enqueue_desktop_task(OWNER, "Resume the queued fixture")
+    if previously_observed:
+        await inspect_events.record(app.store, chat_id=OWNER, task_id=task_id, attempt=1,
+                                    kind="start", phase="prepare", outcome="ok")
+    launched = []
+    monkeypatch.setattr(worker, "_launch", lambda task, chat_id, **kwargs: launched.append((task, chat_id)))
+    await worker.recover([await task_row(app, task_id)])
+    assert launched == [(task_id, OWNER)]
+    row = await task_row(app, task_id)
+    assert row["attempt"] == (2 if previously_observed else 1)
+    events = await inspect_events.recent(app.store, task_id, attempt=2)
+    assert [event.kind for event in events] == (["retry"] if previously_observed else [])
+
+
+async def test_recovery_of_ended_task_reports_that_the_container_stopped(make_app):
+    from test_desktop_worker import task_row, worker_for
+
+    app = make_app()
+    worker = await worker_for(app, {"content": '{"bubbles":[{"text":"done"}]}'})
+    task_id = await app.store.enqueue_desktop_task(OWNER, "Interrupted fixture")
+    await app.store.update_desktop_task(task_id, OWNER, ("queued",), "running")
+    await worker.recover([await task_row(app, task_id)])
+    row = await task_row(app, task_id)
+    assert (row["attempt"], row["status"]) == (1, "failed")
+    events = await inspect_events.recent(app.store, task_id)
+    assert [(event.kind, event.outcome, event.reason) for event in events] == [
+        ("finish", "failed", "container_stopped"),
+    ]
+
+
+@pytest.mark.parametrize("committed", [True, False])
+async def test_attempt_bump_timeout_rechecks_persisted_attempt(make_app, monkeypatch, committed):
+    from dom.desktop import inspection
+
+    app = make_app()
+    store = app.store
+    task_id = await store.enqueue_desktop_task(OWNER, "Retry fixture")
+    row = await store.get_desktop_task(OWNER, task_id)
+    observer = inspection.Task.from_row(store, row)
+    await observer.record("start", "prepare", "ok")
+
+    bump = store.bump_desktop_task_attempt
+    read_row = store.get_desktop_task
+    rereads = []
+
+    async def bump_then_timeout(task_id, chat_id):
+        if committed:
+            await bump(task_id, chat_id)
+        raise TimeoutError
+
+    async def read_attempt(chat_id, task_id):
+        rereads.append((chat_id, task_id))
+        return await read_row(chat_id, task_id)
+
+    monkeypatch.setattr(store, "bump_desktop_task_attempt", bump_then_timeout)
+    monkeypatch.setattr(store, "get_desktop_task", read_attempt)
+    await observer.retry("fix", "fix_round")
+    await observer.record("run_check", "check", "ok")
+    assert rereads == [(OWNER, task_id)]
+    assert observer.attempt == (2 if committed else None)
+    first = await inspect_events.recent(store, task_id, attempt=1)
+    second = await inspect_events.recent(store, task_id, attempt=2)
+    assert [event.kind for event in first] == ["start"]
+    assert [event.kind for event in second] == (["run_check", "retry"] if committed else [])

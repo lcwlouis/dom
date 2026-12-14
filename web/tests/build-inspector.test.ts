@@ -438,3 +438,23 @@ describe("build-inspector stale-response and isolation guards", () => {
     assert.equal(recoveredGone.disconnected, false);
   });
 });
+
+it("keeps a finished subscription build headless in history", () => {
+  const taskId = "d000000000000001";
+  const historyRow = {
+    id: taskId,
+    status: "done",
+    container: "default",
+    steps: 18,
+    attempt: 1,
+    brief: "Build tally plugin",
+    result: "Done",
+    error: "",
+    finished: "",
+    created_at: "2026-11-22T20:25:00+00:00",
+    finished_at: "2026-11-22T20:30:00+00:00",
+    headless: true,
+  };
+  const snapshot = reconcileDeskSnapshot(null, makeDesk({ history: [historyRow] }), { taskId, attempt: 1 });
+  assert.equal(snapshot?.headless, true);
+});
