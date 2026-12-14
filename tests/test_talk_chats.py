@@ -157,6 +157,28 @@ async def test_a_note_joins_that_chats_context_and_shows_as_an_event(chats, brow
     assert not [call for call in app.bot.calls if call[0] == "send"]
 
 
+async def test_a_group_note_never_reaches_telegram_or_the_dm_send(chats, browser, monkeypatch):
+    """Chat's group composer ("Private note for Dom") posts here: the note is context for the next turn in that chat,
+    stored as an event. It never takes the DM's send path, never starts a turn, and nothing at all goes to Telegram,
+    to the group or anywhere else (no message, document, typing action or reaction)."""
+    from dom import talk
+
+    app, _ = chats
+
+    async def no_send(*args, **kwargs):
+        raise AssertionError("a note must never use the DM's send handler")
+
+    monkeypatch.setattr(talk, "send_from_dashboard", no_send)
+    before = len(app.bot.calls)
+    async with browser(app) as client:
+        response = await client.post("/api/talk/note", json={"chat_id": GROUP, "text": "Context for the next turn"}, headers=JSON)
+        assert response.status_code == 200, response.text
+    assert app.bot.calls[before:] == []
+    assert not app.dispatch.turn_running(GROUP)
+    stored, _ = await app.store.get_recent_chat_messages(GROUP, include_events=True)
+    assert stored[0].role == "event" and stored[0].msg_id is None and stored[0].text.endswith("Context for the next turn")
+
+
 async def test_a_note_is_bounded_redacted_and_not_for_your_dm(chats, browser):
     app, _ = chats
     async with browser(app) as client:

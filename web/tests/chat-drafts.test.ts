@@ -1,0 +1,158 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  DraftBook,
+  destinationLabel,
+  draftKey,
+  recordedOutcome,
+  remainder,
+  type Attachment,
+  type Destination,
+} from "../src/lib/components/chat/drafts.ts";
+
+// Synthetic ids only: an owner, a group and a sample chat.
+const OWNER = 1001;
+const GROUP_A = -2002;
+const SAMPLE_CHAT = 3003;
+
+const dm: Destination = { owner: OWNER, chat: OWNER, purpose: "message" };
+const groupNote: Destination = { owner: OWNER, chat: GROUP_A, purpose: "note" };
+const side: Destination = { owner: OWNER, chat: OWNER, anchor: 71, purpose: "side" };
+const photo: Attachment = { kind: "photo", name: "sample.png", data: "AAAA", mime: "image/png" };
+
+describe("draftKey", () => {
+  it("keeps every part of the destination apart", () => {
+    const keys = new Set([
+      draftKey(dm),
+      draftKey(groupNote),
+      draftKey(side),
+      draftKey({ ...side, anchor: null, thread: 71 }),
+      draftKey({ ...dm, owner: OWNER + 1 }),
+      draftKey({ ...groupNote, purpose: "message" }),
+      draftKey({ ...groupNote, topic: 5 }),
+      draftKey({ owner: OWNER, chat: SAMPLE_CHAT, purpose: "note" }),
+    ]);
+    assert.equal(keys.size, 8);
+  });
+
+  it("is the same for the same destination", () => {
+    assert.equal(draftKey({ ...dm }), draftKey({ ...dm, thread: null, anchor: undefined, topic: null }));
+  });
+});
+
+describe("DraftBook", () => {
+  it("keeps three independent drafts across two switches", () => {
+    const book = new DraftBook();
+    const [a, b, c] = [draftKey(dm), draftKey(groupNote), draftKey(side)];
+    book.setText(a, "Owner draft in the DM");
+    book.setText(b, "Context for Group A");
+    book.setText(c, "Reply in the side thread");
+    // switch away and back twice: each destination still reads its own
+    for (let round = 0; round < 2; round++) {
+      assert.equal(book.text(a), "Owner draft in the DM");
+      assert.equal(book.text(b), "Context for Group A");
+      assert.equal(book.text(c), "Reply in the side thread");
+    }
+  });
+
+  it("locks the destination at submit and clears only that destination's sent text", () => {
+    const book = new DraftBook();
+    const [a, b] = [draftKey(dm), draftKey(groupNote)];
+    book.setText(a, "hello");
+    book.setText(b, "untouched note");
+    const sent = book.submit(a, destinationLabel("message", "Sample chat"));
+    assert.ok(sent);
+    assert.equal(sent.key, a);
+    assert.equal(sent.text, "hello");
+    assert.throws(() => ((sent as { key: string }).key = b)); // frozen: nothing can retarget it
+    // the owner keeps typing while it is out
+    book.setText(a, "hello and more");
+    book.acknowledge(sent);
+    assert.equal(book.text(a), "and more");
+    assert.equal(book.text(b), "untouched note");
+    assert.equal(book.pending(a), null);
+  });
+
+  it("refuses a second send to a destination while one is out", () => {
+    const book = new DraftBook();
+    const a = draftKey(dm);
+    book.setText(a, "once");
+    assert.ok(book.submit(a, "your DM"));
+    assert.equal(book.submit(a, "your DM"), null);
+  });
+
+  it("keeps the draft and names the destination when a send fails", () => {
+    const book = new DraftBook();
+    const b = draftKey(groupNote);
+    book.setText(b, "Context for Group A");
+    const sent = book.submit(b, destinationLabel("note", "Group A"))!;
+    book.fail(sent, "Couldn't save the note. Try again.", false);
+    assert.equal(book.text(b), "Context for Group A");
+    assert.deepEqual(book.error(b), { message: "Couldn't save the note. Try again.", lost: false, to: "a private note for Dom in Group A" });
+    assert.equal(book.pending(b), null);
+  });
+
+  it("marks a send whose answer was lost, and never sends it again by itself", () => {
+    const book = new DraftBook();
+    const a = draftKey(dm);
+    book.setText(a, "maybe sent");
+    const sent = book.submit(a, "your Telegram DM with Dom")!;
+    book.fail(sent, "Couldn't reach Dom.", true);
+    assert.equal(book.error(a)?.lost, true);
+    assert.equal(book.text(a), "maybe sent");
+    assert.equal(book.pending(a), null); // nothing queued to replay
+  });
+
+  it("keeps an attachment with its destination and clears it with the send that carried it", () => {
+    const book = new DraftBook();
+    const [a, c] = [draftKey(dm), draftKey(side)];
+    book.setAttachment(a, photo);
+    assert.equal(book.attachment(c), null);
+    const sent = book.submit(a, "your DM")!;
+    assert.equal(sent.attachment, photo);
+    book.acknowledge(sent);
+    assert.equal(book.attachment(a), null);
+  });
+
+  it("ignores an answer for a send it no longer holds", () => {
+    const book = new DraftBook();
+    const a = draftKey(dm);
+    book.setText(a, "first");
+    const first = book.submit(a, "your DM")!;
+    book.fail(first, "nope", false);
+    book.setText(a, "second");
+    const second = book.submit(a, "your DM")!;
+    book.acknowledge(first); // late, for the earlier attempt
+    assert.equal(book.text(a), "second");
+    assert.equal(book.pending(a), second);
+  });
+
+  it("tells listeners which destination settled, and drops everything on clear", () => {
+    const book = new DraftBook();
+    const heard: (string | null)[] = [];
+    book.listen((key) => heard.push(key));
+    const a = draftKey(dm);
+    book.setText(a, "hi");
+    book.acknowledge(book.submit(a, "your DM")!);
+    book.setText(draftKey(groupNote), "kept until sign-out");
+    book.clear();
+    assert.deepEqual(heard, [a, null]);
+    assert.equal(book.size, 0);
+  });
+});
+
+describe("remainder", () => {
+  it("keeps only what was typed after the sent text", () => {
+    assert.equal(remainder("  hi  ", "hi"), "");
+    assert.equal(remainder("hi there", "hi"), "there");
+    assert.equal(remainder("something else", "hi"), "something else");
+  });
+});
+
+describe("recordedOutcome", () => {
+  it("says only what the trace recorded", () => {
+    assert.equal(recordedOutcome("Replied"), "Replied");
+    assert.equal(recordedOutcome(""), "No outcome recorded");
+    assert.equal(recordedOutcome(null), "No outcome recorded");
+  });
+});

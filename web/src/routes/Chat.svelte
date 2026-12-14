@@ -4,12 +4,14 @@
   import X from "@lucide/svelte/icons/x";
   import { onMount } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
-  import { getJSON, type ChatList, type ChatListItem, type ChatsData, type HomeData } from "$lib/api";
+  import { getJSON, onSessionEnd, type ChatList, type ChatListItem, type ChatsData, type HomeData } from "$lib/api";
   import PageHeader from "$lib/components/PageHeader.svelte";
   import PageTabs from "$lib/components/PageTabs.svelte";
   import ChatInfo from "$lib/components/chat/ChatInfo.svelte";
   import ChatSwitcher from "$lib/components/chat/ChatSwitcher.svelte";
+  import ChatWorkspace from "$lib/components/chat/ChatWorkspace.svelte";
   import Conversation from "$lib/components/chat/Conversation.svelte";
+  import { clearDrafts } from "$lib/components/chat/drafts";
   import IconButton from "$lib/components/kit/IconButton.svelte";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import PinnedWorkspace from "$lib/components/kit/PinnedWorkspace.svelte";
@@ -17,6 +19,7 @@
   import { Label } from "$lib/components/ui/label";
   import * as Sheet from "$lib/components/ui/sheet";
   import { Switch } from "$lib/components/ui/switch";
+  import { look } from "$lib/look.svelte";
   import type { Destination, Tab } from "$lib/nav";
   import { route } from "$lib/router.svelte";
 
@@ -59,11 +62,14 @@
   const wide = new MediaQuery("(min-width: 1024px)");
 
   const abort = new AbortController();
+  let listFailed = $state(false);
   async function loadList() {
     try {
       list = await getJSON<ChatList>("/api/chats/list", abort.signal);
+      listFailed = false;
     } catch {
       // the switcher keeps the last list it had
+      if (!abort.signal.aborted) listFailed = true;
     }
   }
   async function loadChats() {
@@ -80,6 +86,8 @@
       // Dom right now is a convenience: it keeps the last answer
     }
   }
+  // Unsent drafts are the signed-in owner's: they go when the session does (expiry or signing out).
+  onMount(() => onSessionEnd(clearDrafts));
   onMount(() => {
     loadList();
     loadChats();
@@ -176,6 +184,38 @@
   });
 </script>
 
+{#if look.on}
+  <!-- The new look: the rooms, the conversation and its inspector in one workspace. The classic page is below. -->
+  <ChatWorkspace
+    {list}
+    {listFailed}
+    {chatId}
+    owner={dm?.id}
+    {title}
+    {sub}
+    {tracing}
+    {traced}
+    {turn}
+    {thread}
+    {sideFrom}
+    {chats}
+    {home}
+    onswitch={switchTo}
+    ontrace={setTracing}
+    onopenthread={(id) => openThread({ thread: id })}
+    onstartthread={(msgId) => openThread({ side: msgId })}
+    onthread={threadMade}
+    onclosethread={closeThread}
+    onsettled={settled}
+    onstate={(state) => {
+      opened = opened || !state.failed;
+      traced = state.traced;
+      typing = state.typing;
+    }}
+    onchatschange={(fresh) => ((chats = fresh), loadList())}
+    onretrylist={loadList}
+  />
+{:else}
 {#snippet info()}
   <ChatInfo chat={infoChat} data={chats} {home} onchange={(fresh) => ((chats = fresh), loadList())} />
 {/snippet}
@@ -276,3 +316,4 @@
     {/if}
   </div>
 </PinnedWorkspace>
+{/if}

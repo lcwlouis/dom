@@ -13,8 +13,10 @@
   import { pinScroll } from "$lib/components/kit/PinnedWorkspace.svelte";
   import TraceLoader from "$lib/components/trace/TraceLoader.svelte";
   import { Button } from "$lib/components/ui/button";
+  import { useLookScope } from "$lib/look.svelte";
   import { cn } from "$lib/utils";
   import Composer from "./Composer.svelte";
+  import { recordedOutcome, scrolls, viewKey } from "./drafts";
 
   // One chat's conversation, the same as in Telegram: the owner's DM in full, any other approved chat one line a message
   // with who wrote it and the chat's notes (dom/web/api_talk.py). It polls /api/talk with a cursor, every second while
@@ -37,6 +39,7 @@
     onopenthread,
     onstartthread,
     onthread,
+    owner = undefined,
   }: {
     /** null: the owner's DM. */
     chatId: number | null;
@@ -60,7 +63,14 @@
     onstartthread?: (msgId: number) => void;
     /** A side thread's first message made it. */
     onthread?: (thread: number) => void;
+    /** The new look: the signed-in owner (their DM's id), for the drafts' and scroll positions' keys. */
+    owner?: number;
   } = $props();
+
+  // The new look (Chat's workspace) pins a side thread's message above its log, keeps each view's scroll position and
+  // the draft when the conversation can't load, and says only what a turn's trace recorded.
+  const look = useLookScope();
+  const fresh = $derived(look() === "new");
 
   const FAST_MS = 1000;
   const SLOW_MS = 4000;
@@ -75,6 +85,8 @@
     (asked === null ? "" : `chat=${asked}&`) +
     (inThread !== null ? `thread=${inThread}&` : startFrom !== null ? `side_from=${startFrom}&` : "");
   const idPrefix = sided ? "side" : "talk";
+  const me = untrack(() => owner);
+  const place = me === undefined ? null : viewKey(me, asked ?? me, inThread, startFrom);
   let openTurn = $state<number | null>(untrack(() => turn));
 
   let messages = $state<TalkMessage[]>([]);
@@ -129,6 +141,10 @@
   function settle() {
     if (Date.now() < settleUntil && openTurn === null && nearBottom(400)) scroller?.scrollTo({ top: scroller.scrollHeight });
   }
+  /** Where the owner is in this view, kept for coming back to it (the new look). */
+  function mark() {
+    if (place !== null && loaded && scroller) scrolls.set(place, { top: scroller.scrollTop, bottom: nearBottom() });
+  }
   const nearBottom = (within = 120) => !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < within;
   async function toBottom(force = false) {
     if (!force && !nearBottom()) return;
@@ -140,6 +156,7 @@
   async function load() {
     try {
       const data = await getJSON<TalkData>(`/api/talk?${query}${traceOn ? "trace=1" : ""}`, abort.signal);
+      if (disposed) return; // this chat is gone from the screen: its late answer is not shown, nor reported
       full = data.full;
       messages = [];
       merge(data.messages);
@@ -152,11 +169,18 @@
       loaded = true;
       report(traced);
       settleUntil = Date.now() + 5000;
-      await toBottom(true);
+      // Coming back to a view the owner had scrolled up in (the new look) opens where they were.
+      const mark = place !== null ? scrolls.get(place) : undefined;
+      if (mark && !mark.bottom && openTurn === null) {
+        settleUntil = 0;
+        await tick();
+        if (scroller) scroller.scrollTop = mark.top;
+      } else await toBottom(true);
+      if (disposed) return;
       if (openTurn !== null) document.getElementById(`turn-${openTurn}`)?.scrollIntoView({ block: "start" });
       // A wide screen opens on the conversation: the header scrolled just out of view, the card filling the screen
       // with its composer in reach. Scrolling up brings the header back (PinnedWorkspace).
-      if (opening && wide.current && openTurn === null) window.scrollTo({ top: document.documentElement.scrollHeight });
+      if (opening && wide.current && openTurn === null && !fresh) window.scrollTo({ top: document.documentElement.scrollHeight });
     } catch (error) {
       if (disposed) return;
       failed = error instanceof Error ? error.message : "Unknown error";
@@ -170,6 +194,7 @@
     try {
       const stick = nearBottom();
       const data = await getJSON<TalkData>(`/api/talk?${query}after=${lastId()}${traceOn ? `&trace=1&trace_after=${lastTrace()}` : ""}`, abort.signal);
+      if (disposed) return;
       const wasTyping = typing;
       const added = merge(data.messages);
       mergeTurns(data.turns);
@@ -196,6 +221,7 @@
     try {
       const height = scroller?.scrollHeight ?? 0;
       const data = await getJSON<TalkData>(`/api/talk?${query}before=${oldest}${traceOn ? "&trace=1" : ""}`, abort.signal);
+      if (disposed) return;
       merge(data.messages, true);
       mergeTurns(data.turns);
       hasMore = data.has_more;
@@ -220,6 +246,7 @@
     const onVisible = () => document.visibilityState === "visible" && poll();
     document.addEventListener("visibilitychange", onVisible);
     return () => {
+      mark();
       disposed = true;
       abort.abort();
       clearTimeout(timer);
@@ -325,26 +352,80 @@
   const newDay = (index: number) => index === 0 || day(items[index].at) !== day(items[index - 1].at);
   const short = (text: string) => (text.length > 40 ? `${text.slice(0, 39).trimEnd()}…` : text);
   const count = (side: SideThread) => `${side.messages} ${side.messages === 1 ? "message" : "messages"}`;
+
+  // The new look keeps the composer, and the draft in it, when the conversation can't be read, and says why nothing
+  // can be sent: the thread's message is gone, Dom left the chat or lost access to it, or the read failed.
+  const gone = $derived(!loaded && failed.startsWith("404"));
+  const blocked = $derived.by(() => {
+    if (!fresh || loaded || !failed) return "";
+    if (gone && sided) return "The message this side thread started from is gone, so nothing can be sent here. Your draft is kept.";
+    if (gone) return "Dom isn't in this chat now, so nothing can be sent here. Your draft is kept.";
+    return "The conversation didn't load, so nothing can be sent yet. Your draft is kept.";
+  });
 </script>
+
+{#snippet anchorBlock(pinned: boolean)}
+  <!-- What the side thread is about: the message it started from, and where Dom says it stands. -->
+  <figure
+    data-thread-anchor={pinned ? "" : undefined}
+    class={pinned
+      ? "mx-3 mt-3 grid max-h-[40%] shrink-0 gap-2 overflow-y-auto rounded-2xl bg-raised p-4 sm:mx-4"
+      : "mb-4 grid gap-2 rounded-xl border border-dashed bg-canvas/60 p-3"}
+  >
+    <figcaption class="kicker flex items-center gap-1.5"><CornerDownRight class="size-3.5" aria-hidden="true" />Started from</figcaption>
+    {#if threadInfo?.anchor}
+      {@const anchor = threadInfo.anchor}
+      {#if pinned && anchor.text && !anchor.media}
+        <blockquote class="m-0 font-[Georgia,serif] text-title leading-snug break-words">{anchor.text}</blockquote>
+        <p class="text-caption text-muted-foreground">{full ? (anchor.mine ? "Dom" : "You") : anchor.who} · <time datetime={anchor.at}>{time(anchor.at)}</time></p>
+      {:else}
+        <MessageBubble message={anchor} time={time(anchor.at)} named={!full} />
+      {/if}
+    {:else if pinned && gone}
+      <p class="text-meta text-muted-foreground">That message is gone: it was deleted, or it isn't in this chat any more.</p>
+    {:else}
+      <p class="text-meta text-muted-foreground">{threadInfo?.kind === "topic" ? "A topic opened in Telegram." : "That message is gone."}</p>
+    {/if}
+    {#if threadInfo?.summary}<p class="text-meta text-muted-foreground"><span class="font-medium text-foreground">Where it stands:</span> {threadInfo.summary}</p>{/if}
+  </figure>
+{/snippet}
 
 <!-- On a phone the card fills the screen below the shell's slim bar, and the whole visible height above the keyboard
      while writing, so the composer sits on the keyboard and the conversation above it. -->
-<div bind:this={card} style:height={cardHeight} data-talk-card class="relative flex min-w-0 flex-col overflow-hidden rounded-xl border bg-surface lg:h-full">
+<div
+  bind:this={card}
+  style:height={fresh ? undefined : cardHeight}
+  data-talk-card
+  class={fresh ? "relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden" : "relative flex min-w-0 flex-col overflow-hidden rounded-xl border bg-surface lg:h-full"}
+>
   <!-- The card's own bar: which chat (the switcher), Trace and Chat info. It is the page's bar once pinned. -->
-  <div class="flex min-h-14 items-center gap-2 border-b px-2 py-1.5 sm:px-3">{@render header(threadInfo?.title ?? "")}</div>
+  <div class={fresh ? "mx-3 flex min-h-[4.25rem] shrink-0 items-center gap-1 border-b sm:mx-4" : "flex min-h-14 items-center gap-2 border-b px-2 py-1.5 sm:px-3"}>
+    {@render header(threadInfo?.title ?? "")}
+  </div>
+  {#if fresh && sided && (loaded || gone)}
+    <!-- The new look pins it above the thread's log, so it stays in view however far the log scrolls. -->
+    {@render anchorBlock(true)}
+  {/if}
   <!-- Positioned, so what is placed inside it (screen-reader text) scrolls with it and never stretches the page. -->
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div
     bind:this={scroller}
     onloadcapture={settle}
     onloadedmetadatacapture={settle}
+    onscroll={mark}
     tabindex="0"
     role="log"
     aria-label={sided ? `Side thread${threadInfo ? `: ${threadInfo.title}` : ""}` : full ? "Conversation with Dom" : `Conversation in ${title}`}
     aria-live="polite"
-    class={cn("relative min-h-0 flex-1 overflow-y-auto px-3 max-lg:overscroll-contain py-4 sm:px-5", pinScroll)}
+    class={cn("relative min-h-0 flex-1 overflow-y-auto px-3 max-lg:overscroll-contain py-4 sm:px-5", !fresh && pinScroll)}
   >
-    {#if !loaded && failed}
+    {#if !loaded && failed && fresh && gone}
+      <StatusNote
+        tone="error"
+        title={sided ? "This side thread can't be opened" : "Dom can't open this chat now"}
+        detail={sided ? "The message it started from is gone. What you wrote is kept below." : "Dom isn't in that chat now, or lost access to it. All chats lists the ones he can't reach."}
+      />
+    {:else if !loaded && failed}
       <StatusNote
         tone="error"
         title="Couldn't load the conversation"
@@ -364,18 +445,8 @@
           {#if olderFailed}<p role="alert" class="text-meta text-muted-foreground">Couldn't load earlier messages: {olderFailed}.</p>{/if}
         </div>
       {/if}
-      {#if sided}
-        <!-- What the side thread is about: the message it started from, and where Dom says it stands. -->
-        <figure class="mb-4 grid gap-2 rounded-xl border border-dashed bg-canvas/60 p-3">
-          <figcaption class="kicker flex items-center gap-1.5"><CornerDownRight class="size-3.5" aria-hidden="true" />Started from</figcaption>
-          {#if threadInfo?.anchor}
-            {@const anchor = threadInfo.anchor}
-            <MessageBubble message={anchor} time={time(anchor.at)} named={!full} />
-          {:else}
-            <p class="text-meta text-muted-foreground">{threadInfo?.kind === "topic" ? "A topic opened in Telegram." : "That message is gone."}</p>
-          {/if}
-          {#if threadInfo?.summary}<p class="text-meta text-muted-foreground"><span class="font-medium text-foreground">Where it stands:</span> {threadInfo.summary}</p>{/if}
-        </figure>
+      {#if sided && !fresh}
+        {@render anchorBlock(false)}
       {/if}
       {#if !items.length}
         <StatusNote
@@ -454,7 +525,8 @@
                 <summary class="flex min-h-10 cursor-pointer list-none flex-wrap items-center gap-x-2 rounded-xl px-3 text-meta outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
                   <ChevronDown class="size-3.5 shrink-0 text-muted-foreground transition-transform duration-(--motion-quick) group-open/turn:rotate-180" aria-hidden="true" />
                   <span class="font-medium">{part.kind === "turn" ? "Turn" : part.label}</span>
-                  <span class="text-muted-foreground">{part.outcome || "Stayed quiet"} · {time(part.at)}</span>
+                  <!-- The new look says only what the trace recorded: no outcome recorded is not "stayed quiet". -->
+                  <span class="text-muted-foreground">{fresh ? recordedOutcome(part.outcome) : part.outcome || "Stayed quiet"} · {time(part.at)}</span>
                 </summary>
                 <div class="border-t px-3 py-3">
                   {#if part.kind === "turn" && part.turn_id !== null}
@@ -492,6 +564,9 @@
       {idPrefix}
       side={sided ? { thread: inThread, from: startFrom } : null}
       {onthread}
+      owner={me}
+      {blocked}
+      recheck={poll}
     />
   {:else}
     <p class="border-t p-3 text-center text-caption text-muted-foreground">Read only: this side thread is in Telegram.</p>

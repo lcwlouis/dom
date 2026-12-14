@@ -108,10 +108,18 @@ let onEnd: () => void = () => {};
 export function onExpired(listener: () => void) {
   onEnd = listener;
 }
+/** Also told when the session ends, by expiry or signing out: what a page keeps in memory for this owner goes then
+ * (Chat's unsent drafts). Returns the unsubscribe. */
+const ends = new Set<() => void>();
+export function onSessionEnd(listener: () => void): () => void {
+  ends.add(listener);
+  return () => ends.delete(listener);
+}
 function expire() {
   if (ended) return;
   ended = true;
   kept.clear();
+  for (const listener of ends) listener();
   onEnd();
 }
 /** Signing out: like expiry, the remembered reads go and every answer still on its way is dropped (nothing is read
@@ -119,6 +127,7 @@ function expire() {
 export function leave() {
   ended = true;
   kept.clear();
+  for (const listener of ends) listener();
 }
 /** A request that never answers: a read or write cut off by expiry, so its caller shows nothing more. */
 const dropped = <T>() => new Promise<T>(() => {});
