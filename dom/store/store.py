@@ -128,6 +128,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (78, "0077_memory_fact_uses.sql"),
     (79, "0078_pending_sends.sql"),
     (80, "0079_turn_effects.sql"),
+    (81, "0080_inspect_events.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 UNSEND_WINDOW = timedelta(hours=48)  # Telegram lets a bot delete its own message for this long
