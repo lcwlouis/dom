@@ -82,6 +82,7 @@ CHAT_COLUMNS: dict[tuple[str, str], _Move | str] = {
     ("chat_topic_reads", "chat_id"): _HISTORY,
     ("desktop_tasks", "chat_id"): "a task answers where it was asked; its runner finds the row by (id, chat_id)",
     ("desktop_tasks", "guest_chat_id"): "a task answers where it was asked; its runner finds the row by (id, chat_id)",
+    ("inspect_events", "chat_id"): _LOG + ", like the desktop task it observes",
     ("knowledge_entities", "entity_key"): _DERIVED,
     ("knowledge_facts", "source_chat"): _DERIVED,
     ("memory_change_units", "chat_id"): _LOG,
