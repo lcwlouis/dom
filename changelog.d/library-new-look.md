@@ -1,0 +1,1 @@
+- **Library in the New look** groups memory by audience, labels fictional journal entries and brings media and grouped search results into compact views.

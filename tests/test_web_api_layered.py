@@ -542,3 +542,63 @@ def test_waiting_sources_and_context_notes_have_names():
     assert source_label("pac:2:-4001") == "Activity sharing"
     assert _note_name("always_in_mind") == "Always in mind, this chat only"
     assert _note_name("page:1:You") == "Page: You" and _note_name("memory/HABITS.md") == "memory/HABITS.md"
+
+
+async def test_library_shelves_include_cold_and_group_facts(make_app, browser):
+    app = await layered(make_app)
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "owner", "Batch")
+        one = db.person_entity(conn, OWNER, FRIEND, "Test Finch")
+        two = db.person_entity(conn, OWNER, FRIEND + 1, "Test Finches")
+        private = unit.add(one, "Reads maps", voice="said", source_kind="owner", layer="cold")
+        shared = unit.add(two, "Draws maps", voice="said", source_kind="owner")
+        unit.set_visibility(shared, f"chat:{GROUP}")
+    async with browser(app) as client:
+        assert "shelf" not in (await client.get(P)).json()
+        view = (await client.get(P + "?library=true")).json()
+        facts = {f["id"]: f for f in view["shelf"]}
+        assert facts[private]["audience"] == "owner_dm"
+        assert facts[shared]["audience"] == f"chat:{GROUP}"
+        assert facts[shared]["group"] and not facts[private]["group"]
+
+
+async def test_library_cannot_copy_journal_wording(make_app, browser):
+    app = await layered(make_app)
+    (app.home.root / "memory").mkdir(exist_ok=True)
+    (app.home.root / "memory/JOURNAL.md").write_text("## 2026-12-08\nentry: I painted a kite.\nnudges: {}\n")
+    async with browser(app) as client:
+        result = await client.post(P + "/dom", headers=JSON, json={"action": "copy", "text": " i PAINTED a kite! "})
+        assert result.status_code == 422
+        assert "kite" not in str(db.facts(app.store._conn))
+
+
+async def test_library_decision_updates_inbox_shelf_and_search(make_app, browser):
+    app = await layered(make_app)
+    ids = seed(app)
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "memory_pass", "Review")
+        dispute = unit.inbox_create("disputed", "Moved to Tartu", "New address",
+                                    target_fact_id=ids["oslo"], payload='{"op": "update"}')
+    async with browser(app) as client:
+        before = (await client.get(P + "?library=true")).json()
+        answer = await client.post(P + "/inbox", headers=JSON, json={"id": dispute, "action": "accept"})
+        assert answer.is_success
+        view = (await client.get(P + "?library=true")).json()
+        assert view["inbox"] == before["inbox"] - 1
+        assert not any(f["id"] == ids["oslo"] for f in view["shelf"])
+        saved = next(f for f in view["shelf"] if f["text"] == "Moved to Tartu")
+        groups = (await client.get("/api/search?q=Tartu")).json()["groups"]
+        hits = next(g for g in groups if g["kind"] == "memory")["hits"]
+        assert hits[0]["href"] == f"/app/memory?page={saved['page_id']}&fact={saved['id']}"
+
+
+async def test_library_journal_check_cannot_be_filed_as_a_person_fact(make_app, browser):
+    app = await layered(make_app)
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "memory_pass", "Review")
+        card = unit.inbox_create("journal_check", "I watched a comet", "Fiction")
+        page = db.person_entity(conn, OWNER, FRIEND, "Test Finch")
+    async with browser(app) as client:
+        answer = await client.post(P + "/inbox", headers=JSON, json={"id": card, "action": "file", "page": page})
+        assert answer.status_code == 422
+        assert "comet" not in str(db.facts(app.store._conn))

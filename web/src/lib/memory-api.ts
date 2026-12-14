@@ -67,6 +67,7 @@ const VIEWS = {
 const keep = { keep: true };
 
 export const memory = {
+  library: () => getJSON<LibraryView>(`${LAYERED}?library=true`),
   overview: () => getJSON<Overview>(VIEWS.overview, undefined, keep),
   page: (id: number) => getJSON<PageView>(VIEWS.page(id), undefined, keep),
   fact: (id: number) => getJSON<FactDetail>(`${LAYERED}/fact?id=${id}`),
@@ -105,4 +106,12 @@ export function when(stamp: string | null | undefined): string {
   const at = new Date(stamp);
   if (Number.isNaN(at.getTime())) return stamp;
   return at.toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+export type LibraryView = Overview & { shelf: (Fact & { group: boolean })[] };
+
+export function attribution(fact: Fact) {
+  return fact.audience?.trim() && fact.audience_label?.trim() && fact.source_kind?.trim()
+    ? `${fact.audience_label} · Source: ${fact.source_kind}${fact.said_by ? " · " + fact.said_by : ""}`
+    : null;
 }

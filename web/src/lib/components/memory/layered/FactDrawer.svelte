@@ -9,12 +9,12 @@
   import { Button, buttonVariants } from "$lib/components/ui/button";
   import { Label } from "$lib/components/ui/label";
   import * as Sheet from "$lib/components/ui/sheet";
-  import { LAYER_LABELS, memory, when, type FactDetail } from "$lib/memory-api";
+  import { attribution, LAYER_LABELS, memory, when, type FactDetail } from "$lib/memory-api";
   import { toast } from "$lib/toast.svelte";
 
   // A fact's drawer (spec §9.3): its words (an edit is yours, so it counts as confirmed), where it sits, who can see it,
   // how Dom may move it, what it rests on, its History, and Forget. Every change is its own unit in Recent changes.
-  let { factId = $bindable(), onchanged }: { factId: number | null; onchanged: () => void } = $props();
+  let { factId = $bindable(), onchanged, library = false }: { library?: boolean; factId: number | null; onchanged: () => void } = $props();
 
   let detail = $state<FactDetail | null>(null);
   let draft = $state("");
@@ -25,6 +25,10 @@
   let open = $state(false);
 
   $effect(() => {
+    if (library) {
+      detail = null;
+      failed = "";
+    }
     open = factId !== null;
     forgetting = false;
     excludeMessages = false; // a choice made for one fact never carries over to the next
@@ -36,10 +40,13 @@
 
   async function load(id: number) {
     try {
-      detail = await memory.fact(id);
+      const fresh = await memory.fact(id);
+      if (library && (factId !== id || fresh.fact.id !== id)) return;
+      detail = fresh;
       draft = detail.fact.text;
       failed = "";
     } catch (error) {
+      if (library && factId !== id) return;
       detail = null;
       failed = error instanceof Error ? error.message : "Unknown error";
     }
@@ -92,7 +99,7 @@
 
 <Sheet.Root bind:open>
   <!-- Focus lands on the title, not the close button: there its tooltip opened on every drawer and ate the first Escape. -->
-  <Sheet.Content class="w-[min(30rem,100vw)] overflow-y-auto bg-overlay" onswipe={() => (open = false)}
+  <Sheet.Content class={library ? "w-[min(660px,100vw)] overflow-y-auto bg-overlay pb-[calc(1rem+env(safe-area-inset-bottom))] [overflow-wrap:anywhere]" : "w-[min(30rem,100vw)] overflow-y-auto bg-overlay"} onswipe={() => (open = false)}
     onOpenAutoFocus={(event) => { event.preventDefault(); document.getElementById("fact-title")?.focus(); }}>
     <div class="sticky top-0 z-10 flex items-center gap-2 border-b bg-overlay px-4 py-3">
       <Sheet.Title id="fact-title" tabindex={-1} class="min-w-0 flex-1 text-title font-semibold outline-none">Fact</Sheet.Title>
@@ -105,10 +112,20 @@
       <p role="alert" class="m-4 rounded-lg border border-coral/45 bg-coral-tint px-3 py-2 text-sm text-coral">{failed}</p>
     {:else if detail}
       {@const fact = detail.fact}
-      <div class="grid gap-5 px-4 py-4" aria-busy={busy}>
+      <div class="grid min-w-0 grid-cols-1 gap-5 px-4 py-4" aria-busy={busy}>
+        {#if library}
+          <article class="grid min-w-0 gap-3 [overflow-wrap:anywhere]">
+            <h2 class="font-serif text-2xl">{fact.page_label}</h2>
+            {#if attribution(fact)}<p>{attribution(fact)}</p>
+            {:else}<a href="/app/memory/inbox" class="underline">Audience unavailable · Review</a>{/if}
+            <p class="text-sm text-muted-foreground">{fact.status} · {LAYER_LABELS[fact.layer]} · {fact.confirmed ? "Confirmed" : "Unconfirmed"} · Movement: {fact.policy}</p>
+            <p class="font-serif text-xl">{fact.text}</p>
+          </article>
+        {/if}
+        {#if !library}
         <section class="grid gap-2">
           <Label for="fact-text">The fact, on {fact.page_kind === "owner" ? "your" : `${fact.page_label}'s`} page</Label>
-          <textarea id="fact-text" bind:value={draft} rows="3" maxlength="1000"
+          <textarea disabled={library && busy} id="fact-text" bind:value={draft} rows="3" maxlength="1000"
             class="w-full rounded-lg border border-input bg-canvas/50 px-3 py-2 text-sm"></textarea>
           <div class="flex flex-wrap gap-2">
             <Button size="sm" disabled={busy || draft.trim() === fact.text || !draft.trim()} onclick={() => act("correct", draft.trim(), "Edited.")}>Save wording</Button>
@@ -157,6 +174,7 @@
           </div>
         </section>
 
+        {/if}
         <section class="grid gap-2">
           <h3 class="text-sm font-semibold">Where it came from</h3>
           {#if detail.sources.length === 0}<p class="text-sm text-muted-foreground">{fact.source_kind === "owner" ? "You added it here." : "No source recorded."}</p>{/if}
@@ -188,6 +206,7 @@
           </ol>
         </section>
 
+        {#if !library}
         <section class="border-t pt-4">
           <AlertDialog.Root bind:open={forgetting}>
             <AlertDialog.Trigger class={buttonVariants({ variant: "outline", class: "text-coral" })}>
@@ -214,6 +233,7 @@
             </AlertDialog.Content>
           </AlertDialog.Root>
         </section>
+        {/if}
       </div>
     {:else}
       <Skeleton shape="lines" count={5} class="m-4" />
