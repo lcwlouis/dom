@@ -25,7 +25,7 @@ WRITES = [
     ("/api/work/jobs/pause", {"id": FAKE_ID, "expected": "x"}),
     ("/api/work/jobs/resume", {"id": FAKE_ID, "expected": "x"}),
     ("/api/work/jobs/delete", {"id": FAKE_ID, "expected": "x"}),
-    ("/api/work/jobs/preview", {"id": FAKE_ID}),
+    ("/api/work/jobs/preview", {"id": FAKE_ID, "expected": "x"}),
 ]
 
 
@@ -194,7 +194,7 @@ async def test_runs_endpoint_returns_held_output_and_preview_does_not_send_to_te
         assert (await client.get(f"/api/work/jobs/{FAKE_ID}/runs", headers=SAME_SITE)).status_code == 404
         assert (await client.get("/api/work/jobs/not-a-job/runs", headers=SAME_SITE)).status_code == 404
 
-        preview = await client.post("/api/work/jobs/preview", headers=JSON, json={"id": job["public_id"]})
+        preview = await client.post("/api/work/jobs/preview", headers=JSON, json={"id": job["public_id"], "expected": job["updated_at"]})
         assert preview.status_code == 200, preview.text
         body = preview.json()
         assert body["ok"] is True and body["state"] == "preview"
@@ -300,3 +300,34 @@ async def test_status_requires_the_seen_revision_and_only_records_real_changes(m
         assert paused["status"] == "paused" and not await app.store.list_jobs(active_only=True)
         assert (await client.post("/api/work/jobs/resume", headers=JSON, json=stale)).status_code == 409
         assert await app.store.get_job(key) == paused
+
+
+async def test_preview_rejects_stale_revision_before_claim(make_app, browser):
+    app = await ready(make_app, BRIEF)
+    spec = JobSpec(title="Brief", instruction="Send brief", queries=[], days=31, at="08:00")
+    job = await app.scheduled.create(spec, source="dm")
+    ref = job["public_id"]
+    assert await app.scheduled.update(ref, job["updated_at"], spec.model_copy(update={"instruction": "Other brief"}))
+    async with browser(app) as client:
+        path = "/api/work/jobs/preview"
+        stale = await client.post(path, headers=JSON, json={"id": ref, "expected": job["updated_at"]})
+        missing = await client.post(path, headers=JSON, json={"id": ref})
+        runs = (await client.get(f"/api/work/jobs/{ref}/runs", headers=SAME_SITE)).json()["runs"]
+        assert (stale.status_code, missing.status_code, len(runs)) == (409, 422, 0)
+
+
+async def test_preview_rechecks_revision_after_recovery(make_app, browser, monkeypatch):
+    app = await ready(make_app, BRIEF)
+    spec = JobSpec(title="Brief", instruction="Send brief", queries=[], days=31, at="08:00")
+    job = await app.scheduled.create(spec, source="dm")
+    ref = job["public_id"]
+
+    async def edit_during_recovery(owner):
+        assert await app.scheduled.update(ref, job["updated_at"], spec.model_copy(update={"instruction": "Other brief"}))
+
+    monkeypatch.setattr(app.scheduled, "_recover", edit_during_recovery)
+    async with browser(app) as client:
+        response = await client.post("/api/work/jobs/preview", headers=JSON,
+                                     json={"id": ref, "expected": job["updated_at"]})
+        assert response.status_code == 409
+        assert not (await client.get(f"/api/work/jobs/{ref}/runs", headers=SAME_SITE)).json()["runs"]

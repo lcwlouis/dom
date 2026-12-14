@@ -59,7 +59,7 @@
   {:else if !calendar}
     <p role="status" class="py-2 text-sm">Checking calendar…</p>
   {:else if !events.length}
-    <p class="py-2 text-sm">No events today or tomorrow.</p>
+    <p class="py-2 text-sm">{today ? "No upcoming events." : "No events today or tomorrow."}</p>
   {/if}
   {#if rows.length}
     <ul class="mt-2 divide-y">
