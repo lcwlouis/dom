@@ -586,6 +586,70 @@ async def test_stored_job_waiting_for_delivery_expires_after_a_long_outage(make_
     assert len(app.script.requests) == 1 and not sends(app)
 
 
+@pytest.mark.parametrize("version", [78, 80, 82])
+@pytest.mark.parametrize("path", ["busy", "due_retry"])
+@pytest.mark.parametrize("evidence", ["paid", "usage_only", "spend_only", "unknown"])
+async def test_upgrade_never_replays_legacy_deferral(tmp_path, make_app, version, path, evidence):
+    db = tmp_path / "state.db"
+    at = NOW.isoformat()
+    created = (NOW - timedelta(minutes=10)).isoformat()
+    retry = path == "due_retry"
+    recorded = 0.01 if evidence in ("paid", "spend_only") else 0.0
+    ledger = 0.01 if evidence in ("paid", "usage_only") else 0.0
+    with sqlite3.connect(db) as conn:
+        for number, migration in MIGRATIONS:
+            if number <= version:
+                conn.executescript((MIGRATIONS_DIR / migration).read_text())
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == version
+        assert "work_started" not in {row[1] for row in conn.execute("PRAGMA table_info(job_runs)")}
+        conn.execute(
+            "INSERT INTO jobs (id, title, instruction, queries_json, days, at, source, created_at, updated_at) "
+            "VALUES (1, 'Daily brief', 'Write a short brief.', ?, 127, '08:00', 'dashboard', ?, ?)",
+            (json.dumps(["market"]), created, created),
+        )
+        conn.execute(
+            "INSERT INTO job_runs (id, job_id, slot, state, attempts, deferrals, claim_seq, retry_at, detail, "
+            "cost_usd, started_at) VALUES (1, 1, ?, 'deferred', ?, ?, 1, ?, ?, ?, ?)",
+            (NOW.date().isoformat(), int(retry), int(not retry), at if retry else None,
+             "model unavailable" if retry else "busy", recorded, at),
+        )
+        if ledger:
+            conn.execute(
+                "INSERT INTO usage (at, kind, model, endpoint_host, chat_id, input_tokens, output_tokens, "
+                "cost_usd, fallback, job_run_id) VALUES (?, 'search', 'search', 'search.test', ?, 0, 0, ?, 0, 1)",
+                (at, OWNER, ledger),
+            )
+
+    assert migrate_database(db) == migrate_database(db) == MIGRATIONS[-1][0]
+    for minute in (1, 2):
+        # Each app opens its own Store against the same migrated database.
+        app = await ready(make_app, BRIEF, BRIEF)
+        search = app.search_client.search_with_meta
+
+        async def paid_search(query):
+            result = await search(query)
+            await app.dispatch.usage.record("search", "search", "search.test", {"cost": 0.01}, OWNER)
+            return result
+
+        app.search_client.search_with_meta = paid_search
+        await tick(app, minutes=minute)
+        run = await app.store.get_job_run(1)
+        charges = app.store._conn.execute(
+            "SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE job_run_id = 1",
+        ).fetchone()[0]
+        assert (run["claim_seq"], run["state"], run["cost_usd"], charges) == (
+            1, "uncertain", max(recorded, ledger), ledger,
+        )
+        assert not app.search_client.calls and not app.script.requests and not sends(app)
+
+    await online(app, OWNER)
+    await tick(app, days=1)
+    fresh = await app.store.job_run(1, (NOW + timedelta(days=1)).date().isoformat())
+    assert (fresh["state"], fresh["cost_usd"]) == ("sent", 0.01)
+    assert app.search_client.calls == ["market"]
+    assert [message[2] for message in sends(app)] == ["Here is the morning brief."]
+
+
 async def test_legacy_interrupted_runs_migrate_without_inventing_receipts(make_app):
     app = await ready(make_app, BRIEF)
     path = app.home.root / "legacy" / "state.db"

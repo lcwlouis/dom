@@ -560,7 +560,8 @@ class JobsMixin:
                         "UPDATE job_runs SET state = ?, detail = ?, output = ?, "
                         "draft_json = CASE WHEN ? = 'deferred' THEN COALESCE(?, draft_json) ELSE NULL END, "
                         "turn_id = COALESCE(?, turn_id), retry_at = ?, "
-                        "cost_usd = (SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE job_run_id = job_runs.id), "
+                        # A legacy run can outlive its usage records. Preserve its recorded spend in that case.
+                        "cost_usd = COALESCE((SELECT SUM(cost_usd) FROM usage WHERE job_run_id = job_runs.id), cost_usd), "
                         "finished_at = ? WHERE id = ? AND claim_seq = ? "
                         "AND (state IN ('generating', 'delivering') OR (state = 'deferred' AND ? = 'deferred')) RETURNING *",
                         (settled_state, settled_detail, output, settled_state, draft_json, turn_id,

@@ -38,6 +38,11 @@ SELECT id, job_id, slot,
        CASE WHEN state = 'generating' OR detail = 'interrupted before delivery' THEN NULL ELSE draft_json END,
        turn_id, cost_usd, started_at, finished_at, state = 'generating' OR detail = 'interrupted before delivery'
 FROM job_runs;
+-- A legacy deferral has no dispatch checkpoint. Missing usage or a zero balance cannot
+-- prove that work never started. Without a draft, route it through interrupted-work
+-- recovery, even when a retry was due. A vetted draft can still resume delivery.
+UPDATE job_runs_new SET state = 'generating', work_started = 1, retry_at = NULL
+WHERE state = 'deferred' AND draft_json IS NULL;
 -- Usage and held-notice records keep their run ids even after a job run is deleted.
 UPDATE sqlite_sequence SET seq = MAX(seq, COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'job_runs'), 0))
 WHERE name = 'job_runs_new';
