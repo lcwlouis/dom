@@ -33,7 +33,7 @@ from dom.desktop import build as building, checks, guest_files, inspection, navi
 from dom.desktop.client import DEFAULT_RESOLUTION, PHONE_RESOLUTION, ActionNotDispatched, FileMissing, NotRemoved, SandboxClient, SandboxError, url_host
 from dom.desktop.receipts import record_task_receipt
 from dom.desktop.files import (
-    OUTBOX_DIR, bind_inbox, discard_bound, download_results, drop_stale, inbox_dir, safe_filename, upload_inbox,
+    OUTBOX_DIR, EmptyExport, bind_inbox, discard_bound, download_results, drop_stale, inbox_dir, safe_filename, upload_inbox,
 )
 from dom.desktop.permissions import ALLOWANCE_ACTIONS, DesktopAction, host_matches_site, normalize_site
 from dom.desktop.sandbox import DEFAULT, NetworkUntouched, Refused
@@ -81,6 +81,7 @@ _INSPECT_NAV = {
     navigation.Blocked.SUBMITTED_UNCONFIRMED: "unverified",
     navigation.Blocked.EXPORT_STALLED: "no_effect",
     navigation.Blocked.HANDOFF_UNVERIFIED: "unverified",
+    navigation.Blocked.DOWNLOAD_EMPTY: "unverified",
     navigation.Blocked.DOWNLOAD_MISSING: "unavailable",
 }
 WORKER_SYSTEM_PROMPT = (
@@ -93,6 +94,7 @@ WORKER_SYSTEM_PROMPT = (
     "saved secrets (an API key, a backup code) for a page, call type_secret with its name on that HTTPS page; it is typed "
     "without passing through you and not submitted, so save the form yourself. "
     "Refresh interactive targets with list_elements, and use read_page after navigation to check what changed. "
+    "On click or press, set effect for payments, saving drafts and populated exports. Verify settlement in the payment row. "
     "After submitting a form, use the site's read-only record history or details to find the matching saved record, "
     "even if the submit returned an error. Give that record line as finish evidence. Never blindly repeat a submit. "
     "For an export, read the changing ETA or status before waiting again, and include the actual file in finish. "
@@ -477,6 +479,12 @@ class Progress:
     outcome: str = ""  # done, partial or blocked, as the finish report said
     files: tuple[SendFile, ...] = ()  # files that wrap-up finish named
     redactions: set[str] = field(default_factory=set)  # active per-run secrets scrubbed from all outputs
+    verification_failed: bool = False
+
+    def unverified(self, reason: navigation.Blocked, site: str = "") -> tuple[str, tuple[SendFile, ...], None]:
+        self.verification_failed = True
+        self.outcome = "blocked"
+        return navigation.message(reason, site), (), None
 
 
 @dataclass
@@ -561,6 +569,11 @@ class Run:
         self.base_steps = self.max_steps
         if self.usage_chat is None:
             self.usage_chat = self.chat_id
+
+    async def result_files(self, client: SandboxClient, paths: list[str]) -> list[SendFile]:
+        if self.navigation and self.navigation.download_expected:
+            return await download_results(client, paths, requires_content=self.navigation.requires_content)
+        return await download_results(client, paths)
 
     @property
     def soft_deadline(self) -> float:
@@ -1302,7 +1315,7 @@ class DesktopWorker:
                 if why and progress.wrapped:  # cut short, but it reported how far it got
                     files = progress.files
                     row = await store.update_desktop_task(
-                        task_id, chat_id, ("running", "waiting_owner"), "done",
+                        task_id, chat_id, ("running", "waiting_owner"), "failed" if progress.verification_failed else "done",
                         result=note, error=ENDED_SHORT[why], outcome=progress.outcome,
                     )
                 else:
@@ -1324,7 +1337,8 @@ class DesktopWorker:
             else:
                 safe_result = redact_secrets(result, self.app.config, extra=progress.redactions)
                 row = await store.update_desktop_task(
-                    task_id, chat_id, ("running",), "done", result=safe_result, outcome=progress.outcome,
+                    task_id, chat_id, ("running",), "failed" if progress.verification_failed else "done",
+                    result=safe_result, outcome=progress.outcome,
                 )
             if row:
                 await inspection.record("finish", "wrap_up", "failed" if row["status"] == "failed" else "unknown",
@@ -2135,10 +2149,11 @@ class DesktopWorker:
                                                 and not await self._receipt_still_verified(run, client, run.navigation)):
                                             problem = navigation.Blocked.SUBMIT_UNVERIFIED
                                     if problem is not None and (
-                                        args["outcome"] == "done" or problem == navigation.Blocked.SUBMITTED_UNCONFIRMED
+                                        args["outcome"] == "done" or problem in (
+                                            navigation.Blocked.SUBMITTED_UNCONFIRMED, navigation.Blocked.SUBMIT_UNVERIFIED,
+                                        )
                                     ):
-                                        progress.outcome = "blocked"
-                                        return navigation.message(problem, run.navigation.submit_site), (), None
+                                        return progress.unverified(problem, run.navigation.submit_site)
                                 if run.build is not None and (held := await self._fix_round(client, run, args, steps)):
                                     raise building.NotFinished(held)
                                 if args.get("files") and await self._secret_live(run, client):
@@ -2163,13 +2178,14 @@ class DesktopWorker:
                                         download_approved = True
                                 try:
                                     async with asyncio.timeout_at(run.deadline):
-                                        documents = await download_results(client, requested_files)
+                                        documents = await run.result_files(client, requested_files)
+                                except EmptyExport:
+                                    return progress.unverified(navigation.Blocked.DOWNLOAD_EMPTY)
                                 except FileMissing as exc:
                                     expected = run.navigation.download_name if run.navigation is not None else None
                                     if not expected or exc.path != f"{OUTBOX_DIR}/{expected}":
                                         raise
-                                    progress.outcome = "blocked"
-                                    return navigation.message(navigation.Blocked.DOWNLOAD_MISSING), (), None
+                                    return progress.unverified(navigation.Blocked.DOWNLOAD_MISSING)
                                 if run.guest and requested_files:
                                     documents = tuple(
                                         doc for path, doc in zip(requested_files, documents)
@@ -2299,8 +2315,7 @@ class DesktopWorker:
             if pending:
                 raise SandboxError("Work stopped before the queued change could be applied.")
             if run.navigation is not None and (problem := run.navigation.pending_problem()):
-                progress.outcome = "blocked"
-                return navigation.message(problem, run.navigation.submit_site), (), None
+                return progress.unverified(problem, run.navigation.submit_site)
             reason = progress.paused
             if steps or why != "early":  # stopped before its first step, there is nothing to report
                 await self._wrap_up(client, run, messages, progress, why)
@@ -2393,7 +2408,7 @@ class DesktopWorker:
                         if not allow_non_shots:
                             wrap_files = [p for p in wrap_files if p in run.screenshots]
                     async with asyncio.timeout_at(run.deadline):
-                        downloaded = await download_results(client, wrap_files)
+                        downloaded = await run.result_files(client, wrap_files)
                     if not allow_non_shots and not run.is_own:
                         downloaded = [
                             doc for path, doc in zip(wrap_files, downloaded)
@@ -2401,6 +2416,8 @@ class DesktopWorker:
                             and hashlib.sha256(doc.data).digest() == run.screenshots[path]
                         ]
                     progress.files = tuple(downloaded)
+        except EmptyExport:
+            progress.note, progress.files, _ = progress.unverified(navigation.Blocked.DOWNLOAD_EMPTY)
         except Exception as exc:  # TimeoutError, a skipped call or a bad answer: the bare step count stands
             log.info("desktop task %s wrap-up gave nothing (%s)", run.task_id, type(exc).__name__)
 
@@ -2907,7 +2924,8 @@ class DesktopWorker:
                 submits = navigation.is_submit(element)
                 if key == "enter" and element.get("tag") == "input" and element.get("hasForm"):
                     submits |= navigation.is_submit({**element, "type": "submit"})
-            submits |= snapshot is None and (name == "click" or activation)
+            if name == "click" or activation:
+                submits |= snapshot is None or args.get("effect") in ("payment", "draft")
             if submits:
                 if state.repeats_completed(url, target):
                     return navigation.message(navigation.Blocked.SUBMIT_UNVERIFIED)
@@ -2926,7 +2944,8 @@ class DesktopWorker:
                 return "Tool error: the browser moved. Read the current page and choose a fresh target."
 
         if submits:
-            state.begin_submit(url, (snapshot or {}).get("baseline"), target, snapshot=snapshot)
+            state.begin_submit(url, (snapshot or {}).get("baseline"), target, snapshot=snapshot,
+                               brief=run.brief, requested=args.get("effect"))
         elif watched_read is not None:
             # Until the observer reports a read, even a GET-looking control may have issued a write.
             state.watched_action = True
@@ -2982,14 +3001,15 @@ class DesktopWorker:
         elif name in ("browse", "click", "press", "read_page"):
             if name != "read_page" and not next_page and not submits:
                 state.seen_pages.clear()
-            if name == "click":
+            if name == "click" or activation:
                 text = str(element.get("text", ""))
-                if element.get("download") is not None or (
+                if args.get("effect") == "export" or element.get("download") is not None or (
                     landed and landed == url and element.get("tag") == "a" and re.match(r"^download\b", text, re.I)
                 ):
                     state.download_expected = True
+                    state.populated_export = state.populated_export or args.get("effect") == "export"
                     state.download_name = element.get("download")
-                    if state.download_name is None:
+                    if state.download_name is None and element.get("tag") == "a":
                         state.download_name = PurePosixPath(urlsplit(str(element.get("href", ""))).path).name
                 if re.search(r"\b(?:export|refresh status)\b", text, re.I):
                     state.export_sample = True
@@ -3060,14 +3080,14 @@ class DesktopWorker:
         self, run: Run, client: SandboxClient, url: str, state: navigation.Navigation, text: str,
     ) -> dict | None:
         first = await self._receipt_snapshot(run, client, url)
-        records = state.receipt_records(url, text, first)
-        if not records:
+        receipt = state.receipt(url, text, first)
+        if not receipt:
             return None
         await asyncio.sleep(_RECEIPT_SETTLE_SECONDS)
         current = await self._navigation_text(run, client, url)
         settled = await self._receipt_snapshot(run, client, url)
         if (settled and navigation.document_identity(first) == navigation.document_identity(settled)
-                and records == state.receipt_records(url, current, settled)):
+                and receipt == state.receipt(url, current, settled)):
             return settled
         return None
 
@@ -3078,7 +3098,7 @@ class DesktopWorker:
         text = await self._navigation_text(run, client, url)
         landing = await self._receipt_snapshot(run, client, url)
         return bool(landing and text and state.receipt_document == navigation.document_identity(landing)
-                    and state.readback == state.receipt_records(url, text, landing))
+                    and state.readback == state.receipt(url, text, landing))
 
     async def _navigation_text(self, run: Run, client: SandboxClient, url: str) -> str:
         if run.secret_pages is None and getattr(client, "markdown", None) is not None:

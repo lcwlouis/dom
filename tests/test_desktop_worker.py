@@ -929,7 +929,8 @@ async def test_signature_requires_an_existing_visit_grant_and_honors_never(make_
 
 
 @pytest.mark.parametrize("active_after", [1, 2], ids=["during-settle", "before-finish"])
-async def test_receipt_rechecks_for_late_controls_before_confirmation(make_app, active_after):
+@pytest.mark.parametrize("change", ["control", "status"])
+async def test_receipt_rechecks_for_late_controls_before_confirmation(make_app, active_after, change):
     app = make_app()
     worker = await worker_for(
         app, call("click", selector_or_index="#pay"),
@@ -950,21 +951,25 @@ async def test_receipt_rechecks_for_late_controls_before_confirmation(make_app, 
                 "baseline": {"url": landed, "rows": [], "complete": True},
             }
         landing_probes += 1
-        return {"active_submit": landing_probes > active_after, "frames_verified": True, "failure_text": False,
-                "time_origin": 2, "navigation_url": landed, "http_status": 200, "records": ["EXP-1 | Acme Corp | 250"]}
+        late = landing_probes > active_after
+        status = "Held" if late and change == "status" else "Settled"
+        return {"active_submit": late and change == "control", "frames_verified": True, "failure_text": False,
+                "time_origin": 2, "navigation_url": landed, "http_status": 200,
+                "records": [f"EXP-1 | Acme Corp | 250 | {status}"]}
 
     async def click(selector_or_index):
         worker.sandbox.url = landed
         return {"success": True}
 
     async def markdown():
-        return {"markdown": "Order confirmed.\nEXP-1 | Acme Corp | 250"}
+        return {"markdown": "Order confirmed.\nEXP-1 | Acme Corp | 250 | Settled"}
 
     worker.sandbox.navigation_probe, worker.sandbox.click, worker.sandbox.markdown = probe, click, markdown
     task_id = await worker.enqueue(OWNER, "Pay the fixture invoice")
     await wait_task(worker)
     row = await task_row(app, task_id)
     assert landing_probes == active_after + 1
+    assert (row["status"], row["outcome"]) == ("failed", "blocked")
     assert "submit_unverified" in row["result"]
 
 @pytest.mark.parametrize("during", ["policy", "capture"])
@@ -998,3 +1003,43 @@ async def test_signature_discards_redirects_and_same_url_document_changes(make_a
     sandbox.document_identity, sandbox.screenshot = document_identity, capture
     assert not (await worker._signature(sandbox, {"name": "click", "arguments": "{}"}, "", run))[-1]
     assert captures == ([] if during == "policy" else ["https://example.org/"])
+
+
+@pytest.mark.parametrize(("filename", "data", "effect", "accepted"), [
+    ("stock.csv", b"", {}, False),
+    ("stock.csv", b"part,qty\nnut,6", {}, True),
+    ("counts.txt", b"", {"effect": "export"}, False),
+    ("placeholder.txt", b"", {}, True),
+])
+async def test_download_content_before_delivery(make_app, filename, data, effect, accepted):
+    app = make_app()
+    await app.desktop_permissions.set_policy("download", "allow")
+    path = "/home/gem/outbox/" + filename
+    worker = await worker_for(
+        app, call("click", selector_or_index="#get", **effect), call("finish", result="Retrieved", files=[path]),
+        {"content": '{"bubbles":[{"text":"Report"}]}'},
+    )
+    worker.sandbox.url = "https://example.org/warehouse"
+
+    async def probe(*args, **kwargs):
+        return {"target": {"tag": "a", "download": filename}}
+
+    async def click(selector_or_index):
+        return {"success": True}
+
+    reads = []
+
+    async def fetch(path, *, max_bytes):
+        reads.append(path)
+        return data
+
+    worker.sandbox.navigation_probe, worker.sandbox.click, worker.sandbox.download_file = probe, click, fetch
+    task = await worker.enqueue(OWNER, f"Download {filename}")
+    await wait_task(worker)
+    row = await task_row(app, task)
+    assert reads == [path]
+    assert (row["status"], row["outcome"]) == (("done", "done") if accepted else ("failed", "blocked"))
+    assert [item[2] for item in app.bot.of("document", OWNER)] == ([(filename, data.decode())] if accepted else [])
+    if not accepted:
+        assert "download_empty" in row["result"]
+        assert any("export was empty" in sent[2] for sent in app.bot.of("send", OWNER))

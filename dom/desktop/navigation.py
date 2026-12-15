@@ -17,6 +17,7 @@ class Blocked(StrEnum):
     SUBMITTED_UNCONFIRMED = "submitted_unconfirmed"
     EXPORT_STALLED = "export_stalled"
     HANDOFF_UNVERIFIED = "handoff_unverified"
+    DOWNLOAD_EMPTY = "download_empty"
     DOWNLOAD_MISSING = "download_missing"
 
 
@@ -26,13 +27,21 @@ UNCONFIRMED_DETAIL = (
 )
 
 
+EMPTY_EXPORT_DETAIL = ("The export was empty.", "Check the source and export status before trying again.")
+UNVERIFIED_DETAIL = (
+    "I found no proof that the requested action completed.",
+    "Check the record and its status before trying again. For a payment, check whether it settled.",
+)
+
+
 _MESSAGES = {
     Blocked.PAGE_CYCLE: "Pagination returned to a page already visited.",
     Blocked.FIELD_NOT_RETAINED: "The page did not keep a form value after it was filled.",
-    Blocked.SUBMIT_UNVERIFIED: "The submission could not be verified in the site's saved records. Check there before retrying.",
+    Blocked.SUBMIT_UNVERIFIED: " ".join(UNVERIFIED_DETAIL),
     Blocked.SUBMITTED_UNCONFIRMED: " ".join(UNCONFIRMED_DETAIL),
     Blocked.EXPORT_STALLED: "The export stopped reporting progress.",
     Blocked.HANDOFF_UNVERIFIED: "The browser page was not checked after the handoff.",
+    Blocked.DOWNLOAD_EMPTY: " ".join(EMPTY_EXPORT_DETAIL),
     Blocked.DOWNLOAD_MISSING: "The requested download was not available.",
 }
 _PAGE = re.compile(r"(?im)^\s*(?:#+\s*)?page\s+(\d+)\s+of\s+(\d+)\b")
@@ -161,7 +170,56 @@ _STATUS_LABEL = re.compile(r"\b(?:(?:payment|order|transaction)\s+)?status\s*:\s
 _PAYMENT_LABEL = re.compile(r"(?im)^\s*(?:[#>*-]+\s*)?(?:your\s+)?(?:payment|transaction|card|charge)\s*:?\s+(.+)$")
 
 
-def has_conflicting_status(text: str, values: set[str]) -> bool:
+class Effect(StrEnum):
+    RECORD = "record"
+    PAYMENT = "payment"
+    DRAFT = "draft"
+
+
+def submit_effect(brief: str, target: dict, requested: str | None) -> Effect:
+    # The worker can request stronger proof on generic controls. It cannot
+    # downgrade a payment indicated by the owner or the observed control.
+    control = normalized(str(target.get("text") or ""))
+    words = set(re.findall(r"\w+", brief.casefold()))
+    action = set(re.findall(r"\w+", control))
+    draft = "draft" in words and not words.isdisjoint({"save", "create"})
+    if (requested == Effect.PAYMENT or "pay" in action or "pay" in words
+            or ("payment" in action and "draft" not in action)
+            or ("payment" in words and not draft)):
+        return Effect.PAYMENT
+    if draft or requested == Effect.DRAFT or control in {"save draft", "save as draft", "create draft"}:
+        return Effect.DRAFT
+    return Effect.RECORD
+
+
+@dataclass(frozen=True)
+class Receipt:
+    row: str
+    confirmed: bool
+
+
+def confirms_effect(row: str, values: set[str], effect: Effect) -> bool:
+    # Consume each submitted field once. A vendor called "Settled" cannot
+    # double as a status, nor can a second row supply the missing status.
+    cells = [cell.strip() for cell in row.split("|")]
+    for value in values:
+        cells.remove(value)
+    statuses = [cell for cell in cells if not _RECORD_ID.fullmatch(cell)]
+    if not statuses:
+        return effect == Effect.RECORD
+    if len(statuses) != 1:
+        return False
+    status = statuses[0]
+    if label := _STATUS_LABEL.fullmatch(status):
+        status = label[1].strip()
+    if effect == Effect.PAYMENT:
+        return status in {"paid", "settled", "captured"}
+    if effect == Effect.DRAFT:
+        return status == "draft"
+    return status in _SETTLED
+
+
+def has_conflicting_status(text: str, values: set[str], effect: Effect = Effect.RECORD) -> bool:
     if _FAILURE.search(text):
         return True
     # Leave submitted names out of the conservative language check. An unclassified page message
@@ -171,7 +229,8 @@ def has_conflicting_status(text: str, values: set[str]) -> bool:
         residual = residual.replace(value, "")
     if any(not char.isascii() and char.isalpha() for char in residual):
         return True
-    if any(normalized(match[1]) not in _SETTLED for match in _STATUS_LABEL.finditer(text)):
+    allowed = _SETTLED | {"draft"} if effect == Effect.DRAFT else _SETTLED
+    if any(normalized(match[1]) not in allowed for match in _STATUS_LABEL.finditer(text)):
         return True
     for clause in re.split(r"(?<=[.!?])\s+", text):
         for match in _PAYMENT_LABEL.finditer(clause):
@@ -200,7 +259,8 @@ class Navigation:
     watched_action: bool = False
     baseline_url: str = ""
     baseline_rows: set[str] = field(default_factory=set)
-    readback: set[str] = field(default_factory=set)
+    effect: Effect = Effect.RECORD
+    readback: Receipt | None = None
     submitted_values: set[str] = field(default_factory=set)
     receipt_document: tuple[float, str] | None = None
     form_complete: bool = False
@@ -210,6 +270,7 @@ class Navigation:
     submit_target: str | int | None = None
     handoff_unread: bool = False
     download_expected: bool = False
+    populated_export: bool = False
     download_name: str | None = None
     eta: int | None = None
     unchanged_eta: int = 0
@@ -245,14 +306,16 @@ class Navigation:
                 and now - self.eta_since >= max(EXPORT_STALL_SECONDS, unit_seconds)):
             self.blocked = Blocked.EXPORT_STALLED
 
-    def begin_submit(self, url: str, baseline: object, target: str | int | None, *, snapshot: dict | None = None) -> None:
+    def begin_submit(self, url: str, baseline: object, target: str | int | None, *,
+                     snapshot: dict | None = None, brief: str = "", requested: str | None = None) -> None:
         # In-memory guard for one run. Restarts, other tabs and shell/Python writes are outside it.
         self.submit_url = url
         self.watched_action = False
         self.submit_target = target
-        self.readback.clear()
+        self.readback = None
         self.needs_receipt = True
         snapshot = snapshot or {}
+        self.effect = submit_effect(brief, snapshot.get("target") or {}, requested)
         self.receipt_document = None
         self.form_complete = snapshot.get("prefilled_complete") is True
         self.submitted_values = {
@@ -275,9 +338,9 @@ class Navigation:
     def receipt_page(self, landed: str) -> bool:
         return bool(self.baseline_url and landed and page_key(landed) == page_key(self.baseline_url))
 
-    def receipt_records(self, landed: str, text: str, landing: dict | None) -> set[str]:
+    def receipt(self, landed: str, text: str, landing: dict | None) -> Receipt | None:
         if not self.receipt_page(landed) or not self.form_complete or not self.submitted_values:
-            return set()
+            return None
         landing = landing or {}
         query = parse_qsl(urlsplit(landed).query, keep_blank_values=True)
         document = document_identity(landing)
@@ -285,13 +348,14 @@ class Navigation:
                 or landing.get("failure_text") is not False or document is None
                 or page_key(document[1]) != page_key(landed)
                 or type(landing.get("http_status")) is not int or not 200 <= landing["http_status"] < 300
-                or len(text) >= 8000 or _ERROR.search(text) or has_conflicting_status(text, self.submitted_values)
+                or len(text) >= 8000 or _ERROR.search(text)
+                or has_conflicting_status(text, self.submitted_values, self.effect)
                 or any(key.casefold() == "error" or key.casefold() in ("status", "payment_status")
                        and value.casefold() not in _SETTLED for key, value in query)):
-            return set()
+            return None
         rows = landing.get("records")
         if not isinstance(rows, list) or len(rows) > RECEIPT_ROWS:
-            return set()
+            return None
         known_ids = set().union(*(record_ids(row) for row in self.baseline_rows))
         candidates = set()
         for row in rows:
@@ -302,13 +366,16 @@ class Navigation:
             if (len(ids) == 1 and not ids & known_ids and receipt_row(row) not in self.baseline_rows
                     and self.submitted_values <= {field.strip() for field in candidate.split("|")}):
                 candidates.add(candidate)
-        return candidates if len(candidates) == 1 else set()
+        if len(candidates) != 1:
+            return None
+        row = candidates.pop()
+        return Receipt(row, confirms_effect(row, self.submitted_values, self.effect))
 
     def observe_receipt(self, landed: str, text: str, *, landing: dict | None = None) -> None:
         if self.submit_url is None:
             return
-        self.readback = self.receipt_records(landed, text, landing)
-        if self.readback:
+        self.readback = self.receipt(landed, text, landing)
+        if self.readback and self.readback.confirmed:
             self.receipt_document = document_identity(landing)
             self.completed = (page_key(self.submit_url)[:3], self.submit_target, frozenset(self.submitted_values))
             self.submit_url = None
@@ -340,15 +407,20 @@ class Navigation:
     def submit_problem(self) -> Blocked:
         return Blocked.SUBMIT_UNVERIFIED if self.baseline_url else Blocked.SUBMITTED_UNCONFIRMED
 
+    def requires_content(self, path: str) -> bool:
+        artifact = PurePosixPath(path)
+        if self.download_name and artifact.name != self.download_name:
+            return False
+        return self.populated_export or artifact.suffix.lower() in {".csv", ".tsv", ".xlsx", ".xls", ".pdf", ".json", ".zip"}
+
     def finish_problem(self, evidence: str, files: list[str] | None = None) -> Blocked | None:
         if problem := self.pending_problem():
             return problem
         if self.needs_receipt:
             snippet = normalized(evidence.removeprefix("- ").strip())
-            if not 8 <= len(snippet) <= 500 or not any(
-                snippet in row and all(includes(snippet, value) for value in self.submitted_values)
-                for row in self.readback
-            ):
+            if (not self.readback or not self.readback.confirmed or not 8 <= len(snippet) <= 500
+                    or snippet not in self.readback.row
+                    or not all(includes(snippet, value) for value in self.submitted_values)):
                 return Blocked.SUBMIT_UNVERIFIED
         if (self.download_expected or self.download_name) and not any(
             not self.download_name or PurePosixPath(path).name == self.download_name for path in (files or [])
