@@ -3,7 +3,8 @@
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import { Popover } from "bits-ui";
   import type { ChatList as ChatListData, ChatListItem } from "$lib/api";
-  import ChatList, { initials } from "./ChatList.svelte";
+  import ChatList from "./ChatList.svelte";
+  import { initials } from "./initials";
   import { cn } from "$lib/utils";
 
   // The conversation's own title, which opens every chat (Stage 1's conversation-first Chat, the way Muse switches

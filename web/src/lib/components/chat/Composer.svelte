@@ -326,7 +326,7 @@
     {#if failedAttach}<p class="mb-2 text-meta text-status-failed" role="alert">{failedAttach}</p>{/if}
     <fieldset
       disabled={!ready}
-      class={cn("flex min-w-0 items-end gap-0.5 rounded-2xl border @max-xs:flex-wrap bg-surface p-1 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-(--focus)", !full && "border-dashed")}
+      class={cn("flex min-w-0 items-end gap-0.5 rounded-2xl border @max-xs:flex-wrap bg-surface p-1", !full && "border-dashed")}
     >
       {#if full}
         <input bind:this={photoInput} type="file" accept="image/jpeg,image/png,image/webp" class="sr-only" id={`${idPrefix}-photo`} tabindex="-1" aria-label="Photo to send" onchange={(event) => pick("photo", event)} />

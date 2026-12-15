@@ -18,7 +18,7 @@
 </script>
 
 <header>
-  <div class="mx-auto flex h-12 max-w-[68rem] items-center gap-2 px-4 sm:px-6 lg:h-20 lg:gap-3 lg:px-9">
+  <div class="mx-auto flex h-12 max-w-[68rem] items-center gap-2 px-4 sm:px-6 lg:h-20 lg:[.dashboard-new_&]:h-14 lg:gap-3 lg:px-9">
     <a href="/app" class="flex shrink-0 items-center gap-2 lg:hidden">
       <!-- The pill says the same in words, so the pose is decoration here. -->
       <span aria-hidden="true"><Orbit size="sm" activity={shell.status?.activity ?? "idle"} waiting={shell.decisions > 0} class="size-7" /></span>

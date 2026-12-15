@@ -91,7 +91,7 @@
     }
   }
 
-  const stateWord = { online: "Online", asleep: "Asleep", offline: "Offline" } as const;
+  const stateWord = { online: "Online", asleep: "Asleep", offline: "Away" } as const;
 </script>
 
 <LookScope class="pb-24 [overflow-wrap:anywhere] [&_button]:min-h-11 [&_button]:min-w-11 [&_a]:min-h-11 [&_.presence-tab]:min-w-11! [&_.presence-panel_.tabs]:flex-wrap [&_.presence-panel_.bar]:flex-wrap">
@@ -103,14 +103,17 @@
   <PageHeader
     kicker={data ? `${destination.label} / ${data.now.date}` : destination.label}
     title={data ? `${data.now.greeting}.` : "Today"}
-    subtitle={data
-      ? data.waiting.count
-        ? `${queueSentence(data.waiting.decisions, data.waiting.automatic_sends)}. Here's what Dom has been up to.`
-        : "All quiet. Here's what Dom has been up to."
-      : failed
-        ? undefined
-        : "Loading what Dom has been up to…"}
-  />
+  >
+    {#snippet aside()}
+      {#if data && !data.setup}
+        <span class="hidden text-sm text-muted-foreground sm:inline">{data.now.date}</span>
+        <a href="/app" class="inline-flex items-center gap-1 rounded-xl px-2 text-sm font-medium text-signal-strong hover:bg-tint" aria-label="Continue in your DM">
+          <span class="max-sm:hidden">Continue in your DM</span><span class="sm:hidden">Your DM</span>
+          <ChevronRight class="size-4" aria-hidden="true" />
+        </a>
+      {/if}
+    {/snippet}
+  </PageHeader>
   <PageTabs {destination} {tab} />
 {#if data === null && failed}
   <StatusNote tone="error" title="Couldn't load Today" detail={`Dom's dashboard answered: ${failed}.`}>
@@ -142,199 +145,202 @@
     </StatusNote>
   {/if}
 
-  <div class="mb-4 grid gap-4 lg:grid-cols-2">
+  <div class="grid gap-4 lg:grid-cols-2">
     {#if overdue}
-      <a class="flex items-center justify-between rounded-xl bg-look-attention-tint px-4 py-3 font-medium text-look-attention-ink lg:col-span-2" href="/app/work/reminders">
+      <a class="flex items-center justify-between rounded-xl bg-look-attention-tint px-4 py-3 font-medium text-look-attention-ink max-lg:order-first lg:col-span-2" href="/app/work/reminders">
         {overdue} overdue <span>Review reminders →</span>
       </a>
     {:else if overdue === null}
-      <a class="inline-flex items-center text-sm underline lg:col-span-2" href="/app/work/reminders">Check reminders</a>
+      <a class="inline-flex items-center text-sm underline max-lg:order-first lg:col-span-2" href="/app/work/reminders">Check reminders</a>
     {/if}
-    <Card.Root aria-labelledby="waiting-title">
-      <Card.Header class="flex flex-wrap items-center justify-between">
-        <Card.Title id="waiting-title" class="text-lg">Waiting for you</Card.Title>
-        <Card.Action class="flex flex-wrap gap-1.5">
-          <Badge variant={home.waiting.decisions ? "secondary" : "outline"}>{needInput(home.waiting.decisions)}</Badge>
-          {#if home.waiting.automatic_sends}<Badge variant="outline" class="text-muted-foreground">{home.waiting.automatic_sends} automatic</Badge>{/if}
-        </Card.Action>
-      </Card.Header>
-      <Card.Content>
-        {#if home.waiting.automatic_sends}
-          <p class="mb-3 text-sm text-muted-foreground">{queueSentence(home.waiting.decisions, home.waiting.automatic_sends)}. Messages that send by themselves are never waiting for approval.</p>
-        {/if}
-        {#if home.waiting.items.length}
-          <ul class="divide-y border-t">
-            {#each home.waiting.items as item, index (index)}
-              <li class="flex items-center gap-3 py-3">
-                <span class="grid size-9 shrink-0 place-items-center rounded-lg border bg-raised text-signal" aria-hidden="true">
-                  <Inbox class="size-4" />
-                </span>
-                <span class="min-w-0 flex-1">
-                  <span class="block truncate font-medium">{item.label}</span>
-                  <span class="block truncate text-sm text-muted-foreground">{item.detail}</span>
-                </span>
-                <Button href={waitingTargetHref(item.target, home.waiting.href)} variant="ghost" size="sm" aria-label={`Open: ${item.label}`}>
-                  Open <ChevronRight data-icon="inline-end" aria-hidden="true" />
-                </Button>
-              </li>
-            {/each}
-          </ul>
-          {#if home.waiting.count > home.waiting.items.length}
-            <a href={home.waiting.href} class="mt-2 inline-block text-sm font-medium text-signal-strong underline-offset-4 hover:underline">
-              See all {home.waiting.count}
-            </a>
+    <!-- Each desktop column sizes its own cards. A long agenda must never stretch the empty queue. -->
+    <div class="contents min-w-0 lg:flex lg:flex-col lg:gap-4">
+      <Card.Root aria-labelledby="waiting-title" class="gap-2 max-lg:order-first">
+        <Card.Header class="flex flex-wrap items-center justify-between">
+          <Card.Title id="waiting-title" class="text-lg">Waiting for you</Card.Title>
+          <Card.Action class="flex flex-wrap gap-1.5">
+            {#if home.waiting.decisions}<Badge variant="secondary">{needInput(home.waiting.decisions)}</Badge>{/if}
+            {#if home.waiting.automatic_sends}<Badge variant="outline" class="text-muted-foreground">{home.waiting.automatic_sends} automatic</Badge>{/if}
+          </Card.Action>
+        </Card.Header>
+        <Card.Content>
+          {#if home.waiting.automatic_sends}
+            <p class="mb-3 text-sm text-muted-foreground">{queueSentence(home.waiting.decisions, home.waiting.automatic_sends)}. Messages that send by themselves are never waiting for approval.</p>
           {/if}
-        {:else}
-          <StatusNote title="Nothing waiting" detail="Proposals and approvals land here." />
-        {/if}
-      </Card.Content>
-    </Card.Root>
-
-    <CalendarSection {local} now={Date.parse(home.now.iso)} />
-    {#if home.desktop.task}
-      <a href="/app/work" class="rounded-2xl border bg-surface p-4 hover:bg-tint">
-        <h2 class="font-semibold">Active task · {home.desktop.task.status.replaceAll("_", " ")}</h2>
-        <p class="mt-1 line-clamp-2">{home.desktop.task.brief}</p>
-      </a>
-    {/if}
-    <a href="/app" class="flex items-center justify-between rounded-2xl bg-tint px-4 py-3 font-semibold text-signal-strong">
-      Continue in your DM <ChevronRight class="size-5" aria-hidden="true" />
-    </a>
-  </div>
-  <div class="grid gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
-    <Card.Root class="orbit-grid" aria-labelledby="presence-title">
-      <Card.Content class="flex items-center gap-4 sm:gap-8">
-        <Orbit activity={home.activity} waiting={home.waiting.decisions > 0} class="-my-2 size-20 [--orbit-bg:var(--card)] sm:size-52" />
-        <div class="min-w-0 flex-1">
-          <p class="kicker text-signal">01 / Presence</p>
-          <h2 id="presence-title" class="mt-2 text-2xl sm:text-[2.1rem] leading-none font-semibold tracking-tight">
-            {stateWord[home.presence.state]}
-          </h2>
-          <p class="mt-2 text-sm text-muted-foreground">
-            {#if home.presence.state === "offline"}
-              Local time <LocalClock iso={home.now.iso} class="font-mono" />
-            {:else}
-              {home.presence.state === "online" ? home.presence.title.replace(/^Online /, "") + " · " : ""}{home.presence.detail}
-              · Local time <LocalClock iso={home.now.iso} class="font-mono" />
-            {/if}
-          </p>
-          <div class="mt-4 flex flex-wrap items-center gap-2">
-            <Badge variant="secondary" aria-label={`Activity: ${ACTIVITY_LABELS[home.activity]}`}>
-              <span class="size-1.5 rounded-full bg-signal" aria-hidden="true"></span>
-              {ACTIVITY_LABELS[home.activity]}
-            </Badge>
-            {#if home.desktop.task}
-              <Badge variant="outline"><Monitor aria-hidden="true" /> Desktop task</Badge>
-            {/if}
-          </div>
-          {#if home.desktop.task && !items.some((item) => item.id === "now")}
-            <p class="mt-3 line-clamp-2 text-sm text-muted-foreground">{home.desktop.task.brief}</p>
-          {/if}
-        </div>
-      </Card.Content>
-      {#if other.length}
-        <Card.Content class="mt-auto min-w-0"><PresencePanel items={other} /></Card.Content>
-      {/if}
-    </Card.Root>
-
-    <Card.Root role="region" aria-labelledby="vibe-title">
-      <Card.Content class="flex h-full flex-col">
-        <div class="flex items-start justify-between gap-3">
-          <p class="kicker">02 / Today's vibe</p>
-          <Sparkles class="size-4 text-signal" aria-hidden="true" />
-        </div>
-        <h2 id="vibe-title" class="mt-4 text-2xl font-semibold tracking-tight">{home.vibe.title || "No preset"}</h2>
-        {#if home.vibe.description}
-          <blockquote class="mt-3 border-l-2 border-signal/60 pl-3.5 text-[0.95rem] leading-relaxed">
-            {home.vibe.description}
-          </blockquote>
-        {/if}
-        {#if home.vibe.history.length}
-          <div class="mt-5">
-            <p class="font-mono text-[0.7rem] tracking-[0.12em] text-muted-foreground uppercase">Earlier this week</p>
-            <ol class="mt-2 flex flex-wrap gap-1.5" aria-label="Dom's earlier vibe picks this week, newest first">
-              {#each home.vibe.history as pick, index (index)}
-                <li class="max-w-[9rem] rounded-md border bg-raised px-2 py-1 text-meta leading-tight">
-                  <span class="block font-mono text-[0.65rem] text-muted-foreground">{pick.day}</span>
-                  <span class="block truncate">{pick.title}</span>
-                  {#if pick.mood || pick.source === "switch"}
-                    <span class="block truncate text-[0.65rem] text-muted-foreground">
-                      <span class="sr-only">, </span>{pick.mood ? pick.mood : "switched"}
-                    </span>
-                  {/if}
+          {#if home.waiting.items.length}
+            <ul class="divide-y border-t">
+              {#each home.waiting.items as item, index (index)}
+                <li class="flex items-center gap-3 py-3">
+                  <span class="grid size-9 shrink-0 place-items-center rounded-lg border bg-raised text-signal" aria-hidden="true">
+                    <Inbox class="size-4" />
+                  </span>
+                  <span class="min-w-0 flex-1">
+                    <span class="block truncate font-medium">{item.label}</span>
+                    <span class="block truncate text-sm text-muted-foreground">{item.detail}</span>
+                  </span>
+                  <Button href={waitingTargetHref(item.target, home.waiting.href)} variant="ghost" size="sm" aria-label={`Open: ${item.label}`}>
+                    Open <ChevronRight data-icon="inline-end" aria-hidden="true" />
+                  </Button>
                 </li>
               {/each}
-            </ol>
-          </div>
-        {/if}
-        {#if home.vibe.notice}
-          <div class="mt-4 flex items-center gap-1.5">
-            <Button variant="secondary" size="sm" disabled={addingMoods} onclick={addMoods}>
-              {addingMoods ? "Adding…" : "Add the moods"}
-            </Button>
-            <InfoGlyph label="About Classic moods">{home.vibe.notice}</InfoGlyph>
-          </div>
-        {/if}
-        <div class="mt-auto flex flex-wrap items-center justify-between gap-3 pt-5">
-          <p class="font-mono text-[0.7rem] tracking-[0.12em] text-muted-foreground uppercase">
-            {#if home.vibe.mode === "locked"}Fixed by you{:else if home.vibe.mode === "auto" && home.vibe.title}Picked by Dom{home.vibe.since ? ` · ${home.vibe.since}` : ""}{:else}Dom picks his own{/if}
-          </p>
-          <Button href="/app/chats" variant="secondary" size="sm">Change vibe</Button>
-        </div>
-      </Card.Content>
-    </Card.Root>
+            </ul>
+            {#if home.waiting.count > home.waiting.items.length}
+              <a href={home.waiting.href} class="mt-2 inline-block text-sm font-medium text-signal-strong underline-offset-4 hover:underline">
+                See all {home.waiting.count}
+              </a>
+            {/if}
+          {:else}
+            <div class="flex items-center gap-3 py-2">
+              <span class="grid size-10 shrink-0 place-items-center rounded-full bg-raised text-signal"><Inbox class="size-5" aria-hidden="true" /></span>
+              <div><p class="font-medium">Nothing waiting</p><p class="text-sm text-muted-foreground">Proposals and approvals land here.</p></div>
+            </div>
+          {/if}
+        </Card.Content>
+      </Card.Root>
 
-    <Card.Root aria-labelledby="today-title">
-      <Card.Header>
-        <Card.Title id="today-title" class="text-lg">Today at a glance</Card.Title>
-        <Card.Action><span class="font-mono text-xs text-muted-foreground">00:00–{home.now.clock}</span></Card.Action>
-      </Card.Header>
-      <Card.Content>
-        <dl class="grid grid-cols-3 gap-3">
-          <div class="flex flex-col">
-            <dt class="text-sm text-muted-foreground">Turns</dt>
-            <dd class="order-first text-[1.75rem] font-semibold tracking-tight tabular-nums">{home.today.turns}</dd>
-          </div>
-          <div class="flex flex-col">
-            <dt class="text-sm text-muted-foreground">Replies</dt>
-            <dd class="order-first text-[1.75rem] font-semibold tracking-tight tabular-nums">{home.today.replies}</dd>
-          </div>
-          <div class="flex flex-col">
-            <dt class="text-sm text-muted-foreground">{home.today.cap ? `of ${money(home.today.cap)} cap` : "spent, no cap"}</dt>
-            <dd class="order-first text-[1.75rem] font-semibold tracking-tight tabular-nums">{#if home.today.spend_estimated}<EstimateMark />{/if}{money(home.today.spend)}</dd>
-            {#if home.today.cap}
-              <dd class="mt-2">
-                <Progress
-                  value={Math.min(home.today.spend, home.today.cap)}
-                  max={home.today.cap}
-                  aria-label="Spend against today's cap"
-                />
-              </dd>
+      {#if home.desktop.task}
+        <a href="/app/work" class="rounded-2xl border bg-surface p-4 hover:bg-tint max-lg:order-first">
+          <h2 class="font-semibold">Active task · {home.desktop.task.status.replaceAll("_", " ")}</h2>
+          <p class="mt-1 line-clamp-2">{home.desktop.task.brief}</p>
+        </a>
+      {/if}
+      <Card.Root class="orbit-grid" aria-labelledby="presence-title">
+        <Card.Content class="flex items-center gap-4 sm:gap-8">
+          <Orbit activity={home.activity} waiting={home.waiting.decisions > 0} class="-my-2 size-20 [--orbit-bg:var(--card)] sm:size-28" />
+          <div class="min-w-0 flex-1">
+            <p class="kicker text-signal">Presence</p>
+            <h2 id="presence-title" class="mt-2 text-2xl sm:text-[1.75rem] leading-none font-semibold tracking-tight">
+              {stateWord[home.presence.state]}
+            </h2>
+            <p class="mt-2 text-sm text-muted-foreground">
+              {#if home.presence.state === "offline"}
+                Local time <LocalClock iso={home.now.iso} class="font-mono" />
+              {:else}
+                {home.presence.state === "online" ? home.presence.title.replace(/^Online /, "") + " · " : ""}{home.presence.detail}
+                · Local time <LocalClock iso={home.now.iso} class="font-mono" />
+              {/if}
+            </p>
+            <div class="mt-4 flex flex-wrap items-center gap-2">
+              <Badge variant="secondary" aria-label={`Activity: ${ACTIVITY_LABELS[home.activity]}`}>
+                <span class="size-1.5 rounded-full bg-signal" aria-hidden="true"></span>
+                {ACTIVITY_LABELS[home.activity]}
+              </Badge>
+              {#if home.desktop.task}
+                <Badge variant="outline"><Monitor aria-hidden="true" /> Desktop task</Badge>
+              {/if}
+            </div>
+            {#if home.desktop.task && !items.some((item) => item.id === "now")}
+              <p class="mt-3 line-clamp-2 text-sm text-muted-foreground">{home.desktop.task.brief}</p>
             {/if}
           </div>
-        </dl>
-        <HourlyBars counts={home.today.hourly} label="Usual activity by hour" />
-        {#if !reminderSurfaced && overdue === 0}
-        <div class="mt-4 flex items-center gap-3 border-t pt-3 text-sm">
-          <Bell class="size-4 shrink-0 text-signal" aria-hidden="true" />
-          <span class="min-w-0 flex-1 truncate">
-            {#if home.today.next_reminder}
-              <span class="font-mono text-xs text-muted-foreground">{home.today.next_reminder.when}</span>
-              {home.today.next_reminder.text}
-            {:else}
-              <span class="text-muted-foreground">No reminders coming up</span>
-            {/if}
-          </span>
-          <a href="/app/work/reminders" class="inline-flex items-center gap-0.5 font-medium text-signal-strong underline-offset-4 hover:underline">
-            Reminders <ChevronRight class="size-4" aria-hidden="true" />
-          </a>
-        </div>
+        </Card.Content>
+        {#if other.length}
+          <Card.Content class="mt-auto min-w-0"><PresencePanel items={other} /></Card.Content>
         {/if}
-      </Card.Content>
-    </Card.Root>
+      </Card.Root>
 
-    {#if home.for_you}<ForYou data={home.for_you} onchange={load} />{/if}
-    <Goals />
+      <Card.Root aria-labelledby="today-title">
+        <Card.Header>
+          <Card.Title id="today-title" class="text-lg">Today at a glance</Card.Title>
+          <Card.Action><span class="font-mono text-xs text-muted-foreground">00:00–{home.now.clock}</span></Card.Action>
+        </Card.Header>
+        <Card.Content>
+          <dl class="grid grid-cols-3 gap-3">
+            <div class="flex flex-col">
+              <dt class="text-sm text-muted-foreground">Turns</dt>
+              <dd class="order-first text-[1.75rem] font-semibold tracking-tight tabular-nums">{home.today.turns}</dd>
+            </div>
+            <div class="flex flex-col">
+              <dt class="text-sm text-muted-foreground">Replies</dt>
+              <dd class="order-first text-[1.75rem] font-semibold tracking-tight tabular-nums">{home.today.replies}</dd>
+            </div>
+            <div class="flex flex-col">
+              <dt class="text-sm text-muted-foreground">{home.today.cap ? `of ${money(home.today.cap)} cap` : "spent, no cap"}</dt>
+              <dd class="order-first text-[1.75rem] font-semibold tracking-tight tabular-nums">{#if home.today.spend_estimated}<EstimateMark />{/if}{money(home.today.spend)}</dd>
+              {#if home.today.cap}
+                <dd class="mt-2">
+                  <Progress
+                    value={Math.min(home.today.spend, home.today.cap)}
+                    max={home.today.cap}
+                    aria-label="Spend against today's cap"
+                  />
+                </dd>
+              {/if}
+            </div>
+          </dl>
+          <HourlyBars counts={home.today.hourly} label="Usual activity by hour" />
+          {#if !reminderSurfaced && overdue === 0}
+          <div class="mt-4 flex items-center gap-3 border-t pt-3 text-sm">
+            <Bell class="size-4 shrink-0 text-signal" aria-hidden="true" />
+            <span class="min-w-0 flex-1 truncate">
+              {#if home.today.next_reminder}
+                <span class="font-mono text-xs text-muted-foreground">{home.today.next_reminder.when}</span>
+                {home.today.next_reminder.text}
+              {:else}
+                <span class="text-muted-foreground">No reminders coming up</span>
+              {/if}
+            </span>
+            <a href="/app/work/reminders" class="inline-flex items-center gap-0.5 font-medium text-signal-strong underline-offset-4 hover:underline">
+              Reminders <ChevronRight class="size-4" aria-hidden="true" />
+            </a>
+          </div>
+          {/if}
+        </Card.Content>
+      </Card.Root>
+    </div>
+
+    <div class="contents min-w-0 lg:flex lg:flex-col lg:gap-4">
+      <CalendarSection {local} now={Date.parse(home.now.iso)} />
+      <Card.Root role="region" aria-labelledby="vibe-title">
+        <Card.Content class="flex h-full flex-col">
+          <div class="flex items-start justify-between gap-3">
+            <p class="kicker">Today's vibe</p>
+            <Sparkles class="size-4 text-signal" aria-hidden="true" />
+          </div>
+          <h2 id="vibe-title" class="mt-4 text-2xl font-semibold tracking-tight">{home.vibe.title || "No preset"}</h2>
+          {#if home.vibe.description}
+            <blockquote class="mt-3 border-l-2 border-signal/60 pl-3.5 text-[0.95rem] leading-relaxed">
+              {home.vibe.description}
+            </blockquote>
+          {/if}
+          {#if home.vibe.history.length}
+            <div class="mt-5">
+              <p class="font-mono text-[0.7rem] tracking-[0.12em] text-muted-foreground uppercase">Earlier this week</p>
+              <ol class="mt-2 flex flex-wrap gap-1.5" aria-label="Dom's earlier vibe picks this week, newest first">
+                {#each home.vibe.history as pick, index (index)}
+                  <li class="max-w-[9rem] rounded-md border bg-raised px-2 py-1 text-meta leading-tight">
+                    <span class="block font-mono text-[0.65rem] text-muted-foreground">{pick.day}</span>
+                    <span class="block truncate">{pick.title}</span>
+                    {#if pick.mood || pick.source === "switch"}
+                      <span class="block truncate text-[0.65rem] text-muted-foreground">
+                        <span class="sr-only">, </span>{pick.mood ? pick.mood : "switched"}
+                      </span>
+                    {/if}
+                  </li>
+                {/each}
+              </ol>
+            </div>
+          {/if}
+          {#if home.vibe.notice}
+            <div class="mt-4 flex items-center gap-1.5">
+              <Button variant="secondary" size="sm" disabled={addingMoods} onclick={addMoods}>
+                {addingMoods ? "Adding…" : "Add the moods"}
+              </Button>
+              <InfoGlyph label="About Classic moods">{home.vibe.notice}</InfoGlyph>
+            </div>
+          {/if}
+          <div class="mt-auto flex flex-wrap items-center justify-between gap-3 pt-5">
+            <p class="font-mono text-[0.7rem] tracking-[0.12em] text-muted-foreground uppercase">
+              {#if home.vibe.mode === "locked"}Fixed by you{:else if home.vibe.mode === "auto" && home.vibe.title}Picked by Dom{home.vibe.since ? ` · ${home.vibe.since}` : ""}{:else}Dom picks his own{/if}
+            </p>
+            <Button href="/app/chats" variant="secondary" size="sm">Change vibe</Button>
+          </div>
+        </Card.Content>
+      </Card.Root>
+
+      {#if home.for_you}<ForYou data={home.for_you} onchange={load} />{/if}
+      <Goals />
+    </div>
 
     <Card.Root class="lg:col-span-2" aria-labelledby="recent-title">
       <Card.Header>

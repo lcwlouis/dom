@@ -43,7 +43,7 @@
   });
 </script>
 
-<section class="rounded-2xl border bg-surface px-4 py-3" aria-labelledby="schedule-title">
+<section class="rounded-2xl border bg-surface px-4 py-3" class:priority={today} aria-labelledby="schedule-title">
   <div class="flex flex-wrap items-center justify-between gap-2">
     <h2 id="schedule-title" class="text-title font-semibold">{today ? "Coming up" : "Calendar"}</h2>
     {#if today}<a class="inline-flex min-h-11 items-center font-medium text-signal-strong" href="/app/work/reminders">Agenda →</a>{/if}
@@ -80,3 +80,10 @@
     </ul>
   {/if}
 </section>
+
+<style>
+  /* On a single-column Today, follow the queue and active task. */
+  @media (width < 64rem) {
+    .priority { order: -1; }
+  }
+</style>

@@ -4,13 +4,6 @@
   /** A chat's address in Chat: the owner's DM is Chat itself, any other chat adds `?chat=`. */
   export const chatHref = (chat: Pick<ChatListItem, "id" | "scope">) => (chat.scope === "owner_dm" ? "/app" : `/app?chat=${chat.id}`);
 
-  /** Two letters for a chat's badge: "D" for Dom in your DM, else the first letters of its first two words. */
-  export function initials(chat: Pick<ChatListItem, "title" | "scope">): string {
-    if (chat.scope === "owner_dm") return "D";
-    const words = chat.title.replace(/^DM with /, "").split(/\s+/).filter(Boolean);
-    return (words.length > 1 ? words[0][0] + words[1][0] : (words[0] ?? "?").slice(0, 2)).toUpperCase();
-  }
-
   /** When the last line came: the time today, the weekday this week, else the date. */
   export function when(iso: string, now = new Date()): string {
     const at = new Date(iso);
@@ -21,6 +14,9 @@
 </script>
 
 <script lang="ts">
+  import { look } from "$lib/look.svelte";
+  import ChatAvatar from "./ChatAvatar.svelte";
+  import { initials } from "./initials";
   import CountBadge from "$lib/components/kit/CountBadge.svelte";
   import { cn } from "$lib/utils";
 
@@ -51,13 +47,17 @@
           here && "bg-raised",
         )}
       >
-        <span
-          class={cn(
-            "grid size-9 shrink-0 place-items-center rounded-full border text-meta font-semibold",
-            chat.scope === "owner_dm" ? "border-signal/40 bg-tint text-signal-strong" : "bg-surface text-muted-foreground",
-          )}
-          aria-hidden="true">{initials(chat)}</span
-        >
+        {#if look.on}
+          <ChatAvatar {chat} />
+        {:else}
+          <span
+            class={cn(
+              "grid size-9 shrink-0 place-items-center rounded-full border text-meta font-semibold",
+              chat.scope === "owner_dm" ? "border-signal/40 bg-tint text-signal-strong" : "bg-surface text-muted-foreground",
+            )}
+            aria-hidden="true">{initials(chat)}</span
+          >
+        {/if}
         <span class="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)]">
           <span class="flex items-baseline gap-2">
             <span class="min-w-0 flex-1 truncate font-medium">{chat.title}</span>

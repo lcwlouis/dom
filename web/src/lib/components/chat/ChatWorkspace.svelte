@@ -2,8 +2,6 @@
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
   import Info from "@lucide/svelte/icons/info";
   import Route from "@lucide/svelte/icons/route";
-  import User from "@lucide/svelte/icons/user";
-  import Users from "@lucide/svelte/icons/users";
   import X from "@lucide/svelte/icons/x";
   import { tick, untrack } from "svelte";
   import type { ChatList, ChatListItem, ChatsData, HomeData } from "$lib/api";
@@ -14,7 +12,7 @@
   import CountBadge from "$lib/components/kit/CountBadge.svelte";
   import IconButton from "$lib/components/kit/IconButton.svelte";
   import LookScope from "$lib/components/kit/LookScope.svelte";
-  import Mark from "$lib/components/kit/Mark.svelte";
+  import ChatAvatar from "./ChatAvatar.svelte";
   import { Button } from "$lib/components/ui/button";
   import { waitingTargetHref } from "$lib/deep-link";
   import { waiting } from "$lib/nav";
@@ -23,8 +21,8 @@
 
   // Chat in the new look: the rooms, the conversation and, on demand, an inspector (a side thread or the chat's
   // info) in one workspace. Chat.svelte keeps the address, the reads and every action; this lays them out.
-  //   above 940 px of content: a 210 px list and the log, or 190 + log + 300 with the inspector open;
-  //   691 to 940 px: a 184 px list, and an open inspector of 260 px takes the list's place;
+  //   above 940 px of content: a 248 px list and the log, or 190 + log + 300 with the inspector open;
+  //   691 to 940 px: a 200–240 px list, and an open inspector of 260 px takes the list's place;
   //   690 px and below: one pane at a time. Back returns to the pane before, with its draft, anchor and focus, all of
   //   which stay mounted (hidden) while another pane is shown.
   // Escape closes the inspector and puts the owner back in the conversation's composer.
@@ -95,6 +93,7 @@
   let root = $state<HTMLElement | null>(null);
 
   const here = $derived(chatId ?? owner);
+  const currentRoom = $derived(list?.chats.find(chat => chat.id === here));
   const infoChat = $derived.by(() => {
     const row = chats?.chats.find((chat) => chat.id === here);
     return row ? { ...row, title: chatId === null ? "your DM" : title } : row;
@@ -149,15 +148,21 @@
     const same = chat.id === here || (chat.scope === "owner_dm" && chatId === null);
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     roomsShown = false;
+    // Opening a conversation is a reading action. Cancel pending focus from the old room,
+    // and let keyboard navigation start at the conversation without opening the phone keyboard.
+    ++focusRun;
     if (same) {
       event.preventDefault();
-      focusComposer();
+      focusPane("[data-chat-title]");
       return;
     }
     infoOpen = false;
+    // Dismissing the previous room’s inspector must not restore its composer.
+    was = null;
+    opener = null;
     onswitch(chat, event);
     announcement = `Opened ${chat.scope === "owner_dm" ? "your DM with Dom" : chat.title}.`;
-    focusComposer();
+    focusPane("[data-chat-title]");
   }
 
   function close() {
@@ -189,10 +194,16 @@
     roomsShown = true;
     focusPane('.rooms [aria-current="page"]');
   }} />
+  {#if currentRoom && currentRoom.scope !== "owner_dm"}
+    <div class="mr-1"><ChatAvatar chat={currentRoom} /></div>
+  {/if}
   <div class="min-w-0 flex-1 py-2">
-    <h2 class="truncate text-title font-semibold tracking-tight">{chatId === null ? "Dom" : title}</h2>
+    <h2 data-chat-title tabindex="-1" class="truncate text-title font-semibold tracking-tight">{chatId === null ? "Dom" : title}</h2>
     <!-- Your DM, or another chat read along: what's written here never posts there. -->
-    <p class="truncate text-meta text-muted-foreground">{chatId === null ? (sub ? `Your DM · ${sub}` : "Your DM") : sub ? `${sub} · Read along` : "Read along"}</p>
+    <p class="truncate text-meta text-muted-foreground">
+      {#if chatId === null}{sub ? `Your DM · ${sub}` : "Your DM"}
+      {:else}<span class="max-sm:sr-only">{sub ? `${sub} · ` : ""}</span>Read along{/if}
+    </p>
   </div>
   <IconButton
     label={traced ? "Trace" : "Trace is off: Dom couldn't open its trace store"}
@@ -239,7 +250,7 @@
     class="chat-ws relative grid min-h-0 overflow-hidden rounded-[1.25rem] border bg-surface max-lg:flex-1"
   >
     <nav class="pane rooms flex min-h-0 flex-col overflow-y-auto border-r px-2.5 py-4" aria-label="Chats">
-      <h2 class="mx-2.5 mb-4 font-[Georgia,serif] text-[1.75rem] leading-tight font-normal tracking-tight">Chats</h2>
+      <h2 class="mx-2.5 mb-3 text-xl leading-tight font-semibold tracking-tight">Chats</h2>
       {#if list}
         <ul class="grid gap-1">
           {#each list.chats as chat (chat.id)}
@@ -251,16 +262,10 @@
                 onclick={(event) => pick(chat, event)}
                 class={cn(
                   "flex min-h-16 items-center gap-2.5 rounded-xl px-2.5 py-2 text-meta outline-none hover:bg-look-hover",
-                  selected && "bg-look-selected text-signal shadow-[inset_3px_0_var(--selected-edge)] hover:bg-look-selected",
+                  selected && "bg-look-selected text-signal hover:bg-look-selected",
                 )}
               >
-                {#if chat.scope === "owner_dm"}
-                  <Mark size={33} class="shrink-0" />
-                {:else}
-                  <span class={cn("grid size-[33px] shrink-0 place-items-center rounded-xl", chat.scope === "group" ? "bg-look-access-tint text-look-access-ink" : "bg-raised text-signal")} aria-hidden="true">
-                    {#if chat.scope === "group"}<Users class="size-4" />{:else}<User class="size-4" />{/if}
-                  </span>
-                {/if}
+                <ChatAvatar {chat} />
                 <span class="grid min-w-0 flex-1">
                   <strong class="truncate font-semibold">{chat.scope === "owner_dm" ? "Dom" : chat.title}</strong>
                   <span class={cn("truncate text-caption", chat.typing ? "text-signal" : "text-muted-foreground")}>
@@ -356,7 +361,7 @@
     container: chat-ws / inline-size;
   }
   .chat-ws {
-    grid-template-columns: 210px minmax(0, 1fr);
+    grid-template-columns: 248px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
   }
   .chat-ws[data-inspect] {
@@ -371,12 +376,12 @@
   /* A wide screen gives the workspace the window's height below the shell, so the log scrolls and the composer stays. */
   @media (min-width: 1024px) {
     .chat-ws {
-      height: clamp(28rem, calc(100dvh - 7.5rem), 70rem);
+      height: clamp(28rem, calc(100dvh - 4.75rem), 70rem);
     }
   }
   @container chat-ws (max-width: 940px) {
     .chat-ws {
-      grid-template-columns: 184px minmax(0, 1fr);
+      grid-template-columns: clamp(200px, 26%, 240px) minmax(0, 1fr);
     }
     .chat-ws[data-inspect] {
       grid-template-columns: minmax(0, 1fr) 260px;

@@ -787,8 +787,7 @@
         <span class="flex min-w-0 gap-1 text-xs text-muted-foreground">
           <span class="min-w-0 truncate font-mono">{route.primary ? slotName(settings, route.primary) : role === "escalation" ? "Drafting's providers" : "Not set"}</span>
           {#if backups}
-            <span class="shrink-0">→ {backups} fallback{backups === 1 ? "" : "s"}</span>
-            <span class="hidden min-w-0 truncate md:block">{route.fallbacks.map(slot => slotName(settings, slot)).join(" → ")}</span>
+            <span class="shrink-0">· {backups} fallback{backups === 1 ? "" : "s"}</span>
           {/if}
         </span>
       </span>
@@ -933,7 +932,7 @@
 
     {#if section === "models"}
       <section aria-labelledby="routing-title" class="mb-8">
-        <SectionHeading id="routing-title" title="Model routes" />
+        <h2 id="routing-title" class="sr-only">Model routes</h2>
         <Card.Root class="py-0">
           <ul class="divide-y" aria-labelledby="routing-title">
             {#each JOBS as role (role)}{@render jobRow(settings, role)}{/each}
