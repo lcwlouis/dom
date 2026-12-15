@@ -165,7 +165,7 @@ class NavigationTrace:
         if raw_version != TRACE_SCHEMA_VERSION:
             raise ValueError(f"unsupported trace schema_version: {raw_version}")
         version = raw_version
-        return cls(
+        trace = cls(
             schema_version=version,
             scenario=str(data["scenario"]),
             variant=str(data["variant"]),
@@ -184,6 +184,18 @@ class NavigationTrace:
             steps=[TraceStep.from_dict(item) for item in data.get("steps") or ()],
             metadata=dict(data.get("metadata") or {}),
         )
+
+        trace.validate_step_counts()
+        return trace
+
+    def validate_step_counts(self) -> None:
+        for name, actual in (
+            ("tool_calls", len(self.steps)),
+            ("apparent_motion_steps", sum(step.apparent_motion for step in self.steps)),
+            ("verified_progress_steps", sum(step.verified_progress for step in self.steps)),
+        ):
+            if getattr(self, name) != actual:
+                raise ValueError(f"{name} does not match trace steps (expected {actual})")
 
     def to_json(self, *, indent: int | None = None) -> str:
         return json.dumps(self.to_dict(), ensure_ascii=False, indent=indent)

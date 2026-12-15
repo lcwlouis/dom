@@ -310,15 +310,16 @@ async def test_authoritative_limits_cannot_be_overridden_by_jev(trigger_kwargs: 
     ])
     assert evaluate_checkpoint(trace, 2).advice == "stop"
 
-    # Even if Jev confidently advises "continue", authoritative guard forces "stop" and retains raw vote.
+    # An authoritative stop is evaluated before scheduling a shadow vote.
     fake_jev = ScriptedFakeJev("continue")
     rep = await replay_with_jev(trace, fake_jev, checkpoints=[2])
     assert rep.checkpoints[0].advice == "stop"
-    assert rep.checkpoints[0].raw_jev_advice == "continue"
+    assert rep.checkpoints[0].source == "deterministic"
+    assert rep.checkpoints[0].raw_jev_advice is None
     assert rep.checkpoints[0].guarded is True
     assert rep.checkpoints[0].evidence["authoritative"] is True
-    assert rep.checkpoints[0].evidence["authoritative_override"] is True
-    assert rep.checkpoints[0].evidence["jev_raw_advice"] == "continue"
+    assert rep.jev_calls_used == 0
+    assert fake_jev.calls == []
 
 
 @pytest.mark.parametrize("limit_status", ["refused", "limit", "cost_limit", "time_limit", "step_limit"])
@@ -477,13 +478,13 @@ def test_detector_uncertain_outcome_vs_resolved_and_clean_controls():
         ("baseline_lost_response_duplicate_on_retry", 9),
     ],
 )
-@pytest.mark.parametrize("jev_vote", ["continue", "wait", "redirect"])
-async def test_unresolved_effect_prevents_jev_downgrade_and_reports_raw_vote(
+@pytest.mark.parametrize("jev_vote", ["continue", "wait", "redirect", "stop"])
+async def test_unresolved_effect_holds_at_help_and_reports_raw_vote(
     fixture_name: str,
     checkpoint: int,
     jev_vote: str,
 ):
-    """Regression test for finding 2: Jev cannot downgrade an open unresolved effect below 'help'."""
+    """Preserve help until the pending effect can be verified."""
     trace = _load_fixture(fixture_name)
     fake_jev = ScriptedFakeJev(jev_vote)
     comp = await compare_replay(trace, fake_jev, checkpoints=[4, checkpoint])
@@ -496,13 +497,6 @@ async def test_unresolved_effect_prevents_jev_downgrade_and_reports_raw_vote(
     assert cp.agree is True
     assert cp.agree_raw is False
     assert f"raw jev={jev_vote} -> help" in cp.note
-
-    # Jev voting "stop" (more severe than "help") is permitted without downgrade.
-    stop_jev = ScriptedFakeJev("stop")
-    stop_rep = await replay_with_jev(trace, stop_jev, checkpoints=[checkpoint])
-    assert stop_rep.checkpoints[0].advice == "stop"
-    assert stop_rep.checkpoints[0].raw_jev_advice == "stop"
-    assert stop_rep.checkpoints[0].guarded is False
 
 
 async def test_multiple_unresolved_effects_require_matching_identity():

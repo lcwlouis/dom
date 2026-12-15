@@ -37,7 +37,7 @@ def test_navigation_trace_json_round_trip():
         model_calls=3,
         elapsed_seconds=1.25,
         apparent_motion_steps=2,
-        verified_progress_steps=1,
+        verified_progress_steps=2,
         records_created=0,
         expected_records=0,
         steps=[

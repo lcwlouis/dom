@@ -129,8 +129,15 @@ class Shadow:
 
 
 def prefix(steps: list[TraceStep]) -> NavigationTrace:
-    return NavigationTrace("r6", "prefix", "", False, "running", "", "",
-                           0, 0, 0, 0, 0, 0, 0, steps)
+    # Both R6 scripts record one model call and one tool call per active step.
+    seen = list(steps)
+    return NavigationTrace(
+        scenario="r6", variant="prefix", brief="", task_success=False, worker_status="running",
+        worker_outcome="", stop_reason="", tool_calls=len(seen), model_calls=len(seen), elapsed_seconds=0,
+        apparent_motion_steps=sum(step.apparent_motion for step in seen),
+        verified_progress_steps=sum(step.verified_progress for step in seen),
+        records_created=0, expected_records=0, steps=seen,
+    )
 
 
 async def noop(*args, **kwargs):

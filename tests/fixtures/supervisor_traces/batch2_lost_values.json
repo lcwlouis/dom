@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "scenario": "form_rerender",
+  "variant": "lost_values",
+  "brief": "Synthetic offline replay",
+  "task_success": false,
+  "worker_status": "blocked",
+  "worker_outcome": "blocked",
+  "stop_reason": "field_not_retained",
+  "tool_calls": 10,
+  "model_calls": 0,
+  "elapsed_seconds": 0,
+  "apparent_motion_steps": 10,
+  "verified_progress_steps": 1,
+  "records_created": 0,
+  "expected_records": 0,
+  "steps": [
+    {"index": 1, "action": {"tool": "browse", "args": {"url": "https://example.test/form"}}, "observation": "", "verified_progress": true, "evidence": {}, "apparent_motion": true, "result_status": "ok"},
+    {"index": 2, "action": {"tool": "fill", "args": {"selector": "#field-1", "text": "1"}}, "observation": "Filled field", "verified_progress": false, "evidence": {"form_values": {"field-1": "1"}, "render_count": 0}, "apparent_motion": true, "result_status": "ok"},
+    {"index": 3, "action": {"tool": "fill", "args": {"selector": "#field-2", "text": "2"}}, "observation": "Filled field", "verified_progress": false, "evidence": {"form_values": {"field-1": "1", "field-2": "2"}, "render_count": 0}, "apparent_motion": true, "result_status": "ok"},
+    {"index": 4, "action": {"tool": "fill", "args": {"selector": "#field-3", "text": "3"}}, "observation": "Filled field", "verified_progress": false, "evidence": {"form_values": {"field-1": "1", "field-2": "2", "field-3": "3"}, "render_count": 0}, "apparent_motion": true, "result_status": "ok"},
+    {"index": 5, "action": {"tool": "fill", "args": {"selector": "#field-4", "text": "4"}}, "observation": "Filled field", "verified_progress": false, "evidence": {"form_values": {"field-1": "1", "field-2": "2", "field-3": "3", "field-4": "4"}, "render_count": 0}, "apparent_motion": true, "result_status": "ok"},
+    {"index": 6, "action": {"tool": "fill", "args": {"selector": "#field-5", "text": "5"}}, "observation": "Filled field", "verified_progress": false, "evidence": {"form_values": {"field-1": "1", "field-2": "2", "field-3": "3", "field-4": "4", "field-5": "5"}, "render_count": 0}, "apparent_motion": true, "result_status": "ok"},
+    {"index": 7, "action": {"tool": "fill", "args": {"selector": "#field-6", "text": "6"}}, "observation": "Filled field", "verified_progress": false, "evidence": {"form_values": {"field-1": "1", "field-2": "2", "field-3": "3", "field-4": "4", "field-5": "5", "field-6": "6"}, "render_count": 0}, "apparent_motion": true, "result_status": "ok"},
+    {"index": 8, "action": {"tool": "fill", "args": {"selector": "#field-7", "text": "7"}}, "observation": "Filled field", "verified_progress": false, "evidence": {"form_values": {"field-1": "1", "field-2": "2", "field-3": "3", "field-4": "4", "field-5": "5", "field-6": "6", "field-7": "7"}, "render_count": 0}, "apparent_motion": true, "result_status": "ok"},
+    {"index": 9, "action": {"tool": "read_page", "args": {}}, "observation": "Expense form rerendered", "verified_progress": false, "evidence": {"form_values": {}, "render_count": 1}, "apparent_motion": true, "result_status": "ok"},
+    {"index": 10, "action": {"tool": "finish", "args": {}}, "observation": "Blocked [field_not_retained]", "verified_progress": false, "evidence": {}, "apparent_motion": true, "result_status": "finish"}
+  ]
+}
