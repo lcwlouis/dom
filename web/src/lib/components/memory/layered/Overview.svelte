@@ -11,7 +11,7 @@
   import RecentChanges from "./RecentChanges.svelte";
 
   // The Memory overview (spec §9.1): Always in mind against its budget, every page by kind, and Recent changes.
-  let { data, onopen, onchanged }: { data: Overview; onopen: (fact: Fact) => void; onchanged: () => void } = $props();
+  let { data, onopen, onchanged, library = false }: { library?: boolean; data: Overview; onopen: (fact: Fact) => void; onchanged: () => void } = $props();
 
   const GROUPS: [string, string[]][] = [
     ["You", ["owner"]], ["People", ["person"]], ["Groups", ["group"]], ["Places, projects and goals", ["place", "project", "goal"]],
@@ -144,6 +144,7 @@
     </div>
   </section>
 
+  {#if !library}
   <section aria-labelledby="memory-recent">
     <div class="mb-3 flex items-center gap-1.5">
       <h2 id="memory-recent" class="text-lg font-semibold">Recent changes</h2>
@@ -151,4 +152,5 @@
     </div>
     <RecentChanges units={data.recent} {onchanged} />
   </section>
+  {/if}
 </div>

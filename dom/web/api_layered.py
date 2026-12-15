@@ -115,9 +115,9 @@ def _owner(app) -> int:
 
 
 @router.get(PREFIX)
-async def overview(request: Request) -> dict:
+async def overview(request: Request, library: bool = False) -> dict:
     app = await _ready(request)
-    return await _call(app, dashboard.overview, _owner(app), app.config.memory.always_in_mind_tokens)
+    return await _call(app, dashboard.overview, _owner(app), app.config.memory.always_in_mind_tokens, library)
 
 
 @router.get(PREFIX + "/page")
@@ -244,6 +244,14 @@ async def dom_action(request: Request) -> dict[str, Any]:
         await owner.record_event(app, "Removed one of Dom's interests in the dashboard")
         return {"message": "Removed."}
     if body.action == "copy" and body.text and body.text.strip():
+        journal = await asyncio.to_thread(app.home.scoped(allow_private=False).journal_entries)
+
+        def words(text: str) -> str:
+            return "".join(c for c in text.casefold() if c.isalnum())
+
+        proposed = words(body.text)
+        if not proposed or any(proposed == words(reflection.shown(entry)["entry"]) for entry in journal):
+            raise HTTPException(422, "Write a fact about yourself in your own words.")
         unit = await _call(app, dashboard.copy_to_owner, _owner(app), body.text.strip(), app.config, write=True)
         await owner.record_event(app, "Copied a line from Dom's journal to your memory page")
         return {"unit": unit, "message": "Copied to your page."}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { guardDraft } from "../draft";
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
   import Combine from "@lucide/svelte/icons/combine";
   import Plus from "@lucide/svelte/icons/plus";
@@ -15,12 +16,15 @@
   // One page (spec §9.2): its facts by layer, what's in the past and replaced wording, the facts linked from other pages,
   // and who can see its facts by default. Add a fact puts your own words on it; Merge with… folds a page about the same
   // thing into this one (owner decision B), and the page names a near-twin so the move's duplicates get found.
-  let { data, onopen, onchanged }: { data: PageView; onopen: (fact: Fact) => void; onchanged: () => void } = $props();
+  let { data, onopen, onchanged, library = false }: { library?: boolean; data: PageView; onopen: (fact: Fact) => void; onchanged: () => void } = $props();
   const LAYERS: Layer[] = ["hot", "warm", "cold"];
 
   let busy = $state(false);
   let adding = $state(false);
   let draft = $state("");
+  $effect(() => {
+    if (library && adding && draft.trim()) return guardDraft();
+  });
   let addLayer = $state<Layer>("warm");
   let merging = $state(false);
   let other = $state<number | null>(null);

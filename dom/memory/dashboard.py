@@ -104,7 +104,7 @@ def _units(conn: sqlite3.Connection, limit: int = 30) -> list[dict[str, Any]]:
     return out
 
 
-def overview(conn: sqlite3.Connection, owner_id: int, budget: int) -> dict[str, Any]:
+def overview(conn: sqlite3.Connection, owner_id: int, budget: int, library: bool = False) -> dict[str, Any]:
     hot = db.facts(conn, layers=("hot",))
     pages = []
     for row in conn.execute(
@@ -117,7 +117,15 @@ def overview(conn: sqlite3.Connection, owner_id: int, budget: int) -> dict[str, 
         pages.append({"id": row[0], "kind": row[1], "label": page_label(row[1], row[2], row[0]),
                       "default_visibility": row[3], "facts": row[4] or 0, "always_in_mind": row[5] or 0})
     inbox = conn.execute("SELECT COUNT(*) FROM memory_inbox WHERE state IN ('needs_owner', 'waiting')").fetchone()[0]
+    extra = {}
+    if library:
+        shelf = _facts(conn, owner_id, db.facts(conn, statuses=("current", "disputed")))
+        for fact in shelf:
+            audience = fact["audience"]
+            fact["group"] = audience.startswith(vis.CHAT) and vis.is_group_chat(audience.removeprefix(vis.CHAT))
+        extra["shelf"] = shelf
     return {
+        **extra,
         "budget": budget, "target": demotion.target(budget), "used": sum(tokens(f["text"]) for f in hot),
         "always_in_mind": _facts(conn, owner_id, hot),
         "pages": pages, "inbox": inbox, "recent": _units(conn),
@@ -500,7 +508,7 @@ def resolve(conn: sqlite3.Connection, owner_id: int, item_id: int, action: str, 
             if fact_id != target:
                 unit.replace(target, fact_id, reason="You accepted the change")
         unit.inbox_resolve(item_id, "resolved", fact_id=fact_id)
-    elif item["kind"] in ("unfiled", "import_fact", "journal_check") and action == "file":
+    elif item["kind"] in ("unfiled", "import_fact") and action == "file":
         if item["proposed_text"] in (screen.HELD_BACK, engine.FORGOTTEN):
             raise engine.Refused("nothing_to_file")
         target_page = _live_page(conn, page_id or item["candidate_entity_id"] or db.owner_entity(conn, owner_id))["id"]
