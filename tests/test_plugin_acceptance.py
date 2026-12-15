@@ -556,7 +556,7 @@ async def test_record_build_from_owner_card_to_review(make_app, monkeypatch, sce
     files = {"plugin/" + path: data.decode() for path, data in plugin.files.items()}
     files["tests/test_records.py"] = (
         "import unittest, domtest\nclass Records(unittest.TestCase):\n"
-        "    def test_check(self):\n        self.assertEqual(domtest.call('self_test'), 'ok')\n")
+        "    def test_check(self):\n        self.assertEqual(domtest.call_storage('self_test'), ('ok', None))\n")
     plugin_dir = "plugin" if plugin.manifest.page.uploads else "plugin/page"
     mkdir = (f"from pathlib import Path\nPath({root!r}, {plugin_dir!r}).mkdir(parents=True, exist_ok=True)\n"
              f"Path({root!r}, 'tests').mkdir(exist_ok=True)")
@@ -589,7 +589,7 @@ async def test_record_build_from_owner_card_to_review(make_app, monkeypatch, sce
         assert 'list_total = "amount"' in build.note() and "Omit entry" in build.note()
         assert "[data-record]" not in build.note()
     receipt = json.loads(row["receipt_json"])
-    assert row["outcome"] == "done", receipt
+    assert row["outcome"] == "done", json.dumps(receipt, indent=2)
     assert receipt["plugin"]["acceptance"]["result"] == "passed"
     digest = receipt["plugin"]["hash"]
     review = await app.plugins.review(name, digest)

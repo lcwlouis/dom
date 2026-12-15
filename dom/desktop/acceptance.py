@@ -469,7 +469,9 @@ async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: d
         raise
     if found is not None and found.get("result") != SKIPPED:
         outcome = {PASSED: "ok", FAILED: "failed"}.get(found.get("result"), "unknown")
-        await inspection.record("accept", "accept", outcome, "page", inspection.reason_key(found.get("reason")))
+        reason = found.get("reason")
+        fallback = "record" if reason in ("record_scale", "record_total") else None
+        await inspection.record("accept", "accept", outcome, "page", inspection.reason_key(reason, fallback))
     return found
 
 
