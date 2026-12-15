@@ -150,6 +150,7 @@
       nothing: "Nothing to say",
       held: "Held",
       failed: "Failed",
+      uncertain: "Uncertain",
       blocked: "Blocked",
       missed: "Missed",
       off: "Skipped",

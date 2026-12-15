@@ -45,6 +45,11 @@ A scheduled job is a small piece of work Dom does on a schedule and sends to you
 
 ### Set it up
 
+After downtime, Dom considers the latest scheduled time for each active job. He can catch it up once within three hours.
+After that, Jobs records it as missed. Earlier times from the outage are skipped. Jobs also shows whether an interrupted
+run continued, Telegram confirmed delivery, or the outcome is uncertain. A run with an uncertain outcome stays in
+history without repeating the work or sending its result again.
+
 **Settings → Setup → Scheduled jobs**, or `dom setup <home> jobs`, does two things. It checks what jobs need, which is
 Jev answering and a web search route that returns results; set up Models and Search first if one is missing. Then it
 turns jobs on with their budgets: the daily budget (previews count toward it) and the per-run budget, each an amount in

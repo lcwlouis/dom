@@ -241,7 +241,7 @@ class Assistant:
         async def still_wanted() -> bool:
             return app.config.assistant.enabled and self._owner() == owner
 
-        async def begin_delivery() -> bool:
+        async def begin_delivery(_expected: int) -> bool:
             """Durable before Telegram can receive the first bubble: from here a restart never sends it again."""
             return await store.kv_swap(claim, "generating", "delivering")
 

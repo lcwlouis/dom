@@ -1,0 +1,1 @@
+- **Scheduled jobs recover after restart.** Dom can deliver a saved result once, confirm delivery from Telegram receipts, and show an uncertain outcome when the evidence is incomplete. Edited, paused, and deleted jobs cannot continue an interrupted run under a different revision.

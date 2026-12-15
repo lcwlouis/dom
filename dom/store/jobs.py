@@ -5,13 +5,25 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Iterable
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 from dom.review import Revision, check_proposal
+
+if TYPE_CHECKING:
+    from dom.store.messages import RecordHook
+
 
 JOB_DRAFT_SCREEN_VERSION = 3
 _HELD_NOTICE = "jobs:held-notice:"
 _REWRITE = "jobs:rewrite:"
+# A timed retry follows a known failure. Only an uncharged failure can start over.
+_UNSAFE_REPLAY = (
+    "work_started = 1 AND draft_json IS NULL AND (retry_at IS NULL OR cost_usd > 0)"
+)
+_PENDING_DELIVERY = (
+    "state = 'deferred' AND retry_at IS NULL "
+    "AND (recovered = 1 OR (draft_json IS NOT NULL AND job_revision IS NOT NULL))"
+)
 
 
 def _run_key(prefix: str, run_id: int) -> str:
@@ -314,8 +326,12 @@ class JobsMixin:
 
     async def delete_job(self, job_id: int, expected: str, *, event: str = "", event_at: str = "") -> bool:
         def delete() -> bool:
+            from dom.turn_effects import job_run_outcome
+
+            events = [event] if event else []
             with self._tx() as conn:
-                if conn.execute("SELECT 1 FROM jobs WHERE id = ? AND updated_at = ?", (job_id, expected)).fetchone() is None:
+                job = conn.execute("SELECT title FROM jobs WHERE id = ? AND updated_at = ?", (job_id, expected)).fetchone()
+                if job is None:
                     return False
                 if conn.execute("SELECT 1 FROM job_runs WHERE job_id = ? AND state = 'delivering'", (job_id,)).fetchone() is not None:
                     raise RuntimeError("delivering")
@@ -325,11 +341,24 @@ class JobsMixin:
                 conn.executemany("DELETE FROM kv WHERE key = ?", [(_run_key(_REWRITE, run_id),) for run_id in run_ids])
                 # Preview limits are independent of whether their source job still exists.
                 conn.execute("UPDATE job_runs SET job_id = NULL WHERE job_id = ? AND slot LIKE 'preview:%'", (job_id,))
+                if self.owner_id is not None:
+                    for row in conn.execute(
+                        "SELECT * FROM job_runs WHERE job_id = ? AND slot NOT LIKE 'preview:%' "
+                        "AND (state = 'generating' OR (state = 'deferred' AND recovered = 1)) "
+                        "AND (owner_id IS NULL OR owner_id = ?)",
+                        (job_id, self.owner_id),
+                    ):
+                        run = dict(row)
+                        outcome = job_run_outcome(run) if run["state"] == "generating" else None
+                        detail = outcome.line if outcome and outcome.kind == "unclear" else "no result was sent"
+                        title = run["job_title"] or job["title"]
+                        events.append(f"Deleted job “{title}” had an unfinished run for {run['slot']}: {detail}.")
                 conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
-                if event:
-                    self._insert_owner_event(conn, event, event_at)
-            if event:
-                self._append_owner_event_transcript(event, event_at)
+                stamp = event_at or datetime.now(timezone.utc).isoformat()
+                for text in events:
+                    self._insert_owner_event(conn, text, stamp)
+            for text in events:
+                self._append_owner_event_transcript(text, stamp)
             return True
 
         return await self._run(delete)
@@ -353,7 +382,9 @@ class JobsMixin:
 
         return await self._run(select)
 
-    async def claim_job_run(self, job: dict, slot: str, at: str) -> dict[str, Any] | None:
+    async def claim_job_run(
+        self, job: dict, slot: str, at: str, *, due: datetime | None = None, owner: int | None = None,
+    ) -> dict[str, Any] | None:
         """Claim a fresh slot or take a ready deferred claim. The claim counter fences old workers."""
         def claim() -> dict[str, Any] | None:
             with self._tx() as conn:
@@ -363,13 +394,21 @@ class JobsMixin:
                 ).fetchone() is None:
                     return None
                 row = conn.execute(
-                    "INSERT INTO job_runs (job_id, slot, state, attempts, claim_seq, started_at) "
-                    "VALUES (?, ?, 'generating', 1, 1, ?) "
+                    "INSERT INTO job_runs (job_id, slot, state, attempts, claim_seq, started_at, "
+                    "job_revision, job_title, owner_id, due_at) "
+                    "VALUES (?, ?, 'generating', 1, 1, ?, ?, ?, ?, ?) "
                     "ON CONFLICT(job_id, slot) DO UPDATE SET state = 'generating', attempts = attempts + 1, "
                     "claim_seq = claim_seq + 1, retry_at = NULL, "
-                    "started_at = CASE WHEN attempts = 0 THEN excluded.started_at ELSE started_at END "
-                    "WHERE state = 'deferred' AND (retry_at IS NULL OR retry_at <= ?) RETURNING *",
-                    (job["id"], slot, at, at),
+                    "work_started = CASE WHEN retry_at IS NULL THEN work_started ELSE 0 END, "
+                    "job_revision = excluded.job_revision, job_title = excluded.job_title, "
+                    "owner_id = excluded.owner_id, due_at = COALESCE(due_at, excluded.due_at), "
+                    "started_at = CASE WHEN attempts = 0 AND recovered = 0 THEN excluded.started_at ELSE started_at END "
+                    "WHERE state = 'deferred' AND (retry_at IS NULL OR retry_at <= ?) "
+                    f"AND NOT ({_UNSAFE_REPLAY}) "
+                    "AND (job_revision IS NULL OR job_revision = excluded.job_revision) "
+                    "AND (owner_id IS NULL OR owner_id = excluded.owner_id) RETURNING *",
+                    (job["id"], slot, at, job["updated_at"], job["title"], owner if owner is not None else self.owner_id,
+                     due.isoformat() if due is not None else None, at),
                 ).fetchone()
                 if row is None:
                     return None
@@ -424,16 +463,52 @@ class JobsMixin:
 
         return await self._run(claim)
 
-    async def begin_job_delivery(self, run: dict, job: dict, text: str) -> bool:
+    async def start_job_work(self, run: dict) -> bool:
+        """Fence the first paid or external call of this attempt, including re-screening an old draft."""
+        cursor = await self._run(
+            self._conn.execute,
+            "UPDATE job_runs SET work_started = 1, draft_json = NULL "
+            "WHERE id = ? AND claim_seq = ? AND state = 'generating' "
+            "AND EXISTS (SELECT 1 FROM jobs WHERE id = job_runs.job_id AND updated_at = job_runs.job_revision "
+            "AND status = 'active')",
+            (run["id"], run["claim_seq"]),
+        )
+        return cursor.rowcount == 1
+
+    async def save_job_draft(self, run: dict, bubbles: list[str]) -> bool:
+        """Persist vetted output before it can be sent, or before any later interruption can lose it."""
+        cursor = await self._run(
+            self._conn.execute,
+            "UPDATE job_runs SET draft_json = ? WHERE id = ? AND claim_seq = ? AND state = 'generating' "
+            "AND EXISTS (SELECT 1 FROM jobs WHERE id = job_runs.job_id AND updated_at = job_runs.job_revision "
+            "AND status = 'active')",
+            (json.dumps({"stamp": run["job_revision"], "screen_version": JOB_DRAFT_SCREEN_VERSION, "bubbles": bubbles}),
+             run["id"], run["claim_seq"]),
+        )
+        return cursor.rowcount == 1
+
+    async def begin_job_delivery(self, run: dict, job: dict, text: str, *, expected: int = 1) -> bool:
         """Cross the irreversible send boundary only for the same claim and unchanged active job."""
         cursor = await self._run(
             self._conn.execute,
-            "UPDATE job_runs SET state = 'delivering', output = ?, draft_json = NULL "
+            "UPDATE job_runs SET state = 'delivering', output = ?, draft_json = NULL, delivery_expected = ? "
             "WHERE id = ? AND claim_seq = ? AND state = 'generating' "
+            "AND job_revision = ? "
             "AND EXISTS (SELECT 1 FROM jobs WHERE id = job_runs.job_id AND updated_at = ? AND status = 'active')",
-            (text, run["id"], run["claim_seq"], job["updated_at"]),
+            (text, expected, run["id"], run["claim_seq"], job["updated_at"], job["updated_at"]),
         )
         return cursor.rowcount == 1
+
+    def job_send_progress(self, run: dict, owner: int) -> RecordHook:
+        """Bind each Telegram receipt in the transaction that records its assistant message."""
+        def advance(conn, message):
+            conn.execute(
+                "UPDATE job_runs SET delivery_ids = json_insert(delivery_ids, '$[#]', ?) "
+                "WHERE id = ? AND claim_seq = ? AND state = 'delivering' AND owner_id = ? "
+                "AND NOT EXISTS (SELECT 1 FROM json_each(delivery_ids) WHERE value = ?)",
+                (message.msg_id, run["id"], run["claim_seq"], owner, message.msg_id),
+            )
+        return advance
 
     async def reserve_job_rewrite(self, run: dict) -> bool:
         """Spend the slot's one rewrite before asking the model, fenced against stale claims."""
@@ -454,18 +529,24 @@ class JobsMixin:
         self, run: dict, state: str, at: str, *, detail: str = "", output: str | None = None,
         turn_id: int | None = None, retry_at: str | None = None, job_stamp: str | None = None, event: str = "",
         waiting: bool = False, draft: list[str] | None = None,
-        held_notice: tuple[int, str, str] | None = None,
+        held_notice: tuple[int, str, str] | None = None, event_owner: int | None = None,
     ) -> tuple[dict[str, Any] | None, bool, bool]:
         """Settle only the claimed attempt. Return the saved run and whether to notify or announce an auto-pause."""
         def finish() -> tuple[dict[str, Any] | None, bool, bool]:
             notify = paused = False
+            settled_state, settled_detail = state, detail
             draft_json = (
                 json.dumps({"stamp": job_stamp, "screen_version": JOB_DRAFT_SCREEN_VERSION, "bubbles": draft})
                 if state == "deferred" and draft is not None and job_stamp is not None
                 else None
             )
             with self._tx() as conn:
-                if waiting and state == "deferred":
+                if state == "deferred" and conn.execute(
+                    "SELECT 1 FROM jobs WHERE id = ? AND updated_at = ? AND status = 'active'",
+                    (run["job_id"], job_stamp),
+                ).fetchone() is None:
+                    settled_state, settled_detail = "off", "job changed or turned off"
+                if waiting and settled_state == "deferred":
                     row = conn.execute(
                         "UPDATE job_runs SET state = 'deferred', detail = ?, output = NULL, "
                         "draft_json = COALESCE(?, draft_json), attempts = MAX(0, attempts - 1), "
@@ -479,10 +560,13 @@ class JobsMixin:
                         "UPDATE job_runs SET state = ?, detail = ?, output = ?, "
                         "draft_json = CASE WHEN ? = 'deferred' THEN COALESCE(?, draft_json) ELSE NULL END, "
                         "turn_id = COALESCE(?, turn_id), retry_at = ?, "
-                        "cost_usd = (SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE job_run_id = job_runs.id), "
-                        "finished_at = ? WHERE id = ? AND claim_seq = ? AND state IN ('generating', 'delivering') RETURNING *",
-                        (state, detail, output, state, draft_json, turn_id, retry_at,
-                         None if state == "deferred" else at, run["id"], run["claim_seq"]),
+                        # A legacy run can outlive its usage records. Preserve its recorded spend in that case.
+                        "cost_usd = COALESCE((SELECT SUM(cost_usd) FROM usage WHERE job_run_id = job_runs.id), cost_usd), "
+                        "finished_at = ? WHERE id = ? AND claim_seq = ? "
+                        "AND (state IN ('generating', 'delivering') OR (state = 'deferred' AND ? = 'deferred')) RETURNING *",
+                        (settled_state, settled_detail, output, settled_state, draft_json, turn_id,
+                         retry_at if settled_state == "deferred" else None,
+                         None if settled_state == "deferred" else at, run["id"], run["claim_seq"], run["state"]),
                     ).fetchone()
                 if row is None:
                     return None, False, False
@@ -509,13 +593,13 @@ class JobsMixin:
                     notice = {
                         "run_id": run["id"], "owner_id": str(owner), "job_public_id": public_id,
                         "title": title, "detail": detail, "paused": paused, "attempts": 0,
-                        "delivered": False, "created_at": at,
+                        "delivered": False, "in_flight": False, "created_at": at,
                     }
                     conn.execute(
                         "INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?)",
                         (_run_key(_HELD_NOTICE, run["id"]), json.dumps(notice), at),
                     )
-                events = [event] if event else []
+                events = [event] if event and (event_owner is None or self.owner_id == event_owner) else []
                 if paused:
                     events.append(f"Paused job #{job['public_id']} after 3 failed runs.")
                 for text in events:
@@ -533,30 +617,43 @@ class JobsMixin:
             )
             notices = (json.loads(row[0]) for row in rows)
             return [notice["run_id"] for notice in notices
-                    if notice["owner_id"] == str(owner) and not notice["delivered"] and notice["attempts"] < 2]
+                    if notice["owner_id"] == str(owner) and not (notice["delivered"] or notice.get("settled"))]
         return await self._run(pending)
 
-    async def claim_job_held_notice(self, run_id: int, owner: int) -> dict[str, Any] | None:
-        def claim() -> dict[str, Any] | None:
+    async def job_held_notice(self, run_id: int, owner: int) -> dict[str, Any] | None:
+        def read() -> dict[str, Any] | None:
+            row = self._conn.execute("SELECT value FROM kv WHERE key = ?", (_run_key(_HELD_NOTICE, run_id),)).fetchone()
+            if row is None:
+                return None
+            notice = json.loads(row[0])
+            if notice["owner_id"] != str(owner) or notice["delivered"] or notice.get("settled"):
+                return None
+            # Older outbox entries cannot distinguish interrupted sends from returned errors.
+            notice.setdefault("in_flight", notice["attempts"] > 0)
+            return notice
+        return await self._run(read)
+
+    async def begin_job_held_notice(self, run_id: int, owner: int) -> bool:
+        def begin() -> bool:
             key = _run_key(_HELD_NOTICE, run_id)
             with self._tx() as conn:
                 row = conn.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
                 if row is None:
-                    return None
+                    return False
                 notice = json.loads(row[0])
-                if notice["owner_id"] != str(owner) or notice["delivered"] or notice["attempts"] >= 2:
-                    return None
+                if (notice["owner_id"] != str(owner) or notice["delivered"] or notice.get("settled")
+                        or notice.get("in_flight", notice["attempts"] > 0) or notice["attempts"] >= 2):
+                    return False
                 notice["attempts"] += 1
+                notice["in_flight"] = True
                 self._write_kv(conn, {key: json.dumps(notice)})
-                return notice
-        return await self._run(claim)
+                return True
+        return await self._run(begin)
 
     async def settle_job_held_notice(
-        self, run_id: int, owner: int, at: str, *, delivered: bool, event: Callable[[bool], str] | None = None,
+        self, run_id: int, owner: int, at: str, *, delivery: str, event: Callable[[str], str],
     ) -> None:
-        """Settle a held notice's outbox once it reaches an end: `delivered`, or out of attempts. Not delivered with an
-        attempt left changes nothing. `event(delivered)` is the owner's history line for the run, written once, in
-        the same transaction as that end, so a failed first send and a delivered second never both reach it."""
+        """Persist a receipt, an explicit refusal, or an ambiguous notice send. Only refusals can be retried."""
         def settle() -> str | None:
             key = _run_key(_HELD_NOTICE, run_id)
             with self._tx() as conn:
@@ -564,33 +661,43 @@ class JobsMixin:
                 if row is None:
                     return None
                 notice = json.loads(row[0])
-                if notice["owner_id"] != str(owner) or notice.get("settled") or not (delivered or notice["attempts"] >= 2):
+                if notice["owner_id"] != str(owner) or notice.get("settled"):
                     return None
-                notice["delivered"], notice["settled"] = delivered, True
+                notice["in_flight"] = False
+                notice["delivered"] = delivery == "sent"
+                notice["settled"] = delivery != "refused" or notice["attempts"] >= 2
                 self._write_kv(conn, {key: json.dumps(notice)})
-                text = event(delivered) if event is not None else ""
-                if text:
+                text = event(delivery) if notice["settled"] else ""
+                if text and self.owner_id == owner:
                     self._insert_owner_event(conn, text, at)
-                return text
+                    return text
+                return None
         if text := await self._run(settle):
             self._append_owner_event_transcript(text, at)
 
-    async def recover_job_runs(self, at: str) -> list[dict[str, Any]]:
-        """Recover interrupted generation and return ambiguous deliveries for permanent failure settlement."""
-        def recover() -> list[dict[str, Any]]:
-            with self._tx() as conn:
-                conn.execute(
-                    "UPDATE job_runs SET state = 'deferred', detail = 'interrupted before delivery', retry_at = NULL "
-                    "WHERE state = 'generating' AND slot NOT LIKE 'preview:%'",
-                )
-                conn.execute(
-                    "UPDATE job_runs SET state = 'failed', detail = 'preview interrupted', finished_at = ?, "
-                    "cost_usd = (SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE job_run_id = job_runs.id) "
-                    "WHERE state = 'generating' AND slot LIKE 'preview:%'", (at,),
-                )
-                return [dict(row) for row in conn.execute("SELECT * FROM job_runs WHERE state = 'delivering' ORDER BY id")]
+    async def interrupted_job_runs(self) -> list[dict[str, Any]]:
+        return await self._run(lambda: [dict(row) for row in self._conn.execute(
+            "SELECT * FROM job_runs WHERE state IN ('generating', 'delivering') "
+            f"OR (state = 'deferred' AND {_UNSAFE_REPLAY}) ORDER BY id",
+        )])
 
-        return await self._run(recover)
+    async def requeue_interrupted_job(self, run: dict) -> bool:
+        """Release a safe interrupted claim without using another attempt or losing its vetted draft."""
+        cursor = await self._run(
+            self._conn.execute,
+            "UPDATE job_runs SET state = 'deferred', recovered = 1, claim_seq = claim_seq + 1, "
+            "detail = 'waiting to continue after restart', retry_at = NULL, attempts = MAX(0, attempts - 1) "
+            "WHERE id = ? AND claim_seq = ? AND state = 'generating' AND (work_started = 0 OR draft_json IS NOT NULL) "
+            "AND EXISTS (SELECT 1 FROM jobs WHERE id = job_runs.job_id AND updated_at = job_runs.job_revision "
+            "AND status = 'active')",
+            (run["id"], run["claim_seq"]),
+        )
+        return cursor.rowcount == 1
+
+    async def pending_job_deliveries(self) -> list[dict[str, Any]]:
+        return await self._run(lambda: [dict(row) for row in self._conn.execute(
+            f"SELECT * FROM job_runs WHERE {_PENDING_DELIVERY} ORDER BY id",
+        )])
 
     async def job_spend(self, start: str, end: str, *, run_id: int | None = None) -> tuple[float, float]:
         """Job spend today and the whole slot's spend. The daily total already includes this slot's calls today,
@@ -611,15 +718,15 @@ class JobsMixin:
         cutoff = before.astimezone(timezone.utc).isoformat()
         def prune() -> None:
             with self._tx() as conn:
-                ids = [row[0] for row in conn.execute(
-                    "SELECT id FROM job_runs WHERE started_at < ? AND state NOT IN ('generating', 'delivering')", (cutoff,),
-                )]
+                # Recovery settles unfinished results even when the outage outlasted history retention.
+                expired = f"started_at < ? AND state NOT IN ('generating', 'delivering') AND NOT ({_PENDING_DELIVERY})"
+                ids = [row[0] for row in conn.execute(f"SELECT id FROM job_runs WHERE {expired}", (cutoff,))]
                 conn.executemany("DELETE FROM kv WHERE key = ?", [(_run_key(_REWRITE, run_id),) for run_id in ids])
-                conn.execute("DELETE FROM job_runs WHERE started_at < ? AND state NOT IN ('generating', 'delivering')", (cutoff,))
-                # Keep unsent notices for recovery; delivered notice snapshots follow job-run retention.
+                conn.execute(f"DELETE FROM job_runs WHERE {expired}", (cutoff,))
+                # Keep unsettled notices for recovery; settled snapshots follow job-run retention.
                 rows = conn.execute(
                     "SELECT key, value FROM kv WHERE key >= ? AND key < ?", (_HELD_NOTICE, _HELD_NOTICE + "\uffff"),
                 ).fetchall()
-                keys = [(row[0],) for row in rows if (notice := json.loads(row[1]))["delivered"] and notice["created_at"] < cutoff]
+                keys = [(row[0],) for row in rows if ((notice := json.loads(row[1]))["delivered"] or notice.get("settled")) and notice["created_at"] < cutoff]
                 conn.executemany("DELETE FROM kv WHERE key = ?", keys)
         await self._run(prune)

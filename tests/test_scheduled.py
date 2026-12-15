@@ -6,6 +6,8 @@ from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.methods import SendMessage
 
 from dom.config import JobsConfig, starter_config
 from dom.doctor import _scheduled_jobs
@@ -16,7 +18,7 @@ from dom import webread
 from dom.scheduled import STEERS_BOTS_IN_MESSAGE, JobSpec, ScheduledJobs, _known_links
 from dom.scheduled_send import latest_slot, scheduled
 from dom.search import SearchOutcome
-from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, migrate_database
+from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, Store, migrate_database
 from dom.usage import check_model_allowed, request_kind
 from test_usage import online
 from tghelpers import OWNER
@@ -245,14 +247,438 @@ async def test_restart_recovers_generation_but_never_repeats_delivery(make_app, 
     await tick(app, minutes=1)
     run = await latest(app, job)
     if state == "generating":
-        assert (run["state"], run["attempts"], len(sends(app))) == ("sent", 2, 1)
+        assert (run["state"], run["attempts"], len(sends(app))) == ("sent", 1, 1)
         assert not await app.store.begin_job_delivery(old, job, "Old claim")
     else:
-        assert run["state"] == "failed" and "may have been sent" in run["detail"]
-        assert len(sends(app)) == 1  # failure notice only
-        assert not app.script.requests
+        assert run["state"] == "uncertain" and "may have been sent" in run["detail"]
+        assert not sends(app) and not app.script.requests
         await tick(app, minutes=2)
-        assert len(sends(app)) == 1
+        assert len(await owner_events(app, "delivery uncertain")) == 1
+
+
+@pytest.mark.parametrize("cut", ["busy", "paid_failure"])
+async def test_restart_never_repeats_paid_search(make_app, monkeypatch, cut):
+    app = await ready(make_app, BRIEF)
+    job = await create(app, queries=["market"])
+    search = app.search_client.search_with_meta
+    unread = app.store.get_unread
+
+    async def paid_search(query):
+        result = await search(query)
+        await app.dispatch.usage.record("search", "search", "search.test", {"cost": 0.01}, OWNER)
+        return result
+
+    async def busy_after_search(*args):
+        result = await unread(*args)
+        return (1, *result[1:]) if app.search_client.calls else result
+
+    app.search_client.search_with_meta = paid_search
+    with monkeypatch.context() as patch:
+        if cut == "busy":
+            patch.setattr(app.store, "get_unread", busy_after_search)
+        else:
+            patch.setattr(app.search_client, "items", ())
+        await tick(app)
+    first = await latest(app, job)
+    assert first["work_started"] and not first["draft_json"] and first["cost_usd"] == 0.01
+    app.scheduled = ScheduledJobs(app)
+    await tick(app, minutes=21)
+    run = await latest(app, job)
+    assert app.search_client.calls == ["market"]
+    assert run["cost_usd"] == 0.01 and run["state"] == "uncertain"
+    assert not app.script.requests and not sends(app)
+
+
+@pytest.mark.parametrize("retry", [False, True])
+async def test_restart_closes_existing_paid_deferral_without_claim(make_app, retry):
+    app = await ready(make_app, BRIEF)
+    job = await create(app, queries=["market"])
+    slot = NOW.date().isoformat()
+    run = await app.store.claim_job_run(job, slot, NOW.isoformat(), due=NOW)
+    assert await app.store.start_job_work(run)
+    # A previous worker already persisted the unsafe deferral before this version started.
+    app.store._conn.execute(
+        "UPDATE job_runs SET state = 'deferred', retry_at = ?, cost_usd = 0.01 WHERE id = ?",
+        (NOW.isoformat() if retry else None, run["id"]),
+    )
+    assert await app.store.claim_job_run(job, slot, NOW.isoformat(), due=NOW) is None
+    app.scheduled = ScheduledJobs(app)
+    await tick(app, minutes=1)
+    settled = await latest(app, job)
+    assert settled["state"] == "uncertain" and settled["claim_seq"] == run["claim_seq"]
+    assert not app.search_client.calls and not app.script.requests and not sends(app)
+
+
+async def interrupt_after_draft(app, monkeypatch):
+    from dom.telegram import executor
+
+    class PowerLoss(BaseException):
+        pass
+
+    async def crash(*args, **kwargs):
+        raise PowerLoss
+
+    with monkeypatch.context() as patch:
+        patch.setattr(executor, "perform", crash)
+        with pytest.raises(PowerLoss):
+            await tick(app)
+    app.scheduled = ScheduledJobs(app)
+
+
+@pytest.mark.parametrize("cut", ["flood_wait", "first_receipt"])
+@pytest.mark.parametrize("change", ["pause", "resume", "deleted"])
+async def test_restart_checks_revision_before_each_send(make_app, monkeypatch, cut, change):
+    from aiogram.exceptions import TelegramRetryAfter
+
+    app = await ready(make_app, '{"bubbles":[{"text":"First."},{"text":"Second."}]}')
+    job = await create(app)
+    await interrupt_after_draft(app, monkeypatch)
+    send = app.bot.send_message
+    record = app.store.record_new_message
+    attempts = []
+
+    async def change_job():
+        if change == "deleted":
+            # The normal delete API refuses in-flight delivery. Simulate a vanished row at the send boundary.
+            app.store._conn.execute("DELETE FROM jobs WHERE id = ?", (job["id"],))
+            return
+        assert await app.scheduled.pause(job["public_id"], job["updated_at"])
+        if change == "resume":
+            assert await app.scheduled.resume(job["public_id"])
+
+    async def send_message(chat_id, text, **kwargs):
+        attempts.append(text)
+        if cut == "flood_wait" and len(attempts) == 1:
+            raise TelegramRetryAfter(method=SendMessage(chat_id=chat_id, text=text), message="wait", retry_after=1)
+        return await send(chat_id, text, **kwargs)
+
+    async def sleep(seconds):
+        if attempts == ["First."] and cut == "flood_wait":
+            await change_job()
+
+    async def after_receipt(message, *args, **kwargs):
+        result = await record(message, *args, **kwargs)
+        if message.text == "First." and cut == "first_receipt":
+            await change_job()
+        return result
+
+    monkeypatch.setattr(app.bot, "send_message", send_message)
+    monkeypatch.setattr(app.store, "record_new_message", after_receipt)
+    monkeypatch.setattr(app, "sleep", sleep)
+    await tick(app, minutes=1)
+    assert attempts == ["First."]
+    if change == "deleted":
+        assert await app.store.get_job(job["id"]) is None
+        assert len(sends(app)) == (cut == "first_receipt")
+        return
+    run = await latest(app, job)
+    assert len(json.loads(run["delivery_ids"])) == (cut == "first_receipt")
+    if cut == "first_receipt":
+        assert run["state"] == "uncertain" and "1 of 2" in run["detail"]
+    else:
+        assert run["state"] == "off" and not sends(app)
+
+
+@pytest.mark.parametrize("restart", [False, True])
+async def test_restart_delivers_vetted_draft_at_run_cap(make_app, monkeypatch, restart):
+    app = await ready(make_app, BRIEF, run_usd=0.02)
+    job = await create(app)
+    decide = app.jev.decide
+
+    async def paid_screen(*args, **kwargs):
+        result = await decide(*args, **kwargs)
+        await app.dispatch.usage.record("job", "screen", "screen.test", {"cost": 0.02}, OWNER)
+        return result
+
+    monkeypatch.setattr(app.jev, "decide", paid_screen)
+    if restart:
+        await interrupt_after_draft(app, monkeypatch)
+        assert (await latest(app, job))["draft_json"]
+    await tick(app, minutes=1)
+    run = await latest(app, job)
+    assert (run["state"], run["cost_usd"]) == ("sent", 0.02)
+    assert [m[2] for m in sends(app)] == ["Here is the morning brief."]
+    assert len(app.jev.calls) == len(app.script.requests) == 1
+
+
+@pytest.mark.parametrize("cut, expected, sends_before", [
+    ("claimed", "sent", 0),
+    ("searched", "uncertain", 0),
+    ("stored", "sent", 0),
+    ("partly_delivered", "uncertain", 1),
+    ("telegram_ack_without_receipt", "uncertain", 2),
+    ("delivered", "sent", 2),
+])
+async def test_restart_at_job_run_boundaries(make_app, monkeypatch, cut, expected, sends_before):
+    from dom.telegram import executor
+
+    class PowerLoss(BaseException):
+        pass
+
+    brief = '{"bubbles":[{"text":"A market update."},{"text":"A second update."}]}'
+    app = await ready(make_app, brief, brief)
+    job = await create(app, queries=["market"])
+    with monkeypatch.context() as patch:
+        if cut == "claimed":
+            target, method = app.store, "claim_job_run"
+        elif cut == "searched":
+            target, method = app.search_client, "search_with_meta"
+        elif cut == "stored":
+            target, method = executor, "perform"
+        elif cut == "delivered":
+            target, method = app.store, "finish_job_run"
+        elif cut == "partly_delivered":
+            target, method = app.store, "record_new_message"
+        else:
+            target, method = app.bot, "send_message"
+        original = getattr(target, method)
+
+        async def crash(*args, **kwargs):
+            if cut in ("stored", "delivered"):
+                raise PowerLoss
+            result = await original(*args, **kwargs)
+            if cut == "partly_delivered" and args[0].text != "A market update.":
+                return result
+            if cut == "telegram_ack_without_receipt" and args[1] != "A second update.":
+                return result
+            raise PowerLoss
+
+        patch.setattr(target, method, crash)
+        with pytest.raises(PowerLoss):
+            await tick(app)
+    interrupted = await latest(app, job)
+    assert len(sends(app)) == sends_before
+    app.store.close()
+    app.store = Store(app.home.root, OWNER)
+    app.scheduled = ScheduledJobs(app)
+    await tick(app, minutes=1)
+    recovered = await latest(app, job)
+    assert recovered["id"] == interrupted["id"]
+    assert recovered["state"] == expected
+    if cut == "searched":
+        assert not app.script.requests and "uncertain" in recovered["detail"]
+    if cut in ("stored", "delivered"):
+        assert len(app.script.requests) == 1
+    assert app.search_client.calls == ["market"]
+    assert [item[2] for item in sends(app)] == {
+        "claimed": ["A market update.", "A second update."],
+        "searched": [],
+        "stored": ["A market update.", "A second update."],
+        "partly_delivered": ["A market update."],
+        "telegram_ack_without_receipt": ["A market update.", "A second update."],
+        "delivered": ["A market update.", "A second update."],
+    }[cut]
+    for minute in (2, 3):
+        app.scheduled = ScheduledJobs(app)
+        await tick(app, minutes=minute)
+        assert await latest(app, job) == recovered
+
+
+@pytest.mark.parametrize("change", ["edit", "pause", "resume", "delete"])
+@pytest.mark.parametrize("cut", ["claimed", "searched", "stored", "delivered"])
+async def test_restart_uses_the_interrupted_revision(make_app, monkeypatch, change, cut):
+    from dom.telegram import executor
+
+    class PowerLoss(BaseException):
+        pass
+
+    app = await ready(make_app, BRIEF, BRIEF)
+    job = await create(app, title="Original", queries=["original query"])
+    if cut == "claimed":
+        target, method = app.store, "claim_job_run"
+    elif cut == "searched":
+        target, method = app.search_client, "search_with_meta"
+    elif cut == "stored":
+        target, method = executor, "perform"
+    else:
+        target, method = app.store, "finish_job_run"
+    original = getattr(target, method)
+
+    async def crash(*args, **kwargs):
+        if cut in ("claimed", "searched"):
+            await original(*args, **kwargs)
+        raise PowerLoss
+
+    with monkeypatch.context() as patch:
+        patch.setattr(target, method, crash)
+        with pytest.raises(PowerLoss):
+            await tick(app)
+    old_run = await latest(app, job)
+    if change == "edit":
+        assert await app.scheduled.update(
+            job["public_id"], job["updated_at"], spec(title="Edited", queries=["new query"], at="08:01"),
+        )
+    elif change == "delete":
+        deleted, reason = await app.scheduled.delete(job["public_id"], job["updated_at"])
+        if cut == "delivered":
+            assert not deleted and "being delivered" in reason
+        else:
+            assert deleted
+    else:
+        assert await app.scheduled.pause(job["public_id"], job["updated_at"])
+        if change == "resume":
+            paused = await app.store.get_job(job["id"])
+            assert await app.scheduled.resume(job["public_id"], paused["updated_at"])
+
+    app.scheduled = ScheduledJobs(app)
+    await tick(app, minutes=2)
+    if change == "delete" and cut != "delivered":
+        events = await owner_events(app, "had an unfinished run")
+        assert old_run["slot"] in events[0]
+        assert ("work outcome uncertain" in events[0]) == (cut == "searched")
+        assert await app.store.get_job_run(old_run["id"]) is None
+    else:
+        run = await latest(app, job)
+        assert run["job_revision"] == job["updated_at"] and run["id"] == old_run["id"]
+        assert run["state"] == {"claimed": "off", "searched": "uncertain", "stored": "off", "delivered": "sent"}[cut]
+        current = await app.store.get_job(job["id"])
+        assert current["status"] == ("paused" if change == "pause" else "active")
+        assert current["failures"] == 0
+        if cut in ("searched", "delivered"):
+            events = await owner_events(app, "Original")
+            assert len(events) == 1 and "Edited" not in events[0]
+    assert app.search_client.calls == ([] if cut == "claimed" else ["original query"])
+    assert len(sends(app)) == (1 if cut == "delivered" else 0)
+
+
+@pytest.mark.parametrize("cut, state", [("no_claim", "sent"), ("expired_pending", "missed")])
+async def test_restart_respects_the_existing_catch_up_window(make_app, cut, state):
+    app = await ready(make_app, BRIEF)
+    job = await create(app)
+    if cut == "expired_pending":
+        await app.store.claim_job_run(job, NOW.date().isoformat(), NOW.isoformat(), due=NOW, owner=OWNER)
+    app.scheduled = ScheduledJobs(app)
+    await tick(app, minutes=179 if cut == "no_claim" else 180)
+    run = await latest(app, job)
+    assert run["state"] == state
+    if cut == "expired_pending":
+        assert len(await owner_events(app, "three-hour window closed")) == 1
+    app.scheduled = ScheduledJobs(app)
+    await tick(app, minutes=181)
+    assert await latest(app, job) == run
+    assert len(sends(app)) == (1 if state == "sent" else 0)
+
+
+async def test_stored_job_waiting_for_delivery_expires_after_a_long_outage(make_app, monkeypatch):
+    app = await ready(make_app, BRIEF)
+    job = await create(app)
+    compose = app.dispatch._compose_turn
+
+    async def owner_writes(*args, **kwargs):
+        actions = await compose(*args, **kwargs)
+        await app.store.record_new_message(StoredMessage(
+            chat_id=str(OWNER), msg_id=9001, sender_user_id=OWNER, role="user",
+            visibility_scope="owner_private", text="one moment", created_at=NOW.isoformat(),
+        ))
+        return actions
+
+    with monkeypatch.context() as patch:
+        patch.setattr(app.dispatch, "_compose_turn", owner_writes)
+        await tick(app)
+    pending = await latest(app, job)
+    assert pending["state"] == "deferred" and pending["draft_json"] and not sends(app)
+    app.scheduled = ScheduledJobs(app)
+    await app.store.prune_job_runs(NOW + timedelta(days=2))
+    await tick(app, days=62, minutes=180)
+    run = await app.store.get_job_run(pending["id"])
+    assert run["state"] == "missed" and run["draft_json"] is None
+    assert len(await owner_events(app, "three-hour window closed")) == 1
+    assert len(app.script.requests) == 1 and not sends(app)
+
+
+@pytest.mark.parametrize("version", [78, 80, 82])
+@pytest.mark.parametrize("path", ["busy", "due_retry"])
+@pytest.mark.parametrize("evidence", ["paid", "usage_only", "spend_only", "unknown"])
+async def test_upgrade_never_replays_legacy_deferral(tmp_path, make_app, version, path, evidence):
+    db = tmp_path / "state.db"
+    at = NOW.isoformat()
+    created = (NOW - timedelta(minutes=10)).isoformat()
+    retry = path == "due_retry"
+    recorded = 0.01 if evidence in ("paid", "spend_only") else 0.0
+    ledger = 0.01 if evidence in ("paid", "usage_only") else 0.0
+    with sqlite3.connect(db) as conn:
+        for number, migration in MIGRATIONS:
+            if number <= version:
+                conn.executescript((MIGRATIONS_DIR / migration).read_text())
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == version
+        assert "work_started" not in {row[1] for row in conn.execute("PRAGMA table_info(job_runs)")}
+        conn.execute(
+            "INSERT INTO jobs (id, title, instruction, queries_json, days, at, source, created_at, updated_at) "
+            "VALUES (1, 'Daily brief', 'Write a short brief.', ?, 127, '08:00', 'dashboard', ?, ?)",
+            (json.dumps(["market"]), created, created),
+        )
+        conn.execute(
+            "INSERT INTO job_runs (id, job_id, slot, state, attempts, deferrals, claim_seq, retry_at, detail, "
+            "cost_usd, started_at) VALUES (1, 1, ?, 'deferred', ?, ?, 1, ?, ?, ?, ?)",
+            (NOW.date().isoformat(), int(retry), int(not retry), at if retry else None,
+             "model unavailable" if retry else "busy", recorded, at),
+        )
+        if ledger:
+            conn.execute(
+                "INSERT INTO usage (at, kind, model, endpoint_host, chat_id, input_tokens, output_tokens, "
+                "cost_usd, fallback, job_run_id) VALUES (?, 'search', 'search', 'search.test', ?, 0, 0, ?, 0, 1)",
+                (at, OWNER, ledger),
+            )
+
+    assert migrate_database(db) == migrate_database(db) == MIGRATIONS[-1][0]
+    for minute in (1, 2):
+        # Each app opens its own Store against the same migrated database.
+        app = await ready(make_app, BRIEF, BRIEF)
+        search = app.search_client.search_with_meta
+
+        async def paid_search(query):
+            result = await search(query)
+            await app.dispatch.usage.record("search", "search", "search.test", {"cost": 0.01}, OWNER)
+            return result
+
+        app.search_client.search_with_meta = paid_search
+        await tick(app, minutes=minute)
+        run = await app.store.get_job_run(1)
+        charges = app.store._conn.execute(
+            "SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE job_run_id = 1",
+        ).fetchone()[0]
+        assert (run["claim_seq"], run["state"], run["cost_usd"], charges) == (
+            1, "uncertain", max(recorded, ledger), ledger,
+        )
+        assert not app.search_client.calls and not app.script.requests and not sends(app)
+
+    await online(app, OWNER)
+    await tick(app, days=1)
+    fresh = await app.store.job_run(1, (NOW + timedelta(days=1)).date().isoformat())
+    assert (fresh["state"], fresh["cost_usd"]) == ("sent", 0.01)
+    assert app.search_client.calls == ["market"]
+    assert [message[2] for message in sends(app)] == ["Here is the morning brief."]
+
+
+async def test_legacy_interrupted_runs_migrate_without_inventing_receipts(make_app):
+    app = await ready(make_app, BRIEF)
+    path = app.home.root / "legacy" / "state.db"
+    path.parent.mkdir()
+    with sqlite3.connect(path) as conn:
+        for version, migration in MIGRATIONS:
+            if version <= 81:
+                conn.executescript((MIGRATIONS_DIR / migration).read_text())
+        conn.execute(
+            "INSERT INTO jobs (id, title, instruction, queries_json, days, at, source, created_at, updated_at) "
+            "VALUES (1, 'Legacy job', 'A brief', '[]', 127, '08:00', 'dashboard', ?, ?)",
+            ((NOW - timedelta(minutes=10)).isoformat(),) * 2,
+        )
+        conn.executemany(
+            "INSERT INTO job_runs (id, job_id, slot, state, started_at, detail) VALUES (?, 1, ?, ?, ?, ?)",
+            [(5, "2026-01-03", "deferred", NOW.isoformat(), "interrupted before delivery"),
+             (6, "2026-01-04", "delivering", NOW.isoformat(), ""),
+             (20, "2026-01-05", "sent", NOW.isoformat(), "")],
+        )
+        conn.execute("DELETE FROM job_runs WHERE id = 20")
+    app.store.close()
+    app.store = Store(path.parent, OWNER)
+    app.scheduled = ScheduledJobs(app)
+    await tick(app)
+    old_runs = [await app.store.get_job_run(i) for i in (5, 6)]
+    assert [row["state"] for row in old_runs] == ["uncertain", "uncertain"]
+    assert all(row["delivery_expected"] is None and row["delivery_ids"] == "[]" for row in old_runs)
+    assert (await app.store.job_runs(1))[0]["id"] > 20
+    assert not app.store._conn.execute("PRAGMA foreign_key_check").fetchall()
 
 
 async def test_all_searches_fail_retry_at_twenty_and_sixty_then_count_one_failed_slot(make_app):
@@ -417,7 +843,7 @@ async def test_an_undecided_output_whose_notice_fails_says_so_in_the_event(make_
     app.jev.answer = lambda *_: verdict(confidence=0.3)
 
     async def down(*args, **kwargs):
-        raise RuntimeError("telegram down")
+        raise TelegramBadRequest(SendMessage(chat_id=OWNER, text="notice"), "telegram down")
 
     monkeypatch.setattr(app.bot, "send_message", down)
     job = await create(app)
@@ -439,7 +865,7 @@ async def test_a_held_notice_sent_on_its_second_attempt_leaves_one_event_saying_
     send = app.bot.send_message
 
     async def down(*args, **kwargs):
-        raise RuntimeError("telegram down")
+        raise TelegramBadRequest(SendMessage(chat_id=OWNER, text="notice"), "telegram down")
 
     monkeypatch.setattr(app.bot, "send_message", down)
     job = await create(app)
@@ -767,16 +1193,17 @@ async def test_invalid_model_final_retries_instead_of_counting_as_nothing(make_a
     assert not sends(app)
 
 
-async def test_interrupted_cost_is_counted_before_the_next_paid_attempt(make_app):
+async def test_interrupted_cost_is_recorded_without_another_paid_attempt(make_app):
     app = await ready(make_app, BRIEF, day_usd="unlimited", run_usd=0.02)
     job = await create(app)
     old = await app.store.claim_job_run(job, NOW.date().isoformat(), NOW.isoformat())
+    assert await app.store.start_job_work(old)
     await app.store.record_usage(NOW.isoformat(), "job", "fake", "provider.test", OWNER, 0, 0, 0.02, 0, job_run_id=old["id"])
     await tick(app)
     run = await latest(app, job)
-    assert (run["state"], run["attempts"], run["cost_usd"]) == ("blocked", 2, 0.02)
-    assert not app.script.requests and len(sends(app)) == 1
-    assert "job run budget reached" in sends(app)[0][2]
+    assert (run["state"], run["attempts"], run["cost_usd"]) == ("uncertain", 1, 0.02)
+    assert not app.script.requests and not sends(app)
+    assert len(await owner_events(app, "work outcome uncertain")) == 1
 
 
 async def test_later_slot_is_not_run_for_a_job_created_after_its_time(make_app):
@@ -1026,12 +1453,14 @@ async def test_edit_between_still_wanted_and_finish_discards_stale_draft(make_ap
     monkeypatch.setattr(app.dispatch, "_compose_turn", write_during_compose)
     monkeypatch.setattr(app.store, "finish_job_run", edit_before_finish)
     await tick(app)
-    assert (await latest(app, job))["state"] == "deferred" and not sends(app)
+    assert (await latest(app, job))["state"] == "off" and not sends(app)
 
     monkeypatch.setattr(app.dispatch, "_compose_turn", compose)
     monkeypatch.setattr(app.store, "finish_job_run", finish)
     await app.store.mark_chat_read(OWNER, 9002)
-    await tick(app, minutes=21)  # 08:21 after edit to 08:20
+    await tick(app, minutes=21)  # The edited job keeps one slot per local day.
+    assert not sends(app)
+    await tick(app, days=1, minutes=21)
 
     run = await latest(app, job)
     assert (run["state"], run["output"], run["draft_json"]) == ("sent", "New brief.", None)
@@ -1106,7 +1535,7 @@ async def test_an_imported_job_is_never_saved_through_create(make_app):
     assert await app.store.list_jobs() == []
 
 
-async def test_an_error_while_settling_a_run_fails_it_and_tells_the_owner(make_app, monkeypatch):
+async def test_an_error_while_settling_a_run_uses_the_delivery_receipt(make_app, monkeypatch):
     app = await ready(make_app, BRIEF)
     job = await create(app)
     real = app.store.finish_job_run
@@ -1121,10 +1550,10 @@ async def test_an_error_while_settling_a_run_fails_it_and_tells_the_owner(make_a
     monkeypatch.setattr(app.store, "finish_job_run", finish)
     await tick(app)
     run = await latest(app, job)
-    assert run["state"] == "failed" and run["finished_at"] is not None
-    assert run["detail"].startswith("unexpected error (OperationalError)") and "model" not in run["detail"]
-    assert len(await owner_events(app, "unexpected error (OperationalError)")) == 1
-    assert any("Scheduled job failed" in call[2] for call in sends(app))
+    assert run["state"] == "sent" and run["finished_at"] is not None
+    assert "Telegram confirmed delivery" in run["detail"]
+    assert len(await owner_events(app, "Telegram confirmed delivery")) == 1
+    assert len(sends(app)) == 1
 
 
 async def test_an_unexpected_error_in_a_run_is_not_called_a_model_outage(make_app, monkeypatch):
@@ -1280,7 +1709,7 @@ async def test_held_notice_recovers_after_settlement_failure(make_app, monkeypat
     if failure == 'telegram':
         send = app.bot.send_message
         async def down(*args, **kwargs):
-            raise RuntimeError('temporary failure')
+            raise TelegramBadRequest(SendMessage(chat_id=OWNER, text="notice"), "temporary failure")
         monkeypatch.setattr(app.bot, 'send_message', down)
         await tick(app)
         monkeypatch.setattr(app.bot, 'send_message', send)
@@ -1313,7 +1742,7 @@ async def test_search_as_a_subject_does_not_trigger_a_rewrite(make_app, text):
     assert len(app.script.requests) == 1
 
 
-async def test_rewrite_limit_survives_interruption_and_reclaim(make_app, monkeypatch):
+async def test_interrupted_rewrite_does_not_repeat_paid_work(make_app, monkeypatch):
     meta = 'Headline. The rest of what I pulled was index pages and old dates.'
     clean = 'A clean headline.'
     app = await ready(make_app, *[json.dumps({'bubbles': [{'text': text}]}) for text in (meta, meta, clean)])
@@ -1330,11 +1759,11 @@ async def test_rewrite_limit_survives_interruption_and_reclaim(make_app, monkeyp
     monkeypatch.setattr(app.dispatch, '_compose_turn', interrupted)
     with pytest.raises(asyncio.CancelledError):
         await tick(app)
-    assert (await latest(app, job))['state'] == 'deferred'
+    assert (await latest(app, job))['state'] == 'generating'
     app.scheduled = ScheduledJobs(app)
     await tick(app, minutes=1)
-    assert (await latest(app, job))['state'] == 'held'
-    assert calls == 3 and clean not in [message[2] for message in sends(app)]
+    assert (await latest(app, job))['state'] == 'uncertain'
+    assert calls == 2 and not sends(app)
 
 
 @pytest.mark.parametrize('boundary', ['before_claim', 'after_send'])
@@ -1343,10 +1772,10 @@ async def test_held_notice_outbox_survives_each_ambiguous_boundary(make_app, mon
     app.jev.answer = lambda state, key: verdict('yes' if key == 'h1' else 'no')
     job = await create(app)
     if boundary == 'before_claim':
-        original = app.store.claim_job_held_notice
+        original = app.store.begin_job_held_notice
         async def crash(*args, **kwargs):
             raise asyncio.CancelledError
-        monkeypatch.setattr(app.store, 'claim_job_held_notice', crash)
+        monkeypatch.setattr(app.store, 'begin_job_held_notice', crash)
     else:
         original = app.scheduled._notice
         async def crash(*args, **kwargs):
@@ -1356,38 +1785,37 @@ async def test_held_notice_outbox_survives_each_ambiguous_boundary(make_app, mon
     with pytest.raises(asyncio.CancelledError):
         await tick(app)
     if boundary == 'before_claim':
-        monkeypatch.setattr(app.store, 'claim_job_held_notice', original)
+        monkeypatch.setattr(app.store, 'begin_job_held_notice', original)
     app.scheduled = ScheduledJobs(app)
     await tick(app, minutes=1)
     run = await latest(app, job)
     row = await held_notice_state(app, run['id'])
-    assert (row['attempts'], row['delivered']) == ((1, True) if boundary == 'before_claim' else (2, True))
-    assert len(sends(app)) == (1 if boundary == 'before_claim' else 2)
+    assert (row['attempts'], row['delivered'], row['settled']) == (1, boundary == 'before_claim', True)
+    assert len(sends(app)) == 1
     await tick(app, minutes=2)
-    assert len(sends(app)) == (1 if boundary == 'before_claim' else 2)
+    assert len(sends(app)) == 1
 
 
-async def test_two_ambiguous_held_notice_sends_cannot_repeat_again(make_app, monkeypatch):
+async def test_held_notice_with_unknown_send_outcome_is_never_retried(make_app, monkeypatch):
     app = await ready(make_app, BRIEF)
-    app.jev.answer = lambda state, key: verdict('yes' if key == 'h1' else 'no')
+    app.jev.answer = lambda *_: verdict(confidence=0.3)
     job = await create(app)
-    original = app.scheduled._notice
-    async def crash_after_send(*args, **kwargs):
-        await original(*args, **kwargs)
-        raise asyncio.CancelledError
-    monkeypatch.setattr(app.scheduled, '_notice', crash_after_send)
-    with pytest.raises(asyncio.CancelledError):
+    send = app.bot.send_message
+
+    async def lost_response(*args, **kwargs):
+        await send(*args, **kwargs)
+        raise TimeoutError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(app.bot, 'send_message', lost_response)
         await tick(app)
     app.scheduled = ScheduledJobs(app)
-    monkeypatch.setattr(app.scheduled, '_notice', crash_after_send)
-    with pytest.raises(asyncio.CancelledError):
-        await tick(app, minutes=1)
-    app.scheduled = ScheduledJobs(app)
-    await tick(app, minutes=2)
+    await tick(app, minutes=1)
     run = await latest(app, job)
     row = await held_notice_state(app, run['id'])
-    assert (row['attempts'], row['delivered']) == (2, False)
-    assert len(sends(app)) == 2
+    assert (row['attempts'], row['delivered'], row['settled']) == (1, False, True)
+    assert len(sends(app)) == 1
+    assert len(await owner_events(app, "Delivery of the notice is uncertain")) == 1
 
 
 async def test_failed_held_notice_retries_without_a_restart(make_app, monkeypatch):
@@ -1396,7 +1824,7 @@ async def test_failed_held_notice_retries_without_a_restart(make_app, monkeypatc
     job = await create(app)
     send = app.bot.send_message
     async def down(*args, **kwargs):
-        raise RuntimeError('temporary failure')
+        raise TelegramBadRequest(SendMessage(chat_id=OWNER, text="notice"), "temporary failure")
     monkeypatch.setattr(app.bot, 'send_message', down)
     await tick(app)
     monkeypatch.setattr(app.bot, 'send_message', send)
@@ -1414,7 +1842,7 @@ async def test_pending_held_notice_is_never_sent_to_a_new_owner(make_app, monkey
     job = await create(app)
     send = app.bot.send_message
     async def down(*args, **kwargs):
-        raise RuntimeError('temporary failure')
+        raise TelegramBadRequest(SendMessage(chat_id=OWNER, text="notice"), "temporary failure")
     monkeypatch.setattr(app.bot, 'send_message', down)
     await tick(app)
     monkeypatch.setattr(app.bot, 'send_message', send)
@@ -1484,7 +1912,7 @@ async def test_pending_held_notice_survives_run_pruning_until_delivered(make_app
     job = await create(app)
     send = app.bot.send_message
     async def down(*args, **kwargs):
-        raise RuntimeError('temporary failure')
+        raise TelegramBadRequest(SendMessage(chat_id=OWNER, text="notice"), "temporary failure")
     monkeypatch.setattr(app.bot, 'send_message', down)
     await tick(app)
     run = await latest(app, job)
