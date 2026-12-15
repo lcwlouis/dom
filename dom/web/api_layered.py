@@ -43,6 +43,7 @@ class Strict(BaseModel):
 
 
 class FactAction(Strict):
+    version: str
     id: int
     action: Literal["correct", "layer", "visibility", "confirm", "policy", "move", "retire", "restore"]
     value: str | int | None = Field(default=None)
@@ -72,6 +73,7 @@ class Forget(Strict):
 class Undo(Strict):
     unit: int
     partial: bool = False
+    expected: list[int] | None = None
 
 
 class Keep(Strict):
@@ -98,6 +100,8 @@ async def _ready(request: Request):
 
 
 def _refused(error: engine.Refused) -> HTTPException:
+    if error.code == "stale_fact":
+        return HTTPException(409, "This fact changed since you opened it. Your changes were not saved. Reloading the fact.")
     return HTTPException(422, REFUSALS.get(error.code, f"Dom couldn't do that ({error.code})."))
 
 
@@ -115,9 +119,9 @@ def _owner(app) -> int:
 
 
 @router.get(PREFIX)
-async def overview(request: Request) -> dict:
+async def overview(request: Request, library: bool = False) -> dict:
     app = await _ready(request)
-    return await _call(app, dashboard.overview, _owner(app), app.config.memory.always_in_mind_tokens)
+    return await _call(app, dashboard.overview, _owner(app), app.config.memory.always_in_mind_tokens, library)
 
 
 @router.get(PREFIX + "/page")
@@ -136,7 +140,7 @@ async def fact(request: Request, id: int) -> dict:
 async def act(request: Request) -> dict:
     app = await _ready(request)
     body = await _input(request, FactAction, 8192)
-    unit = await _call(app, dashboard.act, _owner(app), body.id, body.action, body.value, app.config, write=True)
+    unit = await _call(app, dashboard.act, _owner(app), body.id, body.action, body.value, app.config, body.version, write=True)
     await owner.record_event(app, "Changed a memory fact in the dashboard")
     return {"unit": unit}
 
@@ -184,8 +188,8 @@ async def forget(request: Request) -> dict:
 @router.post(PREFIX + "/undo")
 async def undo(request: Request) -> dict:
     app = await _ready(request)
-    body = await _input(request, Undo, 1024)
-    unit = await _call(app, dashboard.undo, body.unit, body.partial, write=True)
+    body = await _input(request, Undo, 256 * 1024)
+    unit = await _call(app, dashboard.undo, body.unit, body.partial, body.expected, _owner(app), app.config, write=True)
     await owner.record_event(app, "Undid a memory change in the dashboard")
     return {"unit": unit, "message": "Undone."}
 
@@ -244,6 +248,14 @@ async def dom_action(request: Request) -> dict[str, Any]:
         await owner.record_event(app, "Removed one of Dom's interests in the dashboard")
         return {"message": "Removed."}
     if body.action == "copy" and body.text and body.text.strip():
+        journal = await asyncio.to_thread(app.home.scoped(allow_private=False).journal_entries)
+
+        def words(text: str) -> str:
+            return "".join(c for c in text.casefold() if c.isalnum())
+
+        proposed = words(body.text)
+        if not proposed or any(proposed == words(reflection.shown(entry)["entry"]) for entry in journal):
+            raise HTTPException(422, "Write a fact about yourself in your own words.")
         unit = await _call(app, dashboard.copy_to_owner, _owner(app), body.text.strip(), app.config, write=True)
         await owner.record_event(app, "Copied a line from Dom's journal to your memory page")
         return {"unit": unit, "message": "Copied to your page."}

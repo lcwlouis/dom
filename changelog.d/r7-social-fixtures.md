@@ -1,0 +1,1 @@
+- **Social continuity evaluation.** Added offline checks for how Dom handles closings, callbacks, and conversation during long tasks.

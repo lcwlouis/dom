@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { guardDraft } from "../draft";
   import Copy from "@lucide/svelte/icons/copy";
   import Heart from "@lucide/svelte/icons/heart";
   import NotebookPen from "@lucide/svelte/icons/notebook-pen";
@@ -16,10 +17,13 @@
   // (Remove only, #211), and his recent journal, whose lines you may copy to your own page. His world sits below.
   // Copy opens the line in an edit box first: it is Dom's diary, in his voice, so you reword it to be about you before
   // it is saved (owner decision C).
-  let { data, onchanged }: { data: DomLife; onchanged: () => void } = $props();
+  let { data, onchanged, library = false }: { library?: boolean; data: DomLife; onchanged: () => void } = $props();
   let busy = $state(false);
   let copying = $state<number | null>(null); // which journal entry has its edit box open
   let draft = $state("");
+  $effect(() => {
+    if (library && copying !== null && draft.trim()) return guardDraft();
+  });
 
   // The edit box opens with the line in it, focused and selected, ready to reword.
   function focusNow(box: HTMLTextAreaElement) {
@@ -28,12 +32,15 @@
   }
 
   function startCopy(index: number, text: string) {
+    if (library && copying !== null && draft.trim() && !window.confirm("Discard this draft?")) return;
     copying = index;
-    draft = text;
+    draft = library ? "" : text;
   }
 
+  const normalize = (text: string) => text.toLocaleLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const duplicate = $derived(library && data.journal.some(item => normalize(item.entry) === normalize(draft)));
   async function saveCopy() {
-    if (!draft.trim()) return;
+    if (!draft.trim() || duplicate) return;
     if (await act("copy", { text: draft.trim() }, "Saved to your page.")) copying = null;
   }
 
@@ -55,7 +62,7 @@
     new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 </script>
 
-<div class="grid gap-6">
+<div class={library ? "mx-auto grid max-w-[660px] gap-4 [overflow-wrap:anywhere]" : "grid gap-6"}>
   <Card.Root>
     <Card.Header>
       <div class="flex items-center gap-1.5">
@@ -106,8 +113,9 @@
     </Card.Content>
   </Card.Root>
 
-  <Card.Root>
+  <Card.Root class={library ? "order-first" : ""}>
     <Card.Header>
+      {#if library}<p class="text-sm text-signal-strong">Fiction · These entries tell Dom’s story. They are never evidence about people.</p>{/if}
       <div class="flex items-center gap-1.5">
         <Card.Title class="flex items-center gap-2 text-lg"><NotebookPen class="size-5" aria-hidden="true" />His journal</Card.Title>
         <InfoGlyph label="About his journal">Dom's own diary. Nothing in it becomes a fact about you unless you copy it to your page.</InfoGlyph>
@@ -120,8 +128,8 @@
             <section class="grid gap-1" aria-label={item.date ? `Journal, ${longDay(item.date)}` : "Journal entry"}>
               {#if item.date}<h3 class="text-meta font-medium text-muted-foreground"><time datetime={item.date}>{longDay(item.date)}</time>{#if item.mood} · {item.mood}{/if}</h3>{/if}
               <div class="grid gap-2 border-l-2 pl-3 text-sm">
-                <div class="flex items-start gap-2">
-                  <p class="min-w-0 flex-1">{item.entry}</p>
+                <div class={library ? "grid gap-2" : "flex items-start gap-2"}>
+                  <p class={library ? "font-serif text-xl leading-relaxed" : "min-w-0 flex-1"}>{item.entry}</p>
                   <Button size="xs" variant="ghost" disabled={busy} aria-label={`Copy to my page: ${item.entry}`}
                     aria-expanded={copying === i} onclick={() => startCopy(i, item.entry)}>
                     <Copy aria-hidden="true" />Copy to my page
@@ -132,8 +140,9 @@
                     <Label for="copy-text">As a fact on your page (reword it so it is about you)</Label>
                     <textarea id="copy-text" bind:value={draft} rows="2" maxlength="1000" use:focusNow
                       class="w-full rounded-lg border border-input bg-canvas/50 px-3 py-2 text-sm"></textarea>
+                    {#if duplicate}<p role="status">Use your own words.</p>{/if}
                     <div class="flex flex-wrap gap-2">
-                      <Button size="sm" type="submit" disabled={busy || !draft.trim()}>Save to my page</Button>
+                      <Button size="sm" type="submit" disabled={busy || !draft.trim() || duplicate}>Save to my page</Button>
                       <Button size="sm" variant="outline" type="button" onclick={() => (copying = null)}>Cancel</Button>
                     </div>
                   </form>

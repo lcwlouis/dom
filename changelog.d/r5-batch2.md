@@ -1,0 +1,1 @@
+- **Smarter offline supervisor replay.** The offline desktop supervisor replay now recognizes near-repeat loops and lost form values, keeps verified milestones, and discards stale shadow advice.

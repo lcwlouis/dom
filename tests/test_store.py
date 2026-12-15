@@ -5,6 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
+
 from dom.models import StoredMessage
 from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, TARGET_VERSION, Store, format_chat_window_xml, migrate_database
 
@@ -705,6 +707,24 @@ def test_escalation_usage_upgrade_preserves_existing_costs(tmp_path):
         assert conn.execute("SELECT id, at, kind, model, endpoint_host, chat_id, input_tokens, output_tokens, cost_usd, fallback FROM usage").fetchall() == [initial]
         conn.execute("INSERT INTO usage (id, at, kind, model, endpoint_host, chat_id, input_tokens, output_tokens, cost_usd, fallback) VALUES (72, 't', 'escalation', 'bigger', 'example.test', 111, 9, 4, 0.2, 0)")
         assert conn.execute("SELECT TOTAL(cost_usd) FROM usage").fetchone() == (0.7,)
+
+
+@pytest.mark.parametrize("start", [81, 82])
+def test_job_recovery_upgrade_keeps_phase_timings(tmp_path, start):
+    path = tmp_path / "state.db"
+    with sqlite3.connect(path) as conn:
+        for version, name in MIGRATIONS:
+            if version <= start:
+                conn.executescript((MIGRATIONS_DIR / name).read_text())
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == start
+    for _ in range(2):
+        assert migrate_database(path) == TARGET_VERSION
+        with sqlite3.connect(path) as conn:
+            assert {"phase_timings", "build_active"} <= {r[1] for r in conn.execute("PRAGMA table_info(turns)")}
+            assert {"job_revision", "job_title", "owner_id", "due_at", "work_started", "recovered",
+                    "delivery_expected", "delivery_ids"} <= {r[1] for r in conn.execute("PRAGMA table_info(job_runs)")}
+            assert "idx_job_runs_started" in {r[1] for r in conn.execute("PRAGMA index_list(job_runs)")}
+            assert "idx_desktop_build_active_at" in {r[1] for r in conn.execute("PRAGMA index_list(desktop_tasks)")}
 
 
 def test_migration_versions_are_contiguous_and_each_file_sets_its_version():

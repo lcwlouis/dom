@@ -56,6 +56,7 @@ class Send(BaseModel):
     file: str | None = Field(None, max_length=MAX_SEND)  # base64, at most 20 MB decoded, as a document
     name: str | None = Field(None, max_length=255)  # the file's name
     thread: int | None = None  # a side thread of the DM to write in, a reply chain or a topic (dom.side_threads)
+    request_id: str | None = Field(None, pattern=r"^[a-f0-9]{32}$")
     side_from: int | None = None  # the DM message to start a side thread from
 
 
@@ -199,6 +200,7 @@ async def read_talk(
     trace_after: int | None = Query(None, ge=0),
     thread: int | None = Query(None),
     side_from: int | None = Query(None),
+    request_id: str | None = Query(None, pattern=r"^[a-f0-9]{32}$"),
 ) -> dict:
     """The owner DM, or another approved chat with `chat`. No cursor: the newest page, with the chats to pick from.
     `after`: what came since (the poll). `before`: an older page. With `trace`, the trace parts beside them: from the
@@ -209,7 +211,14 @@ async def read_talk(
     shown = await _chat(app, chat)
     chat_id, full = shown["id"], shown["scope"] == "owner_dm"
     if side_from is not None:
-        return await _new_side_thread(app, chat_id, full, side_from)
+        preview = await _new_side_thread(app, chat_id, full, side_from)
+        if not request_id:
+            return preview
+        async with app.ingest_locks[chat_id]:
+            receipt = await talk.first_reply(app, chat_id, side_from, request_id)
+        if receipt is None:
+            return preview
+        thread = receipt.thread
     side = await side_threads.row(app.store, chat_id, thread) if thread is not None else None
     if thread is not None and side is None:
         raise HTTPException(404, "No such side thread in this chat.")
@@ -287,7 +296,7 @@ async def send(request: Request) -> dict:
     try:
         outcome = await talk.send_from_dashboard(
             app, body.text, photo=photo, mime=body.mime, document=document, name=body.name,
-            thread=body.thread, side_from=body.side_from,
+            thread=body.thread, side_from=body.side_from, request_id=body.request_id,
         )
     except talk.TalkRefused as refusal:
         raise HTTPException(404 if isinstance(refusal, talk.TalkNotFound) else 400, str(refusal)) from None

@@ -704,3 +704,32 @@ test.describe("phone Inspect layout (390x844)", () => {
     await page.screenshot({ path: "/tmp/held-message-long-390x844.png" });
   });
 });
+
+test("Owner DM keeps two held targets distinct across room switches", async ({ page }) => {
+  await lookOn(page);
+  const server = await createServer(page);
+  await server.install(page);
+  const home = await (await page.request.get("/api/home")).json();
+  const items = server.cards.map(({ id, label, title }) => ({
+    label, title: label, detail: title, units: 1, mode: "requires_decision", target: { type: "proposal", publicId: id },
+  }));
+  await page.route("**/api/home", (route) => route.fulfill({ json: {
+    ...home, waiting: { ...home.waiting, count: 2, decisions: 2, items },
+  } }));
+  await page.goto("/app");
+  await page.locator("#talk-draft").fill("Sample DM draft");
+  const rooms = page.getByRole("navigation", { name: "Chats" });
+  await rooms.getByRole("link", { name: /^Weekend crew/ }).click();
+  await expect(page.locator("#talk-note")).toBeVisible();
+  await expect(page.locator('a[href*="waiting?proposal="]')).toHaveCount(0);
+  await rooms.getByRole("link", { name: /^Dom/ }).click();
+  for (const card of server.cards) {
+    await expect(page.locator("#talk-draft")).toHaveValue("Sample DM draft");
+    const link = page.getByRole("link", { name: card.title, exact: true });
+    await expect(link).toHaveAttribute("href", "/app/waiting?proposal=" + card.id);
+    await link.click();
+    await expect(page.getByRole("dialog", { name: card.title, exact: true })).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(1);
+    await page.goBack();
+  }
+});

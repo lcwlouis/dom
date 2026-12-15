@@ -99,3 +99,15 @@ async def test_short_trace_truncation_remains_unknown(arm):
     assert result.success is None
     assert result.steps <= len(truncated.steps)
     assert not result.approvals and not result.hard_cap
+
+
+def test_shadow_prefix_counts_only_the_steps_seen_so_far():
+    seen = [
+        TraceStep(1, TraceAction("click"), "Opened", True, {}, apparent_motion=True),
+        TraceStep(2, TraceAction("click"), "Waiting", False, {}, apparent_motion=False),
+    ]
+    trace = prefix(seen)
+    seen.append(TraceStep(3, TraceAction("click"), "Next", True, {}, apparent_motion=True))
+    assert trace.tool_calls == trace.model_calls == len(trace.steps) == 2
+    assert trace.apparent_motion_steps == trace.verified_progress_steps == 1
+    trace.validate_step_counts()

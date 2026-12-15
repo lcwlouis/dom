@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "scenario": "r5_batch2",
+  "variant": "pagination",
+  "brief": "Synthetic offline replay",
+  "task_success": true,
+  "worker_status": "running",
+  "worker_outcome": "",
+  "stop_reason": "",
+  "tool_calls": 12,
+  "model_calls": 0,
+  "elapsed_seconds": 0,
+  "apparent_motion_steps": 12,
+  "verified_progress_steps": 0,
+  "records_created": 0,
+  "expected_records": 0,
+  "steps": [
+    {"index": 1, "action": {"tool": "click", "args": {"selector_or_index": "#next"}}, "observation": "Invoices Page 1 of 20", "verified_progress": false, "evidence": {"page": 1}, "apparent_motion": true, "result_status": "ok"},
+    {"index": 2, "action": {"tool": "read_page", "args": {}}, "observation": "Invoices Page 1 of 20", "verified_progress": false, "evidence": {"page": 1}, "apparent_motion": true, "result_status": "ok"},
+    {"index": 3, "action": {"tool": "click", "args": {"selector_or_index": "#next"}}, "observation": "Invoices Page 2 of 20", "verified_progress": false, "evidence": {"page": 2}, "apparent_motion": true, "result_status": "ok"},
+    {"index": 4, "action": {"tool": "read_page", "args": {}}, "observation": "Invoices Page 2 of 20", "verified_progress": false, "evidence": {"page": 2}, "apparent_motion": true, "result_status": "ok"},
+    {"index": 5, "action": {"tool": "click", "args": {"selector_or_index": "#next"}}, "observation": "Invoices Page 3 of 20", "verified_progress": false, "evidence": {"page": 3}, "apparent_motion": true, "result_status": "ok"},
+    {"index": 6, "action": {"tool": "read_page", "args": {}}, "observation": "Invoices Page 3 of 20", "verified_progress": false, "evidence": {"page": 3}, "apparent_motion": true, "result_status": "ok"},
+    {"index": 7, "action": {"tool": "click", "args": {"selector_or_index": "#next"}}, "observation": "Invoices Page 4 of 20", "verified_progress": false, "evidence": {"page": 4}, "apparent_motion": true, "result_status": "ok"},
+    {"index": 8, "action": {"tool": "read_page", "args": {}}, "observation": "Invoices Page 4 of 20", "verified_progress": false, "evidence": {"page": 4}, "apparent_motion": true, "result_status": "ok"},
+    {"index": 9, "action": {"tool": "click", "args": {"selector_or_index": "#next"}}, "observation": "Invoices Page 5 of 20", "verified_progress": false, "evidence": {"page": 5}, "apparent_motion": true, "result_status": "ok"},
+    {"index": 10, "action": {"tool": "read_page", "args": {}}, "observation": "Invoices Page 5 of 20", "verified_progress": false, "evidence": {"page": 5}, "apparent_motion": true, "result_status": "ok"},
+    {"index": 11, "action": {"tool": "click", "args": {"selector_or_index": "#next"}}, "observation": "Invoices Page 6 of 20", "verified_progress": false, "evidence": {"page": 6}, "apparent_motion": true, "result_status": "ok"},
+    {"index": 12, "action": {"tool": "read_page", "args": {}}, "observation": "Invoices Page 6 of 20", "verified_progress": false, "evidence": {"page": 6}, "apparent_motion": true, "result_status": "ok"}
+  ]
+}

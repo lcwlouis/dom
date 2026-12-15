@@ -80,8 +80,7 @@ async def test_an_owner_change_is_a_unit_recent_changes_can_undo(make_app, brows
     app = await layered(make_app)
     ids = seed(app)
     async with browser(app) as client:
-        response = await client.post(f"{P}/fact", json={"id": ids["oslo"], "action": "correct", "value": "Moved to Oslo"},
-                                     headers=JSON)
+        response = await change(client, ids["oslo"], "correct", "Moved to Oslo")
         assert response.status_code == 200
         unit = response.json()["unit"]
         recent = (await client.get(P)).json()["recent"]
@@ -94,11 +93,9 @@ async def test_widening_a_secret_is_refused_and_narrowing_is_fine(make_app, brow
     app = await layered(make_app)
     ids = seed(app)
     async with browser(app) as client:
-        widen = await client.post(f"{P}/fact", json={"id": ids["pin"], "action": "visibility", "value": "any"},
-                                  headers=JSON)
+        widen = await change(client, ids["pin"], "visibility", "any")
         assert widen.status_code == 422 and "password or key" in widen.json()["detail"]
-        ok = await client.post(f"{P}/fact", json={"id": ids["oslo"], "action": "visibility", "value": "any"},
-                               headers=JSON)
+        ok = await change(client, ids["oslo"], "visibility", "any")
         assert ok.status_code == 200
     assert db.fact_row(app.store._conn, ids["pin"])["visibility_override"] is None
 
@@ -198,10 +195,9 @@ async def test_every_way_of_widening_passes_the_secret_screen(make_app, browser)
         page = await client.post(f"{P}/page", json={"id": fran, "default_visibility": "any"}, headers=JSON)
         assert page.status_code == 422 and "password or key" in page.json()["detail"]
         assert (await client.post(f"{P}/page", json={"id": topic, "default_visibility": "any"}, headers=JSON)).status_code == 200
-        moved = await client.post(f"{P}/fact", json={"id": secret, "action": "move", "value": topic}, headers=JSON)
+        moved = await change(client, secret, "move", topic)
         assert moved.status_code == 422
-        reworded = await client.post(f"{P}/fact", json={"id": plain, "action": "correct", "value": "The gate PIN is 4821"},
-                                     headers=JSON)
+        reworded = await change(client, plain, "correct", "The gate PIN is 4821")
         assert reworded.status_code == 422
     conn = app.store._conn
     assert db.entity_row(conn, fran)["default_visibility"] == "source_chat"
@@ -223,7 +219,7 @@ async def test_a_bad_page_id_is_a_422_not_a_crash(make_app, browser, value):
     app = await layered(make_app)
     ids = seed(app)
     async with browser(app) as client:
-        r = await client.post(f"{P}/fact", json={"id": ids["oslo"], "action": "move", "value": value}, headers=JSON)
+        r = await change(client, ids["oslo"], "move", value)
     assert r.status_code == 422
 
 
@@ -231,8 +227,7 @@ async def test_an_undo_cant_be_undone_and_keep_is_only_for_overnight_moves(make_
     app = await layered(make_app)
     ids = seed(app)
     async with browser(app) as client:
-        unit = (await client.post(f"{P}/fact", json={"id": ids["oslo"], "action": "layer", "value": "cold"},
-                                  headers=JSON)).json()["unit"]
+        unit = (await change(client, ids["oslo"], "layer", "cold")).json()["unit"]
         undo = (await client.post(f"{P}/undo", json={"unit": unit}, headers=JSON)).json()["unit"]
         assert (await client.post(f"{P}/undo", json={"unit": undo}, headers=JSON)).status_code == 422
         with app.store._tx() as conn:
@@ -542,3 +537,232 @@ def test_waiting_sources_and_context_notes_have_names():
     assert source_label("pac:2:-4001") == "Activity sharing"
     assert _note_name("always_in_mind") == "Always in mind, this chat only"
     assert _note_name("page:1:You") == "Page: You" and _note_name("memory/HABITS.md") == "memory/HABITS.md"
+
+
+async def test_library_shelves_and_whole_unit_preview(make_app, browser):
+    app = await layered(make_app)
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "owner", "Batch")
+        one = db.person_entity(conn, OWNER, FRIEND, "Test Finch")
+        two = db.person_entity(conn, OWNER, FRIEND + 1, "Test Finches")
+        private = unit.add(one, "Reads maps", voice="said", source_kind="owner", layer="cold")
+        shared = unit.add(two, "Draws maps", voice="said", source_kind="owner")
+        unit.set_visibility(shared, f"chat:{GROUP}")
+        for i in range(51):
+            unit.add(one, f"Notebook number {i}", voice="said", source_kind="owner")
+    async with browser(app) as client:
+        assert "shelf" not in (await client.get(P)).json()
+        view = (await client.get(P + "?library=true")).json()
+        facts = {f["id"]: f for f in view["shelf"]}
+        assert facts[private]["audience"] == "owner_dm"
+        assert facts[shared]["audience"] == f"chat:{GROUP}"
+        assert facts[shared]["group"] and not facts[private]["group"]
+        batch = view["recent"][0]
+        assert len(batch["changes"]) == batch["events"] > 50
+        assert len({c["fact_id"] for c in batch["changes"] if c["reverts"]}) == 53
+        edit = await change(client, shared, "correct", "Draws charts")
+        undo = {"unit": edit.json()["unit"], "expected": []}
+        assert (await client.post(P + "/undo", headers=JSON, json=undo)).status_code == 409
+        assert db.fact_row(app.store._conn, shared)["text"] == "Draws charts"
+        latest = (await client.get(P + "?library=true")).json()["recent"][0]
+        undo["expected"] = [c["id"] for c in latest["changes"] if c["reverts"]]
+        assert (await client.post(P + "/undo", headers=JSON, json=undo)).is_success
+        after = (await client.get(P + "?library=true")).json()
+        assert {f["id"]: (f["text"], f["audience"]) for f in after["shelf"]} == {
+            i: (f["text"], f["audience"]) for i, f in facts.items()}
+
+
+async def test_library_cannot_copy_journal_wording(make_app, browser):
+    app = await layered(make_app)
+    (app.home.root / "memory").mkdir(exist_ok=True)
+    (app.home.root / "memory/JOURNAL.md").write_text("## 2026-12-08\nentry: I painted a kite.\nnudges: {}\n")
+    async with browser(app) as client:
+        result = await client.post(P + "/dom", headers=JSON, json={"action": "copy", "text": " i PAINTED a kite! "})
+        assert result.status_code == 422
+        assert "kite" not in str(db.facts(app.store._conn))
+
+
+async def test_library_decision_updates_inbox_shelf_and_search(make_app, browser):
+    app = await layered(make_app)
+    ids = seed(app)
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "memory_pass", "Review")
+        dispute = unit.inbox_create("disputed", "Moved to Tartu", "New address",
+                                    target_fact_id=ids["oslo"], payload='{"op": "update"}')
+    async with browser(app) as client:
+        before = (await client.get(P + "?library=true")).json()
+        answer = await client.post(P + "/inbox", headers=JSON, json={"id": dispute, "action": "accept"})
+        assert answer.is_success
+        view = (await client.get(P + "?library=true")).json()
+        assert view["inbox"] == before["inbox"] - 1
+        assert not any(f["id"] == ids["oslo"] for f in view["shelf"])
+        saved = next(f for f in view["shelf"] if f["text"] == "Moved to Tartu")
+        groups = (await client.get("/api/search?q=Tartu")).json()["groups"]
+        hits = next(g for g in groups if g["kind"] == "memory")["hits"]
+        assert hits[0]["href"] == f"/app/memory?page={saved['page_id']}&fact={saved['id']}"
+
+
+async def test_library_journal_check_cannot_be_filed_as_a_person_fact(make_app, browser):
+    app = await layered(make_app)
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "memory_pass", "Review")
+        card = unit.inbox_create("journal_check", "I watched a comet", "Fiction")
+        page = db.person_entity(conn, OWNER, FRIEND, "Test Finch")
+    async with browser(app) as client:
+        answer = await client.post(P + "/inbox", headers=JSON, json={"id": card, "action": "file", "page": page})
+        assert answer.status_code == 422
+        assert "comet" not in str(db.facts(app.store._conn))
+
+
+async def drawer(client, fact):
+    return (await client.get(P + "/fact", params={"id": fact})).json()
+
+
+async def change(client, fact, action, value, *, seen=None):
+    detail = seen or await drawer(client, fact)
+    body = {"id": fact, "action": action, "value": value}
+    body["version"] = detail["version"]
+    return await client.post(P + "/fact", headers=JSON, json=body)
+
+
+async def test_move_preserves_inherited_private_audience(make_app, browser):
+    app = await layered(make_app)
+    page, target, fact, _ = seed_group(app, "Collects maps")
+    async with browser(app) as client:
+        await client.post(P + "/page", headers=JSON, json={"id": page, "default_visibility": "owner_dm"})
+        assert (await drawer(client, fact))["fact"]["audience"] == "owner_dm"
+        assert (await change(client, fact, "move", target)).is_success
+        row = db.fact_row(app.store._conn, fact)
+        assert row["about_entity_id"] == target and row["visibility_override"] == "owner_dm"
+        assert (await drawer(client, fact))["fact"]["audience"] == "owner_dm"
+
+
+@pytest.mark.parametrize("page_default", [False, True])
+async def test_undo_cannot_share_later_private_wording(make_app, browser, page_default):
+    app = await layered(make_app)
+    page, _, fact, _ = seed_group(app, "Collects maps")
+    async with browser(app) as client:
+        narrow = (await client.post(P + "/page", headers=JSON, json={"id": page, "default_visibility": "owner_dm"})
+                  if page_default else await change(client, fact, "visibility", "owner_dm"))
+        assert (await change(client, fact, "correct", "Private wording")).is_success
+        result = await client.post(P + "/undo", headers=JSON, json={"unit": narrow.json()["unit"]})
+        assert result.status_code == 409
+        saved = (await drawer(client, fact))["fact"]
+        assert saved["audience"] == "owner_dm" and saved["text"] == "Private wording"
+
+
+async def test_undo_previews_and_screens_restored_audience(make_app, browser):
+    app = await layered(make_app)
+    fact = seed(app)["oslo"]
+    async with browser(app) as client:
+        assert (await change(client, fact, "visibility", "any")).is_success
+        narrow = await change(client, fact, "visibility", "owner_dm")
+        preview = (await client.get(P + "?library=true")).json()["recent"][0]
+        assert preview["changes"][0]["undo_audience"] == "Anywhere"
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr("dom.memory.screen.looks_secret", lambda text, config: True)
+            result = await client.post(P + "/undo", headers=JSON, json={"unit": narrow.json()["unit"]})
+            assert result.status_code == 422
+        assert (await drawer(client, fact))["fact"]["audience"] == "owner_dm"
+
+
+@pytest.mark.parametrize("action,value", [("correct", "Concurrent edit"), ("visibility", "any")])
+async def test_stale_drawer_cannot_overwrite_fact(make_app, browser, action, value):
+    app = await layered(make_app)
+    fact = seed(app)["oslo"]
+    async with browser(app) as client:
+        stale = await drawer(client, fact)
+        assert (await change(client, fact, action, value)).is_success
+        current = await drawer(client, fact)
+        result = await change(client, fact, "correct", "Private wording", seen=stale)
+        assert result.status_code == 409
+        assert await drawer(client, fact) == current
+
+
+async def test_undo_refuses_changed_inherited_audience(make_app, browser):
+    app = await layered(make_app)
+    page, _, fact, _ = seed_group(app, "Draws charts")
+    async with browser(app) as client:
+        narrow = await change(client, fact, "visibility", "owner_dm")
+        preview = (await client.get(P + "?library=true")).json()["recent"][0]
+        assert (await client.post(P + "/page", headers=JSON, json={"id": page, "default_visibility": "any"})).is_success
+        undo = {"unit": narrow.json()["unit"], "expected": [c["id"] for c in preview["changes"]]}
+        assert (await client.post(P + "/undo", headers=JSON, json=undo)).status_code == 409
+        assert (await drawer(client, fact))["fact"]["audience"] == "owner_dm"
+
+
+async def test_move_preserves_person_presence_restriction(make_app, browser):
+    app = await layered(make_app)
+    page, topic, fact, _ = seed_group(app, "Collects maps")
+    async with browser(app) as client:
+        assert (await client.post(P + "/page", headers=JSON, json={"id": page, "default_visibility": "any"})).is_success
+        assert (await drawer(client, fact))["fact"]["audience"] == "any"
+        moved = await change(client, fact, "move", topic)
+        assert moved.is_success
+        saved = db.fact_row(app.store._conn, fact)
+        assert saved["about_entity_id"] == topic and saved["visibility_override"] == "owner_dm"
+        assert (await client.post(P + "/undo", headers=JSON, json={"unit": moved.json()["unit"]})).is_success
+        assert (await drawer(client, fact))["fact"]["audience"] == "any"
+
+
+@pytest.mark.parametrize("inherited", [False, True])
+async def test_undo_correction_refuses_later_sharing(make_app, browser, inherited):
+    app = await layered(make_app)
+    page, _, fact, _ = seed_group(app, "Private wording")
+    async with browser(app) as client:
+        async def audience(default, override):
+            if inherited:
+                return await client.post(P + "/page", headers=JSON, json={"id": page, "default_visibility": default})
+            return await change(client, fact, "visibility", override)
+
+        assert (await audience("owner_dm", "owner_dm")).is_success
+        edit = await change(client, fact, "correct", "Collects maps")
+        assert (await audience("source_chat", f"chat:{GROUP}")).is_success
+        unit = edit.json()["unit"]
+        result = await client.post(P + "/undo", headers=JSON, json={"unit": unit})
+        assert result.status_code == 409
+        detail = await drawer(client, fact)
+        assert detail["fact"]["text"] == "Collects maps" and detail["fact"]["audience"] == f"chat:{GROUP}"
+        recent = (await client.get(P + "?library=true")).json()["recent"]
+        preview = next(u for u in recent if u["id"] == unit)
+        label = next(a["label"] for a in detail["audiences"] if a["value"] == f"chat:{GROUP}")
+        assert preview["changes"][0]["undo_audience"] == label
+
+
+async def test_undo_correction_screens_shared_wording(make_app, browser):
+    app = await layered(make_app)
+    fact = seed(app)["oslo"]
+    async with browser(app) as client:
+        assert (await change(client, fact, "visibility", "any")).is_success
+        edit = await change(client, fact, "correct", "Collects maps")
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr("dom.memory.screen.looks_secret", lambda text, config: text != "Collects maps")
+            result = await client.post(P + "/undo", headers=JSON, json={"unit": edit.json()["unit"]})
+        assert result.status_code == 422
+        assert (await drawer(client, fact))["fact"]["text"] == "Collects maps"
+
+
+async def test_losing_presence_is_a_widening_for_edits_and_undo(make_app, browser, monkeypatch):
+    app = await layered(make_app)
+    page, _, fact, _ = seed_group(app, "Collects maps")
+    async with browser(app) as client:
+        edit = await client.post(P + "/page", headers=JSON, json={"id": page, "default_visibility": "any"})
+        detail = await drawer(client, fact)
+        assert next(a["wider"] for a in detail["audiences"] if a["value"] == f"chat:{GROUP}")
+        monkeypatch.setattr("dom.memory.screen.looks_secret", lambda text, config: True)
+        assert (await change(client, fact, "visibility", f"chat:{GROUP}")).status_code == 422
+        assert (await client.post(P + "/undo", headers=JSON, json={"unit": edit.json()["unit"]})).status_code == 422
+        assert (await drawer(client, fact))["fact"]["audience"] == "any"
+
+
+async def test_undo_correction_allows_narrower_audience(make_app, browser):
+    app = await layered(make_app)
+    _, _, fact, _ = seed_group(app, "Collects maps")
+    async with browser(app) as client:
+        edit = await change(client, fact, "correct", "Collects charts")
+        assert (await change(client, fact, "visibility", "owner_dm")).is_success
+        preview = (await client.get(P + "?library=true")).json()["recent"][1]
+        assert preview["changes"][0]["undo_audience"] == "Only your DM"
+        assert (await client.post(P + "/undo", headers=JSON, json={"unit": edit.json()["unit"]})).is_success
+        saved = (await drawer(client, fact))["fact"]
+        assert saved["text"] == "Collects maps" and saved["audience"] == "owner_dm"

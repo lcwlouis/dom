@@ -380,3 +380,24 @@ async def test_the_beat_is_settled_before_the_reply_is_screened(chat):
     app.dispatch._settle_beat, app.dispatch._hold_for_leak_check = settled, screened
     await send(app)
     assert order[:2] == ["settle", "screen"]  # what the reply may know is judged after the wait, not before it
+
+
+async def test_first_beat_sets_first_useful_response_before_text(chat, monkeypatch):
+    from dom import turn_log
+    from dom.tools import _turn_timing_summary
+
+    app, _ = await chat()
+    elapsed = 0
+    monkeypatch.setattr(turn_log, "monotonic", lambda: elapsed)
+    original = app.bot.send_message
+
+    async def send_later(*args, **kwargs):
+        nonlocal elapsed
+        elapsed += 1
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(app.bot, "send_message", send_later)
+    await send(app)
+    assert reactions(app) == ["🔥"] and elapsed == 1
+    timing = _turn_timing_summary((await app.store.recent_turns())[0])["phase_timings"]
+    assert timing["first_useful_response_ms"] == timing["total_ms"] - 1000

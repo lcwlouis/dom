@@ -60,6 +60,15 @@ class SendOutcome:
     thread: int | None = None  # the side thread it went to
 
 
+async def first_reply(app: App, owner_id: int, anchor: int, request_id: str) -> SendOutcome | None:
+    """A receipt identifies one send, even when several threads start from the same message."""
+    saved = await app.store.kv_get(f"side_reply:{owner_id}:{anchor}:{request_id}")
+    if saved is None:
+        return None
+    msg_id, thread = json.loads(saved)
+    return SendOutcome(msg_id, thread=thread)
+
+
 async def _side_target(
     app: App, owner_id: int, thread: int | None, side_from: int | None,
 ) -> tuple[side_threads.SideThread | None, object | None, int | None]:
@@ -166,6 +175,7 @@ async def _run_dashboard_command(
 async def send_from_dashboard(
     app: App, text: str, *, photo: bytes | None = None, mime: str | None = None, document: bytes | None = None,
     name: str | None = None, thread: int | None = None, side_from: int | None = None,
+    request_id: str | None = None,
 ) -> SendOutcome:
     """Mirror the message into the owner DM, then start known commands in the background or record it as the owner's
     and wake the dispatcher. Returns its Telegram message id and whether it ran as a command. Holds the owner DM's
@@ -191,6 +201,10 @@ async def send_from_dashboard(
     row_id = 0
     async with app.ingest_locks[owner_id]:
         side, anchor, reply_to = await _side_target(app, owner_id, thread, side_from)
+        if side_from is not None and request_id:
+            previous = await first_reply(app, owner_id, side_from, request_id)
+            if previous is not None:
+                return previous
         options: dict = {"disable_notification": True}
         if reply_to is not None and reply_to > 0:
             options["reply_parameters"] = ReplyParameters(message_id=reply_to, allow_sending_without_reply=True)
@@ -217,6 +231,11 @@ async def send_from_dashboard(
             )
         if anchor is not None:  # the thread exists once Telegram took its first message
             side = await side_threads.start(app.store, owner_id, anchor, ORIGIN)
+            if request_id:
+                # Telegram accepted this reply. Save only ids under the ingest lock
+                # before any later recording or dispatch error can cause a retry.
+                await app.store.kv_set(f"side_reply:{owner_id}:{side_from}:{request_id}",
+                                       json.dumps([sent.message_id, side.thread_id]))
         person = await app.store.resolve_person(owner_id, None, "")
         msg = IncomingMessage(
             chat_id=owner_id, chat_type="private", chat_title="", msg_id=sent.message_id, sender_id=owner_id,

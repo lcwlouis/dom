@@ -208,3 +208,47 @@ async def test_a_fresh_start_hides_what_came_before_it_from_side_threads_too(mak
     note = (await side_threads.thread_note(app.store, await side_threads.find(app.store, OWNER, thread.thread_id))).text
     assert "old plan nobody" not in note and "a new day" in note
     assert await side_threads.main_note(app.store, OWNER, now) == ""
+
+
+async def test_lost_first_reply_reconciles_once_per_anchor_request(traced, browser):
+    app, _ = traced(SIDE)
+    await online(app)
+    await _record(app, OWNER, "Choose a map", 10)
+    key = "a" * 32
+    body = {"text": "The blue map", "side_from": 10, "request_id": key}
+    async with browser(app) as client:
+        first = await client.post("/api/talk/send", json=body, headers=JSON)
+        assert first.status_code == 200
+        await drain_dispatch(app.dispatch)
+        read = (await client.get(f"/api/talk?side_from=10&request_id={key}", headers=SAME_SITE)).json()
+        assert read["thread"]["id"] == first.json()["thread"]
+        assert read["messages"][0]["msg_id"] == first.json()["msg_id"]
+        other = (await client.get("/api/talk?side_from=10&request_id=" + "b" * 32, headers=SAME_SITE)).json()
+        assert other["thread"]["id"] is None
+        retry = await client.post("/api/talk/send", json=body, headers=JSON)
+        assert retry.json() == first.json()
+        assert len([c for c in app.bot.calls if c[0] == "send" and c[2].startswith("🖥")]) == 1
+        assert len(await side_threads.listed(app.store, OWNER)) == 1
+
+
+async def test_first_reply_retry_after_recording_error_does_not_mirror_twice(traced, browser, monkeypatch):
+    from dom.telegram import handlers
+
+    app, _ = traced(SIDE)
+    await online(app)
+    await _record(app, OWNER, "Choose a route", 10)
+    record = handlers.record_incoming
+
+    async def lost_after_record(*args, **kwargs):
+        await record(*args, **kwargs)
+        raise RuntimeError("Lost response after recording")
+
+    body = {"text": "The north route", "side_from": 10, "request_id": "c" * 32}
+    async with browser(app) as client:
+        monkeypatch.setattr(handlers, "record_incoming", lost_after_record)
+        assert (await client.post("/api/talk/send", json=body, headers=JSON)).status_code == 502
+        monkeypatch.setattr(handlers, "record_incoming", record)
+        retry = await client.post("/api/talk/send", json=body, headers=JSON)
+        await drain_dispatch(app.dispatch)
+        assert retry.json()["thread"] == -1
+        assert len([c for c in app.bot.calls if c[0] == "send" and c[2].startswith("🖥")]) == 1

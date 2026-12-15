@@ -412,14 +412,26 @@ test.describe("new look kit, interactions", () => {
 
 // With the switch on, the pages that haven't moved look exactly as they do with it off: the same baselines app.spec.ts
 // keeps, captured the same way, with a dialog open on one of them. Only pages whose data no earlier spec changes, so the
-// comparison holds in a full run as well as alone. Today is converted now; its new look has its own specs.
+// comparison holds in a full run as well as alone. Today and Chat are converted now; their new looks have their own specs.
 const unconverted: { name: string; path: string; heading: string; click?: string; full?: boolean }[] = [
-  { name: "chat-switcher", path: "/app", heading: "Dom", click: "Switch chat: Your DM" },
   { name: "gallery", path: "/app/gallery", heading: "Component library", full: true },
 ];
 const devices = { phone: { width: 390, height: 844 }, desktop: { width: 1280, height: 900 } } as const;
 for (const [device, viewport] of Object.entries(devices)) {
   for (const scheme of schemes) {
+    test.describe(`converted Chat, ${device} ${scheme}`, () => {
+      test.use({ viewport, colorScheme: scheme });
+      test("chat room switch", async ({ page }) => {
+        await lookOn(page);
+        await page.goto("/app");
+        if (device === "phone") await page.getByRole("button", { name: "All chats" }).click();
+        const rooms = page.getByRole("navigation", { name: "Chats" });
+        await expect(rooms.getByRole("link", { name: /^Dom/ })).toHaveAttribute("aria-current", "page");
+        await rooms.getByRole("link", { name: /^Weekend crew/ }).click();
+        await expect(page.locator("#talk-note")).toBeFocused();
+        await expect(page).toHaveURL(/chat=-4001/);
+      });
+    });
     test.describe(`unconverted pages with the new look on, ${device} ${scheme}`, () => {
       test.use({ viewport, colorScheme: scheme });
       for (const { name, path, heading, click, full } of unconverted) {

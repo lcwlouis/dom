@@ -1,4 +1,5 @@
-import { getJSON, onExpired, type MemoryIndex, type ShellData, type ShellStatus } from "$lib/api";
+import { getJSON, onExpired, onSessionEnd, type MemoryIndex, type ShellData, type ShellStatus } from "$lib/api";
+import { clearDrafts } from "$lib/components/chat/drafts";
 import { memoryReviewCount } from "$lib/components/waiting/review";
 import { toast } from "$lib/toast.svelte";
 
@@ -73,3 +74,4 @@ class Shell {
 
 export const shell = new Shell();
 onExpired(() => shell.expire());
+onSessionEnd(clearDrafts);

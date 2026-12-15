@@ -3,18 +3,22 @@
   import Undo2 from "@lucide/svelte/icons/undo-2";
   import * as AlertDialog from "$lib/components/ui/alert-dialog";
   import { Button, buttonVariants } from "$lib/components/ui/button";
-  import { memory, possessive, when, type Unit } from "$lib/memory-api";
+  import { memory, possessive, when, type Change, type Unit } from "$lib/memory-api";
   import { toast } from "$lib/toast.svelte";
 
   // Recent changes (spec §9.4): one row per change unit (a chat's pass, an import, the overnight tidy, your own edit),
   // each undoable as a whole. An overnight move can also be kept in mind one fact at a time (M3).
-  let { units, onchanged }: { units: Unit[]; onchanged: () => void } = $props();
+  let { units, onchanged, library = false }: { library?: boolean; units: Unit[]; onchanged: () => void } = $props();
   let busy = $state(false);
-  // Undoing a unit of more than one change (a whole chat's pass, an import) asks first, saying how many.
+  // Preview the audience even when a correction is the only change.
   let confirming = $state<Unit | null>(null);
   let asking = $state(false);
+  const pending = $derived(confirming?.changes.filter(change => change.reverts) ?? []);
+  // An Inbox event can refer to a fact without changing it.
+  const target = (change: Change) => change.op?.startsWith("inbox_") ? null : change.fact_id;
+  const facts = $derived(new Set(pending.map(target).filter(id => id != null)).size);
   function undo(unit: Unit) {
-    if (unit.events > 1) {
+    if (library || unit.events > 1 || unit.changes.some(c => c.undo_audience)) {
       confirming = unit;
       asking = true;
     } else void run(() => memory.undo(unit.id), "Undone.");
@@ -26,9 +30,10 @@
     try {
       await work();
       toast.show("ok", done);
-      onchanged();
+      if (library) await onchanged();
+      else onchanged();
     } catch {
-      // `send` already said why
+      if (library) await onchanged();
     } finally {
       busy = false;
     }
@@ -85,20 +90,56 @@
 {/if}
 
 <AlertDialog.Root bind:open={asking}>
-  <AlertDialog.Content>
+  <AlertDialog.Content class={library ? "max-h-[85dvh] overflow-y-auto [overflow-wrap:anywhere]" : ""}>
+    {#if library && confirming}
+      <AlertDialog.Header>
+        <AlertDialog.Title>Undo {confirming.label}?</AlertDialog.Title>
+        <AlertDialog.Description>
+          {confirming.who} · {when(confirming.at)} · {pending.length} change{pending.length === 1 ? "" : "s"}
+          affecting {facts} fact{facts === 1 ? "" : "s"}. All listed changes will revert together.
+        </AlertDialog.Description>
+      </AlertDialog.Header>
+      <ul class="divide-y text-sm">
+        {#each pending as change (change.id)}
+          <li class="py-2">{change.page ?? change.op}{target(change) != null ? ` · Fact #${change.fact_id}` : ""} · {change.summary}
+            {#if change.undo_audience}<strong class="block">After undo: {change.undo_audience}</strong>{/if}
+          </li>
+        {/each}
+      </ul>
+      {#if confirming.actor !== "owner" && pending.some(c => ["promote", "demote"].includes(c.op))}
+        <p>Dom will ask before moving these facts again. Locked facts stay locked.</p>
+      {/if}
+      <AlertDialog.Footer>
+        <AlertDialog.Cancel>Cancel</AlertDialog.Cancel>
+        <AlertDialog.Action disabled={busy || !pending.length} onclick={() => {
+          const id = confirming!.id;
+          const expected = pending.map(change => change.id);
+          asking = false;
+          void run(() => memory.undo(id, false, expected), "Undone.");
+        }}>Confirm undo</AlertDialog.Action>
+      </AlertDialog.Footer>
+    {:else}
     <AlertDialog.Header>
-      <AlertDialog.Title>Undo all {confirming?.events} changes?</AlertDialog.Title>
+      <AlertDialog.Title>{confirming?.events === 1 ? "Undo this change?" : `Undo all ${confirming?.events} changes?`}</AlertDialog.Title>
       <AlertDialog.Description>
-        “{confirming?.label}” is undone as a whole: every change in it goes back to how it was. Open it first to see
-        them.
+        {#if confirming?.events === 1}
+          {confirming.changes[0]?.summary}
+        {:else}
+          “{confirming?.label}” is undone as a whole: every change in it goes back to how it was. Open it first to see
+          them.
+        {/if}
+        {#each confirming?.changes ?? [] as change}
+          {#if change.undo_audience}<strong class="block">After undo: {change.undo_audience}</strong>{/if}
+        {/each}
       </AlertDialog.Description>
     </AlertDialog.Header>
     <AlertDialog.Footer>
-      <AlertDialog.Cancel>Keep them</AlertDialog.Cancel>
+      <AlertDialog.Cancel>{confirming?.events === 1 ? "Cancel" : "Keep them"}</AlertDialog.Cancel>
       <AlertDialog.Action class={buttonVariants({ variant: "default" })} disabled={busy}
         onclick={() => { const unit = confirming; asking = false; if (unit) void run(() => memory.undo(unit.id), "Undone."); }}>
-        Undo all {confirming?.events}
+        {confirming?.events === 1 ? "Confirm undo" : `Undo all ${confirming?.events}`}
       </AlertDialog.Action>
     </AlertDialog.Footer>
+    {/if}
   </AlertDialog.Content>
 </AlertDialog.Root>

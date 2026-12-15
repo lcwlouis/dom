@@ -47,4 +47,4 @@ AND NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'job_runs_new');
 DROP TABLE job_runs;
 ALTER TABLE job_runs_new RENAME TO job_runs;
 CREATE INDEX idx_job_runs_started ON job_runs (started_at);
-PRAGMA user_version = 82;
+PRAGMA user_version = 83;

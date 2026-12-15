@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Mapping, Sequence
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -187,11 +187,13 @@ async def retry_telegram(
     max_retries: int = MAX_FLOOD_RETRIES,
     budget: FloodBudget | None = None,
     retry_refused: bool = False,
+    delivery: bool = False,
 ) -> T:
     """Retry bounded flood waits and, when requested, a refused connection before any request was sent."""
     for attempt in range(max_retries + 1):
         try:
-            return await call()
+            with turn_log.measure_phase("delivery") if delivery else nullcontext():
+                return await call()
         except TelegramRetryAfter as exc:
             wait = max(0.0, float(exc.retry_after))
             if budget is not None:
@@ -204,13 +206,15 @@ async def retry_telegram(
                     raise FloodBudgetExhausted(str(exc)) from exc
                 started = monotonic()
                 log.warning("Telegram flood control: waiting %.1fs (attempt %d/%d)", wait, attempt + 1, max_retries)
-                await sleep(wait)
+                with turn_log.measure_phase("repair_retry"):
+                    await sleep(wait)
                 budget.remaining = max(0.0, budget.remaining - max(wait, monotonic() - started))
             else:
                 if attempt >= max_retries:
                     raise
                 log.warning("Telegram flood control: waiting %.1fs (attempt %d/%d)", wait, attempt + 1, max_retries)
-                await sleep(wait)
+                with turn_log.measure_phase("repair_retry"):
+                    await sleep(wait)
         except TelegramNetworkError as exc:
             cause = exc.__cause__
             if (
@@ -218,7 +222,8 @@ async def retry_telegram(
                 or not isinstance(cause, ClientConnectorError) or cause.os_error.errno != ECONNREFUSED
             ):
                 raise
-            await sleep(0.25 * (attempt + 1))
+            with turn_log.measure_phase("repair_retry"):
+                await sleep(0.25 * (attempt + 1))
     raise AssertionError("unreachable")
 
 
@@ -330,7 +335,10 @@ async def send_chunk(
         async def attempt():
             if authorize_message is not None:
                 await authorize_message()
-            return await bot.send_message(chat_id, text, **kwargs)
+            with turn_log.measure_phase("delivery"):
+                sent = await bot.send_message(chat_id, text, **kwargs)
+            turn_log.useful_response_sent()
+            return sent
 
         return await retry_telegram(attempt, sleep=sleep, budget=budget, retry_refused=retry_refused)
 
@@ -840,7 +848,8 @@ async def _send_media(
     async def attempt():
         if authorize_message is not None:
             await authorize_message()
-        return await sending()
+        with turn_log.measure_phase("delivery"):
+            return await sending()
 
     try:
         with turn_log.timed("send"):
@@ -1278,7 +1287,7 @@ async def react(
         with turn_log.timed("send"):
             await retry_telegram(
                 lambda: bot.set_message_reaction(chat_id, msg_id, reaction=[ReactionTypeEmoji(emoji=emoji)]),
-                sleep=sleep, budget=budget,
+                sleep=sleep, budget=budget, delivery=True,
             )
     except TelegramMigrateToChat:
         raise
@@ -1293,6 +1302,7 @@ async def react(
         log.warning("reaction %r failed in chat %s (%s)", emoji, chat_id, type(error).__name__)
         turn_log.event("reaction", chat_id=chat_id, msg_id=msg_id, emoji=emoji, result=f"failed: {type(error).__name__}")
         return None
+    turn_log.useful_response_sent()
     turn_log.event("reaction", chat_id=chat_id, msg_id=msg_id, emoji=emoji, result="sent")
     return True
 
@@ -1318,15 +1328,17 @@ async def send_files(
                 try:  # a photo opens inline, with no download tap
                     await retry_telegram(
                         lambda f=file: bot.send_photo(chat_id, BufferedInputFile(f.data, filename=f.filename)),
-                        sleep=sleep, budget=flood,
+                        sleep=sleep, budget=flood, delivery=True,
                     )
+                    turn_log.useful_response_sent()
                     continue
                 except TelegramBadRequest:  # too large in pixels or too long a page for a photo: send it as a file
                     pass
             await retry_telegram(
                 lambda f=file: bot.send_document(chat_id, BufferedInputFile(f.data, filename=f.filename)),
-                sleep=sleep, budget=flood,
+                sleep=sleep, budget=flood, delivery=True,
             )
+            turn_log.useful_response_sent()
         except FloodBudgetExhausted:
             log.warning("sending desktop result documents hit Telegram flood budget")
             return

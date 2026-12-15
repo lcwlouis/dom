@@ -14,7 +14,7 @@ export type Fact = {
 };
 
 export type Change = {
-  id: number; op: string; summary: string; reason: string; fact_id: number | null; undone: boolean; page: string | null;
+  undo_audience?: string; reverts?: boolean; id: number; op: string; summary: string; reason: string; fact_id: number | null; undone: boolean; page: string | null;
 };
 export type Unit = {
   id: number; actor: string; who: string; label: string; reason: string; at: string; undone: boolean; events: number;
@@ -42,6 +42,7 @@ export type Source = {
 };
 export type HistoryEntry = { unit: number; op: string; summary: string; reason: string; at: string; who: string; undone: boolean; event: number };
 export type FactDetail = {
+  version: string;
   fact: Fact; sources: Source[]; history: HistoryEntry[];
   audiences: { value: string; label: string; wider: boolean }[]; pages: { id: number; label: string }[];
   forget: { history: number; pages: string[]; messages: number };
@@ -67,6 +68,7 @@ const VIEWS = {
 const keep = { keep: true };
 
 export const memory = {
+  library: () => getJSON<LibraryView>(`${LAYERED}?library=true`),
   overview: () => getJSON<Overview>(VIEWS.overview, undefined, keep),
   page: (id: number) => getJSON<PageView>(VIEWS.page(id), undefined, keep),
   fact: (id: number) => getJSON<FactDetail>(`${LAYERED}/fact?id=${id}`),
@@ -79,12 +81,12 @@ export const memory = {
     inbox: () => remembered<Inbox>(VIEWS.inbox),
     dom: () => remembered<DomLife>(VIEWS.dom),
   },
-  act: (id: number, action: string, value: string | number | null = null) => send<{ unit: number }>(`${LAYERED}/fact`, { id, action, value }),
+  act: (id: number, version: string, action: string, value: string | number | null = null) => send<{ unit: number }>(`${LAYERED}/fact`, { id, version, action, value }),
   addFact: (id: number, text: string, layer: Layer) => send<{ unit: number }>(`${LAYERED}/page/add`, { id, text, layer }),
   merge: (id: number, other: number) => send<{ unit: number; page: number }>(`${LAYERED}/page/merge`, { id, other }),
   pageDefault: (id: number, value: string) => send<{ unit: number }>(`${LAYERED}/page`, { id, default_visibility: value }),
   forget: (id: number, excludeMessages: boolean) => send<{ unit: number }>(`${LAYERED}/forget`, { id, exclude_messages: excludeMessages }),
-  undo: (unit: number, partial = false) => send<{ unit: number }>(`${LAYERED}/undo`, { unit, partial }),
+  undo: (unit: number, partial = false, expected?: number[]) => send<{ unit: number }>(`${LAYERED}/undo`, { unit, partial, expected }),
   keep: (event: number) => send<{ unit: number }>(`${LAYERED}/keep`, { event }),
   answer: (id: number, action: string, page: number | null = null) => send<{ unit: number }>(`${LAYERED}/inbox`, { id, action, page }),
   domAction: (action: string, body: { id?: number; text?: string }) => send<{ message: string }>(`${LAYERED}/dom`, { action, ...body }),
@@ -105,4 +107,12 @@ export function when(stamp: string | null | undefined): string {
   const at = new Date(stamp);
   if (Number.isNaN(at.getTime())) return stamp;
   return at.toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+export type LibraryView = Overview & { shelf: (Fact & { group: boolean })[] };
+
+export function attribution(fact: Fact) {
+  return fact.audience?.trim() && fact.audience_label?.trim() && fact.source_kind?.trim()
+    ? `${fact.audience_label} · Source: ${fact.source_kind}${fact.said_by ? " · " + fact.said_by : ""}`
+    : null;
 }

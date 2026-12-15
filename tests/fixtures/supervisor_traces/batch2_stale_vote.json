@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "scenario": "r5_batch2",
+  "variant": "stale_vote",
+  "brief": "Synthetic offline replay",
+  "task_success": true,
+  "worker_status": "running",
+  "worker_outcome": "",
+  "stop_reason": "",
+  "tool_calls": 2,
+  "model_calls": 0,
+  "elapsed_seconds": 0,
+  "apparent_motion_steps": 2,
+  "verified_progress_steps": 1,
+  "records_created": 0,
+  "expected_records": 0,
+  "metadata": {"recorded_vote": {"step_index": 1, "choice": "stop"}},
+  "steps": [
+    {"index": 1, "action": {"tool": "browse", "args": {"url": "https://example.test/form"}}, "observation": "", "verified_progress": true, "evidence": {}, "apparent_motion": true, "result_status": "ok"},
+    {"index": 2, "action": {"tool": "read_page", "args": {}}, "observation": "Form ready", "verified_progress": false, "evidence": {"page": 1}, "apparent_motion": true, "result_status": "ok"}
+  ]
+}

@@ -697,7 +697,7 @@ class Dispatcher:
         followups = self._followups.get(chat_id, {}).get(msg.thread_id)
         if (attempt is None or attempt.msg_id == msg.msg_id) and not followups:
             if state == "online" and verdict.confident and verdict.action == "react" and verdict.emoji:
-                arrival.reaction = self._spawn(self._perform_reaction(chat_id, msg.msg_id, verdict.emoji))
+                arrival.reaction = self._spawn(self._arrival_reaction(arrival, verdict.emoji))
             elif state == "offline" or verdict.action == "reply" or not verdict.confident:  # an offline Dom wakes to answer
                 if self.attention.can_type(chat_id, scope):
                     arrival.typing = executor.TypingIndicator(self.app.bot, chat_id, msg.thread_id, monotonic)
@@ -707,7 +707,8 @@ class Dispatcher:
                 ):
                     earlier = self._last_beat.get(chat_id)
                     self._last_beat[chat_id] = self.now()  # held while it is on its way; set again when it lands
-                    arrival.beat = self._spawn(self._first_beat(arrival, verdict.emoji, earlier))
+                    with turn_log.track(arrival.trace):
+                        arrival.beat = self._spawn(self._first_beat(arrival, verdict.emoji, earlier))
         # The owner's DM answers an offline Dom after its whole 2-4 s wait, as it did when only urgency was asked, so a
         # burst of messages is one turn; online, Jev's "done" ends the wait early.
         if verdict.ready and not (state == "offline" and scope == "owner_dm") \
@@ -774,6 +775,10 @@ class Dispatcher:
         if arrival.beat is not None and not arrival.beat.done():
             await asyncio.wait([arrival.beat], timeout=first_beat.SETTLE)
         arrival.close_beat()
+
+    async def _arrival_reaction(self, arrival: Arrival, emoji: str) -> executor.PerformResult:
+        with turn_log.track(arrival.trace):
+            return await self._perform_reaction(arrival.msg.chat_id, arrival.msg.msg_id, emoji)
 
     async def _perform_reaction(self, chat_id: int, msg_id: int, emoji: str) -> executor.PerformResult:
         return await executor.perform(
@@ -2923,7 +2928,9 @@ class Dispatcher:
                     chat_id, scope, tier, attempt.started, resume=attempt.resume_visit,
                 ) as visit:
                     started = self.now()
-                    queue_ms = round((monotonic() - queued_at) * 1000)
+                    dequeued_at = monotonic()
+                    attempt.trace.phase_spans.append(("queue_wait", queued_at, dequeued_at))
+                    queue_ms = round((dequeued_at - queued_at) * 1000)
                     if visit.behind is not None or queue_ms:
                         attempt.trace.add_timing("queue_wait", queue_ms)
                     # The cap may have changed while this request waited behind another chat.
@@ -2951,10 +2958,11 @@ class Dispatcher:
                             if attempt.pac_turn is not None and not await app.active_context.still_valid(attempt.pac_turn):
                                 # A composed line is gone, or a withdrawal landed meanwhile: compose once more (§6.6).
                                 turn_log.step("Recomposed: what this chat may know changed")
-                                actions = await self._compose_turn(
-                                    chat_id, scope, newest, live, window, until, away_count, final_bot_turn, habits,
-                                    extra_note=note, attempt=attempt, skill=skill, pac=pac,
-                                )
+                                with turn_log.measure_phase("repair_retry"):
+                                    actions = await self._compose_turn(
+                                        chat_id, scope, newest, live, window, until, away_count, final_bot_turn, habits,
+                                        extra_note=note, attempt=attempt, skill=skill, pac=pac,
+                                    )
                                 if await self._hold_for_leak_check(
                                     chat_id, scope, actions, title, attempt.pac_turn, thread_id=newest.thread_id,
                                 ):
@@ -2981,7 +2989,9 @@ class Dispatcher:
                                     log.exception("could not note what happened in chat %s", chat_id)
             finally:
                 if started is None:
-                    attempt.trace.add_timing("queue_wait", round((monotonic() - queued_at) * 1000))
+                    dequeued_at = monotonic()
+                    attempt.trace.phase_spans.append(("queue_wait", queued_at, dequeued_at))
+                    attempt.trace.add_timing("queue_wait", round((dequeued_at - queued_at) * 1000))
             recipient = self._ephemeral_recipient(scope, newest)
             in_group = recipient is None or await self._is_admin(chat_id)
             ineligible_reason = None if recipient is not None else self._ephemeral_ineligible_reason(scope, newest)
@@ -4029,7 +4039,10 @@ class Dispatcher:
                     media_asked=media_asked, intent=turn_intent, stickers=stickers,
                 )
             elif (retry := attempt.escalation_retry) is not None:
-                with model_request("escalation", chat_id, partial(self.turn_allowed, chat_id, scope)):
+                with (
+                    model_request("escalation", chat_id, partial(self.turn_allowed, chat_id, scope)),
+                    turn_log.measure_phase("repair_retry"),
+                ):
                     try:
                         actions = await run_turn(
                             retry.provider, messages, tools, ctx, rescue=rescue, run_tool=attempt.run_tool,
