@@ -35,6 +35,17 @@ the chat and confirm the bot receives messages. [Groups and friends](groups-and-
 
 If a spending limit is reached, see [A spending limit was reached](#a-spending-limit-was-reached).
 
+## A reply arrived twice after a restart
+
+This is a known limit. Telegram can accept one of Dom's ordinary replies just before Dom stops, after the send but
+before Dom has saved it. On restart Dom can't tell whether that reply got through, so it sends the unconfirmed part
+once more. You may see the same reply twice. Dom keeps one copy in its history and never sends it a third time.
+
+This affects only ordinary replies in that short window. Messages you approve for another chat, scheduled job
+results and actions such as calendar changes are tracked differently: after a restart Dom doesn't repeat them, and
+when he can't tell whether one went through he tells you it is uncertain instead. Nothing needs fixing here: delete
+the extra copy in Telegram if you like.
+
 ## A spending limit was reached
 
 Check **Settings → Spend** or `/status`. At the daily cap, groups and friends' chats pause until midnight in your
