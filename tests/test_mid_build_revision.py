@@ -67,17 +67,72 @@ async def test_replan_discards_old_finish_and_keeps_budget(make_app, monkeypatch
     assert "obsolete" not in prompt
 
 
-@pytest.mark.parametrize("choice", [None, "unclear", "multiple"])
+@pytest.mark.parametrize("choice", [None, "unclear"])
 async def test_clarify_without_mutation(make_app, choice):
     app = make_app()
     worker, task, _ = await running(app)
-    if choice == "multiple":
-        await app.store.enqueue_desktop_task(OWNER, "Other", container="other")
-    app.dispatch.jev = judge("delta" if choice == "multiple" else choice) if choice else None
-    assert "?" in await request(app)
-    assert len(app.client.requests) == 2
-    assert not await app.store.pending_proposals("desktop_task")
-    await worker.close()
+    app.dispatch.jev = judge(choice) if choice else None
+    before = await task_row(app, task)
+    try:
+        assert "?" in await request(app, "Replace the footer with the date.")
+        assert len(app.client.requests) == 2
+        assert await task_row(app, task) == before
+        assert not await app.store.pending_proposals("desktop_task")
+    finally:
+        await worker.close()
+
+
+@pytest.mark.parametrize("message", [
+    "Actually, the bakery opens at noon.",
+    "We might switch trains at Ashford.",
+    "Remind me to change the batteries on Monday.",
+])
+async def test_unrelated_messages_reach_composition_during_classifier_outage(make_app, message):
+    app = make_app()
+    worker, task, _ = await running(app)
+    app.dispatch.jev = None
+    app.client.replies = iter([{"content": '{"bubbles":[{"text":"I heard you."}]}'}])
+    try:
+        before = await task_row(app, task)
+        assert "I heard you." in await request(app, message)
+        _, tools, _ = app.client.requests[2]
+        assert not any("revis" in tool["function"]["name"] for tool in tools or [])
+        assert await task_row(app, task) == before
+        assert not await app.store.pending_proposals("desktop_task")
+    finally:
+        await worker.close()
+
+
+@pytest.mark.parametrize("choice", ["delta", "material"])
+async def test_public_ref_resolves_ambiguity_without_touching_other_task(make_app, choice):
+    app = make_app()
+    worker, task, _ = await running(app)
+    other = await app.store.enqueue_desktop_task(OWNER, "Sort sample postcards", container="other")
+    app.dispatch.jev = judge("unclear")
+    try:
+        before = await task_row(app, task)
+        other_before = await task_row(app, other)
+        change = "Replace the footer with the date." if choice == "delta" else "Publish the sample flyer."
+        assert "public task ID" in await request(app, change)
+        app.dispatch.jev = judge(choice)
+        assert "couldn't match" in await request(app, f"For #d0123456789abcde, {change}", 2)
+        assert await task_row(app, task) == before
+        assert not await app.store.pending_proposals("desktop_task")
+
+        targeted = f"For #{before['public_id']}, {change}"
+        reply = await request(app, targeted, 3)
+        if choice == "material":
+            assert "approval" in reply
+            assert not json.loads((await task_row(app, task))["revisions_json"])
+            card, = await app.store.pending_proposals("desktop_task")
+            assert (await app.proposals.decide(card["id"], True, revision=card["revision"])).approval == "approved"
+        else:
+            assert "queued" in reply.lower()
+        item, = json.loads((await task_row(app, task))["revisions_json"])
+        assert item["delta"] == targeted and item["attempt"] == before["attempt"]
+        assert await task_row(app, other) == other_before
+    finally:
+        await worker.close()
 
 
 @pytest.mark.parametrize("stale", [False, True])
@@ -85,7 +140,9 @@ async def test_material_card_single_use_and_attempt_bound(make_app, stale):
     app = make_app()
     worker, task, _ = await running(app)
     app.dispatch.jev = judge("material")
-    assert "approval" in (await request(app, "Actually, upload the result to a new site.")).lower()
+    ref = (await task_row(app, task))["public_id"]
+    await app.store.enqueue_desktop_task(OWNER, "Prepare a sample index", container="other")
+    assert "approval" in (await request(app, f"For #{ref}, add a file upload.")).lower()
     card, = await app.store.pending_proposals("desktop_task")
     assert not json.loads((await task_row(app, task))["revisions_json"])
     if stale:
@@ -94,7 +151,7 @@ async def test_material_card_single_use_and_attempt_bound(make_app, stale):
     assert decision.approval == ("closed" if stale else "approved")
     await app.proposals.decide(card["id"], True, revision=card["revision"])
     assert len(json.loads((await task_row(app, task))["revisions_json"])) == int(not stale)
-    assert len(await app.store.desktop_tasks(OWNER)) == 1
+    assert len(await app.store.desktop_tasks(OWNER)) == 2
     await worker.close()
 
 

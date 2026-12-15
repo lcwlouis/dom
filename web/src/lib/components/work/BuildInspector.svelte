@@ -4,7 +4,7 @@
   import Inspect from "$lib/components/kit/Inspect.svelte";
   import { shortTitle } from "$lib/work-items";
   import BuildInspectorContent from "./BuildInspectorContent.svelte";
-  import { lifecycleLabel, type InspectSnapshot, type InspectorTabId } from "./build-inspector";
+  import type { InspectSnapshot, InspectorTabId } from "./build-inspector";
 
   let {
     snapshot,
@@ -31,9 +31,6 @@
   const wide = new MediaQuery("(min-width: 1024px)");
   const kind = $derived(snapshot?.isBuild ? "Build inspector" : "Task inspector");
   const title = $derived(snapshot ? shortTitle(snapshot.brief, 64) : "Inspector");
-  const origin = $derived(
-    snapshot ? `Task #${snapshot.taskId} · Attempt ${snapshot.attempt} · ${lifecycleLabel(snapshot.status)}` : "",
-  );
 </script>
 
 {#if snapshot}
@@ -62,7 +59,7 @@
           </button>
         </div>
         <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-          <BuildInspectorContent {snapshot} bind:activeTab {refreshError} {now} />
+          <BuildInspectorContent {snapshot} {title} bind:activeTab {refreshError} {now} />
         </div>
       </aside>
     {/if}
@@ -75,9 +72,8 @@
       variant="sheet"
       {kind}
       {title}
-      {origin}
     >
-      <BuildInspectorContent {snapshot} bind:activeTab {refreshError} {now} />
+      <BuildInspectorContent {snapshot} {title} bind:activeTab {refreshError} {now} />
     </Inspect>
   {/if}
 {/if}
