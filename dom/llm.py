@@ -293,7 +293,8 @@ class ChatClient:
         log.warning("model %s refused attached media; describing it instead", self.endpoint.model)
         wire, _ = await modalities.prepare(messages, frozenset())
         turn_log.step("media refused")
-        return await self._post(messages, wire, tools, fallback, once, max_tokens, timeout)
+        with turn_log.measure_phase("repair_retry"):
+            return await self._post(messages, wire, tools, fallback, once, max_tokens, timeout)
 
     async def _post(
         self, messages: list[dict], wire: list[dict], tools: list[dict], fallback: bool, once: bool,
@@ -320,7 +321,8 @@ class ChatClient:
             REFUSED_EFFORTS.add(refusal)
             log.warning("model %s refused effort %r at %s; sending it without one", self.endpoint.model, effort, level)
         turn_log.step(f"effort {effort} refused")
-        return await self._send(messages, wire, tools, fallback, once, max_tokens, timeout, level, None)
+        with turn_log.measure_phase("repair_retry"):
+            return await self._send(messages, wire, tools, fallback, once, max_tokens, timeout, level, None)
 
     async def _send(
         self, messages: list[dict], wire: list[dict], tools: list[dict], fallback: bool, once: bool,
@@ -336,17 +338,20 @@ class ChatClient:
         anthropic = self.adapter.name == "anthropic"
         kind = request_kind(self.kind)
 
-        for delay in (None,) if once else (*RETRY_BACKOFF, None):
+        for attempt, delay in enumerate((None,) if once else (*RETRY_BACKOFF, None)):
             streamed_usage: dict = {}
             await check_model_allowed()
             if not self.available:
                 raise MissingProviderKey("Set the provider's API key in .env.")
             count_attempt()
             try:
-                with turn_log.model_call(
-                    self.endpoint.model, kind, messages, tools, fallback=fallback, host=self.address, body=body, url=url,
-                    level=level, effort=effort,
-                ) as call:
+                with (
+                    turn_log.measure_phase("repair_retry") if attempt else nullcontext(),
+                    turn_log.model_call(
+                        self.endpoint.model, kind, messages, tools, fallback=fallback, host=self.address, body=body, url=url,
+                        level=level, effort=effort,
+                    ) as call,
+                ):
                     started_at = self.usage.now() if deepseek and self.usage is not None else None
                     if self.streams:
                         response = await self._stream(wire_request, timeout, call, streamed_usage)
@@ -364,13 +369,18 @@ class ChatClient:
                     await self.usage.record_response(lost, self.kind, self.endpoint.model, self.address, fallback=fallback)
                 raise
             if self.usage is not None:
-                await self.usage.record_response(
+                cost = await self.usage.record_response(
                     response, self.kind, self.endpoint.model, self.address, fallback=fallback, deepseek_started_at=started_at,
                     anthropic=anthropic,
                 )
+                if call is not None and cost is not None:
+                    call.cost_usd = cost
             if delay is None or not _retryable(response.status_code):
                 break
-            with turn_log.timed("retry_backoff") if kind == "chat" else nullcontext():
+            with (
+                turn_log.measure_phase("repair_retry"),
+                turn_log.timed("retry_backoff") if kind == "chat" else nullcontext(),
+            ):
                 await self._sleep(delay)
         if openrouter and (refusal := _budget_refusal(response)) is not None:
             raise ProviderBudgetError(response, refusal)

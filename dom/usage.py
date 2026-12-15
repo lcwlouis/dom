@@ -398,7 +398,7 @@ class UsageRecorder:
     async def record_response(
         self, response: httpx.Response | None, kind: Kind, model: str, host: str, *, fallback: bool = False,
         default_cost: float = 0.0, deepseek_started_at: datetime | None = None, anthropic: bool = False,
-    ) -> None:
+    ) -> float | None:
         try:
             payload = response.json() if response is not None else None
         except ValueError:
@@ -426,6 +426,21 @@ class UsageRecorder:
             usage,
             chat_id=request.chat_id if request else None, fallback=fallback, estimated=estimated,
         )
+        from dom.turn_log import known_cost
+
+        if response is None or estimated:
+            return None
+        reported = response_usage(payload)
+        if deepseek_started_at is not None and (
+            _deepseek_prices(model) is None or not all(
+                _tokens(reported.get(key)) is not None
+                for key in ("prompt_cache_hit_tokens", "prompt_cache_miss_tokens", "completion_tokens")
+            )
+        ):
+            return None
+        if anthropic and not all(_tokens(reported.get(key)) is not None for key in ("input_tokens", "output_tokens")):
+            return None
+        return known_cost(usage.get("cost"))
 
 
 class Usage(UsageRecorder):

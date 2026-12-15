@@ -9,10 +9,12 @@ import asyncio
 import hashlib
 import json
 import logging
+from collections import Counter
 from collections.abc import Callable
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
+from sys import float_info
 from time import monotonic, time
 from typing import TYPE_CHECKING, Any
 
@@ -62,6 +64,7 @@ class ModelCall:
     level: str | None = None  # a route set to auto: the turn's abstract level (dom.effort); None for a fixed effort
     effort: str | None = None  # the effort sent ("none" is thinking off); None when nothing was sent
     reasoning_tokens: int | None = None  # what the provider counts as thinking, when it splits it out
+    cost_usd: float | None = None
 
     def received(self, response: httpx.Response) -> None:
         self.raw = response  # not a field: the trace reads it after the turn; the Turn log row never stores it
@@ -70,11 +73,30 @@ class ModelCall:
             payload = response.json()
         except ValueError:
             return
+        actual_model = payload.get("model") if isinstance(payload, dict) else None
+        if isinstance(actual_model, str) and 0 < len(actual_model) <= 200 and all(
+            char.isascii() and (char.isalnum() or char in "-_./:@+") for char in actual_model
+        ):
+            self.model = actual_model
         usage = response_usage(payload)
+        self.cost_usd = known_cost(usage.get("cost"))
         self.input_tokens, self.output_tokens, self.cached_tokens = token_counts(usage)
         details = usage.get("completion_tokens_details")
         reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
         self.reasoning_tokens = reasoning if type(reasoning) is int and reasoning >= 0 else None
+
+
+def known_cost(value: object) -> float | None:
+    return float(value) if type(value) in (int, float) and 0 <= value <= float_info.max else None
+
+
+# Higher-priority work claims overlapping wall time first. A tool's nested model calls
+# stay in tool execution, and an overlapping arrival classifier takes time out of queue wait.
+PHASES = ("delivery", "tool_execution", "repair_retry", "generation", "queue_wait")
+PHASE_FIELDS = (
+    *(f"{phase}_ms" for phase in PHASES), "other_ms", "total_ms",
+    "first_useful_response_ms", "tool_calls", "store_operations", "build_active",
+)
 
 
 @dataclass
@@ -108,6 +130,41 @@ class TurnTrace:
     job_run_id: int | None = None  # persist each call against a job before this turn is finalized
     usage_ids: list[int] = field(default_factory=list)  # usage rows this turn's own calls wrote, linked once it is saved
 
+    phase_spans: list[tuple[str, float, float]] = field(default_factory=list)
+    tool_calls: int = 0
+    store_operations: int = 0
+    first_useful_at: float | None = None
+
+    def phases(self, started: float, ended: float) -> dict:
+        # Convert boundaries against one origin so rounding can never create or lose time.
+        total = round((ended - started) * 1000)
+        boundaries = []
+        for phase, begin, end in self.phase_spans:
+            left = max(0, round((begin - started) * 1000))
+            right = min(total, round((end - started) * 1000))
+            if left < right:
+                boundaries.extend(((left, phase, 1), (right, phase, -1)))
+
+        active: Counter[str] = Counter()
+        elapsed = dict.fromkeys((*PHASES, "other"), 0)
+        previous = 0
+        for boundary, phase, delta in sorted(boundaries):
+            winner = next((name for name in PHASES if active[name] > 0), "other")
+            elapsed[winner] += boundary - previous
+            active[phase] += delta
+            previous = boundary
+        elapsed["other"] += total - previous
+        return {
+            **{f"{phase}_ms": value for phase, value in elapsed.items()},
+            "total_ms": total,
+            "first_useful_response_ms": (
+                round((self.first_useful_at - started) * 1000)
+                if self.first_useful_at is not None and self.first_useful_at >= started else None
+            ),
+            "tool_calls": self.tool_calls,
+            "store_operations": self.store_operations,
+        }
+
     def add_timing(self, what: str, elapsed_ms: int) -> None:
         self.timings.append(f"{what}@{elapsed_ms}")
 
@@ -122,6 +179,13 @@ class TurnTrace:
     def absorb(self, other: TurnTrace) -> None:
         """Take another trace's events (an arrival's triage, a restarted attempt), which come before this one's."""
         self.events[:0] = other.events
+        self.phase_spans.extend(other.phase_spans)
+        self.tool_calls += other.tool_calls
+        self.store_operations += other.store_operations
+        if other.first_useful_at is not None and (
+            self.first_useful_at is None or other.first_useful_at < self.first_useful_at
+        ):
+            self.first_useful_at = other.first_useful_at
         self.dropped_events += other.dropped_events
         self.started = min(self.started, other.started)
         self.usage_ids[:0] = other.usage_ids  # what the arrival's triage or the restarted attempt cost is this turn's
@@ -250,17 +314,35 @@ def _request_copy(body: dict | None) -> dict | None:
 
 
 @contextmanager
-def timed(what: str):
+def timed(what: str, *, phase: str | None = None):
     """Record how long the block took in the existing what@ms trace."""
     trace = _current.get()
     start = monotonic()
+    if trace is not None and phase == "tool_execution":
+        trace.tool_calls += 1
     token = _inside_timed.set(True)
     try:
         yield
     finally:
         _inside_timed.reset(token)
         if trace is not None:
-            trace.add_timing(what, round((monotonic() - start) * 1000))
+            end = monotonic()
+            trace.add_timing(what, round((end - start) * 1000))
+            if phase is not None:
+                trace.phase_spans.append((phase, start, end))
+
+
+@contextmanager
+def measure_phase(phase: str):
+    trace = _current.get()
+    if trace is None:
+        yield
+        return
+    start = monotonic()
+    try:
+        yield
+    finally:
+        trace.phase_spans.append((phase, start, monotonic()))
 
 
 @contextmanager
@@ -285,7 +367,9 @@ def model_call(
             call.status, error = type(exc).__name__, exc
             raise
         finally:
-            call.duration_ms = round((monotonic() - start) * 1000)
+            end = monotonic()
+            call.duration_ms = round((end - start) * 1000)
+            trace.phase_spans.append(("generation", start, end))
             trace.add_event("model_call", {"call": call, "request": request, "url": url, "error": _error_text(error)})
         return
 
@@ -329,7 +413,11 @@ def model_call(
         call.status, error = type(exc).__name__, exc
         raise
     finally:
-        call.duration_ms = round((monotonic() - start) * 1000)
+        end = monotonic()
+        call.duration_ms = round((end - start) * 1000)
+        trace.phase_spans.append(("repair_retry" if fallback else "generation", start, end))
+        if writes_reply:
+            trace.model = call.model
         trace.add_event("model_call", {"call": call, "request": request, "url": url, "error": _error_text(error)})
         if visit is not None:
             attention.record_call(chat_id, at, call.input_tokens or 0)
@@ -350,7 +438,14 @@ def _error_text(error: BaseException | None) -> str | None:
     return type(error).__name__ + (f": {error}"[:500] if str(error) else "")
 
 
+def useful_response_sent() -> None:
+    trace = _current.get()
+    if trace is not None and trace.first_useful_at is None:
+        trace.first_useful_at = monotonic()
+
+
 def bubble_sent(kind: str = "text", *, chat_id: int | None = None, msg_id: int | None = None, text: str | None = None) -> None:
+    useful_response_sent()
     trace = _current.get()
     if trace is not None:
         trace.add_event("delivery", {"kind": kind, "chat_id": chat_id, "msg_id": msg_id, "text": text})
@@ -383,6 +478,10 @@ async def capture(
         trace = TurnTrace()
     trace.chat_id, trace.scope = chat_id, scope
     start = monotonic()
+    ingress = start
+    if trace.message_at is not None:
+        ingress -= milliseconds(at - trace.message_at) / 1000
+        trace.phase_spans.append(("queue_wait", ingress, start))
     try:
         with track(trace):
             yield
@@ -396,7 +495,8 @@ async def capture(
         trace.outcome = "Turn failed"
         raise
     finally:
-        if not trace.superseded and (trace.steps or trace.calls):
+        end = monotonic()
+        if not trace.superseded and (trace.steps or trace.calls or trace.phase_spans):
             try:
                 steps_out = [*trace.steps, *trace.timings]
                 model_out = trace.model
@@ -412,9 +512,10 @@ async def capture(
                                 item[k] = redact_secrets(v)
                 trace.row_id = await store.record_turn(
                     at, chat_id, scope, trace.calls, steps_out, model_out, trace.fallback,
-                    round((monotonic() - start) * 1000), outcome_out,
+                    round((end - start) * 1000), outcome_out,
                     model_calls=calls_out,
                     first_bubble_ms=trace.first_bubble_ms, last_bubble_ms=trace.last_bubble_ms,
+                    phase_timings=trace.phases(ingress, end),
                 )
                 if trace.row_id is not None and trace.usage_ids:
                     await store.link_usage_to_turn(trace.row_id, trace.usage_ids)
