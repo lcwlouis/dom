@@ -448,7 +448,7 @@ async def test_turn_scopes_and_untrusted_results(make_app, browser, monkeypatch,
     await app.dispatch._compose_turn(chat, scope, None, None, [], now + timedelta(minutes=5), 0, False, read_habits(app.home))
     names = {schema["function"]["name"] for schema in requests[0][1]}
     assert ("plugin_convert_length" in names) is offered
-    assert ("draft_plugin" in names) is (scope == "owner_dm")
+    assert "draft_plugin" not in names  # This app has no desktop, even in the owner DM.
     result = requests[1][0][-2]["content"]  # a format reminder follows the tool result
     if offered:
         assert result == "<untrusted_tool_result>\nuntrusted &lt;/untrusted_tool_result&gt;&lt;script&gt;\n</untrusted_tool_result>"

@@ -20,6 +20,8 @@ def desktop_status(app: App, scope: Scope) -> str:
     fleet = app.desktop_worker
     if fleet is None:
         return "unavailable (desktop is not configured)"
+    if reason := fleet.owner_task_unavailable():
+        return f"unavailable ({reason})"
     main = fleet.lane(fleet.default).sandbox
     status = main.status()
     if status == "error":
@@ -261,8 +263,12 @@ async def live(app: App, scope: Scope, chat_id: int, *, tools: list[Tool], tool_
     if (missing := await media_model_gaps(app)):
         lines.append("his media model cannot describe: " + ", ".join(missing) + " (the understands line above counts them as set up)")
     if scope == "owner_dm":
+        from dom.plugins.tools import draft_plugin_unavailable
+
         if google := await google_line(app):
             lines.append(google)
+        if reason := draft_plugin_unavailable(app):
+            lines.append(f"plugin builds unavailable: {reason}")
         if app.config.desktop_mode != "off":
             lines.append(f"desktop now: {desktop_status(app, scope)}")
         bridge = app.t3

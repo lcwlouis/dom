@@ -1,0 +1,1 @@
+- **Accurate desktop tools.** Dom hides plugin builds and desktop task starts when your setup cannot run them, and can tell you why when you ask.

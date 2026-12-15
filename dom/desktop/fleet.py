@@ -171,6 +171,30 @@ class DesktopFleet:
     def available(self) -> bool:
         return any(lane.worker.available() for lane in self.lanes.values())
 
+    @staticmethod
+    def _build_lane_refusal(lane: Lane) -> str | None:
+        if lane.host.config.mode != "local" or lane.name == SELF_WORK:
+            return BUILDS_LOCAL
+        return None
+
+    def owner_task_unavailable(self, *, build: bool = False) -> str | None:
+        """Whether to offer owner work, without starting a container or taking a slot.
+
+        Plugin drafts use the default lane. A regular desktop task can name any owner lane.
+        """
+        lanes = [lane for lane in self.lanes.values() if not build or lane.name == self.default]
+        owner_lanes = [lane for lane in lanes if not self.for_guests(lane)]
+        if lanes and not owner_lanes:
+            return GUEST_ONLY
+        if build and owner_lanes and (reason := self._build_lane_refusal(owner_lanes[0])):
+            return reason
+        if not any(lane.worker.available() for lane in owner_lanes):
+            main = self.lanes.get(self.default)
+            if main in owner_lanes and main.sandbox.status() == "error" and main.sandbox.error:
+                return main.sandbox.error
+            return "no owner desktop is available right now"
+        return None
+
     async def _guest_refusal(self, lane: Lane) -> str | None:
         """Like `_refusal`, but a guest task may stop an owner container that is only idling (no task, no handoff) to
         make room: its logins stay in its profile on disk, and waiting out its idle timer would outlast the queue."""
@@ -228,8 +252,8 @@ class DesktopFleet:
         lane = self.lane(container)
         if self.for_guests(lane):
             raise ValueError(GUEST_ONLY)
-        if build is not None and (lane.host.config.mode != "local" or lane.name == SELF_WORK):
-            raise ValueError(BUILDS_LOCAL)
+        if build is not None and (reason := self._build_lane_refusal(lane)):
+            raise ValueError(reason)
         if build is not None and build.get("engine") == projects.SUBSCRIPTION:
             if not self.app.config.desktop.builds.subscription.enabled:
                 raise ValueError("builds on the subscription are turned off ([desktop.builds.subscription] enabled = false)")

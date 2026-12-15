@@ -119,7 +119,8 @@ async def test_self_inspect_shape_and_owner_only_tools(make_app):
     )
     assert isinstance(found["version"], str) and found["version"]
     assert found["tools"].keys() == {"owner_dm", "friend_dm", "group"}
-    assert {"draft_plugin", "write_brief", "self_inspect"} <= set(found["tools"]["owner_dm"])
+    assert {"write_brief", "self_inspect"} <= set(found["tools"]["owner_dm"])
+    assert "draft_plugin" not in found["tools"]["owner_dm"]
     for scope in ("owner_dm", "group", "friend_dm"):
         assert found["tools"][scope] == [tool.name for tool in await enabled_tools(app, scope)]
     assert "self_inspect" not in found["tools"]["group"]

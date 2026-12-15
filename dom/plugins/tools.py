@@ -24,10 +24,22 @@ MAX_ARGUMENT_BYTES = 4 * 1024
 WRAPPED_OUTPUT_LIMIT = 5 * MAX_OUTPUT + 64
 
 if TYPE_CHECKING:
+    from dom.desktop.fleet import DesktopFleet
     from dom.telegram.handlers import App
 
 
 BRIEF_LIMIT = 1800  # with "Make the plugin <name>. " it stays within a desktop task's 2,000 characters
+
+
+def _builds_off(app: App, desktop: DesktopFleet | None) -> bool:
+    return not app.config.desktop.builds.enabled or desktop is None
+
+
+def draft_plugin_unavailable(app: App) -> str | None:
+    desktop = app.desktop_worker
+    if _builds_off(app, desktop):
+        return "builds are off here"
+    return desktop.owner_task_unavailable(build=True)
 
 
 async def _draft(args: dict, ctx: TurnCtx) -> str:
@@ -36,7 +48,7 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
     app = ctx.app
     if app is None or not ctx.is_owner_dm():
         return "error: plugins can only be made in the owner's DM"
-    if not app.config.desktop.builds.enabled or ctx.desktop is None:
+    if _builds_off(app, ctx.desktop):
         return ("error: Not started: plugins are made by builds on the desktop, and builds are off here, so you can't "
                 "make one now. Tell the owner.")
     preflight, expires = ctx.page_preflight.needs, ctx.page_preflight.expires
@@ -276,6 +288,7 @@ DRAFT_PLUGIN_TOOL = Tool(
     },
     handler=_draft,
     scopes={"owner_dm"},
+    live=True,
 )
 
 
