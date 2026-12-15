@@ -89,6 +89,10 @@ SCRIPT = r"""(() => {
           const line = body.insertRow();
           line.append(element("th", config.columns[j] + ":"), element("td", amount + (config.list_total ? " cents" : "")));
         });
+        if (!config.list_total) {  // older pages keep their per-record subtotal; list_total pages total the list instead
+          const total = row.amounts.reduce((a,b) => a+b, 0);
+          table.createTFoot().insertRow().append(element("th", "Total:"), element("td", total + " cents"));
+        }
         card.append(table);
       } else if (!config.list_total) {
         const line = element("p", row.values.map((value, j) => displayValue(config.fields[j], value)).join(" "));

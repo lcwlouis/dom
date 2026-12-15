@@ -624,6 +624,7 @@ with tempfile.TemporaryDirectory() as work:
             assert len(rows) == 2
             for row, name, amount in zip(rows, ['Clamp', 'Gasket'], amounts):
                 assert name in row and 'price: ' + amount + ' units' in row and 'Packing fee' in row
+                assert 'Total:' not in row  # a list_total page totals the list, not each record
 
         assert_list(a, ['1.65', '4.20'], '5.85')
         a("document.querySelectorAll('article button')[1].click()")

@@ -1,1 +1,1 @@
-- **Shared money lists.** Trusted records pages can declare a money field to total across the list, with decimal entry and confirmation and item labels visible beside amounts.
+- **Shared money lists.** Trusted records pages can declare a money field to total across the list, with decimal entry and confirmation and item labels visible beside amounts. Existing pages keep cents entry and their per-record totals; to get decimal entry and a list total, update the page's manifest with `list_total` and approve it again.
