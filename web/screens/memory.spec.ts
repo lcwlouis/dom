@@ -240,6 +240,10 @@ test.describe("layered memory", () => {
     await page.goto("/app/memory");
     const change = page.getByRole("region", { name: "Recent changes" }).getByRole("listitem").filter({ hasText: "Works the late shift" }).first();
     await change.getByRole("button", { name: /^Undo/ }).click();
+    const confirm = page.getByRole("alertdialog", { name: "Undo this change?" });
+    await expect(confirm).toContainText("After undo: Only your DM");
+    await confirm.getByRole("button", { name: "Confirm undo" }).click();
+    await expect(page.getByRole("status").filter({ hasText: "Undone." })).toBeVisible();
     await alexPage(page);
     await expect(page.getByRole("button", { name: /Works the night shift/ })).toBeVisible();
   });

@@ -63,8 +63,15 @@ def narrowest(a: str, b: str) -> str:
     return OWNER_DM
 
 
-def wider(a: str, b: str) -> bool:
+def presence(audience: str, kind: str, entity_id: int) -> int | None:
+    """The person who must be present outside the owner's DM."""
+    return entity_id if audience == ANY and kind in ("person", "owner") else None
+
+
+def wider(a: str, b: str, *, required: int | None = None, resulting: int | None = None) -> bool:
     """Whether `b` reaches somewhere `a` does not (a change from `a` to `b` widens)."""
+    if required is not None and b != OWNER_DM and required != resulting:
+        return True  # even a single chat could read it while the original person is absent
     return narrowest(a, b) != b
 
 
@@ -115,7 +122,7 @@ def visible(audience: str, where: Where, entity_kind: str, entity_id: int) -> bo
     if audience.startswith(CHAT):
         return audience[len(CHAT):] == where.chat_id
     if audience == ANY:  # about a person (the owner too): only while they are in the chat
-        return entity_kind not in ("person", "owner") or entity_id in where.present
+        return presence(audience, entity_kind, entity_id) is None or entity_id in where.present
     return False
 
 

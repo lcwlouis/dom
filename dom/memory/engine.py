@@ -351,13 +351,11 @@ class Unit:
         keep, other = self._live_entity(keep_id), self._live_entity(other_id)
         _check(keep["kind"] == other["kind"], "different_kinds")
         owner_chat = self.owner_chat
-        # "Anywhere" on a person's page reaches a chat only while they are in it, which a page with no Telegram account
-        # never is: on their account's page those facts would start reaching chats, so they stay in your DM, as before.
-        reach_grows = keep["kind"] == "person" and keep["telegram_user_id"] is not None and other["telegram_user_id"] is None
         moving = db.facts(self.conn, entity_ids=[other_id], layers=db.LAYERS, statuses=db.STATUSES)
         for fact in moving:
             audience = db.audience(fact, owner_chat)
-            if reach_grows and audience == vis.ANY:
+            if vis.presence(audience, other["kind"], other_id) is not None:
+                # An override on the surviving page cannot require the old person's presence.
                 audience = vis.OWNER_DM
             self.unlink(fact["id"], keep_id, reason=reason)  # it lives there now: not "linked from" its own page
             self.move_entity(fact["id"], keep_id, reason=reason)
@@ -623,6 +621,46 @@ def _clean(conn: sqlite3.Connection, event: dict[str, Any], undone_with: frozens
             return False
         return _same(current, after)
     change = _change(before, after)
+    if target[0] == "memory_facts" and "text" in change.fields:
+        # Fact snapshots omit inherited defaults. The first subsequent page
+        # change records the default in force when the old wording was edited.
+        page = db.entity_row(conn, before["about_entity_id"])
+        now = db.entity_row(conn, current["about_entity_id"])
+        if not page or not now:
+            return False
+        later = conn.execute(
+            "SELECT before_json FROM memory_events WHERE entity_id = ? AND op = 'set_default_visibility' "
+            "AND id > ? ORDER BY id LIMIT 1", (page["id"], event["id"]),
+        ).fetchone()
+        if later:
+            page = db.loads(later[0])
+            if not page:
+                return False
+        owner = conn.execute("SELECT telegram_user_id FROM memory_entities WHERE kind = 'owner'").fetchone()
+        owner_chat = str(owner[0]) if owner else ""
+        old = vis.effective(before, page, owner_chat)
+        new = vis.effective(current, now, owner_chat)
+        if vis.wider(old, new, required=vis.presence(old, page["kind"], page["id"]),
+                     resulting=vis.presence(new, now["kind"], now["id"])):
+            return False
+    if {"visibility_override", "about_entity_id"}.intersection(change.fields):
+        if not _same(current, after):
+            return False  # restoring an audience must never publish a later edit
+        if before.get("visibility_override") is None and conn.execute(
+            "SELECT 1 FROM memory_events WHERE entity_id = ? AND op = 'set_default_visibility' "
+            "AND id > ? AND unit_id != ? AND undone_by_unit_id IS NULL LIMIT 1",
+            (before["about_entity_id"], event["id"], event["unit_id"]),
+        ).fetchone():
+            return False  # the default that undo would inherit has changed
+    if "default_visibility" in change.fields:
+        # Page events carry no snapshots of inheriting facts. Refuse if an
+        # inheriting fact was added, moved or edited after the page change.
+        if conn.execute(
+            "SELECT 1 FROM memory_facts f JOIN memory_events e ON e.fact_id = f.id "
+            "WHERE f.about_entity_id = ? AND f.visibility_override IS NULL AND e.id > ? "
+            "AND e.unit_id != ? LIMIT 1", (target[1], event["id"], event["unit_id"]),
+        ).fetchone():
+            return False
     if "layer" in change.fields and current.get("superseded_by_fact_id") != after.get("superseded_by_fact_id"):
         return False  # reworded since: its successor took the layer, so moving only the old row back undoes nothing
     links = set(current.get("_links", []))
@@ -632,11 +670,16 @@ def _clean(conn: sqlite3.Connection, event: dict[str, Any], undone_with: frozens
             and all(s["id"] in sources for s in change.sources_added))
 
 
+def undo_events(conn: sqlite3.Connection, unit_id: int) -> list[dict[str, Any]]:
+    """The exact outstanding events in reversal order, shared by preview and execution."""
+    return [e for e in _events(conn, "unit_id = ? AND undone_by_unit_id IS NULL", (unit_id,)) if _reversible(e)]
+
+
 def undoable(conn: sqlite3.Connection, unit_id: int) -> bool:
     row = conn.execute("SELECT actor, undone_by_unit_id FROM memory_change_units WHERE id = ?", (unit_id,)).fetchone()
     if row is None or row[0] == "migration" or row[1] is not None:
         return False
-    return any(_reversible(e) and e["undone_by_unit_id"] is None for e in _events(conn, "unit_id = ?", (unit_id,)))
+    return bool(undo_events(conn, unit_id))
 
 
 def undo_unit(conn: sqlite3.Connection, unit_id: int, *, partial: bool = False, label: str = "") -> int:
@@ -653,7 +696,7 @@ def undo_unit(conn: sqlite3.Connection, unit_id: int, *, partial: bool = False, 
         raise Refused("migration_not_undoable", "The move to layered memory can't be undone from here.")
     if undone_by is not None:
         raise Refused("already_undone")
-    events = [e for e in _events(conn, "unit_id = ? AND undone_by_unit_id IS NULL", (unit_id,)) if _reversible(e)]
+    events = undo_events(conn, unit_id)
     if not events:
         raise Refused("nothing_to_undo")
     dirty = _dirty(conn, events)

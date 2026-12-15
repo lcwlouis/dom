@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { ApiError } from "$lib/api";
+  import { guardDraft } from "../draft";
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Lock from "@lucide/svelte/icons/lock";
   import Trash from "@lucide/svelte/icons/trash-2";
@@ -16,8 +18,12 @@
   // how Dom may move it, what it rests on, its History, and Forget. Every change is its own unit in Recent changes.
   let { factId = $bindable(), onchanged, library = false }: { library?: boolean; factId: number | null; onchanged: () => void } = $props();
 
+  let editing = $state(false);
   let detail = $state<FactDetail | null>(null);
   let draft = $state("");
+  $effect(() => {
+    if (library && detail && draft !== detail.fact.text) return guardDraft();
+  });
   let busy = $state(false);
   let failed = $state("");
   let forgetting = $state(false);
@@ -27,6 +33,7 @@
   $effect(() => {
     if (library) {
       detail = null;
+      editing = false;
       failed = "";
     }
     open = factId !== null;
@@ -35,7 +42,10 @@
     if (factId !== null) void load(factId);
   });
   $effect(() => {
-    if (!open && factId !== null) factId = null;
+    if (!open && factId !== null) {
+      if (library && detail && draft !== detail.fact.text && !window.confirm("Discard unsaved wording?")) open = true;
+      else factId = null;
+    }
   });
 
   async function load(id: number) {
@@ -56,12 +66,20 @@
     if (!detail || busy) return false;
     busy = true;
     try {
-      await memory.act(detail.fact.id, action, value);
+      const id = detail.fact.id;
+      if (library && action !== "correct" && draft !== detail.fact.text && !window.confirm("Discard unsaved wording?")) return false;
+      await memory.act(id, detail.version, action, value);
       toast.show("ok", done);
       onchanged();
-      await load(detail.fact.id);
+      if (!library || factId === id) await load(id);
+      if (library && factId === id) editing = false;
       return true;
-    } catch {
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409 && factId === detail?.fact.id) {
+        editing = false;
+        await load(factId);
+        onchanged();
+      }
       return false; // `send` said why
     } finally {
       busy = false;
@@ -71,8 +89,9 @@
   // A select's change: if Dom refuses it, the select goes back to what is really saved.
   function choose(event: Event, action: string, saved: string | number, done: string, numeric = false) {
     const select = event.currentTarget as HTMLSelectElement;
+    const seen = detail;
     void act(action, numeric ? Number(select.value) : select.value, done).then((ok) => {
-      if (!ok) select.value = String(saved);
+      if (!ok && detail === seen) select.value = String(saved);
     });
   }
 
@@ -84,10 +103,11 @@
     if (!detail || busy) return;
     busy = true;
     try {
-      await memory.forget(detail.fact.id, excludeMessages);
+      const id = detail.fact.id;
+      await memory.forget(id, excludeMessages);
       toast.show("ok", "Forgotten.");
       forgetting = false;
-      factId = null;
+      if (!library || factId === id) factId = null;
       onchanged();
     } catch {
       // `send` said why
@@ -120,14 +140,23 @@
             {:else}<a href="/app/memory/inbox" class="underline">Audience unavailable · Review</a>{/if}
             <p class="text-sm text-muted-foreground">{fact.status} · {LAYER_LABELS[fact.layer]} · {fact.confirmed ? "Confirmed" : "Unconfirmed"} · Movement: {fact.policy}</p>
             <p class="font-serif text-xl">{fact.text}</p>
+            {#if !editing && attribution(fact)}<Button onclick={() => (editing = true)}>Edit fact</Button>{/if}
           </article>
         {/if}
-        {#if !library}
+        {#if !library || editing}
         <section class="grid gap-2">
           <Label for="fact-text">The fact, on {fact.page_kind === "owner" ? "your" : `${fact.page_label}'s`} page</Label>
           <textarea disabled={library && busy} id="fact-text" bind:value={draft} rows="3" maxlength="1000"
             class="w-full rounded-lg border border-input bg-canvas/50 px-3 py-2 text-sm"></textarea>
           <div class="flex flex-wrap gap-2">
+            {#if library}
+              <Button size="sm" variant="outline" disabled={busy} onclick={() => {
+                if (draft === fact.text || window.confirm("Discard unsaved wording?")) {
+                  draft = fact.text;
+                  editing = false;
+                }
+              }}>Cancel</Button>
+            {/if}
             <Button size="sm" disabled={busy || draft.trim() === fact.text || !draft.trim()} onclick={() => act("correct", draft.trim(), "Edited.")}>Save wording</Button>
             {#if !fact.confirmed}<Button size="sm" variant="outline" disabled={busy} onclick={() => act("confirm", null, "Confirmed.")}>It's right</Button>{/if}
             {#if fact.status === "current" || fact.status === "disputed"}
@@ -206,7 +235,6 @@
           </ol>
         </section>
 
-        {#if !library}
         <section class="border-t pt-4">
           <AlertDialog.Root bind:open={forgetting}>
             <AlertDialog.Trigger class={buttonVariants({ variant: "outline", class: "text-coral" })}>
@@ -233,7 +261,6 @@
             </AlertDialog.Content>
           </AlertDialog.Root>
         </section>
-        {/if}
       </div>
     {:else}
       <Skeleton shape="lines" count={5} class="m-4" />

@@ -45,7 +45,8 @@
       pressed={shelf === i} detail={`${count} saved`} onclick={() => (shelf = i)} />
   {/each}
 </div>
-<Panel id="saved-memory" title={files ? "Memory files" : "Saved facts"} count={visible.length} what="shown">
+<Panel id="saved-memory" title={files ? "Memory files" : "Saved facts"} count={visible.length} what="shown"
+  action={files ? undefined : { label: "Recent changes", href: "#changes" }}>
   <input type="search" aria-label={files ? "Filter files" : "Filter facts"} class="my-3 min-h-11 w-full rounded-xl border px-3"
     placeholder={files ? "Find a file…" : "Find a fact or person…"} bind:value={query} />
   {#if files || visible.some(row => row.fact && !attribution(row.fact))}

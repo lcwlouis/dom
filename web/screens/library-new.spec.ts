@@ -19,8 +19,16 @@ for (const colorScheme of ["light", "dark"] as const) {
       await filter.fill("night shift");
       await page.keyboard.press("Tab");
       await page.keyboard.press("Enter");
-      await expect(page.getByRole("dialog")).toContainText("Source:");
-      await expect(page.locator("#fact-text")).toHaveCount(0);
+      await page.getByRole("button", {name:"Edit fact"}).click();
+      await expect(page.locator("#fact-text")).toBeVisible();
+      await page.locator("#fact-text").focus();
+      await page.keyboard.press("Tab");
+      await expect(page.locator(":focus")).toBeInViewport();
+      const forget = page.getByRole("button", {name:"Forget…"});
+      await forget.scrollIntoViewIfNeeded();
+      await expect(forget).toBeInViewport({ratio:1});
+      const box = await forget.boundingBox();
+      expect(box!.y + box!.height).toBeLessThan(340);
       await page.keyboard.press("Escape");
       await expect(page.getByRole("dialog")).toHaveCount(0);
       await page.setViewportSize(viewport);
@@ -75,6 +83,85 @@ test("journal starts blank and refuses the fictional entry", async ({page}) => {
   await expect(page.locator("#copy-text")).toHaveValue("");
   await page.locator("#copy-text").fill(line);
   await expect(page.getByRole("button",{name:"Save to my page"})).toBeDisabled();
+});
+
+test("preview names the whole change, posts its exact events and refreshes on conflict", async ({page}) => {
+  await enable(page);
+  let reads = 0;
+  let sent: unknown;
+  await page.route("**/api/memory/layered?library=true", async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    reads++;
+    data.recent = [{id:80,actor:"import",who:"Import",label:reads === 1 ? "Batch 80" : "Updated batch",at:"2026-01-01T14:02:00Z",
+      events:5, can_undo:true, changes:[1,1,2,3,4].map((fact_id,i)=>({id:20+i, fact_id, summary:"Operation "+i, reverts:i<4, undo_audience:i===0 ? "Maps group" : null}))}];
+    await route.fulfill({json:data});
+  });
+  await page.route("**/layered/undo", route => {
+    sent = route.request().postDataJSON();
+    return route.fulfill({status:409,json:{detail:"Conflict"}});
+  });
+  await page.goto(layered);
+  await page.getByRole("button",{name:"Undo: Batch 80"}).click();
+  const dialog = page.getByRole("alertdialog");
+  await expect(dialog).toContainText("4 changes affecting 3 facts");
+  await expect(dialog.getByRole("listitem")).toHaveCount(4);
+  await expect(dialog).not.toContainText("Operation 4");
+  await expect(dialog).toContainText("After undo: Maps group");
+  expect(sent).toBeUndefined();
+  await dialog.getByRole("button",{name:"Confirm undo"}).click();
+  await expect(page.getByText("Updated batch")).toBeVisible();
+  expect(sent).toEqual({unit:80,partial:false,expected:[20,21,22,23]});
+});
+
+test("filter, draft, edit and undo stay on the group fact among similar people", async ({page}) => {
+  await enable(page);
+  const one = {id:11,page_label:"Test Finch",audience:"owner_dm",audience_label:"Private",source_kind:"owner",text:"Reads maps"};
+  const two = {...one,id:12,page_label:"Test Finches",audience:"chat:-7",audience_label:"Cartographers",group:true,text:"Draws maps"};
+  const event = {id:14, fact_id:12, summary:"Edit wording", reverts:true};
+  const batch = {id:99,actor:"owner",who:"You",label:"Map change",at:"2026-01-01",events:1,can_undo:true,changes:[event]};
+  await page.route("**/api/memory/layered?library=true", async route => {
+    const data = await (await route.fetch()).json();
+    data.shelf = [one,two,{...one,id:13,source_kind:"",text:"Unknown"}];
+    data.recent = two.text === "Draws maps" ? [] : [batch];
+    await route.fulfill({json:data});
+  });
+  await page.route("**/layered/fact?id=12", route => route.fulfill({json:{
+    version:"seen",fact:{...two,page_id:70,layer:"warm",status:"current",policy:"ask",confirmed:true},
+    sources:[],history:[],audiences:[{value:two.audience,label:two.audience_label}],pages:[{id:70,label:two.page_label}],
+    forget:{history:1,pages:[two.page_label],messages:0},
+  }}));
+  await page.route("**/layered/fact", route => {
+    expect(route.request().postDataJSON()).toEqual({id:12,version:"seen",action:"correct",value:"Draws charts"});
+    two.text = "Draws charts";
+    return route.fulfill({json:{unit:99}});
+  });
+  await page.route("**/layered/undo", route => {
+    expect(route.request().postDataJSON()).toEqual({unit:99,partial:false,expected:[14]});
+    two.text = "Draws maps";
+    return route.fulfill({json:{unit:100}});
+  });
+  await page.goto(layered);
+  await expect(page.getByRole("link",{name:"Review",exact:true})).toHaveAttribute("href","/app/memory/inbox");
+  await expect(page.getByRole("button",{name:/Your DM 1 saved/})).toBeVisible();
+  await page.getByRole("searchbox",{name:"Filter facts"}).fill("Test Finch");
+  await page.getByRole("button",{name:/Groups 1 saved/}).click();
+  await expect(page.getByText("Reads maps")).toHaveCount(0);
+  await page.getByRole("button",{name:/Draws maps/}).click();
+  await expect(page.getByRole("dialog")).toContainText("Cartographers");
+  await page.getByRole("button",{name:"Edit fact"}).click();
+  await expect(page.locator("#fact-audience")).toHaveValue("chat:-7");
+  await page.locator("#fact-text").fill("Draws charts");
+  page.once("dialog", dialog => dialog.dismiss());
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#fact-text")).toHaveValue("Draws charts");
+  await page.getByRole("button",{name:"Save wording"}).click();
+  await expect(page.getByRole("dialog")).toContainText("Draws charts");
+  await page.getByRole("button",{name:"Close the fact"}).click();
+  await page.getByRole("button",{name:"Undo: Map change"}).click();
+  await page.getByRole("button",{name:"Confirm undo"}).click();
+  await expect(page.getByRole("button",{name:/Draws maps.*Cartographers/})).toBeVisible();
+  await expect(page.getByRole("button",{name:/Groups 1 saved/})).toHaveAttribute("aria-pressed","true");
 });
 
 test("a proposal decision refreshes the Inbox badge, shelves and grouped Search links", async ({page}) => {
@@ -187,4 +274,34 @@ test("a stalled media refresh expires the open preview and thumbnail", async ({p
   await page.clock.fastForward(12000);
   await expect(page.getByAltText(/^Gate/)).toHaveCount(0);
   await expect(page.locator('a[download][href*="/api/media/"]')).toHaveCount(0);
+});
+
+test("Back protects fact wording and a conflicted drawer reloads the current fact", async ({page}) => {
+  await enable(page);
+  let conflict = false;
+  await page.route("**/layered/fact?id=*", async route => {
+    const data = await (await route.fetch()).json();
+    if (conflict) data.fact.text = "Another tab edited this";
+    await route.fulfill({json:data});
+  });
+  await page.route("**/layered/fact", route => {
+    conflict = true;
+    return route.fulfill({status:409,json:{detail:"The saved fact changed."}});
+  });
+  await page.goto(layered+"/inbox");
+  await page.getByRole("navigation",{name:"Library sections"}).getByRole("link",{name:"Memory"}).click();
+  await page.getByRole("searchbox",{name:"Filter facts"}).fill("night shift");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await page.getByRole("button",{name:"Edit fact"}).click();
+  await page.locator("#fact-text").fill("Private draft");
+  page.once("dialog", dialog => dialog.dismiss());
+  await page.evaluate(() => new Promise<void>(resolve => {
+    window.addEventListener("popstate", () => resolve(), {once:true});
+    history.back();
+  }));
+  await expect(page).toHaveURL(layered);
+  await expect(page.locator("#fact-text")).toHaveValue("Private draft");
+  await page.getByRole("button",{name:"Save wording"}).click();
+  await expect(page.getByRole("dialog")).toContainText("Another tab edited this");
 });
