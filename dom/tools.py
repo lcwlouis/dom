@@ -1733,7 +1733,9 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
     from dom.memory_checkup import MEMORY_CHECKUP_TOOL
     from dom.memory_edit import PROPOSE_MEMORY_EDIT_TOOL
     from dom.preferred_name import SET_PREFERRED_NAME_TOOL
-    from dom.plugins.tools import DRAFT_PLUGIN_TOOL, PAGE_CAPABILITIES_TOOL, PLUGIN_PITCHES_TOOL, SHARE_PAGE_TOOL, offered
+    from dom.plugins.tools import (
+        DRAFT_PLUGIN_TOOL, PAGE_CAPABILITIES_TOOL, PLUGIN_PITCHES_TOOL, SHARE_PAGE_TOOL, draft_plugin_unavailable, offered,
+    )
 
     shared: list[Tool] = [tool for tool in _shared_core_tools(app.search_client) if scope in tool.scopes]
     if app.config.video_links.enabled:  # a setting, so the tool list stays cache-stable
@@ -1753,7 +1755,6 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
         DESKTOP_TASK_CONTROL,
         GOALS_TOOL,
         PAGE_CAPABILITIES_TOOL,
-        DRAFT_PLUGIN_TOOL,
         PLUGIN_PITCHES_TOOL,
         WRITE_BRIEF_TOOL,
         SELF_INSPECT_TOOL,
@@ -1776,7 +1777,9 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
         getattr(app.config.studio, switch) for switch in ("voice", "video_notes", "images", "special")
     ):
         owner_only.append(EVENT_DAY_TOOL)
-    if app.desktop_worker is not None and app.desktop_worker.available():
+    if draft_plugin_unavailable(app) is None:
+        owner_only.append(DRAFT_PLUGIN_TOOL)
+    if app.desktop_worker is not None and app.desktop_worker.owner_task_unavailable() is None:
         owner_only.append(START_DESKTOP_TASK)
     if app.guest_desktop.available():
         owner_only.append(GUEST_DESKTOP_ACCESS)

@@ -5,7 +5,10 @@ import pytest
 
 from dom import capabilities
 from dom._version import VERSION
+from dom.config import DesktopConfig
+from dom.desktop.fleet import DesktopFleet
 from dom.tools import Tool, enabled_tools
+from test_desktop_worker import Sandbox
 from test_usage import deliver, online
 from test_google import setup  # noqa: F401  (a fixture)
 from tghelpers import GROUP, OWNER, tg, turn_requests
@@ -13,6 +16,50 @@ from types import SimpleNamespace
 
 TAIL_MARKER = "</chat_window>"
 REPLY = '{"no_response": false, "react": null, "bubbles": [{"text": "x"}]}'
+
+
+def _ready_desktop(app, mode, *, builds_enabled=True, guest=False):
+    host = {"name": "box", "mode": mode}
+    if mode == "remote":
+        host.update(url="https://desktop.example.test", guest=guest, remote_isolation_confirmed=guest)
+    desktop = DesktopConfig(hosts=[host], builds={"enabled": builds_enabled})
+    app.config = app.config.model_copy(update={"desktop_mode": mode, "desktop": desktop})
+    app.desktop_worker = DesktopFleet(app, sandbox_factory=lambda host, name: Sandbox())
+
+
+@pytest.mark.parametrize(("mode", "builds_enabled", "reason"), [
+    ("off", True, "builds are off here"),
+    ("local", False, "builds are off here"),
+    ("remote", True, "builds run only in a local desktop container"),
+])
+async def test_draft_plugin_is_hidden_without_a_build_backend(make_app, mode, builds_enabled, reason):
+    app = make_app()
+    if mode != "off":
+        _ready_desktop(app, mode, builds_enabled=builds_enabled)
+    tools = await enabled_tools(app, "owner_dm")
+    assert "draft_plugin" not in {tool.name for tool in tools}
+    assert reason in await capabilities.live(app, "owner_dm", OWNER, tools=tools)
+
+
+async def test_start_desktop_task_is_hidden_with_only_a_guest_host(make_app):
+    app = make_app()
+    _ready_desktop(app, "remote", guest=True)
+    tools = await enabled_tools(app, "owner_dm")
+    assert "start_desktop_task" not in {tool.name for tool in tools}
+    assert "kept for tasks that groups and friends ask for" in await capabilities.live(app, "owner_dm", OWNER, tools=tools)
+
+
+@pytest.mark.parametrize(("mode", "expected"), [
+    ("local", {"draft_plugin", "start_desktop_task"}),
+    ("remote", {"start_desktop_task"}),
+])
+async def test_owner_desktop_tools_are_offered_with_a_capable_host(make_app, mode, expected):
+    app = make_app()
+    _ready_desktop(app, mode)
+    owner_tools = {"draft_plugin", "start_desktop_task"}
+    assert expected <= {tool.name for tool in await enabled_tools(app, "owner_dm")}
+    for scope in ("friend_dm", "group"):
+        assert not {tool.name for tool in await enabled_tools(app, scope)} & owner_tools
 
 
 def describer(*, client, stt):
