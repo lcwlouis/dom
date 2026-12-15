@@ -59,7 +59,12 @@ PLUGIN_FORMAT = (
     "up to 200 characters; Dom checks it and may refuse it. With uploads = true the entire page is Dom's trusted template. "
     "No entry, page/ files, markup, script or send. Manual entry only, no OCR. Declare title, scopes, "
     "fields (name, type text/integer/money, limit), submit (save tool), and optionally read (no-argument tool) "
-    "and columns (labels for amounts in cents). Dom handles review, IDs, retries, rendering and editing. "
+    "and columns (labels for per-record calculated amounts in cents). A records page can set list_total to the name "
+    "of one money field to sum across the viewer's list. Use one currency for that field and have read and submit "
+    "return the full list in the intended display order. On these pages viewers enter money in decimal units with "
+    "a dot and up to two decimal digits. Limits, tool arguments and record values still use whole cents "
+    "(numeric fields are digit strings). Other pages continue to take whole cents. "
+    "Dom handles review, IDs, retries, rendering and editing. "
     "Only custom pages need an html lang, title and main landmark. No console errors, network or "
     "serious accessibility problems: it is checked with axe-core at 390 px and 1280 px wide. "
     "When the owner asked for a page, Dom's acceptance run then holds it to his request, which the build note gives: "
@@ -73,7 +78,7 @@ PLUGIN_FORMAT = (
 )
 COMMAND_KEYS = ("name", "description", "scopes")
 PANEL_KEYS = ("id", "title")
-PAGE_KEYS = {"entry", "title", "scopes", "send", "uploads", "fields", "submit", "read", "columns"}
+PAGE_KEYS = {"entry", "title", "scopes", "send", "uploads", "fields", "submit", "read", "columns", "list_total"}
 # The rules the loader refuses a plugin for most often, short and checkable, for whoever writes one. PLUGIN_FORMAT says
 # the rest; Dom's checks (run_checks in a build) are what enforce both.
 PLUGIN_RULES = (
@@ -190,6 +195,7 @@ class PageManifest:
     submit: str = ""
     read: str = ""
     columns: tuple[str, ...] = ()
+    list_total: str = ""
 
 
 @dataclass(frozen=True)
@@ -344,8 +350,13 @@ def _page(value: object) -> PageManifest:
     labels = tuple(_label(label, "Column", 32) for label in columns)
     if len(set(labels)) != len(labels):
         raise ValueError("Use distinct column labels.")
+    list_total = value.get("list_total", "")
+    if "list_total" in value and (not read or not any(
+        item["type"] == "money" and item["name"] == list_total for item in fields
+    )):
+        raise ValueError("Page list_total needs a read tool and the name of one money field.")
     return PageManifest(entry, _label(value.get("title"), "Page title", 80), tuple(dict.fromkeys(scopes)),
-                        **flags, fields=tuple(fields), submit=submit, read=read, columns=labels)
+                        **flags, fields=tuple(fields), submit=submit, read=read, columns=labels, list_total=list_total)
 
 
 def _surface_name(value: object, field: str) -> str:

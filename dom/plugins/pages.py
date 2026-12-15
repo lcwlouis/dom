@@ -214,10 +214,12 @@ def intake_config(plugin: Plugin, audience: str) -> dict:
     if not page.uploads:
         return {}
     return {"uploads": True, "plugin": plugin.manifest.name, "audience": audience,
-            "fields": list(page.fields), "submit": page.submit, "read": page.read, "columns": page.columns}
+            "fields": list(page.fields), "submit": page.submit, "read": page.read, "columns": page.columns,
+            "list_total": page.list_total}
 
 
 def valid_values(page, values) -> bool:
+    """Validate wire values, where money is already encoded as a whole-cent digit string."""
     if not isinstance(values, list) or len(values) != len(page.fields):
         return False
     for field, value in zip(page.fields, values):
@@ -268,7 +270,11 @@ class Confirmation:
             self.bindings = {}
             return '{"message":"Invalid record response."}'
         self.bindings = bindings
-        return json.dumps(dict(records=records, message=message), ensure_ascii=False)
+        response = dict(records=records, message=message)
+        if page.list_total:
+            index = next(i for i, field in enumerate(page.fields) if field["name"] == page.list_total)
+            response["total_cents"] = sum(int(row["values"][index]) for row in records)
+        return json.dumps(response, ensure_ascii=False)
 
     def issue(self, page, tool, args, now):
         self.pending = None

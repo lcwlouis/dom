@@ -11,6 +11,7 @@ SCRIPT = r"""(() => {
   const sheet = byId("sheet"), preview = byId("preview"), picker = byId("upload");
   const fields = byId("fields"), review = byId("review"), confirm = byId("confirm");
   const summary = byId("summary"), notice = byId("notice"), status = byId("status");
+  const reviewUnits = byId("review-units");
   const editor = byId("editor"), rows = byId("rows"), back = byId("back"), cancel = byId("cancel");
   const api = async (url, body) => {
     const response = await fetch(url, {method:"POST", credentials:"omit", cache:"no-store",
@@ -24,20 +25,34 @@ SCRIPT = r"""(() => {
     node.textContent = text;
     return node;
   };
+  const decimalMoney = f => config.list_total && f.type === "money";
+  const decimal = cents => {
+    const digits = String(cents).padStart(3, "0");
+    return digits.slice(0, -2) + "." + digits.slice(-2);
+  };
+  const displayValue = (f, value) => {
+    if (decimalMoney(f)) return decimal(value) + " units";
+    return f.type === "money" ? value + " cents" : value;
+  };
   const inputs = parent => config.fields.map(f => {
     const units = f.type === "money" ? " cents" : "";
     const limit = f.type === "text" ? "up to " + f.limit + " characters" : "0 to " + f.limit + units;
-    const label = element("label", f.name + " (" + limit + ")");
+    const range = decimalMoney(f) ? "0.00 to " + displayValue(f, f.limit) : limit;
+    const label = element("label", f.name + " (" + range + ")");
     const input = document.createElement("input");
     input.name = f.name;
     input.autocomplete = "off";
-    input.maxLength = f.type === "text" ? f.limit : String(f.limit).length;
-    if (f.type !== "text") input.inputMode = "numeric";
+    if (decimalMoney(f)) input.inputMode = "decimal";
+    else {
+      input.maxLength = f.type === "text" ? f.limit : String(f.limit).length;
+      if (f.type !== "text") input.inputMode = "numeric";
+    }
     label.append(input);
     parent.append(label);
     return input;
   });
   const main = inputs(editor);
+  const centFields = config.fields.filter(f => f.type === "money" && !decimalMoney(f)).map(f => f.name);
   let editing = null, draft = [], snapshot = null, pending = null, local = false, busy = false, generation = 0;
   const reset = () => {
     editing = null;
@@ -46,25 +61,41 @@ SCRIPT = r"""(() => {
     byId("new").hidden = true;
   };
   const show = data => {
-    if (!Array.isArray(data.records)) throw Error();
+    if (!Array.isArray(data.records) || (config.list_total && !Number.isSafeInteger(data.total_cents))) throw Error();
+    if (config.list_total) {
+      const total = byId("list-total");
+      total.textContent = "List total (" + config.list_total + "): " + decimal(data.total_cents) + " units";
+      total.hidden = false;
+    }
     status.textContent = data.message;
     rows.replaceChildren();
     data.records.forEach((row, i) => {
       const card = document.createElement("article");
       card.append(element("h3", "Record " + (i+1) + " · revision " + row.revision));
+      if (config.list_total) {
+        const values = document.createElement("div");
+        values.dataset.record = "";
+        config.fields.forEach((f, j) => values.append(element("p", f.name + ": " + displayValue(f, row.values[j]))));
+        card.append(values);
+      } else if (row.amounts.length) {
+        const labels = row.values.filter((_, j) => config.fields[j].type === "text");
+        if (labels.length) card.append(element("p", labels.join(" · ")));
+      }
       if (row.amounts.length) {
         const table = document.createElement("table");
         const body = table.createTBody();
-        body.dataset.record = "";
+        if (!config.list_total) body.dataset.record = "";
         row.amounts.forEach((amount, j) => {
           const line = body.insertRow();
-          line.append(element("th", config.columns[j] + ":"), element("td", String(amount)));
+          line.append(element("th", config.columns[j] + ":"), element("td", amount + (config.list_total ? " cents" : "")));
         });
-        const total = row.amounts.reduce((a,b) => a+b, 0);
-        table.createTFoot().insertRow().append(element("th", "Total:"), element("td", total + " cents"));
+        if (!config.list_total) {  // older pages keep their per-record subtotal; list_total pages total the list instead
+          const total = row.amounts.reduce((a,b) => a+b, 0);
+          table.createTFoot().insertRow().append(element("th", "Total:"), element("td", total + " cents"));
+        }
         card.append(table);
-      } else {
-        const line = element("p", row.values.join(" "));
+      } else if (!config.list_total) {
+        const line = element("p", row.values.map((value, j) => displayValue(config.fields[j], value)).join(" "));
         line.dataset.record = "";
         card.append(line);
       }
@@ -73,7 +104,7 @@ SCRIPT = r"""(() => {
         editing = {binding:row.binding, label:"Record " + (i+1) + " · revision " + row.revision};
         byId("mode").textContent = "Editing " + editing.label;
         byId("new").hidden = false;
-        main.forEach((input, j) => input.value = row.values[j]);
+        main.forEach((input, j) => input.value = decimalMoney(config.fields[j]) ? decimal(row.values[j]) : row.values[j]);
         main[0].focus();
       };
       card.append(edit);
@@ -105,6 +136,7 @@ SCRIPT = r"""(() => {
     preview.hidden = true;
     fields.replaceChildren();
     summary.replaceChildren();
+    reviewUnits.hidden = true;
     snapshot = null;
     draft = [];
     sheet.close();
@@ -121,35 +153,54 @@ SCRIPT = r"""(() => {
     sheet.showModal();
     byId("body").scrollTop = 0;
   }
-  function check(inputs) {
-    return inputs.every((input, i) => {
+  function checkedValues(inputs) {
+    const values = [];
+    for (const [i, input] of inputs.entries()) {
       const f = config.fields[i], v = input.value;
-      const ok = v.trim() && !/^(data|blob):/i.test(v.trim()) && !/[\p{C}\p{Zl}\p{Zp}]/u.test(v) &&
-        (f.type === "text" ? v.length <= f.limit : /^(0|[1-9][0-9]{0,8})$/.test(v) && Number(v) <= f.limit);
-      if (!ok) {
-        (sheet.open ? notice : status).textContent = "Check " + f.name + " and its limit.";
-        input.focus();
+      let value = v;
+      if (decimalMoney(f)) {
+        const match = /^(0|[1-9][0-9]{0,6})(?:\.([0-9]{1,2}))?$/.exec(v);
+        value = match ? (match[1] + (match[2] || "").padEnd(2, "0")).replace(/^0+(?=[0-9])/, "") : "";
       }
-      return ok;
-    });
+      const ok = v.trim() && !/^(data|blob):/i.test(v.trim()) && !/[\p{C}\p{Zl}\p{Zp}]/u.test(v) &&
+        (f.type === "text" ? v.length <= f.limit : /^(0|[1-9][0-9]{0,8})$/.test(value) && Number(value) <= f.limit);
+      if (!ok) {
+        (sheet.open ? notice : status).textContent = decimalMoney(f)
+          ? "Enter " + f.name + " from 0.00 to " + displayValue(f, f.limit) + " using a dot and up to two decimal digits."
+          : "Check " + f.name + " and its limit.";
+        input.focus();
+        return null;
+      }
+      values.push(value);
+    }
+    return values;
   }
-  function reviewValues(inputs) {
-    const values = inputs.map(input => input.value);
+  function reviewValues(values) {
     const binding = !local && editing ? editing.binding : "";
     const retry = !!pending && pending.binding === binding && JSON.stringify(pending.values) === JSON.stringify(values);
     snapshot = {binding, values, retry};
     fields.hidden = review.hidden = true;
-    summary.textContent = config.fields.map((f,i) => f.name + ": " + JSON.stringify(values[i])).join("\n");
+    summary.textContent = config.fields.map((f,i) => f.name + ": " +
+      (decimalMoney(f) ? displayValue(f, values[i]) : JSON.stringify(values[i]))).join("\n");
+    reviewUnits.textContent = "In cents: " + centFields.join(", ");
+    reviewUnits.hidden = !centFields.length;
     confirm.hidden = false;
     back.hidden = !local;
     notice.textContent = (retry ? "Retry · " : "") + (binding ? editing.label : "New record");
     byId("body").scrollTop = 0;
     confirm.focus();
   }
-  byId("save").onclick = () => { if (check(main)) { begin(false); reviewValues(main); } };
-  review.onclick = () => { if (check(draft)) reviewValues(draft); };
+  byId("save").onclick = () => {
+    const values = checkedValues(main);
+    if (values) { begin(false); reviewValues(values); }
+  };
+  review.onclick = () => {
+    const values = checkedValues(draft);
+    if (values) reviewValues(values);
+  };
   back.onclick = () => {
     summary.replaceChildren();
+    reviewUnits.hidden = true;
     snapshot = null;
     fields.hidden = review.hidden = false;
     confirm.hidden = back.hidden = true;
@@ -227,7 +278,7 @@ h3 { font-size:16px }
 table { width:100%; table-layout:fixed; border-collapse:collapse; margin-bottom:12px }
 th { text-align:left }
 td { text-align:right; font-variant-numeric:tabular-nums }
-tfoot { font-weight:bold }
+#dom-list-total { margin-top:10px; font-weight:bold }
 section,article { margin:16px 0; padding:16px; border:1px solid var(--line); border-radius:14px }
 button,input::file-selector-button { min-height:44px; font:inherit; font-weight:600; background:var(--action);
 color:var(--on); border:0; border-radius:10px; padding:8px 12px }
@@ -259,14 +310,15 @@ def document(title, config):
 <section><h2>Private image preview</h2><p>Manual entry only. Images stay on this device.</p>
 <label>Choose a JPEG, PNG or WebP up to 5 MB<input id="dom-upload" type="file" accept="image/jpeg,image/png,image/webp"></label></section>
 <p id="dom-status" role="status" data-message></p>
-<section id="dom-list" hidden><h2>Records</h2><button id="dom-refresh">Refresh</button><div id="dom-rows"></div></section>
+<section id="dom-list" hidden><h2>Records</h2><button id="dom-refresh">Refresh</button>
+<p id="dom-list-total" role="status" hidden></p><div id="dom-rows"></div></section>
 <section id="dom-form" hidden><h2 id="dom-mode">New record</h2><div id="dom-editor"></div>
 <button id="dom-save">Save</button> <button id="dom-new" hidden>New record</button></section>
 <dialog id="dom-sheet" aria-labelledby="dom-heading"><div id="dom-body">
 <h2 id="dom-heading">Review sharing</h2><strong id="dom-recipient"></strong>
 <p>Manual entry only. No image or file details are shared.</p>
 <img id="dom-preview" hidden alt="Local preview"><p id="dom-notice" role="status"></p>
-<div id="dom-fields"></div><pre id="dom-summary"></pre></div>
+<div id="dom-fields"></div><p id="dom-review-units" hidden></p><pre id="dom-summary"></pre></div>
 <footer><button id="dom-review">Review values</button><button id="dom-back" hidden>Edit</button>
 <button id="dom-confirm" hidden>Confirm and save</button><button id="dom-cancel">Cancel</button></footer>
 </dialog></main><script type="application/json" id="dom-config">{config}</script><script>{SCRIPT}</script></body></html>"""
