@@ -3,7 +3,7 @@
   import ShieldCheck from "@lucide/svelte/icons/shield-check";
   import { ago, moment } from "$lib/components/kit/status";
   import { Badge } from "$lib/components/ui/badge";
-  import type { InspectOutcome } from "$lib/api";
+  import type { InspectOutcome, TaskInspect } from "$lib/api";
   import { cn } from "$lib/utils";
   import {
     formatObservationAge,
@@ -20,11 +20,13 @@
 
   let {
     snapshot,
+    title,
     activeTab = $bindable<InspectorTabId>("activity"),
     refreshError = "",
     now,
   }: {
     snapshot: InspectSnapshot;
+    title: string;
     activeTab?: InspectorTabId;
     refreshError?: string;
     now?: Date;
@@ -60,6 +62,10 @@
   );
   const failures = $derived((scopedInspect?.prior_failures ?? []).filter((obs) =>
     obs.attempt < snapshot.attempt && obs.outcome === "failed"));
+  const revisions = $derived((scopedInspect?.revisions ?? []).filter((revision) => revision.attempt === snapshot.attempt));
+  const pendingChange = $derived(revisions.find((revision) => revision.state === "queued"));
+  const changeHistory = $derived(revisions.filter((revision) => revision !== pendingChange));
+  const currentAttempt = $derived(snapshot.attempt === snapshot.activeAttempt);
   const tabs = $derived(inspectorTabs(snapshot));
   const currentTab = $derived(tabs.some((t) => t.id === activeTab) ? activeTab : tabs[0].id);
   const ageLabel = $derived(formatObservationAge(scopedInspect, now));
@@ -88,57 +94,34 @@
   };
 </script>
 
-<div class="grid gap-4">
-  <header class="grid gap-2 border-b pb-4">
+{#snippet revisionDetails(revision: NonNullable<TaskInspect["revisions"]>[number])}
+  <p class="text-xs text-muted-foreground">
+    Revision {revision.number} · {revision.state}
+    <time datetime={revision.applied_at ?? revision.at}>{moment(revision.applied_at ?? revision.at)}</time>
+  </p>
+  <p class="[overflow-wrap:anywhere]">{revision.delta}</p>
+{/snippet}
+
+<div class="grid gap-3">
+  <header class="grid gap-2">
     <div class="flex flex-wrap items-center gap-1.5">
       <Badge variant="secondary" class={cn("font-medium", lifecycleTone[snapshot.status] ?? "")}>
-        {snapshot.attempt === snapshot.activeAttempt ? lifecycleLabel(snapshot.status) : "Previous attempt"}
+        {currentAttempt ? lifecycleLabel(snapshot.status) : "Previous attempt"}
       </Badge>
       <Badge variant="outline" class="font-mono text-[0.75rem]">Attempt {snapshot.attempt}</Badge>
-      {#if snapshot.project}
-        <Badge variant="outline" class="font-mono text-[0.75rem]">{snapshot.project}</Badge>
-      {/if}
-      {#if snapshot.headless}
-        <Badge variant="outline" class="text-[0.75rem] text-muted-foreground">Headless</Badge>
+      {#if !currentAttempt}
+        <span class="text-xs text-muted-foreground">Current attempt: {snapshot.activeAttempt}</span>
       {/if}
     </div>
 
-    <p class="text-sm leading-snug font-medium text-foreground [overflow-wrap:anywhere]">{snapshot.brief}</p>
-
-    {#each scopedInspect?.revisions ?? [] as revision (revision.number)}
-      {#if revision.attempt === snapshot.attempt}
-        <div class="grid gap-1 border-l-2 border-signal-strong pl-3 text-sm [overflow-wrap:anywhere]">
-          <p class="text-xs text-muted-foreground">
-            Revision {revision.number} · Attempt {revision.attempt} · {revision.state}
-            <time datetime={revision.applied_at ?? revision.at}>{moment(revision.applied_at ?? revision.at)}</time>
-          </p>
-          <p>{revision.delta}</p>
-        </div>
-      {/if}
-    {/each}
-
-    <p class="rounded-xl bg-raised px-3 py-2 text-sm text-foreground [overflow-wrap:anywhere]">
-      {headlineSentence}
-    </p>
-
-    <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-      <span>
-        {#if scopedInspect?.last_at}
+    <div class="grid gap-1 rounded-xl bg-raised px-3 py-2 [overflow-wrap:anywhere]">
+      <p class="text-sm font-medium text-foreground">{headlineSentence}</p>
+      {#if scopedInspect?.last_at}
+        <p class="text-xs text-muted-foreground">
           Last observed <time datetime={scopedInspect.last_at}>{moment(scopedInspect.last_at)}</time>{ageLabel ? ` · ${ageLabel}` : ""}
-        {:else}
-          Waiting for first observation
-        {/if}
-      </span>
-      {#if snapshot.attempt === snapshot.activeAttempt}
-        <span class="tabular-nums">Budget: {budgetSummary}</span>
+        </p>
       {/if}
     </div>
-
-    {#if snapshot.attempt !== snapshot.activeAttempt}
-      <p class="rounded-xl bg-look-attention-tint px-3 py-2 text-xs text-look-attention-ink">
-        Viewing attempt {snapshot.attempt}. The current attempt is {snapshot.activeAttempt}.
-      </p>
-    {/if}
 
     {#if refreshError || snapshot.disconnected}
       <p role="status" class="flex items-start gap-2 rounded-xl bg-look-attention-tint px-3 py-2 text-xs text-look-attention-ink">
@@ -180,6 +163,25 @@
       </button>
     {/each}
   </div>
+
+  {#if pendingChange}
+    <section aria-label="Pending change" class="grid gap-1 rounded-xl border border-signal-strong bg-raised px-3 py-2 text-sm">
+      <h3 class="font-medium">Pending change</h3>
+      {@render revisionDetails(pendingChange)}
+    </section>
+  {/if}
+  {#if changeHistory.length}
+    <details class="rounded-xl border px-3 text-sm">
+      <summary class="cursor-pointer py-2 font-medium">{changeHistory.length} {changeHistory.length === 1 ? "change" : "changes"}</summary>
+      <ol class="grid gap-3 pb-3">
+        {#each changeHistory as revision (revision.number)}
+          <li class="grid gap-1 border-l-2 pl-3">
+            {@render revisionDetails(revision)}
+          </li>
+        {/each}
+      </ol>
+    </details>
+  {/if}
 
   {#if currentTab === "activity"}
     <div id={`${uid}-panel-activity`} role="tabpanel" aria-labelledby={`${uid}-tab-activity`} class="grid gap-2">
@@ -269,4 +271,17 @@
       {/if}
     </div>
   {/if}
+
+  <footer class="grid gap-1 border-t pt-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+    <p>
+      Task #{snapshot.taskId}{snapshot.project ? ` · ${snapshot.project}` : ""}{snapshot.headless ? " · Headless" : ""}
+    </p>
+    {#if currentAttempt}<p class="tabular-nums">Budget: {budgetSummary}</p>{/if}
+    {#if snapshot.brief.trim().replace(/\.$/, "") !== title}
+      <details>
+        <summary class="cursor-pointer py-1 font-medium">Full brief</summary>
+        <p class="mt-1 text-sm whitespace-pre-wrap text-foreground">{snapshot.brief}</p>
+      </details>
+    {/if}
+  </footer>
 </div>

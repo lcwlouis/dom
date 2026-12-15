@@ -59,9 +59,10 @@ class TasksMixin:
         row = conn.execute(
             "SELECT * FROM desktop_tasks WHERE id=? AND chat_id=? AND public_id=? AND attempt=? "
             "AND revision_version=? AND revision_open AND status='running' AND guest_chat_id IS NULL "
-            "AND (SELECT count(*) FROM desktop_tasks WHERE chat_id=? AND guest_chat_id IS NULL "
-            f"AND status IN {ACTIVE_BUILD})=1",
-            (target["id"], self.owner_id, target["ref"], target["attempt"], target["version"], self.owner_id),
+            "AND (? OR (SELECT count(*) FROM desktop_tasks WHERE chat_id=? AND guest_chat_id IS NULL "
+            f"AND status IN {ACTIVE_BUILD})=1)",
+            (target["id"], self.owner_id, target["ref"], target["attempt"], target["version"],
+             target.get("explicit_target") is True, self.owner_id),
         ).fetchone()
         if not row:
             raise ValueError("The task or attempt changed. Nothing was queued.")

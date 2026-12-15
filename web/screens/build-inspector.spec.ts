@@ -203,6 +203,49 @@ for (const [device, width] of [
   });
 }
 
+for (const pending of [false, true]) {
+  test(`eight revisions fit the short phone with ${pending ? "a pending change" : "all changes applied"}`, async ({ page }) => {
+    await lookOn(page);
+    await page.setViewportSize({ width: 375, height: 568 });
+    await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+    await page.clock.install({ time: PREVIEW_NOW });
+    const data = buildDeskFixture();
+    const inspect = data.task!.inspect!;
+    inspect.revisions = Array.from({ length: 8 }, (_, index) => ({
+      number: index + 1,
+      attempt: 1,
+      at: PREVIEW_NOW.toISOString(),
+      state: pending && index === 7 ? "queued" : "applied to brief",
+      delta: `Checklist item ${index + 1}. Keep the original labels, and group related entries under their own heading.`,
+    }));
+    await page.route("**/api/work/desk*", (route) => route.fulfill({ json: data }));
+    await page.goto(`/app/work?task=${data.task!.id}&attempt=1`);
+
+    const panel = page.getByRole("dialog");
+    const evidence = panel.getByText(inspect.summary, { exact: true });
+    const age = panel.getByText(/15s ago/).first();
+    const tabs = panel.getByRole("tablist");
+    await expect(evidence).toBeVisible();
+    const evidenceBox = (await evidence.boundingBox())!;
+    const ageBox = (await age.boundingBox())!;
+    const tabsBox = (await tabs.boundingBox())!;
+    const bottom = ({ y, height }: { y: number; height: number }) => Math.round(y + height);
+    console.log(`375×568: evidence y=${Math.round(evidenceBox.y)}–${bottom(evidenceBox)}, age ends at ${bottom(ageBox)}, tabs y=${Math.round(tabsBox.y)}–${bottom(tabsBox)}`);
+    expect(evidenceBox.y).toBeGreaterThanOrEqual(0);
+    expect(bottom(ageBox)).toBeLessThanOrEqual(tabsBox.y);
+    expect(bottom(tabsBox)).toBeLessThanOrEqual(568);
+    await expect(panel.getByText("Build group tally plugin", { exact: true })).toHaveCount(1);
+    await expect(panel.getByText("Running", { exact: true })).toHaveCount(1);
+    await expect(panel.getByText("Attempt 1", { exact: true })).toHaveCount(1);
+    if (pending) await expect(panel.getByText(inspect.revisions[7].delta, { exact: true })).toBeVisible();
+
+    const firstChange = panel.getByText(inspect.revisions[0].delta, { exact: true });
+    await expect(firstChange).toBeHidden();
+    await panel.getByText(pending ? "7 changes" : "8 changes", { exact: true }).click();
+    await expect(firstChange).toBeVisible();
+  });
+}
+
 test.describe("build inspector deep links, tab persistence, Waiting, and session expiry", () => {
   test.use({ viewport: { width: 1280, height: 900 } });
 
@@ -241,9 +284,10 @@ test.describe("build inspector deep links, tab persistence, Waiting, and session
     await expect(page).toHaveURL(/\/app\/work\?task=d000000000000042&attempt=1$/);
     const panel = page.getByRole("complementary", { name: /Build inspector/ });
     await expect(panel).toBeVisible();
-    await expect(panel).toContainText("Revision 1 · Attempt 1 · applied to brief");
-    await expect(panel).toContainText("Use indigo.");
-    await expect(panel).not.toContainText("Other attempt.");
+    await panel.getByText("1 change", { exact: true }).click();
+    await expect(panel.getByText(/Revision 1 · applied to brief/)).toBeVisible();
+    await expect(panel.getByText("Use indigo.")).toBeVisible();
+    await expect(panel.getByText("Other attempt.")).toHaveCount(0);
 
     // Transition to finished and verify Receipt tab stays selected across a later refresh.
     finished = true;

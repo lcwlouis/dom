@@ -1,0 +1,2 @@
+- **Mid-build revisions.** Ordinary conversations continue when the revision classifier is unavailable. When several tasks are active, name the task by its public ID to queue a change or request its approval.
+- **Build Inspector.** The latest observed action, outcome, age and tabs appear at the top of the phone view. A queued change is shown directly, with earlier changes available in a collapsed history.
