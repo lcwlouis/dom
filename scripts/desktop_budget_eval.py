@@ -144,6 +144,10 @@ async def noop(*args, **kwargs):
     pass
 
 
+async def nothing_pending(*args, **kwargs):
+    return False
+
+
 def reply(name: str, **args):
     return {"role": "assistant", "tool_calls": [{
         "id": "script", "type": "function", "function": {"name": name, "arguments": json.dumps(args)},
@@ -244,7 +248,9 @@ async def run_synthetic(task: Task, arm: Arm) -> Result:
 
     app = SimpleNamespace(
         config=None, client=SimpleNamespace(complete=complete),
-        store=SimpleNamespace(public_id=noop, set_desktop_budget=noop, record_owner_event=noop),
+        store=SimpleNamespace(public_id=noop, set_desktop_budget=noop, record_owner_event=noop,
+                              # No owner revisions in the eval: no boundary item, nothing pending to seal.
+                              desktop_boundary=noop, seal_desktop_revisions=nothing_pending),
         dispatch=SimpleNamespace(desktop_pause=noop, desktop_budget_ask=ask_owner, settle_budget_card=noop),
     )
     worker = DesktopWorker(app, sandbox)
