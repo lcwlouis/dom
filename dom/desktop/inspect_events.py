@@ -177,6 +177,8 @@ REASONS: frozenset[str] = frozenset({
     "conflict",
     "record_retry",
     "record_leak",
+    "record_scale",
+    "record_total",
     # Plugin and check errors (dom.projects.PLUGIN_ERRORS, CHECK_ERRORS, RUN_ERRORS)
     "invalid",
     "no_tests",
@@ -339,6 +341,8 @@ _REASON_LABELS: dict[str, str] = {
     "conflict": "The page did not handle conflicting changes correctly",
     "record_retry": "Retrying did not preserve exactly one record",
     "record_leak": "Another chat could see or change this record",
+    "record_scale": "The amount was saved at the wrong scale",
+    "record_total": "The list total did not match the saved amounts",
     "stateless": "The page is configured without saved state",
     "invalid": "Plugin failed validation",
     "no_tests": "Project has no tests",
