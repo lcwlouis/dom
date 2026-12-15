@@ -10,7 +10,9 @@ Everything is throwaway: temp folders and in-memory blobs, loopback only.
 """
 
 import asyncio
+import base64
 import functools
+import hashlib
 import json
 import os
 import secrets
@@ -524,8 +526,8 @@ def test_bad_records_fail_acceptance(change, reason):
 
 
 @needs_browser
-@pytest.mark.parametrize("intake", ["none", "picker"])
-async def test_record_build_from_owner_card_to_review(make_app, monkeypatch, intake):
+@pytest.mark.parametrize("scenario", ["none", "picker", "money"])
+async def test_record_build_from_owner_card_to_review(make_app, monkeypatch, scenario):
     from dom.desktop.build import Build
     from dom.desktop.worker import DesktopWorker
     from dom.plugins.tools import DRAFT_PLUGIN_TOOL, PAGE_CAPABILITIES_TOOL
@@ -547,12 +549,16 @@ async def test_record_build_from_owner_card_to_review(make_app, monkeypatch, int
         return await start(action, request, **options)
 
     monkeypatch.setattr(box.check_runner, "start", with_browser)
-    root = projects.container_path("owner", "plugin-group-records", box.projects_mount)
-    files = {"plugin/" + path: data.decode() for path, data in records_plugin(PICKER if intake == "picker" else None).files.items()}
+    intake = "picker" if scenario == "picker" else "none"
+    plugin = expenses_plugin() if scenario == "money" else records_plugin(PICKER if intake == "picker" else None)
+    name = plugin.manifest.name
+    root = projects.container_path("owner", projects.plugin_project(name), box.projects_mount)
+    files = {"plugin/" + path: data.decode() for path, data in plugin.files.items()}
     files["tests/test_records.py"] = (
         "import unittest, domtest\nclass Records(unittest.TestCase):\n"
         "    def test_check(self):\n        self.assertEqual(domtest.call('self_test'), 'ok')\n")
-    mkdir = (f"from pathlib import Path\nPath({root!r}, 'plugin/page').mkdir(parents=True, exist_ok=True)\n"
+    plugin_dir = "plugin" if plugin.manifest.page.uploads else "plugin/page"
+    mkdir = (f"from pathlib import Path\nPath({root!r}, {plugin_dir!r}).mkdir(parents=True, exist_ok=True)\n"
              f"Path({root!r}, 'tests').mkdir(exist_ok=True)")
     steps = [call("run_python", code=mkdir)]
     steps.extend(call("write_file", path=f"{root}/{path}", content=data) for path, data in files.items())
@@ -560,10 +566,13 @@ async def test_record_build_from_owner_card_to_review(make_app, monkeypatch, int
     worker = adopt(app, DesktopWorker(app, box))
     turn = ctx(app)
     turn.mark_untrusted()
-    requested = {**RECORDS, "image_intake": intake} if intake == "picker" else RECORDS
+    requested = projects.check_page_spec(EXPENSES) if scenario == "money" else RECORDS
+    if intake == "picker":
+        requested = {**requested, "image_intake": intake}
     await PAGE_CAPABILITIES_TOOL.handler({"scope": "group", "state": "records", "image_intake": intake}, turn)
-    held = await DRAFT_PLUGIN_TOOL.handler({"name": "group_records", "brief": "Build editable allocations.",
-                                           "why": "Group allocations", "page": requested}, turn)
+    brief = "Build a shared expense list and total the amount." if scenario == "money" else "Build editable allocations."
+    held = await DRAFT_PLUGIN_TOOL.handler({"name": name, "brief": brief, "why": plugin.manifest.description,
+                                           "page": requested}, turn)
     assert "Waiting for the owner's OK" in held
     card, = await app.proposals.pending()
     spec = json.loads(card["body_json"])["build"]
@@ -576,15 +585,20 @@ async def test_record_build_from_owner_card_to_review(make_app, monkeypatch, int
     assert build.page_spec == requested and "revision conflict" in build.note()
     if intake == "picker":
         assert "Omit entry" in build.note() and "dom:fields" not in build.note()
+    if scenario == "money":
+        assert 'list_total = "amount"' in build.note() and "Omit entry" in build.note()
+        assert "[data-record]" not in build.note()
     receipt = json.loads(row["receipt_json"])
     assert row["outcome"] == "done", receipt
     assert receipt["plugin"]["acceptance"]["result"] == "passed"
     digest = receipt["plugin"]["hash"]
-    review = await app.plugins.review("group_records", digest)
+    review = await app.plugins.review(name, digest)
     assert "two viewers" in " ".join(review["build"]["lines"])
+    if scenario == "money":
+        assert "money_list" in receipt["plugin"]["acceptance"]["ran"]
     assert await app.plugins.approved() == []
-    await app.plugins.mark_reviewed("group_records", digest)
-    assert await app.plugins.decide("group_records", digest, "approve") == "Approved"
+    await app.plugins.mark_reviewed(name, digest)
+    assert await app.plugins.decide(name, digest, "approve") == "Approved"
 
 
 def mutated_records(*changes):
@@ -613,6 +627,101 @@ FIELD_SCHEMA = ", ".join(
     for name in RECORDS["records"]["fields"])
 PICKER = ("plugin.toml", b'entry = "page/index.html"', (
     'uploads = true\nread = "records"\nsubmit = "save"\ncolumns = ["Person 1","Person 2"]\nfields = [' + FIELD_SCHEMA + ']').encode())
+
+
+EXPENSES = {"scope": "group", "shared_state": True, "records": {
+    "fields": ["item", "amount"], "list_total": "amount",
+    "create": {"input": ["Tea", "3.50"], "values": ["Tea", "350"], "row": "item: Tea amount: 3.50 units"},
+    "edit": {"input": ["Tea", "3.75"], "values": ["Tea", "375"], "row": "item: Tea amount: 3.75 units"},
+    "other": {"input": ["Toast", "2.00"], "values": ["Toast", "200"], "row": "item: Toast amount: 2.00 units"},
+}}
+
+
+def expenses_plugin():
+    root = FIXTURES / "expenses"
+    return validate_plugin("group_expenses", {path.name: path.read_bytes() for path in root.iterdir()})
+
+
+@needs_browser
+@pytest.mark.parametrize("picker", [False, True])
+def test_expense_list_accepts_decimal_input_and_keeps_cents(monkeypatch, picker):
+    observed = []
+    matches = acceptance.record_problem
+
+    def observe(run, step, index, ids):
+        observed.append((step["tab"], json.loads(run.texts[index])))
+        return matches(run, step, index, ids)
+
+    monkeypatch.setattr(acceptance, "record_problem", observe)
+    request = EXPENSES
+    if picker:
+        cases = EXPENSES["records"]
+        request = {**EXPENSES, "image_intake": "picker",
+                   "records": {**cases, "create": {**cases["create"], "input": ["Tea", "3.5"]}}}
+    spec = projects.check_page_spec(request)
+    found = accept(expenses_plugin(), spec=spec)
+    assert found["result"] == acceptance.PASSED, found
+    assert {"record_retry", "isolated", "money_list"} <= set(found["ran"])
+    assert ("picker" in found["ran"]) == picker
+    for tab, total, cases in (
+        ("a", "3.50", ["create"]), ("a", "5.50", ["other", "create"]),
+        ("a", "5.75", ["other", "edit"]), ("b", "5.75", ["other", "edit"]), ("c", "0.00", []),
+    ):
+        assert any(viewer == tab and view["total"] == f"List total (amount): {total} units"
+                   and view["rows"] == [EXPENSES["records"][case]["row"] for case in cases]
+                   for viewer, view in observed)
+
+
+@needs_browser
+@pytest.mark.parametrize("bad_value", ["3.5", "35"])
+def test_expense_list_acceptance_rejects_wrong_scale(monkeypatch, bad_value):
+    before = "const body = {tool:config.submit, args:snapshot};"
+    after = f'snapshot.values[1] = "{bad_value}"; {before}'
+    assert_expense_template_fails(monkeypatch, before, after, "record_scale")
+
+
+@needs_browser
+@pytest.mark.parametrize("before,after,reason", [
+    ('decimal(data.total_cents)', 'decimal(data.total_cents === 550 ? 525 : data.total_cents)', "record_total"),
+    ('data.records.forEach', 'data.records.reverse().forEach', "record"),
+], ids=["wrong-total", "oldest-first"])
+def test_expense_list_acceptance_rejects_broken_template(monkeypatch, before, after, reason):
+    assert_expense_template_fails(monkeypatch, before, after, reason)
+
+
+def assert_expense_template_fails(monkeypatch, before, after, reason):
+    from dom.plugins import template
+
+    assert before in template.SCRIPT
+    script = template.SCRIPT.replace(before, after, 1)
+    monkeypatch.setattr(template, "SCRIPT", script)
+    monkeypatch.setattr(template, "SCRIPT_HASH", "sha256-" + base64.b64encode(hashlib.sha256(script.encode()).digest()).decode())
+    found = accept(expenses_plugin(), spec=projects.check_page_spec(EXPENSES))
+    assert (found["result"], found["reason"]) == (acceptance.FAILED, reason), found
+
+
+def test_expense_total_field_comes_from_the_spec():
+    spec = projects.check_page_spec(EXPENSES)
+    assert projects.snapshot_page_spec({"page": spec}) == spec
+    found = acceptance.requirement(records_plugin(PICKER), spec)
+    assert (found["result"], found["reason"]) == (acceptance.FAILED, "record_total")
+    with pytest.raises(projects.ProjectError, match="must name one of the fields"):
+        projects.check_page_spec({**EXPENSES, "records": {**EXPENSES["records"], "list_total": "unknown"}})
+
+
+@needs_browser
+def test_legacy_template_accepts_cents_and_shows_per_record_footer(monkeypatch):
+    observed = []
+    matches = acceptance.record_problem
+
+    def observe(run, step, index, ids):
+        observed.append(json.loads(run.texts[index]))
+        return matches(run, step, index, ids)
+
+    monkeypatch.setattr(acceptance, "record_problem", observe)
+    assert accept(records_plugin(PICKER), spec=RECORDS)["result"] == acceptance.PASSED
+    assert any(view["rows"] == [RECORDS["records"]["create"]["row"]]
+               and view["footers"] == ["Total: 2878 cents"] and view["total"] is None for view in observed)
 
 
 @needs_browser

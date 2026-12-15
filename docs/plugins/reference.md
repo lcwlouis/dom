@@ -266,7 +266,13 @@ columns = ["Equipment", "Delivery"]
 - Omit fields and tools for preview alone. Use up to 12 distinct field names.
   Text takes 1 to 200 characters. Integer and money fields take nonnegative
   whole numbers up to the declared limit (at most 999,999,999). Money is
-  in cents. Values arrive as strings in declaration order.
+  entered in cents by default. Values arrive as strings in declaration order.
+- For a shared money list, set `list_total = "unit_price"` in `[page]` when
+  the request names `unit_price` as the money field to sum. Use one currency
+  for that field. All money fields on that page take decimal units with a dot
+  and up to two decimal digits. The review shows decimal units and the named
+  audience. Limits, confirmed tool arguments and saved values use whole
+  cents. For example, entering `3.50` sends the string `"350"`.
 - The viewer can edit the values before reviewing the exact strings, plugin
   name, audience and target record. **Cancel** sends nothing. **Confirm and
   save** authorizes one submission in this viewer's page session for 60 seconds.
@@ -282,6 +288,10 @@ columns = ["Equipment", "Delivery"]
   distinct column labels, each row also supplies matching integer `amounts`
   in cents. For `[1200, 300]` the example displays `Equipment: 1200 Delivery: 300`
   and a separate total of 1500 cents. Dom treats labels and results as text.
+  With `list_total`, both tools return the full list newest first. Dom shows
+  field labels next to their values and calculates the list total from the
+  one declared field. Without `list_total`, any declared columns retain their
+  per-record `Total: N cents` footer.
 - The template supplies **Save**, **Edit** and **Refresh**. The plugin supplies
   business rules, storage, retry deduplication and revision checks. Confirmed
   fields can be stored and shared with the named audience by that plugin.
@@ -316,6 +326,28 @@ the exact visible result including any calculations. Include up to five
 rejected examples with the warning each should show. These examples travel
 with the build through retries and reapproval. Omit `image_intake` unless
 the request needs it. Use `"image_intake": "picker"` for local preview and manual entry.
+
+For a decimal expense list, use the trusted template with `uploads = true`
+even for manual entry alone. Set the same requested field in
+`[page].list_total` and `page.records.list_total`. For example, with
+`page.records.fields` set to `["item", "amount"]`, use:
+
+```json
+{
+  "fields": ["item", "amount"],
+  "list_total": "amount",
+  "create": {"input": ["Tea", "3.50"], "values": ["Tea", "350"], "row": "item: Tea amount: 3.50 units"},
+  "edit": {"input": ["Tea", "3.75"], "values": ["Tea", "375"], "row": "item: Tea amount: 3.75 units"},
+  "other": {"input": ["Toast", "2.00"], "values": ["Toast", "200"], "row": "item: Toast amount: 2.00 units"}
+}
+```
+
+The snippet is the `page.records` object. Dom types `input`, compares `values` with the confirmed payload
+and stored record, and sums the expected cents in the named field to check
+the visible total. The check adds the `other` example both in the first group
+and separately in the isolated group. For these specs, keep the storage array
+in insertion order and return the list newest first on both read and save.
+For any `reject` examples, put the input to type in `values` and give the exact warning.
 
 For custom pages, the check fills visible inputs or textareas by `name`, presses **Save** and
 **Edit**, and reads one visible `[data-record]` result per row with controls

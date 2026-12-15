@@ -1084,8 +1084,8 @@ NO_PAGE = {"none": True}
 
 def check_records(data: object) -> dict:
     """Bounded synthetic examples supplied before the builder sees the request."""
-    if not isinstance(data, dict) or set(data) - {"fields", "create", "edit", "other", "reject"}:
-        raise ProjectError("records needs fields, create, edit, other and optionally reject")
+    if not isinstance(data, dict) or set(data) - {"fields", "create", "edit", "other", "reject", "list_total"}:
+        raise ProjectError("records needs fields, create, edit, other and optionally reject or list_total")
     fields = data.get("fields")
     if (not isinstance(fields, list) or not 1 <= len(fields) <= 12
             or not all(isinstance(f, str) and re.fullmatch("[a-z][a-z0-9_]{0,31}", f) for f in fields)
@@ -1095,8 +1095,17 @@ def check_records(data: object) -> dict:
     if not isinstance(reject, list) or len(reject) > 5:
         raise ProjectError("records reject takes up to five invalid examples")
 
+    total_field = data.get("list_total")
+    if "list_total" in data and total_field not in fields:
+        raise ProjectError("records list_total must name one of the fields")
+
     def example(item, key):
-        if not isinstance(item, dict) or set(item) != {"values", key}:
+        keys = {"values", key}
+        if total_field and key == "row":
+            keys.add("input")
+        if not isinstance(item, dict) or set(item) != keys:
+            if "input" in keys:
+                raise ProjectError("each list_total record example needs input, values and row")
             raise ProjectError(f"each record example needs values and {key}")
         values, expected = item["values"], item[key]
         if (not isinstance(values, list) or len(values) != len(fields)
@@ -1107,14 +1116,25 @@ def check_records(data: object) -> dict:
         # Leave room for the operation and record identifiers in a page call.
         if len(json.dumps(values, ensure_ascii=False).encode()) > MAX_PARAMETERS - 256:
             raise ProjectError("shorten the record example to fit the 4 KB page call limit")
-        return {"values": list(values), key: " ".join(expected.split())}
+        case = {"values": list(values), key: " ".join(expected.split())}
+        if "input" in keys:
+            entry = item["input"]
+            position = fields.index(total_field)
+            if (not isinstance(entry, list) or len(entry) != len(fields)
+                    or not all(isinstance(v, str) and len(v) <= 200 and v.isprintable() for v in entry)
+                    or not re.fullmatch(r"(0|[1-9][0-9]{0,6})(\.[0-9]{1,2})?", entry[position])
+                    or not re.fullmatch(r"0|[1-9][0-9]{0,8}", values[position])):
+                raise ProjectError("give one UI input string per field, with decimal units for list_total and whole cents in values")
+            case["input"] = list(entry)
+        return case
 
     cases = {key: example(data.get(key), "row") for key in ("create", "edit", "other")}
     invalid = [example(item, "message") for item in reject]
+    examples = [*cases.values(), *invalid]
     if (len({case["row"] for case in cases.values()}) != 3
-            or len({tuple(case["values"]) for case in [*cases.values(), *invalid]}) != 3 + len(invalid)):
+            or len({tuple(case.get("input", case["values"])) for case in examples}) != len(examples)):
         raise ProjectError("give distinct inputs and distinct saved rows for create, edit and another group")
-    return {"fields": list(fields), **cases, "reject": invalid}
+    return {"fields": list(fields), **cases, "reject": invalid} | ({"list_total": total_field} if total_field else {})
 
 
 def check_page_spec(value: object) -> dict | None:
@@ -1207,8 +1227,9 @@ def page_spec_words(spec: dict) -> str:
     if spec.get("image_intake"):
         where += ", with a Dom template and private local preview (manual entry only, no OCR)"
     if records := spec.get("records"):
+        total = f", with decimal money entry and a list total for {records['list_total']}" if "list_total" in records else ""
         return (f"used in {where}, editable records shared and saved per group "
-                f"({', '.join(records['fields'])}), with retry and revision conflict checks")
+                f"({', '.join(records['fields'])}){total}, with retry and revision conflict checks")
     if not spec.get("shared_state"):
         return f"used in {where}, keeping no state"
     buttons = ", ".join(f"{button['label']} ({button['change']:+d})" for button in spec.get("buttons") or [])
@@ -1815,6 +1836,8 @@ PLUGIN_ERRORS = {
 ACCEPTANCE_REASONS = {
     "picker": "the trusted picker, field declarations or confirmed submission failed verification",
     "record": "the saved record or its displayed result differs from the requested example",
+    "record_scale": "the confirmed amount was sent at the wrong scale",
+    "record_total": "the visible list total differs from the expected sum",
     "validation": "invalid fields were saved or the expected warning was missing",
     "conflict": "a stale edit was not rejected with its draft kept",
     "record_retry": "the same save was not replayed exactly once after a lost answer",
@@ -1848,6 +1871,7 @@ ACCEPTANCE_REASONS = {
 ACCEPTANCE_RAN = {
     "picker": "Dom previewed a synthetic image locally and checked cancellation",
     "records": "two viewers created, edited and reopened the same records",
+    "money_list": "decimal entries sent and stored as cents with the expected list total",
     "validation": "invalid examples showed their warnings and saved nothing",
     "conflict": "a stale revision was refused with its draft kept",
     "record_retry": "replaying a save after a lost answer kept one record",

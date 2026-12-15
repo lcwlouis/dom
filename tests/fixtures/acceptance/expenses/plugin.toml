@@ -1,0 +1,25 @@
+name = "group_expenses"
+description = "Shared expense list"
+version = "1"
+storage = true
+
+[[tools]]
+name = "expenses"
+description = "Read saved expenses"
+parameters = {type = "object", properties = {}}
+scopes = ["group"]
+
+[[tools]]
+name = "save"
+description = "Save one confirmed expense"
+parameters = {type = "object", properties = {op = {type = "string"}, key = {type = "string"}, revision = {type = "integer"}, values = {type = "array", items = {type = "string"}}}}
+scopes = ["group"]
+
+[page]
+title = "Group expenses"
+scopes = ["group"]
+uploads = true
+read = "expenses"
+submit = "save"
+fields = [{name = "item", type = "text", limit = 40}, {name = "amount", type = "money", limit = 99999}]
+list_total = "amount"
