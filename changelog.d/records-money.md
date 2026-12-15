@@ -1,0 +1,1 @@
+- **Shared money lists.** Trusted records pages can declare a money field to total across the list, with decimal entry and confirmation and item labels visible beside amounts.

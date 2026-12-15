@@ -509,3 +509,214 @@ def test_template_declares_only_typed_columns_and_values():
     for extra in ('columns=["A"]', 'entry="page/index.html"', 'columns=1'):
         with pytest.raises(ValueError):
             Manifest.parse(TRUSTED + extra)
+
+
+MONEY_LIST = TRUSTED.replace('name = "secret"', 'name = "list_items"').replace(
+    'version = "1"', 'version = "1"\nstorage = true').replace(
+    'scopes = ["owner_dm", "group"]', 'scopes = ["group"]').replace(
+    'fields = [{name="quantity", type="integer", limit=999}]',
+    'fields = [{name="supply", type="text", limit=40}, {name="price", type="money", limit=99999},'
+    ' {name="deposit", type="money", limit=99999}]') + (
+    'read = "list_items"\ncolumns = ["Packing fee"]\nlist_total = "price"\n'
+)
+MONEY_PLUGIN = """
+import json
+from _dom import tool, run, load_storage, save_storage
+
+def state():
+    return load_storage() or {"records": [], "ops": []}
+
+@tool
+def list_items():
+    return json.dumps(state())
+
+@tool
+def count(op, key, revision, values):
+    data = state()
+    if op in data["ops"]:
+        return json.dumps(data)
+    rows = data["records"]
+    if key:
+        row = next(row for row in rows if row["id"] == key)
+        assert row["revision"] == revision
+    else:
+        row = {"id": str(len(rows) + 1)}
+        rows.insert(0, row)
+    row.update(values=values, revision=revision + 1, amounts=[123])
+    data["ops"].append(op)
+    save_storage(data)
+    return json.dumps(data)
+
+run()
+"""
+
+
+def test_list_total_requires_one_declared_money_field_and_a_read_tool():
+    page = Manifest.parse(MONEY_LIST).page
+    assert page.list_total == "price"
+    for declaration in ('"supply"', '"missing"', '""', '["price", "deposit"]'):
+        with pytest.raises(ValueError, match="list_total"):
+            Manifest.parse(MONEY_LIST.replace('list_total = "price"', 'list_total = ' + declaration))
+    without_read = MONEY_LIST.replace('read = "list_items"\ncolumns = ["Packing fee"]\n', "")
+    with pytest.raises(ValueError, match="list_total"):
+        Manifest.parse(without_read)
+
+    gate = pages.Confirmation()
+    records = [{"id": "1", "revision": 1, "values": ["Gasket", "420", "910"], "amounts": [123]}]
+    result = json.loads(gate.present(page, json.dumps({"records": records, "total_cents": 999})))
+    assert result["total_cents"] == 420
+    assert "id" not in result["records"][0]
+    legacy = Manifest.parse(MONEY_LIST.replace('list_total = "price"\n', "")).page
+    assert "total_cents" not in json.loads(gate.present(legacy, json.dumps({"records": records})))
+
+
+MONEY_BROWSER = """
+import json, sys, tempfile
+from dom.desktop import check_helper as h
+browser, origin, first, second, reopened, isolated = sys.argv[1:]
+with tempfile.TemporaryDirectory() as work:
+    cdp = h.open_browser({'browser': browser}, work)
+    try:
+        calls = h.Calls()
+        def open_page(ticket):
+            found = h.Width(origin)
+            _, session = h.open_target(cdp, origin + '/o/' + ticket, 375, 568, found)
+            h.settle(cdp, [found], calls, found)
+            def shell(js):
+                return h.shell_value(cdp, session, js)
+            return shell, found
+
+        a, found = open_page(first)
+        def settle():
+            h.settle(cdp, [found], calls)
+
+        def enter(supply, price):
+            a('''
+                document.querySelector('[name=supply]').value = %s;
+                document.querySelector('[name=price]').value = %s;
+                document.querySelector('[name=deposit]').value = '9.10';
+                document.querySelector('#dom-save').click();
+            ''' % (json.dumps(supply), json.dumps(price)))
+
+        def confirm():
+            a("document.querySelector('#dom-confirm').click()")
+            settle()
+
+        for invalid in ('4,20', '4.201', '1e2', '04.20', '1000'):
+            enter('Gasket', invalid)
+            assert not a("document.querySelector('#dom-sheet').open")
+            assert 'price' in a("document.querySelector('#dom-status').textContent")
+        enter('Gasket', '4.20')
+        assert a("document.querySelector('#dom-sheet').open")
+        assert 'Board games' in a("document.querySelector('#dom-recipient').textContent")
+        assert 'price: 4.20 units' in a("document.querySelector('#dom-summary').textContent")
+        confirm()
+        assert 'Press Save again to retry' in a("document.querySelector('#dom-status').textContent")
+        enter('Gasket', '4.2')
+        assert 'Retry' in a("document.querySelector('#dom-notice').textContent")
+        confirm()
+        enter('Clamp', '1.65')
+        confirm()
+
+        def assert_list(shell, amounts, total):
+            assert shell("document.querySelector('#dom-list-total').textContent") == 'List total (price): ' + total + ' units'
+            rows = shell("[...document.querySelectorAll('article')].map(row => row.innerText)")
+            assert len(rows) == 2
+            for row, name, amount in zip(rows, ['Clamp', 'Gasket'], amounts):
+                assert name in row and 'price: ' + amount + ' units' in row and 'Packing fee' in row
+
+        assert_list(a, ['1.65', '4.20'], '5.85')
+        a("document.querySelectorAll('article button')[1].click()")
+        assert a("document.querySelector('[name=price]').value") == '4.20'
+        a("document.querySelector('[name=price]').value = '4.45'; document.querySelector('#dom-save').click()")
+        assert 'price: 4.45 units' in a("document.querySelector('#dom-summary').textContent")
+        confirm()
+        assert_list(a, ['1.65', '4.45'], '6.10')
+        for ticket in (second, reopened):
+            viewer, _ = open_page(ticket)
+            assert_list(viewer, ['1.65', '4.45'], '6.10')
+        other, _ = open_page(isolated)
+        assert other("document.querySelectorAll('article').length") == 0
+        assert other("document.querySelector('#dom-list-total').textContent") == 'List total (price): 0.00 units'
+    finally:
+        cdp.close()
+"""
+
+
+async def test_money_list_in_real_shared_template(make_app, monkeypatch, working_browser):
+    import asyncio
+    import socket
+    import sys
+
+    import uvicorn
+
+    from test_plugin_acceptance import BROWSER, LocalPlugins
+
+    app = make_app()
+    members, _ = sharing(app)
+    members[GROUP].add(SECOND)
+    members[OTHER] = {FRIEND}
+    with monkeypatch.context() as approving:
+        row, _ = await approved(app, approving, MONEY_LIST, {"main.py": MONEY_PLUGIN})
+    runner = LocalPlugins()
+    monkeypatch.setattr(app.plugin_runner, "self_test", runner.self_test)
+    operations = []
+
+    def execute(snapshot, request, *args, **kwargs):
+        call = json.loads(request)
+        if call["tool"] == "count":
+            operations.append(call["args"])
+        return runner._execute_locked(snapshot, request, *args, **kwargs)
+
+    monkeypatch.setattr(app.plugin_runner, "_execute_locked", execute)
+    state, _ = state_for(app)
+    group, other = await shared(app, state), await shared(app, state, chat_id=OTHER)
+    tickets = []
+    for share, viewer, instance in [(group, FRIEND, "first"), (group, SECOND, "first"),
+                                    (group, FRIEND, "first"), (other, FRIEND, "other")]:
+        status, ticket = await state.open_share(init_data(share, viewer, chat_instance=instance))
+        assert status == 200
+        tickets.append(ticket)
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        state._origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        web = plugin_pages.create_pages_app(state)
+        dropped = False
+
+        @web.middleware("http")
+        async def drop_first_save_response(request, call_next):
+            nonlocal dropped
+            response = await call_next(request)
+            if request.url.path == "/api/call" and operations and not dropped:
+                dropped = True
+                return plugin_pages.JSONResponse({"ok": False}, status_code=503)
+            return response
+
+        server = plugin_pages.PagesServer(uvicorn.Config(web, log_level="error"))
+        task = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            async with asyncio.timeout(60):
+                while not server.started:
+                    if task.done():
+                        await task
+                    await asyncio.sleep(0.01)
+                proc = await asyncio.create_subprocess_exec(
+                    sys.executable, "-c", MONEY_BROWSER, BROWSER, state.origin, *tickets)
+                try:
+                    assert await proc.wait() == 0
+                finally:
+                    if proc.returncode is None:
+                        proc.kill()
+                        await proc.wait()
+        finally:
+            server.should_exit = True
+            await task
+
+    first, retry, newer, edit = operations
+    assert first == retry and first["values"] == ["Gasket", "420", "910"]
+    assert newer["values"] == ["Clamp", "165", "910"]
+    assert edit["values"] == ["Gasket", "445", "910"] and edit["revision"] == 1
+    persisted = json.loads(app.store.read_plugin_storage("tally", row["hash"], chat=GROUP))
+    assert [item["revision"] for item in persisted["records"]] == [1, 2]
+    assert len(persisted["ops"]) == 3 and app.store.read_plugin_storage("tally", row["hash"], chat=OTHER) is None
