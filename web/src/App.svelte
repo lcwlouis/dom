@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { look } from "$lib/look.svelte";
+  import { look, provideLookScope } from "$lib/look.svelte";
   import Sidebar from "$lib/components/shell/Sidebar.svelte";
   import TopBar from "$lib/components/shell/TopBar.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
@@ -49,6 +49,8 @@
   const setupModule = $derived(route.path.startsWith(`${setupWizard}/`) ? route.path.slice(setupWizard.length + 1).split("/")[0] : undefined);
   const isGallery = $derived(route.path === gallery.href);
   const isWaiting = $derived(route.path === waiting.href);
+  // Match overlays opened from the shell and from secondary pages to the active dashboard.
+  provideLookScope(() => look.on && !isGallery ? "new" : undefined);
   const isSearch = $derived(route.path === search.href);
   const isSecret = $derived(route.path === secretEntry.href);
   const where = $derived(locate(route.path));

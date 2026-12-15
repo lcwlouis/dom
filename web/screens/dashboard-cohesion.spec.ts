@@ -104,3 +104,52 @@ test("chat photos follow their room and missing photos fall back to initials", a
   await expect(page.locator("[data-talk-card] img[src^='/api/chats/photo']")).toHaveCSS("opacity", "0");
   await expect(page.locator("#talk-note")).not.toBeFocused();
 });
+
+for (const width of [375, 1280]) {
+  test(`secondary pages share the shell and keep one navigation strip at ${width}`, async ({ page }) => {
+    await page.setViewportSize({width, height: width === 375 ? 568 : 760});
+    await page.addInitScript(() => localStorage.setItem("dom-look", "new"));
+    let edge: number | undefined;
+    for (const path of ["/memory", "/memory?files=1", "/memory/world", "/work/briefs", "/work/files", "/work/library"]) {
+      await page.goto("/app" + path);
+      const title = page.locator("main h1");
+      const library = page.getByRole("navigation", { name: "Library sections" });
+      await expect(library).toBeVisible();
+      await expect(library.locator('a[aria-current="page"]')).toHaveCount(1);
+      await expect(page.getByRole("navigation", { name: "Library pages" })).toHaveCount(0);
+      const box = (await title.boundingBox())!;
+      edge ??= box.x;
+      expect(box.x).toBe(edge);
+      expect(box.y).toBeLessThan(90);
+      if (path.includes("files=1")) {
+        const warning = page.getByText(/Journal files are fiction/);
+        await expect(warning).toBeVisible();
+        expect((await warning.boundingBox())!.y).toBeGreaterThan((await library.boundingBox())!.y);
+      }
+    }
+    await page.goto("/app/search?q=train");
+    await expect(page.getByRole("search")).toHaveCount(1);
+    await expect(page.locator("#search-page-query")).toHaveValue("train");
+    if (width === 375) {
+      await page.getByRole("button", {name: /^Menu/}).click();
+      const menu = page.getByRole("navigation", {name: "Menu"});
+      await expect(menu).toBeVisible();
+      await expect(menu.locator('a[href="/app/system"]')).toHaveCount(1);
+      await expect(menu.locator('a[href="/app/today"]')).toHaveCount(1);
+      await expect(page.getByRole("dialog")).toHaveAttribute("data-look", "new");
+    }
+  });
+}
+
+test("on a short phone the task summary has its own line above Inspect and Cancel", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 568 });
+  await page.addInitScript(() => localStorage.setItem("dom-look", "new"));
+  await page.goto("/app/work");
+  const row = page.locator("[data-active-build-row]");
+  const inspect = row.getByRole("button", { name: "Inspect" });
+  await expect(inspect).toBeVisible();
+  const summary = (await row.locator(":scope > div").first().boundingBox())!;
+  expect(summary.width).toBeGreaterThan(270);
+  expect(summary.y + summary.height).toBeLessThanOrEqual((await inspect.boundingBox())!.y);
+  await expect(row.getByRole("button", {name: "Cancel task"})).toBeVisible();
+});

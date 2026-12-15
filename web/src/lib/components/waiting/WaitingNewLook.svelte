@@ -772,7 +772,7 @@
 
 <PageHeader kicker="For you" title="Waiting for you" subtitle="Everything Dom won't do until you say so." />
 
-<LookScope class="@container -mx-4 grid gap-6 rounded-none px-4 py-6 sm:mx-0 sm:rounded-[1.5rem] sm:px-6 lg:px-8">
+<LookScope class="@container grid min-w-0 gap-4 pb-[calc(2rem+env(safe-area-inset-bottom))]">
   <p data-waiting-live="" class="sr-only" aria-live="polite">{liveAnnouncement}</p>
 
   {#if gone}

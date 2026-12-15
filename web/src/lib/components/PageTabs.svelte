@@ -6,6 +6,7 @@
 
 <script lang="ts">
   import { look } from "$lib/look.svelte";
+  import LibraryTabs from "./memory/LibraryTabs.svelte";
   import SettingsSections from "./settings/SettingsSections.svelte";
   import SectionTabs from "./kit/SectionTabs.svelte";
   import CountBadge from "$lib/components/kit/CountBadge.svelte";
@@ -58,9 +59,11 @@
 
 {#if look.on && destination.id === "settings"}
   <SettingsSections {destination} current={tab?.id ?? "models"} />
-{:else if look.on && destination.id === "today"}
+{:else if look.on && destination.id === "library"}
+  <LibraryTabs {destination} {tab} />
+{:else if look.on && (destination.id === "today" || destination.id === "chat")}
   <div class="max-sm:hidden">
-    <SectionTabs items={tabs.map(({ id, label, href }) => ({ value: id, label, href }))} current={tab?.id ?? "overview"} label="Today pages" />
+    <SectionTabs items={tabs.map(({ id, label, href }) => ({ value: id, label, href }))} current={tab?.id ?? tabs[0]?.id} label={`${destination.label} pages`} />
   </div>
 {:else if destination.tabs}
   <nav aria-label={`${destination.label} pages`} class={cn("max-sm:hidden", className)}>

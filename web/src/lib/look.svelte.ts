@@ -32,10 +32,8 @@ class LookState {
 
 export const look = new LookState();
 
-// The switch alone styles nothing. A surface that has moved to the new look wraps itself in kit/LookScope.svelte, which
-// puts data-look="new" on its own element while the switch is on and hands that scope down as context. Dialogs, sheets,
-// menus and tooltips render through portals at the end of <body>, outside that element, so their content components
-// read the scope here and carry the attribute themselves: a new-look page's dialog is new-look, an old page's stays old.
+// App provides the dashboard theme. LookScope can also opt a subtree into it (e.g. in the gallery).
+// Portals render outside their parent, so they read its scope here and carry the attribute themselves.
 const SCOPE = Symbol("look-scope");
 
 export function provideLookScope(scope: () => Look | undefined) {

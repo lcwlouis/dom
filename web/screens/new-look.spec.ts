@@ -428,7 +428,8 @@ for (const [device, viewport] of Object.entries(devices)) {
         const rooms = page.getByRole("navigation", { name: "Chats" });
         await expect(rooms.getByRole("link", { name: /^Dom/ })).toHaveAttribute("aria-current", "page");
         await rooms.getByRole("link", { name: /^Weekend crew/ }).click();
-        await expect(page.locator("#talk-note")).toBeFocused();
+        await expect(page.locator("[data-chat-title]")).toBeFocused();
+        await expect(page.locator("#talk-note")).not.toBeFocused();
         await expect(page).toHaveURL(/chat=-4001/);
       });
     });

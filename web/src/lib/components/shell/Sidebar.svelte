@@ -6,7 +6,7 @@
   import Orbit from "$lib/components/Orbit.svelte";
   import StatusPill from "$lib/components/shell/StatusPill.svelte";
   import * as Tooltip from "$lib/components/ui/tooltip";
-  import { destinations, waiting, type Destination } from "$lib/nav";
+  import { destinations, search, waiting, type Destination } from "$lib/nav";
   import { queueSentence } from "$lib/queue";
   import { shell } from "$lib/shell.svelte";
   import { sidebar, typing } from "$lib/sidebar.svelte";
@@ -147,7 +147,7 @@
   <nav id="sidebar-nav" aria-label="Main" class={cn("flex w-full flex-1 flex-col", compact ? "mt-6 items-center" : "mt-8")}>
     <ul class={cn("flex flex-col gap-1", !compact && "w-full")}>
       {#each destinations as destination (destination.id)}
-        {@const here = destination.id === current.id && path !== waiting.href}
+        {@const here = destination.id === current.id && path !== waiting.href && path !== search.href}
         <li>{@render link(destination.href, destination.label, destination.icon, here, path === destination.href ? "page" : here ? "location" : undefined)}</li>
       {/each}
     </ul>

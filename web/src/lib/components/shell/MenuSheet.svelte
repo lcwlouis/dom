@@ -8,6 +8,7 @@
   import CountBadge from "$lib/components/kit/CountBadge.svelte";
   import { destinations, locate, search, visibleTabs, waiting, type Destination } from "$lib/nav";
   import { queueSentence } from "$lib/queue";
+  import { look } from "$lib/look.svelte";
   import { shell } from "$lib/shell.svelte";
   import { cn } from "$lib/utils";
 
@@ -87,17 +88,25 @@
       </a>
       <ul class="grid gap-1">
         {#each destinations as destination (destination.id)}
-          {@const here = destination.id === current.id && path !== waiting.href}
+          {@const here = destination.id === current.id && path !== waiting.href && path !== search.href}
+          {@const grouped = look.on && destination.tabs && visibleTabs(destination).some(tab => tab.href === destination.href)}
           <li>
-            <a
-              href={destination.href}
-              onclick={go}
-              aria-current={path === destination.href && !destination.tabs ? "page" : here ? "location" : undefined}
-              class={cn(link, here && !destination.tabs && active, here && destination.tabs && "text-foreground")}
-            >
-              <destination.icon class={cn("size-[1.15rem]", here && "text-signal")} aria-hidden="true" />
-              {destination.label}
-            </a>
+            {#if grouped}
+              <div class="flex items-center gap-2 px-3 pt-3 pb-1 text-sm font-semibold text-muted-foreground">
+                <destination.icon class="size-4" aria-hidden="true" />
+                {destination.label}
+              </div>
+            {:else}
+              <a
+                href={destination.href}
+                onclick={go}
+                aria-current={path === destination.href && !destination.tabs ? "page" : here ? "location" : undefined}
+                class={cn(link, here && !destination.tabs && active, here && destination.tabs && "text-foreground")}
+              >
+                <destination.icon class={cn("size-[1.15rem]", here && "text-signal")} aria-hidden="true" />
+                {destination.label}
+              </a>
+            {/if}
             {#if destination.tabs}
               <ul class={cn("mt-0.5 mb-1 ml-[1.15rem] grid gap-0.5 border-l pl-3", here && "border-signal/45")} aria-label={`${destination.label} pages`}>
                 {#each visibleTabs(destination) as tab (tab.id)}
@@ -105,7 +114,7 @@
                   <li>
                     <a href={tab.href} onclick={go} aria-current={on ? "page" : undefined} class={cn(link, "min-h-10 text-sm", on && active)}>
                       <tab.icon class={cn("size-4", on && "text-signal")} aria-hidden="true" />
-                      {tab.label}
+                      {grouped && tab.label === destination.label ? (destination.id === "settings" ? "Models" : "Overview") : tab.label}
                       {#if tab.badge}<CountBadge count={tab.badge()} class="ml-auto" />{/if}
                     </a>
                   </li>

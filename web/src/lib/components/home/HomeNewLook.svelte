@@ -170,17 +170,18 @@
           {#if home.waiting.items.length}
             <ul class="divide-y border-t">
               {#each home.waiting.items as item, index (index)}
-                <li class="flex items-center gap-3 py-3">
-                  <span class="grid size-9 shrink-0 place-items-center rounded-lg border bg-raised text-signal" aria-hidden="true">
-                    <Inbox class="size-4" />
-                  </span>
-                  <span class="min-w-0 flex-1">
-                    <span class="block truncate font-medium">{item.label}</span>
-                    <span class="block truncate text-sm text-muted-foreground">{item.detail}</span>
-                  </span>
-                  <Button href={waitingTargetHref(item.target, home.waiting.href)} variant="ghost" size="sm" aria-label={`Open: ${item.label}`}>
-                    Open <ChevronRight data-icon="inline-end" aria-hidden="true" />
-                  </Button>
+                <li>
+                  <a href={waitingTargetHref(item.target, home.waiting.href)}
+                    class="-mx-2 flex items-center gap-3 rounded-lg px-2 py-3 hover:bg-raised">
+                    <span class="grid size-9 shrink-0 place-items-center rounded-lg border bg-raised text-signal" aria-hidden="true">
+                      <Inbox class="size-4" />
+                    </span>
+                    <span class="min-w-0 flex-1">
+                      <span class="block font-medium"><span class="sr-only">Open: </span>{item.label}</span>
+                      <span class="line-clamp-2 text-sm text-muted-foreground">{item.detail}</span>
+                    </span>
+                    <ChevronRight class="size-4 shrink-0 text-signal-strong" aria-hidden="true" />
+                  </a>
                 </li>
               {/each}
             </ul>

@@ -6,7 +6,8 @@
   import SearchBox from "$lib/components/shell/SearchBox.svelte";
   import MenuSheet from "$lib/components/shell/MenuSheet.svelte";
   import StatusPill from "$lib/components/shell/StatusPill.svelte";
-  import type { Destination, Tab } from "$lib/nav";
+  import { look } from "$lib/look.svelte";
+  import { search, type Destination, type Tab } from "$lib/nav";
   import { shell } from "$lib/shell.svelte";
   import { sidebar } from "$lib/sidebar.svelte";
   import { theme } from "$lib/theme.svelte";
@@ -43,7 +44,7 @@
       <StatusPill status={shell.status} class={cn("min-w-0 shrink", !sidebar.collapsed && "lg:hidden")} />
     {/if}
     <div class="ml-auto flex items-center gap-2">
-      <SearchBox />
+      {#if !look.on || path !== search.href}<SearchBox />{/if}
       <MenuSheet {path} {current} />
       <IconButton
         variant="outline"

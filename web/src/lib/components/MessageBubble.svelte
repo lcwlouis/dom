@@ -5,6 +5,7 @@
   import EstimateMark from "$lib/components/kit/EstimateMark.svelte";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import { Badge } from "$lib/components/ui/badge";
+  import { useLookScope } from "$lib/look.svelte";
   import { cn } from "$lib/utils";
 
   // One message as a bubble, the Talk page's way: Dom's on the left, the owner's on the right, at a readable width,
@@ -27,6 +28,8 @@
     action?: Snippet;
   } = $props();
 
+  const scope = useLookScope();
+  const accent = $derived(!message.mine && scope() === "new");
   const count = new Intl.NumberFormat();
   const seconds = (ms: number) => `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`;
   const cost = (usd: number) => (usd === 0 ? "$0" : usd < 0.01 ? `$${usd.toFixed(4)}` : `$${usd.toFixed(2)}`);
@@ -41,9 +44,9 @@
 </script>
 
 <div class={cn("flex items-center gap-1", message.mine ? "justify-start" : "flex-row-reverse justify-start")}>
-  <div class={cn("bubble max-w-[min(85%,36rem)] min-w-0 rounded-2xl px-3.5 py-2", message.mine ? "rounded-bl-md bg-raised" : "rounded-br-md bg-tint")}>
+  <div class={cn("bubble max-w-[min(85%,36rem)] min-w-0 rounded-2xl px-3.5 py-2", message.mine ? "rounded-bl-md bg-raised" : accent ? "rounded-br-md bg-primary text-primary-foreground" : "rounded-br-md bg-tint")}>
     {#if named && !message.mine}
-      <p class="text-meta font-medium text-signal-strong">{message.who}<span class="sr-only">:</span></p>
+      <p class={cn("text-meta font-medium", !accent && "text-signal-strong")}>{message.who}<span class="sr-only">:</span></p>
     {:else}
       <span class="sr-only">{message.who}{message.origin === "dashboard" ? ", from the dashboard" : ""}:</span>
     {/if}
@@ -55,12 +58,12 @@
       <!-- svelte-ignore a11y_media_has_caption -->
       <video controls src={message.media.url} class="mb-1.5 max-h-72 max-w-full rounded-full" aria-label="Round video from Dom"></video>
     {:else if message.media}
-      <Badge variant="outline" class="mb-1 max-w-full truncate" title={mediaLine(message.media)}>{mediaLine(message.media)}</Badge>
+      <Badge variant="outline" class={cn("mb-1 max-w-full truncate", accent && "border-current/50 text-current")} title={mediaLine(message.media)}>{mediaLine(message.media)}</Badge>
     {/if}
     {#if message.text && !(message.media && message.text === `[${message.media.kind}]`)}
       <p class="text-body break-words whitespace-pre-wrap [overflow-wrap:anywhere]">{message.text}</p>
     {/if}
-    <p class="mt-0.5 flex items-center justify-end gap-1 text-caption text-muted-foreground">
+    <p class={cn("mt-0.5 flex items-center justify-end gap-1 text-caption", accent ? "text-primary-foreground/85" : "text-muted-foreground")}>
       {#if message.origin === "dashboard"}<span title="Sent from the dashboard" class="inline-flex" aria-hidden="true"><Monitor class="size-3" /></span>{/if}
       {#if message.edited}<span>edited</span>{/if}
       <time datetime={message.at}>{time}</time>
