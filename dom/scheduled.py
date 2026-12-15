@@ -810,8 +810,9 @@ class ScheduledJobs:
         delivery_refused = False
         async with capture_cm:
             try:
-                with model_request("job", owner, gate.preflight):
-                    await check_model_allowed()
+                if saved_bubbles is None:
+                    with model_request("job", owner, gate.preflight):
+                        await check_model_allowed()
                 state, detail, output, draft = await self._pipeline(
                     job, owner, gate, in_window, begin_delivery, preview=preview, saved_bubbles=saved_bubbles,
                     candidate=candidate, reserve_rewrite=lambda: store.reserve_job_rewrite(run),
@@ -834,7 +835,10 @@ class ScheduledJobs:
                 current = await store.get_job_run(run["id"])
                 if current is None:
                     return None
-                if delivery_refused and current["delivery_ids"] == "[]":
+                if state == "off" and current["delivery_ids"] == "[]":
+                    # A refused attempt was stopped before Telegram could accept a retry.
+                    detail = "job changed or turned off before delivery"
+                elif delivery_refused and current["delivery_ids"] == "[]":
                     state, detail = "failed", "Telegram refused delivery"
                 else:
                     delivery = job_run_outcome(current)
@@ -848,6 +852,14 @@ class ScheduledJobs:
             return await self._finish_recovery(owner, unsettled_delivery, state, detail, output=output, trace=trace)
         if state == "off" and not preview and self._now() - due >= WINDOW and await still_wanted():
             state, detail = "missed", "outside the three-hour window"
+        if not preview and gate.work_started and not delivery_started and draft is None and (state in WAITING or state == "failed"):
+            # A busy owner can interrupt after search. Never regenerate that work. Keep the
+            # scheduled retries for known failures that incurred no charge.
+            _, start, end = _day_bounds(self._now(), ZoneInfo(app.config.timezone))
+            if state in WAITING or (await store.job_spend(start, end, run_id=run["id"]))[1] > 0:
+                return await self._finish_recovery(
+                    owner, run, "uncertain", "work outcome uncertain. Dom did not send a result or repeat the work", trace=trace,
+                )
         if not preview and state in WAITING:
             return await self._finish(job, owner, run, "deferred", state, trace=trace, waiting=True, draft=draft)
         if not preview and state == "failed" and not delivery_started and run["attempts"] <= len(RETRY_AFTER):

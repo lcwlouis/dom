@@ -151,6 +151,9 @@ async def compose_and_deliver(
             async def authorize() -> None:
                 nonlocal started
                 if started:
+                    # Our own receipt changes the latest chat message. Recheck the job, not that snapshot.
+                    if is_job and (app.owner_id != owner or not await still_wanted()):
+                        raise _SendDeferred("off")
                     return
                 if reason := await interruption(latest):
                     raise _SendDeferred(reason)

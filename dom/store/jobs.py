@@ -16,6 +16,10 @@ if TYPE_CHECKING:
 JOB_DRAFT_SCREEN_VERSION = 3
 _HELD_NOTICE = "jobs:held-notice:"
 _REWRITE = "jobs:rewrite:"
+# A timed retry follows a known failure. Only an uncharged failure can start over.
+_UNSAFE_REPLAY = (
+    "work_started = 1 AND draft_json IS NULL AND (retry_at IS NULL OR cost_usd > 0)"
+)
 _PENDING_DELIVERY = (
     "state = 'deferred' AND retry_at IS NULL "
     "AND (recovered = 1 OR (draft_json IS NOT NULL AND job_revision IS NOT NULL))"
@@ -394,11 +398,13 @@ class JobsMixin:
                     "job_revision, job_title, owner_id, due_at) "
                     "VALUES (?, ?, 'generating', 1, 1, ?, ?, ?, ?, ?) "
                     "ON CONFLICT(job_id, slot) DO UPDATE SET state = 'generating', attempts = attempts + 1, "
-                    "claim_seq = claim_seq + 1, retry_at = NULL, work_started = 0, "
+                    "claim_seq = claim_seq + 1, retry_at = NULL, "
+                    "work_started = CASE WHEN retry_at IS NULL THEN work_started ELSE 0 END, "
                     "job_revision = excluded.job_revision, job_title = excluded.job_title, "
                     "owner_id = excluded.owner_id, due_at = COALESCE(due_at, excluded.due_at), "
                     "started_at = CASE WHEN attempts = 0 AND recovered = 0 THEN excluded.started_at ELSE started_at END "
                     "WHERE state = 'deferred' AND (retry_at IS NULL OR retry_at <= ?) "
+                    f"AND NOT ({_UNSAFE_REPLAY}) "
                     "AND (job_revision IS NULL OR job_revision = excluded.job_revision) "
                     "AND (owner_id IS NULL OR owner_id = excluded.owner_id) RETURNING *",
                     (job["id"], slot, at, job["updated_at"], job["title"], owner if owner is not None else self.owner_id,
@@ -670,7 +676,8 @@ class JobsMixin:
 
     async def interrupted_job_runs(self) -> list[dict[str, Any]]:
         return await self._run(lambda: [dict(row) for row in self._conn.execute(
-            "SELECT * FROM job_runs WHERE state IN ('generating', 'delivering') ORDER BY id",
+            "SELECT * FROM job_runs WHERE state IN ('generating', 'delivering') "
+            f"OR (state = 'deferred' AND {_UNSAFE_REPLAY}) ORDER BY id",
         )])
 
     async def requeue_interrupted_job(self, run: dict) -> bool:

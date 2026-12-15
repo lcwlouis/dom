@@ -256,6 +256,151 @@ async def test_restart_recovers_generation_but_never_repeats_delivery(make_app, 
         assert len(await owner_events(app, "delivery uncertain")) == 1
 
 
+@pytest.mark.parametrize("cut", ["busy", "paid_failure"])
+async def test_restart_never_repeats_paid_search(make_app, monkeypatch, cut):
+    app = await ready(make_app, BRIEF)
+    job = await create(app, queries=["market"])
+    search = app.search_client.search_with_meta
+    unread = app.store.get_unread
+
+    async def paid_search(query):
+        result = await search(query)
+        await app.dispatch.usage.record("search", "search", "search.test", {"cost": 0.01}, OWNER)
+        return result
+
+    async def busy_after_search(*args):
+        result = await unread(*args)
+        return (1, *result[1:]) if app.search_client.calls else result
+
+    app.search_client.search_with_meta = paid_search
+    with monkeypatch.context() as patch:
+        if cut == "busy":
+            patch.setattr(app.store, "get_unread", busy_after_search)
+        else:
+            patch.setattr(app.search_client, "items", ())
+        await tick(app)
+    first = await latest(app, job)
+    assert first["work_started"] and not first["draft_json"] and first["cost_usd"] == 0.01
+    app.scheduled = ScheduledJobs(app)
+    await tick(app, minutes=21)
+    run = await latest(app, job)
+    assert app.search_client.calls == ["market"]
+    assert run["cost_usd"] == 0.01 and run["state"] == "uncertain"
+    assert not app.script.requests and not sends(app)
+
+
+@pytest.mark.parametrize("retry", [False, True])
+async def test_restart_closes_existing_paid_deferral_without_claim(make_app, retry):
+    app = await ready(make_app, BRIEF)
+    job = await create(app, queries=["market"])
+    slot = NOW.date().isoformat()
+    run = await app.store.claim_job_run(job, slot, NOW.isoformat(), due=NOW)
+    assert await app.store.start_job_work(run)
+    # A previous worker already persisted the unsafe deferral before this version started.
+    app.store._conn.execute(
+        "UPDATE job_runs SET state = 'deferred', retry_at = ?, cost_usd = 0.01 WHERE id = ?",
+        (NOW.isoformat() if retry else None, run["id"]),
+    )
+    assert await app.store.claim_job_run(job, slot, NOW.isoformat(), due=NOW) is None
+    app.scheduled = ScheduledJobs(app)
+    await tick(app, minutes=1)
+    settled = await latest(app, job)
+    assert settled["state"] == "uncertain" and settled["claim_seq"] == run["claim_seq"]
+    assert not app.search_client.calls and not app.script.requests and not sends(app)
+
+
+async def interrupt_after_draft(app, monkeypatch):
+    from dom.telegram import executor
+
+    class PowerLoss(BaseException):
+        pass
+
+    async def crash(*args, **kwargs):
+        raise PowerLoss
+
+    with monkeypatch.context() as patch:
+        patch.setattr(executor, "perform", crash)
+        with pytest.raises(PowerLoss):
+            await tick(app)
+    app.scheduled = ScheduledJobs(app)
+
+
+@pytest.mark.parametrize("cut", ["flood_wait", "first_receipt"])
+@pytest.mark.parametrize("change", ["pause", "resume", "deleted"])
+async def test_restart_checks_revision_before_each_send(make_app, monkeypatch, cut, change):
+    from aiogram.exceptions import TelegramRetryAfter
+
+    app = await ready(make_app, '{"bubbles":[{"text":"First."},{"text":"Second."}]}')
+    job = await create(app)
+    await interrupt_after_draft(app, monkeypatch)
+    send = app.bot.send_message
+    record = app.store.record_new_message
+    attempts = []
+
+    async def change_job():
+        if change == "deleted":
+            # The normal delete API refuses in-flight delivery. Simulate a vanished row at the send boundary.
+            app.store._conn.execute("DELETE FROM jobs WHERE id = ?", (job["id"],))
+            return
+        assert await app.scheduled.pause(job["public_id"], job["updated_at"])
+        if change == "resume":
+            assert await app.scheduled.resume(job["public_id"])
+
+    async def send_message(chat_id, text, **kwargs):
+        attempts.append(text)
+        if cut == "flood_wait" and len(attempts) == 1:
+            raise TelegramRetryAfter(method=SendMessage(chat_id=chat_id, text=text), message="wait", retry_after=1)
+        return await send(chat_id, text, **kwargs)
+
+    async def sleep(seconds):
+        if attempts == ["First."] and cut == "flood_wait":
+            await change_job()
+
+    async def after_receipt(message, *args, **kwargs):
+        result = await record(message, *args, **kwargs)
+        if message.text == "First." and cut == "first_receipt":
+            await change_job()
+        return result
+
+    monkeypatch.setattr(app.bot, "send_message", send_message)
+    monkeypatch.setattr(app.store, "record_new_message", after_receipt)
+    monkeypatch.setattr(app, "sleep", sleep)
+    await tick(app, minutes=1)
+    assert attempts == ["First."]
+    if change == "deleted":
+        assert await app.store.get_job(job["id"]) is None
+        assert len(sends(app)) == (cut == "first_receipt")
+        return
+    run = await latest(app, job)
+    assert len(json.loads(run["delivery_ids"])) == (cut == "first_receipt")
+    if cut == "first_receipt":
+        assert run["state"] == "uncertain" and "1 of 2" in run["detail"]
+    else:
+        assert run["state"] == "off" and not sends(app)
+
+
+@pytest.mark.parametrize("restart", [False, True])
+async def test_restart_delivers_vetted_draft_at_run_cap(make_app, monkeypatch, restart):
+    app = await ready(make_app, BRIEF, run_usd=0.02)
+    job = await create(app)
+    decide = app.jev.decide
+
+    async def paid_screen(*args, **kwargs):
+        result = await decide(*args, **kwargs)
+        await app.dispatch.usage.record("job", "screen", "screen.test", {"cost": 0.02}, OWNER)
+        return result
+
+    monkeypatch.setattr(app.jev, "decide", paid_screen)
+    if restart:
+        await interrupt_after_draft(app, monkeypatch)
+        assert (await latest(app, job))["draft_json"]
+    await tick(app, minutes=1)
+    run = await latest(app, job)
+    assert (run["state"], run["cost_usd"]) == ("sent", 0.02)
+    assert [m[2] for m in sends(app)] == ["Here is the morning brief."]
+    assert len(app.jev.calls) == len(app.script.requests) == 1
+
+
 @pytest.mark.parametrize("cut, expected, sends_before", [
     ("claimed", "sent", 0),
     ("searched", "uncertain", 0),
