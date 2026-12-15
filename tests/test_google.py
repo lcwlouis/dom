@@ -59,6 +59,7 @@ class FakeGoogle:
         self.sub = "account-a"  # which Google account the next connect is
         self.deleted: set[str] = set()  # events deleted at Google
         self.delays: dict[str, float] = {}  # "METHOD suffix" -> seconds an answer takes
+        self.holds: dict[str, tuple[asyncio.Event, asyncio.Event]] = {}  # method -> (arrived, release)
         self.insert_status = 200
         # Drive, Docs, Sheets and People (v0.8.6 W4): the files Dom can see are those in `visible`, as under drive.file.
         self.files: dict[str, dict] = {}  # id -> {name, mime, text, size, parents, grid}
@@ -199,6 +200,10 @@ class FakeGoogle:
     async def handle(self, request: httpx.Request) -> httpx.Response:
         """The same answers, after the delay set for the request's method, so two writes can overlap."""
         response = self(request)
+        if "/calendar" in request.url.path and (hold := self.holds.pop(request.method, None)):
+            arrived, release = hold  # Google has this write; its answer waits until the test lets it go
+            arrived.set()
+            await release.wait()
         if "/calendar" in request.url.path and (wait := self.delays.get(request.method)):
             await asyncio.sleep(wait)
         return response
@@ -1859,6 +1864,14 @@ async def test_w5_the_table_of_refused_paths_is_bounded(setup):
 # ---- v0.8.6 W1 review fixes ----------------------------------------------------------------------------------------
 
 
+async def pending_by_action(app, count: int) -> dict[str, int]:
+    """The waiting cards by their action (calendar_move, calendar_delete ...), not by the order they were asked."""
+    async with asyncio.timeout(2):
+        while len(rows := await app.desktop_permissions.pending_requests()) < count:
+            await asyncio.sleep(0.005)
+    return {row["action"]: row["id"] for row in rows}
+
+
 async def pending_ids(app, count: int) -> list[int]:
     async with asyncio.timeout(2):
         while len(rows := await app.desktop_permissions.pending_requests()) < count:
@@ -1902,13 +1915,19 @@ async def test_f2_a_move_and_a_delete_of_one_event_cannot_leave_a_reminder_behin
     (key,) = (await app.google._book())["nudges"]
     event_id = key.split("/")[1]
     fake.events = [event(event_id, "Dentist", "2099-03-02T15:00:00+00:00", "2099-03-02T16:00:00+00:00")]
-    fake.delays = {"PATCH": 0.15}  # the move is still at Google while the delete comes in behind it
     await _calendar({"action": "move", "event_id": event_id, "start": "2099-03-04T09:00", "nudge_minutes": 45}, ctx)
     await _calendar({"action": "delete", "event_id": event_id}, ctx)
-    move, delete = await pending_ids(app, 2)
-    await asyncio.sleep(0.05)
-    await asyncio.gather(*(app.desktop_permissions.decide(i, "once", via="dashboard") for i in (move, delete)))
-    await settle(app)
+    cards = await pending_by_action(app, 2)
+    # The move is still at Google while the delete comes in behind it.
+    arrived, release = fake.holds["PATCH"] = (asyncio.Event(), asyncio.Event())
+    async with asyncio.timeout(5):
+        move = asyncio.create_task(app.desktop_permissions.decide(cards["calendar_move"], "once", via="dashboard"))
+        await arrived.wait()
+        delete = asyncio.create_task(app.desktop_permissions.decide(cards["calendar_delete"], "once", via="dashboard"))
+        await asyncio.sleep(0)  # the delete is approved and running while the move waits at Google
+        release.set()
+        await asyncio.gather(move, delete)
+        await settle(app)
     assert fake.sent("PATCH", event_id) and fake.sent("DELETE", event_id)
     assert not await reminders_of(app) and not (await app.google._book())["nudges"]
     # The other order: the delete lands first, the move finds the event gone and makes no reminder.
@@ -1920,10 +1939,12 @@ async def test_f2_a_move_and_a_delete_of_one_event_cannot_leave_a_reminder_behin
     fake.delays = {}
     await _calendar({"action": "delete", "event_id": event_id}, ctx)
     await _calendar({"action": "move", "event_id": event_id, "start": "2099-03-05T09:00", "nudge_minutes": 45}, ctx)
-    delete, move = await pending_ids(app, 2)
-    await app.desktop_permissions.decide(delete, "once", via="dashboard")
-    await asyncio.sleep(0.1)  # the other card is still waiting, so there is nothing to settle yet
-    await app.desktop_permissions.decide(move, "once", via="dashboard")
+    cards = await pending_by_action(app, 2)
+    await app.desktop_permissions.decide(cards["calendar_delete"], "once", via="dashboard")
+    async with asyncio.timeout(2):  # the other card is still waiting, so wait for the delete itself
+        while event_id not in fake.deleted:
+            await asyncio.sleep(0.005)
+    await app.desktop_permissions.decide(cards["calendar_move"], "once", via="dashboard")
     await settle(app)
     assert not await reminders_of(app) and not (await app.google._book())["nudges"]
 

@@ -105,6 +105,18 @@
 
     <p class="text-sm leading-snug font-medium text-foreground [overflow-wrap:anywhere]">{snapshot.brief}</p>
 
+    {#each scopedInspect?.revisions ?? [] as revision (revision.number)}
+      {#if revision.attempt === snapshot.attempt}
+        <div class="grid gap-1 border-l-2 border-signal-strong pl-3 text-sm [overflow-wrap:anywhere]">
+          <p class="text-xs text-muted-foreground">
+            Revision {revision.number} · Attempt {revision.attempt} · {revision.state}
+            <time datetime={revision.applied_at ?? revision.at}>{moment(revision.applied_at ?? revision.at)}</time>
+          </p>
+          <p>{revision.delta}</p>
+        </div>
+      {/if}
+    {/each}
+
     <p class="rounded-xl bg-raised px-3 py-2 text-sm text-foreground [overflow-wrap:anywhere]">
       {headlineSentence}
     </p>

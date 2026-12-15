@@ -341,6 +341,9 @@ def secret_buttons(body: dict, public_id: str) -> list[InlineKeyboardButton]:
 
 def desktop_task_detail(body: dict) -> str:
     """Everything the owner approves: the desktop it runs on, the build it is (if it is one) and the exact brief."""
+    if target := body.get("revision"):
+        return (f"Task #{target['ref']} · attempt {target['attempt']} · revision {target['number']}\n"
+                f"Change only this constraint:\n{body['brief']}")
     build = f"{projects.spec_detail(body['build'])}\n" if body.get("build") else ""
     if body.get("drift"):
         build += f"{body['drift']}\n"
@@ -358,6 +361,8 @@ OUTSIDE_TASK_LINE = "Dom read outside content before asking for this, so it wait
 def desktop_task_reason(body: dict) -> str:
     """Why a held desktop task waits: a subscription build always does, and says so; the outside-content warning
     stays on it whenever the turn that asked read outside content."""
+    if body.get("revision"):
+        return "This changes the scope of a running task. Existing limits and action approvals still apply."
     if subscription_build(body):
         line = "It uses your subscription, so every run waits for your OK"
         return f"{line}\n{OUTSIDE_TASK_LINE}" if body.get("outside_content") else line
@@ -613,8 +618,10 @@ class Proposals:
                 raise ValueError("desktop is unavailable")
             build = projects.check_spec(body["build"]) if body.get("build") is not None else None
             container = self.app.desktop_worker.check_task(body.get("brief"), body.get("container"), build)
-            outside = {"outside_content": True} if body.get("outside_content") else {}
-            body = {"brief": body["brief"].strip(), "container": container} | ({"build": build} if build else {}) | outside
+            extra = {"outside_content": True} if body.get("outside_content") else {}
+            if source == "desktop_revision":
+                extra["revision"] = body["revision"]
+            body = {"brief": body["brief"].strip(), "container": container} | ({"build": build} if build else {}) | extra
             if build and (drift := await asyncio.to_thread(projects.plugin_drift, self.app.home.root, build)):
                 body["drift"] = drift
         else:
@@ -1354,7 +1361,8 @@ class Proposals:
                 if await app.store.decide_proposal(proposal_id, "expired", at, self._apply, revision=SERVER):
                     await app.store.record_owner_event(f"Expired proposal #{row['public_id']}")
                 return Decision("Expired", "expired")
-            return await self._start_task(row, body, at, revision)
+            if "revision" not in body:
+                return await self._start_task(row, body, at, revision)
         try:
             if row["kind"] == "plugin":
                 return _outcome(await app.plugins.decide(body["name"], body["hash"], "approve" if approve else "reject"))
@@ -1381,6 +1389,9 @@ class Proposals:
             else:
                 changed = await app.store.decide_proposal(proposal_id, status, at, self._apply, revision=revision)
         except Unapplicable as error:
+            if row["kind"] == "desktop_task":
+                await self._close(row, "superseded")
+                return Decision(str(error), "closed")
             await self._close(row, await self._overtaken(body) or "failed")
             return Decision(shorten(f"{CLOSED_PREFIX}{error}", 190), "closed")  # a callback toast holds 200 characters
         except (OSError, ValueError) as error:
@@ -1410,6 +1421,8 @@ class Proposals:
                 await self.close_stale()
             except Exception:  # the approval stands whatever happens to the others
                 log.exception("could not close the edits proposal #%s overtook", proposal_id)
+        if approve and row["kind"] == "desktop_task" and "revision" in body:
+            return Decision("Approved. Change queued for the next step.", "approved")
         if delivery == "failed":
             return Decision("Approved, but the message will not be sent.", "approved", delivery)
         if delivery == "pending":
@@ -1505,6 +1518,12 @@ class Proposals:
         return True
 
     def _apply(self, kind: str, body: dict) -> None:
+        if kind == "desktop_task" and "revision" in body:
+            try:
+                self.app.store.approve_desktop_revision(body)
+            except ValueError as error:
+                raise Unapplicable(str(error)) from None
+            return
         if kind == "desktop_task" and subscription_build(body):
             # In the claim's transaction: the card's agent and rules are the ones a run would use now. Any other
             # (or none recorded, on a card from before) and nothing is claimed; the owner is asked again.

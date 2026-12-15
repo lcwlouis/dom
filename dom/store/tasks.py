@@ -13,6 +13,7 @@ from dom.projects import OWN_CONTAINER
 from dom.store.store import (
     ACTIVE_BUILD,
     _plugin_kv,
+    bind_effect,
 )
 from dom.store.store import (
     _now_here as _now,
@@ -45,6 +46,77 @@ class TasksMixin:
             return row["id"] if row else None
 
         return await self._run(enqueue)
+
+    def approve_desktop_revision(self, body: dict) -> None:
+        """Called by the proposal's synchronous apply hook under the existing claim transaction."""
+        assert self._conn.in_transaction
+        self._revise_desktop(self._conn, body)
+
+    def _revise_desktop(self, conn, body: dict, *, reserve: bool = False) -> None:
+        """Compare and change in the same transaction as the turn binding or proposal claim.
+        Reserving a card invalidates all earlier cards, even before the new one is approved."""
+        target = body["revision"]
+        row = conn.execute(
+            "SELECT * FROM desktop_tasks WHERE id=? AND chat_id=? AND public_id=? AND attempt=? "
+            "AND revision_version=? AND revision_open AND status='running' AND guest_chat_id IS NULL "
+            "AND (SELECT count(*) FROM desktop_tasks WHERE chat_id=? AND guest_chat_id IS NULL "
+            f"AND status IN {ACTIVE_BUILD})=1",
+            (target["id"], self.owner_id, target["ref"], target["attempt"], target["version"], self.owner_id),
+        ).fetchone()
+        if not row:
+            raise ValueError("The task or attempt changed. Nothing was queued.")
+        history = json.loads(row["revisions_json"])
+        if history and not history[-1].get("applied_at"):
+            raise ValueError("A change is already queued. Try again after the next step.")
+        if len(history) >= 8:
+            raise ValueError("This task already has eight changes. Start a new task for further changes.")
+        if not reserve:
+            history.append(dict(number=len(history) + 1, attempt=row["attempt"], at=_now(), delta=body["brief"]))
+        conn.execute("UPDATE desktop_tasks SET revision_version=revision_version+1, revisions_json=? WHERE id=?",
+                     (json.dumps(history, ensure_ascii=False), row["id"]))
+        if not reserve:
+            bind_effect(conn, "desktop_revision", row["id"], {"ref": target["ref"], "number": len(history)})
+
+    async def queue_desktop_revision(self, body: dict) -> None:
+        def queue():
+            with self._tx() as conn:
+                self._revise_desktop(conn, body)
+        await self._run(queue)
+
+    async def seal_desktop_revisions(self, task_id: int) -> bool:
+        def seal():
+            row = self._conn.execute(
+                "UPDATE desktop_tasks SET revision_open=0 WHERE id=? AND chat_id=? RETURNING revisions_json",
+                (task_id, self.owner_id),
+            ).fetchone()
+            history = json.loads(row["revisions_json"]) if row else []
+            return bool(history and not history[-1].get("applied_at"))
+        return await self._run(seal)
+
+    async def desktop_boundary(self, task_id: int, *, closing: bool = False) -> dict | None:
+        """Consume one queued change or seal the old plan before finish, never both."""
+        def boundary():
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT attempt, revision_open, revisions_json FROM desktop_tasks "
+                    "WHERE id=? AND chat_id=? AND status='running' AND guest_chat_id IS NULL",
+                    (task_id, self.owner_id),
+                ).fetchone()
+                if not row:
+                    return None
+                history = json.loads(row["revisions_json"])
+                if history and not history[-1].get("applied_at"):
+                    item = history[-1]
+                    if item["attempt"] != row["attempt"]:
+                        raise ValueError("The task changed attempts before the revision could apply.")
+                    item["applied_at"] = _now()
+                    conn.execute("UPDATE desktop_tasks SET revisions_json=? WHERE id=?",
+                                 (json.dumps(history, ensure_ascii=False), task_id))
+                    return item
+                if row["revision_open"] != int(not closing):
+                    conn.execute("UPDATE desktop_tasks SET revision_open=? WHERE id=?", (int(not closing), task_id))
+                return None
+        return await self._run(boundary)
 
     async def desktop_tasks(
         self, chat_id: int, *, active: bool = False, container: str | None = None, limit: int = 10,

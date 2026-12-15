@@ -173,6 +173,11 @@ async def record(kind: str, phase: str, outcome: str, artifact_kind: str | None 
         await current.record(kind, phase, outcome, artifact_kind, reason)
 
 
+async def revised() -> None:
+    clear_screen()
+    await record("revision", "act", "changed")
+
+
 async def retry(phase: str, reason: str) -> None:
     if (current := _current.get()) is not None:
         await current.retry(phase, reason)

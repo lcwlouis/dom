@@ -38,6 +38,7 @@ from dom.pass_on import PassOn
 from dom.mind import Mind, message_chat, ping_lessons
 from dom.cross_chat import CrossChat
 from dom.agent import NoFinalAnswer, TurnRepairState, execute_tool_call, parse_actions, run_turn, tool_invocation
+from dom.desktop import revisions
 from dom.desktop.receipts import describe_task
 from dom.desktop.receipts import report_footer  # noqa: F401  read from here by dom.desktop.reports, likewise
 from dom.desktop.reports import DesktopReports
@@ -181,6 +182,7 @@ class Arrival:
     feedback: bool = True
     owner_call: Triage | None = None  # Jev's verdict on whether this arrival is someone trying to reach the owner
     beat: asyncio.Task | None = None  # the first beat on its way (dom.first_beat); the reply settles it before it sends
+    desktop_targets: list[dict] | None = None  # captured before debounce so an old correction never follows a replacement
     beat_closed: bool = False  # the arrival was dropped or the reply is going out: nothing more of the beat is sent
 
     def note_owner_call(self, verdict: Triage) -> None:
@@ -206,6 +208,7 @@ class TurnAttempt:
     started: datetime
     thread_id: int | None = None
     committed: bool = False
+    correction: revisions.Change | str | None = None
     later: list[int] = field(default_factory=list)
     tool_results: dict[tuple[str, str, int], str] = field(default_factory=dict)
     tool_calls: Counter[tuple[str, str]] = field(default_factory=Counter)
@@ -625,6 +628,8 @@ class Dispatcher:
         store = self.app.store
         habits = self._habits()
         try:
+            if chat_id == self.app.owner_id and self.app.desktop_worker is not None:
+                arrival.desktop_targets = await revisions.targets(store, chat_id)
             state, _ = self.presence.peek(await store.get_presence(chat_id), habits)
             scope = store.scope_for(chat_id, msg.chat_type)
             owner = await self._owner_names(msg, scope)
@@ -696,6 +701,8 @@ class Dispatcher:
         attempt = self._active.get(chat_id)
         followups = self._followups.get(chat_id, {}).get(msg.thread_id)
         if (attempt is None or attempt.msg_id == msg.msg_id) and not followups:
+            if arrival.desktop_targets and verdict.action in ("ignore", "react"):
+                return  # let the owner correction check run before deciding on a quiet turn
             if state == "online" and verdict.confident and verdict.action == "react" and verdict.emoji:
                 arrival.reaction = self._spawn(self._arrival_reaction(arrival, verdict.emoji))
             elif state == "offline" or verdict.action == "reply" or not verdict.confident:  # an offline Dom wakes to answer
@@ -2625,6 +2632,12 @@ class Dispatcher:
                     return TopicResult(True, until)
                 if scope == "group" and (held := self._held_back(triage, newest, window)) is not None:
                     triage = held  # over his share and not addressed: a reaction or nothing (room style §4.3)
+                if (scope == "owner_dm" and arrival and arrival.desktop_targets and not attempt.late_document
+                        and triage.confident and triage.action in ("ignore", "react")):
+                    with model_request("triage", chat_id, partial(self.turn_allowed, chat_id, scope)):
+                        attempt.correction = await revisions.detect(self.app, self.jev, newest, arrival.desktop_targets)
+                    if attempt.correction:
+                        triage = replace(triage, confident=False)
                 if triage.confident and triage.action == "ignore":
                     attempt.commit()
                     await self._mark_seen(chat_id, newest)
@@ -2945,10 +2958,23 @@ class Dispatcher:
                         try:
                             route = self._chat_route_id()
                             pac = "owner" if scope == "owner_dm" else "recipient"
-                            actions = await self._compose_turn(
-                                chat_id, scope, newest, live, window, until, away_count, final_bot_turn, habits,
-                                extra_note=note, attempt=attempt, skill=skill, pac=pac,
-                            )
+                            correction = attempt.correction
+                            if (not correction and scope == "owner_dm" and app.desktop_worker is not None
+                                    and not attempt.late_document):
+                                with model_request("triage", chat_id, partial(self.turn_allowed, chat_id, scope)):
+                                    correction = await revisions.detect(
+                                        app, self.jev, newest, arrival.desktop_targets if arrival else None,
+                                    )
+                            if isinstance(correction, revisions.Change):
+                                attempt.commit()
+                                correction = await revisions.queue(app, newest, correction)
+                            if correction:
+                                actions = Actions(bubbles=[Bubble(text=correction)])
+                            else:
+                                actions = await self._compose_turn(
+                                    chat_id, scope, newest, live, window, until, away_count, final_bot_turn, habits,
+                                    extra_note=note, attempt=attempt, skill=skill, pac=pac,
+                                )
                             await self._settle_beat(arrival)  # before the screening below: it sees what the reply sees
                             if await self._hold_for_leak_check(
                                 chat_id, scope, actions, title, attempt.pac_turn, thread_id=newest.thread_id,

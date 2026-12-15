@@ -1,0 +1,1 @@
+- **Change a running build in chat.** Tell Dom what to change, keep the rest of the brief and the remaining budget, and see each revision in task status and Inspect. Changes that widen the scope wait for approval.

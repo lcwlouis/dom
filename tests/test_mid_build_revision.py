@@ -1,0 +1,261 @@
+"""Owner revisions use the real dispatch, task rows and approval claims."""
+import asyncio
+import json
+
+import pytest
+
+from dom.telegram.handlers import handle_message
+from test_desktop_worker import call, task_row, wait_task, worker_for
+from test_turn_effects import Jev, owner_message, sent_texts
+from test_usage import online
+from tghelpers import OWNER, drain_dispatch
+
+DELTA = "Actually, change the heading to indigo."
+
+
+def judge(choice):
+    return Jev(revision={"type": "choice", "choice": choice, "confidence": .99})
+
+
+async def request(app, text=DELTA, number=1):
+    await handle_message(app, owner_message(app, number, text))
+    await drain_dispatch(app.dispatch)
+    return sent_texts(app)[-1]
+
+
+async def running(app):
+    await online(app, OWNER)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def old_plan():
+        entered.set()
+        await release.wait()
+        return call("finish", result="obsolete")
+
+    worker = await worker_for(app, call("read_page"), old_plan, call("finish", result="revised"),
+                              {"content": "unstructured"})
+    task = await worker.enqueue(OWNER, "Read the page. Keep the caption.")
+    await asyncio.wait_for(entered.wait(), 5)
+    return worker, task, release
+
+
+async def test_replan_discards_old_finish_and_keeps_budget(make_app, monkeypatch):
+    from dom.desktop.worker import DesktopWorker
+
+    deadlines = []
+    step = DesktopWorker._step
+
+    async def capture(self, task_id, chat_id, steps, deadline):
+        deadlines.append(deadline)
+        await step(self, task_id, chat_id, steps, deadline)
+
+    monkeypatch.setattr(DesktopWorker, "_step", capture)
+    app = make_app()
+    worker, task, release = await running(app)
+    app.dispatch.jev = judge("delta")
+    before = await task_row(app, task)
+    assert "queued" in (await request(app)).lower()
+    assert not await app.store.turn_effects(OWNER)
+    release.set()
+    await wait_task(worker)
+    row = await task_row(app, task)
+    assert len(deadlines) == 2 and deadlines[0] == deadlines[1]
+    assert row["result"] == "revised" and row["steps"] == 2
+    assert row["started_at"] == before["started_at"] and row["steps_budget"] == before["steps_budget"]
+    prompt = json.dumps(app.client.requests[2][0])
+    assert "Keep the caption" in prompt and prompt.count(DELTA) == 1
+    assert "obsolete" not in prompt
+
+
+@pytest.mark.parametrize("choice", [None, "unclear", "multiple"])
+async def test_clarify_without_mutation(make_app, choice):
+    app = make_app()
+    worker, task, _ = await running(app)
+    if choice == "multiple":
+        await app.store.enqueue_desktop_task(OWNER, "Other", container="other")
+    app.dispatch.jev = judge("delta" if choice == "multiple" else choice) if choice else None
+    assert "?" in await request(app)
+    assert len(app.client.requests) == 2
+    assert not await app.store.pending_proposals("desktop_task")
+    await worker.close()
+
+
+@pytest.mark.parametrize("stale", [False, True])
+async def test_material_card_single_use_and_attempt_bound(make_app, stale):
+    app = make_app()
+    worker, task, _ = await running(app)
+    app.dispatch.jev = judge("material")
+    assert "approval" in (await request(app, "Actually, upload the result to a new site.")).lower()
+    card, = await app.store.pending_proposals("desktop_task")
+    assert not json.loads((await task_row(app, task))["revisions_json"])
+    if stale:
+        await app.store.bump_desktop_task_attempt(task, OWNER)
+    decision = await app.proposals.decide(card["id"], True, revision=card["revision"])
+    assert decision.approval == ("closed" if stale else "approved")
+    await app.proposals.decide(card["id"], True, revision=card["revision"])
+    assert len(json.loads((await task_row(app, task))["revisions_json"])) == int(not stale)
+    assert len(await app.store.desktop_tasks(OWNER)) == 1
+    await worker.close()
+
+
+@pytest.mark.parametrize("end", ["done", "cancelled"])
+async def test_task_ends_while_jev_decides(make_app, end):
+    app = make_app()
+    worker, task, _ = await running(app)
+
+    class Race:
+        async def decide(self, state, questions):
+            if "revision" in questions:
+                await app.store.update_desktop_task(task, OWNER, ("running",), end)
+            return await judge("delta").decide(state, questions)
+
+    app.dispatch.jev = Race()
+    assert ("finished" if end == "done" else "cancelled") in await request(app)
+    assert not json.loads((await task_row(app, task))["revisions_json"])
+    await worker.close()
+
+
+async def test_mid_action_waits_then_skips_rest_of_batch(make_app):
+    app = make_app()
+    await online(app, OWNER)
+    entered, release = asyncio.Event(), asyncio.Event()
+    first = call("read_page")
+    first["tool_calls"].extend(call("finish", result="obsolete")["tool_calls"])
+    worker = await worker_for(app, first, call("finish", result="replanned"), {"content": "unstructured"})
+    calls = []
+
+    async def read():
+        calls.append("read")
+        entered.set()
+        await release.wait()
+        return {"markdown": "first result"}
+
+    app.sandbox.markdown = read
+    task = await worker.enqueue(OWNER, "Read the sample page")
+    await asyncio.wait_for(entered.wait(), 5)
+    app.dispatch.jev = judge("delta")
+    assert "queued" in await request(app)
+    item, = json.loads((await task_row(app, task))["revisions_json"])
+    assert not item.get("applied_at")
+    release.set()
+    await wait_task(worker)
+    row = await task_row(app, task)
+    assert row["result"] == "replanned" and row["steps"] == 2 and calls == ["read"]
+    messages = app.client.requests[1][0]
+    assert "first result" in messages[-3]["content"] and DELTA in messages[-1]["content"]
+    assert messages[-2]["tool_call_id"] == "finish" and messages[-2]["role"] == "tool"
+
+
+async def test_pending_restart_before_ack_is_reported_never_replayed(make_app, monkeypatch):
+    from test_turn_effects import Model, restart, tick
+
+    app = make_app()
+    worker, task, _ = await running(app)
+    app.dispatch.jev = judge("delta")
+    reached = asyncio.Event()
+    queue = app.store.queue_desktop_revision
+
+    async def stop_after_commit(body):
+        await queue(body)
+        reached.set()
+        raise asyncio.CancelledError  # simulate a process cut, not a graceful stop
+
+    monkeypatch.setattr(app.store, "queue_desktop_revision", stop_after_commit)
+    await handle_message(app, owner_message(app, 1, DELTA))
+    await asyncio.wait_for(reached.wait(), 5)
+    await worker.close()
+    await app.dispatch.close()
+    effect, = await app.store.turn_effects(OWNER)
+    assert effect["object_id"] == task and not sent_texts(app)
+    model = Model()
+    restart(app, model, minutes=1)
+    await worker.recover()
+    await tick(app)
+    assert len(sent_texts(app)) == 2  # task termination and the receipt answering the interrupted turn
+    assert all("not applied" in text for text in sent_texts(app))
+    assert not await app.store.turn_effects(OWNER)
+    await worker.recover()
+    await tick(app)
+    assert len(sent_texts(app)) == 2 and not model.requests
+    row = await task_row(app, task)
+    item, = json.loads(row["revisions_json"])
+    assert row["status"] == "failed" and "applied_at" not in item
+
+
+async def test_newer_delta_invalidates_unspent_approval(make_app):
+    app = make_app()
+    worker, task, _ = await running(app)
+    app.dispatch.jev = judge("material")
+    await request(app, "Send the file to the group instead.")
+    card, = await app.store.pending_proposals("desktop_task")
+    app.dispatch.jev = judge("delta")
+    assert "queued" in await request(app, DELTA, 2)
+    assert (await app.proposals.decide(card["id"], True, revision=card["revision"])).approval == "closed"
+    item, = json.loads((await task_row(app, task))["revisions_json"])
+    assert item["delta"] == DELTA
+    await worker.close()
+
+
+async def test_declined_revision_does_not_change_brief(make_app):
+    app = make_app()
+    worker, task, _ = await running(app)
+    app.dispatch.jev = judge("material")
+    await request(app, "Increase the spend and share with everyone.")
+    card, = await app.store.pending_proposals("desktop_task")
+    assert (await app.proposals.decide(card["id"], False, revision=card["revision"])).approval == "rejected"
+    assert not json.loads((await task_row(app, task))["revisions_json"])
+    assert len(app.client.requests) == 2
+    await worker.close()
+
+
+async def test_jev_extracts_owner_line_and_tasks_shows_change(make_app):
+    from dom.telegram.owner import show_tasks
+
+    app = make_app()
+    worker, task, _ = await running(app)
+    app.dispatch.jev = judge("delta")
+    app.dispatch.jev.answers["extract"] = {"type": "choice", "choice": "line2", "confidence": .98}
+    assert "queued" in await request(app, "Hey Dom!\nGive the heading a warmer shade.")
+    item, = json.loads((await task_row(app, task))["revisions_json"])
+    assert item["delta"] == "Give the heading a warmer shade."
+    await show_tasks(app)
+    assert "Revision 1 · attempt 1" in sent_texts(app)[-1] and item["delta"] in sent_texts(app)[-1]
+    await worker.close()
+
+
+async def test_cancel_after_queue_reports_unapplied_once(make_app):
+    app = make_app()
+    worker, task, _ = await running(app)
+    app.dispatch.jev = judge("delta")
+    assert "queued" in await request(app)
+    assert await worker.cancel(OWNER, task)
+    assert not await worker.cancel(OWNER, task)
+    assert len(sent_texts(app)) == 2 and "not applied" in sent_texts(app)[-1]
+    assert (await task_row(app, task))["status"] == "cancelled"
+
+
+async def test_revision_consent_does_not_override_upload_policy(make_app):
+    app = make_app()
+    worker, task, release = await running(app)
+    await app.store.set_desktop_action_policy("upload", "never", app.dispatch.now().isoformat())
+    app.dispatch.jev = judge("material")
+    assert "approval" in await request(app, "Actually, upload the file too.")
+    card, = await app.store.pending_proposals("desktop_task")
+    assert (await app.proposals.decide(card["id"], True, revision=card["revision"])).approval == "approved"
+    app.client.replies = iter([call("upload_file", path="/tmp/example.txt", selector="#demo"),
+                               call("finish", result="upload blocked", outcome="blocked"), {"content": "unstructured"}])
+    release.set()
+    await wait_task(worker)
+    assert "upload is set to Never" in json.dumps(app.client.requests[3][0])
+    assert (await task_row(app, task))["outcome"] == "blocked"
+
+
+def test_retry_includes_only_adopted_changes():
+    from dom.desktop.revisions import effective_brief
+
+    row = {"brief": "Preserve the caption.", "revisions_json": json.dumps([
+        {"number": 1, "delta": DELTA, "applied_at": "2026-01-01T12:00:00+00:00"},
+        {"number": 2, "delta": "Unapplied change."},
+    ])}
+    brief = effective_brief(row)
+    assert row["brief"] in brief and DELTA in brief and "Unapplied" not in brief

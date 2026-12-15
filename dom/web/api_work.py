@@ -23,6 +23,7 @@ from dom.reminders import IMPORTANCE, REPEATS, NoSuchLocalTime, PastReminderTime
 from dom.store.proposals import ReminderKeyReused
 from dom.telegram import owner
 from dom.desktop import inspect_events, inspection
+from dom.desktop.receipts import describe_task
 from dom.desktop.receipts import shown_status
 from dom.desktop.worker import ACTIVE as DESKTOP_ACTIVE
 from dom.web.desktop import _context, _lane, resume_handoff, run_computer_action
@@ -143,6 +144,9 @@ async def _inspect_payload(app, row: dict, *, requested_attempt: int | None = No
         await inspect_events.prior_failures(app.store, app.owner_id, row["id"], target_attempt)
         if target_attempt <= active_attempt else []
     )
+    if row.get("revisions_json") and row["revisions_json"] != "[]":
+        summary["revisions"] = [item for item in describe_task(row, app.config).get("revisions", [])
+                                if item["attempt"] == target_attempt]
     summary["active_attempt"] = active_attempt
     summary["is_active_attempt"] = target_attempt == active_attempt
     return summary

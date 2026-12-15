@@ -827,12 +827,21 @@ class ProposalsMixin:
         self, kind: str, title: str, body: dict, source: str, at: str, *, since: str | None = None,
     ) -> int | None:
         def insert() -> int | None:
-            row = self._conn.execute(
-                "INSERT INTO proposals (kind, title, body_json, source, created_at) "
-                "SELECT ?, ?, ?, ?, ? WHERE ? IS NULL OR NOT EXISTS "
-                "(SELECT 1 FROM proposals WHERE kind = ? AND source = ? AND created_at > ?) RETURNING id",
-                (kind, title, json.dumps(body), source, at, since, kind, source, since),
-            ).fetchone()
+            with self._tx() as conn:
+                revision = kind == "desktop_task" and "revision" in body
+                if revision:
+                    self._revise_desktop(conn, body, reserve=True)
+                    body_for_card = body | {"revision": body["revision"] | {"version": body["revision"]["version"] + 1}}
+                else:
+                    body_for_card = body
+                row = conn.execute(
+                    "INSERT INTO proposals (kind, title, body_json, source, created_at) "
+                    "SELECT ?, ?, ?, ?, ? WHERE ? IS NULL OR NOT EXISTS "
+                    "(SELECT 1 FROM proposals WHERE kind = ? AND source = ? AND created_at > ?) RETURNING id",
+                    (kind, title, json.dumps(body_for_card), source, at, since, kind, source, since),
+                ).fetchone()
+                if revision and row:
+                    bind_effect(conn, "desktop_revision", row["id"], {"card": True, "ref": body["revision"]["ref"]})
             return row["id"] if row else None
 
         return await self._run(insert)

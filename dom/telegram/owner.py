@@ -44,7 +44,7 @@ from dom.deletion import (
     stamp_token,
 )
 from dom.desktop import files as desktop_files, guest_files
-from dom.desktop.receipts import STATUS_LABELS, shown_status
+from dom.desktop.receipts import STATUS_LABELS, describe_task, shown_status
 from dom.desktop.worker import ACTIVE as DESKTOP_ACTIVE
 from dom.plugins import surfaces
 from dom.plugins.manifest import NETWORK_NOTICE, validate_name as validate_plugin_name
@@ -459,6 +459,12 @@ async def show_tasks(app: App) -> None:
         f"{number}. {_short(' '.join(row['brief'].split()), 120)}\n    {_task_status(row)}{_container_tag(row)}"
         for number, row in enumerate(rows, 1)
     ]
+    for index, row in enumerate(rows):
+        if changes := describe_task(row, app.config).get("revisions"):
+            item = changes[-1]
+            when = datetime.fromisoformat(item.get("applied_at", item["at"])).astimezone(app.dispatch.presence.tz)
+            lines[index] += (f"\n    Revision {item['number']} · attempt {item['attempt']} · {when:%d %b %H:%M}"
+                             f" · {item['state']} — {_short(' '.join(item['delta'].split()), 100)}")
     buttons = [
         [InlineKeyboardButton(text=f"Cancel {number}", callback_data=f"desktop:cancel:{row['public_id']}")]
         if row["status"] in DESKTOP_ACTIVE else
