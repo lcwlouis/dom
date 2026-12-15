@@ -537,6 +537,7 @@ class Run:
     redactions: set[str] = field(default_factory=set)
     # Sites this run may be on (Allow, or the owner approved them): a page that lands anywhere else is asked about.
     sites: set[str] = field(default_factory=set)
+    prior_sites: set[str] = field(default_factory=set)  # provenance survives a revision even when grants do not
     # While a saved secret typed in this run may still be in a field ("secret live"): the addresses of the pages it was
     # typed on, with "" for one the tabs API could not tell. None once it is gone (see `_secret_live`). `typed_secret`:
     # one was typed at all this run.
@@ -2009,7 +2010,33 @@ class DesktopWorker:
         steps = 0
         proposed = False
         draft = None
+        pending = False
         repeats, results = _Repeats(), _Results()
+
+        async def revised(*, closing: bool = False, skipped: list | None = None) -> bool:
+            nonlocal draft
+            if run.is_own or run.guest:
+                return False
+            item = await self.app.store.desktop_boundary(run.task_id, closing=closing)
+            if item is None:
+                return False
+            for skipped_call in skipped or ():
+                messages.append({
+                    "role": "tool", "tool_call_id": str(skipped_call.get("id") or ""), "content": "Not run: brief changed.",
+                })
+            # Keep completed effects, navigation/submit guards, repeat detection and all budgets.
+            # A one-use site grant or a draft from the old plan cannot authorize the new one.
+            run.prior_sites.update(run.sites)
+            run.sites.clear()
+            run.screenshots.clear()
+            draft, progress.note = None, ""
+            messages.append({"role": "user", "content": (
+                f"Owner revision {item['number']} for attempt {item['attempt']}. Keep every other requirement. "
+                "Replan from completed work. Never repeat an effect. No extra permissions or budget are granted. "
+                f"Remaining budget: {run.budget_left(steps)}. Change: {item['delta']}"
+            )})
+            await inspection.revised()
+            return True
 
         async def allowed() -> bool:
             pause = self.app.guest_desktop.pause if run.guest else self.app.dispatch.desktop_pause
@@ -2029,6 +2056,7 @@ class DesktopWorker:
                     if clock() >= run.soft_deadline:
                         why = "time"
                         break
+                    await revised()
                     results.trim(messages, prune=run.max_steps > PRUNE_STEPS)
                     try:
                         async with asyncio.timeout_at(run.soft_deadline) as limit:
@@ -2045,6 +2073,8 @@ class DesktopWorker:
                             raise
                         why = "time"
                         break
+                    if await revised():
+                        continue  # discard the stale plan, including finish, before admitting any action
                     calls = reply.get("tool_calls")
                     if not calls or not _well_formed(calls):
                         steps += 1
@@ -2063,7 +2093,9 @@ class DesktopWorker:
                         why = "steps"
                         break
                     messages.append(reply)
-                    for call in calls:
+                    for index, call in enumerate(calls):
+                        if await revised(closing=call["function"].get("name") == "finish", skipped=calls[index:]):
+                            break
                         call_id = str(call.get("id") or "")
                         if not why and call["function"].get("name") != "finish" and clock() >= run.soft_deadline:
                             why = "time"
@@ -2244,6 +2276,10 @@ class DesktopWorker:
                         if name != "skill_view":  # a skill is a reference for the whole task
                             results.add(len(messages), text, name)
                         messages.append({"role": "tool", "tool_call_id": call_id, "content": content})
+                # Freeze the scope while asking for more time/steps. An earlier queued change
+                # still belongs to this attempt and will be picked up if work actually resumes.
+                if not run.is_own and not run.guest:
+                    pending = await self.app.store.seal_desktop_revisions(run.task_id)
                 # A guest task's time is the guest limit: running out of it wraps up, and no extension adds any.
                 if why in ("loop", "early", "cost") or run.ask_more is None or (run.guest and why == "time"):
                     break
@@ -2260,6 +2296,8 @@ class DesktopWorker:
                 if not run.guest:
                     run.deadline += run.work_seconds * granted / run.base_steps
                 messages.append({"role": "user", "content": f"The budget was extended.\n[{run.budget_left(steps)}]"})
+            if pending:
+                raise SandboxError("Work stopped before the queued change could be applied.")
             if run.navigation is not None and (problem := run.navigation.pending_problem()):
                 progress.outcome = "blocked"
                 return navigation.message(problem, run.navigation.submit_site), (), None
@@ -2408,7 +2446,8 @@ class DesktopWorker:
             return f"Blocked: {action.replace('_', ' ')} is set to Never{where}."
         kind = ALLOWANCE_ACTIONS.get(action)
         # An allowance stands only for a run that has read no other site, whose pages could have steered it here.
-        if kind is not None and allowance is not None and not run.guest and canonical and _within_site(run.sites, canonical):
+        if (kind is not None and allowance is not None and not run.guest and canonical
+                and _within_site(run.prior_sites | run.sites, canonical)):
             if await self.app.store.pac_read(allowances.allowed, kind, allowance, canonical):
                 await perms.record_decision(
                     action=action, site=canonical, detail=detail,

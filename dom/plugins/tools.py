@@ -8,6 +8,7 @@ import logging
 import time
 from typing import TYPE_CHECKING
 
+from dom.desktop.revisions import effective_brief
 from dom.desktop.tools import untrusted
 from dom import guard, projects
 from dom.guard import check_local_private_text, check_url_private_text
@@ -138,7 +139,7 @@ async def try_again(app: App, task_id: int) -> tuple[bool, str]:
         task = {"plugin": plugin, "sample_urls": snapshot.get("samples") or None,
                 "page": await projects.retried_page_spec(app.store, plugin, snapshot)}  # this build's own page
         build = projects.build_spec(task)
-        task_id = await app.desktop_worker.enqueue(app.owner_id, row["brief"], row.get("container"), build=build)
+        task_id = await app.desktop_worker.enqueue(app.owner_id, effective_brief(row), row.get("container"), build=build)
     except (ValueError, KeyError, TypeError) as error:  # ProjectError too; a full or busy desktop says why
         return False, f"Not started: {str(error)[:150]}"
     ref = await app.store.public_id("d", task_id)

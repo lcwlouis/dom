@@ -741,6 +741,7 @@ export type InspectObservation = {
   reason_label: string | null;
 };
 export type TaskInspect = {
+  revisions?: { number: number; attempt: number; at: string; applied_at?: string; state: string; delta: string }[];
   attempt: number;
   active_attempt?: number;
   is_active_attempt?: boolean;

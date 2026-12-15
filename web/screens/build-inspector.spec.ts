@@ -59,6 +59,10 @@ function buildDeskFixture(opts: { empty?: boolean; finished?: boolean; steps?: n
         attempt: 1,
         active_attempt: 1,
         is_active_attempt: true,
+        revisions: [
+          { number: 1, attempt: 1, at: PREVIEW_NOW.toISOString(), state: "applied to brief", delta: "Use indigo." },
+          { number: 2, attempt: 2, at: PREVIEW_NOW.toISOString(), state: "queued", delta: "Other attempt." },
+        ],
         headline: "Testing group sync · Window A changed",
         summary: "Testing group sync: window a changed.",
         last_action: "Testing group sync",
@@ -237,6 +241,9 @@ test.describe("build inspector deep links, tab persistence, Waiting, and session
     await expect(page).toHaveURL(/\/app\/work\?task=d000000000000042&attempt=1$/);
     const panel = page.getByRole("complementary", { name: /Build inspector/ });
     await expect(panel).toBeVisible();
+    await expect(panel).toContainText("Revision 1 · Attempt 1 · applied to brief");
+    await expect(panel).toContainText("Use indigo.");
+    await expect(panel).not.toContainText("Other attempt.");
 
     // Transition to finished and verify Receipt tab stays selected across a later refresh.
     finished = true;

@@ -122,6 +122,21 @@ async def outcome(app, effect: dict) -> Outcome:
     if effect["tool"] == "remind":
         return await _reminder(app, effect)
     tool, action = effect["tool"], effect["action"]
+    if tool == "desktop_revision":
+        from dom.desktop.revisions import history, state
+        bound = effect["object"]
+        if not bound:
+            return Outcome("unclear", "the task change wasn't queued. please check the task before trying again.")
+        if bound.get("card"):
+            card = await app.store.get_proposal(effect["object_id"])
+            status = card["status"] if card else "unavailable"
+            return Outcome("done", f"the change approval for #{bound['ref']} is {status}.")
+        row = await app.store.get_desktop_task(app.owner_id, effect["object_id"])
+        if row and row["public_id"] == bound["ref"]:
+            for item in history(row):
+                if item["number"] == bound["number"]:
+                    return Outcome("done", f"revision {item['number']} for #{bound['ref']} was {state(row, item)}.")
+        return Outcome("unclear", "the revised task is no longer available.")
     if tool == "between_chats" and action == "drop":
         return await _dropped(app, effect)
     if tool in {"goals", "between_chats", "message_chat", "files", "calendar"}:

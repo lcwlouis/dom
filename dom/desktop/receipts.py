@@ -3,6 +3,7 @@
 import re
 
 from dom import projects
+from dom.desktop import revisions
 from dom.desktop.tools import UNTRUSTED_CLOSE, UNTRUSTED_OPEN
 from dom.notice import first_sentence, shorten
 from dom.secrets import redact_secrets
@@ -49,6 +50,9 @@ def report_footer(row: dict, ref: str) -> str:
     parts = []
     if (status := shown_status(row)) in SHORT_OF_DONE:
         parts.append(f"Task #{ref}: {STATUS_LABELS[status].lower()}.")
+    if items := revisions.history(row):
+        item = items[-1]
+        parts.append(f"Revision {item['number']} (attempt {item['attempt']}) was {revisions.state(row, item)}.")
     if note := extension_note(row):
         parts.append(note)
     footer = " ".join(parts)
@@ -66,6 +70,8 @@ def describe_task(row: dict, config, *, result: bool = False) -> dict:
         "id": row["public_id"], "title": shorten(safe(row.get("goal") or row.get("brief") or "Desktop work"), 120),
         "status": shown_status(row),
     }
+    if items := revisions.history(row):
+        task["revisions"] = [dict(item, delta=safe(item["delta"]), state=revisions.state(row, item)) for item in items]
     if row.get("project"):
         task["project"] = row["project"]
         if (receipt := projects.receipt_of(row)) is not None:
@@ -87,6 +93,8 @@ async def record_task_receipt(app, row: dict, *, own_work: bool = False) -> None
     container = row.get("container")
     where = f" on the {container} desktop" if container and container != "default" else ""
     text = f"{label} #{task['id']}{where} {status}: {task['title']}"
+    for item in task.get("revisions", []):
+        text += f". Revision {item['number']} (attempt {item['attempt']}) {item['state']}"
     if note := extension_note(row):
         text += f". {note.rstrip('.')}"
     if (receipt := projects.receipt_of(row)) is not None:
