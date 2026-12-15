@@ -827,7 +827,7 @@ ACCEPT_TEXT = 200_000  # of a frame's visible text, per read (a longer one is cu
 # the control itself (nothing over it, nothing clipping it); and a label given only as text must be visible (not in
 # transparent ink). Answers "pressed", "unusable" (the button is there but a person couldn't press it) or "missing".
 # The label goes in as JSON.
-PRESS = """(({label, names, values, read}) => {
+PRESS = """(({label, names, values, target, read}) => {
   const norm = (text) => String(text || '').replace(/\\s+/g, ' ').trim();
   const clear = (color) => color === 'transparent' || /^rgba\\(.*,\\s*0(\\.0+)?\\)$/.test(color);
   const usable = (item, byText) => {
@@ -850,7 +850,10 @@ PRESS = """(({label, names, values, read}) => {
     const visible = item => usable(item, true) ? norm(item.innerText) : null;
     const rows = [...document.querySelectorAll('[data-record]')].map(visible);
     const status = document.querySelector('[data-message]');
-    return JSON.stringify({rows, message: status && visible(status), draft: names.map(name => fieldFor(name)?.value)});
+    const total = document.querySelector('#dom-list-total');
+    const footers = [...document.querySelectorAll('#dom-rows tfoot')].map(visible);
+    return JSON.stringify({rows, total: total && visible(total), footers,
+      message: status && visible(status), draft: names.map(name => fieldFor(name)?.value)});
   }
   if (names) {
     if (values) {
@@ -868,7 +871,9 @@ PRESS = """(({label, names, values, read}) => {
     for (const kind of ['input', 'change']) field.dispatchEvent(new Event(kind, { bubbles: true }));
   }
   const named = [];
-  for (const item of document.querySelectorAll('button, [role=button], input[type=button], input[type=submit]')) {
+  const root = target === undefined ? document : document.querySelectorAll('#dom-rows > article')[target];
+  if (!root) return 'missing';
+  for (const item of root.querySelectorAll('button, [role=button], input[type=button], input[type=submit]')) {
     const byName = [item.getAttribute('aria-label'), item.value].some((text) => norm(text) === label);
     if (byName || norm(item.textContent) === label) named.push([item, !byName]);
   }
@@ -942,7 +947,11 @@ def check_picker(cdp, calls, session, found, step):
           document.querySelector('#dom-review').click();
           const summary = document.querySelector('#dom-summary');
           return summary.checkVisibility() && document.querySelector('#dom-recipient').innerText.length > 0 &&
-            summary.innerText === inputs.map((input,i) => input.name + ': ' + JSON.stringify(values[i])).join('\\n');
+            summary.innerText === inputs.map((input,i) => {
+              if (input.inputMode !== 'decimal') return input.name + ': ' + JSON.stringify(values[i]);
+              const [units, cents = ''] = values[i].split('.');
+              return input.name + ': ' + units + '.' + cents.padEnd(2, '0') + ' units';
+            }).join('\\n');
         })(%s)""" % json.dumps(step["values"]))
         if not reviewed or calls.count != before:
             return False

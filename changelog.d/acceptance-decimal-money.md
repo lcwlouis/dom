@@ -1,0 +1,1 @@
+- **Decimal expense list checks.** Dom verifies that trusted records pages send and store whole cents, show the declared list total, and keep each group's list separate.

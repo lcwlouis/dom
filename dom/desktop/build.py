@@ -228,8 +228,11 @@ class Build:
             note += " The owner asked for no page: don't add one (a page no one asked for is never called ready)."
         elif self.page_spec and not self.page_spec.get("unstated"):  # the owner's request: acceptance holds it
             note += f" The owner asked for a page: {projects.page_spec_words(self.page_spec)}."
-            if records := self.page_spec.get("records"):
-                if self.page_spec.get("image_intake") != "picker":
+            records = self.page_spec.get("records")
+            total_field = records.get("list_total") if records else None
+            picker = self.page_spec.get("image_intake") == "picker"
+            if records:
+                if not (picker or total_field):
                     note += (" Load on dom:ready. Use visible named text/number inputs or textareas "
                              "(name matches fields), Save for create/update and Edit to load a row. Show each saved result "
                              "as exact visible text in its own [data-record] element, buttons outside. Show errors in "
@@ -249,7 +252,7 @@ class Build:
             elif self.page_spec.get("buttons"):
                 note += (" Dom's acceptance run presses those buttons by their exact labels and reads the number "
                          "shown just after the value's label, so use them exactly.")
-            if self.page_spec.get("image_intake") == "picker":
+            if picker or total_field:
                 note += (" Set uploads=true in [page]. Dom renders the entire trusted template. Omit entry, "
                          "send and all page/ files. No custom markup or JavaScript. Preview JPEG, PNG or WebP "
                          "locally with manual entry only and no OCR. For records set read and submit to the "
@@ -257,10 +260,21 @@ class Build:
                          "matching the examples. Use text (1-200 characters), integer or money (integer cents, "
                          "0 through limit up to 999,999,999). Both tools return JSON with records, optional message "
                          "and each row's id (positive decimal string up to 16 digits or 32 lowercase hex digits), "
-                         "revision and values. Dom displays values joined with spaces. For computed cents declare "
-                         "columns as ordered labels and return matching integer amounts on each row instead. Dom "
-                         "renders Label: amount pairs separated by spaces and a separate total. Dom manages operation "
+                         "revision and values. Dom manages operation "
                          "IDs, record bindings, revisions, confirmation and retries. Never request files or metadata.")
+                if total_field:
+                    note += (
+                        f' Set list_total = "{total_field}" in [page]. This is the field named by the request. '
+                        "Use one currency for that field. Dom confirms decimal money inputs and sends whole-cent "
+                        "strings. Store those strings verbatim. Keep storage rows in insertion order and return "
+                        "the full list newest first on both read and save. Dom displays each field label and value "
+                        "and computes the list total from the declared field. Example input is browser text, "
+                        "values are the expected tool arguments and stored strings, and row is the visible field/value text."
+                    )
+                else:
+                    note += (" Dom displays values joined with spaces. For computed cents declare columns as ordered "
+                             "labels and return matching integer amounts on each row instead. Dom renders "
+                             "Label: amount pairs separated by spaces and a separate total.")
         return note
 
     @property

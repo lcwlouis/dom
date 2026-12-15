@@ -69,7 +69,7 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
         if records := page.get("records"):
             labels.extend(records["fields"])
             for case in [records["create"], records["edit"], records["other"], *records["reject"]]:
-                labels.extend([*case["values"], case.get("row") or case["message"]])
+                labels.extend([*case["values"], *case.get("input", []), case.get("row") or case["message"]])
         check_local_private_text(app.config, app.home, [name, brief, why or "", *labels])
         check_url_private_text(app.config, app.home, urls)
         existing = await asyncio.to_thread(projects.read_manifest, app.home.root, projects.OWNER, project)
@@ -216,9 +216,11 @@ PAGE_CAPABILITIES_TOOL = Tool(
 
 
 def _example_schema(key: str) -> dict:
-    return {"type": "object", "properties": {
-        "values": {"type": "array", "items": {"type": "string", "maxLength": 200}, "maxItems": 12},
-        key: {"type": "string", "maxLength": 240}}, "required": ["values", key]}
+    strings = {"type": "array", "items": {"type": "string", "maxLength": 200}, "maxItems": 12}
+    properties = {"values": strings, key: {"type": "string", "maxLength": 240}}
+    if key == "row":
+        properties["input"] = {**strings, "description": "For list_total, the exact UI entries in field order."}
+    return {"type": "object", "properties": properties, "required": ["values", key]}
 
 
 RECORD_SCHEMA = {
@@ -226,9 +228,13 @@ RECORD_SCHEMA = {
     "description": "Editable group records, shared_state true. Synthetic examples only. Use lowercase field names "
                    "and one string value per field in order. Give distinct create, edit and second group (other) "
                    "inputs with exact visible result row text, including calculated amounts. Include reject cases "
-                   "for required validation, with exact warning message. Never include uploaded data.",
+                   "for required validation, with exact warning message. Set list_total for a trusted decimal money "
+                   "list only when the request identifies a money field to sum. Its create, edit and other each give "
+                   "input (UI text, e.g. 3.50) and values (confirmed and stored strings, e.g. 350). For reject "
+                   "cases values always contain UI text. Never include uploaded data.",
     "properties": {
         "fields": {"type": "array", "items": {"type": "string"}, "maxItems": 12},
+        "list_total": {"type": "string", "description": "Name of the one requested money field to sum."},
         **{key: _example_schema("row") for key in ("create", "edit", "other")},
         "reject": {"type": "array", "items": _example_schema("message"), "maxItems": 5}},
     "required": ["fields", "create", "edit", "other"],

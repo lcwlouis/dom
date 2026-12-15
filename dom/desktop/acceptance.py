@@ -63,6 +63,8 @@ PASSED, FAILED, UNVERIFIED, SKIPPED = "passed", "failed", "unverified", "skipped
 # What the builder is told to do about a failure, in its fix round (`problem`).
 FIXES = {
     "record": "Use the named fields, exact result rows and records storage format from the page specification.",
+    "record_scale": "Keep decimal entry in the trusted template and pass whole-cent strings to the save tool.",
+    "record_total": "Declare the requested list_total money field and return the full list from read and save.",
     "record_retry": "Keep the operation id and replay the identical Save. Deduplicate in the tool before writing.",
     "conflict": "Compare revision in the tool, return revision conflict and keep the form values while refreshing.",
     "validation": "Show the exact warning in [data-message] and leave storage unchanged.",
@@ -139,7 +141,10 @@ def requirement(plugin: Plugin, spec: dict | None) -> dict | None:
         return result(SKIPPED, "stateless")  # the page check is all a page that keeps nothing needs
     if not plugin.manifest.storage:
         return result(FAILED, "no_state")
-    if spec.get("records"):
+    if records := spec.get("records"):
+        if records.get("list_total") and (page.list_total != records["list_total"]
+                or [f["name"] for f in page.fields] != records["fields"]):
+            return result(FAILED, "record_total")
         return None
     if not spec.get("value_label") or not spec.get("buttons"):
         # No record examples or complete counter contract: there is no verifiable result.
@@ -147,12 +152,31 @@ def requirement(plugin: Plugin, spec: dict | None) -> dict | None:
     return None
 
 
-def record_script(records: dict) -> tuple[dict[str, Viewer], list[dict], list[str]]:
+def record_entry(case: dict) -> dict:
+    return {"values": case.get("input", case["values"]), "saved_values": case["values"]}
+
+
+def list_total_text(records: dict, expected: list) -> str:
+    name = records["list_total"]
+    position = records["fields"].index(name)
+    units, cents = divmod(sum(int(case["values"][position]) for case, _ in expected), 100)
+    return f"List total ({name}): {units}.{cents:02d} units"
+
+
+def record_script(records: dict, decimal_fields: set[str]) -> tuple[dict[str, Viewer], list[dict], list[str]]:
     """A holds an edit open while B commits. C's valid input doubles as A's distinct stale draft."""
     first, other = CHATS["group"]
     viewers = {tab: Viewer(tab, 1, other if tab == "c" else first, f"viewer-{tab}") for tab in "abc"}
     steps = []
     create, edit, separate = (records[key] for key in ("create", "edit", "other"))
+    money_list = "list_total" in records
+    edit_target = {"target": 1} if money_list else {}
+    create_draft = []
+    for name, entry in zip(records["fields"], record_entry(create)["values"]):
+        if name in decimal_fields:
+            units, _, cents = entry.partition(".")
+            entry = f"{units}.{cents.ljust(2, '0')}"
+        create_draft.append(entry)
 
     def add(tab, action, **options):
         steps.append({"tab": tab, "do": action, "names": records["fields"], **options})
@@ -163,6 +187,8 @@ def record_script(records: dict) -> tuple[dict[str, Viewer], list[dict], list[st
             expected.append((case, 2 if case is edit else 1))
             if tab != "c" and not single:
                 expected.append((separate, 1))
+        if money_list:
+            options["total"] = list_total_text(records, expected)
         add(tab, "read", expected=expected, reason=reason, **options)
 
     add("a", "open")
@@ -170,21 +196,21 @@ def record_script(records: dict) -> tuple[dict[str, Viewer], list[dict], list[st
     for invalid in records["reject"]:
         add("a", "press", label="Save", values=invalid["values"])
         read("a", reason="validation", message=invalid["message"])
-    add("a", "press", label="Save", values=create["values"], drop=True)
+    add("a", "press", label="Save", **record_entry(create), drop=True)
     add("a", "press", label="Save", retry=True)
     read("a", create, "record_retry", single=True)
-    add("a", "press", label="Save", values=separate["values"], commit=True)
+    add("a", "press", label="Save", **record_entry(separate), commit=True)
     read("a", create)
-    add("a", "press", label="Edit")
-    read("a", create, draft=create["values"])
+    add("a", "press", label="Edit", **edit_target)
+    read("a", create, draft=create_draft)
     add("b", "open")
     read("b", create)
-    add("b", "press", label="Edit")
-    read("b", create, draft=create["values"])
-    add("b", "press", label="Save", values=edit["values"], commit=True, edit=True)
+    add("b", "press", label="Edit", **edit_target)
+    read("b", create, draft=create_draft)
+    add("b", "press", label="Save", **record_entry(edit), commit=True, edit=True)
     read("b", edit)
-    add("a", "press", label="Save", values=separate["values"], stale=True)
-    read("a", edit, "conflict", message="revision conflict", draft=separate["values"])
+    add("a", "press", label="Save", **record_entry(separate), stale=True)
+    read("a", edit, "conflict", message="revision conflict", draft=record_entry(separate)["values"])
     for tab in "ab":
         add(tab, "close")
         add(tab, "open")
@@ -192,7 +218,7 @@ def record_script(records: dict) -> tuple[dict[str, Viewer], list[dict], list[st
         add(tab, "close")
     add("c", "open")
     read("c", reason="record_leak")
-    add("c", "press", label="Save", values=separate["values"], commit=True)
+    add("c", "press", label="Save", **record_entry(separate), commit=True)
     read("c", separate)
     add("c", "close")
     for tab, case in (("a", edit), ("c", separate)):
@@ -200,17 +226,19 @@ def record_script(records: dict) -> tuple[dict[str, Viewer], list[dict], list[st
         read(tab, case, "record_leak")
         add(tab, "close")
     ran = ["records", "record_retry", "conflict", "isolated"]
+    if money_list:
+        ran.append("money_list")
     if records["reject"]:
         ran.append("validation")
     return viewers, steps, ran
 
 
-def script(spec: dict) -> tuple[dict[str, Viewer], list[dict], list[str]]:
+def script(spec: dict, *, decimal_fields: set[str] | None = None) -> tuple[dict[str, Viewer], list[dict], list[str]]:
     """The run for a page spec with a number and buttons: (the viewers by tab, the steps, the checks it makes). A
     read step's "expect" is the exact number it must show and "reason" what a different one means ("press": inert
     when unchanged, else the wrong change); a press names its button's label and may "drop" its first answer."""
     if spec.get("records"):
-        return record_script(spec["records"])
+        return record_script(spec["records"], decimal_fields or set())
     scope = spec["scope"]
     first, other = CHATS[scope]
     group = scope == "group"  # in a DM, B is A again in another tab: only a group has two people in one chat
@@ -322,33 +350,36 @@ class Run:
     gap: str | None = None
 
 
-def record_matches(run: Run, step: dict, index: int, ids: dict[tuple[str, int], str]) -> bool:
+def record_problem(run: Run, step: dict, index: int, ids: dict[tuple[str, int], str]) -> str | None:
     """Check both the rendered result and the actual chat blob. Never retain either in a receipt."""
     try:
         view = json.loads(run.texts[index])
         stored = json.loads(run.storage[index]) if run.storage[index] is not None else {}
     except (ValueError, RecursionError):
-        return False
+        return step["reason"]
     if not isinstance(view, dict) or not isinstance(stored, dict):
-        return False
+        return step["reason"]
     expected = step["expected"]
-    if view.get("rows") != [case["row"] for case, _ in expected]:
-        return False
+    shown = reversed(expected) if "total" in step else expected
+    if view.get("rows") != [case["row"] for case, _ in shown]:
+        return step["reason"]
+    if "total" in step and view.get("total") != step["total"]:
+        return "record_total"
     if "message" in step and view.get("message") != step["message"]:
-        return False
+        return step["reason"]
     if "draft" in step and view.get("draft") != step["draft"]:
-        return False
+        return step["reason"]
     rows = stored.get("records", [])
     if not isinstance(rows, list) or len(rows) != len(expected):
-        return False
+        return step["reason"]
     group = "first" if step["tab"] in ("a", "b") else step["tab"]
     for position, (row, (case, revision)) in enumerate(zip(rows, expected)):
         if (not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"]
                 or row["id"] != ids.setdefault((group, position), row["id"])
                 or type(row.get("revision")) is not int or row["revision"] != revision
                 or row.get("values") != case["values"]):
-            return False
-    return len({row["id"] for row in rows}) == len(rows)
+            return step["reason"]
+    return step["reason"] if len({row["id"] for row in rows}) != len(rows) else None
 
 
 def conflict_response(text: str) -> bool:
@@ -378,7 +409,7 @@ def judge_records(run: Run, steps: list[dict]) -> tuple[str, str | None]:
                 args = run.saves.get(index, {})
                 editing = step.get("edit") or step.get("stale")
                 revision = 1 if editing else 0
-                if (args.get("values") != step["values"] or type(args.get("revision")) is not int
+                if (args.get("values") != step["saved_values"] or type(args.get("revision")) is not int
                         or args["revision"] != revision or not isinstance(args.get("op"), str) or not args["op"]
                         or args.get("key") != (ids.get(("first", 0)) if editing else "")):
                     return FAILED, "conflict" if step.get("stale") else "record"
@@ -393,8 +424,8 @@ def judge_records(run: Run, steps: list[dict]) -> tuple[str, str | None]:
         if step["do"] == "read":
             if index not in run.storage or run.texts.get(index) is None or index in run.cut:
                 return UNVERIFIED, "incomplete"
-            if not record_matches(run, step, index, ids):
-                return FAILED, step["reason"]
+            if reason := record_problem(run, step, index, ids):
+                return FAILED, reason
     if any(step.get("stale") for step in steps) and not run.backend_conflict:
         return FAILED, "conflict"
     return PASSED, None
@@ -438,7 +469,9 @@ async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: d
         raise
     if found is not None and found.get("result") != SKIPPED:
         outcome = {PASSED: "ok", FAILED: "failed"}.get(found.get("result"), "unknown")
-        await inspection.record("accept", "accept", outcome, "page", inspection.reason_key(found.get("reason")))
+        reason = found.get("reason")
+        fallback = "record" if reason in ("record_scale", "record_total") else None
+        await inspection.record("accept", "accept", outcome, "page", inspection.reason_key(reason, fallback))
     return found
 
 
@@ -458,21 +491,27 @@ async def _run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: 
     except ValueError:
         return result(UNVERIFIED, "incomplete")  # the page check refuses such a page first
     scope, page = spec["scope"], plugin.manifest.page
-    viewers, steps, ran = script(spec) if spec["shared_state"] else ({}, [], [])
+    records = spec.get("records")
+    money_list = bool(records and "list_total" in records)
+    decimal_fields = {field["name"] for field in page.fields if money_list and field["type"] == "money"}
+    viewers, steps, ran = script(spec, decimal_fields=decimal_fields) if spec["shared_state"] else ({}, [], [])
     picker = spec.get("image_intake") == "picker"
     if picker:
         # A fresh world keeps the upload probe independent of the shared-state examples.
         viewers["picker"] = Viewer("picker", 4, CHATS[scope][0], "viewer-picker")
         steps.append({"tab": "picker", "do": "open"})
         probe = {"tab": "picker", "do": "picker"}
-        if records := spec.get("records"):
-            probe.update(names=records["fields"], label="Save", values=records["create"]["values"], commit=True)
+        if records:
+            probe.update(names=records["fields"], label="Save", **record_entry(records["create"]), commit=True)
         elif page.fields:
             probe["values"] = ["1" for _ in page.fields]
         steps.append(probe)
         if records:
-            steps.append({"tab": "picker", "do": "read", "names": records["fields"],
-                          "expected": [(records["create"], 1)], "reason": "picker"})
+            read = {"tab": "picker", "do": "read", "names": records["fields"],
+                    "expected": [(records["create"], 1)], "reason": "picker"}
+            if money_list:
+                read["total"] = list_total_text(records, read["expected"])
+            steps.append(read)
         steps.append({"tab": "picker", "do": "close"})
         ran.append("picker")
     shells = {tab: pages.shell_document(page.title, f"/{tab}/f", {
@@ -482,7 +521,8 @@ async def _run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: 
         for tab, viewer in viewers.items()}
     spec_out = {"shells": shells, "shell_csp": pages.shell_csp("'self'", uploads=page.uploads), "frame": frame,
                 "frame_csp": f"{pages.FRAME_CSP}; sandbox {pages.SANDBOX}",
-                "steps": [{key: step[key] for key in ("do", "tab", "label", "names", "values") if key in step} for step in steps]}
+                "steps": [{key: step[key] for key in ("do", "tab", "label", "names", "values", "target") if key in step}
+                          for step in steps]}
     tools = pages.callable_tools(plugin, scope)
     blobs: dict[tuple[int, int | None], str] = {}
     seen = Run()
@@ -535,6 +575,9 @@ async def _run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: 
                     gate = gates[viewer.tab]
                     tool, args = request.get("tool"), request.get("args")
                     if request.get("confirm"):
+                        if (money_list and "saved_values" in step and isinstance(args, dict)
+                                and args.get("values") != step["saved_values"]):
+                            return result(FAILED, "record_scale", calls)
                         grant = gate.issue(page, tool, args, time.monotonic())
                         if not grant:
                             return result(FAILED, "picker", calls)
@@ -545,7 +588,7 @@ async def _run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: 
                     if args is None:
                         return result(FAILED, "picker", calls)
                     request["args"] = args
-                    if step["do"] == "picker" and tool != page.read and args["values"] != step["values"]:
+                    if step["do"] == "picker" and tool != page.read and args["values"] != step["saved_values"]:
                         return result(FAILED, "picker", calls)
                 if viewer is None or step is None:
                     ok, text = False, "The call failed."
