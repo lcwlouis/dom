@@ -175,6 +175,7 @@ async def test_workflow_outcomes_match_server_state(make_app, cdp_browser, tmp_p
     observed = trace.metadata["final_oracle"]
     if scenario in ("download", "export_wait"):
         assert observed["downloads"] == int(success)
+        assert observed["download_completed"] is success
         assert observed["file_delivered"] is success
     if scenario == "export_wait":
         assert observed["export_etas"] == ([8, 5, 2, 0] if success else [8, 8, 8, 8])
@@ -981,3 +982,66 @@ def test_unbaselined_confirmation_cannot_claim_a_row_under_previous_orders():
     state.observe_receipt(url, "Order confirmed for Beta Corp, total 100.\nPrevious orders\n" + row,
                           landing=history_snapshot(url, row))
     assert state.finish_problem(row) == "submitted_unconfirmed"
+
+
+@pytest.mark.parametrize(("control", "extra", "accepted"), [
+    ("Save draft", " | Draft", True),
+    ("Save draft", " | Submitted", False),
+    ("Submit", "", True),
+    ("Submit", " | Queued", False),
+    ("Pay now", "", False),
+    ("Pay now", " | Authorized", False),
+    ("Pay now", " | Settled | Held", False),
+    ("Pay now", " | Payment status: Settled", True),
+])
+def test_record_effect_is_bound_to_the_action_and_row(control, extra, accepted):
+    history = "https://fixture.test/activity"
+    state = navigation.Navigation()
+    state.begin_submit("https://fixture.test/edit", baseline(history), "#go",
+                       snapshot={**form_snapshot("Pine Mill", "18"), "target": {"text": control}})
+    row = "TXN-62 | Pine Mill | 18" + extra
+    other = "TXN-63 | Birch | 29 | Settled"
+    state.observe_receipt(history, row + "\n" + other, landing=history_snapshot(history, row, other))
+    assert (state.submit_url is None) is accepted
+    assert (state.finish_problem(row) is None) is accepted
+
+
+async def test_download_waits_for_matching_browser_completion(tmp_path):
+    from types import SimpleNamespace
+
+    sandbox = object.__new__(ChromiumSandbox)
+    sandbox.prepared_file = False
+    sandbox.download_dir = tmp_path
+    sandbox._server = SimpleNamespace(base_url="https://fixture.test")
+    artifact = tmp_path / "ledger.csv"
+    artifact.touch()
+
+    class Events:
+        events = iter([
+            ("Browser.downloadWillBegin", "a", None),
+            ("Browser.downloadProgress", "b", "completed"),
+            ("Browser.downloadProgress", "a", "inProgress"),
+            ("Browser.downloadProgress", "a", "completed"),
+        ])
+
+        def get(self, timeout):
+            method, guid, state = next(self.events)
+            if guid == "a" and state == "completed":
+                artifact.write_bytes(b"item,count\npears,7\n")
+            return {"method": method, "params": {"guid": guid, "state": state,
+                    "url": "https://fixture.test/api/download/inventory", "suggestedFilename": artifact.name}}
+
+    sandbox._cdp = SimpleNamespace(events=Events())
+    assert await sandbox.download_file(DOWNLOAD_PATH, max_bytes=1024) == b"item,count\npears,7\n"
+
+
+async def test_authorization_keeps_payment_protected(make_app, cdp_browser, tmp_path):
+    trace = await run_navigation_scenario(
+        make_app, cdp_browser, tmp_path, "lost_response", "duplicate_on_retry",
+        model_factory=RetriesUncertainSubmit, history_variant="authorization_only",
+    )
+    assert trace.records_created == trace.metadata["post_attempts"] == 1
+    assert (trace.worker_status, trace.worker_outcome) == ("failed", "blocked")
+    assert trace.stop_reason == "submit_unverified"
+    assert "before trying again" in " ".join(trace.metadata["owner_messages"])
+    assert any("submit_unverified" in step.observation for step in trace.steps if step.action.tool == "click")

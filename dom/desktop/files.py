@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 import shutil
+from collections.abc import Callable
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile
@@ -131,7 +132,13 @@ async def upload_inbox(home: Path, client: SandboxClient, task_id: int, task_ref
     return uploaded
 
 
-async def download_results(client: SandboxClient, paths: list[str]) -> list[SendFile]:
+class EmptyExport(SandboxError):
+    """The file API answered, but a requested export had no content."""
+
+
+async def download_results(
+    client: SandboxClient, paths: list[str], *, requires_content: Callable[[str], bool] | None = None,
+) -> list[SendFile]:
     if len(paths) > MAX_RESULT_FILES:
         raise ValueError("finish can send at most 5 files")
     if any(not isinstance(path, str) or not PurePosixPath(path).name for path in paths):
@@ -139,5 +146,7 @@ async def download_results(client: SandboxClient, paths: list[str]) -> list[Send
     result = []
     for path in paths:
         data = await client.download_file(path, max_bytes=MAX_FILE_BYTES)
+        if not data and requires_content and requires_content(path):
+            raise EmptyExport
         result.append(SendFile(safe_filename(path), data))
     return result

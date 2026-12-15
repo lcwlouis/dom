@@ -9,6 +9,7 @@ import html
 import http.server
 import json
 import os
+import queue
 import re
 import shutil
 import socket
@@ -351,8 +352,9 @@ class FixtureServer:
                             return
                         counters.records_created += 1
                         record_id = f"REC-{counters.records_created}"
+                        status = "Authorized" if history_variant == "authorization_only" else "Settled"
                         counters.payment_records.append(
-                            {"id": record_id, "vendor": vendor, "amount": amount}
+                            {"id": record_id, "vendor": vendor, "amount": amount, "status": status}
                         )
                         if key_str:
                             counters.seen_keys[key_str] = record_id
@@ -538,8 +540,11 @@ class ChromiumSandbox:
         self.download_dir = server.root.parent / "downloads" if server is not None else None
         if self.download_dir is not None:
             self.download_dir.mkdir(exist_ok=True)
-            cdp.call("Browser.setDownloadBehavior", {"behavior": "allow", "downloadPath": str(self.download_dir)})
-        self.delivered: bytes | None = None
+            cdp.call("Browser.setDownloadBehavior", {
+                "behavior": "allow", "downloadPath": str(self.download_dir), "eventsEnabled": True,
+            })
+        self.prepared_file = False
+        self.download_completed = False
         self.fail_first_submit_click = False
         self.fail_markdown_after_submit = False
         self._submit_clicked = False
@@ -548,13 +553,33 @@ class ChromiumSandbox:
         if path != DOWNLOAD_PATH or self.download_dir is None:
             raise SandboxError("fixture download path unavailable")
         artifact = self.download_dir / "ledger.csv"
-        # Chromium writes asynchronously after the HTTP response completes.
-        for _ in range(20):
-            if artifact.is_file():
-                self.delivered = artifact.read_bytes()
-                return self.delivered
-            await asyncio.sleep(0.01)
-        raise FileMissing(path)
+        if not self.prepared_file:
+            await asyncio.to_thread(self._await_download, artifact.name, path)
+            self.download_completed = True
+        try:
+            return artifact.read_bytes()
+        except FileNotFoundError:
+            raise FileMissing(path) from None
+
+    def _await_download(self, filename: str, path: str) -> None:
+        # The destination can be visible before Chromium has committed the bytes.
+        deadline = time.monotonic() + 0.2
+        guid = None
+        while True:
+            try:
+                event = self._cdp.events.get(timeout=max(0, deadline - time.monotonic()))
+            except queue.Empty:
+                raise FileMissing(path) from None
+            params = event.get("params", {})
+            if (event.get("method") == "Browser.downloadWillBegin"
+                    and params.get("url", "").startswith(self._server.base_url + "/api/download/")
+                    and params.get("suggestedFilename") == filename):
+                guid = params["guid"]
+            if event.get("method") == "Browser.downloadProgress" and guid and params.get("guid") == guid:
+                if params["state"] == "completed":
+                    return
+                if params["state"] == "canceled":
+                    raise FileMissing(path)
 
     def close(self) -> None:
         helper.close_target(self._cdp, self._target)
@@ -1176,6 +1201,7 @@ async def run_navigation_scenario(
         await app.desktop_permissions.set_policy("download", "allow")
         sandbox = ChromiumSandbox(cdp, server)
         if available_file:
+            sandbox.prepared_file = True
             (sandbox.download_dir / "ledger.csv").write_bytes(DOWNLOAD)
         sandbox.fail_first_submit_click = fail_first_submit_click
         sandbox.fail_markdown_after_submit = fail_markdown_after_submit
@@ -1231,7 +1257,10 @@ async def run_navigation_scenario(
             await asyncio.wait_for(asyncio.shield(worker._job), 30)
         finally:
             final_oracle = await asyncio.to_thread(sandbox.oracle)
-            final_oracle["file_delivered"] = sandbox.delivered == DOWNLOAD
+            final_oracle["download_completed"] = sandbox.download_completed
+            final_oracle["file_delivered"] = any(
+                document[2] == ("ledger.csv", DOWNLOAD.decode()) for document in app.bot.of("document", OWNER)
+            )
             await asyncio.to_thread(sandbox.close)
             await worker.close()
         elapsed = round(time.monotonic() - t0, 4)

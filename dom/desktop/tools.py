@@ -18,6 +18,10 @@ from dom.skills import BODY_LIMIT, DESCRIPTION_LIMIT, NAME_LIMIT
 RESULT_LIMIT = 6000
 PAGE_PART = 4000  # read_page text per part, measured after escaping, so a part never reaches RESULT_LIMIT
 _STRING = {"type": "string"}
+_EFFECT = {
+    "type": "string", "enum": ["payment", "draft", "export"],
+    "description": "For a payment, draft save or populated export, identify the effect the owner requested.",
+}
 _TOOLS = {
     "search": (
         "Search the web. Returns titles, addresses and short snippets; browse may then open the sites in these results. "
@@ -32,10 +36,10 @@ _TOOLS = {
     ),
     "list_elements": ("List interactive elements on the current page.", {}),
     "click": ("Click a selector or an element index.", {
-        "selector_or_index": {"anyOf": [_STRING, {"type": "integer"}]},
+        "effect": _EFFECT, "selector_or_index": {"anyOf": [_STRING, {"type": "integer"}]},
     }),
     "fill": ("Fill a selector with text.", {"selector": _STRING, "text": _STRING}),
-    "press": ("Press a browser key.", {"key": _STRING}),
+    "press": ("Press a browser key.", {"key": _STRING, "effect": _EFFECT}),
     "scroll": ("Scroll the current page.", {"direction": {"type": "string", "enum": ["up", "down", "left", "right"]}}),
     "look": ("Describe a screenshot. Use only when the text tools cannot show what you need.", {}),
     "save_screenshot": ("Save a screenshot of the browser as a PNG in the sandbox and return its path, "
@@ -332,7 +336,7 @@ def under_own_roots(path: str) -> bool:
     return any(path == root or path.startswith(root + "/") for root in OWN_FILE_ROOTS)
 
 
-_OPTIONAL_ARGS = frozenset(("files", "evidence", "part", "site", "username_selector", "password_selector", "folder"))
+_OPTIONAL_ARGS = frozenset(("effect", "files", "evidence", "part", "site", "username_selector", "password_selector", "folder"))
 # Required in the schema, but left to the worker to check: it names what is missing, and a wrap-up report without it is
 # still a report.
 _WORKER_CHECKED = frozenset(("outcome",))
@@ -504,6 +508,8 @@ def untrusted(value: Any, *, limit: int = RESULT_LIMIT) -> str:
 
 
 async def invoke(client: SandboxClient, name: str, args: dict) -> Any:
+    if name in ("click", "press"):
+        args.pop("effect", None)  # worker evidence requirement, never a sandbox argument
     part = args.pop("part", 1) if name == "read_page" else None
     result = await getattr(client, _METHODS[name])(**args)
     if name == "read_page" and isinstance(result, dict):
