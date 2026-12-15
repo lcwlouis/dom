@@ -243,6 +243,15 @@ class Tree:
         entries.sort(key=lambda item: (item["kind"] != "dir", item["name"].lower()))
         return {"path": "/".join(parts), "entries": entries, "truncated": truncated}
 
+    def entry_identity(self, rel: str) -> list[int] | None:
+        """The identity of a workspace entry, without following its final component."""
+        try:
+            with self._entry(rel) as (parent, name):
+                info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        return [info.st_dev, info.st_ino, info.st_mode, info.st_mtime_ns]
+
     def stat(self, rel: str) -> dict:
         """A regular file's size, to tell the page it is there before it asks for it."""
         fd, info = self._open_file(rel)

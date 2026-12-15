@@ -213,7 +213,7 @@ def _b64(text: str) -> str:
 
 def event(event_id: str, title: str, start: str, end: str, attendees=(), **extra) -> dict:
     return {
-        "id": event_id, "summary": title, "start": {"dateTime": start}, "end": {"dateTime": end},
+        "id": event_id, "status": "confirmed", "etag": '"v1"', "summary": title, "start": {"dateTime": start}, "end": {"dateTime": end},
         "attendees": [{"email": email} for email in attendees], **extra,
     }
 
@@ -2042,6 +2042,199 @@ def test_the_agenda_says_tomorrow_as_the_turn_note_does():
     assert when(morning, 12, 10) == "today 10:00-11:00" and when(morning, 13, 10) == "tomorrow 10:00-11:00"
 
 
+@pytest.mark.parametrize("cut", ["before_write", "after_write", "after_tell"])
+async def test_calendar_add_is_reconciled_by_event_id_after_restart(setup, monkeypatch, cut):
+    from dom.telegram.handlers import handle_message
+    from test_agent import call, reply, said
+    from test_turn_effects import Model, owner_message, restart, sent_texts, tick, use
+    from test_usage import online
+    from tghelpers import drain_dispatch
+
+    app, fake, _ = await ready(setup, "calendar_write")
+    await online(app, OWNER)
+    await app.store.set_desktop_action_policy("calendar_add", "allow", app.dispatch.now().isoformat())
+    tool = reply(tool_calls=[call("calendar", {"action": "add", "title": "Pottery", "start": "2099-03-04T09:00"})])
+    normal = "added Pottery to the calendar."
+    reached = asyncio.Event()
+    original = app.google.call
+
+    async def google_call(method, url, **kwargs):
+        if method == "POST" and url.endswith("/events"):
+            response = await original(method, url, **kwargs)
+            body = kwargs["body"]
+            fake.events.append({**body, "status": "confirmed"})
+            if cut == "after_write" and not reached.is_set():
+                reached.set()
+                await asyncio.Future()
+            return response
+        return await original(method, url, **kwargs)
+
+    monkeypatch.setattr(app.google, "call", google_call)
+    with monkeypatch.context() as patch:
+        if cut == "before_write":
+            async def stop_before(*args, **kwargs):
+                reached.set()
+                await asyncio.Future()
+
+            patch.setattr("dom.google_tools._on_calendar", stop_before)
+        elif cut == "after_tell":
+            async def stop_after(*args, **kwargs):
+                raise sqlite3.OperationalError("simulated process stop after recording the reply")
+
+            patch.setattr(app.store, "forget_effects", stop_after)
+        use(app, Model(tool, reply(said(normal))))
+        await handle_message(app, owner_message(app, 1, "add Pottery to the calendar"))
+        if cut == "after_tell":
+            await drain_dispatch(app.dispatch)
+        else:
+            await asyncio.wait_for(reached.wait(), 5)
+        await app.dispatch.close()
+    after = Model(tool, reply(said(normal)))
+    restart(app, after, minutes=1)
+    await tick(app)
+    [made] = fake.events
+    assert made["summary"] == "Pottery"
+    assert len(fake.sent("POST", "/events")) == 1
+    if cut == "after_write":
+        assert not after.requests
+        assert f"[id {made['id']}]" in sent_texts(app)[0]
+        assert fake.sent("GET", f"/{made['id']}")
+    else:
+        assert sent_texts(app) == [normal]
+    assert await app.store.turn_effects(OWNER) == []
+
+
+async def test_a_changed_calendar_invite_requires_fresh_approval(setup):
+    app, fake, _ = await ready(setup, "calendar_write")
+    fake.events = [event("e9", "Pottery", "2099-03-04T09:00:00+00:00", "2099-03-04T10:00:00+00:00",
+                         attendees=["first@example.com"], etag='"original"')]
+    args = {"action": "move", "event_id": "e9", "start": "2099-03-04T11:00"}
+    assert "Asked the owner" in await _calendar(args, owner_ctx(app))
+    fake.events[0]["etag"] = '"changed"'
+    await tap(app, "once")
+    assert not fake.sent("PATCH", "/e9")
+
+
+async def test_approved_calendar_write_survives_its_chat_turn_and_restart(setup, monkeypatch):
+    from test_turn_effects import Model, restart, sent_texts, tick
+    from test_usage import online
+
+    app, fake, _ = await ready(setup, "calendar_write")
+    await online(app, OWNER)
+    original = app.google.call
+    reached = asyncio.Event()
+
+    async def stop_after_provider_write(method, url, **kwargs):
+        response = await original(method, url, **kwargs)
+        if method == "POST" and url.endswith("/events"):
+            fake.events.append({**kwargs["body"], "status": "confirmed"})
+            reached.set()
+            await asyncio.Future()
+        return response
+
+    monkeypatch.setattr(app.google, "call", stop_after_provider_write)
+    assert "Asked the owner" in await _calendar(
+        {"action": "add", "title": "Pottery", "start": "2099-03-04T09:00"}, owner_ctx(app),
+    )
+    approved = asyncio.create_task(tap(app, "once"))
+    await asyncio.wait_for(reached.wait(), 5)
+    await app.store.forget_effects(OWNER, None, 500)
+    [effect] = await app.store.turn_effects(OWNER)
+    assert effect["trigger_msg_id"] == 0 and effect["object"]["pending"]
+    await app.dispatch.close()
+    await approved
+
+    restart(app, Model(), minutes=1)
+    await tick(app)
+    [made] = fake.events
+    assert len(fake.sent("POST", "/events")) == 1
+    assert f"[id {made['id']}]" in sent_texts(app)[-1]
+    assert not await app.store.turn_effects(OWNER)
+
+
+@pytest.mark.parametrize(("action", "method", "prefix"), [
+    ("move", "PATCH", "moved 'pottery'"),
+    ("delete", "DELETE", "deleted 'pottery'"),
+])
+async def test_interrupted_calendar_edit_checks_the_persisted_event(setup, monkeypatch, action, method, prefix):
+    from dom.telegram.handlers import handle_message
+    from test_agent import call, reply
+    from test_turn_effects import Model, owner_message, restart, sent_texts, tick, use
+    from test_usage import online
+
+    app, fake, _ = await ready(setup, "calendar_write")
+    await online(app, OWNER)
+    await app.store.set_desktop_action_policy(f"calendar_{action}", "allow", app.dispatch.now().isoformat())
+    fake.events = [event("e9", "Pottery", "2099-03-04T09:00:00+00:00", "2099-03-04T10:00:00+00:00",
+                         etag='"unchanged"')]
+    real, wrote = app.google.call, asyncio.Event()
+
+    async def stop_after_write(verb, url, **kwargs):
+        response = await real(verb, url, **kwargs)
+        if verb == method:
+            if action == "move":
+                fake.events[0].update(kwargs["body"])
+            wrote.set()
+            await asyncio.Future()
+        return response
+
+    monkeypatch.setattr(app.google, "call", stop_after_write)
+    use(app, Model(reply(tool_calls=[call("calendar", {
+        "action": action, "event_id": "e9", "start": "2099-03-04T11:00",
+    })])))
+    await handle_message(app, owner_message(app, 1, f"{action} Pottery"))
+    await asyncio.wait_for(wrote.wait(), 5)
+    await app.dispatch.close()
+    before_restart = len(fake.sent("GET", "/e9"))
+    restart(app, Model(), minutes=1)
+    await tick(app)
+    assert len(fake.sent(method, "/e9")) == 1
+    assert fake.sent(method, "/e9")[0].headers["If-Match"] == '"unchanged"'
+    assert len(fake.sent("GET", "/e9")) == before_restart + 1
+    assert prefix in sent_texts(app)[0].lower()
+    assert not await app.store.turn_effects(OWNER)
+
+
+@pytest.mark.parametrize("change", ["none", "switch_off", "different_account"])
+async def test_calendar_recovery_uses_only_a_read_on_the_original_connection(setup, monkeypatch, change):
+    from dom.google_tools import recover_calendar
+
+    app, fake, client = await ready(setup, "calendar_write")
+    connection = await app.google.connection_id()
+    fake.events = [event("e9", "Pottery", "2099-03-04T09:00:00+00:00", "2099-03-04T10:00:00+00:00")]
+    if change == "switch_off":
+        await app.google.set_switch("calendar_write", False)
+    elif change == "different_account":
+        fake.sub = "account-b"
+        await connect(app, fake, client)
+        await app.google.set_switch("calendar_write", True)
+        await app.google.keep_calendar(DOM_CAL, "Dom - Test")
+
+    async def forbid_ticket(*args, **kwargs):
+        pytest.fail("Calendar recovery must never mint a write ticket")
+
+    monkeypatch.setattr(app.google, "ticket", forbid_ticket)
+    before = len(fake.requests)
+    outcome = await recover_calendar(app, "add", {
+        "connection": connection, "line": "Added Pottery.", "calendar": DOM_CAL, "event": "e9",
+    })
+    api_requests = fake.requests[before:]
+    if change == "none":
+        assert outcome.kind == "done" and outcome.line == "Added Pottery."
+        assert [(request.method, request.url.path.rsplit("/", 1)[-1]) for request in api_requests] == [("GET", "e9")]
+    else:
+        assert outcome.kind == "unclear" and not api_requests
+
+
+async def test_a_connection_pinned_read_cannot_be_used_for_a_write(setup):
+    app, fake, _ = await ready(setup, "calendar_write")
+    connection = await app.google.connection_id()
+    before = len(fake.requests)
+    with pytest.raises(ValueError, match="only for GET"):
+        await app.google.call("POST", f"{CALENDAR_API}/calendars", read_connection=connection)
+    assert len(fake.requests) == before
+
+
 async def test_calendar_scope_connection_and_owner_midnight(setup):
     app, fake, client = setup()
     app.config = app.config.model_copy(update={"timezone": "Asia/Singapore"})
@@ -2078,3 +2271,66 @@ async def test_agenda_labels_ongoing_all_day_today(setup):
     fake.events = [{"id": "span", "summary": "Break", "start": {"date": "2025-12-31"}, "end": {"date": "2026-01-02"}}]
     result = (await client.get("/api/home/calendar?limit=20", headers=HEADERS)).json()
     assert result["events"][0]["when"] == "Today · all day"
+
+
+async def test_approval_settled_before_original_reply_does_not_replay(setup):
+    from dom.telegram.handlers import handle_message
+    from test_agent import call, reply, said
+    from test_turn_effects import Model, owner_message, restart, tick, use
+    from test_usage import online
+
+    app, fake, _ = await ready(setup, "calendar_write")
+    await online(app, OWNER)
+    tool = reply(tool_calls=[call("calendar", {"action": "add", "title": "Pottery", "start": "2099-03-04T09:00"})])
+    model = Model(tool, hold_at=2)
+    use(app, model)
+    await handle_message(app, owner_message(app, 1, "add Pottery"))
+    await asyncio.wait_for(model.reached.wait(), 5)
+    # Drain the approval worker only. The original model call stays blocked.
+    [worker] = [task for task in app.dispatch._tasks if task.get_coro().__name__ == "_ask_then_perform"]
+    card = app.bot.of("send", OWNER)[-1]
+    data = next(b.callback_data for r in card[3]["reply_markup"].inline_keyboard for b in r
+                if b.callback_data and ":always:" in b.callback_data)
+    await handle_callback(app, callback(data))
+    await asyncio.wait_for(worker, 5)
+    [origin] = await app.store.turn_effects(OWNER)
+    assert origin["trigger_msg_id"] == 1 and len(fake.sent("POST", "/events")) == 1
+    await app.dispatch.close()
+    after = Model(tool, reply(said("added Pottery")))
+    restart(app, after, minutes=1)
+    await tick(app)
+    assert len(fake.sent("POST", "/events")) == 1
+    assert not after.requests and not await app.store.turn_effects(OWNER)
+
+
+@pytest.mark.parametrize(("action", "verb"), [("move", "PATCH"), ("delete", "DELETE")])
+async def test_missing_calendar_revision_refuses_write(setup, action, verb):
+    app, fake, _ = await ready(setup, "calendar_write")
+    fake.events = [event("e9", "Pottery", "2099-03-04T09:00:00Z", "2099-03-04T10:00:00Z", etag=None)]
+    args = {"action": action, "event_id": "e9", "start": "2099-03-04T11:00"}
+    assert "Asked the owner" in await _calendar(args, owner_ctx(app))
+    await tap(app, "once")
+    assert not fake.sent(verb, "/e9")
+
+
+@pytest.mark.parametrize(("action", "body", "expected"), [
+    ("add", 410, "unclear"), ("delete", 410, "done"), ("add", {}, "unclear"),
+    ("add", {"id": "other", "status": "confirmed"}, "unclear"),
+    ("add", {"id": "e9"}, "unclear"), ("delete", {"error": {}}, "unclear"),
+    ("delete", {"id": "other", "status": "cancelled"}, "unclear"),
+])
+async def test_calendar_recovery_requires_event_evidence(setup, monkeypatch, action, body, expected):
+    from dom.google_tools import recover_calendar
+
+    app, fake, _ = await ready(setup, "calendar_write")
+    if body == 410:
+        fake.statuses = [410]
+    else:
+        async def answer(*args, **kwargs):
+            return body
+
+        monkeypatch.setattr(app.google, "call", answer)
+    outcome = await recover_calendar(app, action, {
+        "connection": await app.google.connection_id(), "line": "Changed.", "calendar": DOM_CAL, "event": "e9",
+    })
+    assert outcome.kind == expected

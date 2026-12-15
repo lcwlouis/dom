@@ -13,6 +13,7 @@ from dom.deletion import stamp_matches
 from dom.review import noticing_revision, require
 from dom.store.store import (
     _PRIVATE_SCOPES_SQL,
+    bind_effect,
 )
 from dom.store.store import (
     _now_here as _now,
@@ -41,6 +42,11 @@ class GoalsMixin:
             )
         ]
         return goal
+
+    def _bind_goal(self, conn: sqlite3.Connection, row: sqlite3.Row) -> None:
+        bind_effect(conn, "goals", row["id"], {
+            key: row[key] for key in ("public_id", "text", "status", "target_date")
+        })
 
     async def create_goal(
         self,
@@ -79,6 +85,7 @@ class GoalsMixin:
                         (gid, progress_note, source, at),
                     )
                 row = conn.execute("SELECT * FROM goals WHERE id = ?", (gid,)).fetchone()
+                self._bind_goal(conn, row)
                 return self._hydrate_goal(conn, row)
 
         return await self._run(insert)
@@ -153,6 +160,7 @@ class GoalsMixin:
                 )
                 moves = self._retime_goal_reminders(conn, goal_id, old["target_date"], retime) if retime else []
                 row = conn.execute("SELECT * FROM goals WHERE id = ?", (goal_id,)).fetchone()
+                self._bind_goal(conn, row)
                 return {**self._hydrate_goal(conn, row), "reminder_moves": moves}
 
         return await self._run(update)
@@ -216,6 +224,7 @@ class GoalsMixin:
                     (goal_id, old["status"], status, note, source, at),
                 )
                 row = conn.execute("SELECT * FROM goals WHERE id = ?", (goal_id,)).fetchone()
+                self._bind_goal(conn, row)
                 return self._hydrate_goal(conn, row)
 
         return await self._run(update)
@@ -238,6 +247,7 @@ class GoalsMixin:
                     (goal_id, note, source, at),
                 )
                 row = conn.execute("SELECT * FROM goals WHERE id = ?", (goal_id,)).fetchone()
+                self._bind_goal(conn, row)
                 return self._hydrate_goal(conn, row)
 
         return await self._run(update)
@@ -289,6 +299,7 @@ class GoalsMixin:
                         "VALUES (?, 'reminder_linked', ?, ?, ?)",
                         (goal_id, f"reminder #{self._public_id_in(conn, 'r', reminder_id)}", source, at),
                     )
+                self._bind_goal(conn, conn.execute("SELECT * FROM goals WHERE id = ?", (goal_id,)).fetchone())
                 return "linked"
 
         return await self._run(link)
@@ -309,6 +320,7 @@ class GoalsMixin:
                     "VALUES (?, 'reminder_unlinked', ?, ?, ?)",
                     (goal_id, f"reminder #{self._public_id_in(conn, 'r', reminder_id)}", source, at),
                 )
+                self._bind_goal(conn, conn.execute("SELECT * FROM goals WHERE id = ?", (goal_id,)).fetchone())
                 return True
 
         return await self._run(unlink)

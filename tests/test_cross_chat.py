@@ -529,3 +529,79 @@ async def test_tell_owner_allows_private_dm_even_when_owner_is_talking_in_group(
     )
     assert result == "Sent to the owner."
     assert len(await app.store.cross_chat_items()) == 1
+
+
+@pytest.mark.parametrize("cut", ["before_write", "after_write", "after_tell"])
+async def test_restart_never_refiles_a_committed_message(make_app, monkeypatch, cut):
+    import sqlite3
+
+    from test_agent import call, reply, said
+    from test_turn_effects import Model, owner_message, restart, sent_texts, tick, told, use
+    from test_usage import online
+
+    app = make_app()
+    await online(app, OWNER)
+    await approve_chat(app, GROUP, "Book club")
+    reached = asyncio.Event()
+    real = app.store.create_cross_chat_card
+    tool = reply(tool_calls=[call("message_chat", {"chat": str(GROUP), "text": "See you", "reason": "Confirm"})])
+    normal = "the message is waiting for your approval."
+    with monkeypatch.context() as patch:
+        if cut == "after_tell":
+            async def stop_after_tell(*args, **kwargs):
+                raise sqlite3.OperationalError("simulated process stop after recording the reply")
+
+            patch.setattr(app.store, "forget_effects", stop_after_tell)
+        else:
+            async def stop_at_write(*args, **kwargs):
+                if cut == "after_write":
+                    await real(*args, **kwargs)
+                reached.set()
+                await asyncio.Future()
+
+            patch.setattr(app.store, "create_cross_chat_card", stop_at_write)
+        use(app, Model(tool, reply(said(normal))))
+        await handle_message(app, owner_message(app, 1, "Tell the book club see you"))
+        if cut == "after_tell":
+            await drain_dispatch(app.dispatch)
+        else:
+            await asyncio.wait_for(reached.wait(), 5)
+        await app.dispatch.close()
+
+    after = Model(tool, reply(said(normal)))
+    restart(app, after, minutes=1)
+    await tick(app)
+    [item] = await app.store.cross_chat_items()
+    assert item["status"] == "awaiting_approval" and item["text"] == "See you"
+    assert sent_texts(app, GROUP) == [] and await app.store.turn_effects(OWNER) == []
+    assert sent_texts(app) == (told('the message to "Book club" is waiting for your approval.')
+                               if cut == "after_write" else [normal])
+
+
+@pytest.mark.parametrize("changed", [False, True])
+async def test_approved_message_recovery_never_resends_or_sends_a_changed_payload(make_app, changed):
+    from test_turn_effects import Model, restart
+    from test_owner_events import texts as owner_events
+
+    app = make_app()
+    await approve_chat(app, GROUP, "Book club")
+    await draft(app, text="Original text")
+    [item] = await app.store.cross_chat_items()
+    at = app.dispatch.now().isoformat()
+    await app.store.pac_tx(lambda conn: conn.execute("UPDATE proposals SET status = 'approved' WHERE id = ?",
+                                                     (item["proposal_id"],)))
+    await app.dispatch.cross_chat.approved(item["id"])
+    if changed:
+        await app.store.pac_tx(lambda conn: conn.execute("UPDATE cross_chat SET text = ? WHERE id = ?",
+                                                         ("Changed text", item["id"])))
+    else:
+        assert await app.store.change_cross_chat(item["id"], "queued", "sending", at)
+        await app.bot.send_message(GROUP, "Original text")
+    restart(app, Model(), minutes=1)
+    await app.dispatch.cross_chat.reconcile()
+    await app.dispatch.cross_chat.process_one()
+    [item] = await app.store.cross_chat_items()
+    assert item["status"] == "dropped"
+    assert item["drop_reason"] == ("message changed after approval" if changed else "may not have been sent")
+    assert len(app.bot.of("send", GROUP)) == (0 if changed else 1)
+    assert any(item["drop_reason"] in line for line in await owner_events(app))

@@ -278,13 +278,14 @@ class MindMixin:
                     "AND person_id IS ? AND target_chat_id IS ? AND effect = ? AND description = ?",
                     (kind, scope, chat_id, person_id, target_chat_id, effect, description),
                 ).fetchone()
-                if same is not None:
-                    return same[0]
-                return conn.execute(
+                rule_id = same[0] if same is not None else conn.execute(
                     "INSERT INTO mind_rules (kind, scope, chat_id, person_id, target_chat_id, effect, description, source, "
                     "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
                     (kind, scope, chat_id, person_id, target_chat_id, effect, description, source, _iso(at)),
                 ).fetchone()[0]
+                rule = conn.execute("SELECT * FROM mind_rules WHERE id = ?", (rule_id,)).fetchone()
+                bind_effect(conn, "between_chats", rule_id, dict(rule))
+                return rule_id
 
         return await self._run(insert)
 
@@ -303,9 +304,14 @@ class MindMixin:
     async def revoke_mind_rule(self, rule_id: int, at: datetime) -> bool:
         def revoke() -> bool:
             with self._tx() as conn:
-                return conn.execute(
-                    "UPDATE mind_rules SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", (_iso(at), rule_id),
-                ).rowcount == 1
+                rule = conn.execute(
+                    "UPDATE mind_rules SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL RETURNING *",
+                    (_iso(at), rule_id),
+                ).fetchone()
+                if rule is None:
+                    return False
+                bind_effect(conn, "between_chats", rule_id, dict(rule))
+                return True
 
         return await self._run(revoke)
 

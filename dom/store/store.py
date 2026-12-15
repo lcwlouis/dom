@@ -383,6 +383,7 @@ def _now_here() -> str:
 # follow-up the tool writes is bound to it inside that write's own transaction (`bind_effect`), so after a crash the
 # row says exactly which object the change made, or that it made none. `asyncio.to_thread` carries it into `_run`.
 TURN_EFFECT: ContextVar[int | None] = ContextVar("turn_effect", default=None)
+OWNER_EVENT_EFFECT: ContextVar[tuple[int, str] | None] = ContextVar("owner_event_effect", default=None)
 
 
 def bind_effect(conn: sqlite3.Connection, tool: str, object_id: int, snapshot: dict[str, Any]) -> None:

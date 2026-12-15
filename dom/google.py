@@ -121,7 +121,7 @@ class GoogleError(Exception):
 
 
 class GoogleNotFound(GoogleError):
-    """Google answered 404: what was asked for is not there. For a Drive file this also means "Dom was not given it":
+    """Google answered 404 (or 410 for an event): what was asked for is not there. For a Drive file this also means "Dom was not given it":
     drive.file hides every other file."""
 
 
@@ -188,6 +188,7 @@ class GoogleIntegration:
         self._client = client
         self._pending: dict[str, _Pending] = {}
         self._refreshing: dict[str, asyncio.Task[str]] = {}  # by connection: one refresh each, shared by its callers
+        self.background_effects: set[int] = set()
         self._switch_epoch: dict[str, int] = {name: 0 for name in SWITCHES}  # bumped on every change of a switch
         self._link_epoch = 0  # bumped on every connect, disconnect and revoke
         self._apply = asyncio.Lock()  # around local token and state changes only, never across a network call
@@ -713,6 +714,7 @@ class GoogleIntegration:
     async def _send(
         self, method: str, url: str, *, params: dict | None = None, body: Any = None, data: dict | None = None,
         authorized: bool = True, idempotent: bool | None = None, ticket: Ticket | None = None, max_bytes: int | None = None,
+        if_match: str | None = None, read_connection: str | None = None,
     ) -> httpx.Response:
         """One HTTP call, retried on 429, 5xx and network errors with backoff, and a 401 refreshes the token once.
 
@@ -723,7 +725,10 @@ class GoogleIntegration:
         read as it arrives and refused once it passes that size."""
         if idempotent is None:
             idempotent = method != "POST"
-        connection = ticket.connection if ticket is not None else None
+        if read_connection is not None and (method != "GET" or ticket is not None):
+            raise ValueError("A read connection is only for GET requests without a ticket.")
+        connection = ticket.connection if ticket is not None else read_connection
+        link_epoch = self._link_epoch
         deadline, refreshed = _deadline.get(), False
         for attempt in range(MAX_TRIES):
             remaining = None if deadline is None else deadline - self.clock()
@@ -734,7 +739,11 @@ class GoogleIntegration:
             try:
                 async with asyncio.timeout(remaining):  # None: no deadline. One clock for the token and the request.
                     headers = {"Authorization": f"Bearer {await self.access_token(connection=connection)}"} if authorized else {}
+                    if if_match is not None:
+                        headers["If-Match"] = if_match
                     if ticket is not None and self.stale(ticket):  # the last look, with nothing awaited before the write
+                        raise GoogleError(STALE)
+                    if read_connection is not None and link_epoch != self._link_epoch:
                         raise GoogleError(STALE)
                     sent = True
                     if max_bytes is None:
@@ -752,6 +761,8 @@ class GoogleIntegration:
                     raise GoogleError("Google is not answering.") from None
                 await self._backoff(min(2.0 ** attempt, BACKOFF_CAP), deadline)
                 continue
+            if read_connection is not None and link_epoch != self._link_epoch:
+                raise GoogleError(STALE)
             status = response.status_code
             if status == 401 and authorized and not refreshed:
                 refreshed = True
@@ -810,11 +821,14 @@ class GoogleIntegration:
     async def call(
         self, method: str, url: str, *, params: dict | None = None, body: Any = None,
         idempotent: bool | None = None, ticket: Ticket | None = None, allow: tuple[int, ...] = (), max_bytes: int | None = None,
+        if_match: str | None = None, read_connection: str | None = None,
     ) -> Any:
         """An authorized API call returning the parsed JSON (None for an empty answer, or an `allow`ed status such as
-        a 409 that means "already done"). With `max_bytes`, an answer bigger than that is refused before it is parsed."""
+        a 409 that means "already done"). With `max_bytes`, an answer bigger than that is refused before it is parsed.
+        `read_connection` pins a GET to an existing account without authorizing any write."""
         response = await self._send(
             method, url, params=params, body=body, idempotent=idempotent, ticket=ticket, max_bytes=max_bytes,
+            if_match=if_match, read_connection=read_connection,
         )
         if response.is_success or response.status_code in allow:
             if not response.content:
@@ -838,7 +852,7 @@ class GoogleIntegration:
         log.warning("Google %s %s answered %s", method, urlsplit(url).path, response.status_code)
         if response.status_code == 403:
             raise GoogleError("Google refused: this permission was not granted. Reconnect Google and tick it.")
-        if response.status_code == 404:
+        if response.status_code == 404 or (response.status_code == 410 and method == "GET" and "/events/" in url):
             raise GoogleNotFound("Google could not find that.")
         raise GoogleError(f"Google refused the request (status {response.status_code}).")
 

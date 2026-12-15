@@ -12,7 +12,9 @@ from dom.store.store import (
     _ALL_ROWS,
     _MESSAGE_COLUMNS,
     ERA_SUSPECT,
+    OWNER_EVENT_EFFECT,
     PENDING_ERA,
+    TURN_EFFECT,
     _read_media_json,
     _row_to_message,
     _topic_key,
@@ -174,14 +176,18 @@ class MessagesMixin:
         await self._run(self._conn.execute, "DELETE FROM t3_audit WHERE at < ?", (cutoff,))
 
     async def record_owner_event(self, text: str) -> None:
-        """A one-line note in the owner's DM history (a command they ran, a button they tapped). It is owner-private,
-        never unread and has no msg_id."""
+        """A one-line note in the owner's private DM history. An approved background write's outcome also settles
+        its journal in the same commit."""
         if self.owner_id is None:
             raise ValueError("there is no owner to record an event for")
+        settle = OWNER_EVENT_EFFECT.get()
+        effect = settle[0] if settle is not None and text.startswith(settle[1]) else None
         await self.record_new_message(StoredMessage(
             chat_id=str(self.owner_id), role="event", visibility_scope=VISIBILITY_OWNER_PRIVATE,
             text=text, created_at=_now(),
-        ))
+        ), commit_with=self.effects_told([effect]) if effect is not None else None)
+        if effect is not None:
+            OWNER_EVENT_EFFECT.set(None)
 
     def _insert_owner_event(self, conn: sqlite3.Connection, text: str, created_at: str, *, origin: str | None = None) -> None:
         if self.owner_id is None:
@@ -645,6 +651,14 @@ class MessagesMixin:
              json.dumps(before, ensure_ascii=False), at.isoformat()),
         ).lastrowid)
 
+    async def checkpoint_effect(self, tool: str, snapshot: dict[str, Any]) -> None:
+        """Record the write boundary or its answer for a tool whose data lives outside SQLite."""
+        effect = TURN_EFFECT.get()
+        if effect is not None:
+            await self._run(self._conn.execute,
+                            "UPDATE turn_effects SET object_json = ? WHERE id = ? AND tool = ?",
+                            (json.dumps(snapshot, ensure_ascii=False), effect, tool))
+
     async def finish_effect(self, effect_id: int, result: str, *, at: datetime) -> None:
         """The tool answered: its result, done or refused, is what the change came to."""
         await self._run(lambda: self._conn.execute(
@@ -710,7 +724,8 @@ class MessagesMixin:
     @staticmethod
     def _forget_effects(conn: sqlite3.Connection, chat_id: str, thread_id: int | None, through: int | None) -> None:
         conn.execute(
-            "DELETE FROM turn_effects WHERE chat_id = ? AND topic = ? AND (? IS NULL OR trigger_msg_id <= ?)",
+            "DELETE FROM turn_effects WHERE chat_id = ? AND topic = ? AND trigger_msg_id != 0 "
+            "AND (? IS NULL OR trigger_msg_id <= ?)",
             (chat_id, _topic_key(thread_id), through, through),
         )
 

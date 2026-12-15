@@ -1,44 +1,38 @@
-"""Confirmed changes that outlive their turn (R3, i144).
+"""Recover writes interrupted between a tool call and the owner's reply.
 
-A turn that sets, moves or cancels a reminder, or calls off a follow-up, commits the change the moment the tool runs,
-but the owner hears of it only with the reply, which comes later. A crash, a shutdown or a sleep in between used to
-lose that: the turn's tool results lived only in memory, so the next start composed the turn again and made the change
-again (a second reminder), or overwrote a newer edit with the old request.
+SQLite writes bind the turn to the affected row in the same transaction. Files and Calendar record
+the write boundary and the evidence needed to check persisted state. A Telegram send binds the
+durable proposal; the delivery worker separately records whether delivery was confirmed.
 
-Each such call is noted in the store (`turn_effects`) before it runs and finished with the tool's answer. The reminder
-or follow-up the tool writes is bound to the note inside that write's own transaction (`Store.bind_effect`), so the
-note says exactly which object the change made, or that it made none: nothing is inferred from lists or text. The note
-is forgotten once the turn's reply is settled. A note left behind is read at the chat's next dispatch, never by running
-the tool again:
-
-- committed (bound): the owner is told what was done, in the receipt's own words (#457), and what became of it since
-  (cancelled, gone off, changed, deleted). The stale request is never applied over a newer state.
-- not committed (nothing bound, whether the tool refused or never got to its write): nothing is told, and the turn is
-  answered again as usual.
-- a change of a kind with no binding is unclear: the owner is asked once, in plain words.
-
-The telling message is tried twice at most; a refused one, or one about a change older than TELL_WITHIN, is put among
-the owner's events instead, so a chat is never held up by it.
+A settled reply consumes its journal. On restart, a committed change is reported, a write proved
+unstarted can be attempted again, and an ambiguous write is surfaced without repeating it. A tell
+that fails repeatedly, or that is too old to bring up in chat, goes to the owner's events.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
+from dom.mind import describe_rule
 from dom.notice import shorten
 from dom.owner_time import day_label
-from dom.turn_ledger import Receipt, _receipt_line
+from dom.turn_ledger import Receipt, _receipt_line, receipt
 
 log = logging.getLogger(__name__)
 
 # The confirmed changes a turn notes before making them, by tool and action.
 JOURNALED: dict[str, frozenset[str]] = {
     "remind": frozenset({"create", "update", "cancel"}),
-    "between_chats": frozenset({"drop"}),
+    "between_chats": frozenset({"add", "remove", "drop"}),
+    "goals": frozenset({"create", "update", "set_status", "note", "link_reminder", "unlink_reminder"}),
+    "files": frozenset({"write", "move", "delete"}),
+    "calendar": frozenset({"create_calendar", "add", "move", "delete"}),
+    "message_chat": frozenset({"run"}),
 }
 
 CUT_OFF_LEAD = "sorry, got cut off there."
@@ -69,7 +63,11 @@ def journaled(name: str, arguments: str) -> tuple[str, dict] | None:
         return None
     if not isinstance(args, dict):
         return None
+    if name == "message_chat":
+        return "run", args  # the tool does not take an action argument
     action = args.get("action", "create" if name == "remind" else None)
+    if not isinstance(action, str):
+        return None
     return (action, args) if action in actions else None
 
 
@@ -82,6 +80,16 @@ async def before(app, tool: str, action: str, args: dict) -> dict[str, Any]:
         row = await store.get_reminder(app.owner_id, reminder_id) if reminder_id is not None else None
         return {"text": row["text"]} if row is not None else {}
     return {}
+
+
+def journal_arguments(tool: str, action: str, arguments: str) -> str:
+    if tool in {"files", "calendar", "message_chat"}:
+        return json.dumps({"action": action})
+    return arguments
+
+
+def digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
 def _due(app, due_at: str) -> str:
@@ -97,27 +105,98 @@ async def outcome(app, effect: dict) -> Outcome:
     the object as it stands now says what became of it since."""
     if effect["tool"] == "remind":
         return await _reminder(app, effect)
-    if effect["tool"] == "between_chats":
+    tool, action = effect["tool"], effect["action"]
+    if tool == "between_chats" and action == "drop":
         return await _dropped(app, effect)
+    if tool in {"goals", "between_chats", "message_chat", "files", "calendar"}:
+        made = receipt_for(app, effect)
+        if tool == "message_chat" and effect["object_id"] is not None:
+            return await _message(app, effect)
+        if made is not None:
+            line = _receipt_line(made)
+            line = line if line.endswith(".") else line + "."
+            if tool == "goals":
+                current = await app.store.get_goal(effect["object_id"])
+                if current is None:
+                    line += " it's been deleted since."
+                elif current["status"] != effect["object"]["status"]:
+                    line += f" it's {current['status']} now."
+                elif current["target_date"] != effect["object"]["target_date"]:
+                    date = current["target_date"]
+                    line += f" it's now due {day_label(date, year=False)}." if date else " it no longer has a due date."
+            if tool == "between_chats" and action == "add":
+                if not any(row["id"] == effect["object_id"] for row in await app.store.mind_rules()):
+                    line += " it has since been removed."
+            return Outcome("done", line)
+        checkpoint = effect["object"] or {}
+        if tool == "files" and checkpoint.get("pending"):
+            from dom.files_tools import recover_file
+            return await recover_file(app, action, checkpoint)
+        if tool == "calendar" and checkpoint.get("approval_effect"):
+            if result := checkpoint.get("approval_result"):
+                return Outcome("unclear" if result.startswith(("error:", "uncertain:")) else "done", result)
+            return Outcome("unclear", "the approved calendar change started separately. check its outcome before retrying.")
+        if tool == "calendar" and checkpoint.get("pending"):
+            from dom.google_tools import recover_calendar
+            return await recover_calendar(app, action, checkpoint)
+        label = {"goals": "change your goal", "between_chats": "change that rule",
+                 "message_chat": "queue that message", "files": "change that file",
+                 "calendar": "change your calendar"}[tool]
+        return Outcome("not_done", f"didn't get to {label}.")
     return Outcome("unclear", "i got cut off partway through a change and can't tell if it went through. want me to "
                               "check and do it again?")
 
 
 def receipt_for(app, effect: dict) -> Receipt | None:
     """The `Receipt` a confirmed change produced when it committed, or None when uncommitted or of an unknown kind."""
-    if effect["object_id"] is None or not effect.get("object"):
+    tool, action = effect["tool"], effect["action"]
+    then = effect["object"]
+    if then and then.get("line") and not then.get("pending"):
+        return Receipt(tool, action, "done", {"result": then["line"]}, True)
+    if tool in {"files", "calendar"} and effect.get("result"):
+        made = receipt({"name": tool, "arguments": effect["arguments"]}, effect["result"])
+        return made if made.mutation and made.outcome == "done" else None
+    if effect["object_id"] is None or not then:
         return None
-    if effect["tool"] == "remind":
-        then = effect["object"]
-        return Receipt("remind", effect["action"], "done", {
+    if tool == "remind":
+        return Receipt("remind", action, "done", {
             "text": then["text"], "when": _local(app, then["due_at"]), "repeat": then["repeat"],
         }, True)
-    if effect["tool"] == "between_chats":
-        gist = effect["object"].get("gist") or ""
-        return Receipt("between_chats", "drop", "done", {
-            "result": f'dropped the follow-up "{shorten(gist, 100)}".', "text": gist,
-        }, True)
+    if tool == "goals":
+        facts = {"id": then["public_id"], "text": then["text"], "status": then["status"]}
+        if action == "update" and "target_date" in json.loads(effect["arguments"]):
+            facts.update(target_date=then["target_date"], reminders_moved=[])
+        return Receipt(tool, action, "done", facts, True)
+    if tool == "between_chats":
+        if action == "drop":
+            gist = then.get("gist") or ""
+            line = f'dropped the follow-up "{shorten(gist, 100)}", so no checking back on it.'
+        elif action == "remove":
+            line = f"removed rule #{effect['object_id']}."
+        else:
+            line = f"saved rule #{effect['object_id']}: {describe_rule(then, {})}"
+        if effect.get("result"):
+            made = receipt({"name": tool, "arguments": effect["arguments"]}, effect["result"])
+            if made.outcome == "done":
+                return made
+        return Receipt(tool, action, "done", {"result": line}, True)
+    if tool == "message_chat" and effect.get("result"):
+        return Receipt(tool, action, "pending", {"result": effect["result"]}, True)
     return None
+
+
+async def _message(app, effect: dict) -> Outcome:
+    row = await app.store.cross_chat_item(effect["object_id"])
+    target = shorten(effect["object"]["target_title"], 80)
+    if row is None or row["status"] == "sending" or row["drop_reason"] == "may not have been sent":
+        return Outcome("unclear", f'i can\'t confirm whether the message to "{target}" went out. i haven\'t resent it.')
+    if row["status"] == "sent":
+        return Outcome("done", f'the message to "{target}" was sent.')
+    if row["status"] == "dropped":
+        return Outcome("done", f'the message to "{target}" was dropped ({row["drop_reason"]}).')
+    if row["status"] == "awaiting_approval":
+        return Outcome("done", f'the message to "{target}" is waiting for your approval.')
+    return Outcome("done", f'the message to "{target}" is queued.')
 
 
 async def _reminder(app, effect: dict) -> Outcome:

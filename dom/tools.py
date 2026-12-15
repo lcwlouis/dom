@@ -104,6 +104,7 @@ class TurnCtx:
     unwatched_videos: tuple[str, ...] = ()  # video links this turn is about that Dom hasn't watched in this chat
     taint: Taint = field(default_factory=Taint)
     page_preflight: PagePreflight = field(default_factory=PagePreflight)
+    thread_id: int | None = None
     past_days_refused: set[date] = field(default_factory=set)  # days gone a reminder was refused for: ask, never guess
 
     @property
@@ -1536,7 +1537,7 @@ async def _between_chats(args: dict, ctx: TurnCtx) -> str:
     # what he forwarded), read by Jev in the tool: the model's say-so never drops one. It only does less, so a turn that
     # read outside content may still drop one, if his own words ask.
     owner_texts = ctx.owner_texts if ctx.owner_texts_unread else None
-    return await ctx.app.dispatch.cross_chat.rule(args, owner_texts)
+    return await ctx.app.dispatch.cross_chat.rule(args, owner_texts, thread_id=ctx.thread_id)
 
 
 BETWEEN_CHATS = Tool(
@@ -1549,7 +1550,8 @@ BETWEEN_CHATS = Tool(
         "\"don't ping me about memes\", \"stop checking in on Sam\", \"never pass work stuff on\"), before you say you will. Without a description a rule is a switch kept exactly; with one (\"memes\") it is a lesson you weigh. "
         "When he waves off one thing you were going to check back on (\"no need to ask about the badminton\"), call drop "
         "with that thing in `description`: it closes that one follow-up, not a rule. Say it is dropped only if the tool "
-        "says so; if it refuses, tell him what is open or ask which he means."
+        "says so; if it refuses, tell him what is open or ask which he means. When showing the follow-ups, copy the "
+        "Follow-ups waiting heading and numbered lines with their #IDs as given, so he can refer to a position later."
     ),
     schema={
         "type": "object",

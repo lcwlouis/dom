@@ -243,7 +243,13 @@ class TurnAttempt:
         key = (*invocation, self.tool_calls[invocation])
         if key in self.tool_results:
             return self.tool_results[key]
-        effect = await self._note_effect(function, offered, ctx)
+        try:
+            effect = await self._note_effect(function, offered, ctx)
+        except Exception:
+            log.exception("could not note a confirmed change in chat %s", ctx.chat_id)
+            result = "error: I couldn't record this change safely, so I didn't make it."
+            self.tool_results[key] = result
+            return result
         bound = TURN_EFFECT.set(effect)  # the task copies it: the change it writes is bound to the note in its commit
         try:
             task = asyncio.create_task(execute_tool_call(call, offered, ctx))
@@ -276,17 +282,12 @@ class TurnAttempt:
         if ctx.app is None or name not in offered or (found := turn_effects.journaled(name, function.get("arguments"))) is None:
             return None
         action, args = found
-        try:
-            before = await turn_effects.before(ctx.app, name, action, args)
-            return await _settled(ctx.store.begin_effect(
-                ctx.chat_id, self.thread_id, self.msg_id, name, action, function.get("arguments") or "{}", before,
-                at=self._now(),
-            ))
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.exception("could not note a confirmed change in chat %s", ctx.chat_id)
-            return None
+        before = await turn_effects.before(ctx.app, name, action, args)
+        return await _settled(ctx.store.begin_effect(
+            ctx.chat_id, self.thread_id, self.msg_id, name, action,
+            turn_effects.journal_arguments(name, action, function.get("arguments") or "{}"), before,
+            at=self._now(),
+        ))
 
     async def _finish_effect(self, effect: int | None, result: str, ctx: TurnCtx) -> None:
         if effect is None:
@@ -1858,6 +1859,8 @@ class Dispatcher:
         groups: dict[tuple[int | None, int], list[dict[str, Any]]] = {}
         for effect in await store.turn_effects(chat_id):
             thread_id = effect["thread_id"]
+            if effect["trigger_msg_id"] == 0 and effect["id"] in self.app.google.background_effects:
+                continue
             if self._failed_tools.get(chat_id, {}).get(thread_id) or self._interrupted_in(chat_id, thread_id):
                 continue  # this process still carries the turn: its next attempt reuses those results
             groups.setdefault((thread_id, effect["trigger_msg_id"]), []).append(effect)
@@ -1866,6 +1869,10 @@ class Dispatcher:
             ids = [effect["id"] for effect in effects]
             try:
                 outcomes = [await turn_effects.outcome(self.app, effect) for effect in effects]
+                if trigger == 0:
+                    # An approval belongs to its exact payload. There is no unread request to recompose.
+                    outcomes = [turn_effects.Outcome("unclear", item.line + " ask again if you still want that change.")
+                                if item.kind == "not_done" else item for item in outcomes]
                 if turn_effects.recovery(outcomes) is None:
                     await store.drop_effects(ids)
                     continue
@@ -1900,6 +1907,8 @@ class Dispatcher:
     ) -> bool:
         """Whether the owner's messages the cut-off turn answered may hold more than the changes it made, which the
         telling message doesn't answer (S6). Jev reads them; without a sure answer, they may."""
+        if trigger == 0:
+            return False
         unread = await self.app.store.unread_human_turn(chat_id, trigger, thread_id)
         texts = [item.text for item in unread if item.authored and item.text.strip()]
         if not texts:
@@ -2116,7 +2125,7 @@ class Dispatcher:
         topic_key = thread_id or 0
         effects = [
             e for e in await store.turn_effects(chat_id)
-            if (e["thread_id"] or 0) == topic_key and e["trigger_msg_id"] <= through_msg_id
+            if (e["thread_id"] or 0) == topic_key and e["trigger_msg_id"] != 0 and e["trigger_msg_id"] <= through_msg_id
         ]
         if not effects:
             return
@@ -3956,6 +3965,7 @@ class Dispatcher:
             reply_turn=attempt is not None, may_speak_here=may_speak_here,
             owner_texts=tuple(item.text for item in unread if item.authored),
             owner_texts_unread=answers_unread and attempt is not None,
+            thread_id=newest.thread_id if newest is not None else None,
             active_reminders=tuple(active_reminders), active_desktop_tasks=tuple(active_desktop_tasks),
             recent_builds=tuple(recent_builds),
             work_now=partial(self._work_now, chat_id) if scope == "owner_dm" and chat_id == app.owner_id else None,
