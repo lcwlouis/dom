@@ -77,9 +77,8 @@ test("a revoked media list clears the thumbnail, expanded photo and download", a
 test("journal starts blank and refuses the fictional entry", async ({page}) => {
   await enable(page);
   await page.goto(layered+"/dom");
-  const copy = page.getByRole("button",{name:/^Copy to my page/}).first();
-  const line = (await copy.getAttribute("aria-label"))!.replace("Copy to my page: ","");
-  await copy.click();
+  const line = await page.locator("main article p").first().innerText();
+  await page.getByRole("button", {name: "Write a fact"}).click();
   await expect(page.locator("#copy-text")).toHaveValue("");
   await page.locator("#copy-text").fill(line);
   await expect(page.getByRole("button",{name:"Save to my page"})).toBeDisabled();

@@ -3,3 +3,4 @@
 - **More room on small screens.** Open the folder tree from a file preview, copy a text preview, and switch between Today, Tasks and Agenda directly. Section menus keep labels whole. A task that needs you now has one viewer link, with resume and cancel beside it.
 - **Setup opens while Plugins is checking.** You can read the checklist and use the other controls immediately. If the plugin check fails to load, retry it without losing your place.
 - **Slim desktop scrollbars.** In New look, rounded scrollbars match the light and dark themes and widen on hover without shifting the page. Touch and high-contrast modes keep their system scrollbars.
+- **Dom’s life in New look.** Read the latest journal entry, open earlier dates and search feelings by name or wording. Switch to the life sheet and places without losing a draft. On phones, jump straight to places and manage photos below each note.
