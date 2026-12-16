@@ -313,3 +313,23 @@ test("Dom's life has a shortcut past the journal to the life sheet and places", 
   await expect(page.locator("#dom-world")).toBeFocused();
   await expect(page.locator("#dom-world")).toBeInViewport();
 });
+
+test("closing a fact never paints a second loading state", async ({page}) => {
+  await enable(page);
+  await page.goto(layered);
+  const filter = page.getByRole("searchbox", {name:"Filter facts"});
+  await filter.fill("night shift");
+  await filter.press("Tab");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", {name:"Edit fact"})).toBeVisible();
+  const dialog = page.getByRole("dialog");
+  await dialog.evaluate(el => {
+    const observer = new MutationObserver(() => {
+      if (el.querySelector("[data-skeleton]")) document.body.dataset.reloaded = "yes";
+    });
+    observer.observe(el, {childList:true, subtree:true});
+  });
+  await page.getByRole("button", {name:"Close the fact"}).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await page.locator("body").getAttribute("data-reloaded")).toBeNull();
+});

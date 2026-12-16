@@ -261,3 +261,59 @@ test("an empty Waiting page has one empty message without redundant filters", as
   await expect(page.getByRole("group",{name:"Filter what's waiting"})).toHaveCount(0);
   if (process.env.DOM_SHOTS_DIR) await page.screenshot({path:process.env.DOM_SHOTS_DIR + "/waiting.png",animations:"disabled"});
 });
+
+for (const reducedMotion of ["no-preference", "reduce"] as const) {
+  test(`loading placeholders skip the first paint and still appear on slow reads (${reducedMotion})`, async ({page}) => {
+    await page.emulateMedia({reducedMotion});
+    await page.addInitScript(() => localStorage.setItem("dom-look", "new"));
+    await page.goto("/app/system");
+    await expect(page.locator('[aria-controls="chat-details"]')).toBeVisible();
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/setup", async route => {
+      await hold;
+      await route.fulfill({status:503, json:{detail:"Checklist unavailable"}});
+    });
+    await page.getByRole("button", {name:"All settings sections"}).click();
+    await page.evaluate(() => {
+      const main = document.querySelector("main")!;
+      const observer = new MutationObserver(() => {
+        const panel = main.querySelector("[data-skeleton]");
+        if (!panel) return;
+        observer.disconnect();
+        main.dataset.initialInk = getComputedStyle(panel).opacity;
+      });
+      observer.observe(main, {childList:true, subtree:true});
+    });
+    await page.getByRole("menuitem", {name:"Setup"}).click();
+    const panel = page.locator("main [data-skeleton]").first();
+    try {
+      await expect(page.getByText("Loading the checklist…")).toBeAttached();
+      await expect(page.locator("main")).toHaveAttribute("data-initial-ink", "0");
+      await expect(panel).toHaveCSS("opacity", "1");
+      if (reducedMotion === "reduce") await expect(panel.locator(".skeleton").first()).toHaveCSS("animation-name", "none");
+    } finally {
+      release();
+    }
+    await expect(page.getByText("Couldn't load the checklist")).toBeVisible();
+    await expect(panel).toHaveCount(0);
+  });
+}
+
+test("the desktop rail gets out of the way on navigation and the canvas stays put at scroll boundaries", async ({page}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("dom-look", "new");
+    localStorage.setItem("dom-sidebar", "collapsed");
+  });
+  await page.goto("/app/today");
+  const rail = page.locator("aside").first();
+  const settings = rail.getByRole("link", {name:"Settings"});
+  await settings.hover();
+  await expect(rail).toHaveAttribute("data-peek", "true");
+  await settings.click({position:{x:12,y:18}});
+  await expect(page.locator('[aria-controls="chat-details"]')).toBeVisible();
+  await expect(rail).not.toHaveAttribute("data-peek", "true", {timeout:1200});
+  await expect(page.locator("html")).toHaveCSS("overscroll-behavior-y", "none");
+  await page.setViewportSize({width:375,height:568});
+  await expect(page.locator("html")).toHaveCSS("overscroll-behavior-y", "auto");
+});

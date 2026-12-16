@@ -284,7 +284,7 @@
         </div>
       {:else}
         <p class="sr-only" role="status">Loading your chats…</p>
-        <div class="grid gap-2 px-1" aria-hidden="true">{#each [0, 1, 2] as index (index)}<div class="skeleton h-14 rounded-xl"></div>{/each}</div>
+        <div class="grid gap-2 px-1" aria-hidden="true" data-skeleton>{#each [0, 1, 2] as index (index)}<div class="skeleton h-14 rounded-xl"></div>{/each}</div>
       {/if}
       <div class="mt-4 grid gap-1 border-t pt-3">
         <a href={waiting.href} class="flex min-h-11 items-center gap-2 rounded-xl px-2.5 text-meta font-semibold outline-none hover:bg-look-hover">
@@ -305,7 +305,7 @@
             <Button variant="outline" onclick={onretrylist}>Try again</Button>
           </StatusNote>
         {:else}
-          <div class="grid gap-3 p-4" aria-hidden="true">{#each [0, 1, 2] as index (index)}<div class={cn("skeleton h-12 w-2/3 rounded-2xl", index % 2 && "ml-auto")}></div>{/each}</div>
+          <div class="grid gap-3 p-4" aria-hidden="true" data-skeleton>{#each [0, 1, 2] as index (index)}<div class={cn("skeleton h-12 w-2/3 rounded-2xl", index % 2 && "ml-auto")}></div>{/each}</div>
         {/if}
       {:else}
         {#if chatId === null && home && !home.setup}

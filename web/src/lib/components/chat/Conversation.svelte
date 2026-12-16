@@ -458,7 +458,7 @@
       </StatusNote>
     {:else if !loaded}
       <p class="sr-only" role="status">Loading the conversation…</p>
-      <div class="grid gap-3" aria-hidden="true">
+      <div class="grid gap-3" aria-hidden="true" data-skeleton>
         {#each [0, 1, 2] as index (index)}<div class="skeleton h-12 w-2/3 rounded-2xl {index % 2 ? 'ml-auto' : ''}"></div>{/each}
       </div>
     {:else}

@@ -27,7 +27,7 @@
 
 {#if label}<p class="sr-only" role="status">{label}</p>{/if}
 {#if sections}
-  <div class="mb-5 flex gap-5 overflow-hidden border-b pb-1" aria-hidden="true">
+  <div class="mb-5 flex gap-5 overflow-hidden border-b pb-1" aria-hidden="true" data-skeleton>
     {#each Array.from({ length: sections }, (_, index) => index) as index (index)}
       <div class={cn(bone, "my-2.5 h-4 shrink-0", index % 2 ? "w-24" : "w-16")}></div>
     {/each}

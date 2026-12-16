@@ -923,7 +923,7 @@
     <Button variant="secondary" onclick={load}>Retry</Button>
   </StatusNote>
 {:else if models === null}
-  <Skeleton shape="cards" sections={4} label="Loading settings…" />
+  <Skeleton shape="cards" label="Loading settings…" />
 {:else}
   {@const settings = models}
   {#if settings.restart_required || servicesRestart}

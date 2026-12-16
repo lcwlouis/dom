@@ -348,6 +348,13 @@
        Overlay scrollbars (phones, a Mac's default) take no room either way. */
     overflow-y: scroll;
   }
+  /* Keep the whole dashboard (including the rail) from bouncing at the ends of
+     a desktop scroll. Leave phone gestures and horizontal history swipes alone. */
+  @media (min-width: 64rem) and (pointer: fine) {
+    html:has(.dashboard-new) {
+      overscroll-behavior-y: none;
+    }
+  }
   body {
     @apply min-h-dvh;
   }
@@ -386,6 +393,16 @@
     background-size: 200% 100%;
     animation: skeleton-sweep 1.6s ease-in-out infinite;
   }
+  /* Reserve space immediately, but skip the flash of temporary cards on a
+     fast read. The live status is outside the decorative shapes. Reduced
+     motion keeps the same delay with no fade or sweep. */
+  .dashboard-new [data-skeleton] {
+    animation: skeleton-reveal var(--motion-quick) ease-out 220ms backwards;
+  }
+  .dashboard-new [data-skeleton] .skeleton {
+    animation: none;
+    background: var(--raised);
+  }
   @media (prefers-reduced-motion: reduce) {
     .skeleton {
       animation: none;
@@ -399,6 +416,11 @@
   .kicker {
     @apply font-mono text-[0.7rem] tracking-[0.16em] uppercase text-muted-foreground;
   }
+}
+
+@keyframes skeleton-reveal {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 @keyframes skeleton-sweep {

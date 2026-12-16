@@ -93,6 +93,43 @@ test("a delayed preview or folder cannot follow a switch to another area", async
   await expect(page.getByRole("button",{name:/Upload|Delete/})).toHaveCount(0);
 });
 
+test("switching locations clears the preview immediately without flashing placeholder rows", async ({page}) => {
+  await files(page);
+  await page.goto("/app/work/files");
+  const tree = page.getByRole("navigation", {name:"File explorer"});
+  await tree.getByText("rates.csv").click();
+  await expect(page.locator("pre")).toContainText("rates.csv");
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/files/list?*", async route => { await held; await route.fallback(); });
+  // Sample the browser's own loading animation at fixed offsets, independent
+  // of how long Playwright or the server takes to answer.
+  await page.evaluate(() => {
+    const pane = document.querySelector(".explorer")!;
+    const observer = new MutationObserver(() => {
+      const rows = pane.querySelector("[data-skeleton]");
+      if (!rows) return;
+      observer.disconnect();
+      const animation = rows.getAnimations()[0];
+      const samples = [40, 120, 200, 400].map(ms => {
+        if (animation) animation.currentTime = ms;
+        return getComputedStyle(rows).opacity;
+      });
+      pane.setAttribute("data-samples", samples.join(","));
+    });
+    observer.observe(pane, {childList:true, subtree:true});
+  });
+  try {
+    await tree.getByText("Dom's files").click();
+    await expect(page.locator("pre")).toHaveCount(0);
+    await expect(page.locator(".explorer")).toHaveAttribute("data-samples", "0,0,0,1");
+    await expect(tree.getByText("rates.csv")).toHaveCount(0);
+  } finally {
+    release();
+  }
+  await expect(page.getByText(/What Dom may read/)).toBeVisible();
+});
+
 test("folder retry is visible and targets the failed folder", async ({page}) => {
   await files(page);
   await page.route("**/api/files/list?*path=inbox", route => route.fulfill({status:404,json:{detail:"Missing directory"}}), {times:1});
