@@ -97,7 +97,7 @@ test.describe("chat workspace drafts and sends", () => {
     await room(page, /^Weekend crew/).click();
     await expect(page).toHaveURL(new RegExp(`[?&]chat=${GROUP}\\b`));
     await expect(groupNote(page)).toBeEnabled();
-    await expect(groupNote(page)).toBeFocused(); // focus lands in the composer after a switch
+    await expect(groupNote(page)).not.toBeFocused(); // read first, write only on purpose
     await expect(page.getByText("Only Dom sees this, on his next turn in Weekend crew. Nothing is posted in the chat.")).toBeVisible();
     await groupNote(page).fill("Draft for the group");
 
@@ -287,7 +287,8 @@ test.describe("chat workspace on a phone", () => {
     await room(page, /^Dom/).click();
     await expect(page.getByRole("log", { name: "Conversation with Dom" })).toBeVisible();
     await expect(dmDraft(page)).toHaveValue("Phone draft");
-    await expect(dmDraft(page)).toBeFocused();
+    await expect(page.locator("[data-chat-title]")).toBeFocused();
+    await expect(dmDraft(page)).not.toBeFocused();
 
     // A side thread takes the screen; closing it returns to the conversation as it was.
     await page.getByRole("button", { name: /^Side thread · 2 messages/ }).click();

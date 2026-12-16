@@ -100,12 +100,13 @@
   --chart-5: #ee7fac;
 }
 
-/* The new look (the 12 Dec redesign; lib/look.svelte.ts). It applies only inside an element a surface opts into with
-   data-look="new" (kit/LookScope.svelte, and the portalled content it opens), never from a root attribute alone, so a
-   page that hasn't moved looks the same with the switch on or off. Paper and ink carry reading contrast; green marks
+/* The dashboard shell and the new surfaces share one palette. Portalled content gets the same
+   tokens through LookScope. The gallery keeps its independent preview switch.
+   Paper and ink carry reading contrast; green marks
    navigation, primary actions and what's selected, apricot draws attention, lilac marks who has access, and focus is
    its own blue so it never reads as a selection. The error, warning, status and chart tokens are the app's own. Every
    text pair is checked for WCAG AA by tests/test_dashboard_app.py, so keep the --name: #hex; form. */
+[data-theme="light"] .dashboard-new,
 [data-theme="light"] [data-look="new"] {
   color-scheme: light;
   --canvas: #faf8f2;
@@ -136,6 +137,7 @@
   --bar: #6a927f;
 }
 
+[data-theme="dark"] .dashboard-new,
 [data-theme="dark"] [data-look="new"] {
   color-scheme: dark;
   --canvas: #12241f;
@@ -167,6 +169,11 @@
 }
 
 /* shadcn-svelte's names resolve where they are declared, so the scope maps them again onto its own tokens. */
+.dashboard-new {
+  background: var(--canvas);
+  color: var(--text);
+}
+.dashboard-new,
 [data-look="new"] {
   --radius: 1.125rem;
   --background: var(--canvas);
@@ -195,6 +202,15 @@
 [data-look="new"] [data-force="focus"] :is(a[href], button) {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
+}
+
+/* The text area and its frame are one target. Buttons still get their own keyboard ring. */
+[data-look="new"] [data-composer] fieldset:has(textarea:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+[data-look="new"] [data-composer] textarea:focus-visible {
+  outline: none;
 }
 
 /* Motion: calm, short and answering the owner. Reduced motion drops every duration to nothing; the

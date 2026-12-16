@@ -46,6 +46,7 @@
   import { navigate, route } from "$lib/router.svelte";
   import Markdown from "$lib/components/markdown/Markdown.svelte";
   import * as Tabs from "$lib/components/ui/tabs";
+  import { look } from "$lib/look.svelte";
   import PageHeader from "$lib/components/PageHeader.svelte";
   import PageTabs from "$lib/components/PageTabs.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
@@ -492,10 +493,17 @@
   const count = (n: number) => n.toLocaleString("en-US");
 </script>
 
-{#if !embedded}<PageHeader kicker={destination.label} title="Memory" subtitle={tab?.blurb ?? destination.blurb} />{/if}
+{#if !embedded}
+  <PageHeader kicker={destination.label} title={look.on ? "Library" : "Memory"} subtitle={tab?.blurb ?? destination.blurb} />
+  {#if look.on && !onReview}
+    <PageTabs {destination} {tab} />
+    <p class="mb-3 text-sm">Audience unavailable · <a class="underline" href={shell.layered ? "/app/memory/inbox" : "/app/memory/review"}>Review</a>
+      · Journal files are fiction.</p>
+  {/if}
+{/if}
 
 {#snippet actions()}
-  <PageTabs {destination} {tab} class="mr-auto max-w-full min-w-0" />
+  {#if !look.on}<PageTabs {destination} {tab} class="mr-auto max-w-full min-w-0" />{/if}
   <!-- On a phone these are icon buttons, one row under the header. -->
   <div class="flex flex-wrap items-center gap-2">
     <PageAction href="/api/memory/export" download size="sm" icon={Download} label="Export memory" />

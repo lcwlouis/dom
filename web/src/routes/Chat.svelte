@@ -62,13 +62,18 @@
 
   const abort = new AbortController();
   let listFailed = $state(false);
+  // A poll and a refresh after a turn can overlap. Only the latest read may update room visibility.
+  let listRequest = 0;
   async function loadList() {
+    const request = ++listRequest;
     try {
-      list = await getJSON<ChatList>("/api/chats/list", abort.signal);
+      const next = await getJSON<ChatList>("/api/chats/list", abort.signal);
+      if (request !== listRequest || abort.signal.aborted) return;
+      list = next;
       listFailed = false;
     } catch {
       // the switcher keeps the last list it had
-      if (!abort.signal.aborted) listFailed = true;
+      if (request === listRequest && !abort.signal.aborted) listFailed = true;
     }
   }
   async function loadChats() {

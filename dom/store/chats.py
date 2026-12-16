@@ -24,6 +24,7 @@ from dom.store.store import (
 )
 
 log = logging.getLogger("dom.store")
+_LISTED_CHAT = "c.authorization_status = 'approved' AND c.reachable = 1 AND c.hidden = 0"
 
 
 @dataclass(frozen=True)
@@ -751,6 +752,16 @@ class ChatsMixin:
             (after, owner, groups, friends, limit),
         )]
 
+    async def is_listed_chat(self, chat_id: int) -> bool:
+        """Same visibility as list_approved_chats, without loading every room for each thumbnail."""
+        return await self._run(self._is_listed_chat, str(chat_id))
+
+    def _is_listed_chat(self, chat_id: str) -> bool:
+        return self._conn.execute(
+            f"SELECT 1 FROM chats c WHERE c.chat_id = ? AND {_LISTED_CHAT}",
+            (chat_id,),
+        ).fetchone() is not None
+
     async def list_approved_chats(self) -> list[dict[str, Any]]:
         """Read-only (never creates a row): every approved, reachable chat with its presence columns, when it last
         saw a message and, for private chats, the other person's name. The owner's DM always comes first."""
@@ -767,7 +778,7 @@ class ChatsMixin:
             # a DM they never wrote in yet (or whose messages are gone) is still theirs: never called by its number
             "(SELECT NULLIF(p.display_name, '') FROM people_identities p "
             "WHERE CAST(c.chat_id AS INTEGER) > 0 AND p.telegram_user_id = CAST(c.chat_id AS INTEGER))) AS peer_name "
-            "FROM chats c WHERE c.authorization_status = 'approved' AND c.reachable = 1 AND c.hidden = 0"
+            f"FROM chats c WHERE {_LISTED_CHAT}"
         )]
         chats.sort(key=lambda chat: chat["last_activity"] or "", reverse=True)
         chats.sort(key=lambda chat: not self._is_owner_chat(chat["chat_id"]))

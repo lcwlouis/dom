@@ -14,8 +14,9 @@
   // fit, a named menu at its end lists every section. The current one is held apart from a hovered one by a fill, a
   // bar under its label and its weight, not by one shared tint. Its look is the new look's: use it inside a LookScope.
   type Item = { value: string; label: string; href?: string; count?: number };
-  let { items, current, label = "Sections" }: { items: Item[]; current?: string; label?: string } = $props();
+  let { items, more = [], current, label = "Sections" }: { items: Item[]; more?: Item[]; current?: string; label?: string } = $props();
 
+  const secondary = $derived(more.find(item => item.value === current));
   let strip = $state<HTMLUListElement | null>(null);
   let overflowing = $state(false);
   $effect(() => {
@@ -60,16 +61,18 @@
         </li>
       {/each}
     </ul>
-    {#if overflowing}
+    {#if overflowing || more.length}
       <DropdownMenu.Root>
         <DropdownMenu.Trigger
           aria-label={`All ${label.toLowerCase()}`}
-          class="grid size-11 shrink-0 place-items-center rounded-xl text-muted-foreground look-hover:bg-look-hover look-hover:text-foreground look-active:bg-tint"
+          class={cn("inline-flex h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-xl px-3 text-sm font-medium text-muted-foreground hover:bg-raised hover:text-foreground", secondary && "bg-tint text-signal-strong")}
         >
+          {#if more.length}<span class="max-sm:hidden">More</span>{/if}
           <Ellipsis class="size-4" aria-hidden="true" />
         </DropdownMenu.Trigger>
         <DropdownMenu.Content align="end" aria-label={`All ${label.toLowerCase()}`} class="max-w-[min(18rem,calc(100vw-2rem))]">
-          {#each items as item (item.value)}
+          {#each (overflowing ? [...items, ...more] : more) as item (item.value)}
+            {#if overflowing && item === more[0]}<DropdownMenu.Separator />{/if}
             <DropdownMenu.Item class="min-h-11 whitespace-normal">
               {#snippet child({ props })}
                 <a {...props} href={item.href} aria-current={item.value === current ? "page" : undefined} class={cn(props.class as string, "aria-[current=page]:font-semibold aria-[current=page]:text-signal-strong")}>

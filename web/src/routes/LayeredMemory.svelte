@@ -8,7 +8,7 @@
 </script>
 
 {#if look.on}
-  <LookScope class="-mx-4 min-w-0 px-4 pt-4 pb-[calc(2rem+env(safe-area-inset-bottom))] sm:mx-0 sm:rounded-3xl sm:px-5">
+  <LookScope class="min-w-0 pb-[calc(2rem+env(safe-area-inset-bottom))]">
     <LayeredMemoryNewLook {...props} />
   </LookScope>
 {:else}

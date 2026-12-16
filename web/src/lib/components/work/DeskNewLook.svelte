@@ -331,7 +331,7 @@
         data-active-build-row=""
         class="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-surface px-4 py-3"
       >
-        <div class="min-w-0 flex-1 grid gap-1">
+        <div class="grid min-w-0 flex-[1_1_18rem] gap-1">
           <div class="flex flex-wrap items-center gap-2">
             <StatusGlyph status={deskStatusMap[activeTask.status] ?? "running"} />
             <span class="font-medium text-foreground [overflow-wrap:anywhere]">{shortTitle(activeTask.brief)}</span>

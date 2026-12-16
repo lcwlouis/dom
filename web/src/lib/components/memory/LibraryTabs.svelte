@@ -8,6 +8,4 @@
   })));
 </script>
 
-<div class="mb-4 min-w-0">
-  <SectionTabs label="Library sections" current={tab?.id ?? "notes"} {items} />
-</div>
+<SectionTabs label="Library sections" current={tab?.id ?? "notes"} {items} />

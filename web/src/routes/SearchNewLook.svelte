@@ -89,7 +89,7 @@
 
 <form role="search" onsubmit={submit} class="mb-4 flex flex-wrap items-end gap-2 rounded-2xl border bg-surface p-3">
   <label for="search-page-query" class="sr-only">Search Dom</label>
-  <div class="grid min-w-0 flex-1 gap-2">
+  <div class="grid min-w-0 flex-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
     <Input id="search-page-query" type="search" bind:value maxlength={200} placeholder="Search chats, memory, work…" class="min-h-11 text-base" />
     <SearchMode
       {meaning}

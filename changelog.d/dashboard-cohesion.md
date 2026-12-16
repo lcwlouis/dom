@@ -1,0 +1,1 @@
+- **More room for chats and settings.** In the new look, opening a conversation leaves the keyboard closed. Chats show the Telegram picture Dom can see for each group or friend, with initials when a picture is unavailable. Today keeps the waiting list compact even on a busy calendar day. Settings has one navigation row, with Setup under More.

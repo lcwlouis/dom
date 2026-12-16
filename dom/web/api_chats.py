@@ -26,6 +26,7 @@ from dom.telegram import owner
 from dom.traits import NAMES
 from dom.web.api import _line, _local, _when
 from dom.web.api_talk import _media, _message_turns
+from dom.web.chat_photos import ChatPhotos
 from dom.web.model_settings import _input
 from dom.web.shared import WHO, _chats, _title, owner_app, presence_rows
 from dom.web.studio_settings import MediaStanding, media_standing
@@ -35,7 +36,8 @@ log = logging.getLogger("dom.web")
 STICKER_PREVIEWS = "/api/stickers/previews"
 STICKER_SETS = "/api/stickers/sets"
 CHAT_LIST = "/api/chats/list"
-GUARDED_GETS = {CHAT_LIST}  # each chat's last line: same-site browsers only, like Talk's own read
+CHAT_PHOTO = "/api/chats/photo"
+GUARDED_GETS = {CHAT_LIST, CHAT_PHOTO}
 JSON_POSTS = {
     "/api/chats/action", "/api/chats/preset", "/api/chats/traits", "/api/chats/traits/reset",
     "/api/chats/reachability", "/api/chats/hide", "/api/chats/forget", "/api/chats/fresh", "/api/chats/check-back",
@@ -174,6 +176,21 @@ def _list_title(chat: dict, owner_id: int) -> str:
     if title == str(chat["id"]) or title.endswith(f" {chat['id']}"):
         return "A group with no name" if chat["id"] < 0 else "A friend's DM"
     return title
+
+
+@router.get(CHAT_PHOTO)
+async def chat_photo(request: Request, chat_id: int) -> Response:
+    """Only the owner's switcher can request a thumbnail, and only for a listed conversation."""
+    app = owner_app(request)
+    if chat_id == app.owner_id or not await app.store.is_listed_chat(chat_id):
+        raise HTTPException(404, "Unknown chat.")
+    state = request.app.state
+    if not hasattr(state, "chat_photos"):
+        state.chat_photos = ChatPhotos()
+    photo = await state.chat_photos.read(app.bot, chat_id)
+    if photo and not await app.store.is_listed_chat(chat_id):
+        raise HTTPException(404, "Unknown chat.")
+    return Response(photo, media_type="image/jpeg") if photo else Response(status_code=204)
 
 
 @router.get(CHAT_LIST)

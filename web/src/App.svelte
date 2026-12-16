@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { look, provideLookScope } from "$lib/look.svelte";
   import Sidebar from "$lib/components/shell/Sidebar.svelte";
   import TopBar from "$lib/components/shell/TopBar.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
@@ -48,6 +49,8 @@
   const setupModule = $derived(route.path.startsWith(`${setupWizard}/`) ? route.path.slice(setupWizard.length + 1).split("/")[0] : undefined);
   const isGallery = $derived(route.path === gallery.href);
   const isWaiting = $derived(route.path === waiting.href);
+  // Match overlays opened from the shell and from secondary pages to the active dashboard.
+  provideLookScope(() => look.on && !isGallery ? "new" : undefined);
   const isSearch = $derived(route.path === search.href);
   const isSecret = $derived(route.path === secretEntry.href);
   const where = $derived(locate(route.path));
@@ -147,6 +150,7 @@
   </a>
   <!-- The sidebar folds to a rail; the columns ease between widths, unless the owner asks for less motion. -->
   <div
+    class:dashboard-new={look.on && !isGallery}
     class={cn(
       "min-h-dvh lg:grid lg:transition-[grid-template-columns] lg:duration-200 lg:ease-out motion-reduce:transition-none",
       fill &&
@@ -168,6 +172,7 @@
         tabindex="-1"
         class={cn(
           "mx-auto max-w-[68rem] px-4 pt-2 pb-10 outline-none sm:px-6 lg:px-9 lg:pt-1 lg:pb-14",
+          fill && look.on && "lg:pb-4",
           fill && "max-lg:flex max-lg:min-h-0 max-lg:w-full max-lg:flex-1 max-lg:flex-col max-lg:pb-3",
         )}
       >

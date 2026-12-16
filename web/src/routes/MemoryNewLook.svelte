@@ -52,9 +52,5 @@
   <a class="my-3 inline-flex min-h-11 items-center underline" href="/app/memory?files=1">File editor, core memories and imports</a>
 {:else}
   <!-- Keep the existing file workspace, review decisions and embedded Inbox queue together. -->
-  {#if !props.embedded}
-    <p class="mb-3 text-sm">Audience unavailable · <a class="underline" href={shell.layered ? "/app/memory/inbox" : "/app/memory/review"}>Review</a>
-      · Journal files are fiction.</p>
-  {/if}
   {#key params.get("file")}<MemoryClassic {...props} />{/key}
 {/if}
