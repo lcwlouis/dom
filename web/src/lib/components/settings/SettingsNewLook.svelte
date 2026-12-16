@@ -574,10 +574,17 @@
 {#snippet permissionRow(item: Control)}
   {@const open = candidate?.id === item.id}
   {@const unavailable = "available" in item && !item.available}
-  <li class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-4">
+  {@const guide = "docs/guides/models-and-providers.md#subscription-agents-pilot"}
+  {@const suffix = "; see " + guide + "."}
+  <li class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 px-5 py-4">
     <div class="min-w-0 flex-1 basis-60">
       <p class="font-semibold">{item.label}</p>
-      <p class="mt-1 text-sm text-muted-foreground">{item.description}</p>
+      <p class="mt-1 text-sm text-muted-foreground">
+        {#if item.id.startsWith("acp_") && item.description.endsWith(suffix)}
+          {item.description.slice(0, -suffix.length)}.
+          <a class="underline" href={"https://github.com/lcwlouis/dom/blob/main/" + guide} target="_blank" rel="noopener noreferrer">Setup guide ↗</a>
+        {:else}{item.description}{/if}
+      </p>
       {#if unavailable || ("available" in item && item.id.startsWith("studio_"))}
         <Facts configured={item.id.startsWith("studio_") && "available" in item ? item.available : undefined}
           working={unavailable ? false : undefined} />

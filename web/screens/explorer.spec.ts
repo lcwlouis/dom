@@ -59,6 +59,14 @@ test("Files keeps the expanded tree and one selected path, then clears the previ
   await expect(preview).toContainText("inbox/June/schedule.py");
   await expect(rows.first()).toHaveAttribute("aria-current","true");
   await capture(page, "code");
+  // Keep the workstation clipboard untouched.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {value: {
+      writeText: async (value: string) => { document.body.dataset.copied = value; }
+    }});
+  });
+  await page.getByRole("button", {name:"Copy preview"}).click();
+  await expect(page.locator("body")).toHaveAttribute("data-copied", /^# inbox\/June\/schedule\.py/);
   await rows.last().click();
   await expect(preview).toHaveCount(0);
   await expect(page.locator("pre")).toContainText("inbox/schedule.py");
@@ -223,4 +231,32 @@ test("uploads stay in the chosen directory and delete still requires confirmatio
   await page.getByRole("button",{name:"Delete schedule.py"}).click();
   await dialog.getByRole("button",{name:"Delete",exact:true}).click();
   await expect.poll(() => deleted).toEqual(["inbox/schedule.py"]);
+});
+
+test("the phone tree switches files directly and keeps the nested path visible", async ({page}) => {
+  await page.setViewportSize({width:375,height:568});
+  await files(page);
+  await page.goto("/app/work/files");
+  const trigger = page.getByRole("button", {name:"Open file explorer"});
+  const tree = page.getByRole("navigation", {name:"File explorer"});
+  await trigger.click();
+  await tree.getByRole("button", {name:"inbox"}).click();
+  await tree.getByRole("button", {name:"June"}).click();
+  const rows = tree.getByRole("button", {name:"schedule.py"});
+  await expect(rows).toHaveCount(2);
+  await rows.first().click();
+  await expect(tree).toHaveCount(0);
+  await expect(page.locator("pre")).toContainText("inbox/June/schedule.py");
+  const trail = page.getByRole("navigation", {name:"Folder",exact:true});
+  await expect(trail.getByRole("button")).toHaveText(["Workspace","inbox","June"]);
+  await trigger.click();
+  await expect(rows.first()).toHaveAttribute("aria-current", "true");
+  await capture(page, "phone-tree");
+  await tree.getByRole("button", {name:"rates.csv"}).click();
+  await expect(page.locator("pre")).toContainText("rates.csv");
+  await expect(trail.getByRole("button")).toHaveText(["Workspace"]);
+  await trigger.click();
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+  await expect(page.locator("pre")).toContainText("rates.csv");
 });

@@ -14,6 +14,11 @@
   import Monitor from "@lucide/svelte/icons/monitor";
   import PanelsTopLeft from "@lucide/svelte/icons/panels-top-left";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
+  import * as Drawer from "$lib/components/ui/sheet";
+  import PanelLeft from "@lucide/svelte/icons/panel-left";
+  import ChevronDown from "@lucide/svelte/icons/chevron-down";
+  import Copy from "@lucide/svelte/icons/copy";
+  import { toast } from "$lib/toast.svelte";
   import Sheet from "@lucide/svelte/icons/sheet";
   import Trash2 from "@lucide/svelte/icons/trash-2";
   import Upload from "@lucide/svelte/icons/upload";
@@ -59,6 +64,25 @@
   let wrap = $state(true);
   let brokenImage = $state(false);
   let rootClosed = $state(false);
+  let drawer = $state(false);
+  let crumbsBar = $state<HTMLElement>();
+  $effect(() => {
+    if (wide.current) drawer = false;
+  });
+  $effect(() => {
+    void path;
+    void selected;
+    if (crumbsBar) crumbsBar.scrollLeft = crumbsBar.scrollWidth;
+  });
+
+  async function copyPreview(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.show("ok", "Copied preview.");
+    } catch {
+      toast.show("error", "Couldn't copy the preview. Select the text to copy it.");
+    }
+  }
   // Navigation resets the reading position. Fetching more of the same file leaves it alone.
   $effect(() => {
     void area; void path; void selected;
@@ -123,7 +147,11 @@
           data-dir={folder ? rel : undefined} data-file={folder ? undefined : entry.name} data-parent={dir}
           aria-expanded={folder ? !!child : undefined}
           aria-current={(selected ?? path) === rel ? "true" : undefined}
-          onkeydown={move} onclick={() => child ? collapse(rel) : open(entry, dir)}>
+          onkeydown={move} onclick={() => {
+            if (child) collapse(rel);
+            else open(entry, dir);
+            if (!folder) drawer = false;
+          }}>
           {#if folder}<ChevronRight class={child ? "size-3 shrink-0 rotate-90" : "size-3 shrink-0"} aria-hidden="true" />
           {:else}<span class="w-3 shrink-0"></span>{/if}
           {@render icon(entry, !!child)}
@@ -138,39 +166,79 @@
   </ul>
 {/snippet}
 
+{#snippet roots()}
+  <ul bind:this={tree} class="min-h-0 flex-1 overflow-auto p-2">
+    {#each AREAS as item (item.id)}
+      {@const active = area === item.id}
+      {@const Glyph = icons[item.id]}
+      {@const root = active && !rootClosed ? folders.get("") : undefined}
+      <li>
+        <button type="button" class="node font-medium" aria-pressed={active}
+          aria-expanded={item.id === "guest" ? undefined : !!root}
+          aria-current={active && !selected && !path ? "true" : undefined}
+          onkeydown={move} onclick={() => {
+            if (!active) switchArea(item.id);
+            else if (item.id !== "guest") {
+              if (path || selected || failed) load("");
+              else rootClosed = !rootClosed;
+            }
+            if (item.id === "guest") drawer = false;
+          }}>
+          <ChevronRight class={root ? "size-3 shrink-0 rotate-90" : "size-3 shrink-0"} aria-hidden="true" />
+          <Glyph class="size-4 shrink-0 text-signal" aria-hidden="true" />{item.label}
+        </button>
+        {#if root}{@render branch("", root)}{/if}
+      </li>
+    {/each}
+  </ul>
+{/snippet}
+
+{#snippet actions(rel: string, name: string)}
+  {#if preview?.kind === "text"}
+    {@const text = preview.text}
+    <Button size="sm" variant={wrap ? "secondary" : "ghost"} aria-pressed={wrap} onclick={() => wrap = !wrap}>Wrap</Button>
+    <IconButton label="Copy preview" icon={Copy} onclick={() => copyPreview(text)} />
+  {/if}
+  <IconButton label={`Download ${name}`} icon={Download} href={raw(rel,true)} download={name} />
+  {#if listing?.writable}
+    <IconButton label={`Delete ${name}`} icon={Trash2} disabled={busy} onclick={() => remove(rel)} />
+  {/if}
+  {#if wide.current}<IconButton label="Close preview" icon={X} onclick={back} />{/if}
+{/snippet}
+
 <div class="explorer overflow-hidden rounded-xl border bg-surface text-sm">
   {#if wide.current}
     <nav aria-label="File explorer" class="flex min-h-0 flex-col border-r bg-rail/45">
       <h2 class="flex h-12 shrink-0 items-center border-b px-4 font-semibold">Explorer</h2>
-      <ul bind:this={tree} class="min-h-0 flex-1 overflow-auto p-2">
-        {#each AREAS as item (item.id)}
-          {@const active = area === item.id}
-          {@const Glyph = icons[item.id]}
-          {@const root = active && !rootClosed ? folders.get("") : undefined}
-          <li>
-            <button type="button" class="node font-medium" aria-pressed={active}
-              aria-expanded={item.id === "guest" ? undefined : !!root}
-              aria-current={active && !selected && !path ? "true" : undefined}
-              onkeydown={move} onclick={() => {
-                if (!active) switchArea(item.id);
-                else if (item.id !== "guest") {
-                  if (path || selected || failed) load("");
-                  else rootClosed = !rootClosed;
-                }
-              }}>
-              <ChevronRight class={root ? "size-3 shrink-0 rotate-90" : "size-3 shrink-0"} aria-hidden="true" />
-              <Glyph class="size-4 shrink-0 text-signal" aria-hidden="true" />{item.label}
-            </button>
-            {#if root}{@render branch("", root)}{/if}
-          </li>
-        {/each}
-      </ul>
+      {@render roots()}
     </nav>
   {:else}
-    <select class="h-11 w-full border-b bg-raised px-3 font-medium" aria-label="File location" value={area}
-      onchange={(event) => switchArea(event.currentTarget.value as Area)}>
-      {#each AREAS as item (item.id)}<option value={item.id}>{item.label}</option>{/each}
-    </select>
+    <div class="flex items-center gap-1 border-b bg-raised px-2">
+      <Drawer.Root bind:open={drawer}>
+        <Drawer.Trigger class="flex min-h-11 items-center gap-2 px-2 font-medium text-signal-strong" aria-label="Open file explorer">
+          <PanelLeft class="size-4" aria-hidden="true" />Explorer
+        </Drawer.Trigger>
+        <Drawer.Content class="w-[min(22rem,92vw)]" onswipe={() => drawer = false}>
+          <div class="flex items-center justify-between border-b px-4 py-2">
+            <Drawer.Title class="font-semibold">Explorer</Drawer.Title>
+            <Drawer.Close class="grid size-11 place-items-center" aria-label="Close file explorer"><X class="size-4" /></Drawer.Close>
+          </div>
+          <Drawer.Description class="sr-only">Expand folders and select a file to preview it.</Drawer.Description>
+          <nav aria-label="File explorer" class="flex min-h-0 flex-1 flex-col">
+            {@render roots()}
+          </nav>
+          {#if failed}<p role="alert" class="p-3 text-coral">Couldn't open folder. {failed}</p>{/if}
+          <Button variant="secondary" class="m-3" onclick={() => drawer = false}>Return to Files</Button>
+        </Drawer.Content>
+      </Drawer.Root>
+      <div class="relative ml-auto min-w-0">
+        <select class="h-11 w-full appearance-none bg-transparent pl-3 pr-8 font-medium" aria-label="File location" value={area}
+          onchange={(event) => switchArea(event.currentTarget.value as Area)}>
+          {#each AREAS as item (item.id)}<option value={item.id}>{item.label}</option>{/each}
+        </select>
+        <ChevronDown aria-hidden="true" class="pointer-events-none absolute top-3.5 right-2 size-4" />
+      </div>
+    </div>
   {/if}
 
   <div class="flex min-h-0 min-w-0 flex-col">
@@ -179,17 +247,20 @@
         {#if !wide.current && (selected || path)}
           <IconButton icon={ArrowLeft} label={selected ? "Back to folder" : "Up one folder"} onclick={() => selected ? back() : load(parent(path))} />
         {/if}
-        <nav class="flex min-w-0 flex-1 flex-wrap items-center gap-x-1 px-1 py-1" aria-label="Folder">
-          {#if wide.current || !path}
-            <button type="button" class="crumb" onclick={() => load("")}>{location.label}</button>
-          {/if}
+        <nav bind:this={crumbsBar} class="no-scrollbar flex min-w-0 flex-1 items-center gap-x-1 overflow-x-auto px-1 py-1" aria-label="Folder">
+          <button type="button" class="crumb" onclick={() => load("")}>{location.label}</button>
           {#each crumbs as crumb, i}
-            {#if wide.current || i === crumbs.length - 1}
-              {#if wide.current}<ChevronRight class="size-3 text-muted-foreground" aria-hidden="true" />{/if}
-              <button type="button" class="crumb" title={crumb} onclick={() => load(crumbs.slice(0,i+1).join("/"))}>{crumb}</button>
-            {/if}
+            <ChevronRight class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <button type="button" class="crumb" title={crumb} onclick={() => load(crumbs.slice(0,i+1).join("/"))}>{crumb}</button>
           {/each}
+          {#if wide.current && selected && file}
+            <ChevronRight class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span class="max-w-full shrink-0 truncate font-semibold" title={file}>{file}</span>
+          {:else if wide.current && listing && !path && !pending}
+            <span class="truncate text-xs text-muted-foreground">{area === "workspace" ? "Shared with Dom and his desktop" : location.blurb}</span>
+          {/if}
         </nav>
+        {#if wide.current && selected && file}{@render actions(selected, file)}{/if}
         {#if listing?.writable && !selected}
           <Button variant="outline" size="sm" disabled={busy || pending || listing.full} onclick={upload}><Upload aria-hidden="true" />Upload</Button>
         {/if}
@@ -210,18 +281,13 @@
         {@const rel = selected}
         {@const Glyph = fileIcon(file)}
         <section aria-label={`Preview of ${rel}`} aria-live="polite">
-          <div class="sticky top-0 left-0 z-10 flex items-center gap-1 border-b bg-surface px-3 py-1.5">
-            <Glyph class="mr-1 size-4 shrink-0 text-signal" aria-hidden="true" />
-            <h2 class="min-w-0 flex-1 truncate font-semibold" title={file}>{file}</h2>
-            {#if preview?.kind === "text"}
-              <Button size="sm" variant={wrap ? "secondary" : "ghost"} aria-pressed={wrap} onclick={() => wrap = !wrap}>Wrap</Button>
-            {/if}
-            <IconButton label={`Download ${file}`} icon={Download} href={raw(rel,true)} download={file} />
-            {#if listing?.writable}
-              <IconButton label={`Delete ${file}`} icon={Trash2} disabled={busy} onclick={() => remove(rel)} />
-            {/if}
-            {#if wide.current}<IconButton label="Close preview" icon={X} onclick={back} />{/if}
-          </div>
+          {#if !wide.current}
+            <div class="flex items-center gap-1 border-b bg-surface px-3 py-1.5">
+              <Glyph class="mr-1 size-4 shrink-0 text-signal" aria-hidden="true" />
+              <h2 class="min-w-0 flex-1 truncate font-semibold" title={file}>{file}</h2>
+              {@render actions(rel, file)}
+            </div>
+          {/if}
           {#if previewFailed}
             <p role="alert" class="p-4 text-coral">Couldn't open this file. {previewFailed}</p>
           {:else if !preview}
@@ -245,9 +311,11 @@
           {/if}
         </section>
       {:else if listing}
-        <div class="px-4 py-3 text-xs text-muted-foreground">
-          {area === "workspace" ? "Shared with Dom and his desktop" : location.blurb}
-        </div>
+        {#if !wide.current}
+          <div class="px-4 py-3 text-xs text-muted-foreground">
+            {area === "workspace" ? "Shared with Dom and his desktop" : location.blurb}
+          </div>
+        {/if}
         {#if listing.entries.length}
           <div class="entry labels border-y bg-rail/40 text-xs font-medium text-muted-foreground">
             <span>Name</span><span class="max-lg:hidden">Modified</span><span>Size</span>
@@ -290,7 +358,8 @@
   .explorer { display: grid; grid-template-columns: minmax(0, 1fr); }
   .node, .crumb { border-radius: .375rem; text-align: left; }
   .node { display: flex; align-items: center; gap: .4rem; width: 100%; min-height: 2.1rem; padding: .2rem .4rem; }
-  .crumb { color: var(--text-muted); padding: .3rem; max-width: 100%; overflow-wrap: anywhere; }
+  .crumb { color: var(--text-muted); padding: .3rem; max-width: 100%; flex-shrink: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  @media (max-width: 767px) { .node { min-height: 2.75rem; } }
   .node:hover, .crumb:hover { background: var(--hover); }
   .node[aria-current] { background: var(--selected); color: var(--signal-strong); font-weight: 600; }
   .entry { display: grid; grid-template-columns: minmax(0,1fr) 3.5rem 4.5rem; gap: .5rem; align-items: center; min-height: 2.8rem; padding: .35rem .5rem .35rem 1rem; }

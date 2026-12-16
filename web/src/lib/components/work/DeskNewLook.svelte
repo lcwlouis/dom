@@ -308,44 +308,44 @@
       <InfoGlyph label="About the desktop">Dom has no computer to work on. Turn on desktop mode in his config to give him one.</InfoGlyph>
     </p>
   {:else}
-    {#if data.task?.status === "waiting_owner" && !(ended?.id === data.task.id && ended.steps === data.task.steps)}
-      {@const task = data.task}
-      <div class="rounded-xl border mb-3 border-status-waiting/50 bg-tint p-3">
-        <p class="flex items-center gap-1.5 font-semibold text-signal-strong">
-          Dom needs you
-          <InfoGlyph label="About handoffs">Logins you make here are kept for later tasks.</InfoGlyph>
-        </p>
-        <p class="mt-1 text-sm break-words">Dom needs you to log in{data.handoff_host ? ` on ${data.handoff_host}` : ""}: {task.error}</p>
-        <p class="mt-1 line-clamp-2 text-meta break-words text-muted-foreground">Task #{task.id}: {task.brief}</p>
-        <div class="mt-3 flex flex-wrap gap-2">
-          <Button href={data.viewer}>Open live viewer <ExternalLink data-icon="inline-end" aria-hidden="true" /></Button>
-          <Button variant="secondary" disabled={desk.busy} onclick={() => resume(task)}>I'm done, resume Dom</Button>
-        </div>
-      </div>
-    {/if}
+    {@const handoff = data.task?.status === "waiting_owner" && !(ended?.id === data.task.id && ended.steps === data.task.steps)}
+    {@const inlineComputer = data.task && data.status === "ready" && !data.error && data.containers.length <= 1}
     {#if data.task}
       {@const activeTask = data.task}
       {@const activeItem = items.find((i) => i.kind === "desk" && i.task.id === activeTask.id)}
       {@const age = formatObservationAge(activeTask.inspect)}
       <div
         data-active-build-row=""
-        class="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-surface px-4 py-3"
+        class="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 {handoff ? 'border-status-waiting/50 bg-tint' : 'bg-surface'}"
       >
         <div class="grid min-w-0 flex-[1_1_18rem] gap-1">
           <div class="flex flex-wrap items-center gap-2">
             <StatusGlyph status={deskStatusMap[activeTask.status] ?? "running"} />
-            <span class="font-medium text-foreground [overflow-wrap:anywhere]">{shortTitle(activeTask.brief)}</span>
+            <span class="font-medium text-foreground [overflow-wrap:anywhere]" title={activeTask.brief}>{shortTitle(activeTask.brief)}</span>
             <Badge variant="outline" class="font-mono text-[0.75rem]">Attempt {activeTask.attempt ?? 1}</Badge>
           </div>
-          <p class="text-sm text-foreground [overflow-wrap:anywhere]">{compactInspectLine(activeTask)}</p>
+          {#if handoff}
+            <p class="text-sm font-medium [overflow-wrap:anywhere]">
+              Dom needs you to log in{data.handoff_host ? ` on ${data.handoff_host}` : ""}: {activeTask.error}
+              <InfoGlyph label="About handoffs">Logins you make here are kept for later tasks.</InfoGlyph>
+            </p>
+          {:else}
+            <p class="text-sm text-foreground [overflow-wrap:anywhere]">{compactInspectLine(activeTask)}</p>
+          {/if}
           <p class="text-xs text-muted-foreground tabular-nums">
-            {lifecycleLabel(activeTask.status)}{age ? ` · ${age}` : ""} · {formatStepBudget(activeTask)}
+            {inlineComputer ? "Computer ready · " : ""}{lifecycleLabel(activeTask.status)}{age ? ` · ${age}` : ""} · {formatStepBudget(activeTask)}
           </p>
         </div>
-        <div class="flex shrink-0 flex-wrap items-center gap-2">
+        <div class="flex min-w-0 flex-wrap items-center gap-2">
+          {#if handoff}
+            <Button size="sm" href={data.viewer}>Open live viewer <ExternalLink data-icon="inline-end" aria-hidden="true" /></Button>
+            <Button size="sm" variant="secondary" disabled={desk.busy} onclick={() => resume(activeTask)}>I'm done, resume Dom</Button>
+          {:else if inlineComputer}
+            <Button size="sm" href={data.viewer} variant="secondary">Full-screen viewer <ExternalLink data-icon="inline-end" aria-hidden="true" /></Button>
+          {/if}
           <Button
             size="sm"
-            variant="default"
+            variant={handoff ? "outline" : "default"}
             onclick={() => openInspect(activeTask.id, activeTask.attempt ?? 1, "activity")}
           >
             <Eye data-icon="inline-start" aria-hidden="true" /> Inspect
@@ -393,29 +393,31 @@
     {/if}
 
     <!-- Computer state is independent of the active task. -->
-    <Card.Root class="mt-3 mb-5 py-3" aria-labelledby="desk-computer">
-      <Card.Content class="grid gap-3">
-        <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <Monitor class="size-5 text-signal" aria-hidden="true" />
-          <h2 id="desk-computer" class="text-title font-semibold">{data.containers.length > 1 ? data.container : "Computer"} {data.status}</h2>
-          <div class="ml-auto flex flex-wrap gap-2">
-            {#if data.status === "stopped" || data.status === "error"}
-              <Button size="sm" disabled={desk.busy} onclick={() => computer("start")}>{data.on_this_machine ? "Start computer" : "Connect to computer"}</Button>
-            {/if}
-            {#if data.status === "ready"}
-              <Button size="sm" href={data.viewer} variant="secondary">Full-screen viewer <ExternalLink data-icon="inline-end" aria-hidden="true" /></Button>
-            {/if}
-            {#if data.on_this_machine && (data.status === "ready" || data.status === "error") && !data.task}
-              <Button size="sm" variant="outline" disabled={desk.busy} onclick={() => computer("stop")}>Stop computer</Button>
-            {/if}
+    {#if !inlineComputer}
+      <Card.Root class="mt-3 mb-5 py-3" aria-labelledby="desk-computer">
+        <Card.Content class="grid gap-3">
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <Monitor class="size-5 text-signal" aria-hidden="true" />
+            <h2 id="desk-computer" class="text-title font-semibold">{data.containers.length > 1 ? data.container : "Computer"} {data.status}</h2>
+            <div class="ml-auto flex flex-wrap gap-2">
+              {#if data.status === "stopped" || data.status === "error"}
+                <Button size="sm" disabled={desk.busy} onclick={() => computer("start")}>{data.on_this_machine ? "Start computer" : "Connect to computer"}</Button>
+              {/if}
+              {#if data.status === "ready" && !handoff}
+                <Button size="sm" href={data.viewer} variant="secondary">Full-screen viewer <ExternalLink data-icon="inline-end" aria-hidden="true" /></Button>
+              {/if}
+              {#if data.on_this_machine && (data.status === "ready" || data.status === "error") && !data.task}
+                <Button size="sm" variant="outline" disabled={desk.busy} onclick={() => computer("stop")}>Stop computer</Button>
+              {/if}
+            </div>
           </div>
-        </div>
-        {#if data.error}
-          <p role="alert" class="rounded-lg border border-coral/45 bg-coral-tint p-3 text-sm break-words text-coral">{data.error}</p>
-        {/if}
+          {#if data.error}
+            <p role="alert" class="rounded-lg border border-coral/45 bg-coral-tint p-3 text-sm break-words text-coral">{data.error}</p>
+          {/if}
 
-      </Card.Content>
-    </Card.Root>
+        </Card.Content>
+      </Card.Root>
+    {/if}
   {/if}
 
   <section aria-labelledby="work-tasks" class="grid gap-3">
@@ -485,7 +487,7 @@
       {#snippet details(item)}
         <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-body">
           <dt class="text-muted-foreground">Task</dt>
-          <dd class="tabular-nums">#{item.task.id}, {kindOf(item).toLowerCase()}, {item.word}</dd>
+          <dd class="tabular-nums">#{item.task.id} · {kindOf(item)}</dd>
           {#if item.brief.replace(/\.$/, "") !== item.title}
             <dt class="text-muted-foreground">Brief</dt>
             <dd class="break-words">{item.brief}</dd>

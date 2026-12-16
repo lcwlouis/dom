@@ -15,4 +15,4 @@
   ]);
 </script>
 
-<SectionTabs items={sections} more={pages.filter(page => !primary.has(page.value))} {current} label="Settings sections" />
+<SectionTabs compact items={sections} more={pages.filter(page => !primary.has(page.value))} {current} label="Settings sections" />

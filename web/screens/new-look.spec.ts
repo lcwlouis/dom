@@ -346,7 +346,7 @@ test.describe("new look kit, interactions", () => {
 
     await page.goto(`${KIT}&section=media`);
     const library = page.getByRole("navigation", { name: "Library sections" });
-    // The current section is scrolled into view inside its row.
+    // The current section stays fully visible inside its row.
     const media = library.getByRole("link", { name: "Photos, voice and video notes" });
     await expect(media).toHaveAttribute("aria-current", "page");
     const [left, right, stripLeft, stripRight] = await media.evaluate((link) => {

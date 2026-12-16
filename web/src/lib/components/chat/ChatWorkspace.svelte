@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Inbox from "@lucide/svelte/icons/inbox";
+  import MessagesSquare from "@lucide/svelte/icons/messages-square";
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
   import Info from "@lucide/svelte/icons/info";
   import Route from "@lucide/svelte/icons/route";
@@ -267,7 +269,7 @@
               >
                 <ChatAvatar {chat} />
                 <span class="grid min-w-0 flex-1">
-                  <strong class="truncate font-semibold">{chat.scope === "owner_dm" ? "Dom" : chat.title}</strong>
+                  <strong class="line-clamp-2 font-semibold [overflow-wrap:anywhere]">{chat.scope === "owner_dm" ? "Dom" : chat.title}</strong>
                   <span class={cn("truncate text-caption", chat.typing ? "text-signal" : "text-muted-foreground")}>
                     <span class="sr-only">{scopeWord[chat.scope]}. </span>{roomSub(chat)}
                   </span>
@@ -288,12 +290,12 @@
       {/if}
       <div class="mt-4 grid gap-1 border-t pt-3">
         <a href={waiting.href} class="flex min-h-11 items-center gap-2 rounded-xl px-2.5 text-meta font-semibold outline-none hover:bg-look-hover">
-          {waiting.label}
+          <Inbox class="size-4 shrink-0 text-signal" aria-hidden="true" />{waiting.label}
           {#if shell.waiting > 0}
             <span class="rounded-lg bg-look-attention-tint px-1.5 text-meta font-semibold text-look-attention-ink tabular-nums">{shell.waiting}<span class="sr-only"> waiting</span></span>
           {/if}
         </a>
-        <a href="/app/chats" class="flex min-h-11 items-center rounded-xl px-2.5 text-meta text-muted-foreground outline-none hover:bg-look-hover">All chats</a>
+        <a href="/app/chats" class="flex min-h-11 items-center gap-2 rounded-xl px-2.5 text-meta text-muted-foreground outline-none hover:bg-look-hover"><MessagesSquare class="size-4 shrink-0 text-signal" aria-hidden="true" />All chats</a>
       </div>
     </nav>
 

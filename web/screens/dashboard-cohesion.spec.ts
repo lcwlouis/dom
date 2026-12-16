@@ -1,4 +1,29 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+
+// When simulating an empty queue, keep the shell and the page on the same snapshot.
+async function quietShell(page: Page) {
+  await page.route("**/api/shell", async route => {
+    const data = await (await route.fetch()).json();
+    data.waiting = 0;
+    Object.assign(data.queue, { count: 0, decisions: 0, automatic_sends: 0 });
+    Object.assign(data.status, { line: "away", href: "/app/today", tone: "idle" });
+    await route.fulfill({ json: data });
+  });
+}
+
+test("the shell badge matches Today and Waiting on an unchanged queue", async ({page}) => {
+  const read = async (path: string) => {
+    const response = await page.request.get("/api/" + path, { headers: { "Sec-Fetch-Site": "same-origin" } });
+    expect(response.ok()).toBe(true);
+    return response.json();
+  };
+  const shell = await read("shell");
+  const home = await read("home");
+  const waiting = await read("waiting");
+  expect(shell.waiting).toBeGreaterThan(0);
+  expect(home.waiting.count).toBe(shell.waiting);
+  expect(waiting.decisions + waiting.automatic_sends).toBe(shell.waiting);
+});
 
 for (const [width, height] of [[1280, 760], [1440, 800], [768, 900], [375, 568], [390, 600]]) {
   for (const scheme of ["light", "dark"] as const) {
@@ -27,11 +52,27 @@ for (const [width, height] of [[1280, 760], [1440, 800], [768, 900], [375, 568],
       await expect(page.getByRole("navigation", { name: "Settings pages" })).toHaveCount(0);
       const settings = page.getByRole("navigation", { name: "Settings sections" });
       await expect(settings.getByRole("link", { name: "Setup" })).toHaveCount(0);
+      if (width < 640) await expect(page.getByText("Task needs you", {exact:true})).toBeVisible();
+      const wholeTabs = async () => {
+        await page.evaluate(() => document.fonts.ready);
+        const links = settings.getByRole("link");
+        await expect(links.first()).toBeVisible();
+        expect(await links.evaluateAll(nodes => nodes.every(node => {
+          const bounds = node.closest("ul")!.getBoundingClientRect();
+          const box = node.getBoundingClientRect();
+          return box.left >= bounds.left && box.right <= bounds.right;
+        }))).toBe(true);
+      };
+      await wholeTabs();
+      await expect(page.getByRole("link", { name:/Setup guide/ }).first()).toHaveAttribute("href", /models-and-providers.md#subscription-agents-pilot$/);
       await capture("settings");
       await settings.getByRole("button", { name: "All settings sections" }).click();
       await page.getByRole("menuitem", { name: "Setup" }).click();
       await expect(page.locator("#setup-required")).toBeVisible();
+      await expect(settings.getByRole("button", { name: "All settings sections" })).toContainText("Setup");
+      await wholeTabs();
       await capture("setup");
+      await quietShell(page);
       await page.route("**/api/home", async route => {
         const data = await (await route.fetch()).json();
         Object.assign(data.waiting, { count: 0, decisions: 0, automatic_sends: 0, items: [] });
@@ -59,7 +100,16 @@ for (const [width, height] of [[1280, 760], [1440, 800], [768, 900], [375, 568],
         expect(presence.y - waiting.y - waiting.height).toBeLessThanOrEqual(18);
       }
       await expect(page.getByText(/Google Calendar is disconnected/)).toBeVisible();
+      const today = page.getByRole("navigation", {name:"Today pages"});
+      await expect(today.getByRole("link", {name:"Tasks"})).toBeVisible();
+      await expect(today.getByRole("link", {name:"Agenda"})).toBeVisible();
       await capture("today");
+      if (width === 375) {
+        await today.getByRole("button", { name:"All today pages" }).click();
+        await expect(page.getByRole("menuitem", {name:"Between chats"})).toBeVisible();
+        await page.keyboard.press("Escape");
+      }
+      await page.unroute("**/api/shell");
       await page.goto("/app");
       const list = page.getByRole("navigation", { name: "Chats" });
       if (width < 768) await page.getByRole("button", { name: "All chats" }).click();
@@ -69,6 +119,12 @@ for (const [width, height] of [[1280, 760], [1440, 800], [768, 900], [375, 568],
       await expect(field).not.toBeFocused();
       await expect(page.getByRole("log")).toBeVisible();
       await capture("chat");
+      if (width === 375) {
+        const log = page.getByRole("log");
+        await expect(log).toHaveCSS("mask-image", /linear-gradient/);
+        await log.evaluate(node => node.scrollTop = 0);
+        await expect(log).toHaveCSS("mask-image", "none");
+      }
       await field.focus();
       await expect(field).toHaveCSS("outline-style", "none");
       await expect(page.locator("[data-composer] fieldset")).toHaveCSS("outline-style", "solid");
@@ -148,6 +204,7 @@ test("on a short phone the task summary has its own line above Inspect and Cance
   const row = page.locator("[data-active-build-row]");
   const inspect = row.getByRole("button", { name: "Inspect" });
   await expect(inspect).toBeVisible();
+  await expect(page.getByRole("link", {name:/viewer/i})).toHaveCount(1);
   const summary = (await row.locator(":scope > div").first().boundingBox())!;
   expect(summary.width).toBeGreaterThan(270);
   expect(summary.y + summary.height).toBeLessThanOrEqual((await inspect.boundingBox())!.y);
@@ -250,6 +307,7 @@ test("walkthrough keeps navigation names consistent and avoids nested scrolling 
 
 test("an empty Waiting page has one empty message without redundant filters", async ({page}) => {
   await page.addInitScript(() => localStorage.setItem("dom-look", "new"));
+  await quietShell(page);
   await page.route(/\/api\/waiting(\?.*)?$/, async route => {
     const view = await (await route.fetch()).json();
     Object.assign(view, { cards:[], chats:[], sending:[], desktop_permissions:[], secret_requests:[], active_builds:[], decisions:0, automatic_sends:0 });

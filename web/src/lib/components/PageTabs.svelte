@@ -13,9 +13,8 @@
   import { visibleTabs, type Destination, type Tab } from "$lib/nav";
   import { cn } from "$lib/utils";
 
-  // A destination's pages (System: Settings, Plugins, Usage, Turn log), as links under the page header, from a small
-  // tablet up. A phone has none: its menu lists every destination's pages and marks the one you are on, and the
-  // header's title says where you are, so the menu is the one way between them.
+  // New look keeps Today, Library and Settings sections available on phones.
+  // Classic uses the phone menu and shows a scrollable strip from tablet widths up.
   // `class` replaces the strip's own bottom margin, for a strip that sits in a bar (Memory's pinned bar).
   let { destination, tab, class: className = "mb-6" }: { destination: Destination; tab?: Tab; class?: string } = $props();
   const tabs = $derived(visibleTabs(destination));
@@ -62,8 +61,8 @@
 {:else if look.on && destination.id === "library"}
   <LibraryTabs {destination} {tab} />
 {:else if look.on && (destination.id === "today" || destination.id === "chat")}
-  <div class="max-sm:hidden">
-    <SectionTabs items={tabs.map(({ id, label, href }) => ({ value: id, label, href }))} current={tab?.id ?? tabs[0]?.id} label={`${destination.label} pages`} />
+  <div class={destination.id === "chat" ? "max-sm:hidden" : undefined}>
+    <SectionTabs compact items={tabs.map(({ id, label, href }) => ({ value: id, label, href }))} current={tab?.id ?? tabs[0]?.id} label={`${destination.label} pages`} />
   </div>
 {:else if destination.tabs}
   <nav aria-label={`${destination.label} pages`} class={cn("max-sm:hidden", className)}>
