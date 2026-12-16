@@ -43,6 +43,38 @@ def draft_plugin_unavailable(app: App) -> str | None:
     return desktop.owner_task_unavailable(build=True)
 
 
+def draft_page_spec(value: object) -> dict | None:
+    """Compile fixed template copy before approval. Never rewrite a saved contract during acceptance."""
+    spec = projects.check_page_spec(value)
+    records = (spec or {}).get("records")
+    if not records or not (total := records.get("list_total")):
+        return spec
+    fields = records["fields"]
+    position = fields.index(total)
+    for key in ("create", "edit", "other"):
+        case = records[key]
+        whole, _, fraction = case["input"][position].partition(".")
+        if int(whole) * 100 + int(fraction.ljust(2, "0")) != int(case["values"][position]):
+            raise projects.ProjectError("the list amount input must match its whole-cent value")
+        parts = []
+        for name, entry, stored in zip(fields, case["input"], case["values"]):
+            if name == total:
+                units, cents = divmod(int(stored), 100)
+                stored = f"{units}.{cents:02d} units"
+            elif entry != stored:
+                # A second formatted field needs its own explicit display contract.
+                break
+            parts.append(f"{name}: {stored}")
+        else:
+            case["row"] = " ".join(parts)
+    for invalid in records["reject"]:
+        for name, entry in zip(fields, invalid["values"]):
+            if not entry.strip():
+                invalid["message"] = f"Enter a value for {name}."
+                break
+    return projects.check_page_spec(spec)
+
+
 async def _draft(args: dict, ctx: TurnCtx) -> str:
     """Make a plugin the one way there is (plugins-as-builds spec §3, decision 1): a build in its plugin project, whose
     receipt, when done, files the card the owner reviews. Held on a start card after outside content, as any build."""
@@ -62,7 +94,7 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
         if why is not None and not isinstance(why, str):
             raise ValueError("why must be text")
         urls = projects.check_samples(args.get("sample_urls"))
-        spec = projects.check_page_spec(args.get("page"))
+        spec = draft_page_spec(args.get("page"))
         page = spec or {}
         labels = [str(page.get("value_label") or ""),
                   *(str(button.get("label") or "") for button in page.get("buttons") or [] if isinstance(button, dict))]
@@ -231,7 +263,8 @@ RECORD_SCHEMA = {
                    "for required validation, with exact warning message. Set list_total for a trusted decimal money "
                    "list only when the request identifies a money field to sum. Its create, edit and other each give "
                    "input (UI text, e.g. 3.50) and values (confirmed and stored strings, e.g. 350). For reject "
-                   "cases values always contain UI text. Never include uploaded data.",
+                   "cases values always contain UI text. Dom formats the list_total rows and required-field warnings "
+                   "before approval. Never include uploaded data.",
     "properties": {
         "fields": {"type": "array", "items": {"type": "string"}, "maxItems": 12},
         "list_total": {"type": "string", "description": "Name of the one requested money field to sum."},

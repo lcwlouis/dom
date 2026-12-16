@@ -411,3 +411,28 @@ for (const [width, height, colorScheme] of [
     await expect(panel.getByRole("img")).toHaveCount(0);
   });
 }
+
+test("an older phone link can jump to the current attempt without mixing activity", async ({ page }) => {
+  await lookOn(page);
+  await page.setViewportSize({ width: 375, height: 568 });
+  await page.clock.install({ time: PREVIEW_NOW });
+  const data = buildDeskFixture();
+  const task = data.task!;
+  const first = task.inspect!;
+  const active = {
+    ...first, attempt: 2, active_attempt: 2, observations: [], revisions: [],
+    summary: "Project tests passed. Page validation failed 3 times.",
+  };
+  await page.route("**/api/work/desk*", (route) => route.fulfill({ json: {
+    ...data, linked: task.id, task: { ...task, attempt: 2, inspect: active },
+    focused_inspect: { ...first, active_attempt: 2, is_active_attempt: false },
+  } }));
+  await page.goto(`/app/work?task=${task.id}&attempt=1`);
+  const panel = page.getByRole("dialog");
+  await expect(panel.getByText(first.summary, { exact: true })).toBeVisible();
+  await expect(panel.getByText(active.summary)).toHaveCount(0);
+  await panel.getByRole("button", { name: "View current attempt 2" }).click();
+  await expect(panel.getByText(active.summary)).toBeVisible();
+  await expect(panel.getByText(first.summary, { exact: true })).toHaveCount(0);
+  await expect(page).toHaveURL(new RegExp(`task=${task.id}&attempt=2$`));
+});

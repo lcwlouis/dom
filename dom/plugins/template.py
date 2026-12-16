@@ -158,6 +158,11 @@ SCRIPT = r"""(() => {
     for (const [i, input] of inputs.entries()) {
       const f = config.fields[i], v = input.value;
       let value = v;
+      if (config.list_total && !v.trim()) {
+        (sheet.open ? notice : status).textContent = "Enter a value for " + f.name + ".";
+        input.focus();
+        return null;
+      }
       if (decimalMoney(f)) {
         const match = /^(0|[1-9][0-9]{0,6})(?:\.([0-9]{1,2}))?$/.exec(v);
         value = match ? (match[1] + (match[2] || "").padEnd(2, "0")).replace(/^0+(?=[0-9])/, "") : "";

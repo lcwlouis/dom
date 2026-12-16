@@ -1,0 +1,2 @@
+- **Running builds.** Dom prompts for a complete edit when the target is unclear. Inspect explains repeated page check failures and lets you jump to the current attempt.
+- **Shared lists.** New money list drafts use the built-in page's row labels and required-field warnings before approval.

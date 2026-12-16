@@ -571,8 +571,12 @@ async def test_record_build_from_owner_card_to_review(make_app, monkeypatch, sce
         requested = {**requested, "image_intake": intake}
     await PAGE_CAPABILITIES_TOOL.handler({"scope": "group", "state": "records", "image_intake": intake}, turn)
     brief = "Build a shared expense list and total the amount." if scenario == "money" else "Build editable allocations."
+    draft = requested
+    if scenario == "money":
+        records = draft["records"]
+        draft = {**draft, "records": {**records, "create": {**records["create"], "row": "Tea ($3.50)"}}}
     held = await DRAFT_PLUGIN_TOOL.handler({"name": name, "brief": brief, "why": plugin.manifest.description,
-                                           "page": requested}, turn)
+                                           "page": draft}, turn)
     assert "Waiting for the owner's OK" in held
     card, = await app.proposals.pending()
     spec = json.loads(card["body_json"])["build"]
@@ -773,3 +777,50 @@ def test_acceptance_refuses_template_bypass(markup):
     from dom.plugins import pages
     with pytest.raises(ValueError, match="template"):
         pages.frame_document(plugin)
+
+
+@needs_browser
+def test_expense_template_rejects_empty_values_with_exact_warning():
+    from dom.plugins import tools
+
+    records = EXPENSES["records"]
+    original = {**EXPENSES, "image_intake": "picker", "records": {
+        **records, "create": {**records["create"], "row": "Tea ($3.50)"},
+        "reject": [{"values": ["Jam", ""], "message": "Please add a price"},
+                   {"values": ["", "1.25"], "message": "An item is needed"}],
+    }}
+    spec = tools.draft_page_spec(original)
+    assert spec["records"]["create"]["row"] == records["create"]["row"]
+    assert original["records"]["create"]["row"] == "Tea ($3.50)"
+    assert spec["records"]["reject"][0]["message"] == "Enter a value for amount."
+    assert spec["records"]["reject"][1]["message"] == "Enter a value for item."
+    assert accept(expenses_plugin(), spec=spec)["result"] == acceptance.PASSED
+    # Keep exact matching after approval, including when the template disagrees.
+    spec["records"]["reject"][0]["message"] = "Wrong warning"
+    assert accept(expenses_plugin(), spec=spec)["reason"] == "validation"
+
+
+def test_list_draft_checks_amount_scale_even_after_another_formatted_field():
+    from dom import projects
+    from dom.plugins import tools
+
+    records = {**EXPENSES["records"], "fields": ["item", "fee", "amount"]}
+    for key in ("create", "edit", "other"):
+        case = records[key]
+        records[key] = {**case, "input": [case["input"][0], "1.00", case["input"][1]],
+                        "values": [case["values"][0], "100", case["values"][1]]}
+    records["create"]["values"][-1] = "35"
+    with pytest.raises(projects.ProjectError, match="whole-cent"):
+        tools.draft_page_spec({**EXPENSES, "records": records})
+
+
+def test_list_draft_keeps_every_field_in_order():
+    from dom.plugins import tools
+
+    records = {**EXPENSES["records"], "fields": ["item", "payer", "amount"]}
+    for key in ("create", "edit", "other"):
+        case = records[key]
+        records[key] = {**case, "input": [case["input"][0], "Lee", case["input"][1]],
+                        "values": [case["values"][0], "Lee", case["values"][1]]}
+    draft = tools.draft_page_spec({**EXPENSES, "records": records})
+    assert draft["records"]["create"]["row"] == "item: Tea payer: Lee amount: 3.50 units"

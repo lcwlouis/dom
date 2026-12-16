@@ -337,7 +337,7 @@ _REASON_LABELS: dict[str, str] = {
     "no_retry": "The page did not retry after a dropped connection",
     "picker": "The picker did not show the expected records",
     "record": "The record did not match the expected state",
-    "validation": "The page did not validate the record as expected",
+    "validation": "The page failed the invalid-entry or warning check",
     "conflict": "The page did not handle conflicting changes correctly",
     "record_retry": "Retrying did not preserve exactly one record",
     "record_leak": "Another chat could see or change this record",
@@ -664,6 +664,48 @@ def _age_label(seconds: int) -> str:
     return f"{seconds // 86400}d ago"
 
 
+def _check_detail(observations: Sequence[Observation]) -> tuple[str, str] | None:
+    """Keep the latest failed page check visible while edits and preliminary checks repeat."""
+    latest = observations[0]
+    progress = {
+        ("edit", "unknown"): "Project edit unconfirmed.",
+        ("write", "unknown"): "File write unconfirmed.",
+        ("edit", "changed"): "Project edited.",
+        ("write", "changed"): "File written.",
+        ("unit_tests", "ok"): "Project tests passed.",
+        ("plugin_load", "ok"): "The plugin loaded.",
+        ("plugin_trial", "ok"): "Plugin trial passed.",
+        ("page_check", "ok"): "Page startup check passed.",
+    }
+    action = latest.kind if latest.kind in {"edit", "write"} else latest.phase
+    update = progress.get((action, latest.outcome))
+    if not update and latest.kind != "accept" and latest.reason != "self_check_failed":
+        return None
+
+    failed = None
+    matching = 0
+    tests_passed = None
+    for event in observations:
+        if event.attempt != latest.attempt or event.kind in {"retry", "revision", "finish", "cancel"}:
+            break
+        if event.kind == "accept":
+            if event.outcome != "failed" or not event.reason_label or (failed and event.reason != failed.reason):
+                break
+            failed = event
+            matching += 1
+        elif tests_passed is None:
+            if event.kind in {"write", "edit"}:
+                tests_passed = False
+            elif event.kind == "run_tests":
+                tests_passed = event.outcome == "ok"
+    if not failed:
+        return None
+    label = "Page validation failed" if failed.reason == "validation" else "Page acceptance failed"
+    headline = label + (f" {matching} times" if matching > 1 else "")
+    prefix = update or ("Project tests passed." if tests_passed else "")
+    return headline, f"{prefix} {headline}. {failed.reason_label}.".strip()
+
+
 def build_inspect_summary(
     observations: Sequence[Observation],
     *,
@@ -702,11 +744,14 @@ def build_inspect_summary(
     result = latest.outcome_label
     if latest.reason_label:
         result += f" ({latest.reason_label.lower()})"
+    headline = latest.summary
     sentence = f"I recorded “{result}” while {latest.action_label.lower()}."
+    if detail := _check_detail(observations):
+        headline, sentence = detail
 
     return {
         "attempt": attempt,
-        "headline": latest.summary,
+        "headline": headline,
         "summary": sentence,
         "last_action": latest.action_label,
         "last_outcome": latest.outcome,

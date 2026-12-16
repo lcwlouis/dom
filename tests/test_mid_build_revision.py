@@ -316,3 +316,29 @@ def test_retry_includes_only_adopted_changes():
     ])}
     brief = effective_brief(row)
     assert row["brief"] in brief and DELTA in brief and "Unapplied" not in brief
+
+
+async def test_sort_edit_clarification_and_status(make_app):
+    app = make_app()
+    worker, task, _ = await running(app)
+    before = await task_row(app, task)
+    ref = before["public_id"]
+    try:
+        app.dispatch.jev = judge("unclear")
+        reply = await request(app, "Put the latest note at the top.")
+        assert f"For #{ref}," in reply and "nothing" in reply.lower()
+        app.dispatch.jev = judge("target")
+        reply = await request(app, "That task I started earlier", 2)
+        assert f"For #{ref}," in reply and "nothing" in reply.lower()
+        app.dispatch.jev = judge("progress")
+        reply = await request(app, "How is my task doing?", 3)
+        assert "attempt 1" in reply.lower() and "No revision" in reply
+        assert await task_row(app, task) == before
+        app.dispatch.jev = judge("delta")
+        reply = await request(app, f"For #{ref}, put the latest note at the top.", 4)
+        assert "queued revision 1" in reply
+        app.dispatch.jev = judge("progress")
+        reply = await request(app, "How is my task doing?", 5)
+        assert "Revision 1" in reply and "queued" in reply
+    finally:
+        await worker.close()

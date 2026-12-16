@@ -625,6 +625,7 @@
           bind:open={inspectOpen}
           bind:activeTab={() => inspectTab, selectTab}
           refreshError={desk.failed}
+          oninspect={openInspect}
           onclose={closeInspect}
         />
       {/if}
