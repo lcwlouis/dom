@@ -2,3 +2,4 @@
 - **Smoother page changes.** Quick reads skip the loading cards, closing a fact keeps its contents steady as it slides out, and the collapsed sidebar gets out of the way when you choose a page.
 - **More room on small screens.** Open the folder tree from a file preview, copy a text preview, and switch between Today, Tasks and Agenda directly. Section menus keep labels whole. A task that needs you now has one viewer link, with resume and cancel beside it.
 - **Setup opens while Plugins is checking.** You can read the checklist and use the other controls immediately. If the plugin check fails to load, retry it without losing your place.
+- **Slim desktop scrollbars.** In New look, rounded scrollbars match the light and dark themes and widen on hover without shifting the page. Touch and high-contrast modes keep their system scrollbars.
