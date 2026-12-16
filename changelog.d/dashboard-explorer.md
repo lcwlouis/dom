@@ -1,3 +1,4 @@
 - **A folder tree in Files.** In New look, keep folders open beside a file preview, use the arrow keys to navigate, and return to the same file on a phone. Task results are easier to scroll, Permissions has a section picker, and Spend separates the 30-day total from the selected day.
 - **Smoother page changes.** Quick reads skip the loading cards, closing a fact keeps its contents steady as it slides out, and the collapsed sidebar gets out of the way when you choose a page.
 - **More room on small screens.** Open the folder tree from a file preview, copy a text preview, and switch between Today, Tasks and Agenda directly. Section menus keep labels whole. A task that needs you now has one viewer link, with resume and cancel beside it.
+- **Setup opens while Plugins is checking.** You can read the checklist and use the other controls immediately. If the plugin check fails to load, retry it without losing your place.

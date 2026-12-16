@@ -13,6 +13,7 @@
   import PageHeader from "$lib/components/PageHeader.svelte";
   import SettingsSurface from "./SettingsSurface.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
+  import PendingPlugins from "$lib/components/setup/PendingPlugins.svelte";
   import JobStarters from "$lib/components/setup/JobStarters.svelte";
   import Wizard from "$lib/components/setup/Wizard.svelte";
   import { Button } from "$lib/components/ui/button";
@@ -26,7 +27,9 @@
   let { destination, tab, module = undefined }: { destination: Destination; tab: Tab; module?: string } = $props();
 
   // What the last visit read shows at once while a fresh read runs (stale-while-revalidate, $lib/api).
-  let data = $state<SetupData | null>(remembered("/api/setup"));
+  const quick = "/api/setup?quick=true";
+  const previous = remembered<SetupData>(quick);
+  let data = $state<SetupData | null>(previous?.plugins_pending ? remembered("/api/setup") : previous);
   let claim = $state<ClaimState | null>(remembered("/api/onboarding/state"));
   let failed = $state("");
   let checking = $state<string>("");
@@ -35,7 +38,7 @@
 
   async function load() {
     try {
-      data = await getJSON<SetupData>("/api/setup", undefined, { keep: true });
+      data = await getJSON<SetupData>(quick, undefined, { keep: true });
       failed = "";
       claim = await getJSON<ClaimState>("/api/onboarding/state", undefined, { keep: true }).catch(() => null);
     } catch (error) {
@@ -206,6 +209,9 @@
               {/if}
             </li>
           {/each}
+          {#if tier === "optional" && data.plugins_pending}
+            <PendingPlugins complete={(result) => data = result} />
+          {/if}
         </ul>
       </section>
     {/if}

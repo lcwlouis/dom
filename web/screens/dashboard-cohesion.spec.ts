@@ -328,7 +328,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
     await expect(page.locator('[aria-controls="chat-details"]')).toBeVisible();
     let release!: () => void;
     const hold = new Promise<void>(resolve => { release = resolve; });
-    await page.route("**/api/setup", async route => {
+    await page.route(url => url.pathname === "/api/setup", async route => {
       await hold;
       await route.fulfill({status:503, json:{detail:"Checklist unavailable"}});
     });

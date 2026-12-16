@@ -46,7 +46,7 @@ test("the checklist groups the parts by how much they matter and never shows a k
 });
 
 test("the checklist shows the last self-test in one line, and what failed on tap", async ({ page }) => {
-  await page.route("**/api/setup", async (route) => {
+  await page.route(url => url.pathname === "/api/setup", async (route) => {
     const data = await (await route.fetch()).json();
     await route.fulfill({
       json: {
@@ -73,7 +73,7 @@ test("the checklist shows the last self-test in one line, and what failed on tap
 test("set-up and optional parts are one line that opens on a tap; parts that need you stay open", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   // Whether Plugins can run depends on the machine (bubblewrap on Linux), so the test fixes it as needing attention.
-  await page.route("**/api/setup", async (route) => {
+  await page.route(url => url.pathname === "/api/setup", async (route) => {
     const data = await (await route.fetch()).json();
     for (const row of data.rows) {
       if (row.id !== "plugins") continue;
@@ -151,3 +151,36 @@ test("a starting job is filed as a card and says where to approve it", async ({ 
   await expect(first.getByRole("link", { name: "Review it" })).toHaveAttribute("href", "/app/waiting");
   expect(filed).toEqual([JSON.stringify({ template: "headlines" })]);
 });
+
+for (const look of ["new", "classic"]) {
+  test(`Setup stays usable during a slow plugin check and a failed read can retry (${look})`, async ({page}) => {
+    await page.addInitScript(value => localStorage.setItem("dom-look", value), look);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let attempts = 0;
+    await page.route(url => url.pathname === "/api/setup", async route => {
+      if (new URL(route.request().url()).searchParams.has("quick")) {
+        const full = await (await route.fetch({url: new URL("/api/setup", route.request().url()).href})).json();
+        full.rows = full.rows.filter((row: {id: string}) => row.id !== "plugins");
+        await route.fulfill({json:{...full, plugins_pending:true}});
+      } else if (++attempts === 1) {
+        await held;
+        await route.fulfill({status:503});
+      } else await route.continue();
+    });
+    await page.goto("/app/system/setup");
+    const basics = page.getByRole("button", {name:/^Time and place/});
+    try {
+      await expect(page.getByText("Checking Plugins…")).toBeVisible();
+      await expect(page.getByRole("button", {name:"Check Plugins"})).toHaveCount(0);
+      await basics.click();
+      await expect(basics).toHaveAttribute("aria-expanded","true");
+    } finally {
+      release();
+    }
+    await page.getByRole("button", {name:"Retry plugin check"}).click();
+    await expect(page.getByRole("button", {name:"Check Plugins"})).toBeVisible();
+    await expect(basics).toHaveAttribute("aria-expanded","true");
+    expect(attempts).toBe(2);
+  });
+}

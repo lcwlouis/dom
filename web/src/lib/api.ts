@@ -1896,7 +1896,7 @@ export type SelfTestSummary = {
   note: string;
   results: { status: "warn" | "fail" | "skip"; name: string; detail: string }[];
 };
-export type SetupData = { rows: SetupRow[]; required_failing: number; selftest: SelfTestSummary | null };
+export type SetupData = { plugins_pending?: boolean; rows: SetupRow[]; required_failing: number; selftest: SelfTestSummary | null };
 export type SetupCheck = { status: "ok" | "warn" | "fail"; name: string; id: string; detail: string };
 
 /** GET /api/setup/jobs: whether scheduled jobs are on, and the starting points to file as a card. */
