@@ -262,7 +262,7 @@
   {#if !data.enabled}
     <StatusNote
       title="Scheduled jobs are off"
-      detail="Turn on Scheduled jobs under Settings → What Dom may do to run or create jobs. Existing jobs stay saved here."
+      detail="Turn on Scheduled jobs under Settings → Permissions to run or create jobs. Existing jobs stay saved here."
       class="mb-4"
     >
       <Button variant="outline" size="sm" href="/app/system?section=permissions">Open Settings</Button>
@@ -291,7 +291,7 @@
         {/if}
         <InfoGlyph label="About job budgets">
           Per-run cap: {data.budget.run_usd === "unlimited" ? "No limit" : money(data.budget.run_usd)}.
-          Previews count toward today's spend. Dom's overall spend cap always applies. Change limits in Settings → What Dom may do.
+          Previews count toward today's spend. Dom's overall spend cap always applies. Change limits in Settings → Permissions.
         </InfoGlyph>
       </span>
       <span class="text-muted-foreground">

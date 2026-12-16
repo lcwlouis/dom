@@ -795,63 +795,66 @@
   {:else}
     {@const data = page.data}
 
-    <div class="flex flex-wrap items-end justify-between gap-4">
-      <div class="flex flex-wrap items-center gap-3">
-        <p class="text-sm text-muted-foreground" role="status">
-          {totalPending ? `${queueSentence(data.decisions, data.automatic_sends)}.` : "Nothing is waiting for you right now."}
-        </p>
-        {#if page.failed}
-          <Button variant="outline" class="min-h-11 shrink-0" disabled={page.busy} onclick={reload}>Refresh</Button>
+    {#if totalPending || kind || source || page.failed}
+      <div class="flex flex-wrap items-end justify-between gap-4">
+        <div class="flex flex-wrap items-center gap-3">
+          {#if totalPending}
+            <p class="text-sm text-muted-foreground" role="status">{queueSentence(data.decisions, data.automatic_sends)}.</p>
+          {/if}
+          {#if page.failed}
+            <Button variant="outline" class="min-h-11 shrink-0" disabled={page.busy} onclick={reload}>Refresh</Button>
+          {/if}
+        </div>
+
+        {#if data.sources.length || kind || source}
+          {#if wide.current}
+            <div class="flex flex-wrap gap-3" role="group" aria-label="Filter what's waiting">
+              {@render filterFields(data)}
+            </div>
+          {:else}
+            {@const label = kind || source ? "Filter what's waiting, filtered" : "Filter what's waiting"}
+            <Popover.Root bind:open={filtering}>
+              <Popover.Trigger>
+                {#snippet child({ props })}
+                  <button
+                    {...props}
+                    type="button"
+                    aria-label={label}
+                    class={cn(buttonVariants({ variant: "outline", size: "icon" }), "relative size-11")}
+                  >
+                    <ListFilter aria-hidden="true" />
+                    {#if kind || source}
+                      <span class="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-look-attention ring-2 ring-surface" aria-hidden="true"></span>
+                    {/if}
+                  </button>
+                {/snippet}
+              </Popover.Trigger>
+              <Popover.Portal>
+                <Popover.Content
+                  data-look="new"
+                  side="bottom"
+                  align="end"
+                  sideOffset={6}
+                  collisionPadding={16}
+                  class="z-50 grid w-[min(20rem,calc(100vw-2rem))] gap-4 rounded-xl border bg-overlay p-4 text-foreground shadow-xl outline-none"
+                >
+                  <div class="grid gap-4" role="group" aria-label="Filter what's waiting">{@render filterFields(data)}</div>
+                </Popover.Content>
+              </Popover.Portal>
+            </Popover.Root>
+          {/if}
         {/if}
       </div>
-
-      {#if data.sources.length}
-        {#if wide.current}
-          <div class="flex flex-wrap gap-3" role="group" aria-label="Filter what's waiting">
-            {@render filterFields(data)}
-          </div>
-        {:else}
-          {@const label = kind || source ? "Filter what's waiting, filtered" : "Filter what's waiting"}
-          <Popover.Root bind:open={filtering}>
-            <Popover.Trigger>
-              {#snippet child({ props })}
-                <button
-                  {...props}
-                  type="button"
-                  aria-label={label}
-                  class={cn(buttonVariants({ variant: "outline", size: "icon" }), "relative size-11")}
-                >
-                  <ListFilter aria-hidden="true" />
-                  {#if kind || source}
-                    <span class="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-look-attention ring-2 ring-surface" aria-hidden="true"></span>
-                  {/if}
-                </button>
-              {/snippet}
-            </Popover.Trigger>
-            <Popover.Portal>
-              <Popover.Content
-                data-look="new"
-                side="bottom"
-                align="end"
-                sideOffset={6}
-                collisionPadding={16}
-                class="z-50 grid w-[min(20rem,calc(100vw-2rem))] gap-4 rounded-xl border bg-overlay p-4 text-foreground shadow-xl outline-none"
-              >
-                <div class="grid gap-4" role="group" aria-label="Filter what's waiting">{@render filterFields(data)}</div>
-              </Popover.Content>
-            </Popover.Portal>
-          </Popover.Root>
-        {/if}
-      {/if}
-    </div>
-
+    {/if}
     {#if totalPending === 0 && activeBuilds.length === 0}
-      <Panel
-        id="waiting-empty"
-        title="Waiting for you"
-        count={0}
-        state={{ kind: "empty", title: "Nothing is waiting for you", detail: "Proposals and approvals land here." }}
-      />
+      <div id="waiting-empty" class="rounded-xl border bg-surface px-4 py-5" role="status">
+        <p class="font-medium">{kind || source ? "Nothing matches these filters" : "Nothing is waiting for you"}</p>
+        {#if kind || source}
+          <Button variant="outline" size="sm" class="mt-2" onclick={() => { kind = source = ""; reload(); }}>Clear filters</Button>
+        {:else}
+          <p class="mt-1 text-sm text-muted-foreground">Proposals and approvals land here.</p>
+        {/if}
+      </div>
       {#if results}<ApproveResults outcomes={results} ondismiss={dismissResults} />{/if}
     {:else}
       {#if activeBuilds.length}
@@ -1070,7 +1073,7 @@
     {/if}
 
     {#if data.settled.length}
-      <Panel id="waiting-settled" title="Settled" count={data.settled.length} what="settled">
+      <section class="rounded-xl border bg-surface px-3" aria-label="Settled">
         <div class="py-2">
           <Button
             variant="ghost"
@@ -1079,7 +1082,7 @@
             aria-controls="waiting-settled-list"
             onclick={() => (settledOpen = !settledOpen)}
           >
-            <span>{settledOpen ? "Hide settled history" : `Show ${data.settled.length} settled`}</span>
+            <span id="waiting-settled">Settled ({data.settled.length})</span>
             {#if settledOpen}<ChevronUp class="size-4" aria-hidden="true" />{:else}<ChevronDown class="size-4" aria-hidden="true" />{/if}
           </Button>
         </div>
@@ -1116,7 +1119,7 @@
             {/each}
           </ul>
         {/if}
-      </Panel>
+      </section>
     {/if}
   {/if}
 

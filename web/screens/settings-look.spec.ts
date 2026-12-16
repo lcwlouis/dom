@@ -147,3 +147,28 @@ test("Google connection leaves ungranted capabilities separate", async ({ page }
   await expect(row.locator("div").filter({ hasText: "Permitted" }).locator("dd")).toHaveText("No");
   await expect(page.locator("#google-gmail_read")).toBeDisabled();
 });
+
+test("the spend headline is the whole period and the breakdown names the day", async ({page}) => {
+  await page.route("**/api/spend", async route => {
+    const data: SpendView = await (await route.fetch()).json();
+    data.daily.forEach((day, i) => Object.assign(day, {estimated:false, spent:i === 0 ? 0.41 : 0}));
+    await route.fulfill({json:data});
+  });
+  await page.goto(spend);
+  const chart = page.locator('[aria-labelledby="spend-chart-title"]');
+  const amount = chart.getByText("$0.41",{exact:true}).first();
+  await expect(amount).toBeVisible();
+  await expect(chart.getByRole("heading", {level:3})).toContainText("$0.00");
+  await chart.getByRole("group",{name:"Daily spend"}).getByRole("button").first().click();
+  await expect(chart.getByRole("heading", {level:3})).toContainText("$0.41");
+  await expect(amount).toBeVisible();
+});
+
+test("Permissions can jump straight to actions without changing a policy", async ({page}) => {
+  await page.goto(system + "?section=permissions");
+  const jump = page.getByLabel("Jump to permission section");
+  await jump.selectOption("actions-google");
+  await expect(page.locator('section[aria-labelledby="actions-google"]')).toBeFocused();
+  await expect(page.locator("#actions-google")).toBeInViewport();
+  await expect(jump).toHaveValue("");
+});

@@ -11,6 +11,7 @@
 <script lang="ts" generics="T">
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
+  import ListFilter from "@lucide/svelte/icons/list-filter";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import Search from "@lucide/svelte/icons/search";
   import X from "@lucide/svelte/icons/x";
@@ -46,6 +47,7 @@
     total,
     search,
     statuses,
+    compactStatuses = false,
     onfilter,
     toolbar,
     level = 3,
@@ -75,6 +77,8 @@
     search?: string;
     /** The status chips the filter bar offers. Leave it out for none. */
     statuses?: Status[];
+    /** Let the reader open the status chips on demand in narrow task columns. */
+    compactStatuses?: boolean;
     /** Search on the server: the list then shows `items` as they are and hands the filter here, debounced.
      *  Without it, the list filters what is loaded by each strip's title and meta. */
     onfilter?: (filter: StripFilter) => void;
@@ -114,6 +118,7 @@
   // The filter bar. Typing settles for a moment before it applies, so a long list doesn't refilter per key.
   let text = $state("");
   let needle = $state("");
+  let filtersOpen = $state(false);
   let chosen = $state<Status[]>([]);
   const bar = $derived(search !== undefined || (statuses?.length ?? 0) > 0 || toolbar !== undefined);
   const filtering = $derived(needle !== "" || chosen.length > 0);
@@ -427,7 +432,7 @@
     {#if bar}
       <div class="flex flex-wrap items-center gap-2">
         {#if search !== undefined}
-          <div class="relative min-w-0 flex-1 basis-56">
+          <div class={cn("relative min-w-0 flex-1", !compactStatuses && "basis-56")}>
             <Search class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
             <label for={`${uid}-search`} class="sr-only">{search}</label>
             <input
@@ -447,8 +452,15 @@
             />
           </div>
         {/if}
-        {#if statuses?.length}
-          <div role="group" aria-label="Status" class="flex flex-wrap items-center gap-1.5">
+        {#if compactStatuses && statuses?.length}
+          <Button type="button" variant={chosen.length ? "secondary" : "outline"} size="sm"
+            aria-expanded={filtersOpen} onclick={() => filtersOpen = !filtersOpen}>
+            <ListFilter aria-hidden="true" />
+            {chosen.length === 1 ? STATUS[chosen[0]].label : chosen.length ? `Status (${chosen.length})` : "Status"}
+          </Button>
+        {/if}
+        {#if statuses?.length && (!compactStatuses || filtersOpen)}
+          <div role="group" aria-label="Status" class={cn("flex flex-wrap items-center gap-1.5", compactStatuses && "basis-full")}>
             {#each statuses as status (status)}
               {@const on = chosen.includes(status)}
               <button

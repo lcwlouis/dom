@@ -131,7 +131,7 @@
 </script>
 
 <Card.Root class="border-signal/35">
-  <form onsubmit={submit} novalidate>
+  <form onsubmit={submit} novalidate class="grid gap-4">
     <Card.Header>
       <Card.Title class="text-base">{isEdit ? `Edit “${initial!.title}”` : "New scheduled job"}</Card.Title>
       <Card.Description>
@@ -158,14 +158,15 @@
         {#if titleError}<p role="alert" class="text-xs text-coral">{titleError}</p>{/if}
       </div>
 
-      <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
-        <fieldset class="grid gap-2">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <legend class="text-sm font-medium">Days</legend>
+      <div class="grid gap-3 sm:grid-cols-[minmax(0,25rem)_minmax(8rem,14rem)] sm:items-start sm:gap-6">
+        <fieldset class="grid min-w-0 gap-2">
+          <legend class="sr-only">Days</legend>
+          <div class="flex flex-wrap items-center gap-3">
+            <span class="text-sm font-medium" aria-hidden="true">Days</span>
             <div class="flex flex-wrap gap-1">
-              <Button type="button" variant={days === 127 ? "secondary" : "ghost"} size="xs" disabled={busy} onclick={() => (days = 127)}>Daily</Button>
-              <Button type="button" variant={days === 31 ? "secondary" : "ghost"} size="xs" disabled={busy} onclick={() => (days = 31)}>Weekdays</Button>
-              <Button type="button" variant={days === 96 ? "secondary" : "ghost"} size="xs" disabled={busy} onclick={() => (days = 96)}>Weekends</Button>
+              <Button type="button" aria-pressed={days === 127} variant={days === 127 ? "secondary" : "ghost"} size="xs" disabled={busy} onclick={() => (days = 127)}>Daily</Button>
+              <Button type="button" aria-pressed={days === 31} variant={days === 31 ? "secondary" : "ghost"} size="xs" disabled={busy} onclick={() => (days = 31)}>Weekdays</Button>
+              <Button type="button" aria-pressed={days === 96} variant={days === 96 ? "secondary" : "ghost"} size="xs" disabled={busy} onclick={() => (days = 96)}>Weekends</Button>
             </div>
           </div>
           <div class="flex flex-wrap gap-1.5" role="group" aria-label="Days of the week">

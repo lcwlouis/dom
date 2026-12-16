@@ -1,0 +1,1 @@
+- **A folder tree in Files.** In New look, keep folders open beside a file preview, use the arrow keys to navigate, and return to the same file on a phone. Task results are easier to scroll, Permissions has a section picker, and Spend separates the 30-day total from the selected day.

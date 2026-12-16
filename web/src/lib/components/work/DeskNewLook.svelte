@@ -420,7 +420,7 @@
 
   <section aria-labelledby="work-tasks" class="grid gap-3">
     <div class="flex flex-wrap items-center gap-1.5">
-      <h2 id="work-tasks" class="text-title font-semibold">Tasks</h2>
+      <h2 id="work-tasks" class="text-title font-semibold">Task history</h2>
       <InfoGlyph label="About tasks">Desktop tasks you gave Dom and work he set himself, newest first. Open one for its steps, result and screenshots.</InfoGlyph>
     </div>
     {#if own.data?.guard && !own.data.guard.ok}
@@ -443,11 +443,14 @@
         chip: true,
       })}
       label="Tasks, newest first"
+      class={selected && !inspectOpen ? "lg:grid-cols-[minmax(0,1fr)_minmax(21rem,45%)]" : ""}
       bind:selected
       search="Filter tasks"
       {statuses}
+      compactStatuses
       level={3}
       name="Tasks"
+      contained={false}
       preview={false}
     >
       {#snippet actions(item)}
@@ -538,11 +541,11 @@
             <figcaption class="flex items-center gap-1.5 text-meta text-muted-foreground">
               <Globe class="size-3.5" aria-hidden="true" /> {item.kind === "own" && item.task.build ? "In his own words (not checked)" : "Result, as the web gave it (not checked)"}
             </figcaption>
-            <ResultText text={item.task.result} class="max-h-80 overflow-auto rounded-lg border border-dashed bg-canvas/50 p-3 text-sm" />
+            <ResultText text={item.task.result} class="rounded-lg border border-dashed bg-canvas/50 p-3 text-sm" />
           </figure>
         {/if}
         {#if item.task.error && item.task.status !== "waiting_owner"}
-          <p class="mt-4 max-h-72 overflow-auto rounded-lg border border-coral/45 bg-coral-tint p-3 text-sm wrap-anywhere whitespace-pre-wrap text-coral">{item.task.error}</p>
+          <p class="mt-4 rounded-lg border border-coral/45 bg-coral-tint p-3 text-sm wrap-anywhere whitespace-pre-wrap text-coral">{item.task.error}</p>
         {/if}
         {#if item.kind === "own" && item.task.build?.piece}
           {@const archive = item.task.build.piece.archive}
@@ -597,7 +600,7 @@
   </section>
 {/snippet}
 
-<LookScope class="pb-24 [&_[data-page-head]_button]:min-h-11 [&_[data-page-head]_button]:min-w-11 [overflow-wrap:anywhere]">
+<LookScope class="max-lg:pb-24 [&_[data-page-head]_button]:min-h-11 [&_[data-page-head]_button]:min-w-11 [overflow-wrap:anywhere]">
 <PageHeader kicker={destination.label} title={tab.label} subtitle={tab.blurb} />
 <PageTabs {destination} {tab} />
 

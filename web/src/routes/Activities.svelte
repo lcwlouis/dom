@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { look } from "$lib/look.svelte";
   import PageAction from "$lib/components/kit/PageAction.svelte";
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Archive from "@lucide/svelte/icons/archive";
@@ -216,7 +217,7 @@
         {#if settings.mode === "off"}
           <p class="rounded-xl border border-dashed px-4 py-3 text-sm text-muted-foreground">
             Activity sharing is off: nothing is read and no chat hears anything.
-            <a href="/app/system" class="text-signal-strong underline underline-offset-2 hover:decoration-2">Settings, What Dom may do</a>
+            <a href="/app/system?section=permissions" class="text-signal-strong underline underline-offset-2 hover:decoration-2">Settings → {look.on ? "Permissions" : "What Dom may do"}</a>
           </p>
         {/if}
         {#if data.state.degraded}

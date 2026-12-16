@@ -27,6 +27,7 @@ import ScrollText from "@lucide/svelte/icons/scroll-text";
 import Settings from "@lucide/svelte/icons/settings";
 import Sunrise from "@lucide/svelte/icons/sunrise";
 import Sparkles from "@lucide/svelte/icons/sparkles";
+import { look } from "$lib/look.svelte";
 import { shell } from "$lib/shell.svelte";
 
 /** A page inside a destination. `shown` hides it from the tab strips and the menu while it says no; its address
@@ -68,7 +69,7 @@ export const destinations: Destination[] = [
     tabs: [
       { id: "overview", label: "Today", href: "/app/today", icon: House, blurb: "What Dom is doing and what waits for you." },
       { id: "desk", label: "Tasks", href: "/app/work", icon: Monitor, blurb: "Desktop tasks and work Dom set himself, and the computer he works on." },
-      { id: "reminders", label: "Reminders", href: "/app/work/reminders", icon: Bell, blurb: "What Dom will remind you of, and when." },
+      { id: "reminders", get label() { return look.on ? "Agenda" : "Reminders"; }, href: "/app/work/reminders", icon: Bell, blurb: "What Dom will remind you of, and when." },
       { id: "jobs", label: "Jobs", href: "/app/work/jobs", icon: CalendarClock, blurb: "Scheduled searches and briefs Dom runs for your DM." },
       { id: "between", label: "Between chats", href: "/app/today/between", icon: ArrowLeftRight, blurb: "What Dom noticed in one chat and did something about in another: who asked for you, where, and what became of it." },
       { id: "own-work", label: "Own work", href: "/app/work/own-work", icon: Sparkles, blurb: "How Dom's own work runs, and the skills he learned." },

@@ -74,6 +74,7 @@
   import StatusNote from "$lib/components/StatusNote.svelte";
   import * as AlertDialog from "$lib/components/ui/alert-dialog";
   import { Badge } from "$lib/components/ui/badge";
+  import NativeSelect from "$lib/components/kit/NativeSelect.svelte";
   import * as Select from "$lib/components/ui/select";
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
@@ -439,6 +440,7 @@
     },
   ];
   let permissionQuery = $state("");
+  let jumpTarget = $state("");
   const matches = (text: string, query: string) => query.split(/\s+/).every((word) => text.toLowerCase().includes(word));
   // The subscription agents' switches (the pilot) sit on the Models tab with the jobs they serve, not in this list.
   const acpItems = $derived(permissions.filter((item) => item.id.startsWith("acp_")));
@@ -576,8 +578,10 @@
     <div class="min-w-0 flex-1 basis-60">
       <p class="font-semibold">{item.label}</p>
       <p class="mt-1 text-sm text-muted-foreground">{item.description}</p>
-      <Facts configured={"available" in item && item.id.startsWith("studio_") ? item.available : undefined} permitted={word(item, item.level)}
-        working={unavailable ? false : undefined} restart={false} />
+      {#if unavailable || ("available" in item && item.id.startsWith("studio_"))}
+        <Facts configured={item.id.startsWith("studio_") && "available" in item ? item.available : undefined}
+          working={unavailable ? false : undefined} />
+      {/if}
       {#if "available" in item && !item.available}
         <p id={`perm-${item.id}-hint`} class="mt-0.5 text-sm {item.enabled ? 'text-coral' : 'text-muted-foreground'}">
           {item.enabled ? (item.id.startsWith("acp_") ? "On, but it never starts. " : "On, but nothing can serve it: Dom sends text instead. ") : ""}{item.needs}
@@ -1121,6 +1125,22 @@
           <SearchIcon class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
           <Input id="permission-search" type="search" bind:value={permissionQuery} placeholder="Find a setting" class="pl-9" />
         </div>
+        {#if visibleSections.length + actionGroups.length > 1}
+          <NativeSelect aria-label="Jump to permission section" class="max-w-full" bind:value={jumpTarget} onchange={(event) => {
+            const target = document.getElementById(event.currentTarget.value)?.closest("section");
+            queueMicrotask(() => { jumpTarget = ""; });
+            target?.focus({preventScroll: true});
+            target?.scrollIntoView({block: "start"});
+          }}>
+            <option value="">Jump to section…</option>
+            {#each visibleSections as group (group.id)}
+              <option value={"perm-section-" + group.id}>{group.label}</option>
+            {/each}
+            {#each actionGroups as group (group.area)}
+              <option value={"actions-" + group.area}>{group.label}</option>
+            {/each}
+          </NativeSelect>
+        {/if}
         <InfoGlyph label="How these settings apply">Save one permission at a time. Google consent and site rules apply separately.</InfoGlyph>
       </div>
       {#if visibleSections.length === 0 && actionGroups.length === 0}
@@ -1131,7 +1151,7 @@
       <div class="grid gap-9">
         {#each visibleSections as group (group.id)}
           {@const count = group.items.length + (group.extras ? group.panels : 0)}
-          <section aria-labelledby={`perm-section-${group.id}`} aria-describedby={`perm-section-${group.id}-summary`}>
+          <section tabindex="-1" class="scroll-mt-4" aria-labelledby={`perm-section-${group.id}`} aria-describedby={`perm-section-${group.id}-summary`}>
             <header class="mb-3 flex flex-wrap items-end justify-between gap-x-4 gap-y-1">
               <div class="flex min-w-0 items-center gap-3">
                 <span class="grid size-9 shrink-0 place-items-center rounded-lg border bg-raised text-signal" aria-hidden="true"><group.icon class="size-4" /></span>
@@ -1192,7 +1212,7 @@
           </section>
         {/each}
         {#each actionGroups as group (group.area)}
-          <section aria-labelledby={"actions-" + group.area}>
+          <section tabindex="-1" class="scroll-mt-4" aria-labelledby={"actions-" + group.area}>
             <SectionHeading id={"actions-" + group.area} title={group.label} />
             {#if group.area !== "guests"}
               <p class="mb-3 text-sm text-muted-foreground">

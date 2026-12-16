@@ -223,3 +223,41 @@ test("a late chat list cannot restore a revoked room or its header", async ({ pa
   await expect(title).toHaveText("This chat");
   await expect(page.locator('img[src^="/api/chats/photo?chat_id=-4001"]')).toHaveCount(0);
 });
+
+test("walkthrough keeps navigation names consistent and avoids nested scrolling in task results", async ({page}) => {
+  await page.setViewportSize({width:1280, height:760});
+  await page.addInitScript(() => localStorage.setItem("dom-look", "new"));
+  await page.goto("/app/work/reminders");
+  await expect(page.locator('main nav a[aria-current="page"]')).toHaveText("Agenda");
+  await page.goto("/app/work");
+  const list = page.locator("[data-pane]").first();
+  await expect(list).toHaveCSS("overflow-y", "visible");
+  const filter = page.getByRole("button", {name:"Status", exact:true});
+  await filter.click();
+  await expect(page.getByRole("group", {name:"Status"}).getByRole("button", {name:"Done",exact:true})).toBeVisible();
+  await filter.click();
+  const first = list.locator("[data-strip]").first();
+  await first.click();
+  await expect(first).toHaveAttribute("aria-expanded","true");
+  const detailId = await first.getAttribute("aria-controls");
+  const detail = page.locator(`section[id="${detailId}"]`);
+  await expect(detail).toHaveCSS("position","sticky");
+  await expect(detail.locator(".overflow-auto")).toHaveCount(0);
+  if (process.env.DOM_SHOTS_DIR) await page.screenshot({path:process.env.DOM_SHOTS_DIR + "/task.png",animations:"disabled"});
+  await page.goto("/app/system/access");
+  await expect(page.getByRole("tab",{name:"Action & site rules"})).toBeVisible();
+});
+
+test("an empty Waiting page has one empty message without redundant filters", async ({page}) => {
+  await page.addInitScript(() => localStorage.setItem("dom-look", "new"));
+  await page.route(/\/api\/waiting(\?.*)?$/, async route => {
+    const view = await (await route.fetch()).json();
+    Object.assign(view, { cards:[], chats:[], sending:[], desktop_permissions:[], secret_requests:[], active_builds:[], decisions:0, automatic_sends:0 });
+    await route.fulfill({json:view});
+  });
+  await page.goto("/app/waiting");
+  await expect(page.getByText(/Nothing is waiting/)).toHaveCount(1);
+  await expect(page.getByRole("heading",{name:"Waiting for you"})).toHaveCount(1);
+  await expect(page.getByRole("group",{name:"Filter what's waiting"})).toHaveCount(0);
+  if (process.env.DOM_SHOTS_DIR) await page.screenshot({path:process.env.DOM_SHOTS_DIR + "/waiting.png",animations:"disabled"});
+});

@@ -7,7 +7,7 @@
   import { cn, tipTrigger } from "$lib/utils";
 
   // A row's less common actions (delete, archive) behind one glyph, so a list isn't a column of bins. The label
-  // names the row ("Actions for task 12"): it is the button's accessible name and its tooltip. Fill it with
+  // names the row ("Actions for task 12"): keep the full name for assistive technology. Fill it with
   // DropdownMenu.Item children.
   let { label, disabled = false, children }: { label: string; disabled?: boolean; children: Snippet } = $props();
   let open = $state(false);
@@ -31,7 +31,7 @@
         </DropdownMenu.Trigger>
       {/snippet}
     </Tooltip.Trigger>
-    <Tooltip.Content>{label}</Tooltip.Content>
+    <Tooltip.Content>{label.length > 40 ? "Actions" : label}</Tooltip.Content>
   </Tooltip.Root>
   <DropdownMenu.Content align="end" class="bg-overlay">
     {@render children()}

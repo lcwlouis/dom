@@ -118,7 +118,7 @@
       {#if library}<p class="text-sm text-signal-strong">Fiction · These entries tell Dom’s story. They are never evidence about people.</p>{/if}
       <div class="flex items-center gap-1.5">
         <Card.Title class="flex items-center gap-2 text-lg"><NotebookPen class="size-5" aria-hidden="true" />His journal</Card.Title>
-        <InfoGlyph label="About his journal">Dom's own diary. Nothing in it becomes a fact about you unless you copy it to your page.</InfoGlyph>
+        <InfoGlyph label="About his journal">Dom’s diary is fiction. To save a fact about yourself, write it in your own words.</InfoGlyph>
       </div>
     </Card.Header>
     <Card.Content>
@@ -130,7 +130,7 @@
               <div class="grid gap-2 border-l-2 pl-3 text-sm">
                 <div class={library ? "grid gap-2" : "flex items-start gap-2"}>
                   <p class={library ? "font-serif text-xl leading-relaxed" : "min-w-0 flex-1"}>{item.entry}</p>
-                  <Button size="xs" variant="ghost" disabled={busy} aria-label={`Copy to my page: ${item.entry}`}
+                  <Button size="xs" variant="ghost" class={library ? "justify-self-start" : ""} disabled={busy} aria-label={`Copy to my page: ${item.entry}`}
                     aria-expanded={copying === i} onclick={() => startCopy(i, item.entry)}>
                     <Copy aria-hidden="true" />Copy to my page
                   </Button>

@@ -1,6 +1,7 @@
 <script lang="ts">
   import PageAction from "$lib/components/kit/PageAction.svelte";
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
+  import ArrowDown from "@lucide/svelte/icons/arrow-down";
   import FolderOpen from "@lucide/svelte/icons/folder-open";
   import Shelves from "$lib/components/memory/Shelves.svelte";
   import { untrack } from "svelte";
@@ -37,6 +38,7 @@
   let page = $state<PageView | null>(null);
   let inbox = $state<Inbox | null>(null);
   let life = $state<DomLife | null>(null);
+  let worldHeading = $state<HTMLHeadingElement>();
   let failed = $state("");
   let factId = $state<number | null>(null);
 
@@ -113,6 +115,11 @@
     {#snippet aside()}
       {#if view === "overview"}
         <PageAction href="/app/memory?files=1" variant="secondary" icon={FolderOpen} label="Soul file and imports" />
+      {:else if view === "dom" && life}
+        <PageAction variant="secondary" icon={ArrowDown} label="Life sheet and places" onclick={() => {
+          worldHeading?.focus({preventScroll: true});
+          worldHeading?.scrollIntoView({block: "start"});
+        }} />
       {/if}
     {/snippet}
   </PageHeader>
@@ -144,7 +151,7 @@
       <DomLifeView data={life} onchanged={load} library />
       <section aria-labelledby="dom-world">
         <div class="mb-4 flex flex-wrap items-baseline justify-between gap-2">
-          <h2 id="dom-world" class="text-xl font-semibold">His world</h2>
+          <h2 id="dom-world" bind:this={worldHeading} tabindex="-1" class="scroll-mt-4 text-xl font-semibold">His world</h2>
           <a href="/app/memory?talk=world&from=world" class="text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline">Talk to Dom about his world</a>
         </div>
         <World {destination} {tab} embedded />

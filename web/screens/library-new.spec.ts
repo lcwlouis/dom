@@ -305,3 +305,11 @@ test("Back protects fact wording and a conflicted drawer reloads the current fac
   await page.getByRole("button",{name:"Save wording"}).click();
   await expect(page.getByRole("dialog")).toContainText("Another tab edited this");
 });
+
+test("Dom's life has a shortcut past the journal to the life sheet and places", async ({page}) => {
+  await enable(page);
+  await page.goto(layered + "/dom");
+  await page.getByRole("button",{name:"Life sheet and places"}).click();
+  await expect(page.locator("#dom-world")).toBeFocused();
+  await expect(page.locator("#dom-world")).toBeInViewport();
+});

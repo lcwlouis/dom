@@ -8,10 +8,12 @@
     ["Configured", configured], ["Connected", connected], ["Permitted", permitted],
     ["Working", working], ["Restart needed", restart],
   ] as const);
+  // Omitted fields do not apply here. A reported null is genuinely unknown.
+  const shown = $derived(facts.filter(([, value]) => value !== undefined));
 </script>
 
 <dl class="my-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
-  {#each facts as [label, value]}
+  {#each shown as [label, value]}
     <div class="flex flex-wrap gap-1">
       <dt class="text-muted-foreground">{label}</dt>
       <dd class="font-medium">{typeof value === "string" ? value : value == null ? "Unknown" : value ? "Yes" : "No"}</dd>
