@@ -153,3 +153,73 @@ test("on a short phone the task summary has its own line above Inspect and Cance
   expect(summary.y + summary.height).toBeLessThanOrEqual((await inspect.boundingBox())!.y);
   await expect(row.getByRole("button", {name: "Cancel task"})).toBeVisible();
 });
+
+test("an open room refreshes removed and restored photos in both places", async ({ page }) => {
+  await page.clock.install();
+  await page.addInitScript(() => localStorage.setItem("dom-look", "new"));
+  const jpeg = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 32;
+    return canvas.toDataURL("image/jpeg").split(",")[1];
+  });
+  let available = true;
+  await page.route("**/api/chats/photo?*", route => route.fulfill(available
+    ? { contentType: "image/jpeg", body: Buffer.from(jpeg, "base64") }
+    : { status: 204 }));
+  await page.goto("/app?chat=-4001");
+  const photos = page.locator('img[src^="/api/chats/photo?chat_id=-4001"]');
+  const loaded = async (width: number) => {
+    await expect(photos).toHaveCount(2);
+    await expect(photos.last()).toHaveAttribute("src", (await photos.first().getAttribute("src"))!);
+    for (const photo of await photos.all()) {
+      await expect(photo).toHaveJSProperty("naturalWidth", width);
+      await expect(photo).toHaveCSS("opacity", width ? "1" : "0");
+    }
+  };
+  await loaded(32);
+  const original = await photos.first().getAttribute("src");
+  available = false;
+  await page.clock.fastForward(240_000);
+  await expect(photos.first()).toHaveAttribute("src", original!);
+  await page.clock.fastForward(70_000);
+  await loaded(0);
+  available = true;
+  await page.clock.fastForward(310_000);
+  await loaded(32);
+});
+
+test("a late chat list cannot restore a revoked room or its header", async ({ page }) => {
+  await page.clock.install();
+  await page.addInitScript(() => localStorage.setItem("dom-look", "new"));
+  await page.goto("/app?chat=-4001");
+  const group = page.getByRole("navigation", {name:"Chats"}).getByRole("link", {name:/^Weekend crew/});
+  const title = page.locator("[data-chat-title]");
+  await expect(group).toBeVisible();
+  await expect(title).toHaveText("Weekend crew");
+  let delayedRequest = true;
+  const delayed = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  await page.route("**/api/chats/list", async route => {
+    const list = await (await route.fetch()).json();
+    if (delayedRequest) {
+      delayedRequest = false;
+      started.resolve();
+      await delayed.promise;
+    } else {
+      list.chats = list.chats.filter((chat: {id: number}) => chat.id !== -4001);
+    }
+    await route.fulfill({ json: list });
+  });
+  await page.clock.fastForward(15_000);
+  await started.promise;
+  await page.clock.fastForward(15_000);
+  await expect(group).toHaveCount(0);
+  await expect(title).toHaveText("This chat");
+  const oldResponse = page.waitForResponse("**/api/chats/list");
+  delayed.resolve();
+  await (await oldResponse).finished();
+  await page.clock.runFor(50);
+  await expect(group).toHaveCount(0);
+  await expect(title).toHaveText("This chat");
+  await expect(page.locator('img[src^="/api/chats/photo?chat_id=-4001"]')).toHaveCount(0);
+});
