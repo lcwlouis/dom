@@ -172,7 +172,7 @@
         tabindex="-1"
         class={cn(
           "mx-auto max-w-[68rem] px-4 pt-2 pb-10 outline-none sm:px-6 lg:px-9 lg:pt-1 lg:pb-14",
-          fill && look.on && "lg:pb-4",
+          (fill || where.tab?.id === "files") && look.on && "lg:pb-4",
           fill && "max-lg:flex max-lg:min-h-0 max-lg:w-full max-lg:flex-1 max-lg:flex-col max-lg:pb-3",
         )}
       >
