@@ -349,6 +349,10 @@ and separately in the isolated group. For these specs, keep the storage array
 in insertion order and return the list newest first on both read and save.
 For any `reject` examples, put the input to type in `values` and give the exact warning.
 
+For a trusted template with `list_total`, Dom fills in the form's exact wording for blank
+fields and malformed decimal amounts before you approve the draft. The approved check stays
+fixed. If an older draft expects an incompatible warning, ask for a fresh draft.
+
 For custom pages, the check fills visible inputs or textareas by `name`, presses **Save** and
 **Edit**, and reads one visible `[data-record]` result per row with controls
 outside it. Show warnings in `[data-message]`. Dom supplies this markup for templates.

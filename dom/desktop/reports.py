@@ -172,7 +172,8 @@ class DesktopReports:
                 checked += ("It was a plugin build: say you made the plugin only if the receipt says done, and never "
                             "that it is live or on: it stays off until the owner reviews and approves its card. ")
             if retry:
-                checked += ("No plugin card was made. Say plainly what failed and why, in the receipt's words (the "
+                checked += ("No plugin card was made. A failed check alone does not prove any invalid entry was "
+                            "saved. Say plainly what failed and why, in the receipt's words (the "
                             "plugin check's reason included), that no card was made, and offer to try again: he can "
                             f"tap {TRY_AGAIN} on the card below or just reply. ")
         async with self.dispatch._dispatch_slot(chat_id, wait_media=False):

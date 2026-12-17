@@ -797,7 +797,7 @@ def test_expense_template_rejects_empty_values_with_exact_warning():
     assert accept(expenses_plugin(), spec=spec)["result"] == acceptance.PASSED
     # Keep exact matching after approval, including when the template disagrees.
     spec["records"]["reject"][0]["message"] = "Wrong warning"
-    assert accept(expenses_plugin(), spec=spec)["reason"] == "validation"
+    assert accept(expenses_plugin(), spec=spec)["reason"] == "record_warning"
 
 
 def test_list_draft_checks_amount_scale_even_after_another_formatted_field():
@@ -824,3 +824,21 @@ def test_list_draft_keeps_every_field_in_order():
                         "values": [case["values"][0], "Lee", case["values"][1]]}
     draft = tools.draft_page_spec({**EXPENSES, "records": records})
     assert draft["records"]["create"]["row"] == "item: Tea payer: Lee amount: 3.50 units"
+
+
+@needs_browser
+def test_money_template_rejects_invalid_decimal_and_refreshes_a_bare_conflict():
+    from dom.plugins import tools
+
+    records = EXPENSES["records"]
+    spec = tools.draft_page_spec({**EXPENSES, "image_intake": "picker", "records": {
+        **records, "reject": [{"values": ["Apricot", "oops"], "message": "Some invented warning"}],
+    }})
+    files = dict(expenses_plugin().files)
+    original = b'return response(data, message="revision conflict")'
+    assert original in files["main.py"]
+    files["main.py"] = files["main.py"].replace(original, b'return json.dumps({"message":"revision conflict"})')
+    plugin = validate_plugin("group_expenses", files)
+    result = accept(plugin, spec=spec)
+    assert result["result"] == acceptance.PASSED, result
+    assert spec["records"]["reject"][0]["message"] != "Some invented warning"

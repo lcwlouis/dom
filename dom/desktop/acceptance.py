@@ -67,6 +67,7 @@ FIXES = {
     "record_total": "Declare the requested list_total money field and return the full list from read and save.",
     "record_retry": "Keep the operation id and replay the identical Save. Deduplicate in the tool before writing.",
     "conflict": "Compare revision in the tool, return revision conflict and keep the form values while refreshing.",
+    "record_warning": "The invalid entry was rejected, but the warning differed. Check the field schema and approved warning.",
     "validation": "Show the exact warning in [data-message] and leave storage unchanged.",
     "record_leak": "Only read and save the current chat's storage blob.",
     "picker": "Use the Dom template without entry, page files or send. Check fields, columns, read and submit.",
@@ -365,8 +366,6 @@ def record_problem(run: Run, step: dict, index: int, ids: dict[tuple[str, int], 
         return step["reason"]
     if "total" in step and view.get("total") != step["total"]:
         return "record_total"
-    if "message" in step and view.get("message") != step["message"]:
-        return step["reason"]
     if "draft" in step and view.get("draft") != step["draft"]:
         return step["reason"]
     rows = stored.get("records", [])
@@ -379,7 +378,11 @@ def record_problem(run: Run, step: dict, index: int, ids: dict[tuple[str, int], 
                 or type(row.get("revision")) is not int or row["revision"] != revision
                 or row.get("values") != case["values"]):
             return step["reason"]
-    return step["reason"] if len({row["id"] for row in rows}) != len(rows) else None
+    if len({row["id"] for row in rows}) != len(rows):
+        return step["reason"]
+    if "message" in step and view.get("message") != step["message"]:
+        return "record_warning" if step["reason"] == "validation" else step["reason"]
+    return None
 
 
 def conflict_response(text: str) -> bool:

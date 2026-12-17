@@ -721,3 +721,20 @@ async def test_record_draft_requires_fresh_matching_preflight(make_app):
     assert started[0]["page"] == RECORDS
     assert "page_capabilities" in await DRAFT_PLUGIN_TOOL.handler(args, turn)
     assert len(started) == 1
+
+
+async def test_retry_does_not_repeat_an_impossible_money_warning(make_app):
+    from test_plugin_acceptance import EXPENSES
+
+    page = {**EXPENSES, "image_intake": "picker", "records": {
+        **EXPENSES["records"], "reject": [{"values": ["Jam", "abc"], "message": "Invented wording"}],
+    }}
+    row, _, _, app = await run_fixture(make_app, TALLY, page=page)
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("a retry would just run the same impossible check")
+
+    app.desktop_worker.enqueue = unexpected
+    ok, message = await plugin_tools.try_again(app, row["id"])
+    assert not ok and "fresh draft" in message
+    assert message in plugin_tools.TRY_AGAIN_GONE

@@ -4,6 +4,13 @@ import base64
 import hashlib
 
 
+def field_warning(name: str, *, empty: bool) -> str:
+    """The draft and the trusted form use identical field-specific warnings."""
+    if empty:
+        return f"Enter a value for {name}."
+    return f"Enter {name} as a non-negative amount with up to two decimal places."
+
+
 SCRIPT = r"""(() => {
   "use strict";
   const byId = id => document.getElementById("dom-" + id);
@@ -159,13 +166,18 @@ SCRIPT = r"""(() => {
       const f = config.fields[i], v = input.value;
       let value = v;
       if (config.list_total && !v.trim()) {
-        (sheet.open ? notice : status).textContent = "Enter a value for " + f.name + ".";
+        (sheet.open ? notice : status).textContent = config.warnings[i].empty;
         input.focus();
         return null;
       }
       if (decimalMoney(f)) {
         const match = /^(0|[1-9][0-9]{0,6})(?:\.([0-9]{1,2}))?$/.exec(v);
-        value = match ? (match[1] + (match[2] || "").padEnd(2, "0")).replace(/^0+(?=[0-9])/, "") : "";
+        if (!match) {
+          (sheet.open ? notice : status).textContent = config.warnings[i].decimal;
+          input.focus();
+          return null;
+        }
+        value = (match[1] + (match[2] || "").padEnd(2, "0")).replace(/^0+(?=[0-9])/, "");
       }
       const ok = v.trim() && !/^(data|blob):/i.test(v.trim()) && !/[\p{C}\p{Zl}\p{Zp}]/u.test(v) &&
         (f.type === "text" ? v.length <= f.limit : /^(0|[1-9][0-9]{0,8})$/.test(value) && Number(value) <= f.limit);
@@ -247,7 +259,13 @@ SCRIPT = r"""(() => {
       pending = snapshot;
       snapshot = {...snapshot, retry:true};
       const answer = await api(config.call, {...body, confirmation:grant.confirmation});
-      const data = config.read ? JSON.parse(answer.result) : {};
+      let data = config.read ? JSON.parse(answer.result) : {};
+      if (config.read && data.message === "revision conflict" && !data.records) {
+        // Fetch the current rows without submitting the stale draft a second time.
+        pending = null;
+        const current = await api(config.call, {tool:config.read, args:{}});
+        data = {...JSON.parse(current.result), message:data.message};
+      }
       if (config.read) show(data);
       pending = null;
       if (data.message && local) {

@@ -34,7 +34,8 @@ QUESTION = {
         "or build? Select the exact message only if it is a self-contained change to that work. "
         "A leading 'For #<id>,' names the task. With one task, a clear edit to its output needs no task name. "
         "For example, changing the sort order of a list being built is a delta. "
-        "Cancellation, new tasks, unrelated edits and progress mixed with conversation are other. "
+        "A question asking how the build is going is progress, never an edit. Cancellation, new tasks, "
+        "unrelated edits and progress mixed with conversation are other. "
         "If the target, scope or change is uncertain, choose unclear."
     ),
     "criteria": {
@@ -111,6 +112,13 @@ async def detect(app, jev, newest, rows: list[dict] | None) -> Change | str | No
         return None
     address = TASK_ADDRESS.match(text)
     lines = [part.strip() for part in text.splitlines() if part.strip()]
+    # A standalone status question cannot authorize an edit, even if the classifier calls it one.
+    question = " ".join(text.casefold().replace("’", "'").split()).rstrip("?")
+    if question in {f"how{verb} {subject} going" for verb in ("'s", " is")
+                    for subject in ("the build", "my build", "the task", "my task", "it")}:
+        if len(rows) == len(unread) == 1 and not unread[0].media_kind:
+            return await _progress(app, rows[0])
+        return None
     questions = {"revision": QUESTION}
     if 1 < len(lines) <= 8:
         questions["extract"] = {

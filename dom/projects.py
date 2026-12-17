@@ -1082,6 +1082,9 @@ PAGE_CHANGE = 1000
 NO_PAGE = {"none": True}
 
 
+DECIMAL_ENTRY = r"(0|[1-9][0-9]{0,6})(\.[0-9]{1,2})?"
+
+
 def check_records(data: object) -> dict:
     """Bounded synthetic examples supplied before the builder sees the request."""
     if not isinstance(data, dict) or set(data) - {"fields", "create", "edit", "other", "reject", "list_total"}:
@@ -1122,7 +1125,7 @@ def check_records(data: object) -> dict:
             position = fields.index(total_field)
             if (not isinstance(entry, list) or len(entry) != len(fields)
                     or not all(isinstance(v, str) and len(v) <= 200 and v.isprintable() for v in entry)
-                    or not re.fullmatch(r"(0|[1-9][0-9]{0,6})(\.[0-9]{1,2})?", entry[position])
+                    or not re.fullmatch(DECIMAL_ENTRY, entry[position])
                     or not re.fullmatch(r"0|[1-9][0-9]{0,8}", values[position])):
                 raise ProjectError("give one UI input string per field, with decimal units for list_total and whole cents in values")
             case["input"] = list(entry)
@@ -1838,7 +1841,8 @@ ACCEPTANCE_REASONS = {
     "record": "the saved record or its displayed result differs from the requested example",
     "record_scale": "the confirmed amount was sent at the wrong scale",
     "record_total": "the visible list total differs from the expected sum",
-    "validation": "invalid fields were saved or the expected warning was missing",
+    "record_warning": "the invalid entry was not saved, but the expected warning did not match",
+    "validation": "the invalid-entry check failed",
     "conflict": "a stale edit was not rejected with its draft kept",
     "record_retry": "the same save was not replayed exactly once after a lost answer",
     "record_leak": "another group saw or changed the first group's records",

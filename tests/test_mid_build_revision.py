@@ -342,3 +342,18 @@ async def test_sort_edit_clarification_and_status(make_app):
         assert "Revision 1" in reply and "queued" in reply
     finally:
         await worker.close()
+
+
+async def test_progress_question_cannot_be_queued_even_when_misclassified(make_app):
+    app = make_app()
+    worker, task, _ = await running(app)
+    try:
+        app.dispatch.jev = judge("delta")
+        first = await request(app, "How’s the build going?")
+        assert "attempt 1" in first and "No revision" in first
+        assert "queued revision 1" in await request(app, DELTA, 2)
+        reply = await request(app, "How's the build going?", 3)
+        assert "Revision 1" in reply and "queued" in reply and "step" in reply
+        assert (await task_row(app, task))["revision_version"] == 1
+    finally:
+        await worker.close()

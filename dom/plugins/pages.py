@@ -215,7 +215,9 @@ def intake_config(plugin: Plugin, audience: str) -> dict:
         return {}
     return {"uploads": True, "plugin": plugin.manifest.name, "audience": audience,
             "fields": list(page.fields), "submit": page.submit, "read": page.read, "columns": page.columns,
-            "list_total": page.list_total}
+            "list_total": page.list_total,
+            "warnings": [{"empty": template.field_warning(f["name"], empty=True),
+                          "decimal": template.field_warning(f["name"], empty=False)} for f in page.fields]}
 
 
 def valid_values(page, values) -> bool:
@@ -246,6 +248,10 @@ class Confirmation:
             return text
         try:
             data = json.loads(text)
+            if data == {"message": "revision conflict"}:
+                # No new rows were supplied. Invalidate stale bindings until the shell reads again.
+                self.bindings = {}
+                return '{"message":"revision conflict"}'
             if not isinstance(data["records"], list):
                 raise ValueError
             records, bindings, ids = [], {}, set()

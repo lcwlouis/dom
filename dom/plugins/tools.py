@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from typing import TYPE_CHECKING
 
@@ -13,7 +14,7 @@ from dom.desktop.tools import untrusted
 from dom import guard, projects
 from dom.guard import check_local_private_text, check_url_private_text
 from dom.models import Scope
-from dom.plugins import secrets as plugin_secrets
+from dom.plugins import secrets as plugin_secrets, template
 from dom.plugins.manifest import Plugin, ToolManifest
 from dom.plugins.runner import MAX_OUTPUT, PluginBusy, PluginError, PluginsUnavailable, storage_partition
 from dom.tools import Tool, TurnCtx, _start_desktop_task
@@ -69,8 +70,9 @@ def draft_page_spec(value: object) -> dict | None:
             case["row"] = " ".join(parts)
     for invalid in records["reject"]:
         for name, entry in zip(fields, invalid["values"]):
-            if not entry.strip():
-                invalid["message"] = f"Enter a value for {name}."
+            empty = not entry.strip()
+            if empty or (name == total and not re.fullmatch(projects.DECIMAL_ENTRY, entry)):
+                invalid["message"] = template.field_warning(name, empty=empty)
                 break
     return projects.check_page_spec(spec)
 
@@ -152,8 +154,9 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
 TRY_AGAIN = "Try again"  # the button under a plugin build that made no card (dom.desktop.reports)
 NEWER_BUILD = "A newer build of this plugin was started since."
 NEWER_BRIEF = "A newer brief for this plugin is waiting on its start card."
+OLD_WARNING = "The built-in form cannot show the warning in this old check. Ask me for a fresh draft."
 # What a Try again answers when its button no longer applies: the button is settled, never left to refuse again.
-TRY_AGAIN_GONE = ("already handled", NEWER_BUILD, NEWER_BRIEF)
+TRY_AGAIN_GONE = ("already handled", NEWER_BUILD, NEWER_BRIEF, OLD_WARNING)
 
 
 def may_try_again(row: dict) -> bool:
@@ -182,6 +185,10 @@ async def try_again(app: App, task_id: int) -> tuple[bool, str]:
         plugin = snapshot["manifest"]["plugin"]
         task = {"plugin": plugin, "sample_urls": snapshot.get("samples") or None,
                 "page": await projects.retried_page_spec(app.store, plugin, snapshot)}  # this build's own page
+        # A retry must preserve the approved checks. Only a new draft may correct old form copy.
+        if (records := (task["page"] or {}).get("records")) and records.get("list_total"):
+            if draft_page_spec(task["page"])["records"]["reject"] != records["reject"]:
+                return False, OLD_WARNING
         build = projects.build_spec(task)
         task_id = await app.desktop_worker.enqueue(app.owner_id, effective_brief(row), row.get("container"), build=build)
     except (ValueError, KeyError, TypeError) as error:  # ProjectError too; a full or busy desktop says why
