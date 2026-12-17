@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page } from "@playwright/test";
+import { test } from "./classic";
+import { expect, type Page } from "@playwright/test";
 import { PREVIEW_PORT as PORT } from "./preview";
 
 // Side threads on the chat page (docs/superpowers/specs/2026-12-08-side-threads.md), against the preview's owner DM:

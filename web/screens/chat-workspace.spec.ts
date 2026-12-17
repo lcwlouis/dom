@@ -308,7 +308,7 @@ test.describe("classic look", () => {
   test.use({ viewport: viewports.desktop });
 
   test("Chat is unchanged with the switch off", async ({ page }) => {
-    await page.addInitScript(() => localStorage.removeItem("dom-look"));
+    await page.addInitScript(() => localStorage.setItem("dom-look", "classic"));
     await page.goto("/app");
     await expect(page.getByRole("heading", { level: 1, name: "Dom" })).toBeVisible();
     await expect(page.locator("[data-chat-workspace]")).toHaveCount(0);

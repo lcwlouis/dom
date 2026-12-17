@@ -1,4 +1,5 @@
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { test } from "./classic";
+import { expect, type Page, type Route } from "@playwright/test";
 import { LAYERED_PORT } from "./preview";
 
 // The 11 Dec live sweep's dashboard items (G-3, R4-9, F-8 to F-11), against the fictional preview. Each test patches

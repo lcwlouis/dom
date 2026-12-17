@@ -1,4 +1,5 @@
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { test } from "./classic";
+import { expect, type Page, type Route } from "@playwright/test";
 import type { Reminder } from "../src/lib/api";
 
 // Session expiry hides private content (i133). The middleware marks a lapsed sign-in with `X-Dom-Session: expired`;

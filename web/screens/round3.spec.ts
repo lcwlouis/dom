@@ -1,4 +1,5 @@
-import { expect, test } from "@playwright/test";
+import { test } from "./classic";
+import { expect } from "@playwright/test";
 
 test("long Between chats status wraps on a phone", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });

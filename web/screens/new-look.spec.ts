@@ -125,17 +125,20 @@ for (const [device, width] of Object.entries(widths)) {
 test.describe("new look kit, interactions", () => {
   test.use({ viewport: { width: 1280, height: 900 }, colorScheme: "light" });
 
-  test("off by default: the kit page says so and nothing is scoped", async ({ page }) => {
+  test("New look is the default and explicitly choosing Classic survives reload", async ({ page }) => {
     await page.goto(KIT);
     await expect(page.getByRole("heading", { level: 1, name: "New look kit" })).toBeVisible();
+    const toggle = page.getByRole("switch", { name: "New look" });
+    await expect(toggle).toBeChecked();
+    await toggle.click();
+    await page.reload();
+    await expect(toggle).not.toBeChecked();
     await expect(page.getByText("The new look is off")).toBeVisible();
     await expect(page.locator("[data-look]")).toHaveCount(0);
-    await page.getByRole("switch", { name: "New look" }).click();
+    expect(await page.evaluate(() => localStorage.getItem("dom-look"))).toBe("classic");
+    await toggle.click();
     await expect(page.locator('[data-look="new"]')).toHaveCount(1);
     expect(await page.evaluate(() => localStorage.getItem("dom-look"))).toBe("new");
-    await page.getByRole("switch", { name: "New look" }).click();
-    await expect(page.locator("[data-look]")).toHaveCount(0);
-    expect(await page.evaluate(() => localStorage.getItem("dom-look"))).toBe("classic");
   });
 
   test("the sheet, a stale request, a denied one and the result after deciding", async ({ page }) => {

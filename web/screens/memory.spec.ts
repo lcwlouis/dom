@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page } from "@playwright/test";
+import { test } from "./classic";
+import { expect, type Page } from "@playwright/test";
 import { LAYERED_PORT } from "./preview";
 
 // Layered memory's pages (spec §9) against tests/web_preview.py --layered: the overview, a page, a fact's drawer, the

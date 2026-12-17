@@ -572,7 +572,8 @@ test.describe("held message entry points, deep links, refuse, and G1/G2", () => 
     server.settled = [settledRow(openerCard("crew-r1"), "rejected")];
     const controls = await server.install(page);
 
-    // 1. Classic look (default, dom-look unset): pendingSend deep link selects #waiting-send-7 without GoneNote
+    await page.addInitScript(() => localStorage.getItem("dom-look") || localStorage.setItem("dom-look", "classic"));
+    // 1. Classic look: pendingSend deep link selects #waiting-send-7 without GoneNote
     await page.goto("/app/waiting?proposal=p000000000000047");
     await expect(page.locator("#waiting-send-7")).toBeFocused();
     await expect(page.getByText("That proposal is gone")).toHaveCount(0);

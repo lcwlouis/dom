@@ -1,15 +1,15 @@
 import { getContext, setContext } from "svelte";
 
 /** "new" is the redesign's look; "classic" is the dashboard as it was. A view preference like the theme (theme.svelte.ts),
- * remembered in this browser and off until the owner turns it on. It holds no private data. */
+ * remembered in this browser. Classic is an explicit opt-out. It holds no private data. */
 export type Look = "new" | "classic";
 const KEY = "dom-look";
 
 function stored(): Look {
   try {
-    return localStorage.getItem(KEY) === "new" ? "new" : "classic";
+    return localStorage.getItem(KEY) === "classic" ? "classic" : "new";
   } catch {
-    return "classic";
+    return "new";
   }
 }
 

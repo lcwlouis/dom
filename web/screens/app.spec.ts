@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page } from "@playwright/test";
+import { test } from "./classic";
+import { expect, type Page } from "@playwright/test";
 import { PREVIEW_PORT as PORT } from "./preview";
 
 /** tests/web_preview.py's NOW: the fictional Dom's clock, which the browser's is pinned to. */

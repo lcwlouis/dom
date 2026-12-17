@@ -412,8 +412,7 @@ for (const [width, height, colorScheme] of [
   });
 }
 
-test("an older phone link can jump to the current attempt without mixing activity", async ({ page }) => {
-  await lookOn(page);
+test("a fresh phone opens Inspect and can switch attempts without mixing activity", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 568 });
   await page.clock.install({ time: PREVIEW_NOW });
   const data = buildDeskFixture();

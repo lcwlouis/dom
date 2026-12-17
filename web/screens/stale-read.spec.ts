@@ -1,4 +1,5 @@
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { test } from "./classic";
+import { expect, type Page, type Route } from "@playwright/test";
 import type { PendingSend, WaitingCard, WaitingData } from "../src/lib/api";
 
 // Late reads never overwrite newer state (G2, i132). Waiting is the fixture: its list is answered here, by a small
