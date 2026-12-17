@@ -540,7 +540,7 @@ async def _relay(
 
 _SILENT_NON_OWNER_COMMANDS = frozenset({
     "/plugins", "/studio", "/skills", "/assistant", "/ownwork", "/setup",
-    "/t3", "/tasks", "/relay", "/export", "/import",
+    "/t3", "/tasks", "/modelchoice", "/relay", "/export", "/import",
 })
 _OWNER_ONLY_COMMANDS = _SILENT_NON_OWNER_COMMANDS | frozenset({
     "/pending", "/status", "/chats", "/stickers", "/reminders",
@@ -645,6 +645,13 @@ async def _execute_core_owner_command(
         return
     if command == "/t3":
         await owner.show_t3(app)
+        return
+    if command == "/modelchoice":
+        if (from_talk or msg.thread_id is not None or msg.forwarded or msg.is_bot
+                or msg.sender_id != app.owner_id or len(msg.text.split()) != 1):
+            await _send(app, msg.chat_id, "Send /modelchoice on its own in our main Telegram DM.")
+        else:
+            await _send(app, msg.chat_id, app.dispatch.escalation.request_choice(msg.chat_id, msg.msg_id))
         return
     if command == "/tasks":
         args = msg.text.split()[1:]

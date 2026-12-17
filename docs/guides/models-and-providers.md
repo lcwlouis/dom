@@ -60,6 +60,14 @@ non-OpenRouter cloud providers, checking your zero-data-retention policy remains
 your responsibility. Calls to local hosts that report no cost count as free
 against the desktop task cap, so don't route a paid provider through a local name.
 
+## Ask for another model choice
+
+If you missed a switch card, send `/modelchoice` in your main Telegram DM, then send your question
+within ten minutes. Dom shows the available alternate model before answering. Tap **Switch** to use
+it for this reply. **Keep local** or waiting 45 seconds keeps your usual route, including its fallbacks.
+This leaves your settings and running builds alone. It never repeats the previous request.
+The request for a card expires on restart.
+
 ## How hard Dom thinks
 
 The chat model's reasoning effort defaults to **Auto (Jev picks)** in its role editor: Jev, the decisions model,

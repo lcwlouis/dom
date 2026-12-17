@@ -33,6 +33,7 @@ OFFER_AFTER_SECONDS = 60
 OFFER_AFTER_ROUNDS = 2
 OFFER_AFTER_FAILURES = 2
 RETRY_OFFER_SECONDS = 600
+CHOICE_WAIT_SECONDS = 45
 RECOVERY_TIMEOUT = 15
 MODEL_FAILURES = (httpx.HTTPError, MissingProviderKey, AcpError, ValueError, KeyError, IndexError, TypeError)
 PRICE_TTL = 3600
@@ -158,6 +159,45 @@ class Escalation:
         self.prices = Prices(spawn, clock)
         self.pending: dict[str, EscalationTurn] = {}
         self.closed = False
+        self.requested: tuple[int, int, float] | None = None
+        self.last_card: tuple[int, str, str, float] | None = None
+
+    def request_choice(self, owner: int, message_id: int) -> str:
+        route = self.app.escalation_client
+        if owner != self.app.owner_id:
+            return ""
+        if self.closed or not route or not any(p.available for p in route.providers):
+            self.requested = None
+            return "No alternate chat model is available right now."
+        self.requested = owner, message_id, self.clock() + RETRY_OFFER_SECONDS
+        return ("Send your next question here within 10 minutes. I'll offer a model choice before answering. "
+                "Only tapping Switch changes that reply. Existing tasks and model settings stay as they are.")
+
+    def take_request(self, newest: StoredMessage) -> bool:
+        if not self.requested:
+            return False
+        owner, after, until = self.requested
+        if self.clock() >= until:
+            self.requested = None
+            return False
+        if (owner != self.app.owner_id or newest.sender_user_id != owner or str(owner) != newest.chat_id
+                or newest.origin is not None or newest.thread_id is not None or not newest.authored
+                or newest.is_bot or newest.is_command or not newest.msg_id or newest.msg_id <= after):
+            return False
+        self.requested = None
+        return True
+
+    def recent_note(self, chat_id: int) -> str:
+        if not self.last_card or chat_id != self.app.owner_id:
+            return ""
+        owner, model, state, until = self.last_card
+        if owner != chat_id or self.clock() >= until:
+            return ""
+        return (f"Recent private Telegram chat model offer for {json.dumps(model)}: {state}. "
+                "You offered this model. Only a button can authorize a switch. If asked to switch or reopen it, "
+                "tell the owner to send /modelchoice before the next question in the main Telegram DM. "
+                "This never reruns a completed turn, changes settings or "
+                "switches the desktop build model.")
 
     @contextmanager
     def turn(
@@ -195,6 +235,7 @@ class Escalation:
 
     def close(self) -> None:
         self.closed = True
+        self.requested = self.last_card = None
         for turn in self.pending.values():
             if turn.expiry is not None:
                 turn.expiry.cancel()
@@ -213,7 +254,7 @@ class Escalation:
             turn.expire(message_id)
             return "That retry offer expired"
         if turn is None:
-            outcome = "That retry offer expired" if is_retry else "That task already finished"
+            outcome = "That retry offer expired" if is_retry else "That reply finished. Send /modelchoice before your next question."
             if not self.closed:
                 self.spawn(self.settle(chat_id, message_id, outcome))
             return outcome
@@ -225,9 +266,11 @@ class Escalation:
         if turn.choice is not None:
             return "Already handled"
         if turn.retry_task is not None and turn.retry_until is None:
-            return "That task already finished"
+            return "That reply finished. Send /modelchoice before your next question."
         turn.message_id = message_id
         turn.choice = decision
+        turn.chosen.set()
+        turn.remember(OUTCOMES[decision])
         turn.prompt = ([], [])
         turn.update_card()
         if decision == "retry" and turn.retry_task is not None:
@@ -237,11 +280,12 @@ class Escalation:
 
 
 OUTCOMES = {
-    "switch": "Switching for this task",
+    "switch": "Switch approved for this chat reply only",
     "keep": "Keeping the current model",
     "retry": "Retry requested",
     "dismiss": "Retry dismissed",
     "expired": "That retry offer expired",
+    "finished": "This reply has finished.",
 }
 
 
@@ -268,12 +312,39 @@ class EscalationTurn:
         self.message_id: int | None = None
         self.card_job: asyncio.Task | None = None
         self.card_version = 0
+        self.chosen = asyncio.Event()
+        self.requested = False
+
+    def remember(self, state: str) -> None:
+        if not self.manager.closed:
+            self.manager.last_card = (self.chat_id, self.provider.endpoint.model, state,
+                                      self.manager.clock() + RETRY_OFFER_SECONDS)
+
+    async def _ask_first(self) -> None:
+        """The command requests a card only. Timeout or a missing card keeps the original route."""
+        self._offer_switch()
+        if self.card_job:
+            await self.card_job
+        if self.message_id is not None:
+            try:
+                await asyncio.wait_for(self.chosen.wait(), CHOICE_WAIT_SECONDS)
+            except TimeoutError:
+                pass
+        if self.choice is None:
+            self.choice = "keep"
+            if self.message_id is not None:
+                self.remember("No switch selected in time")
+                self.update_card()
 
     def finish(self) -> None:
         if self.timer is not None:
             self.timer.cancel()
         if self.retry_task is None:
             self.manager.pending.pop(self.token, None)
+            if self.choice is None and self.message_id is not None:
+                self.remember("The reply ended before a switch was selected")
+                self.choice = "finished"
+                self.update_card()
 
     def failed(self) -> None:
         if self.choice != "switch":
@@ -307,6 +378,7 @@ class EscalationTurn:
             self.expiry.cancel()
         if self.choice is None:
             self.choice = "expired"
+            self.remember("Retry expired")
             if message_id is not None:
                 self.message_id = message_id
             self.update_card()
@@ -346,7 +418,12 @@ class EscalationTurn:
                 version = self.card_version
                 if self.choice is not None:
                     if self.message_id is not None:
-                        await self.manager.settle(self.chat_id, self.message_id, OUTCOMES[self.choice])
+                        settled = OUTCOMES[self.choice]
+                        if self.choice in ("finished", "keep", "switch"):
+                            settled = f"Offered {self.provider.endpoint.model} for one reply. {settled}"
+                            if self.choice != "switch":
+                                settled += "\nSend /modelchoice before your next question for a fresh choice."
+                        await self.manager.settle(self.chat_id, self.message_id, settled)
                     return
                 if self.token not in self.manager.pending:
                     return
@@ -361,7 +438,10 @@ class EscalationTurn:
                     )
                     choices = (("Retry", "retry"), ("Dismiss", "dismiss"))
                 else:
-                    text = f"Model switch available for this task\n{self.provider.endpoint.model}\n{estimate}"
+                    text = f"Model switch available for this chat reply only\n{self.provider.endpoint.model}\n{estimate}"
+                    if self.requested:
+                        text += f"\nI'll keep the current model after {CHOICE_WAIT_SECONDS} seconds."
+                    text += "\nFor a new choice later, send /modelchoice before your next question."
                     choices = (("Switch", "switch"), ("Keep local", "keep"))
                 markup = InlineKeyboardMarkup(inline_keyboard=[[
                     InlineKeyboardButton(text=label, callback_data=f"escalation:{action}:{self.token}")
@@ -372,6 +452,12 @@ class EscalationTurn:
                     self.message_id = sent.message_id
                 else:
                     await edit_text(app.bot, self.chat_id, self.message_id, text, reply_markup=markup, sleep=app.sleep)
+                if self.choice is None:
+                    if self.token not in self.manager.pending:
+                        self.choice = "finished"
+                        self.remember("The reply ended before a switch was selected")
+                        continue
+                    self.remember("Retry offered" if self.retry_until else "Switch offered")
                 if version == self.card_version:
                     if self.retry_until is not None:
                         self.prompt = ([], [])
@@ -384,6 +470,8 @@ class EscalationTurn:
         on_fallback: bool = False,
     ) -> dict:
         self.prompt = messages, tools
+        if self.requested and self.choice is None:
+            await self._ask_first()
         if self.rounds >= OFFER_AFTER_ROUNDS and self.manager.clock() > self.deadline:
             self._offer_switch()
         allowed = lambda: self.manager.app.dispatch.turn_allowed(self.chat_id, "owner_dm")

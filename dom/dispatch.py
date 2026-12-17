@@ -3785,6 +3785,8 @@ class Dispatcher:
                 active_reminders, active_desktop_tasks = await self._active_work(chat_id)
                 recent_builds = await self._recent_builds(chat_id)
                 note += f"\n{self._active_work_note(active_reminders, active_desktop_tasks)}"
+                if newest.thread_id is None and (offer := self.escalation.recent_note(chat_id)):
+                    note += f"\n{escape(offer)}"
             briefing.append(await app.goals.turn_note(scope, chat_id))
             briefing.append(selftest.turn_note(app))  # what his last self-test found broken, so he promises none of it
             if not scheduled_job:
@@ -4082,6 +4084,9 @@ class Dispatcher:
                         raise NoFinalAnswer(type(exc).__name__) from exc
             else:
                 with self.escalation.turn(chat_id, scope, app.client) as escalation:
+                    if (escalation and newest is not None and not (scheduled_job or second_look or opener or tool_free)
+                            and self.escalation.take_request(newest)):
+                        escalation.requested = True
                     try:
                         actions = await run_turn(
                             app.client, messages, tools, ctx, rescue=rescue, run_tool=attempt.run_tool, escalation=escalation,
