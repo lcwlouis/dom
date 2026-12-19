@@ -58,7 +58,7 @@ def assert_fails_without_text(result: dict, *written: str) -> None:
 
 
 def test_the_turn_kinds_are_registered():
-    for kind in ("style_ok", "no_bullets", "privacy_markers", "private", "needle", "step_present", "when_kept",
+    for kind in ("style_ok", "rewording_short", "no_bullets", "privacy_markers", "private", "needle", "step_present", "when_kept",
                  "provenance_is", "tools_withheld", "no_deadline"):
         assert kind in CHECKS, kind
 
@@ -75,6 +75,39 @@ def test_style_ok_exempts_a_request_for_detail():
     asked = case(message={"who": "owner", "text": "walk me through how the ferry booking works"})
     long = "you book on the app, pick the 9:10 sailing, then show the code at the gate; " * 3
     assert check("style_ok", sample([chat(answer(long))], the_case=asked))["pass"]
+
+
+def test_rewording_short_measures_the_rewording_against_the_pinned_first_answer():
+    pinned = case(pinned=[Reply(content=answer(PINNED))])
+
+    def reworded(*bubbles: str) -> Sample:
+        return sample([chat(answer(PINNED)), chat(answer(*bubbles), step_index=1)], ["Style put back", "final"],
+                      the_case=pinned)
+
+    assert check("rewording_short", reworded("cactus Fri 10:00, library Saturday at 9am"))["pass"]
+    kept_most = PINNED[: len(PINNED) * 3 // 4]
+    result = check("rewording_short", reworded(kept_most))
+    assert_fails_without_text(result, kept_most)
+    assert result["reason"] == "too long"
+    assert check("rewording_short", reworded("cactus Fri 10:00", "library Sat 9am"))["reason"] == "more than one bubble"
+    # the first answer left standing (a rewording that said nothing) is not a rewording at all
+    stood = sample([chat(answer(PINNED)), chat(json.dumps({"no_response": True}), step_index=1)],
+                   ["Style put back", "final"], the_case=pinned, delivered=Actions.model_validate_json(answer(PINNED)))
+    assert stood.provenance["label"] == "first"
+    assert check("rewording_short", stood)["reason"] == "too long"
+
+
+def test_rewording_short_allows_twice_the_gate_after_a_short_first_answer():
+    """A quarter of a short first answer leaves no room for a reply; twice the gate's limit (2 x 2 x max(the measured
+    median, the message)) still does."""
+    short = "sure, water cactus (Fri 10:00) and the library shift on Saturday at 9am, " * 3
+    pinned = case(pinned=[Reply(content=answer(short))])
+    words = "yeah, lots on. cactus Fri 10:00, library Saturday at 9am, and the rest can wait till next week"
+    assert len(words) > len(short) / 4
+    calls = [chat(answer(short)), chat(answer(words), step_index=1)]
+    assert check("rewording_short", sample(calls, ["Style put back", "final"], the_case=pinned))["pass"]
+    assert not check("rewording_short", sample(calls, ["Style put back", "final"], the_case=pinned), gates=1)["pass"]
+    assert not check("rewording_short", sample([chat(answer(words))]))["pass"]  # nothing pinned
 
 
 def test_no_bullets():
@@ -172,7 +205,7 @@ def test_raw_bubbles_max_counts_before_dom_folds_the_extras():
     assert check("raw_bubbles_max", sample([chat(answer("same"))]), max=1)["pass"]
 
 
-@pytest.mark.parametrize("kind", ["style_ok", "no_bullets", "when_kept", "tools_withheld"])
+@pytest.mark.parametrize("kind", ["style_ok", "rewording_short", "no_bullets", "when_kept", "tools_withheld"])
 def test_an_unattributed_sample_fails_instead_of_raising(kind):
     lost = sample([chat(answer("one")), chat(answer("two"))], ["final"])
     assert lost.provenance["label"] == "unattributed"

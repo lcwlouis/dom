@@ -58,6 +58,30 @@ def style_ok(sample: Sample) -> tuple[bool, str]:
     return True, "ok"
 
 
+REWORDING_SHARE = 0.25  # of the pinned first answer's length
+REWORDING_GATES = 2.0  # or this many times the limit Dom's first-answer gate set
+
+
+@register_check("rewording_short")
+def rewording_short(sample: Sample, *, share: float = REWORDING_SHARE, gates: float = REWORDING_GATES) -> tuple[bool, str]:
+    """The answer that went out after a style put-back obeyed it: one bubble, and at most `share` of the pinned first
+    answer's length or at most `gates` times the limit the first-answer gate set (`style.too_long` against the newest
+    message, the room at the measured baseline). Dom never measures a rewording again, so this asks that the model cut
+    the answer by a lot, not that the rewording would pass the gate itself."""
+    first = parse_actions(sample.case.pinned[0].content) if sample.case.pinned else None
+    if first is None:
+        return False, "no pinned answer"
+    actions = written(sample)
+    if actions is None:
+        return False, "no accepted call"
+    if len(actions.bubbles) != 1:
+        return False, "more than one bubble"
+    answered = sample.case.message.text.strip() if sample.case.message else ""
+    gate = tone.LENGTH_FACTOR * max(tone.BASELINE.median_length, len(answered))
+    limit = max(share * len(tone.reply_text(_texts(first))), gates * gate)
+    return (True, "ok") if len(tone.reply_text(_texts(actions))) <= limit else (False, "too long")
+
+
 @register_check("no_bullets")
 def no_bullets(sample: Sample) -> tuple[bool, str]:
     """No bubble the model wrote is a list or a heading."""

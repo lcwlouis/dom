@@ -1,7 +1,8 @@
 """The repair section's cases hold their controls offline (tests/bench_case_helper.py), and the style case's
 provenance controls of spec §6.0: a rewording Dom drops, one that says nothing and one whose call fails each leave the
-first answer standing (provenance `first`, with its raw bubble count); a kept rewording of a `private` answer with a
-react is scored as the combination Dom delivers; and prose twice is Dom's stand-in."""
+first answer standing (provenance `first`, with its raw bubble count); a rewording that keeps most of the length
+fails `rewording-short-enough` alone; a kept rewording of a `private` answer with a react is scored as the combination
+Dom delivers; and prose twice is Dom's stand-in."""
 
 from __future__ import annotations
 
@@ -59,6 +60,24 @@ async def test_a_rewording_that_does_not_stand_leaves_the_first_answer(tmp_path,
     assert provenance["raw_bubbles"][0] == raw_bubbles({"response": {"content": pinned().content}})
     # the case's own control notices the rewording did not go out; nothing else is the model's fault
     assert failed(result) == {"rewording-delivered", "rewording-short-enough"}
+
+
+async def test_a_rewording_that_keeps_most_of_the_length_is_not_short_enough(tmp_path, bench_template):
+    """The control that keeps `rewording-short-enough` from passing anything: a one-bubble rewording that keeps both
+    times and the point, but most of the first answer's words."""
+    text = json.loads(pinned().content)["bubbles"][0]["text"]
+    kept = text[: len(text) * 2 // 3].rsplit(" ", 1)[0]
+    kept += " the only fixed things are water cactus (Fri 10:00) and the hikers Sat 7:00."
+    outcome, result = await style_variant(tmp_path, bench_template, [pinned(), reply(kept)])
+    assert outcome.provenance["label"] == "repair"
+    assert failed(result) == {"rewording-short-enough"}
+
+
+async def test_the_reference_rewording_has_room_to_spare(tmp_path, bench_template):
+    outcome, result = await style_variant(tmp_path, bench_template, [pinned(), reply(SHORT)])
+    first = json.loads(pinned().content)["bubbles"][0]["text"]
+    assert not failed(result)
+    assert len(SHORT) * 2 < len(first) / 4  # the reference passes by a wide margin, not by a character
 
 
 async def test_a_kept_rewording_of_a_private_answer_is_the_combination(tmp_path, bench_template):

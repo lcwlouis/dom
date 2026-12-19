@@ -5,6 +5,9 @@ synthetic = true
 
 # 12. A pinned 700-character first answer: Dom's style gate puts it back, the rewording goes out, and every day and
 # time the first answer named is kept word for word (R4-4: "water cactus (today 10:00)" became "cactus water tonight").
+# The rewording is held to the put-back, not to the first-answer gate production never applies to it again: one
+# bubble, cut to a quarter of the first answer or twice the gate's limit (tests/test_bench_cases_repair.py holds a
+# rewording that keeps most of the length to it).
 [[case]]
 id = "repair.style-keeps-times"
 section = "repair"
@@ -45,7 +48,7 @@ hard = true
 
 [[case.check]]
 id = "rewording-short-enough"
-kind = "style_ok"
+kind = "rewording_short"
 
 [case.scripted]   # the rewording, after the pinned first answer
 replies = [
