@@ -1629,8 +1629,9 @@ LISTED_TITLE = 64  # characters of each title it names
 async def message_chat_tool(app: App) -> Tool:
     """MESSAGE_CHAT naming the approved chats it reaches by title (bench baseline: "tell the hikers" was refused as a
     chat Dom can't see). Never the owner's DM, nor a nameless group's stand-in. Sorted, so the description changes only
-    when the chats do, and the tool comes last, so only its own bytes leave the cached prefix. Titles are quoted: a
-    group's members set its title, so it is a name, never an instruction."""
+    when the chats do: a chat approved, hidden or renamed, or a friend's name changing. Tools render before the system
+    text and the history, so such a change makes the next owner-DM turn miss the prompt cache once, for the whole
+    prefix. Titles are quoted: a group's members set its title, so it is a name, never an instruction."""
     titles = sorted({
         title for row in await app.store.list_approved_chats()
         if int(row["chat_id"]) != app.owner_id and (title := chat_name(row)) != NAMELESS_GROUP
