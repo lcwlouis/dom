@@ -65,6 +65,19 @@ def opener_cue(chat_id: int, scope: Scope, window: Sequence[StoredMessage], now:
     return ""
 
 
+def missing_owner_reply(chat_id: int, window: Sequence[StoredMessage], newest: StoredMessage,
+                        now: datetime, trigger: int | None) -> bool:
+    """A whole missing reply. Even one delivered bubble keeps the ordinary continuation path."""
+    if trigger is None or newest.msg_id is None or newest.reply_to_msg_id not in (None, trigger):
+        return False
+    pair = [r for r in window[-_ROWS:] if r.thread_id == newest.thread_id and r.role != "event"][-2:]
+    return [r.msg_id for r in pair] == [trigger, newest.msg_id] and all(
+        r.role == "user" and r.sender_user_id == chat_id and r.authored and not r.is_edited
+        and not r.is_bot and not r.forwarded and r.text and not r.media_json
+        and _visible(r, chat_id, "owner_dm") and _recent(r, now) for r in pair
+    )
+
+
 def conversation_cue(
     chat_id: int, scope: Scope, window: Sequence[StoredMessage], newest: StoredMessage, now: datetime, *, work_open: bool,
     reply_gap: int | None = None,

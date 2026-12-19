@@ -78,7 +78,7 @@ from dom.stickers import resolve_sticker, sticker_fallback
 from dom.store import UnreadText
 from dom.store.store import TURN_EFFECT
 from dom.skills import skill_view, skills_list
-from dom.social import conversation_cue
+from dom.social import conversation_cue, missing_owner_reply
 from dom.telegram import executor, gate
 from dom.tools import Taint, Tool, TurnCtx, enabled_tools
 from dom.traits import ASSISTANT, for_chat, keep_task_mode, switch_blocker, task_mode
@@ -2777,6 +2777,7 @@ class Dispatcher:
         newest: StoredMessage,
         remind_offered: bool,
         repair_state: TurnRepairState | None,
+        lookup_gap: bool = False,
     ) -> intent.PendingIntent:
         if (
             repair_state is not None
@@ -2791,16 +2792,22 @@ class Dispatcher:
         else:
             state = intent.state(unread, window)
             pending = intent.PendingIntent(
-                fallback, asyncio.create_task(self._ask_intent(chat_id, scope, state)), partial=intent.partial(unread),
+                fallback, asyncio.create_task(self._ask_intent(chat_id, scope, state, lookup_gap)),
+                partial=intent.partial(unread),
             )
         if repair_state is not None:
             repair_state.intent, repair_state.intent_for = pending, newest.msg_id
         return pending
 
-    async def _ask_intent(self, chat_id: int, scope: Scope, state: str) -> dict[str, dict | None] | None:
+    async def _ask_intent(
+        self, chat_id: int, scope: Scope, state: str, lookup_gap: bool = False,
+    ) -> dict[str, dict | None] | None:
         with model_request("triage", chat_id, partial(self.turn_allowed, chat_id, scope)):
             try:
-                return await self.jev.decide(state, intent.QUESTIONS)
+                questions = intent.QUESTIONS
+                if lookup_gap:
+                    questions = {**questions, "lookup_followup": intent.LOOKUP_FOLLOWUP}
+                return await self.jev.decide(state, questions)
             except (JevUnavailable, ModelCallSkipped):
                 return None
             except Exception:
@@ -4063,6 +4070,7 @@ class Dispatcher:
         keep_word = not final_bot_turn and not tool_free and newest is not None
         # What the owner asked Dom to do with a tool (Jev in parallel with the chat model, with regex fallback).
         required_tool, turn_intent = None, None
+        lookup_gap = False
         if in_owner_dm and keep_word and preferred_name.asks_for_a_name(newest.text or ""):
             required_tool = ("set_preferred_name", preferred_name.NAME_REQUEST)
         elif in_owner_dm and keep_word:
@@ -4084,7 +4092,13 @@ class Dispatcher:
             )
         # Started right before the try whose finally cancels it, so no await in between can leak the Jev task.
         if in_owner_dm and keep_word:
-            turn_intent = self._turn_intent(chat_id, scope, window, unread, newest, "remind" in offered, repair_state)
+            lookup_gap = (
+                attempt is not None and len(unread) == 1 and not second_look and required_tool is None
+                and missing_owner_reply(chat_id, window, newest, now, self._reply_gaps.get((chat_id, newest.thread_id)))
+            )
+            turn_intent = self._turn_intent(
+                chat_id, scope, window, unread, newest, "remind" in offered, repair_state, lookup_gap,
+            )
         turn_log.event("prompt_built", ms=round((monotonic() - prompt_started) * 1000))  # the note and the messages
         try:
             if attempt is None:
@@ -4160,6 +4174,15 @@ class Dispatcher:
                 if attempt is None and ctx.t3_notes:
                     notice = self._spawn(self._send_coding_notice(chat_id, ctx.t3_notes), committed=True)
                     await asyncio.shield(notice)
+        # A lost reply is evidence about delivery only. For a bare lookup nudge
+        # without a fresh tool result, give uncertainty instead of guessing.
+        if (lookup_gap and turn_intent is not None and turn_intent.lookup_nudge and attempt is not None
+                and not attempt.tool_results and all(b.delete_after is None for b in actions.bubbles)
+                and actions.bubbles and not actions.no_response
+                and not any((actions.private, actions.voice, actions.video_note, actions.image, actions.gif, actions.sticker))):
+            actions = Actions(bubbles=[Bubble(
+                text="My reply may have been cut off. I can't verify the result. Want me to check?",
+            )])
         inferred_kind = {"image": "photo", "voice": "voice", "video_note": "video_note"}.get(actions.inferred_media or "")
         if inferred_kind is not None and inferred_kind not in media_offered:  # written as text when it wasn't on offer
             actions = actions.without_inferred_media()

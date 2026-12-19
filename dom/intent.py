@@ -13,6 +13,7 @@ from xml.sax.saxutils import escape
 
 from dom import turn_log
 from dom.actions import REQUESTED_ACTIONS, RequestedAction, requested_actions
+from dom.jev import confident
 from dom.models import StoredMessage
 from dom.store import UnreadText
 
@@ -46,6 +47,16 @@ _NOT_A_REQUEST = (
 )
 _YES_NO = {"yes": "Yes: he asks Dom to do this now.", "no": "No: nothing in his new messages asks for this."}
 _ALL_CRITERIA = frozenset({"yes", "no", "one", "several"})
+
+LOOKUP_FOLLOWUP = {
+    "type": "choice",
+    "criteria": {"nudge": "Just waiting for an earlier lookup.", "other": "Anything else or unclear."},
+    "instructions": (
+        "Is the owner ONLY nudging Dom for a missing reply to an earlier information lookup? "
+        "Choose other for a topic change, a new question, any request to act, checking the status of an action, "
+        "a personal conversation, or if the earlier question is not visible."
+    ),
+}
 
 QUESTIONS: dict[str, dict] = {
     "reminder": {
@@ -293,6 +304,7 @@ class PendingIntent:
         self._task = task
         self._started = monotonic() if started is None else started
         self._verdict = verdict
+        self.lookup_nudge = False
 
     @classmethod
     def ready(cls, verdict: TurnIntent) -> PendingIntent:
@@ -321,6 +333,10 @@ class PendingIntent:
                     answers = None
                 waited_ms = round((monotonic() - wait_start) * 1000)
             self._verdict, unsure = _merge_with_unsure(answers, self._fallback, self._partial)
+            self.lookup_nudge = (
+                not self._verdict.requested and not self._partial and
+                confident((answers or {}).get("lookup_followup"), "nudge", 0.90)
+            )
             turn_log.event(
                 "intent",
                 source=self._verdict.source,

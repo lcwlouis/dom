@@ -1231,3 +1231,32 @@ async def test_a_forgotten_chat_or_a_bot_change_takes_its_cut_off_replies_with_i
     await store.begin_send(OWNER, None, 1, '{"bubbles": []}', at=app.dispatch.now())
     await store.adopt_bot(2002)  # the new bot numbers its messages afresh: the old trigger id means nothing now
     assert await store.pending_sends(OWNER) == []
+
+
+@pytest.mark.parametrize(("choice", "confidence", "expected"), [
+    ("nudge", 0.99, True), ("nudge", 0.6, False), ("other", 0.99, False),
+])
+async def test_bare_lookup_followup_uses_the_existing_intent_call(make_app, choice, confidence, expected):
+    from test_intent import ScriptedJev
+
+    guessed = "My reply never went out. I have no note of that."
+    app = make_app(contents=(reply(guessed), reply("A new topic.")))
+    await online(app, OWNER)
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(OWNER), msg_id=1, role="user", sender_user_id=OWNER, authored=True,
+        visibility_scope=app.store.visibility_for(OWNER), text="Did you find the origami guide?",
+        created_at=app.dispatch.now().isoformat(),
+    ))
+    await app.store.mark_chat_read(OWNER, 1)
+    app.dispatch._note_reply_gap(OWNER, None, 1)
+    jev = ScriptedJev({"lookup_followup": {"type": "choice", "choice": choice, "confidence": confidence}})
+    app.dispatch.jev = jev
+    await handlers.handle_message(app, owner_message(app, 2, "Still here."))
+    await drain_dispatch(app.dispatch)
+    assert sent_texts(app) == (["My reply may have been cut off. I can't verify the result. Want me to check?"]
+                               if expected else [guessed])
+    await handlers.handle_message(app, owner_message(app, 6000, "New topic"))
+    await drain_dispatch(app.dispatch)
+    assert sent_texts(app)[-1] == "A new topic."
+    assert ["lookup_followup" in q for _, q in jev.calls if "reminder" in q and "booking" in q] == [True, False]
+    assert len(turn_requests(app)) == 2
