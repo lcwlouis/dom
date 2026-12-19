@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from dom.bench import provenance
 from dom.bench.checks.core import collapse_repeats, collapse_samples
 from dom.bench.provenance import attribute
+from dom.bench.transport import OVER_BUDGET
 from dom.dispatch import NO_ANSWER_NOTICE
 
 AGENT = Path(provenance.__file__).resolve().parents[1] / "agent.py"
@@ -153,6 +154,39 @@ def test_a_bench_transport_error_is_still_a_harness_error():
     cut = stalled("first_byte", step_index=0)  # a deadline on one call does not hide a bench error on the next
     assert attribute([cut, refused], ["effort", "effort"], sent()).label == "unattributed"
     assert attribute([refused, cut], ["effort", "effort"], sent()).label == "unattributed"
+
+
+def refused_over_budget(step_index: int = 9) -> dict:
+    """The transport's refusal of a call past the case's `max_calls` (a ConnectError Dom saw, on the home route)."""
+    return {"kind": "chat", "step_index": step_index, "state": "partial", "status": None, "error": OVER_BUDGET,
+            "response": None, "trace": {"kind": "chat", "fallback": False, "status": "ConnectError", "deadline": None}}
+
+
+def test_a_turn_the_home_model_ran_past_its_call_budget_failed():
+    """Four tool rounds the tool refused, then Dom's next call refused over the case's call budget (the live Qwen4
+    tools.draft-plugin-records 1-0): the home model never finished the turn. A FAIL, not a harness ERROR."""
+    rounds = [{**chat(tool_calls=[{"function": {"name": "draft_plugin", "arguments": "{}"}}], step_index=step),
+               "status": 200, "state": "complete"} for step in (1, 3, 5, 7)]
+    steps = ["effort", *["draft_plugin", "draft_plugin refused"] * 4]
+    found = attribute([*rounds, refused_over_budget()], steps, sent())
+    assert (found.label, found.reason) == ("over-call-budget", "past max_calls")
+    assert "over-call-budget" not in provenance.ANSWERED
+    scored = [{"label": found.label, "checks": [result("global.model-answered", False, hard=True)]}]
+    assert collapse_samples(scored) == "FAIL"
+
+
+def test_any_other_connect_error_after_home_calls_stays_a_harness_error():
+    """The home URL itself unreachable, or a foreign host the transport blocked, after calls that came back: the bench's
+    own error, not the model's."""
+    went_out = {**chat(tool_calls=[{"function": {"name": "page_capabilities", "arguments": "{}"}}], step_index=1),
+                "status": 200, "state": "complete"}
+    unreachable = {**refused_over_budget(), "error": "ConnectError: [Errno 61] Connection refused"}
+    blocked = {**refused_over_budget(), "error": "blocked: bench-blocked.invalid is not a route of this run"}
+    for failed in (unreachable, blocked):
+        assert attribute([went_out, failed], ["effort", "page_capabilities"], sent()).label == "unattributed"
+    # a refusal with no home call before it, and one beside a bench error, are no model failure either
+    assert attribute([refused_over_budget()], ["effort"], sent()).label == "unattributed"
+    assert attribute([went_out, unreachable, refused_over_budget()], ["effort", "x"], sent()).label == "unattributed"
 
 
 def test_a_silence_left_only_by_a_malformed_repair_is_flagged():

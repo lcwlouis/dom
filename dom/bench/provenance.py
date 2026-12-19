@@ -7,8 +7,11 @@ turn's steps name one candidate call (the first usable final answer, or the repa
 step dropped), and the delivered text must agree with exactly that candidate. Nothing is guessed from overlap: when the
 trace leaves two candidates or the text matches no named call, the label is `unattributed`, a harness error. When
 nothing was delivered because Dom cut a call at its own stream deadline (`ModelCall.deadline` on a record the transport
-saw end early), the label is `call-failed`: the candidate's call failed, which its checks score as a FAIL. Any other
-transport error (the bench's own network, a wrong address) stays `unattributed`.
+saw end early), the label is `call-failed`: the candidate's call failed, which its checks score as a FAIL. When the
+transport refused Dom's next call past the case's `max_calls` after home-model calls came back (spec §3.2: a runaway
+tool loop; production would go on until the hosted fallback answered), the label is `over-call-budget`: the home model
+did not finish the turn, also a FAIL. Any other transport error (the bench's own network, a wrong or blocked address)
+stays `unattributed`.
 """
 
 from __future__ import annotations
@@ -20,12 +23,13 @@ from typing import Any, Literal
 from dom import turn_log
 from dom.actions import NOTHING_LEFT, Actions
 from dom.agent import NO_STICKER, _actions, _objects, parse_actions, unfence
+from dom.bench.transport import OVER_BUDGET
 from dom.dispatch import FRIEND_NO_ANSWER_LINE, NO_ANSWER_NOTICE
 from dom.turn_ledger import (
     FOLLOW_UP_OPEN, GOAL_UNCHANGED, NOT_DONE, NOTHING_TO_BACK, UNSET_REMINDER, WAITING_LINE, WAITING_TASK_LINE,
 )
 
-Label = Literal["first", "repair", "edited", "silent", "stand-in", "call-failed", "unattributed"]
+Label = Literal["first", "repair", "edited", "silent", "stand-in", "call-failed", "over-call-budget", "unattributed"]
 ANSWERED: frozenset[str] = frozenset({"first", "repair", "edited", "silent"})  # global.model-answered passes on these
 
 # The turn_log steps of dom/agent.py the trace is read by (a test pins each one to the source).
@@ -99,6 +103,8 @@ def attribute(calls: list[dict], steps: list[str], outcome: Any) -> Provenance:
             return result("silent", EMPTIED_BY_REPAIR if emptied else "", named.candidate, named.candidate)
         if deadline := _cut_at_deadline(calls):
             return result("call-failed", deadline)
+        if _over_budget(calls):
+            return result("over-call-budget", "past max_calls")
         return result("unattributed", "nothing delivered" if named.candidate is not None else "no candidate")
     text = _text(sent)
     if len(sent.bubbles) == 1 and sent.bubbles[0].text in STAND_INS:
@@ -219,6 +225,15 @@ def _cut_at_deadline(calls: list[dict]) -> str | None:
     if not deadlines or any(deadline not in DEADLINES for deadline in deadlines):
         return None
     return deadlines[-1]
+
+
+def _over_budget(calls: list[dict]) -> bool:
+    """Whether the sample's only failed model call is its last, refused by the transport past the case's `max_calls`,
+    after at least one model call came back."""
+    models = [call for call in calls if call.get("kind") in turn_log.MODEL_KINDS]
+    failed = [call for call in models if call.get("state") == "partial"]
+    answered = [call for call in models if call.get("status") is not None and call.get("state") == "complete"]
+    return len(failed) == 1 and failed[0] is models[-1] and failed[0].get("error") == OVER_BUDGET and bool(answered)
 
 
 def _says_nothing(actions: Actions | None) -> bool:

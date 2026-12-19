@@ -290,6 +290,10 @@ def test_the_run_report_flags_a_silence_only_a_malformed_retry_left():
     text = run_report("base", {"git": {}}, scores(stable() | {"chat.lucky": lucky}), [])
     assert "## Flagged samples" in text and "- chat.lucky 0-0: silent, emptied by a malformed retry" in text
     assert "## Flagged samples" not in run_report("base", {"git": {}}, scores(stable()), [])
+    runaway = entry("FAIL", "FAIL")
+    runaway["repeats"][1]["samples"][0] |= {"label": "over-call-budget", "flag": "past max_calls"}
+    text = run_report("base", {"git": {}}, scores(stable() | {"tools.loop": runaway}), [])
+    assert "- tools.loop 0-0: over-call-budget, past max_calls" in text
 
 
 def test_the_run_report_lists_its_known_gaps_first():

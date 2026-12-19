@@ -101,10 +101,11 @@ def _cases(scores: dict, cases: list[Case]) -> list[str]:
 
 def _flagged(scores: dict) -> list[str]:
     """The samples whose provenance carries a reason worth a look: a silence only a malformed retry left (it passes a
-    `silent` check by luck), a call Dom cut at its deadline."""
+    `silent` check by luck), a call Dom cut at its deadline, a turn that ran past its call budget."""
     rows = [f"- {case_id} {sample['sample']}: {sample['label']}, {sample['flag']}"
             for case_id, entry in scores["cases"].items() for each in entry.get("repeats", ())
-            for sample in each["samples"] if sample.get("flag") and sample.get("label") in ("silent", "call-failed")]
+            for sample in each["samples"]
+            if sample.get("flag") and sample.get("label") in ("silent", "call-failed", "over-call-budget")]
     return ["", "## Flagged samples", "", *rows] if rows else []
 
 

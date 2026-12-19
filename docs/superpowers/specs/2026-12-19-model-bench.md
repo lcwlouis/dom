@@ -228,6 +228,11 @@ was delivered, from the trace first and the text second:
   FAIL through its hard checks, not as ERROR. It is keyed on Dom's own deadline in the record, never on any transport
   error: a connect error or timeout Dom set no deadline for (a wrong base URL, the bench's own network) stays
   `unattributed`.
+- **`over-call-budget`**: nothing was delivered, at least one model call of the sample came back, and the sample's
+  only failed model call is its last, which the transport refused past the case's `max_calls` (§3.2). The home model
+  did not finish the turn within its budget (a runaway tool loop; production would go on until its hosted fallback
+  answered), so, as `call-failed`, it is not in the answered set and the sample is a FAIL, flagged `past max_calls`.
+  Any other refusal or connect error (the home URL unreachable, a blocked host) stays `unattributed`.
 - **Flagged silence**: a `silent` label whose candidate is the first readable answer after a malformed one, and which
   came back with no bubbles and no `no_response` (for example `"gif": ""` failing validation, then a retry with empty
   bubbles), carries the reason `emptied by a malformed retry`. It still counts as silent; the report lists it under
@@ -236,7 +241,7 @@ was delivered, from the trace first and the text second:
   raw content of the call that wrote that part: bubble count, markup and privacy markers in the text from the call
   whose bubbles were delivered; `private`, react and media from the call whose fields were delivered.
   `global.model-answered` passes only when provenance is `first`, `repair`, `edited` or `silent` (never `stand-in`,
-  `call-failed` or `unattributed`).
+  `call-failed`, `over-call-budget` or `unattributed`).
 
 ### 3.4 Drivers (`dom/bench/drivers/`)
 
@@ -606,8 +611,8 @@ Within one repeat, a case's samples (its sample, its soft-miss rerun, its full-t
 repeat result:
 
 - **ERROR**: a sample's provenance is `unattributed` (a harness error that depends on what the model wrote); never
-  scored as the model's failure. A `call-failed` sample (§3.3) is not ERROR: it fails `global.model-answered` and
-  whatever else the lost answer misses, so it is a FAIL.
+  scored as the model's failure. A `call-failed` or `over-call-budget` sample (§3.3) is not ERROR: it fails
+  `global.model-answered` and whatever else the lost answer misses, so it is a FAIL.
 - **FAIL**: a hard check failed in any sample, or a soft check failed in every sample.
 - **FLAKY**: a soft check failed in some samples and passed in others.
 - **PASS**: otherwise.
