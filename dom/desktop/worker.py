@@ -171,8 +171,9 @@ NOT_REMOVED = ("Dom tried again and Docker still could not remove the desktop co
 GUEST_POLL_SECONDS = 15  # how often a guest task waiting for the desktop looks again
 ACTIVE = ("queued", "running", "waiting_owner")
 RESTARTING = "Dom is restarting; try again once he is back"
-BUDGET_CAP = 3  # a task may be extended up to this many times its starting step budget in all
-MAX_EXTENDED_STEPS = 150  # and never past this many steps
+BUDGET_CAP = 3  # limit for non-build tasks, as a multiple of the starting budget
+MAX_EXTENDED_STEPS = 150  # only an owner build with fresh consent can go further
+BUILD_RENEWAL_STEPS = 50
 BUILD_PROGRESS_GATE = 100
 BUILD_PROGRESS_WINDOW = 20  # steps, including the last one
 # Time kept back from the working time for the wrap-up call: this share of it, and no more than this.
@@ -561,8 +562,9 @@ class Run:
     usage_chat: int | None = None
     guest_title: str = ""  # the asking chat's title, for the owner's cards
     inbox: str = ""  # the sandbox directory the owner's documents were uploaded to; none for a task without any
-    work_seconds: float = 600  # the working time that goes with the starting budget; each extension adds its share
-    extensions: int = 0  # how often the budget was extended; the first time needs no card
+    work_seconds: float = 600  # working time that goes with the starting budget
+    added_seconds: float = 0  # excludes time spent waiting for the owner
+    extensions: int = 0
     progress_extension: bool = False  # an automatic grant at the progress gate buys steps only
     build: building.Build | None = None  # a build on a project: the coding tools, the localhost exception, the receipt
     navigation: navigation.Navigation | None = None
@@ -580,7 +582,7 @@ class Run:
 
     def extension_evidence(self, steps: int, why: str) -> str:
         """Only at a spent step budget, while the owner build still has time."""
-        if (not self.owner_build or steps != BUILD_PROGRESS_GATE or steps != self.max_steps
+        if (not self.owner_build or self.extensions > 1 or steps != BUILD_PROGRESS_GATE or steps != self.max_steps
                 or why != "steps" or asyncio.get_running_loop().time() >= self.soft_deadline):
             return ""
         assert self.build is not None
@@ -588,6 +590,34 @@ class Run:
             if steps - BUILD_PROGRESS_WINDOW < step <= steps:
                 return f"{check} first passed at step {step}"
         return ""
+
+    def extension_seconds(self, grant: int) -> float:
+        # A renewal never adds more than one configured block of time, even
+        # when the starting step budget is smaller than the renewal.
+        return self.work_seconds * min(1, grant / self.base_steps)
+
+    def build_details(self, steps: int, grant: int, spent: float) -> list[str]:
+        """Only measured draft checks and usage, never the worker's claims or tool text."""
+        assert self.build is not None
+        elapsed = max(0, self.work_seconds + self.added_seconds - (self.deadline - asyncio.get_running_loop().time()))
+        minutes, seconds = divmod(int(elapsed), 60)
+        passed = {name: step for name, step in self.build.first_pass.items() if step}
+        checks = ["project tests"] if self.build.manifest.test else []
+        if self.build.manifest.plugin:
+            checks.append("plugin self-test")
+            if self.build.page_spec and not self.build.page_spec.get("none"):
+                checks.extend(["browser checks", "page acceptance"])
+        remaining = [name for name in checks if name not in passed]
+        recent = max(passed.values(), default=0)
+        return [
+            f"{steps} steps used · {minutes}m {seconds:02d}s working · estimated ${spent:.3f} spent",
+            f"The draft passed {', '.join(passed)}." if passed else "No verified draft checks yet.",
+            (f"New check passed at step {recent}." if recent and steps - recent < BUILD_PROGRESS_WINDOW
+             else f"No new check passed in the last {BUILD_PROGRESS_WINDOW} steps."),
+            f"Dom still needs to verify {', '.join(remaining)} and the final build." if remaining
+            else "The final build still needs verification.",
+            f"Continue adds {grant} steps and {self.extension_seconds(grant) / 60:g} min. Spending limits stay in place.",
+        ]
 
     async def result_files(self, client: SandboxClient, paths: list[str]) -> list[SendFile]:
         if self.navigation and self.navigation.download_expected:
@@ -1070,11 +1100,17 @@ class DesktopWorker:
         return True
 
     async def _ask_more(self, run: Run, steps: int, why: str) -> int:
-        """Add at most the starting budget, up to BUDGET_CAP times it and MAX_EXTENDED_STEPS in all.
-        Owner builds stop at the progress gate even with a larger start. An unanswered card wraps up."""
-        grant = min(run.base_steps, min(run.base_steps * BUDGET_CAP, MAX_EXTENDED_STEPS) - run.max_steps)
-        if run.owner_build and run.max_steps < BUILD_PROGRESS_GATE and not run.extensions:
-            grant = min(grant, BUILD_PROGRESS_GATE - run.max_steps)
+        """Only owner builds are renewable. Every block past 150 needs its own card."""
+        run.progress_extension = False
+        if run.owner_build:
+            if run.max_steps >= MAX_EXTENDED_STEPS:
+                grant = BUILD_RENEWAL_STEPS
+            else:
+                grant = min(run.base_steps, MAX_EXTENDED_STEPS - run.max_steps)
+                if run.max_steps < BUILD_PROGRESS_GATE and not run.extensions:
+                    grant = min(grant, BUILD_PROGRESS_GATE - run.max_steps)
+        else:
+            grant = min(run.base_steps, min(run.base_steps * BUDGET_CAP, MAX_EXTENDED_STEPS) - run.max_steps)
         if grant <= 0:
             return 0
         extra = run.max_steps + grant - run.base_steps
@@ -1099,9 +1135,13 @@ class DesktopWorker:
         try:
             async with asyncio.timeout(self.handoff_seconds):
                 try:
+                    details = None
+                    if run.owner_build:
+                        spent = await self.app.dispatch.desktop_cost(run.chat_id, run.started_at)
+                        details = run.build_details(steps, grant, spent)
                     sent = await self.app.dispatch.desktop_budget_ask(
                         run.task_id, steps, run.chat_id, grant, token, self.container, for_chat=run.guest_title or None,
-                        why=why,
+                        why=why, build_details=details,
                     )
                 except Exception as exc:  # Telegram or the network failed: nobody can answer, so wrap up as before
                     log.warning("could not ask to extend desktop task %s (%s)", run.task_id, type(exc).__name__)
@@ -2339,6 +2379,13 @@ class DesktopWorker:
                 # A guest task's time is the guest limit: running out of it wraps up, and no extension adds any.
                 if why in ("loop", "early", "cost") or run.ask_more is None or (run.guest and why == "time"):
                     break
+                # A last call can exhaust the cap at exactly the step boundary.
+                # Do not solicit an extension the next call could not use.
+                if run.owner_build and not await allowed():
+                    if not progress.paused.startswith(TASK_COST_CAP):
+                        raise ModelCallSkipped
+                    why = "cost"
+                    break
                 before = clock()
                 granted = await run.ask_more(run, steps, why)
                 run.deadline += clock() - before  # the wait for the owner is not working time
@@ -2350,7 +2397,9 @@ class DesktopWorker:
                 run.extensions += 1
                 run.max_steps += granted
                 if not run.guest and not run.progress_extension:
-                    run.deadline += run.work_seconds * granted / run.base_steps
+                    seconds = run.extension_seconds(granted)
+                    run.added_seconds += seconds
+                    run.deadline += seconds
                 messages.append({"role": "user", "content": f"The budget was extended.\n[{run.budget_left(steps)}]"})
             if pending:
                 raise SandboxError("Work stopped before the queued change could be applied.")

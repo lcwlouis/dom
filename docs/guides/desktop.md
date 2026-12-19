@@ -808,9 +808,19 @@ a pass, writing files or saying the build is nearly done earns no extension. A l
 or a change to the brief retires the pass. The owner events explain why Dom continued, and the final report
 shows the total steps he added automatically.
 
-Guest tasks get one automatic step extension, then a card. Their time never increases. Running out of time
-ends the work without a card. Self-directed tasks keep their planned budgets. No task gets more than three
-times its starting step budget or 150 steps in all. Spend ceilings and loop protection stay in force.
+**Renewing a build.** At 150 steps, the desktop builder needs your approval for every additional 50 steps,
+even if checks are passing. Each **Continue +50** button works once and only for that decision. There is no
+fixed number of renewals. Choose **Wrap up now** or leave the card unanswered to end the build with a report.
+
+The card shows draft checks, outstanding verification, steps used, working time and estimated spend.
+It also shows how much time approval adds. With the default settings each renewal adds 20 minutes.
+With custom settings the time is proportional to the extra steps, up to one starting time allowance.
+Spend ceilings and loop protection remain in force across renewals.
+
+**Other tasks.** Ordinary desktop and guest tasks stop at three times their starting budget or 150 steps,
+whichever comes first. Guest tasks get one automatic step extension, then a card. Their time never
+increases. Running out of time ends guest work without a card. Self-directed tasks keep their planned
+budgets. Subscription agents keep their separately approved limits.
 
 **Wrapping up.** A task that is out of steps with no extension left, close to the end of its working time (the last
 15% of its starting time is kept back, at most 3 minutes; a tool still running then is stopped), or at its cost ceiling,

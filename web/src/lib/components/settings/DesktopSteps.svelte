@@ -51,7 +51,7 @@
 <SettingCard
   id="desktop-steps-card"
   title="Desktop tasks"
-  description="Dom can extend once, then asks you. For builds you request, crossing 100 steps needs your OK unless a new check passed in the last 20 steps. Continuing automatically at 100 adds no time. Maximum 3× the starting budget, up to 150 steps. Guests use this starting budget unless set separately. Dom’s own tasks keep their planned limits."
+  description="Your builds can continue at 100 steps if a new check passed in the last 20 steps. Otherwise Dom asks. After 150, approve each extra 50 steps in your DM. Spending limits stay in place. Other desktop tasks stop at 3× their starting budget or 150 steps, whichever comes first."
   form={{ onsubmit: save }}
   {footer}
 >

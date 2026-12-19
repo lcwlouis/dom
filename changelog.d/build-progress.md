@@ -1,1 +1,1 @@
-- **Automatic build extensions.** At step 100, a build you requested can continue to 150 if a new check passed in the last 20 steps. This adds no time and keeps the spending and loop limits. Otherwise Dom asks whether to continue.
+- **Renewable builds.** A build you request can continue automatically from 100 to 150 steps when a new check passed in the last 20 steps. After 150, each extra 50 steps needs your approval in Telegram. The card shows progress, remaining checks, working time and estimated spend. Spending limits and loop protection still apply.

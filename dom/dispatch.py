@@ -1364,6 +1364,13 @@ class Dispatcher:
     async def turn_allowed(self, chat_id: int, scope: Scope) -> bool:
         return (scope != "owner_dm" or chat_id == self.app.owner_id) and await self.model_allowed(chat_id)
 
+    async def desktop_cost(self, chat_id: int, started_at: str) -> float:
+        """Use the same spend estimate for the cap and the owner's renewal decision."""
+        return await self.app.store.usage_cost(
+            "desktop", chat_id, started_at, self.app.config.desktop.fallback_usd_per_1k_tokens,
+            local_hosts(self.app.config),
+        )
+
     async def desktop_pause(self, chat_id: int, started_at: str, final: bool = False) -> str | None:
         """Why the desktop worker must stop before its next model call, or None. Desktop spend counts toward the daily cap.
         `final` is the wrap-up call, which may use what the task's cost cap keeps back for it."""
@@ -1374,9 +1381,7 @@ class Dispatcher:
         settings = self.app.config.desktop
         cap = settings.task_cost_cap_usd
         if cap:
-            spent = await self.app.store.usage_cost(
-                "desktop", chat_id, started_at, settings.fallback_usd_per_1k_tokens, local_hosts(self.app.config),
-            )
+            spent = await self.desktop_cost(chat_id, started_at)
             return task_cost_pause(spent, cap, final=final)
         return None
 
@@ -3439,10 +3444,10 @@ class Dispatcher:
 
     async def desktop_budget_ask(
         self, task_id: int, steps: int, chat_id: int, extra: int, token: str, container: str = DEFAULT,
-        for_chat: str | None = None, why: str = "steps",
+        for_chat: str | None = None, why: str = "steps", build_details: list[str] | None = None,
     ) -> bool:
         return await self.desktop_reports.desktop_budget_ask(
-            task_id, steps, chat_id, extra, token, container, for_chat, why,
+            task_id, steps, chat_id, extra, token, container, for_chat, why, build_details,
         )
 
     async def settle_handoff_card(self, task_id: int, label: str) -> None:

@@ -987,15 +987,16 @@ class DesktopConfig(BaseModel):
         50, ge=MIN_DESKTOP_STEPS, le=MAX_DESKTOP_STEPS,
         description="Step budget (tool calls and model turns) of a desktop task the owner asked for. One automatic extension "
         "on running out of steps or time, then the owner is asked. Owner builds stop at 100 steps for a decision unless "
-        "a new check passed in the last 20 steps. Continuing automatically there adds steps only. At most three times the "
-        "starting budget and 150 steps in all. Guest tasks use this starting budget unless [desktop.guest] max_steps is set. "
+        "a new check passed in the last 20 steps. Continuing automatically there adds steps only. After 150 steps, each "
+        "additional 50 steps of an owner build requires fresh approval. Other desktop tasks stop at three times the starting "
+        "budget or 150 steps, whichever comes first. Guest tasks use this starting budget unless [desktop.guest] max_steps is set. "
         "Dom's own tasks keep their planned budgets.",
     )
     max_minutes: int = Field(
         20, ge=5, le=60,
         description="Working-time budget, in minutes, of a desktop task the owner asked for; waiting for the owner does not "
-        "count. Extensions add a matching share except when a build continues automatically at 100 steps. "
-        "The task wraps up shortly before time runs out.",
+        "count. Each extension adds a proportional share of this time up to one full block. Automatic continuation "
+        "at 100 steps adds no time. The task wraps up shortly before time runs out.",
     )
     task_cost_cap_usd: float = Field(0.5, ge=0, allow_inf_nan=False, description="Per-desktop-task USD limit. Zero disables this limit.")
     lan_probes: list[str] = Field([], description="LAN targets local mode must prove it cannot reach, as IPv4:port or <name>.local:port (resolved on every check). Required in local mode.")
