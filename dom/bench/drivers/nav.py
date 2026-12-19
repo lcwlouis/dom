@@ -90,7 +90,7 @@ async def nav_world(settings: Settings, http: httpx.AsyncClient, workdir: Path) 
     return await build_world(
         NAV_CASE, settings.cast, http=http, base_url=settings.base_url, model=settings.model,
         key_env=settings.key_env, key=settings.key, efforts=settings.efforts, inputs=settings.inputs,
-        workdir=workdir, template=settings.template,
+        workdir=workdir, template=settings.template, listing=settings.listing,
     )
 
 

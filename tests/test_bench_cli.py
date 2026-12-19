@@ -115,7 +115,8 @@ def test_quick_end_to_end_offline(tmp_path, scripted_http, capsys):
     assert manifest["efforts"] == list(KEPT) and manifest["inputs"] == ["text", "image"]
     start, end = manifest["fingerprint"]["start"], manifest["fingerprint"]["end"]
     assert start == end and start["entry"]["root_name"] == "default-fp8" and "/srv" not in json.dumps(manifest)
-    assert scripted_http.gets() == 2  # the listing at the start and at the end
+    assert scripted_http.gets() == 3  # the listing at the start, Dom's own list of it for the worlds, and at the end
+    assert [(entry["id"], entry["reasoning"]) for entry in manifest["listing"]] == [("default", None)]
     assert (run / "calls" / "compat.probes" / "probes.jsonl").is_file()
     assert (run / "calls" / "compat.fingerprint" / "end.jsonl").is_file()
     report = (run / "report.md").read_text()
@@ -149,7 +150,7 @@ def test_repeat_two_records_both_passes(tmp_path, capsys):
         scores = json.loads((run / "scores.json").read_text())
         assert [each["result"] for each in scores["cases"][ONE]["repeats"]] == ["PASS", "PASS"]
         fingerprints = [body for method, body in lab.requests if body.get("max_tokens") == 16]
-        assert len(fingerprints) == 2 and lab.gets() == 2  # the probes once, then the end fingerprint
+        assert len(fingerprints) == 2 and lab.gets() == 3  # the probes' two listings once, then the end fingerprint
     assert capsys.readouterr().out.count("Swap back") == 1  # the candidate's run only
 
 

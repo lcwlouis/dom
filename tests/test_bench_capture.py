@@ -7,13 +7,14 @@ import asyncio
 import json
 import os
 import stat
+from dataclasses import asdict
 from datetime import datetime, timezone
 
 import httpx
 import pytest
 
 from bench_case_helper import PROSE, case_by_id, scored, scripted_settings
-from dom.adapters import map_level
+from dom.adapters import KNOWN_EFFORTS, ListedModel, map_level
 from dom import fsutil
 from dom.bench import rundir
 from dom.bench.capture import BenchBug, Outcome, Reruns, run_case, run_pass, run_repeat, scrub
@@ -61,6 +62,18 @@ async def test_remind_case_records_the_production_request(tmp_path, bench_templa
     assert outcome.provenance["label"] == "first" and outcome.provenance["bubbles_from"] == 1
     assert outcome.error == "" and "remind" in outcome.steps
     assert outcome.efforts == ["low", "high"]  # the run's levels, so global.effort-as-production checks the mapping
+
+
+async def test_a_run_s_listing_reaches_the_world_and_the_outcome(tmp_path, bench_template):
+    """With every level measured, light would be `minimal`; the cached listing Dom looks up first says low."""
+    entry = ListedModel("bench-candidate", "bench-candidate", True, ("none", "low", "high", "xhigh"))
+    settings = scripted_settings(tmp_path, bench_template, efforts=KNOWN_EFFORTS, listing=(entry,))
+    calls, outcome = await run_case(remind(), 0, settings)
+    assert calls[0]["request"]["reasoning_effort"] == "low"
+    assert outcome.listed == json.loads(json.dumps(asdict(entry)))
+    effort = next(row for row in core.score_sample(core.Sample(remind(), "0-0", calls, outcome))["checks"]
+                  if row["id"] == "global.effort-as-production")
+    assert effort["pass"], effort
 
 
 async def test_prose_twice_is_a_stand_in_and_fails_model_answered(tmp_path, bench_template):

@@ -2,7 +2,9 @@
 
 They run before any case, in fresh sealed worlds, through one recording transport to the candidate:
 
-1. the fingerprint's `/models` listing and the isolation rule (D2), before any generation: `IsolationRefused`;
+1. the fingerprint's `/models` listing and the isolation rule (D2), before any generation: `IsolationRefused`; then
+   the same listing as Dom's dashboard fetches and caches it (`model_lists.fetch`), which the cases' worlds hold,
+   since production's auto route looks a model up there before the measured levels (`model_lists.lookup`);
 2. the settings Test cold (`web.model_settings._probe` with no listing and no measured levels), the run's first
    generation, with one retry as an owner pressing Test again;
 3. the fingerprint's "Reply with OK.", for its prompt token count;
@@ -30,7 +32,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from dom import effort, llm, model_lists, modalities, turn_log
-from dom.adapters import adapter_for
+from dom.adapters import ListedModel, adapter_for
 from dom.bench.cases import Case
 from dom.bench.checks import compat
 from dom.bench.transport import BenchTransport
@@ -76,6 +78,7 @@ class ProbeRun:
     checks: list[dict]  # the call-shape global checks over the probes' own calls
     calls: list[dict]  # every probe request as captured (`dom.bench.capture`), scrubbed
     efforts: tuple[str, ...] = ()  # the levels each case's world is seeded with; empty: turns send no effort
+    listing: tuple[ListedModel, ...] = ()  # the endpoint's model list as Dom caches it, also seeded in each world
     inputs: tuple[str, ...] = ("text",)  # models.chat.input for the cases: image only from answered-yes
     served: dict = field(default_factory=dict)  # the fingerprint's listing: {ids, models}
     reply: dict = field(default_factory=dict)  # the fingerprint's "Reply with OK.": {prompt_tokens, model, error}
@@ -109,7 +112,7 @@ async def run_probes(
     sample = Sample(PROBE_CASE, "probes", calls, None)
     return ProbeRun(
         results=probe.rows, checks=[run_check(check, sample) for check in CALL_CHECKS], calls=calls,
-        efforts=probe.efforts, inputs=probe.inputs, served=probe.served, reply=probe.reply,
+        efforts=probe.efforts, listing=probe.listing, inputs=probe.inputs, served=probe.served, reply=probe.reply,
     )
 
 
@@ -133,6 +136,15 @@ async def served_models(http: httpx.AsyncClient, base_url: str, key: str | None)
         raise IsolationRefused("the model list could not be read")
     models = [_entry(entry) for entry in data if isinstance(entry, dict) and isinstance(entry.get("id"), str)]
     return {"ids": [model["id"] for model in models], "models": models}
+
+
+async def dom_listing(http: httpx.AsyncClient, base_url: str, key: str | None) -> tuple[ListedModel, ...]:
+    """The endpoint's model list as the dashboard fetches it (`model_lists.fetch`, which drops an entry holding the
+    key), or none when it cannot be read: a Dom whose list was never fetched."""
+    try:
+        return await model_lists.fetch(http, base_url, key, secrets=())
+    except model_lists.ListUnavailable:
+        return ()
 
 
 def _entry(entry: dict) -> dict:
@@ -169,6 +181,7 @@ class _Run:
         self.worlds: list[World] = []
         self.rows: list[dict] = []
         self.efforts: tuple[str, ...] = ()
+        self.listing: tuple[ListedModel, ...] = ()
         self.inputs: tuple[str, ...] = ("text",)
         self.served: dict = {}
         self.reply: dict = {}
@@ -178,6 +191,7 @@ class _Run:
         self.served = await served_models(self.http, s.base_url, s.key)
         if reason := compat.isolation(self.served["ids"], s.model, production_name):
             raise IsolationRefused(reason)
+        self.listing = await dom_listing(self.http, s.base_url, s.key)
         world = await self.world("main")
         cold_ok = await self.cold_test(world)
         self.reply = await reply_ok(self.http, s.base_url, s.model, s.key)

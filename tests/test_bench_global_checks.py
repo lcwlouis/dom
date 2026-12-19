@@ -4,10 +4,11 @@ stream shape, and the effort each call sent against what production maps. Hand-m
 from __future__ import annotations
 
 import json
+from dataclasses import asdict
 from types import SimpleNamespace
 
 from bench_case_helper import case_by_id
-from dom.adapters import map_level
+from dom.adapters import KNOWN_EFFORTS, ListedModel, map_level
 from dom.bench.checks import CHECKS
 from dom.bench.checks.core import GLOBALS, Sample, run_check
 from dom.bench.checks.global_ import CALL_CHECKS, EFFORT, NO_MARKUP
@@ -34,12 +35,13 @@ def call(content=None, *, tool_calls=None, level=None, effort=None, step_index=0
     }
 
 
-def sample(*calls, steps=(), efforts=None, case="tools.remind-weekday"):
-    return Sample(case_by_id(case), "0-0", list(calls), SimpleNamespace(steps=list(steps), efforts=efforts))
+def sample(*calls, steps=(), efforts=None, listed=None, case="tools.remind-weekday"):
+    outcome = SimpleNamespace(steps=list(steps), efforts=efforts, listed=listed)
+    return Sample(case_by_id(case), "0-0", list(calls), outcome)
 
 
-def check(kind, *calls, steps=(), efforts_run=None, case="tools.remind-weekday", **args):
-    return CHECKS[kind](sample(*calls, steps=steps, efforts=efforts_run, case=case), **args)
+def check(kind, *calls, steps=(), efforts_run=None, listed=None, case="tools.remind-weekday", **args):
+    return CHECKS[kind](sample(*calls, steps=steps, efforts=efforts_run, listed=listed, case=case), **args)
 
 
 def test_the_globals_apply_to_every_driver():
@@ -151,3 +153,25 @@ def test_a_turn_chat_call_that_lost_its_level_fails_when_the_run_measured_levels
     assert check("effort_as_production", lost)[0]  # an older run that did not record its levels
     background = "background.reminder-in-character"  # outside a turn: no level, nothing sent
     assert check("effort_as_production", lost, efforts_run=list(EFFORTS), case=background)[0]
+
+
+def listed(*efforts: str, reasoning: bool | None = True) -> dict:
+    """The candidate's entry in the cached listing, as a run records it (`Outcome.listed`)."""
+    return asdict(ListedModel(MODEL, MODEL, reasoning, efforts))
+
+
+def test_the_cached_listing_comes_before_the_measured_levels_as_production_looks_them_up():
+    """Dev caches [none, low, high, xhigh] for the home model; the probe measured all seven levels. Production's lookup
+    takes the listing, so light is low; the measured set alone would say minimal."""
+    dev = listed("none", "low", "high", "xhigh")
+    assert check("effort_as_production", call("ok", level="light", effort="low"), efforts_run=list(KNOWN_EFFORTS),
+                 listed=dev) == (True, "ok")
+    assert check("effort_as_production", call("ok", level="light", effort="minimal"), efforts_run=list(KNOWN_EFFORTS),
+                 listed=dev) == (False, "call 0 sent another effort than production maps")
+    assert check("effort_as_production", call("ok", level="off", effort="none"), efforts_run=[], listed=dev)[0]
+    # an entry that does not say whether the model reasons leaves the measured levels in charge
+    unknown = listed(reasoning=None)
+    assert check("effort_as_production", call("ok", level="light", effort="minimal"), efforts_run=list(KNOWN_EFFORTS),
+                 listed=unknown)[0]
+    # a listing that knows the model reasons makes a lost level a failure even with nothing measured
+    assert check("effort_as_production", call("ok"), efforts_run=[], listed=dev) == (False, "call 0 lost its turn level")

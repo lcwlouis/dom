@@ -27,6 +27,7 @@ import tomlkit
 from aiogram.types import Chat, Message, User
 
 from dom import llm, model_lists
+from dom.adapters import ListedModel
 from dom.bench.cases import CHECKOUT, Case, Cast, Line
 from dom.bench.stubs import StubFleet
 from dom.config import AUTO_EFFORT, validate_config
@@ -156,11 +157,13 @@ def world_config(raw: dict, case: Case, cast: Cast, *, base_url: str, model: str
 async def build_world(
     case: Case, cast: Cast, *, http: httpx.AsyncClient, base_url: str, model: str, key_env: str, key: str | None,
     efforts: tuple[str, ...], inputs: tuple[str, ...], workdir: Path, template: Path | None = None,
-    stale_listing: tuple[str, ...] | None = None,
+    stale_listing: tuple[str, ...] | None = None, listing: tuple[ListedModel, ...] = (),
 ) -> World:
     """A Dom for `case` at its `at`, calling only `base_url` through `http` (the run's `BenchTransport`). `efforts` are
     the levels the probes measured (none: no levels known, so turns send no effort); `stale_listing` writes that tuple
-    as the measured levels instead (`compat.effort-stale`). `template`: a home from `make_template`, else one is made."""
+    as the measured levels instead (`compat.effort-stale`). `listing` is the endpoint's model list as the probes fetched
+    it (`model_lists.fetch`), cached as the dashboard caches it: production's auto route looks a model up there before
+    the measured levels (`model_lists.lookup`). `template`: a home from `make_template`, else one is made."""
     helpers = _helpers()
     home = Path(workdir) / "home"
     if home.exists():
@@ -206,6 +209,8 @@ async def build_world(
     app.desktop_worker = fleet
 
     llm.REFUSED_EFFORTS.clear()
+    if listing:
+        await model_lists.remember(store, base_url, key_env, tuple(listing))
     if stale_listing is not None:
         await model_lists.remember_probe(store, base_url, model, tuple(stale_listing))
     elif efforts:

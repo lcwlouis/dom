@@ -90,11 +90,20 @@ def sim_command(settings: Settings, out: Path) -> tuple[list[str], dict[str, str
     environment."""
     argv = [sys.executable, str(SIM_SCRIPT), "check", "--out", str(out), "--chat-base-url", settings.base_url,
             "--chat-model", settings.model, "--jev", "scripted", "--no-judge",
-            *(["--chat-efforts", ",".join(settings.efforts)] if settings.efforts else [])]
+            *(["--chat-efforts", ",".join(levels)] if (levels := chat_levels(settings)) else [])]
     env = {name: value for name, value in os.environ.items()
            if name not in (*NOT_FOR_THE_SIM, settings.key_env, SIM_KEY_ENV)}
     env[SIM_KEY_ENV] = settings.key or ""
     return argv, env
+
+
+def chat_levels(settings: Settings) -> tuple[str, ...]:
+    """The levels production maps a turn's level through (`model_lists.lookup`): the cached listing's entry for the
+    model when it says whether the model reasons, else the measured ones. The simulator keeps them as measured."""
+    entry = next((item for item in settings.listing if item.id == settings.model), None)
+    if entry is not None and entry.reasoning is not None:
+        return entry.efforts if entry.reasoning else ()
+    return tuple(settings.efforts)
 
 
 async def run_sim(settings: Settings) -> dict:

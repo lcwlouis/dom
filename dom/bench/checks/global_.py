@@ -113,14 +113,17 @@ def stream_shape(sample: Sample) -> tuple[bool, str]:
 
 @register_check("effort_as_production")
 def effort_as_production(sample: Sample, *, efforts: list[str] | None = None) -> tuple[bool, str]:
-    """Each call with a turn level sent `Adapter.turn_effort(level, listed, model)` for the measured `efforts` (by
-    default the run's own, `Outcome.efforts`; with none recorded, the same effort as the sample's first call at that
-    level), and each call without one sent none. None is also accepted at a level once an `effort X refused` step said
-    X was refused. When the run measured levels, every chat call of a turn (`LEVELLED`) carries one: a turn whose level
-    was lost runs at the server's default."""
+    """Each call with a turn level sent `Adapter.turn_effort(level, listed, model)` for what production looks the model
+    up as (`model_lists.lookup`): the run's cached listing entry (`Outcome.listed`) when it says whether the model
+    reasons, else the measured `efforts` (by default the run's own, `Outcome.efforts`); with neither recorded, the same
+    effort as the sample's first call at that level. Each call without a level sent none. None is also accepted at a
+    level once an `effort X refused` step said X was refused. When the run knows the model's levels, every chat call
+    of a turn (`LEVELLED`) carries one: a turn whose level was lost runs at the server's default."""
     if efforts is None:
         efforts = getattr(sample.outcome, "efforts", None)
-    levelled = bool(efforts) and sample.case.driver in LEVELLED
+    entry = _entry(getattr(sample.outcome, "listed", None))
+    known = entry is not None and entry.reasoning is not None
+    levelled = (bool(efforts) or known) and sample.case.driver in LEVELLED
     steps = list(getattr(sample.outcome, "steps", None) or ())
     first: dict[str, Any] = {}
     for index, call in enumerate(sample.calls):
@@ -135,8 +138,8 @@ def effort_as_production(sample: Sample, *, efforts: list[str] | None = None) ->
             if levelled and trace.get("kind") == "chat":
                 return False, f"call {index} lost its turn level"
             continue
-        if efforts is not None:
-            expected = _expected(level, body.get("model") or "", call.get("host") or "", tuple(efforts))
+        if efforts is not None or entry is not None:
+            expected = _expected(level, body.get("model") or "", call.get("host") or "", tuple(efforts or ()), entry)
         else:
             expected = first.setdefault(level, sent)
         at = call.get("step_index")
@@ -147,8 +150,23 @@ def effort_as_production(sample: Sample, *, efforts: list[str] | None = None) ->
     return True, "ok"
 
 
-def _expected(level: str, model: str, host: str, efforts: tuple[str, ...]) -> str | None:
-    listed = ListedModel(model, model, any(name != "none" for name in efforts), efforts) if efforts else None
+def _entry(value: dict | None) -> ListedModel | None:
+    """A cached listing entry as the run recorded it (`dataclasses.asdict`), its lists back as tuples."""
+    if not value:
+        return None
+    return ListedModel(**{**value, "efforts": tuple(value.get("efforts") or ()),
+                          "input": tuple(value["input"]) if isinstance(value.get("input"), list) else value.get("input")})
+
+
+def _expected(level: str, model: str, host: str, efforts: tuple[str, ...], entry: ListedModel | None = None) -> str | None:
+    """What production sends at `level`, looking the model up as `model_lists.lookup` does: the listing's entry when it
+    says whether the model reasons, else the measured levels, else the entry as it is."""
+    if entry is not None and entry.reasoning is not None:
+        listed = entry
+    elif efforts:
+        listed = ListedModel(model, model, any(name != "none" for name in efforts), efforts)
+    else:
+        listed = entry
     return adapter_for(f"http://{host}/v1").turn_effort(level, listed, model) if listed else None
 
 

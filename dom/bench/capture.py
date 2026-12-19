@@ -32,7 +32,7 @@ import httpx
 
 from dom import turn_log
 from dom.actions import Actions
-from dom.adapters import adapter_for
+from dom.adapters import ListedModel, adapter_for
 from dom.bench import rundir
 from dom.bench.cases import Case, Cast, Reply
 from dom.bench.checks.core import ATTRIBUTED, Sample, hard_failed, score_sample, soft_failed
@@ -67,6 +67,7 @@ class Settings:
     key_env: str
     key: str | None = None
     efforts: tuple[str, ...] = ()
+    listing: tuple[ListedModel, ...] = ()  # the endpoint's model list as Dom caches it (`model_lists.fetch`)
     inputs: tuple[str, ...] = ("text",)
     template: Path | None = None
     script: str | None = None
@@ -95,6 +96,7 @@ class Outcome:
     extra: dict = field(default_factory=dict)  # what the driver returned (e.g. `text` it composed without sending)
     provenance: dict | None = None
     efforts: list[str] | None = None  # the levels the run measured (`Settings.efforts`), which turn efforts map from
+    listed: dict | None = None  # the candidate's entry in the run's cached listing (`Settings.listing`), looked up first
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -121,7 +123,7 @@ async def run_case(case: Case, sample: int, settings: Settings, *, repeat: int =
         world = await build_world(
             case, settings.cast, http=http, base_url=settings.base_url, model=settings.model,
             key_env=settings.key_env, key=settings.key, efforts=settings.efforts, inputs=settings.inputs,
-            workdir=workdir, template=settings.template,
+            workdir=workdir, template=settings.template, listing=settings.listing,
         )
         try:
             first = len(transport.calls)
@@ -150,6 +152,8 @@ async def run_case(case: Case, sample: int, settings: Settings, *, repeat: int =
     calls = scrub([_call(record, entry, settings) for record, entry in _joined(records, trace)], secrets, config)
     outcome = Outcome.from_json(scrub(outcome.to_json(), secrets, config))
     outcome.tools, outcome.efforts = _tools(calls), list(settings.efforts)
+    entry = next((item for item in settings.listing if item.id == settings.model), None)
+    outcome.listed = _plain(asdict(entry)) if entry is not None else None
     if case.driver in ATTRIBUTED:
         outcome.provenance = attribute(calls, outcome.steps, outcome).to_json()
     if settings.run is not None:

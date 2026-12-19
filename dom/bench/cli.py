@@ -27,7 +27,7 @@ import os
 import tempfile
 import traceback
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -329,11 +329,12 @@ async def _execute(job: Job) -> None:
                 start = fingerprint.model_fingerprint(found.served, found.reply, args.model)
                 rundir.update_manifest(run, probes=found.results, probe_checks=found.checks,
                                        efforts=list(found.efforts), inputs=list(found.inputs),
+                                       listing=[asdict(entry) for entry in found.listing],
                                        fingerprint={"start": start, "end": None})
                 baseline = fingerprint.start_fingerprint(job.baseline) if job.baseline is not None else None
                 if fingerprint.same_model(start, baseline):
                     print("warning: the model's fingerprint equals the baseline's: the swap did not happen")
-                settings.efforts, settings.inputs = found.efforts, found.inputs
+                settings.efforts, settings.inputs, settings.listing = found.efforts, found.inputs, found.listing
                 if job.tier == "probe":
                     pilot = await _pilot(settings)
                     rundir.update_manifest(run, pilot=pilot)

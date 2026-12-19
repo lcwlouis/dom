@@ -32,8 +32,9 @@ class Server:
     """The home lab: a `/models` listing, and a chat answer for each request. A level outside `kept` is refused with
     `refusal`; `rule(body, request)` answers first when it returns something (or raises)."""
 
-    def __init__(self, *, served=(MODEL,), kept=KEPT, refusal="unsupported reasoning_effort", rule=None):
+    def __init__(self, *, served=(MODEL,), kept=KEPT, refusal="unsupported reasoning_effort", rule=None, listed=None):
         self.served, self.kept, self.refusal, self.rule = served, kept, refusal, rule
+        self.listed = listed or {}  # more fields of each listing entry (a server that says which levels it takes)
         self.requests: list[tuple[str, str, dict, bool]] = []  # method, path, body, made by the dashboard Test
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -41,8 +42,8 @@ class Server:
         self.requests.append((request.method, request.url.path, body, by_test()))
         if request.method == "GET":
             return httpx.Response(200, json={"object": "list", "data": [
-                {"id": name, "root": f"/srv/weights/{name}-fp8", "max_model_len": 32768, "owned_by": "vllm"}
-                for name in self.served]})
+                {"id": name, "root": f"/srv/weights/{name}-fp8", "max_model_len": 32768, "owned_by": "vllm",
+                 **self.listed} for name in self.served]})
         if self.rule is not None and (answer := self.rule(body, request)) is not None:
             return answer
         effort = body.get("reasoning_effort")
@@ -118,9 +119,9 @@ def test_the_baseline_under_the_production_name_has_no_isolation_check():
 async def test_the_listing_comes_first_then_the_cold_test_then_the_fingerprint_call(tmp_path, bench_template):
     server = Server()
     result = await run(tmp_path, bench_template, server)
-    assert server.requests[0][:2] == ("GET", "/v1/models")
-    cold, fingerprint = server.requests[1][2], server.requests[2][2]
-    assert server.requests[1][3] and cold["stream"] and cold["max_tokens"] == PROBE_TOKENS and "reasoning_effort" not in cold  # the first generation
+    assert [request[:2] for request in server.requests[:2]] == [("GET", "/v1/models")] * 2  # fingerprint, Dom's list
+    cold, fingerprint = server.requests[2][2], server.requests[3][2]
+    assert server.requests[2][3] and cold["stream"] and cold["max_tokens"] == PROBE_TOKENS and "reasoning_effort" not in cold  # the first generation
     assert fingerprint["messages"] == OK and fingerprint["max_tokens"] == probes.FINGERPRINT_TOKENS
     assert "stream" not in fingerprint
     assert result.served["ids"] == [MODEL]
@@ -138,6 +139,21 @@ async def test_the_listing_comes_first_then_the_cold_test_then_the_fingerprint_c
     assert {each["id"] for each in result.checks} == {check.id for check in CALL_CHECKS}
     assert all(each["pass"] for each in result.checks)
     assert len(result.calls) == len(server.requests) and "bench-key" not in json.dumps(result.calls)
+
+
+async def test_the_listing_is_fetched_as_dom_caches_it_before_any_generation(tmp_path, bench_template):
+    """The cases' worlds hold the endpoint's `/models` as Dom's dashboard caches it, because production maps a level
+    through that listing before the measured levels (`model_lists.lookup`)."""
+    levels = {"supported_parameters": ["reasoning_effort"],
+              "reasoning": {"supported_efforts": ["none", "low", "high", "xhigh"]}}
+    server = Server(listed=levels)
+    result = await run(tmp_path, bench_template, server)
+    assert [(method, path) for method, path, _, _ in server.requests[:2]] == [("GET", "/v1/models")] * 2
+    assert server.requests[2][3]  # then the cold Test, the first generation
+    assert [(each.id, each.reasoning, each.efforts) for each in result.listing] == [
+        (MODEL, True, ("none", "low", "high", "xhigh"))]
+    plain = await run(tmp_path / "plain", bench_template, Server())
+    assert [(each.id, each.reasoning, each.efforts) for each in plain.listing] == [(MODEL, None, ())]
 
 
 async def test_the_probes_observe_what_they_claim_to_cover(tmp_path, bench_template):

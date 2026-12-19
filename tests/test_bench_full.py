@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from dom import fsutil
+from dom.adapters import KNOWN_EFFORTS, ListedModel
 from dom.bench import cli, fingerprint, full, rundir
 from dom.bench.capture import BenchBug, Settings, sample_count
 from dom.bench.drivers import nav
@@ -157,6 +158,18 @@ def test_the_sim_command_holds_no_key_in_its_argv_and_only_its_own_in_its_env(tm
     assert "OPENROUTER_API_KEY" not in env and "ANTHROPIC_API_KEY" not in env
     unmeasured, _ = full.sim_command(replace(settings, efforts=()), settings.run / "sim")
     assert "--chat-efforts" not in unmeasured
+
+
+def test_the_sim_maps_levels_through_the_cached_listing_first(tmp_path):
+    """The simulator keeps what it is given as measured levels; a listing that says the model reasons is what
+    production looks up first, so its levels go instead."""
+    listed = ListedModel("bench-candidate", "bench-candidate", True, ("none", "low", "high", "xhigh"))
+    settings = replace(sim_settings(tmp_path, efforts=KNOWN_EFFORTS), listing=(listed,))
+    argv, _ = full.sim_command(settings, settings.run / "sim")
+    assert argv[argv.index("--chat-efforts") + 1] == "none,low,high,xhigh"
+    silent = ListedModel("bench-candidate", "bench-candidate", None, ())
+    argv, _ = full.sim_command(replace(settings, listing=(silent,)), settings.run / "sim")
+    assert argv[argv.index("--chat-efforts") + 1] == ",".join(KNOWN_EFFORTS)
 
 
 STAND_IN = """import json, os, sys

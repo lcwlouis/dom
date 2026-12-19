@@ -11,6 +11,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from dom.adapters import KNOWN_EFFORTS, ListedModel
 from dom.bench import world as bench_world
 from dom.bench.cases import Case, Reply, load_cast
 from dom.bench.stubs import StubFleet, StubJev, stub_search
@@ -118,6 +119,19 @@ async def test_measured_world_sends_the_light_level(world):
     body = await first_turn_request(built)
     assert body["model"] == "bench-candidate"
     assert body.get("reasoning_effort") in ("low", "high")
+
+
+# What Dominic Dev caches for the home model (its dashboard's model list), and every level the server took when measured.
+DEV_LISTING = (ListedModel("bench-candidate", "bench-candidate", True, ("none", "low", "high", "xhigh")),)
+
+
+async def test_a_cached_listing_maps_the_light_level_as_production_does(world, tmp_path):
+    """`model_lists.lookup` takes the cached listing before the measured levels, so light is the listing's lowest level
+    above off (low), not the measured set's (minimal)."""
+    listed = await world(efforts=KNOWN_EFFORTS, listing=DEV_LISTING, workdir=tmp_path / "listed")
+    assert (await first_turn_request(listed))["reasoning_effort"] == "low"
+    measured = await world(efforts=KNOWN_EFFORTS, http=scripted_http(), workdir=tmp_path / "measured")
+    assert (await first_turn_request(measured))["reasoning_effort"] == "minimal"
 
 
 async def test_capability_sheet_reads_as_deployed(world):
