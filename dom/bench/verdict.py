@@ -79,11 +79,14 @@ def check_rows(scores: dict) -> list[dict]:
 
 
 def _checks(scores: dict) -> list[dict]:
+    """The check rows besides the probes'. An unattributed sample's are left out: it is a harness error, its case is
+    ERROR (spec §8.1), and nothing in it is scored as the model's failure."""
     rows = [*scores.get("probe_checks", ()), *scores.get("speed_checks", ())]
     for entry in scores["cases"].values():
         for each in entry.get("repeats", ()):
             for sample in each["samples"]:
-                rows.extend(sample["checks"])
+                if sample.get("label") != "unattributed":
+                    rows.extend(sample["checks"])
     return rows
 
 

@@ -146,6 +146,14 @@ def test_a_candidate_error_on_a_stable_case_is_inconclusive_naming_it():
     assert other.baseline_gaps == ["chat.gap"]
 
 
+def test_an_unattributed_sample_fails_no_hard_gate():
+    cand = {key: entry("PASS") for key in stable()}
+    cand["chat.case-3"] = entry("ERROR", hard_fail=row("global.model-answered", ok=False, hard=True))
+    result = compare(stable(), cand)
+    assert result.outcome == "INCONCLUSIVE" and result.errors == ["chat.case-3"]
+    assert result.hard_failures == [] and "model" not in result.by_owner
+
+
 def test_an_improvement_is_listed():
     base = stable() | {"chat.gap": entry("FAIL", "FAIL")}
     result = compare(base, {key: entry("PASS") for key in base})

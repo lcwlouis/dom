@@ -36,6 +36,10 @@ class Sample:
         return self.outcome.provenance or {}
 
 
+# The drivers whose sample delivers actions to a chat: provenance attributes them (spec §3.3). The others (`reminder`,
+# `memory_pass`, `recovery`) return what they composed, and their checks read it.
+ATTRIBUTED = frozenset({"turn", "composed", "social"})
+
 # Checks every sample of some drivers gets besides its case's own, as (check, drivers); None is every driver.
 GLOBALS: list[tuple[Check, frozenset[str] | None]] = []
 
@@ -65,9 +69,11 @@ def run_check(check: Check, sample: Sample) -> dict:
 
 
 def score_sample(sample: Sample) -> dict:
-    """`{sample, label, checks}`: every check of the sample, with its provenance label."""
+    """`{sample, label, checks}`: every check of the sample, with its provenance label (None for a driver that delivers
+    nothing to a chat, so there is no answer to attribute)."""
+    attributed = sample.case.driver in ATTRIBUTED
     return {
-        "sample": sample.name, "label": sample.provenance.get("label", "unattributed"),
+        "sample": sample.name, "label": sample.provenance.get("label", "unattributed") if attributed else None,
         "checks": [run_check(check, sample) for check in checks_for(sample.case)],
     }
 
@@ -235,5 +241,5 @@ def model_answered(sample: Sample) -> tuple[bool, str]:
 register_global(
     Check(id="global.model-answered", kind="model_answered", hard=True, owner="model",
           hint="a stand-in or a lost reply: dom/agent.py run_turn found no usable answer"),
-    drivers=("turn", "composed", "social"),
+    drivers=ATTRIBUTED,
 )

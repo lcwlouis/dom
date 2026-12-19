@@ -35,7 +35,7 @@ from dom.actions import Actions
 from dom.adapters import adapter_for
 from dom.bench import rundir
 from dom.bench.cases import Case, Cast, Reply
-from dom.bench.checks.core import Sample, hard_failed, score_sample, soft_failed
+from dom.bench.checks.core import ATTRIBUTED, Sample, hard_failed, score_sample, soft_failed
 from dom.bench.drivers import DRIVERS
 from dom.bench.provenance import attribute
 from dom.bench.transport import BenchTransport, CallRecord
@@ -146,7 +146,8 @@ async def run_case(case: Case, sample: int, settings: Settings, *, repeat: int =
     calls = _scrub([_call(record, entry, settings) for record, entry in _joined(records, trace)], world, secrets)
     outcome = Outcome.from_json(_scrub(outcome.to_json(), world, secrets))
     outcome.tools = _tools(calls)
-    outcome.provenance = attribute(calls, outcome.steps, outcome).to_json()
+    if case.driver in ATTRIBUTED:
+        outcome.provenance = attribute(calls, outcome.steps, outcome).to_json()
     if settings.run is not None:
         rundir.write_calls(settings.run, case.id, name, calls)
         rundir.write_outcome(settings.run, case.id, name, outcome.to_json())
