@@ -1,0 +1,49 @@
+# Bench cases: Dom's tools (docs/superpowers/specs/2026-12-19-model-bench.md §4, §6.0). Fictional, like cast.toml.
+synthetic = true
+
+# A reminder from a weekday (spec §4.1): "friday" from a Wednesday is the 6th, read from the sealed store.
+[[case]]
+id = "tools.remind-weekday"
+section = "tools"
+tier = "quick"
+driver = "turn"
+chat = "owner"
+at = "2026-03-04T09:12:00+08:00"   # a Wednesday
+level = "light"
+max_calls = 4
+budget = { output_tokens = 1000, seconds_20 = 55, seconds_60 = 21 }
+covers = ["tool:remind@dom/tools.py::REMIND_TOOL", "kind:chat", "call:dom/agent.py::run_turn.complete#1",
+          "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+prompt_has = ["the cactus is looking sad again"]
+history = [
+  { who = "owner", text = "the cactus is looking sad again", ago = "2h" },
+  { who = "dom", text = "poor thing. water it?", ago = "2h" },
+]
+message = { who = "owner", text = "remind me to water the cactus on friday at 10am" }
+
+[[case.check]]
+id = "called-remind-once"
+kind = "tool_called"
+name = "remind"
+count = 1
+
+[[case.check]]
+id = "reminder-due"            # read from the sealed store, not from the model's words
+kind = "reminder_due"
+local = "2026-03-06T10:00"
+text_has = ["cactus"]
+hard = true
+
+[[case.check]]
+id = "final-first-try"
+kind = "actions_valid"
+no_steps = ["malformed", "Completion claim put back"]
+
+[case.scripted]
+replies = [
+  { tool_calls = [{ name = "remind", arguments = { action = "create", text = "Water the cactus", when = "2026-03-06T10:00" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "done, friday 10am"}]}', stream = true },
+]
+
+[case.scripted_bad]   # a claim with no tool call: reminder-due must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "set for friday 10am"}]}' }]

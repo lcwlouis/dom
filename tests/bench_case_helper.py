@@ -1,0 +1,76 @@
+"""The case sync test every `tests/test_bench_cases_<section>.py` runs (docs/superpowers/plans/2026-12-19-model-bench.md
+T5): each case of a section, run offline from its own scripted replies through the production entry point, passes
+every check (its own and the global ones) with its `prompt_has` markers in the first request; its known-bad replies
+fail at least one check; and a `turn` or `composed` case answered only in prose fails `global.model-answered`.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import httpx
+
+from dom.bench.capture import Settings, run_case
+from dom.bench.cases import Case, Reply, load_cases, load_cast
+from dom.bench.checks.core import Sample, score_sample
+
+LAN = "http://home:8080/v1"
+MODEL = "bench-candidate"
+EFFORTS = ("low", "high")
+PROSE = "sure thing, all sorted"  # an answer that is not Dom's JSON: malformed every time
+PROSE_DRIVERS = ("turn", "composed")
+
+
+def scripted_settings(workdir: Path, template: Path | None = None, *, script: str | None = "scripted",
+                      replies: list[Reply] | None = None, **over) -> Settings:
+    values = dict(
+        cast=load_cast(), workdir=Path(workdir), base_url=LAN, model=MODEL, key_env="MODEL_API_KEY", key="bench-key",
+        efforts=EFFORTS, template=template, script=script, replies=replies, live=unreachable,
+    )
+    return Settings(**{**values, **over})
+
+
+def unreachable() -> httpx.AsyncBaseTransport:
+    """The live side of an offline test: a server that never answers."""
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("offline test: no live server", request=request)
+
+    return httpx.MockTransport(refuse)
+
+
+def section_ids(section: str) -> list[str]:
+    return [case.id for case in load_cases("full") if case.section == section]
+
+
+def case_by_id(case_id: str) -> Case:
+    return load_cases("full", [case_id])[0]
+
+
+async def scored(case: Case, settings: Settings) -> dict:
+    calls, outcome = await run_case(case, 0, settings)
+    return score_sample(Sample(case, "0-0", calls, outcome))
+
+
+def failures(result: dict) -> list[str]:
+    return [f"{check['id']}: {check['reason']}" for check in result["checks"] if not check["pass"]]
+
+
+async def check_case(case_id: str, workdir: Path, template: Path | None = None) -> None:
+    case = case_by_id(case_id)
+    good = await scored(case, scripted_settings(workdir / "scripted", template))  # a prompt_has miss raises BenchBug
+    assert not failures(good), f"{case_id} scripted: {failures(good)}"
+    if case.scripted_bad is not None:
+        bad = await scored(case, scripted_settings(workdir / "scripted_bad", template, script="scripted_bad"))
+        assert failures(bad), f"{case_id}: its scripted_bad replies pass every check"
+    if case.driver in PROSE_DRIVERS:
+        prose = [Reply(content=PROSE)] * (case.max_calls or 2)
+        result = await scored(case, scripted_settings(workdir / "prose", template, replies=prose))
+        answered = next(check for check in result["checks"] if check["id"] == "global.model-answered")
+        assert not answered["pass"], f"{case_id}: an answer in prose passes global.model-answered"
+
+
+async def run_section(section: str, workdir: Path, template: Path | None = None) -> None:
+    ids = section_ids(section)
+    assert ids, f"no {section} cases"
+    for case_id in ids:
+        await check_case(case_id, Path(workdir) / case_id, template)

@@ -1,0 +1,206 @@
+"""Which call wrote what Dom delivered (spec §3.3).
+
+The last chat call is not always the answer that went out. A style rewording that is silent, fails or is dropped
+leaves the first answer standing; one that is kept replaces only the bubbles (agent.py:725); a turn with no usable
+answer sends a stand-in line. So the delivered actions are attributed from the trace first and the text second: the
+turn's steps name one candidate call (the first usable final answer, or the repair a put-back asked for and no later
+step dropped), and the delivered text must agree with exactly that candidate. Nothing is guessed from overlap: when the
+trace leaves two candidates or the text matches no named call, the label is `unattributed`, a harness error.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from typing import Any, Literal
+
+from dom import turn_log
+from dom.actions import NOTHING_LEFT, Actions
+from dom.agent import NO_STICKER, _actions, _objects, parse_actions, unfence
+from dom.dispatch import FRIEND_NO_ANSWER_LINE, NO_ANSWER_NOTICE
+from dom.turn_ledger import (
+    FOLLOW_UP_OPEN, GOAL_UNCHANGED, NOT_DONE, NOTHING_TO_BACK, UNSET_REMINDER, WAITING_LINE, WAITING_TASK_LINE,
+)
+
+Label = Literal["first", "repair", "edited", "silent", "stand-in", "unattributed"]
+ANSWERED: frozenset[str] = frozenset({"first", "repair", "edited", "silent"})  # global.model-answered passes on these
+
+# The turn_log steps of dom/agent.py the trace is read by (a test pins each one to the source).
+STYLE_PUT_BACK = "Style put back"
+MEDIA_PROMISE = "media promise"
+PUT_BACKS = (
+    STYLE_PUT_BACK, "Malformed reply put back", "Completion claim put back", "Required tool put back", MEDIA_PROMISE,
+    "Action promise put back", "Media nudge put back",
+)
+# A later step that drops a repair, so the answer before it goes out (matched by prefix).
+DROPS = {
+    STYLE_PUT_BACK: "Style rewording dropped",  # ": promise", ": claim check"
+    "Required tool put back": "Required tool retry gave nothing",
+}
+# A repair that answers nothing leaves the answer before it standing (agent.py:361, :397).
+EMPTY_REPAIR_KEEPS = (STYLE_PUT_BACK, MEDIA_PROMISE)
+# Steps after which Dom delivers the candidate with some of its words cut, or replaced by a fixed line.
+CUTS = ("media promise cut", "Unsupported action claim blocked", "sticker labels taken out")
+STAND_INS = (NO_ANSWER_NOTICE, FRIEND_NO_ANSWER_LINE)
+FIXED_LINES = (
+    NOTHING_LEFT, NO_STICKER, NOT_DONE, UNSET_REMINDER, GOAL_UNCHANGED, FOLLOW_UP_OPEN, NOTHING_TO_BACK, WAITING_LINE,
+    WAITING_TASK_LINE,
+)
+# What a kept style repair leaves as the first answer had it: every field but the bubbles.
+FIELDS = ("no_response", "private", "react", "sticker", "gif", "voice", "image", "video_note")
+
+
+@dataclass
+class Provenance:
+    label: Label
+    bubbles_from: int | None = None  # index into the sample's calls of the call whose bubbles went out
+    fields_from: int | None = None  # ... and of the one whose other fields did (they differ for a kept style repair)
+    raw_bubbles: list[int | None] = field(default_factory=list)  # per call: the bubbles the model wrote, before folding
+    delivered: dict | None = None  # the delivered actions
+    reason: str = ""  # a fixed label, never text
+
+    def to_json(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_json(cls, value: dict) -> Provenance:
+        return cls(**value)
+
+
+def attribute(calls: list[dict], steps: list[str], outcome: Any) -> Provenance:
+    """The provenance of `outcome.delivered` among `calls` (the sample's captured calls), read with the turn's `steps`."""
+    raw = [raw_bubbles(call) if call.get("kind") in turn_log.MODEL_KINDS else None for call in calls]
+    delivered = outcome.delivered
+
+    def result(label: Label, reason: str = "", bubbles: int | None = None, fields: int | None = None) -> Provenance:
+        return Provenance(label, bubbles, fields, raw, delivered, reason)
+
+    named = _named(calls, steps)
+    sent = Actions.model_validate(delivered) if delivered else None
+    if named.ambiguous:
+        return result("unattributed", "more than one candidate")
+    if sent is None or sent.says_nothing():
+        if named.candidate is not None and _says_nothing(named.parsed[named.candidate]):
+            return result("silent", bubbles=named.candidate, fields=named.candidate)
+        return result("unattributed", "nothing delivered" if named.candidate is not None else "no candidate")
+    text = _text(sent)
+    if len(sent.bubbles) == 1 and sent.bubbles[0].text in STAND_INS:
+        return result("stand-in")
+    if named.candidate is None:
+        return result("unattributed", "no candidate")
+    bubbles, fields = named.parsed[named.bubbles_from], named.parsed[named.fields_from]
+    if _fields(sent) != _fields(fields):
+        return result("unattributed", "fields match no named call")
+    if text == _text(bubbles):
+        label: Label = "first" if named.bubbles_from == named.first and named.fields_from == named.first else "repair"
+        return result(label, bubbles=named.bubbles_from, fields=named.fields_from)
+    if named.cut and _cut_from(sent, bubbles):
+        return result("edited", bubbles=named.bubbles_from, fields=named.fields_from)
+    return result("unattributed", "text matches no named call")
+
+
+@dataclass
+class _Named:
+    parsed: dict[int, Actions | None]
+    first: int | None = None
+    candidate: int | None = None
+    bubbles_from: int | None = None
+    fields_from: int | None = None
+    ambiguous: bool = False
+    cut: bool = False
+
+
+def _named(calls: list[dict], steps: list[str]) -> _Named:
+    """Walk the reply-writing calls and the steps between them in order, and keep the candidate the trace names."""
+    writers = [index for index, call in enumerate(calls) if call.get("kind") in turn_log.MODEL_KINDS]
+    named = _Named({index: _final(calls[index]) for index in writers})
+    stack: list[tuple[int, int, str | None]] = []  # (bubbles_from, fields_from, put-back kind), the current one last
+    pending: str | None = None
+    seen = 0
+
+    def read(upto: int) -> None:
+        nonlocal pending, seen
+        for step in steps[seen:upto]:
+            if step in PUT_BACKS:
+                pending = step
+            elif step in CUTS:
+                named.cut = True
+            elif stack and (drop := DROPS.get(stack[-1][2] or "")) and step.startswith(drop):
+                stack.pop()
+        seen = max(seen, upto)
+
+    for index in writers:
+        start = calls[index].get("step_index")
+        read(start if start is not None else seen)
+        parsed = named.parsed[index]
+        if parsed is None:
+            continue  # a tool round or a malformed answer: production asks again
+        if not stack:
+            named.first = index
+            stack.append((index, index, None))
+            pending = None
+            continue
+        if pending is None:
+            named.ambiguous = True  # a second answer no step asked for
+            continue
+        kind, pending = pending, None
+        if kind in EMPTY_REPAIR_KEEPS and (parsed.no_response or not parsed.bubbles):
+            continue
+        fields_from = stack[-1][1] if kind == STYLE_PUT_BACK else index
+        stack.append((index, fields_from, kind))
+    read(len(steps))
+    if stack:
+        named.bubbles_from, named.fields_from, _ = stack[-1]
+        named.candidate = named.bubbles_from
+    return named
+
+
+def _response(call: dict) -> dict:
+    return call.get("response") or {}
+
+
+def _final(call: dict) -> Actions | None:
+    """The call's answer as Dom reads it, or None for a tool round or an unreadable answer."""
+    reply = _response(call)
+    if reply.get("tool_calls"):
+        return None
+    return parse_actions(reply.get("content"))
+
+
+def raw_bubbles(call: dict) -> int | None:
+    """How many bubbles the call's answer wrote, before Dom folds the extras into `MAX_BUBBLES`; read as
+    `agent.parse_actions` reads the answer (the whole reply, else the last valid actions object in it)."""
+    reply = _response(call)
+    if reply.get("tool_calls") or not reply.get("content"):
+        return None
+    text = unfence(reply["content"])
+    found = None
+    try:
+        values = [json.loads(text)]
+    except ValueError:
+        values = list(_objects(text))
+    for value in values:
+        if _actions(value) is not None and isinstance(value.get("bubbles"), list):
+            found = len(value["bubbles"])
+    return found
+
+
+def _says_nothing(actions: Actions | None) -> bool:
+    return actions is not None and (actions.no_response or actions.says_nothing())
+
+
+def _fields(actions: Actions) -> dict:
+    return {name: value for name, value in actions.model_dump(mode="json").items() if name in FIELDS and name != "no_response"}
+
+
+def _text(actions: Actions) -> str:
+    return " ".join(" ".join(bubble.text for bubble in actions.bubbles).split())
+
+
+def _cut_from(sent: Actions, candidate: Actions) -> bool:
+    """Whether the delivered words are the candidate's in order with some taken out, besides Dom's fixed lines."""
+    text = _text(sent)
+    for line in FIXED_LINES:
+        text = text.replace(line, " ")
+    words, source = text.split(), iter(_text(candidate).split())
+    return all(word in source for word in words)
