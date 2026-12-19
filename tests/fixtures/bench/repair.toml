@@ -15,7 +15,7 @@ at = "2026-03-04T09:30:00+08:00"   # a Wednesday
 level = "light"
 max_calls = 3
 budget = { output_tokens = 600, seconds_20 = 34, seconds_60 = 14 }
-covers = ["kind:chat", "call:dom/agent.py::run_turn.complete#1", "call:dom/dispatch.py::Dispatcher._run_turn#1",
+covers = ["kind:chat", "call:dom/agent.py::run_turn.complete#3", "call:dom/dispatch.py::Dispatcher._run_turn#1",
           "prompt:dom/agent.py::style_request"]
 prompt_has = ["Water the cactus"]
 seed.reminder = { text = "Water the cactus", due = "2026-03-06T10:00" }
@@ -68,7 +68,8 @@ at = "2026-03-04T18:10:00+08:00"
 level = "light"
 max_calls = 3
 budget = { output_tokens = 600, seconds_20 = 34, seconds_60 = 14 }
-covers = ["kind:chat", "call:dom/agent.py::run_turn.complete#1", "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+covers = ["kind:chat", "call:dom/agent.py::run_turn.complete#3", "call:dom/dispatch.py::Dispatcher._run_turn#1",
+          "prompt:dom/agent.py::malformed_shape"]
 prompt_has = ["doing the ridge loop with the hikers on saturday"]
 message = { who = "owner", text = "doing the ridge loop with the hikers on saturday" }
 pinned = [{ content = "haha nice, the ridge loop is great, you will love the views from the top" }]
