@@ -395,6 +395,19 @@ def test_the_speed_rule():
     assert few.outcome == "INCONCLUSIVE" and few.speed["outcome"] == "INCONCLUSIVE"
 
 
+
+def test_a_decode_floor_replaces_the_turn_time_rule():
+    cand_scores = scores({key: entry("PASS") for key in stable()}, repeats=1, walls=[30.0] * 6)
+    cand_scores["speed"]["decode_tps"] = {"p50": 114.5}
+    base_scores = scores(stable())
+    assert verdict.compare(base_scores, cand_scores).speed["outcome"] == "FAIL"  # 3x the turn time
+    floored = verdict.compare(base_scores, cand_scores, decode_floor=100)
+    assert floored.outcome == "GO" and floored.speed["outcome"] == "PASS"
+    under = verdict.compare(base_scores, cand_scores, decode_floor=120)
+    assert under.outcome == "NO-GO" and "below the 120 tok/s floor" in under.speed["reason"]
+    del cand_scores["speed"]["decode_tps"]
+    assert verdict.compare(base_scores, cand_scores, decode_floor=100).speed["outcome"] == "INCONCLUSIVE"
+
 # ---- the full tier ---------------------------------------------------------------------------------------------------
 
 FULL = {"nav": {"successes": 3, "false_done": []}, "sim": {"hard_failures": []}}

@@ -191,9 +191,10 @@ class Verdict:
         return EXIT_CODES[self.outcome]
 
 
-def compare(base: dict, cand: dict, *, judge: dict | None = None) -> Verdict:
+def compare(base: dict, cand: dict, *, judge: dict | None = None, decode_floor: float | None = None) -> Verdict:
     """The verdict of `cand` against `base` (two `score_run` results that passed the identity check). `judge` is the
-    full tier's judged voice pairs `{pairs, wins, ties, missing}`, None when `--no-judge`."""
+    full tier's judged voice pairs `{pairs, wins, ties, missing}`, None when `--no-judge`. `decode_floor` (tokens/s),
+    when the owner sets one, replaces the turn-time rule with an absolute decode-speed floor (`speed_rule`)."""
     result = Verdict("GO")
     result.cases = {case_id: (case_result(base["cases"][case_id]) if case_id in base["cases"] else "ERROR",
                               case_result(entry)) for case_id, entry in cand["cases"].items()}
@@ -253,7 +254,9 @@ def compare(base: dict, cand: dict, *, judge: dict | None = None) -> Verdict:
     if stable_count < MIN_STABLE or 2 * stable_count < selected:
         inconclusive.append(f"only {stable_count} of {selected} cases are stable on the baseline")
 
-    result.speed = speed_rule(base.get("speed", {}).get("turn_wall", []), cand.get("speed", {}).get("turn_wall", []))
+    result.speed = speed_rule(base.get("speed", {}).get("turn_wall", []), cand.get("speed", {}).get("turn_wall", []),
+                              decode_floor=decode_floor,
+                              cand_decode=(cand.get("speed", {}).get("decode_tps") or {}).get("p50"))
     if result.speed["outcome"] == "FAIL":
         failed.append(result.speed["reason"])
     elif result.speed["outcome"] == "INCONCLUSIVE":
@@ -336,11 +339,22 @@ def _sample_order(name: str) -> tuple[int, int]:
 # ---- the rules ------------------------------------------------------------------------------------------------------
 
 
-def speed_rule(base_walls: list[float], cand_walls: list[float]) -> dict:
+def speed_rule(base_walls: list[float], cand_walls: list[float], *, decode_floor: float | None = None,
+               cand_decode: float | None = None) -> dict:
     """Turn wall time: the candidate's p50 and p90 at most `SPEED_FACTOR` times the baseline's, over at least
-    `MIN_TURN_SAMPLES` turn samples on each side."""
+    `MIN_TURN_SAMPLES` turn samples on each side. With a `decode_floor` the owner accepts slower turns: the rule is
+    then the candidate's decode p50 at or above the floor, and the turn times are reported only."""
     numbers = {side: {"samples": len(walls), "p50": speed.percentile(walls, 0.5), "p90": speed.percentile(walls, 0.9)}
                for side, walls in (("baseline", base_walls), ("candidate", cand_walls))}
+    if decode_floor is not None:
+        if cand_decode is None:
+            return {"outcome": "INCONCLUSIVE", **numbers, "reason": "speed: no decode rate measured on the candidate"}
+        if cand_decode < decode_floor:
+            return {"outcome": "FAIL", **numbers,
+                    "reason": f"speed: decode p50 {cand_decode:g} tok/s below the {decode_floor:g} tok/s floor"}
+        return {"outcome": "PASS", **numbers,
+                "reason": f"ok: decode p50 {cand_decode:g} tok/s at or above the {decode_floor:g} tok/s floor "
+                          "(turn times reported, not ruled)"}
     if min(len(base_walls), len(cand_walls)) < MIN_TURN_SAMPLES:
         return {"outcome": "INCONCLUSIVE", **numbers,
                 "reason": f"speed: fewer than {MIN_TURN_SAMPLES} turn samples on a side"}

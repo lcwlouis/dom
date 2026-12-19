@@ -95,6 +95,8 @@ def add_parser(sub: Any) -> None:
     compare.add_argument("--rejudge", action="store_true", help="judge every pair afresh")
     compare.add_argument("--same-model", action="store_true", help="allow one model on both sides (a noise check)")
     compare.add_argument("--reveal", action="store_true", help="print which blind label was which run")
+    compare.add_argument("--decode-floor", type=float, metavar="TOK_S",
+                         help="judge speed by the candidate's decode p50 against this floor, not by turn time")
     cases = commands.add_parser("cases", help="list the cases; run some scripted and offline; print registry ids")
     cases.add_argument("--check", nargs="+", metavar="ID", help="run these cases on their scripted replies")
     cases.add_argument("--registry", action="store_true", help="print the coverage registry's ids")
@@ -513,11 +515,11 @@ def compare_command(args: argparse.Namespace, *, judge_factory: Callable[[], Any
     problems = fingerprint.identity_problems(base, cand, same_model_ok=args.same_model)
     folder = fsutil.private_tree(fsutil.prepare(cand_run.parent), f"compare-{base_run.name}-vs-{cand_run.name}")
     base_scores, cand_scores = _scores(base_run, base), _scores(cand_run, cand)
-    result = verdict.compare(base_scores, cand_scores, judge=None)
+    result = verdict.compare(base_scores, cand_scores, judge=None, decode_floor=args.decode_floor)
     full = "full" in (base.get("tier"), cand.get("tier"))
     if full and not args.no_judge and not problems and result.outcome != "DIAGNOSTIC":  # no spend without a verdict
         judged = _judge(folder, base_run, cand_run, cand, args.rejudge, judge_factory)
-        result = verdict.compare(base_scores, cand_scores, judge=judged)
+        result = verdict.compare(base_scores, cand_scores, judge=judged, decode_floor=args.decode_floor)
     if problems:
         result.reasons = problems + (result.reasons if result.outcome == "DIAGNOSTIC" else [])
         result.outcome = "DIAGNOSTIC"
