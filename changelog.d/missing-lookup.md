@@ -1,1 +1,1 @@
-- When the owner nudges Dom about an interrupted lookup, a confident intent check can now offer to verify the result without guessing whether the search succeeded or repeating it.
+- **Interrupted lookups.** When Dom recognises your follow-up about an interrupted lookup, he can offer to verify the result without guessing whether the search succeeded or repeating it.
