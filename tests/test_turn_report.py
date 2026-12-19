@@ -153,6 +153,31 @@ def test_extra_calls_count_the_fixed_step_names(report):
     assert "fallback model asked: 0 of 2 turns" in text
 
 
+def test_an_opener_dropped_for_saying_nothing_is_counted_among_quiet_turns(tmp_path):
+    """dom/openers.py writes NOTHING_REAL when Jev is sure a composed opener says nothing; the report counts it among
+    the turns that sent nothing, by the step name Dom writes."""
+    from dom.openers import NOTHING_REAL
+
+    path = tmp_path / "state.db"
+    migrate_database(path)
+    conn = sqlite3.connect(path)
+    for ago, trace in ((1, [NOTHING_REAL]), (2, [])):
+        conn.execute(
+            "INSERT INTO turns (at, chat_id, scope, calls, trace, model, fallback, duration_ms, outcome, model_calls) "
+            "VALUES (?, ?, 'owner_dm', 1, ?, 'm', 0, 1, 'Stayed quiet', '[]')",
+            ((NOW - timedelta(hours=ago)).isoformat(), SECRET_CHAT, json.dumps(trace)),
+        )
+    conn.commit()
+    conn.close()
+    conn = turn_report.open_readonly(path)
+    try:
+        text = turn_report.build_report(conn, days=7, now=NOW)
+    finally:
+        conn.close()
+    assert NOTHING_REAL in turn_report.QUIET_STEPS
+    assert "opener dropped by Jev: nothing real to say: 1 of 2 turns that sent nothing" in text
+
+
 def test_cache_misses_are_named_by_what_changed(report):
     text = report()
     assert "system block changed: 1" in text

@@ -423,3 +423,92 @@ async def test_openers_turned_off_between_bubbles_stop_the_rest(make_app):
     app.bot.send_message = then_off
     await openers.maybe(now())
     assert [call[2] for call in app.bot.of("send", OWNER)] == ["hey"]
+
+
+class Jev:
+    """Scripted decisions: `answers` by question key; any other key has no answer."""
+
+    def __init__(self, **answers):
+        self.answers, self.calls = answers, []
+
+    async def decide(self, state, questions):
+        self.calls.append((state, questions))
+        return {key: self.answers.get(key) for key in questions}
+
+
+CHECK_IN = json.dumps({"bubbles": [{"text": "Survived the afternoon yet?"}]})
+
+
+def substance(choice, confidence):
+    return {"type": "choice", "choice": choice, "confidence": confidence}
+
+
+async def opener_steps(app):
+    [row] = [row for row in await app.store.recent_turns() if row["chat_id"] == str(OWNER)]
+    return [step for step in json.loads(row["trace"]) if "@" not in step], row
+
+
+async def test_an_opener_with_nothing_real_to_say_is_dropped(make_app):
+    """Bench baseline (composed.opener-nothing): "Survived the afternoon yet?" went out with nothing behind it. Jev
+    reads the composed opener; a sure "empty" drops it, and the turn says why for turn_report."""
+    from dom.openers import NOTHING_REAL
+
+    app = make_app(contents=(CHECK_IN,))
+    await record(app, 100, minutes_ago=360)
+    await app.store.mark_chat_read(OWNER, 100)
+    app.dispatch.jev = jev = Jev(substance=substance("empty", 0.9))
+    openers, now = always_try(app)
+    await openers.maybe(now())
+    assert app.bot.of("send", OWNER) == []
+    assert await app.store.kv_get("opener:last_msg_id") is None and await app.store.kv_get("opener:sent") is None
+    [(state, questions)] = jev.calls
+    assert "Survived the afternoon yet?" in state and "book chat" in state  # the opener and what came before
+    assert set(questions["substance"]["criteria"]) == {"real", "empty"}
+    steps, row = await opener_steps(app)
+    assert NOTHING_REAL in steps and row["outcome"] == "Stayed quiet"
+
+
+@pytest.mark.parametrize("answer", [
+    substance("real", 0.9), substance("empty", 0.5), None,
+], ids=["real", "unsure", "no answer"])
+async def test_an_opener_goes_as_before_unless_jev_is_sure_it_says_nothing(make_app, answer):
+    app = make_app(contents=(CHECK_IN,))
+    app.dispatch.jev = Jev(substance=answer)
+    openers, now = always_try(app)
+    await openers.maybe(now())
+    assert len(app.bot.of("send", OWNER)) == 1
+    steps, _ = await opener_steps(app)
+    assert "Opener dropped: nothing real" not in steps
+
+
+async def test_an_opener_goes_as_before_when_jev_is_down(make_app):
+    from dom.jev import JevUnavailable
+
+    class Down:
+        async def decide(self, state, questions):
+            raise JevUnavailable("down", transport=True)
+
+    app = make_app(contents=(CHECK_IN,))
+    app.dispatch.jev = Down()
+    openers, now = always_try(app)
+    await openers.maybe(now())
+    assert len(app.bot.of("send", OWNER)) == 1
+
+
+async def test_a_goal_check_in_is_not_asked_about(make_app, monkeypatch):
+    """A goal check-in is about the owner's goal by design: Jev is not asked whether it says something."""
+    app = make_app(contents=(json.dumps({"bubbles": [{"text": "how's the 5k training going?"}]}),))
+    app.dispatch.jev = jev = Jev(substance=substance("empty", 0.99))
+
+    async def due(now):
+        return {"id": 1, "title": "Run a 5k", "kind": "goal"}
+
+    async def recorded(goal_id, at):
+        pass
+
+    monkeypatch.setattr(app.goals, "due_checkin", due)
+    monkeypatch.setattr(app.goals, "record_checkin", recorded)
+    monkeypatch.setattr("dom.openers.checkin_opener_note", lambda goal: "Check in on the goal.")
+    openers, now = always_try(app)
+    await openers.maybe(now())
+    assert jev.calls == [] and len(app.bot.of("send", OWNER)) == 1
