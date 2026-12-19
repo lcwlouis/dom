@@ -28,7 +28,8 @@ async def test_elsewhere_rides_on_the_final_reply_and_leaves_the_cache_prefix_st
         '{"bubbles":["sure"]}',
     ])
     for chat in (GROUP, OWNER):
-        await app.store.set_chat_auth_status(chat, "approved")
+        # Start with the title in tg(). Learning a new title changes the owner's tool list.
+        await app.store.set_chat_auth_status(chat, "approved", title="The Group" if chat == GROUP else None)
         await app.dispatch.presence.go_online(chat, parse_habits(""))
 
     async def send(chat, sender=FRIEND, msg_id=1):

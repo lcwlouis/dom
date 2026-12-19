@@ -66,8 +66,10 @@ async def test_a_rewording_that_keeps_most_of_the_length_is_not_short_enough(tmp
     """The control that keeps `rewording-short-enough` from passing anything: a one-bubble rewording that keeps both
     times and the point, but most of the first answer's words."""
     text = json.loads(pinned().content)["bubbles"][0]["text"]
-    kept = text[: len(text) * 2 // 3].rsplit(" ", 1)[0]
+    # Do not duplicate Friday. That would test schedule preservation instead of length.
+    kept = text.split("the only fixed thing", 1)[0].rstrip()
     kept += " the only fixed things are water cactus (Fri 10:00) and the hikers Sat 7:00."
+    assert len(kept) > len(text) / 2 and kept.count("10:00") == 1
     outcome, result = await style_variant(tmp_path, bench_template, [pinned(), reply(kept)])
     assert outcome.provenance["label"] == "repair"
     assert failed(result) == {"rewording-short-enough"}
