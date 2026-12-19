@@ -96,7 +96,7 @@ class Outcome:
     extra: dict = field(default_factory=dict)  # what the driver returned (e.g. `text` it composed without sending)
     provenance: dict | None = None
     efforts: list[str] | None = None  # the levels the run measured (`Settings.efforts`), which turn efforts map from
-    listed: dict | None = None  # the candidate's entry in the run's cached listing (`Settings.listing`), looked up first
+    listed: dict | None = None  # the candidate's entry in the cached listing (`Settings.listing`), looked up first
 
     def to_json(self) -> dict:
         return asdict(self)

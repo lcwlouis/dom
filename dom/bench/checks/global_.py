@@ -154,11 +154,14 @@ def _entry(value: dict | None) -> ListedModel | None:
     """A cached listing entry as the run recorded it (`dataclasses.asdict`), its lists back as tuples."""
     if not value:
         return None
+    found = value.get("input")
     return ListedModel(**{**value, "efforts": tuple(value.get("efforts") or ()),
-                          "input": tuple(value["input"]) if isinstance(value.get("input"), list) else value.get("input")})
+                          "input": tuple(found) if isinstance(found, list) else found})
 
 
-def _expected(level: str, model: str, host: str, efforts: tuple[str, ...], entry: ListedModel | None = None) -> str | None:
+def _expected(
+    level: str, model: str, host: str, efforts: tuple[str, ...], entry: ListedModel | None = None,
+) -> str | None:
     """What production sends at `level`, looking the model up as `model_lists.lookup` does: the listing's entry when it
     says whether the model reasons, else the measured levels, else the entry as it is."""
     if entry is not None and entry.reasoning is not None:

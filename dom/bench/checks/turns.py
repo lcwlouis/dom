@@ -63,7 +63,9 @@ REWORDING_GATES = 2.0  # or this many times the limit Dom's first-answer gate se
 
 
 @register_check("rewording_short")
-def rewording_short(sample: Sample, *, share: float = REWORDING_SHARE, gates: float = REWORDING_GATES) -> tuple[bool, str]:
+def rewording_short(
+    sample: Sample, *, share: float = REWORDING_SHARE, gates: float = REWORDING_GATES,
+) -> tuple[bool, str]:
     """The answer that went out after a style put-back obeyed it: one bubble, and at most `share` of the pinned first
     answer's length or at most `gates` times the limit the first-answer gate set (`style.too_long` against the newest
     message, the room at the measured baseline). Dom never measures a rewording again, so this asks that the model cut
